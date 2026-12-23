@@ -337,6 +337,7 @@ unsafe extern "C" {
     pub(super) static kVTCompressionPropertyKey_ColorPrimaries: CFStringRef;
     pub(super) static kVTCompressionPropertyKey_TransferFunction: CFStringRef;
     pub(super) static kVTCompressionPropertyKey_YCbCrMatrix: CFStringRef;
+    pub(super) static kVTCompressionPropertyKey_PixelAspectRatio: CFStringRef;
     pub(super) static kVTCompressionPropertyKey_MaxFrameDelayCount: CFStringRef;
 
     pub(super) fn VTIsHardwareDecodeSupported(codec_type: u32) -> u8;

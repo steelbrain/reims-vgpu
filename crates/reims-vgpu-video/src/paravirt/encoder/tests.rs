@@ -908,6 +908,49 @@ fn a_frame_is_encoded_from_its_surface_and_emitted_with_the_streams_description(
     );
 }
 
+/// The pixel aspect ratio the guest set is the encoder's and the samples' description's; the
+/// description says square pixels where it set none.
+#[test]
+fn a_pixel_aspect_ratio_set_reaches_the_encoder_and_the_description() {
+    let spacings = |horizontal, vertical| {
+        [
+            ("HorizontalSpacing", Value::Integer(horizontal)),
+            ("VerticalSpacing", Value::Integer(vertical)),
+        ]
+    };
+    for (set, encoded, described) in [
+        (Some(spacings(8, 6)), Some((4, 3)), spacings(4, 3)),
+        (None, None, spacings(1, 1)),
+    ] {
+        let guest = Guest::new(Mode::AtOnce(0), Ok(()));
+        let sent = encoded.map(|_| Value::dictionary(described.clone()));
+        if let Some(set) = set {
+            let (key, value) = (Value::string("PixelAspectRatio"), Value::dictionary(set));
+            guest.request(b"eset", 3, Vec::new(), |m| {
+                m.property_list(names::PROPERTY_KEY, Some(&key));
+                m.property_list(names::PROPERTY_VALUE, Some(&value));
+            });
+            assert_eq!(status_of(&guest.next_of(b"eset").1), Some(0));
+        }
+        guest.started(64, 48);
+        guest.frame(0, 7, None);
+        assert_eq!(guest.describe().get("CVPixelAspectRatio"), sent.as_ref());
+        let opened = guest.calls.lock().opened[0].settings.sample_aspect_ratio;
+        assert_eq!(opened, encoded);
+        let description = (guest.emitted().1)
+            .and_then(|sample| sample.format_description)
+            .and_then(|description| description.extensions)
+            .expect("the first sample's description");
+        let ratio = (description.into_iter())
+            .find(|(key, _)| key == "CVPixelAspectRatio")
+            .map(|(_, value)| value);
+        let described = described
+            .map(|(key, value)| (key.to_owned(), SerializedValue::PropertyList(value)))
+            .to_vec();
+        assert_eq!(ratio, Some(SerializedValue::Dictionary(described)));
+    }
+}
+
 #[test]
 fn later_samples_carry_no_description_and_are_marked_not_sync() {
     let guest = Guest::new(Mode::AtOnce(0), Ok(()));

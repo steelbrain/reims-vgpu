@@ -4,6 +4,7 @@ use super::*;
 use crate::codec::encode::{ColourDescription, EncoderSettings, Entropy};
 use crate::codec::h264::avcc;
 use crate::codec::h264::nal::LengthPrefixed;
+use crate::codec::h264::sps::Sps;
 use crate::codec::hevc::hvcc;
 use crate::core::runtime::StdRuntime;
 use crate::paravirt::encoder::TICKS_PER_SECOND;
@@ -122,6 +123,20 @@ fn a_level_an_entropy_coder_and_colour_are_named_as_the_guest_names_them() {
         named(Key::YCbCrMatrix),
         Some(Value::Text("ITU_R_2020".into()))
     );
+}
+
+/// A pixel aspect ratio the guest set is given as its two spacings, and none where it set none.
+#[test]
+fn a_pixel_aspect_ratio_is_given_as_its_spacings() {
+    let mut config = config(Profile::H264Main, 1920, 1080);
+    let given = |config: &EncoderConfig| {
+        (properties_of(config).into_iter())
+            .find(|(key, _)| *key == Key::PixelAspectRatio)
+            .map(|(_, value)| value)
+    };
+    assert_eq!(given(&config), None);
+    config.settings.sample_aspect_ratio = Some((4, 3));
+    assert_eq!(given(&config), Some(Value::Spacings(4, 3)));
 }
 
 /// HEVC's sessions are given no entropy coder, which only H.264 has, and an HEVC level is left
@@ -626,6 +641,26 @@ fn a_round_trip_decodes_back_to_the_frames_encoded() {
         ran >= 2,
         "the host encodes H.264 and HEVC in hardware: {offered:?}"
     );
+}
+
+/// A hardware session takes a pixel aspect ratio, and H.264's SPS then carries it.
+#[test]
+#[ignore = "needs VideoToolbox's hardware encoder: run on a Mac host"]
+fn a_pixel_aspect_ratio_reaches_the_stream() {
+    for profile in [Profile::H264High, Profile::HevcMain] {
+        let mut config = config(profile, 1280, 720);
+        config.settings.sample_aspect_ratio = Some((4, 3));
+        let frame = Frame::new(profile.input_format(), 1280, 720, 0);
+        let outputs = encode_all(&config, &[frame]);
+        let record = (outputs.iter())
+            .find_map(|o| o.result.as_ref().ok()?.as_ref()?.configuration.clone())
+            .expect("a configuration record");
+        let (sets, _) = record_sets(profile, &record);
+        if profile.codec() == EncodeCodec::H264 {
+            let vui = Sps::parse(&sets[0]).expect("an SPS").vui.expect("a VUI");
+            assert_eq!(vui.sample_aspect_ratio, Some((4, 3)));
+        }
+    }
 }
 
 /// What the host's hardware encoders answer, printed for the arm's docs (E3 and E4 of the Mac

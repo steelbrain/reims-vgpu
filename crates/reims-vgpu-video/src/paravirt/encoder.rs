@@ -99,7 +99,9 @@ use crate::paravirt::session::{Handled, Job, LentSurface, Link, Ready, Session, 
 use crate::paravirt::status::{self, OsStatus};
 use crate::paravirt::{ENCODER_PROPERTY_REFUSED, WireError, names};
 
-use self::properties::{PARAVIRTUALIZED, Properties};
+use self::properties::{
+    ASPECT_EXTENSION, HORIZONTAL_SPACING, PARAVIRTUALIZED, Properties, VERTICAL_SPACING,
+};
 
 /// How long an `Epba` waits for the guest's answer.
 pub const ATTRIBUTES_REPLY_WAIT: Duration = Duration::from_millis(1100);
@@ -943,8 +945,8 @@ impl Worker {
                 Value::dictionary([(atom, Value::Data(record.to_vec()))]),
             ),
         ];
-        for (key, value) in self.properties.colour_extensions() {
-            extensions.push((key.to_owned(), Value::String(value)));
+        for (key, value) in self.properties.description_extensions() {
+            extensions.push((key.to_owned(), value));
         }
         let extensions = Value::Dictionary(extensions);
         let (id, message) =
@@ -1098,7 +1100,7 @@ fn codec_name(codec: Codec) -> &'static str {
 /// The format description the samples carry: what CoreMedia makes of the guest's
 /// ImageDescription `image`, the extensions sent in `Efds` and what the description's header
 /// says (`Version`, `RevisionLevel`, the qualities, `Depth`, `VerbatimSampleDescription`), a
-/// progressive frame of square pixels.
+/// progressive frame, of square pixels where the guest set no pixel aspect ratio.
 fn serialized_description(
     codec: Codec,
     width: u32,
@@ -1117,6 +1119,13 @@ fn serialized_description(
         (image.get(offset..))
             .and_then(<[u8]>::first_chunk)
             .map_or(0, |bytes| i64::from(u32::from_be_bytes(*bytes)))
+    };
+    let spacing = |key: &str| {
+        let set = sent.get(ASPECT_EXTENSION).and_then(|ratio| ratio.get(key));
+        (
+            key.to_owned(),
+            leaf(set.cloned().unwrap_or(Value::Integer(1))),
+        )
     };
     let mut extensions = vec![
         (
@@ -1142,10 +1151,10 @@ fn serialized_description(
             leaf(Value::Data(image.to_vec())),
         ),
         (
-            "CVPixelAspectRatio".to_owned(),
+            ASPECT_EXTENSION.to_owned(),
             SerializedValue::Dictionary(vec![
-                ("HorizontalSpacing".to_owned(), leaf(Value::Integer(1))),
-                ("VerticalSpacing".to_owned(), leaf(Value::Integer(1))),
+                spacing(HORIZONTAL_SPACING),
+                spacing(VERTICAL_SPACING),
             ]),
         ),
         ("CVFieldCount".to_owned(), leaf(Value::Integer(1))),

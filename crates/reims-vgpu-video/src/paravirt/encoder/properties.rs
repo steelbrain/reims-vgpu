@@ -21,7 +21,8 @@
 //!   `MaxFrameDelayCount` (-1 for no limit).
 //! - `ExpectedFrameRate`, `Quality` (the backend also maps it onto its driver's quality levels),
 //!   `H264EntropyMode` for H.264, and `ColorPrimaries`, `TransferFunction` and `YCbCrMatrix`,
-//!   which the VUI carries.
+//!   which the VUI carries, as it does `PixelAspectRatio`, a dictionary of `HorizontalSpacing` and
+//!   `VerticalSpacing`, two whole numbers above 0.
 //! - `RealTime`, `MaximizePowerEfficiency` and `PrioritizeEncodingSpeedOverQuality` are kept
 //!   and answered, and change nothing.
 //! - `UsingHardwareAcceleratedVideoEncoder` reads true and is read-only; `Paravirtualized` reads
@@ -32,7 +33,7 @@
 //! keeps its value.
 
 use crate::codec::encode::{
-    ColourDescription, EncoderSettings, Entropy, FrameRate, Profile, RateControl,
+    ColourDescription, EncoderSettings, Entropy, FrameRate, Profile, RateControl, gcd,
 };
 use crate::paravirt::host::Codec;
 use crate::paravirt::plist::Value;
@@ -51,6 +52,7 @@ const EXPECTED_FRAME_RATE: &str = "ExpectedFrameRate";
 const MAX_FRAME_DELAY_COUNT: &str = "MaxFrameDelayCount";
 const MAX_KEY_FRAME_INTERVAL: &str = "MaxKeyFrameInterval";
 const MAX_KEY_FRAME_INTERVAL_DURATION: &str = "MaxKeyFrameIntervalDuration";
+const PIXEL_ASPECT_RATIO: &str = "PixelAspectRatio";
 const PROFILE_LEVEL: &str = "ProfileLevel";
 const QUALITY: &str = "Quality";
 const REAL_TIME: &str = "RealTime";
@@ -61,6 +63,14 @@ const YCBCR_MATRIX: &str = "YCbCrMatrix";
 const MAXIMIZE_POWER_EFFICIENCY: &str = "MaximizePowerEfficiency";
 const PRIORITIZE_SPEED: &str = "PrioritizeEncodingSpeedOverQuality";
 
+/// A pixel aspect ratio's two entries, in the property and in a format description.
+pub(super) const HORIZONTAL_SPACING: &str = "HorizontalSpacing";
+pub(super) const VERTICAL_SPACING: &str = "VerticalSpacing";
+
+/// The format description's extension that carries the pixel aspect ratio
+/// (`kCMFormatDescriptionExtension_PixelAspectRatio`).
+pub(super) const ASPECT_EXTENSION: &str = "CVPixelAspectRatio";
+
 /// How a property's value is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -70,6 +80,8 @@ enum Kind {
     Enumeration,
     /// An array of numbers: `DataRateLimits`, which `esup` gives no type.
     NumberArray,
+    /// A dictionary of two spacings: `PixelAspectRatio`, which `esup` gives no type.
+    Spacings,
 }
 
 /// Every property, in the order `esup` lists them, and whether it is read-only.
@@ -86,6 +98,7 @@ const PROPERTIES: &[(&str, Kind, bool)] = &[
     (MAX_KEY_FRAME_INTERVAL_DURATION, Kind::Number, false),
     (MAXIMIZE_POWER_EFFICIENCY, Kind::Boolean, false),
     (PARAVIRTUALIZED, Kind::Boolean, false),
+    (PIXEL_ASPECT_RATIO, Kind::Spacings, false),
     (PRIORITIZE_SPEED, Kind::Boolean, false),
     (PROFILE_LEVEL, Kind::Enumeration, false),
     (QUALITY, Kind::Number, false),
@@ -298,7 +311,7 @@ impl Properties {
                 Kind::Boolean => Some("Boolean"),
                 Kind::Number => Some("Number"),
                 Kind::Enumeration => Some("Enumeration"),
-                Kind::NumberArray => None,
+                Kind::NumberArray | Kind::Spacings => None,
             };
             if let Some(kind) = kind {
                 description.push(("PropertyType".to_owned(), Value::string(kind)));
@@ -320,7 +333,7 @@ impl Properties {
     /// `ecop`: the status, and the value where there is one. One the guest has not set answers
     /// its default: true for `AllowFrameReordering` and `AllowTemporalCompression`, false for
     /// other booleans, 0 for numbers, the default profile at `AutoLevel`, and no value for the
-    /// other enumerations.
+    /// other enumerations and the pixel aspect ratio.
     pub(super) fn copy(&self, key: &str) -> (OsStatus, Option<Value>) {
         let Some((key, kind, _)) = self.find(key) else {
             return (status::PROPERTY_NOT_SUPPORTED, None);
@@ -342,7 +355,7 @@ impl Properties {
                 Some(profile) => Value::String(format!("{}_AutoLevel", profile_name(profile))),
                 None => return (status::PROPERTY_NOT_SUPPORTED, None),
             },
-            Kind::Enumeration => return (status::NO_ERROR, None),
+            Kind::Enumeration | Kind::Spacings => return (status::NO_ERROR, None),
         };
         (status::NO_ERROR, Some(value))
     }
@@ -364,6 +377,7 @@ impl Properties {
             Kind::Number => number(&value).is_some(),
             Kind::NumberArray => matches!(&value, Value::Array(values)
                 if values.iter().all(|v| number(v).is_some())),
+            Kind::Spacings => spacings(&value).is_some(),
             Kind::Enumeration => (value.as_str())
                 .is_some_and(|name| self.enumeration(key).iter().any(|known| known == name)),
         };
@@ -412,17 +426,30 @@ impl Properties {
         })
     }
 
-    /// The colour properties the guest set, as the format description's extensions name them
-    /// (`CVImageBufferColorPrimaries` and the others), with their values.
-    pub(super) fn colour_extensions(&self) -> Vec<(&'static str, String)> {
+    /// The colour properties and the pixel aspect ratio the guest set, as the format description's
+    /// extensions name them (`CVImageBufferColorPrimaries` and the others), with their values.
+    pub(super) fn description_extensions(&self) -> Vec<(&'static str, Value)> {
+        let aspect = self.aspect_ratio().map(|(horizontal, vertical)| {
+            let spacings = [
+                (HORIZONTAL_SPACING, Value::Integer(horizontal.into())),
+                (VERTICAL_SPACING, Value::Integer(vertical.into())),
+            ];
+            (ASPECT_EXTENSION, Value::dictionary(spacings))
+        });
         [
             (COLOR_PRIMARIES, "CVImageBufferColorPrimaries"),
             (TRANSFER_FUNCTION, "CVImageBufferTransferFunction"),
             (YCBCR_MATRIX, "CVImageBufferYCbCrMatrix"),
         ]
         .into_iter()
-        .filter_map(|(key, extension)| Some((extension, self.value(key)?.as_str()?.to_owned())))
+        .filter_map(|(key, extension)| Some((extension, self.value(key)?.clone())))
+        .chain(aspect)
         .collect()
+    }
+
+    /// The pixel aspect ratio the guest set, horizontal to vertical, in lowest terms.
+    fn aspect_ratio(&self) -> Option<(u16, u16)> {
+        self.value(PIXEL_ASPECT_RATIO).and_then(spacings)
     }
 
     /// The tightest of `DataRateLimits`' pairs, each a byte count then seconds: its rate in bits
@@ -459,6 +486,7 @@ impl Properties {
         settings.level = level;
         settings.timescale = TICKS_PER_SECOND;
         settings.colour = self.colour();
+        settings.sample_aspect_ratio = self.aspect_ratio();
         if let Some(rate) = self.number(EXPECTED_FRAME_RATE).and_then(frame_rate) {
             settings.frame_rate = rate;
         }
@@ -539,6 +567,20 @@ fn number(value: &Value) -> Option<f64> {
         Value::Integer(integer) => Some(nearest_f64(*integer)),
         _ => None,
     }
+}
+
+/// The ratio of a dictionary of `HorizontalSpacing` and `VerticalSpacing`, in lowest terms: both
+/// whole numbers above 0, and 16 bits each once reduced, as the VUI has them.
+fn spacings(value: &Value) -> Option<(u16, u16)> {
+    let spacing = |key: &str| {
+        let real = number(value.get(key)?)?;
+        let whole = u32::try_from(whole_number(real)?).ok()?;
+        (whole > 0 && f64::from(whole) == real).then_some(whole)
+    };
+    let (horizontal, vertical) = (spacing(HORIZONTAL_SPACING)?, spacing(VERTICAL_SPACING)?);
+    let gcd = gcd(horizontal, vertical);
+    let reduced = |spacing: u32| u16::try_from(spacing.checked_div(gcd)?).ok();
+    Some((reduced(horizontal)?, reduced(vertical)?))
 }
 
 /// `rate` frames a second as a fraction in thousandths, in lowest terms.
@@ -658,6 +700,13 @@ mod tests {
         )
     }
 
+    fn aspect(horizontal: Value, vertical: Value) -> Value {
+        Value::dictionary([
+            (HORIZONTAL_SPACING, horizontal),
+            (VERTICAL_SPACING, vertical),
+        ])
+    }
+
     /// `esup` gives each property its type and status, and `ProfileLevel` its values: nine
     /// levels and `AutoLevel` for each H.264 profile.
     #[test]
@@ -718,6 +767,10 @@ mod tests {
             (EXPECTED_FRAME_RATE, Value::Real(29.97)),
             (ENTROPY_MODE, Value::string("CAVLC")),
             (COLOR_PRIMARIES, Value::string("ITU_R_709_2")),
+            (
+                PIXEL_ASPECT_RATIO,
+                aspect(Value::Integer(80), Value::Real(66.0)),
+            ),
             (QUALITY, Value::Real(0.25)),
         ] {
             assert_eq!(properties.set(key, Some(value)), 0, "{key}");
@@ -749,10 +802,17 @@ mod tests {
                 matrix: 2,
             })
         );
+        assert_eq!(settings.sample_aspect_ratio, Some((40, 33)));
         assert_eq!(quality, Some(0.25));
         assert_eq!(
-            properties.colour_extensions(),
-            vec![("CVImageBufferColorPrimaries", "ITU_R_709_2".to_owned())]
+            properties.description_extensions(),
+            vec![
+                ("CVImageBufferColorPrimaries", Value::string("ITU_R_709_2")),
+                (
+                    "CVPixelAspectRatio",
+                    aspect(Value::Integer(40), Value::Integer(33)),
+                ),
+            ]
         );
     }
 
@@ -860,6 +920,15 @@ mod tests {
             properties.set(AVERAGE_BIT_RATE, Some(Value::Integer(1 << 31))),
             refused
         );
+        for value in [
+            aspect(Value::Integer(0), Value::Integer(1)),
+            aspect(Value::Integer(1), Value::Real(1.5)),
+            aspect(Value::Integer(65537), Value::Integer(65536)),
+            Value::dictionary([(HORIZONTAL_SPACING, Value::Integer(1))]),
+        ] {
+            assert_eq!(properties.set(PIXEL_ASPECT_RATIO, Some(value)), refused);
+        }
+        assert_eq!(properties.copy(PIXEL_ASPECT_RATIO), (0, None));
         assert_eq!(
             properties.set(USING_HARDWARE, Some(Value::Boolean(false))),
             status::PROPERTY_READ_ONLY

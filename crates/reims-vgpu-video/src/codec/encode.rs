@@ -191,7 +191,7 @@ impl FrameRate {
     }
 }
 
-const fn gcd(mut a: u32, mut b: u32) -> u32 {
+pub(crate) const fn gcd(mut a: u32, mut b: u32) -> u32 {
     while let Some(t) = a.checked_rem(b) {
         a = b;
         b = t;

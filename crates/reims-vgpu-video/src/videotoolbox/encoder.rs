@@ -75,6 +75,7 @@ pub(crate) enum Key {
     ColorPrimaries,
     TransferFunction,
     YCbCrMatrix,
+    PixelAspectRatio,
 }
 
 impl Key {
@@ -99,6 +100,7 @@ impl Key {
                 Self::ColorPrimaries => ffi::kVTCompressionPropertyKey_ColorPrimaries,
                 Self::TransferFunction => ffi::kVTCompressionPropertyKey_TransferFunction,
                 Self::YCbCrMatrix => ffi::kVTCompressionPropertyKey_YCbCrMatrix,
+                Self::PixelAspectRatio => ffi::kVTCompressionPropertyKey_PixelAspectRatio,
             }
         }
     }
@@ -122,6 +124,7 @@ impl Key {
             Self::ColorPrimaries => "VTSessionSetProperty(ColorPrimaries)",
             Self::TransferFunction => "VTSessionSetProperty(TransferFunction)",
             Self::YCbCrMatrix => "VTSessionSetProperty(YCbCrMatrix)",
+            Self::PixelAspectRatio => "VTSessionSetProperty(PixelAspectRatio)",
         }
     }
 }
@@ -138,6 +141,8 @@ pub(crate) enum Value {
         bytes: f64,
         seconds: f64,
     },
+    /// `PixelAspectRatio`'s horizontal and vertical spacing.
+    Spacings(u16, u16),
 }
 
 impl Value {
@@ -163,12 +168,19 @@ impl Value {
                 let (bytes, seconds) = (number_f64(*bytes)?, number_f64(*seconds)?);
                 array(&[&bytes, &seconds])
             }
+            Self::Spacings(horizontal, vertical) => {
+                let across = (string("HorizontalSpacing")?, number(i32::from(*horizontal))?);
+                let down = (string("VerticalSpacing")?, number(i32::from(*vertical))?);
+                let pairs = [&across, &down].map(|(key, value)| (key.as_ptr(), value.as_ptr()));
+                dictionary(&pairs)
+            }
         }
     }
 }
 
 /// The properties a stream of `config` is made with: the profile and level, no frame reordered
-/// or held back (module doc), the entropy coder and colour the guest set, then its rate
+/// or held back (module doc), the entropy coder, colour and pixel aspect ratio the guest set, then
+/// its rate
 /// ([`rate_properties`]) and timing ([`timing_properties`]).
 pub(crate) fn properties_of(config: &EncoderConfig) -> Vec<(Key, Value)> {
     let s = &config.settings;
@@ -193,6 +205,12 @@ pub(crate) fn properties_of(config: &EncoderConfig) -> Vec<(Key, Value)> {
                 properties.push((key, Value::Text(name.to_owned())));
             }
         }
+    }
+    if let Some((horizontal, vertical)) = s.sample_aspect_ratio {
+        properties.push((
+            Key::PixelAspectRatio,
+            Value::Spacings(horizontal, vertical),
+        ));
     }
     properties.extend(rate_properties(config));
     properties.extend(timing_properties(config));
