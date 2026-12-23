@@ -14,10 +14,11 @@ Each kext of the set, in set.toml's order, must find each name it imports define
 collection (any of its fileset entries) or exported by a kext before it in the set, as the
 boot linker binds it. A name it lacks keeps the kext out of that release: Ambrosia refuses
 to boot ("it imports X, which neither the kernel collection nor the other kexts define"),
-and OpenCore leaves the name unbound. A kext whose MinKernel is above the collection's
-release is not given to it, and is passed over. An x86-64 kext imports each external undefined name in
-its symbol table; an arm64e kext each name its chained fixups bind, so an import that
-Graft binds at run time (a consumer's, which staging turns into a rebase) is not one.
+and OpenCore leaves the name unbound. A kext whose MinKernel and MaxKernel leave the
+collection's release out is not given to it, and is passed over. An x86-64 kext imports
+each external undefined name in its symbol table; an arm64e kext each name its chained
+fixups bind, so an import that Graft binds at run time (a consumer's, which staging turns
+into a rebase) is not one.
 
 Prints the collection's kernel version and, for each kext, how many names it imports, or
 the names the collection lacks; exits 1 when any is missing. Nothing it reads is written.
@@ -198,19 +199,21 @@ def kext_symbols(path, arch):
 
 
 def kexts(top):
-    """(bundle, executable, MinKernel) for each [[kext]] of SET's set.toml, in order."""
+    """(bundle, executable, MinKernel, MaxKernel) for each [[kext]] of SET's set.toml, in order."""
     manifest = top / "set.toml"
     if not manifest.is_file():
         fail(f"no set.toml in {top}")
-    out, bundle, exe = [], None, None
+    out, bundle, exe, since = [], None, None, None
     for line in manifest.read_text().splitlines():
         if m := re.match(r'BundlePath = "(.*)"$', line.strip()):
             bundle = m[1]
         elif (m := re.match(r'ExecutablePath = "(.*)"$', line.strip())) and bundle:
             exe = top / bundle / m[1]
         elif (m := re.match(r'MinKernel = "([\d.]*)"$', line.strip())) and exe:
-            out.append((bundle, exe, m[1]))
-            bundle = exe = None
+            since = m[1]
+        elif (m := re.match(r'MaxKernel = "([\d.]*)"$', line.strip())) and since is not None:
+            out.append((bundle, exe, since, m[1]))
+            bundle = exe = since = None
     return out
 
 
@@ -233,9 +236,10 @@ def main(argv):
     print(f"kc-imports: {Path(argv[1]).name}: {arch}, {version}, {len(defined)} names")
     status = 0
     release = numbers(re.search(r"Version (\d+\.\d+\.\d+)", version)[1])
-    for bundle, exe, since in kexts(Path(argv[2])):
-        if numbers(since) > release:
-            print(f"kc-imports: {bundle}: not given to this release, but from Darwin {since} on")
+    for bundle, exe, since, until in kexts(Path(argv[2])):
+        if numbers(since) > release or (until and numbers(until) < release):
+            print(f"kc-imports: {bundle}: not given to this release, but from Darwin {since} "
+                  + (f"to {until}" if until else "on"))
             continue
         imports, exports = kext_symbols(exe, arch)
         missing = sorted(imports - defined)

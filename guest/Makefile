@@ -7,8 +7,8 @@
 # System kernel collection's libraries, and RgfxGate (rgfxgate/), a Graft
 # client that carries the Metal bundle (bundle/). The x86-64 set holds
 # ReimsWlan (wlan/) too, the driver of QEMU's Wi-Fi device reims-wlan, dormant
-# as well and for macOS 26 alone; reims-ctl leaves it out of the image of a VM
-# without that device. Builds on a Mac with Xcode alone: no KDK and nothing
+# as well: a kext for macOS 26 and one for macOS 15; reims-ctl leaves them out
+# of the image of a VM without that device. Builds on a Mac with Xcode alone: no KDK and nothing
 # fetched.
 #
 #   make set [OUT=build/set]
@@ -47,7 +47,7 @@
 #       release of each set (x86-64 11.7.11, arm64 14.6.1) and the newest:
 #       the SDK's headers are the newest release's, and an import an older
 #       release lacks keeps the set off it (Ambrosia refuses the boot); a kext
-#       is checked from its own MinKernel on. The
+#       is checked between its own MinKernel and MaxKernel. The
 #       collections are the guests' own, copied out of a guest, kept local
 #       and never committed (docs/development.md, Testing)
 #   make test   the parts' own tests: kext/, rgfxgate/, wlan/ and bundle/, and on an
