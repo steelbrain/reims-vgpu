@@ -508,8 +508,7 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 | `metallibs` | the Vulkan platform's metallibs and their record, `metallibs.toml`, compiled on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build elsewhere takes them from |
 | `check` | `testkit`, `header --check`, `codes --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--no-cargo` skips the cargo steps, `--lints` runs every step but the tests, and `--tests` the tests alone |
 
-`cargo xtask check` tests with every feature but `reims-vgpu-c/vulkan`, which puts the C API on the
-Vulkan platform, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
+`cargo xtask check` tests with the testkit features, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
 and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`; it adds both to the
 toolchain itself (`rustup target add`), as `rust-toolchain.toml` lists none, so that an install from
 source downloads its own host's standard library alone. Its cargo steps run in the environment it was started in,
@@ -657,9 +656,8 @@ target/dist-vulkan/
 the system frameworks and libraries a static link needs. QEMU links `libreims_vgpu.a`, so the
 library is part of its binary; the C API's tests link the shared library.
 
-The library is built on the Vulkan platform, its only one (architecture 11.3); `--platform vulkan`
-names it for the builds that pass it, and any other platform is refused. `CARGO_TARGET_DIR` moves
-every output, the dist tree included, out of `target`.
+The library is built on the Vulkan platform, its only one (architecture 11.3). `CARGO_TARGET_DIR`
+moves every output, the dist tree included, out of `target`.
 
 #### The link order
 
@@ -700,8 +698,6 @@ Set in `Cargo.toml` (architecture 2.3):
 
 ### Features
 
-- `reims-vgpu/vulkan` and `reims-vgpu-c/vulkan`: they change nothing, as the Vulkan platform is
-  the library's only one, and stay for the builds that name them.
 - `macos-sdl` (`reims-vgpu-window`, forwarded by `reims-vgpu` and `reims-vgpu-c`), on by default:
   SDL3's window on macOS, which `REIMS_VGPU_WINDOW_IMPL=sdl` opens in place of AppKit's. Without it
   the macOS library has no SDL.

@@ -966,8 +966,8 @@ QEMU_BUILDS="$CACHE"
 [[ $CACHE == *[[:space:]:]* ]] && QEMU_BUILDS="$TARGET"
 
 if [[ $SKIP_QEMU == 0 ]]; then
-  say "Building the library (cargo xtask dist --platform vulkan)"
-  (cd "$ROOT" && CARGO_TARGET_DIR="$TARGET" cargo xtask dist --platform vulkan)
+  say "Building the library (cargo xtask dist)"
+  (cd "$ROOT" && CARGO_TARGET_DIR="$TARGET" cargo xtask dist)
   [[ -f "$DIST/lib/pkgconfig/reims-vgpu.pc" ]] || die "cargo xtask dist wrote no $(shown "$DIST/lib/pkgconfig/reims-vgpu.pc")"
   [[ -x "$DIST/bin/$HELPER" ]] || die "cargo xtask dist wrote no $(shown "$DIST/bin/$HELPER")"
 

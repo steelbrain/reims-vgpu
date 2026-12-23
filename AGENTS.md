@@ -188,7 +188,7 @@ The video crates' checks:
   ```sh
   ulimit -c 0
   cargo nextest run --workspace --no-fail-fast \
-    --features reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu/vulkan,reims-vgpu-c/vulkan
+    --features reims-vgpu-vulkan/testkit,reims-vgpu/testkit
   # on the NVIDIA host, the same with --profile nvidia
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^vaapi::/)'   # the VA-API host
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^nvidia::/)'  # the NVIDIA host

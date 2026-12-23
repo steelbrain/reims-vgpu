@@ -670,8 +670,7 @@ docs/api.md is the C API's specification; the header repeats each rule where it 
   `rvg_status_message` describes each.
 - Every call of a host function runs in `ffi::host_call` (6.7).
 - The exports are written over `Plat`: `RtPlatform`, and the testkit's `FakePlatform` in the
-  crate's unit tests, which then run the product's code. The crate's `vulkan` feature changes
-  nothing, and stays for the builds that name it.
+  crate's unit tests, which then run the product's code.
 
 ### 11.2 The header
 
@@ -697,8 +696,7 @@ share/doc/reims-vgpu/                  the license: LICENSE and LICENSES/, as in
 `reims-vgpu.pc` takes its prefix from its own path, so the tree can move. Its `Libs.private` lists
 the frameworks and libraries a static link of the archive needs. A host that reads the package once,
 as meson does at configure, must read it again when it changes (`make qemu` does; lessons.md).
-`CARGO_TARGET_DIR` moves the tree with the rest of the build. `--platform vulkan` names the only
-platform, for the builds that pass it; any other is refused.
+`CARGO_TARGET_DIR` moves the tree with the rest of the build.
 
 On Linux `dist` writes `Libs.private`
 as rustc prints it for the archive. The archive bundles SDL3, which draws the window there (2.2),
@@ -870,8 +868,8 @@ the prebuilt records' checks (the option ROM's and the guest's kext set's), `car
 `clippy -D warnings` over every target, once with every feature and once with the tested features
 without the default ones, `cargo nextest run --workspace --no-fail-fast` (each test in its own
 process, in the order `.config/nextest.toml` sets) with the tested features, and the doc-tests
-(`cargo test --workspace --doc`). The tested features are the testkits' and the `vulkan` features
-of the API and the C API (`TESTED_FEATURES` in `xtask/src/main.rs`), which change nothing (11.1).
+(`cargo test --workspace --doc`). The tested features are the testkits' (`TESTED_FEATURES` in
+`xtask/src/main.rs`).
 On a Mac the check also runs clippy for
 `x86_64-unknown-linux-gnu`, which type-checks every Linux file with SDL left unbuilt. On the Mac
 and on Linux it runs clippy for `x86_64-pc-windows-gnullvm` too, the Windows the library ships for,

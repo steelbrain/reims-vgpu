@@ -24,7 +24,6 @@
 //!
 //! The library is built on the Vulkan platform (architecture 2.2), its only one: natively on
 //! Linux and Windows, and on macOS over Mesa's KosmicKrisp where the distribution ships it.
-//! `--platform vulkan` names it, for the builds that pass it; any other platform is refused.
 
 use std::path::{Path, PathBuf};
 
@@ -78,8 +77,8 @@ pub struct Options {
 }
 
 /// The usage line.
-pub const USAGE: &str = "usage: cargo xtask dist [--platform vulkan] \
-[--profile dev|release|checked] [--release] [--out DIR]";
+pub const USAGE: &str =
+    "usage: cargo xtask dist [--profile dev|release|checked] [--release] [--out DIR]";
 
 /// Parses the arguments. The default is a release build into `<target>/dist-vulkan`
 /// ([`DEFAULT_OUT`]); `--out` wins over it.
@@ -94,14 +93,6 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
                 .ok_or_else(|| format!("{name} needs a value\n{USAGE}"))
         };
         match a.as_str() {
-            "--platform" => match value("--platform")?.as_str() {
-                "vulkan" => {}
-                other => {
-                    return Err(format!(
-                        "--platform {other}: the library builds on vulkan alone\n{USAGE}"
-                    ));
-                }
-            },
             "--profile" => profile = Profile(value("--profile")?),
             "--release" => profile = Profile("release".to_owned()),
             "--out" => out = Some(PathBuf::from(value("--out")?)),
@@ -388,24 +379,9 @@ mod tests {
         assert_eq!(o.out, PathBuf::from("/o"));
         let o = parse_args(&strs(&["--profile", "dev", "--release"]), Path::new("/t")).unwrap();
         assert_eq!(o.profile, Profile("release".into()));
-    }
-
-    /// `--platform vulkan` changes nothing: the tree goes into dist-vulkan unless --out names
-    /// one, whichever comes first
-    #[test]
-    fn parse_args_takes_vulkan_alone() {
-        let o = parse_args(&strs(&["--platform", "vulkan"]), Path::new("/t")).unwrap();
-        assert_eq!(o, parse_args(&[], Path::new("/t")).unwrap());
+        let o = parse_args(&[], Path::new("/t")).unwrap();
+        assert_eq!(o.profile, Profile("release".into()));
         assert_eq!(o.out, PathBuf::from("/t/dist-vulkan"));
-        for args in [
-            ["--platform", "vulkan", "--out", "/o"],
-            ["--out", "/o", "--platform", "vulkan"],
-        ] {
-            let o = parse_args(&strs(&args), Path::new("/t")).unwrap();
-            assert_eq!(o.out, PathBuf::from("/o"));
-        }
-        let metal = parse_args(&strs(&["--platform", "metal"]), Path::new("/t")).unwrap_err();
-        assert!(metal.contains("--platform metal"), "{metal}");
     }
 
     #[test]
@@ -414,10 +390,6 @@ mod tests {
         assert!(unknown.contains("--skin"), "{unknown}");
         let missing = parse_args(&strs(&["--out"]), Path::new("/t")).unwrap_err();
         assert!(missing.contains("--out needs"), "{missing}");
-        let platform = parse_args(&strs(&["--platform", "opengl"]), Path::new("/t")).unwrap_err();
-        assert!(platform.contains("--platform opengl"), "{platform}");
-        let missing = parse_args(&strs(&["--platform"]), Path::new("/t")).unwrap_err();
-        assert!(missing.contains("--platform needs"), "{missing}");
     }
 
     #[test]

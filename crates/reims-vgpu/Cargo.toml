@@ -16,9 +16,6 @@ macos-sdl = ["reims-vgpu-window/macos-sdl"]
 # Tests: the core objects behind the public handles (`core()`), core's testkit, and the video
 # crate's, the delays the host-only harness schedules (`graphics::video_harness`).
 testkit = ["reims-vgpu-vulkan/testkit", "reims-vgpu-video/testkit"]
-# Kept for the builds that name it (`--features vulkan`): the Vulkan platform is the library's only
-# one, everywhere, so the feature changes nothing.
-vulkan = []
 
 [dependencies]
 reims-vgpu-window.workspace = true

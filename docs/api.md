@@ -629,9 +629,7 @@ Everything a host can set that shapes what the library does, beside the guest's 
   which the device's `isFramebufferReadSupported` follows: the host GPU's answer for an arm64
   guest, no for an x86-64 one. Zero is every field's default (section 1): an x86-64 guest.
 - **Cargo features**, for a host that builds the library: `macos-sdl` (on by default) builds
-  SDL3's window into the macOS library ([development.md](development.md)). `vulkan`
-  (`reims-vgpu`, `reims-vgpu-c`) changes nothing: the Vulkan platform is the API's only one, and
-  the feature stays for the builds that name it.
+  SDL3's window into the macOS library ([development.md](development.md)).
 - **The environment.** The library reads these once per process; an unset or unparsable value is
   the default.
 

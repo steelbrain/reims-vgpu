@@ -35,7 +35,7 @@ env:
   # The tests a runner without a GPU runs, for `cargo xtask check` and every nextest run below.
   NEXTEST_PROFILE: ci
   # The features `cargo xtask check` tests with (xtask/src/main.rs, TESTED_FEATURES).
-  TESTED_FEATURES: reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu/vulkan,reims-vgpu-c/vulkan
+  TESTED_FEATURES: reims-vgpu-vulkan/testkit,reims-vgpu/testkit
   # The cargo-nextest the lab runs.
   NEXTEST_VERSION: 0.9.151
   # The cbindgen the committed header is made with (xtask/src/header.rs, CBINDGEN_VERSION).
@@ -168,7 +168,7 @@ jobs:
     env:
       RUSTDOCFLAGS: -D warnings
       # `cargo xtask check`'s CROSS_CHECK_FEATURES: the tested features, with SDL's sources unbuilt.
-      DOC_FEATURES: reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu/vulkan,reims-vgpu-c/vulkan,reims-vgpu-window/sdl-no-link
+      DOC_FEATURES: reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu-window/sdl-no-link
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust

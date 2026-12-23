@@ -18,9 +18,6 @@ default = ["macos-sdl"]
 # SDL3's window on macOS (`reims-vgpu`'s `macos-sdl`), on by default: `--no-default-features`
 # builds the macOS library without SDL, its windows AppKit's alone.
 macos-sdl = ["reims-vgpu/macos-sdl"]
-# Kept for the builds that name it (`--features vulkan`): every handle is made on `RtPlatform`
-# with or without it (`Plat`, `lib.rs`).
-vulkan = ["reims-vgpu/vulkan"]
 
 [dependencies]
 reims-vgpu.workspace = true

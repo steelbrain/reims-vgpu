@@ -50,7 +50,7 @@ node=homelab-mac-mini-2018
 gpu=8086:3e9b
 target=x86_64-pc-windows-gnullvm
 # `cargo xtask check`'s TESTED_FEATURES (xtask/src/main.rs).
-tested_features="reims-vgpu-vulkan/testkit reims-vgpu/testkit reims-vgpu/vulkan reims-vgpu-c/vulkan"
+tested_features="reims-vgpu-vulkan/testkit reims-vgpu/testkit"
 default_packages="reims-vgpu-graphics reims-vgpu-vulkan reims-vgpu-window reims-vgpu reims-vgpu-c reims-vgpu-video"
 
 job=

@@ -50,7 +50,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "dist",
-        about: "the library as a plain library in target/dist-vulkan: libreims_vgpu.a and the shared library, reims_vgpu.h and reims-vgpu.pc; --profile <p>, --out DIR, --platform vulkan (the only platform, kept for the builds that name it)",
+        about: "the library as a plain library in target/dist-vulkan: libreims_vgpu.a and the shared library, reims_vgpu.h and reims-vgpu.pc; --profile <p>, --out DIR",
         run: dist::cmd_dist,
     },
     #[cfg(target_os = "linux")]
@@ -218,11 +218,8 @@ fn make(args: &[&str]) -> Res<bool> {
     Ok(status.success())
 }
 
-/// The features `check` tests with: the testkits, and the `vulkan` features, which change
-/// nothing now that the Vulkan platform is the library's only one, and which the builds that name
-/// them keep. Clippy lints with every feature as well.
-const TESTED_FEATURES: &str =
-    "reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu/vulkan,reims-vgpu-c/vulkan";
+/// The features `check` tests with: the testkits. Clippy lints with every feature as well.
+const TESTED_FEATURES: &str = "reims-vgpu-vulkan/testkit,reims-vgpu/testkit";
 
 /// The Linux the library ships for, which a Mac type-checks.
 const LINUX_TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -233,8 +230,8 @@ const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnullvm";
 /// The features another OS's target is type-checked with ([`LINUX_TARGET`] on a Mac,
 /// [`WINDOWS_TARGET`] off Windows): [`TESTED_FEATURES`], and SDL's sources left unbuilt, as the
 /// host has no C toolchain for that target and nothing links.
-const CROSS_CHECK_FEATURES: &str = "reims-vgpu-vulkan/testkit,reims-vgpu/testkit,\
-    reims-vgpu/vulkan,reims-vgpu-c/vulkan,reims-vgpu-window/sdl-no-link";
+const CROSS_CHECK_FEATURES: &str =
+    "reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu-window/sdl-no-link";
 
 /// The variable jemalloc's build script (`tikv-jemalloc-sys`, the C API's allocator on
 /// [`LINUX_TARGET`]) reads for that target as a library to link in place of the one it builds. A
