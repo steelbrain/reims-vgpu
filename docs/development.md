@@ -402,6 +402,14 @@ script, so a system installed before it keeps its passwords until its owner runs
 sway's headless backend, from the packages the release built, and checks each of these, with a
 picture of each step.
 
+### The disk Reims OS needs
+
+The installer's welcome page requires a disk of 32 GiB (`reimsos-welcome.conf`): the system takes
+about 13 GiB, 4 of them its boot partition's, and its updates and their snapshots need room.
+Calamares counts every disk that is connected, the one it runs from included. Where no other disk
+has 100 GiB, `reimsos-live-disk` says in a bar over the installer that a macOS VM needs 40 GiB
+more.
+
 ### Reims OS beside another Linux
 
 A disk's systems share its EFI system partition, and those that start with Limine share its
