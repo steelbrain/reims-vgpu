@@ -495,7 +495,11 @@ Past the deadline, that picture fails as a malfunction
 once the same way. NVDEC's and NVENC's handles are kept until the GPU is
 done with the work, and destroyed then; a call on a call thread that has
 not returned is left to return there, and nothing it holds is used,
-unmapped, freed or destroyed until it has.
+unmapped, freed or destroyed until it has. Once the GPU is found done with
+a decoder's late work, the session makes another decoder at the stream's
+next picture that may start afresh: H.264's IDR picture, HEVC's IRAP
+picture, VP9's key frame, AV1's shown key frame (`Accelerator::renew`,
+`src/codec`). Until then each picture fails as above.
 
 ## Tests
 

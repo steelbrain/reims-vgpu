@@ -343,6 +343,10 @@ impl Accelerator for VaVp9 {
         Ok(())
     }
 
+    fn renew(&mut self) -> bool {
+        self.session.take_if(|s| s.pool.late_work_done()).is_some()
+    }
+
     fn new_picture(&mut self) -> Result<Surface, Error> {
         self.session()?.pool.get()
     }

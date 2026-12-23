@@ -106,6 +106,14 @@ pub trait Accelerator {
     /// what the frames need.
     fn configure(&mut self, sps: &Sps, dpb_frames: usize) -> Result<(), Self::Error>;
 
+    /// Lets go of a decoder that takes no more pictures, as one's work ran
+    /// past its deadline, once the hardware is done with that work, and
+    /// answers whether it did. Asked at a picture that may start afresh, an
+    /// IDR picture here, which is then configured for as the stream's first.
+    fn renew(&mut self) -> bool {
+        false
+    }
+
     /// Storage for a new picture, which a later picture may predict from
     /// as `role` says: a reference picture where its `nal_ref_idc` is not
     /// 0 (fields, which alone could pair a reference with a non-reference
@@ -343,6 +351,9 @@ impl<A: Accelerator> Decoder<A> {
         idr: bool,
         outputs: &mut Vec<Output<A::Picture>>,
     ) -> Result<(), A::Error> {
+        if idr && self.accelerator.renew() {
+            self.active = None;
+        }
         if let Some(active) = &self.active {
             if Arc::ptr_eq(active, sps) || **active == **sps {
                 return Ok(());

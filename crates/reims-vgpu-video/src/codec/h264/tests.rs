@@ -316,6 +316,8 @@ struct Recorder {
     concealed: Vec<(u32, u32)>,
     /// Each picture's role, as it was asked for.
     roles: Vec<PictureRole>,
+    /// Whether its decoder's late work is done, and the decoder not renewed since.
+    late_work_done: bool,
 }
 
 impl Accelerator for Recorder {
@@ -325,6 +327,10 @@ impl Accelerator for Recorder {
     fn configure(&mut self, _sps: &sps::Sps, _dpb_frames: usize) -> Result<(), Error> {
         self.configured += 1;
         Ok(())
+    }
+
+    fn renew(&mut self) -> bool {
+        std::mem::take(&mut self.late_work_done)
     }
 
     fn new_picture(&mut self, role: PictureRole) -> Result<u32, Error> {
@@ -446,6 +452,31 @@ fn b_frames_come_out_in_display_order_and_predict_from_both_sides() -> Result<()
     // B2, the third picture: list 0 is I0, list 1 is P6.
     assert_eq!(rec[2].picture, 2);
     assert_eq!(rec[2].lists, [vec![Some(0)], vec![Some(1)]]);
+    Ok(())
+}
+
+/// A decoder whose late work is done is made again at the next IDR picture, not before, and that
+/// picture and those after it predict from none before it.
+#[test]
+fn a_decoder_whose_late_work_is_done_is_made_again_at_the_next_idr_picture() -> Result<(), Error> {
+    let spec = SpsSpec::default();
+    let mut d = decoder(OutputOrder::Decode);
+    run(&mut d, &spec, &[idr(), p(1, 2)])?;
+    d.accelerator_mut().late_work_done = true;
+    d.decode(&sample(&[slice(&p(2, 4), &spec)]), 2)?;
+    assert_eq!(d.accelerator().configured, 1, "at a P picture");
+    for (id, s) in [idr(), p(1, 2)].iter().enumerate() {
+        d.decode(&sample(&[slice(s, &spec)]), 3 + id as u64)?;
+    }
+    let rec = d.accelerator();
+    assert_eq!(rec.configured, 2, "at the IDR picture");
+    let references = |n: usize| -> Vec<u32> {
+        (rec.submitted[n].references.iter())
+            .map(|&(picture, ..)| picture)
+            .collect()
+    };
+    assert_eq!(references(3), [0; 0]);
+    assert_eq!(references(4), [3]);
     Ok(())
 }
 

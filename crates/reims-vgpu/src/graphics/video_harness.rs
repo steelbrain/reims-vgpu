@@ -170,6 +170,14 @@ impl Stream {
         self
     }
 
+    /// The stream's first `n` samples, then the stream whole from its key frame.
+    pub(super) fn behind_its_first(mut self, n: usize) -> Stream {
+        let (samples, md5s) = (self.samples[..n].to_vec(), self.md5s[..n].to_vec());
+        self.samples.splice(0..0, samples);
+        self.md5s.splice(0..0, md5s);
+        self
+    }
+
     /// The same stream, its pictures `picture`'s, as a fake arm lands them: their MD5s.
     pub(super) fn with_pictures(mut self, picture: impl Fn(u64) -> Picture) -> Stream {
         self.md5s = (0..self.samples.len() as u64)

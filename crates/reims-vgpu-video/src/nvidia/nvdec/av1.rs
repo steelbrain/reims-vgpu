@@ -87,6 +87,10 @@ impl Accelerator for NvdecAv1 {
         Ok(())
     }
 
+    fn renew(&mut self) -> bool {
+        self.decoder.take_if(|d| d.late_work_done()).is_some()
+    }
+
     fn new_picture(&mut self, header: &FrameHeader) -> Result<Av1Picture, Error> {
         let decoder = active(self.decoder.as_ref())?;
         // Mapped at the frame's size, rounded up to even sides.

@@ -521,6 +521,8 @@ pub(crate) struct Recording {
     /// derived values.
     pub(crate) frames: Vec<Recorded>,
     pub(crate) fail_next: bool,
+    /// Whether its decoder's late work is done, and the decoder not renewed since.
+    late_work_done: bool,
 }
 
 impl Accelerator for Recording {
@@ -530,6 +532,10 @@ impl Accelerator for Recording {
     fn configure(&mut self, format: &Format) -> Result<(), Error> {
         self.configured.push(*format);
         Ok(())
+    }
+
+    fn renew(&mut self) -> bool {
+        std::mem::take(&mut self.late_work_done)
     }
 
     fn new_picture(&mut self) -> Result<u32, Error> {
@@ -1143,6 +1149,31 @@ fn an_inter_frame_whose_reference_has_another_chroma_format_is_refused() {
         Some(Error::BadReference)
     );
     assert_eq!(decoder.accelerator().frames.len(), decoded);
+}
+
+/// A decoder whose late work is done is made again at the next key frame, not before, and no slot
+/// holds a frame of the old one's after it, though the key frame fails.
+#[test]
+fn a_decoder_whose_late_work_is_done_is_made_again_at_the_next_key_frame() {
+    let mut decoder = Decoder::new(Recording::default());
+    let (key, inter) = (FrameSpec::key(64, 64), FrameSpec::inter(64, 64));
+    decoder.decode(&key.write(), 0).unwrap();
+    decoder.accelerator_mut().late_work_done = true;
+    decoder.decode(&inter.write(), 1).unwrap();
+    assert_eq!(
+        decoder.accelerator().configured.len(),
+        1,
+        "at an inter frame"
+    );
+    decoder.accelerator_mut().fail_next = true;
+    assert!(decoder.decode(&key.write(), 2).is_err());
+    assert_eq!(decoder.accelerator().configured.len(), 2, "at a key frame");
+    assert!(matches!(
+        decoder.decode(&inter.write(), 3),
+        Err(Error::MissingReference)
+    ));
+    assert_eq!(decoder.decode(&key.write(), 4).unwrap().len(), 1);
+    assert_eq!(decoder.decode(&inter.write(), 5).unwrap().len(), 1);
 }
 
 #[test]

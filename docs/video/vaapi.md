@@ -950,7 +950,10 @@ waits"):
   (`src/vaapi/va/encoder/accelerator.rs`).
 
 An answer that is an error keeps the work, and a GPU that never finishes
-keeps it until the process ends.
+keeps it until the process ends. Once the GPU is found done with a stalled
+pool's work, the decoder makes another context and pool at the stream's
+next picture that may start afresh, as NVDEC's does ([nvidia.md](nvidia.md),
+"Waiting for the GPU"); an encoder makes none.
 
 **What the waits answer**, measured on the RX 7900 XTX and the Radeon 780M
 (radeonsi, Mesa 26.2.4, libva 2.24.1, 2026-10-25), the questions asked

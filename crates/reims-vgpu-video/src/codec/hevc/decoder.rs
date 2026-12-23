@@ -114,6 +114,13 @@ pub trait Accelerator {
     /// sequence's SPS changes what the pictures need.
     fn configure(&mut self, sps: &Sps, dpb_size: usize) -> Result<(), Self::Error>;
 
+    /// Lets go of a decoder whose late work the hardware is done with, as
+    /// H.264's does ([`crate::codec::h264::Accelerator::renew`]): asked at
+    /// an IRAP picture, which then starts a coded video sequence.
+    fn renew(&mut self) -> bool {
+        false
+    }
+
     /// Storage for a new picture, which a later picture may predict from
     /// as `role` says: all but a sub-layer non-reference picture of the
     /// SPS's highest sub-layer may be a reference.
@@ -439,6 +446,10 @@ impl<A: Accelerator> Decoder<A> {
             // afresh, so no picture after it predicts from this one, which
             // is not decoded.
             return Err(Error::Unrecovered.into());
+        }
+        if irap && self.accelerator.renew() {
+            self.active = None;
+            self.damaged = true;
         }
         // NoRaslOutputFlag (8.1.3). HandleCraAsBlaFlag is 1 for a CRA
         // picture after a failure: Apple's decoder skips its RASL

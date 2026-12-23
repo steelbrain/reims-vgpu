@@ -336,6 +336,44 @@ fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind_on_nvde
     a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind(Arm::Nvidia);
 }
 
+/// A session on `arm` whose first picture's work, at `point`, is answered done 6 s after it began,
+/// past the device's 5 s wait (`DEVICE_WAIT`), its decoder stopped: that picture and the inter
+/// frame after it fail, and from the stream's next key frame on each picture lands as `vpxdec`
+/// decodes it, on a decoder made again once the late work was done. Every rule is kept.
+fn a_session_whose_late_work_is_done_starts_again_at_a_key_frame(arm: Arm, point: Point) {
+    let stream = Stream::vp9_profile_0().behind_its_first(2);
+    let schedule = Schedule::new().with(point, 0, Duration::from_secs(6));
+    let played = played_of(arm, &stream, 0, Some(6), schedule);
+    played.assert_kept();
+    assert_eq!(played.frames.len(), 6, "{}", played.report());
+    for frame in &played.frames[..2] {
+        assert!(
+            frame.emitted.is_some_and(|status| status != 0),
+            "the late picture and the one after it fail: {}",
+            played.report()
+        );
+    }
+    for frame in &played.frames[2..] {
+        assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
+    }
+}
+
+/// [`a_session_whose_late_work_is_done_starts_again_at_a_key_frame`] on VA-API, its decode late,
+/// the runs behind it holding its answer until both are done.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_session_whose_late_work_is_done_starts_again_at_a_key_frame_on_va_api() {
+    a_session_whose_late_work_is_done_starts_again_at_a_key_frame(Arm::VaApi, Point::DecodeWait);
+}
+
+/// [`a_session_whose_late_work_is_done_starts_again_at_a_key_frame`] on NVDEC, its copies late,
+/// which hold its answer until they are done.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_session_whose_late_work_is_done_starts_again_at_a_key_frame_on_nvdec() {
+    a_session_whose_late_work_is_done_starts_again_at_a_key_frame(Arm::Nvidia, Point::WriteWait);
+}
+
 /// A session that starts past the stream's key frame on `arm`, as a guest's second session of a
 /// stream may: each frame before the key frame, which predicts from frames the session never
 /// decoded, is told the guest as `kVTVideoDecoderReferenceMissingErr`, flagged dropped, with no

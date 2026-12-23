@@ -103,7 +103,9 @@
 //! and so does every later call on the decoder; the picture's surface, the
 //! mapped frame, the decoder's handle and the memory its copies write
 //! (the staging memory, or the guest's buffer, its registration and its
-//! hold) are kept until the GPU is done ([`UnfinishedPicture`]).
+//! hold) are kept until the GPU is done ([`UnfinishedPicture`]). Once it is,
+//! the session makes another decoder at the stream's next picture that may
+//! start afresh ([`Decoder::late_work_done`]).
 //!
 //! The copies into pageable staging memory, where `cuMemHostAlloc` gives
 //! no page-locked memory, return only once the GPU is done: a
@@ -250,6 +252,8 @@ struct Inner {
     /// Set once a picture's work was not done by its deadline: every later
     /// call fails at once.
     stalled: AtomicBool,
+    /// Set once the GPU was found done with that work.
+    late_work_done: AtomicBool,
     /// The thread the copies into pageable memory are made on (module
     /// docs), started with the first; `None` inside where none starts, and
     /// those calls are made on the caller's thread.
@@ -750,6 +754,7 @@ impl Decoder {
                 staging: Mutex::new(Staging::None),
                 stream: ManuallyDrop::new(stream),
                 stalled: AtomicBool::new(false),
+                late_work_done: AtomicBool::new(false),
                 caller: OnceLock::new(),
                 #[cfg(test)]
                 in_flight: AtomicBool::new(false),
@@ -762,6 +767,12 @@ impl Decoder {
     /// surfaces', which are a kept decoder's where it took one.
     pub(crate) fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Whether a picture's work ran past its deadline and the GPU was since found done with it: the
+    /// decoder takes no picture again, but its session may make another.
+    pub(crate) fn late_work_done(&self) -> bool {
+        self.inner.late_work_done.load(Ordering::Acquire)
     }
 
     /// A free surface for a new picture of the asked size.
@@ -1592,11 +1603,15 @@ impl Unfinished for UnfinishedPicture {
         let Ok(_current) = inner.gpu.push() else {
             return false;
         };
-        match self.waiting {
+        let done = match self.waiting {
             Waiting::Decode => decode_status(inner, self.index)
                 .is_some_and(|status| status != ffi::cuvidDecodeStatus_InProgress),
             Waiting::Stream | Waiting::Copies(_) => inner.stream().is_done().unwrap_or(false),
+        };
+        if done {
+            inner.late_work_done.store(true, Ordering::Release);
         }
+        done
     }
 
     /// `false` where nothing the work can still write is the caller's:

@@ -142,6 +142,8 @@ pub(crate) struct Recorder {
     pub(crate) configured: Vec<SequenceHeader>,
     pub(crate) frames: Vec<Recorded>,
     next: u32,
+    /// Whether its decoder's late work is done, and the decoder not renewed since.
+    late_work_done: bool,
 }
 
 impl Recorder {
@@ -151,6 +153,7 @@ impl Recorder {
             configured: Vec::new(),
             frames: Vec::new(),
             next: 0,
+            late_work_done: false,
         }
     }
 }
@@ -203,6 +206,10 @@ impl Accelerator for Recorder {
     fn configure(&mut self, sequence: &SequenceHeader) -> Result<(), Error> {
         self.configured.push(sequence.clone());
         Ok(())
+    }
+
+    fn renew(&mut self) -> bool {
+        std::mem::take(&mut self.late_work_done)
     }
 
     fn new_picture(&mut self, _header: &FrameHeader) -> Result<u32, Error> {
@@ -451,6 +458,24 @@ fn decoding_started_after_a_key_frame_resumes_at_the_next_key_frame() {
             assert_eq!(outputs.len(), 1);
             assert_eq!(outputs[0].frame_type, FrameType::Key);
         }
+    }
+}
+
+/// A decoder whose late work is done is made again at the next key frame, not before.
+#[test]
+fn a_decoder_whose_late_work_is_done_is_made_again_at_the_next_key_frame() {
+    let samples = samples(stream("svt-main8").ivf);
+    let mut decoder = Decoder::new(Recorder::new(LIMITS), LIMITS);
+    assert!(decoder.decode(samples[0], 0).is_ok());
+    decoder.accelerator_mut().late_work_done = true;
+    for (n, sample) in samples.iter().enumerate().skip(1) {
+        assert!(decoder.decode(sample, n as u64).is_ok(), "sample {n}");
+        let made = if n < 16 { 1 } else { 2 };
+        assert_eq!(
+            decoder.accelerator().configured.len(),
+            made,
+            "after sample {n}"
+        );
     }
 }
 

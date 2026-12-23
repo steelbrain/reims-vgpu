@@ -442,6 +442,10 @@ impl Accelerator for VaHevc {
         Ok(())
     }
 
+    fn renew(&mut self) -> bool {
+        self.session.take_if(|s| s.pool.late_work_done()).is_some()
+    }
+
     /// The decode's target where it was handed one of the picture's shape for a picture of
     /// `role`, else a surface of the pool.
     fn new_picture(&mut self, role: PictureRole) -> Result<Surface, Error> {

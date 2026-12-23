@@ -243,6 +243,10 @@ impl Accelerator for VaAv1 {
         Ok(())
     }
 
+    fn renew(&mut self) -> bool {
+        self.session.take_if(|s| s.pool.late_work_done()).is_some()
+    }
+
     fn new_picture(&mut self, header: &FrameHeader) -> Result<Picture, Error> {
         let pool = &self.session()?.pool;
         let reference = Arc::new(pool.get()?);

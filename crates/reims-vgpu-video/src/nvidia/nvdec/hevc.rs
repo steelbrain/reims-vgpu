@@ -96,6 +96,10 @@ impl Accelerator for NvdecHevc {
         Ok(())
     }
 
+    fn renew(&mut self) -> bool {
+        self.decoder.take_if(|d| d.late_work_done()).is_some()
+    }
+
     fn new_picture(&mut self, _role: PictureRole) -> Result<Picture, Error> {
         self.decoder()?.picture()
     }

@@ -735,6 +735,8 @@ struct Recorder {
     next: u32,
     /// Each picture's role, as it was asked for.
     roles: Vec<PictureRole>,
+    /// Whether its decoder's late work is done, and the decoder not renewed since.
+    late_work_done: bool,
 }
 
 impl Accelerator for Recorder {
@@ -749,6 +751,10 @@ impl Accelerator for Recorder {
             dpb_size,
         ));
         Ok(())
+    }
+
+    fn renew(&mut self) -> bool {
+        std::mem::take(&mut self.late_work_done)
     }
 
     fn new_picture(&mut self, role: PictureRole) -> Result<u32, Error> {
@@ -1055,6 +1061,38 @@ fn a_jump_onto_a_cra_picture_skips_its_rasl_pictures_alone() -> Result<(), Error
         one(nal_type::RASL_N, 0, 46, 4),
     ];
     assert_eq!(run(&mut d, &next)?, [48, 46]);
+    Ok(())
+}
+
+/// A decoder whose late work is done is made again at the next IRAP picture, not before: a CRA
+/// picture, whose RASL pictures, which predict from the old decoder's, are skipped.
+#[test]
+fn a_decoder_whose_late_work_is_done_is_made_again_at_the_next_cra_picture() -> Result<(), Error> {
+    let spec = SpsSpec {
+        sets: vec![
+            Set::Explicit(vec![], vec![]),                   // 0: none
+            Set::Explicit(vec![(1, true)], vec![]),          // 1: -2
+            Set::Explicit(vec![(1, true)], vec![(1, true)]), // 2: -2, +2
+        ],
+        ..SpsSpec::default()
+    };
+    let one = |unit_type, slice_type, poc, set| {
+        sample(&[picture(&spec, unit_type, slice_type, poc, set)])
+    };
+    let mut first = vec![sps(&spec), pps(&PpsSpec::default())];
+    first.push(picture(&spec, nal_type::CRA_NUT, 2, 10, 0));
+    let mut d = decoder();
+    run(&mut d, &[sample(&first)])?;
+    d.accelerator_mut().late_work_done = true;
+    run(&mut d, &[one(nal_type::TRAIL_R, 1, 12, 1)])?;
+    assert_eq!(d.accelerator().configured.len(), 1, "at a P picture");
+    let after = [
+        one(nal_type::CRA_NUT, 2, 16, 0),
+        one(nal_type::RASL_N, 0, 14, 2),
+        one(nal_type::TRAIL_R, 1, 18, 1),
+    ];
+    assert_eq!(run(&mut d, &after)?, [16, 18], "the RASL picture skipped");
+    assert_eq!(d.accelerator().configured.len(), 2, "at the CRA picture");
     Ok(())
 }
 

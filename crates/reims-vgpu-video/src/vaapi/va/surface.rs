@@ -18,7 +18,9 @@
 //! fails at once, and the pool, with its surfaces, its staged copy back's
 //! memory and the decoder's context once the decoder lets it go
 //! ([`end_context`]), is kept until the GPU is done with every one of its
-//! surfaces.
+//! surfaces. Once it is, the decoder makes another context and pool at the
+//! stream's next picture that may start afresh
+//! ([`SurfacePool::late_work_done`]).
 //!
 //! On Windows a pool's surfaces are Direct3D 12 textures of ours that the
 //! driver takes as their resources (`shared_surfaces`, `super::d3d12`), so
@@ -26,6 +28,7 @@
 //! device makes no such texture or the driver takes none, they are the
 //! driver's own, as on Linux.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -223,6 +226,8 @@ struct PoolInner {
     /// The work the GPU did not finish by its deadline, once it has not
     /// (module docs).
     stalled: OnceLock<String>,
+    /// Set once the GPU was found done with the stalled pool's work.
+    late_work_done: AtomicBool,
     /// Each surface's export as dma-bufs, made at its first frame asked
     /// so ([`Surface::export`]) and kept while the pool lives.
     exports: Mutex<Vec<(ffi::VASurfaceID, Arc<SurfaceExport>)>>,
@@ -333,6 +338,7 @@ impl SurfacePool {
             copy_image: Mutex::new(None),
             processing: Mutex::new(None),
             stalled: OnceLock::new(),
+            late_work_done: AtomicBool::new(false),
             exports: Mutex::new(Vec::new()),
             #[cfg(windows)]
             textures: Mutex::new(Vec::new()),
@@ -410,6 +416,12 @@ impl SurfacePool {
             format: TargetFormat::of(self.inner.format)?,
             coded: (self.inner.width, self.inner.height),
         })
+    }
+
+    /// Whether the pool stalled and the GPU was since found done with what it held: no picture
+    /// comes from it again, but its decoder may make another.
+    pub(crate) fn late_work_done(&self) -> bool {
+        self.inner.late_work_done.load(Ordering::Acquire)
     }
 
     /// Whether the pool is stalled (module docs).
@@ -1140,7 +1152,13 @@ impl Unfinished for Kept {
         if self.delay.holds() {
             return false;
         }
-        (self.pools.iter()).all(|pool| wait::all_done(&pool.display, &pool.works()))
+        let done = (self.pools.iter()).all(|pool| wait::all_done(&pool.display, &pool.works()));
+        if done {
+            for pool in &self.pools {
+                pool.late_work_done.store(true, Ordering::Release);
+            }
+        }
+        done
     }
 
     /// `false`: what the pools' work can still write is the pools' own surfaces

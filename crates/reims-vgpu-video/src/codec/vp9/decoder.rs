@@ -70,6 +70,13 @@ pub trait Accelerator {
     /// before stay referenced by the slots that hold them.
     fn configure(&mut self, format: &Format) -> Result<(), Self::Error>;
 
+    /// Lets go of a decoder whose late work the hardware is done with, as
+    /// H.264's does ([`crate::codec::h264::Accelerator::renew`]): asked at a
+    /// key frame, before which every slot is emptied then.
+    fn renew(&mut self) -> bool {
+        false
+    }
+
     /// Storage for the frame about to decode, of the configured format.
     fn new_picture(&mut self) -> Result<Self::Picture, Self::Error>;
 
@@ -197,6 +204,10 @@ impl<A: Accelerator> Decoder<A> {
         let format = check_frame(&header)?;
         if !header.is_intra() {
             self.check_references(&header)?;
+        }
+        if header.key_frame && self.accelerator.renew() {
+            self.active = None;
+            self.slots = Default::default();
         }
         if self.active != Some(format) {
             self.active = None;

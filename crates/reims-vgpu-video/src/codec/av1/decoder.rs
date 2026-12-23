@@ -96,6 +96,13 @@ pub trait Accelerator {
     /// first frame of a new sequence header.
     fn configure(&mut self, sequence: &SequenceHeader) -> Result<(), Self::Error>;
 
+    /// Lets go of a decoder whose late work the hardware is done with, as H.264's does
+    /// ([`crate::codec::h264::Accelerator::renew`]): asked at a shown key frame, which empties
+    /// every slot.
+    fn renew(&mut self) -> bool {
+        false
+    }
+
     /// Storage for the frame `header` starts.
     fn new_picture(&mut self, header: &FrameHeader) -> Result<Self::Picture, Self::Error>;
 
@@ -478,6 +485,9 @@ impl<A: Accelerator> Decoder<A> {
         let header = frame.header;
         let active = self.active.as_mut().ok_or(Error::NoSequenceHeader)?;
         let sequence = Arc::clone(&active.header);
+        if header.frame_type == FrameType::Key && header.show_frame && self.accelerator.renew() {
+            active.configured = false;
+        }
         if !active.configured {
             self.accelerator.configure(&sequence)?;
             active.configured = true;

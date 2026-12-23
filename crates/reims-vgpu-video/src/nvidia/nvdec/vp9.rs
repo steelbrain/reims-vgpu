@@ -132,6 +132,10 @@ impl Accelerator for NvdecVp9 {
         Ok(())
     }
 
+    fn renew(&mut self) -> bool {
+        self.decoder.take_if(|(d, _)| d.late_work_done()).is_some()
+    }
+
     /// A surface of the decoder's for a frame of the configured size, mapped
     /// at that size.
     fn new_picture(&mut self) -> Result<Picture, Error> {

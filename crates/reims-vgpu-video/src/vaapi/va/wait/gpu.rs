@@ -215,7 +215,9 @@ impl Run {
 
 /// A decode still running at its deadline fails as stalled; the frame's
 /// pool fails each later wait, and each surface asked of it, at once, and
-/// the pool, then the decoder's context, are kept until the GPU is done.
+/// the pool, then the decoder's context, are kept until the GPU is done. A
+/// try whose decode is found done before the next one, an IDR picture's,
+/// which then makes another decoder, is made again.
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_decode_still_running_at_its_deadline_is_kept_until_it_is_done() {
@@ -239,6 +241,9 @@ fn a_decode_still_running_at_its_deadline_is_kept_until_it_is_done() {
         let again = frames[0].sync();
         let later = decoder.decode(&samples[0], 1);
         assert!(stalled(&again), "{again:?}");
+        if later.is_ok() {
+            continue;
+        }
         assert!(stalled(&later), "{:?}", later.map(|f| f.len()));
         assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(5));
         drop(frames);
