@@ -33,6 +33,11 @@
 //! GPU ([`names_drivers`]). A GPU the library cannot use, which the list does not tell, is passed
 //! over for another only where every driver is loaded, so a start on which the library opened none
 //! runs once more so (`crate::runtime::every_driver_after`).
+//! A window on a desktop another vendor's GPU draws presents from the pick too, and the window
+//! system carries each image across. Measured with the pick's driver alone: an RTX 3090's window
+//! under a Wayland compositor on a Radeon 780M (docs/graphics-kext/design.md, 2026-11-14). Read
+//! from the library's code and not run: X11 there, and a Mesa GPU's window on an NVIDIA GPU's
+//! desktop.
 //! **Measured** from the lab's logs (2026-12-22): on a host with an Iris Xe and NVIDIA's driver
 //! installed with no such GPU, the library's list of devices took 0.00 to 0.02 s with Intel's
 //! manifest alone (33 starts) and 1.49 to 2.46 s with every driver (19 starts).

@@ -453,8 +453,9 @@ pub fn stop_reason(log: &str) -> Option<String> {
 /// stop's power off), a signal (`host-signal`, 4, with the line QEMU writes of it), its guest's
 /// panic (8) or an error of the host's (1); and where the run's command asked for the trace and
 /// QEMU traced no ask, that QEMU ended without one, as it does when it is killed or crashes.
-/// None where the run's command did not ask for the trace (a start of an earlier reims-ctl), and
-/// where the log holds no run.
+/// None where the run's command did not ask for the trace (a start of an earlier reims-ctl),
+/// where the log holds no run, and where its start runs QEMU once more ([`AGAIN`]): that start
+/// goes on.
 pub fn stopped(log: &str) -> Option<Stopped> {
     if let Some(fatal) = fatal_line(log) {
         return Some(Stopped {
@@ -463,6 +464,10 @@ pub fn stopped(log: &str) -> Option<Stopped> {
         });
     }
     let (command, run) = last_run(log);
+    let again = |l: &&str| l.starts_with("reims-ctl: ") && l.contains(AGAIN);
+    if run.last().is_some_and(again) {
+        return None;
+    }
     let traced = command
         .iter()
         .rev()
@@ -2516,14 +2521,12 @@ fn run_qemu(
             CameUp::Exited => {
                 let log = said_last(&vm.qemu_log(), 15);
                 if let Some(every) = every_driver_after(&log, ctx.gpu_driver.as_deref(), &inv) {
-                    let line = "the VM's GPU is not one the graphics library can use: starting \
-                                it once more with every Vulkan driver loaded, so that it can \
-                                take another GPU";
-                    progress(line);
-                    let log = std::fs::OpenOptions::new().append(true).open(vm.qemu_log());
-                    if let Ok(mut log) = log {
-                        let _ = writeln!(log, "reims-ctl: {line}");
-                    }
+                    let line = format!(
+                        "the VM's GPU is not one the graphics library can use: {AGAIN} with every \
+                         Vulkan driver loaded, so that it can take another GPU"
+                    );
+                    progress(&line);
+                    log_again(vm, &line);
                     inv = every;
                     last_ended()?;
                     continue 'start;
@@ -2532,17 +2535,11 @@ fn run_qemu(
                 let how = ram_refused(&log, vm.config.profile, host);
                 if let Some(wait) = retry_after(how, tries) {
                     let line = format!(
-                        "Windows did not give the VM its RAM: starting it once more in {} s",
+                        "Windows did not give the VM its RAM: {AGAIN} in {} s",
                         wait.as_secs()
                     );
                     progress(&line);
-                    let log = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(vm.qemu_log());
-                    if let Ok(mut log) = log {
-                        let _ = writeln!(log, "reims-ctl: {line}");
-                    }
+                    log_again(vm, &line);
                     std::thread::sleep(wait);
                     continue 'start;
                 }
@@ -2868,6 +2865,22 @@ fn came_up(
     }
 }
 
+/// What a start says as it runs QEMU once more, after a try that ended, in the line it writes to
+/// QEMU's log ([`log_again`]).
+const AGAIN: &str = "starting it once more";
+
+/// Writes `line`, which holds [`AGAIN`], into `vm`'s QEMU log after the try that ended, so that
+/// what reads the log sees one start that goes on, not a QEMU that crashed ([`stopped`]).
+fn log_again(vm: &Vm, line: &str) {
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(vm.qemu_log());
+    if let Ok(mut log) = log {
+        let _ = writeln!(log, "reims-ctl: {line}");
+    }
+}
+
 /// `inv`, a start's command that loads the Vulkan driver `own` alone ([`Ctx::gpu_driver`]), with
 /// every driver loaded, where `log`, the tail of QEMU's log of that start, shows the library opened
 /// no GPU: the VM's GPU does not meet what the library asks of one, which reims-ctl cannot tell, and
@@ -2886,9 +2899,10 @@ pub fn every_driver_after(log: &str, own: Option<&Path>, inv: &Invocation) -> Op
     Some(every)
 }
 
-/// The code of the line the library writes on stderr where it opens no GPU: no device the loader
-/// lists meets what it asks of one (reims-vgpu's docs/degradation-codes.md).
-const NO_GPU_OPENED: &str = "(rt-refused-no-device)";
+/// The code in the line the library writes on stderr where it opens no GPU: no device the loader
+/// lists meets what it asks of one. It is the library's name, in its register of codes
+/// (docs/degradation-codes.md), which a test here and one of xtask's hold it to.
+const NO_GPU_OPENED: &str = "rt-refused-no-device";
 
 /// How long a start waits before it runs QEMU once more, after its `tries`th try ended `how`
 /// ([`ram_refused`]): [`COMMIT_RETRY`] after a first try Windows refused the VM's RAM
@@ -4621,6 +4635,12 @@ mod tests {
         assert!(every_driver_after(log, Some(own), &users).is_none());
         let other = "qemu-system-x86_64: -device reims-graphics-pci: no memory";
         assert!(every_driver_after(other, Some(own), &limited).is_none());
+
+        // The code is the library's, by its register, which `cargo xtask codes --check` holds to
+        // its sources: a start would wait for a name the library no longer writes.
+        let register = include_str!("../../../docs/degradation-codes.md");
+        let row = format!("| `{NO_GPU_OPENED}` |");
+        assert!(register.lines().any(|l| l.starts_with(&row)), "{row}");
     }
 
     /// A start's QEMU ended for want of memory for the VM's RAM where it takes all of it as it
@@ -5385,6 +5405,13 @@ mod tests {
             run(traced, "")
         );
         assert_eq!(stop_reason(&twice).as_deref(), Some(killed));
+        // Between a start's two tries: the start goes on, with no word of a crash.
+        for line in [
+            "the VM's GPU is not one the graphics library can use: starting it once more with",
+            "Windows did not give the VM its RAM: starting it once more in 10 s",
+        ] {
+            assert_eq!(why(&format!("an error\nreims-ctl: {line}\n")), None);
+        }
         // Whether QEMU exited, writing the library's counts at its exit.
         let exited = |lines: &str| stopped(&run(traced, lines)).map(|s| s.exited);
         assert_eq!(

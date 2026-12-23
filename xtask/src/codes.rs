@@ -3053,4 +3053,20 @@ fn count(k: Kind) {
         let values: Vec<&str> = strings.values().map(String::as_str).collect();
         assert_eq!(values, ["x-y", "z"]);
     }
+
+    /// reims-ctl starts a VM once more by a code of the library's in QEMU's log, by its name
+    /// (`NO_GPU_OPENED`): the register has that code, so a code renamed on either side alone fails
+    /// here, in the library's own checks, which do not run reims-ctl's tests.
+    #[test]
+    fn the_code_reims_ctl_reads_is_in_the_register() {
+        let root = repo_root();
+        let ctl = read(&root.join("crates/reims-ctl/src/runtime.rs")).unwrap();
+        let code = (ctl.split_once("const NO_GPU_OPENED: &str = \""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(code, _)| code)
+            .expect("reims-ctl's NO_GPU_OPENED");
+        let register = read(&root.join(REGISTER)).unwrap();
+        let row = format!("| `{code}` |");
+        assert!(register.lines().any(|l| l.starts_with(&row)), "{row}");
+    }
 }
