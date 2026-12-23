@@ -472,6 +472,9 @@ less, the start says how much it needs and goes on without copying. A disk with 
 as it is, since the copy would lose them, and the start tells you that too. We haven't run this
 on a Windows host yet.
 
+An Apple silicon (arm64) VM's disk file never gives back the space macOS frees, neither while the
+VM runs nor at a start: it keeps all the space macOS has ever written to.
+
 ## VMs made before NVMe became the default move their disk to NVMe
 
 New Intel Mac VMs have their disk on NVMe. In our tests it did small random reads 1.7 to 2.9
@@ -649,6 +652,10 @@ under Wayland, the guest also learns when a swipe begins and ends, so pages stre
 and spring back, and they coast on when you lift your fingers. On X11 the VM's window doesn't learn
 when your fingers lift, so scrolling stops with them. Windows coasts by itself, but the guest sees
 that as more scrolling. On both, pages stop at their edge.
+
+An Apple silicon (arm64) guest on a Linux host, Wayland included, learns only how far your fingers
+move: when you lift them, scrolling stops at once, and pages don't stretch past their edge. On a Mac
+host it coasts and stretches.
 
 On X11 and Windows, the VM's window tells a touchpad from a mouse wheel by its steps: a wheel turns
 by whole lines, and fingers move by parts of one. If every step of a swipe is a whole number of
