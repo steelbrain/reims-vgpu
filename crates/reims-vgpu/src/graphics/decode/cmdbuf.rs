@@ -148,9 +148,8 @@ use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_SET_VERTEX_BUFFER, RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
     RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_USE_RESOURCES,
     RGFX_OP_RENDER_USE_RESOURCES_STAGES, RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpBindRange,
-    RgfxOpDrawIndexedPrimitives, RgfxOpDrawPrimitives, RgfxOpSetFragmentBuffer,
-    RgfxOpSetFragmentBufferOffset, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
-    RgfxOpSetScissorRect, RgfxOpSetVertexBuffer, RgfxOpSetVertexBufferOffset, RgfxOpSetViewport,
+    RgfxOpDrawIndexedPrimitives, RgfxOpDrawPrimitives, RgfxOpScissorRect, RgfxOpSetBuffer,
+    RgfxOpSetBufferOffset, RgfxOpSetPipelineState, RgfxOpSetTexture, RgfxOpViewport,
     RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
@@ -4554,7 +4553,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if let Some((draw, len)) = self.vertex_draw(ops) {
                     return Some((RunCmd::VertexDraw(draw), len));
                 }
-                let m = read::<RgfxOpSetVertexBuffer>(body)?;
+                let m = read::<RgfxOpSetBuffer>(body)?;
                 RunCmd::VertexBuffer {
                     buffer: (self.slot_buffer(refused::Stage::Vertex, m.buffer_obj_id)).ok()?,
                     offset: m.offset,
@@ -4562,14 +4561,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             }
             RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET => {
-                let m = read::<RgfxOpSetVertexBufferOffset>(body)?;
+                let m = read::<RgfxOpSetBufferOffset>(body)?;
                 RunCmd::VertexBufferOffset {
                     offset: m.offset,
                     index: m.index,
                 }
             }
             RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
-                let m = read::<RgfxOpSetFragmentBuffer>(body)?;
+                let m = read::<RgfxOpSetBuffer>(body)?;
                 RunCmd::FragmentBuffer {
                     buffer: (self.slot_buffer(refused::Stage::Fragment, m.buffer_obj_id)).ok()?,
                     offset: m.offset,
@@ -4577,14 +4576,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             }
             RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET => {
-                let m = read::<RgfxOpSetFragmentBufferOffset>(body)?;
+                let m = read::<RgfxOpSetBufferOffset>(body)?;
                 RunCmd::FragmentBufferOffset {
                     offset: m.offset,
                     index: m.index,
                 }
             }
             RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE => {
-                let m = read::<RgfxOpSetFragmentTexture>(body)?;
+                let m = read::<RgfxOpSetTexture>(body)?;
                 let slot = (refused::Stage::Fragment, m.index);
                 RunCmd::FragmentTexture {
                     texture: self.slot_texture(slot, m.texture_obj_id).ok()?,
@@ -4604,17 +4603,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             }
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => {
-                let m = read::<RgfxOpSetRenderPipelineState>(body)?;
+                let m = read::<RgfxOpSetPipelineState>(body)?;
                 let state = self.get_render_pipeline(m.pipeline_obj_id).ok()??;
                 self.pipeline_bound(m.pipeline_obj_id);
                 self.pipeline_set(true, m.pipeline_obj_id);
                 RunCmd::Pipeline(state)
             }
             RGFX_OP_RENDER_SET_VIEWPORT => {
-                RunCmd::Viewport(render::viewport(&read::<RgfxOpSetViewport>(body)?))
+                RunCmd::Viewport(render::viewport(&read::<RgfxOpViewport>(body)?))
             }
             RGFX_OP_RENDER_SET_SCISSOR_RECT => {
-                let m = read::<RgfxOpSetScissorRect>(body)?;
+                let m = read::<RgfxOpScissorRect>(body)?;
                 RunCmd::ScissorRect(render::scissor_rect(&m))
             }
             _ => RunCmd::Draw(render::draw(tag, body, self).ok()??),
@@ -4637,7 +4636,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let (RGFX_OP_RENDER_SET_VERTEX_BUFFER, body, len) = next_op(ops)? else {
             return None;
         };
-        let (bind, _) = RgfxOpSetVertexBuffer::read_from_prefix(body).ok()?;
+        let (bind, _) = RgfxOpSetBuffer::read_from_prefix(body).ok()?;
         let (tag, body, draw_len) = next_op(&ops[len..])?;
         let (buffer, primitive_type, vertices) = match tag {
             RGFX_OP_RENDER_DRAW_PRIMITIVES => {
@@ -5580,8 +5579,7 @@ mod tests {
         RgfxOpDrawPrimitivesBase, RgfxOpDrawPrimitivesInstances, RgfxOpSetVisibilityResultMode,
     };
     use reims_vgpu_graphics::ops::video::{
-        RGFX_OP_VIDEO_DECODE_H264, RGFX_OP_VIDEO_DECODE_H265, RgfxVideoOpDecodeH264,
-        RgfxVideoOpDecodeH265,
+        RGFX_OP_VIDEO_DECODE_H264, RGFX_OP_VIDEO_DECODE_H265, RgfxVideoOpDecode,
     };
     use reims_vgpu_graphics::wire::{
         RGFX_CB_INTERNAL, RGFX_CB_INVALID_RESOURCE, RGFX_CB_OK, RGFX_CMD_BUFFER_CREATE,
@@ -5714,11 +5712,11 @@ mod tests {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
         ops.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpSetRenderPipelineState { pipeline_obj_id: 0 }.as_bytes(),
+            RgfxOpSetPipelineState { pipeline_obj_id: 0 }.as_bytes(),
         ));
         ops.extend(op(
             RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-            RgfxOpSetVertexBuffer {
+            RgfxOpSetBuffer {
                 buffer_obj_id: 2,
                 offset: 0,
                 index: 0,
@@ -5727,7 +5725,7 @@ mod tests {
         ));
         ops.extend(op(
             RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-            RgfxOpSetFragmentTexture {
+            RgfxOpSetTexture {
                 texture_obj_id: 5,
                 index: 0,
             }
@@ -5735,7 +5733,7 @@ mod tests {
         ));
         ops.extend(op(
             RGFX_OP_RENDER_SET_VIEWPORT,
-            RgfxOpSetViewport {
+            RgfxOpViewport {
                 origin_x_bits: 0.0f64.to_bits(),
                 origin_y_bits: 0.0f64.to_bits(),
                 width_bits: 1920.0f64.to_bits(),
@@ -5747,7 +5745,7 @@ mod tests {
         ));
         ops.extend(op(
             RGFX_OP_RENDER_SET_SCISSOR_RECT,
-            RgfxOpSetScissorRect {
+            RgfxOpScissorRect {
                 x: 0,
                 y: 0,
                 width: 1920,
@@ -5802,7 +5800,7 @@ mod tests {
     fn draw_ops(buffer: u64, offset: u64, start: u64) -> Vec<u8> {
         let mut ops = op(
             RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-            RgfxOpSetVertexBuffer {
+            RgfxOpSetBuffer {
                 buffer_obj_id: buffer,
                 offset,
                 index: 0,
@@ -5824,7 +5822,7 @@ mod tests {
     /// [`draw_ops`], its draw a `DRAW_INDEXED_PRIMITIVES` of 3 16-bit indices of `indices` at `at`.
     fn indexed_draw_ops(buffer: u64, offset: u64, indices: u64, at: u64) -> Vec<u8> {
         let mut ops = draw_ops(buffer, offset, 0);
-        ops.truncate(8 + size_of::<RgfxOpSetVertexBuffer>());
+        ops.truncate(8 + size_of::<RgfxOpSetBuffer>());
         ops.extend(op(
             RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES,
             RgfxOpDrawIndexedPrimitives {
@@ -5844,7 +5842,7 @@ mod tests {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
         ops.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpSetRenderPipelineState { pipeline_obj_id: 0 }.as_bytes(),
+            RgfxOpSetPipelineState { pipeline_obj_id: 0 }.as_bytes(),
         ));
         ops.extend_from_slice(draws);
         ops.extend(op(RGFX_OP_ENCODER_END, &[]));
@@ -5908,7 +5906,7 @@ mod tests {
         let past_the_stream = {
             let mut third = draw_ops(2, 32, 6);
             // The `DRAW_PRIMITIVES` header's length, after the `SET_VERTEX_BUFFER` op.
-            let at = 8 + size_of::<RgfxOpSetVertexBuffer>() + 4;
+            let at = 8 + size_of::<RgfxOpSetBuffer>() + 4;
             third[at..at + 4].copy_from_slice(&4096u32.to_ne_bytes());
             five(third)
         };
@@ -5919,11 +5917,11 @@ mod tests {
                 if k == 40 {
                     draws.extend(op(
                         RGFX_OP_RENDER_SET_VIEWPORT,
-                        RgfxOpSetViewport {
+                        RgfxOpViewport {
                             width_bits: 64.0f64.to_bits(),
                             height_bits: 64.0f64.to_bits(),
                             zfar_bits: 1.0f64.to_bits(),
-                            ..RgfxOpSetViewport::default()
+                            ..RgfxOpViewport::default()
                         }
                         .as_bytes(),
                     ));
@@ -6021,30 +6019,30 @@ mod tests {
         let pipeline = |pipeline_obj_id| {
             op(
                 RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-                RgfxOpSetRenderPipelineState { pipeline_obj_id }.as_bytes(),
+                RgfxOpSetPipelineState { pipeline_obj_id }.as_bytes(),
             )
         };
         let texture = |texture_obj_id, index| {
             op(
                 RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-                RgfxOpSetFragmentTexture {
+                RgfxOpSetTexture {
                     texture_obj_id,
                     index,
                 }
                 .as_bytes(),
             )
         };
-        let bind = RgfxOpSetVertexBuffer {
+        let bind = RgfxOpSetBuffer {
             buffer_obj_id: 2,
             offset: 48,
             index: 3,
         };
-        let fragment = RgfxOpSetFragmentBuffer {
+        let fragment = RgfxOpSetBuffer {
             buffer_obj_id: 3,
             offset: 32,
             index: 4,
         };
-        let viewport = RgfxOpSetViewport {
+        let viewport = RgfxOpViewport {
             origin_x_bits: 1.0f64.to_bits(),
             origin_y_bits: 2.0f64.to_bits(),
             width_bits: 64.0f64.to_bits(),
@@ -6052,7 +6050,7 @@ mod tests {
             znear_bits: 0.25f64.to_bits(),
             zfar_bits: 0.75f64.to_bits(),
         };
-        let rect = RgfxOpSetScissorRect {
+        let rect = RgfxOpScissorRect {
             x: 1,
             y: 2,
             width: 3,
@@ -6100,7 +6098,7 @@ mod tests {
             op(RGFX_OP_RENDER_SET_VERTEX_BUFFER, bind.as_bytes()),
             op(
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
-                RgfxOpSetVertexBufferOffset {
+                RgfxOpSetBufferOffset {
                     offset: 64,
                     index: 3,
                 }
@@ -6109,7 +6107,7 @@ mod tests {
             op(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER, fragment.as_bytes()),
             op(
                 RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET,
-                RgfxOpSetFragmentBufferOffset {
+                RgfxOpSetBufferOffset {
                     offset: 80,
                     index: 4,
                 }
@@ -6224,11 +6222,11 @@ mod tests {
         }
         // Each op that names an object, naming one refused or, as 99, none the context holds.
         let naming = |[buffer, state, tex, sampler]: [u64; 4]| {
-            let vertex = RgfxOpSetVertexBuffer {
+            let vertex = RgfxOpSetBuffer {
                 buffer_obj_id: buffer,
                 ..bind
             };
-            let fragment = RgfxOpSetFragmentBuffer {
+            let fragment = RgfxOpSetBuffer {
                 buffer_obj_id: buffer,
                 ..fragment
             };
@@ -6315,17 +6313,17 @@ mod tests {
             "setVertexBuffer:offset:atIndex:",
             "drawPrimitives:vertexStart:vertexCount:",
         ];
-        let viewport = RgfxOpSetViewport {
+        let viewport = RgfxOpViewport {
             width_bits: 64.0f64.to_bits(),
             height_bits: 64.0f64.to_bits(),
             zfar_bits: 1.0f64.to_bits(),
-            ..RgfxOpSetViewport::default()
+            ..RgfxOpViewport::default()
         };
-        let texture = RgfxOpSetFragmentTexture {
+        let texture = RgfxOpSetTexture {
             texture_obj_id: 5,
             index: 1,
         };
-        let offset = RgfxOpSetVertexBufferOffset {
+        let offset = RgfxOpSetBufferOffset {
             offset: 64,
             index: 0,
         };
@@ -6426,7 +6424,7 @@ mod tests {
         };
         assert!(std::ptr::eq(buffer, dec.require_buffer(3).unwrap()));
         assert!(dec.vertex_draw(&indexed_draw_ops(2, 0, 99, 0)).is_none());
-        let bind = &draw_ops(2, 0, 0)[..8 + size_of::<RgfxOpSetVertexBuffer>()];
+        let bind = &draw_ops(2, 0, 0)[..8 + size_of::<RgfxOpSetBuffer>()];
         assert!(dec.vertex_draw(&[bind, bind].concat()).is_none());
     }
 
@@ -6438,7 +6436,7 @@ mod tests {
         const OFFSET: &str = "setVertexBufferOffset:atIndex:";
         let mut ops = op(
             RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-            RgfxOpSetVertexBuffer {
+            RgfxOpSetBuffer {
                 buffer_obj_id: 99,
                 offset: 0,
                 index: 0,
@@ -6446,7 +6444,7 @@ mod tests {
             .as_bytes(),
         );
         ops.extend(draw_ops(2, 16, 0));
-        let offset = RgfxOpSetVertexBufferOffset {
+        let offset = RgfxOpSetBufferOffset {
             offset: 64,
             index: 0,
         };
@@ -6841,7 +6839,7 @@ mod tests {
         }
 
         let sets = [0u8, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68];
-        let mut decode = body_of(&RgfxVideoOpDecodeH264 {
+        let mut decode = body_of(&RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 16,
             bitstream_size: 100,
@@ -6983,7 +6981,7 @@ mod tests {
             assert_eq!(dec.decode(&device, hevc.as_bytes()).unwrap(), Ok(()));
             let mut decode = |seqno, sets: &[u8], chroma_texture_obj_id| {
                 // An HEVC decode's body is laid out as an H.264 one's.
-                let mut body = body_of(&RgfxVideoOpDecodeH264 {
+                let mut body = body_of(&RgfxVideoOpDecode {
                     bitstream_buffer_obj_id: 2,
                     bitstream_offset: 16,
                     bitstream_size: 100,
@@ -7082,13 +7080,13 @@ mod tests {
         };
         // The access unit is only read, so it may lie in either.
         let mut decode = |luma, chroma| {
-            let decode = RgfxVideoOpDecodeH264 {
+            let decode = RgfxVideoOpDecode {
                 bitstream_buffer_obj_id: 6,
                 bitstream_offset: 0,
                 bitstream_size: 64,
                 luma_texture_obj_id: luma,
                 chroma_texture_obj_id: chroma,
-                ..RgfxVideoOpDecodeH264::default()
+                ..RgfxVideoOpDecode::default()
             };
             taken(40, RGFX_OP_VIDEO_DECODE_H264, decode.as_bytes())
         };
@@ -7149,7 +7147,7 @@ mod tests {
         ] {
             assert_eq!(dec.decode(&device, t.as_bytes()).unwrap(), Ok(()));
         }
-        let decode = RgfxVideoOpDecodeH264 {
+        let decode = RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 16,
             bitstream_size: 100,
@@ -7217,7 +7215,7 @@ mod tests {
 
     /// A video encoder on session 40 with one decode into textures 7 and 8 ([`decode_setup`]).
     fn decode_ops() -> Vec<u8> {
-        let decode = RgfxVideoOpDecodeH264 {
+        let decode = RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 16,
             bitstream_size: 100,
@@ -7499,7 +7497,7 @@ mod tests {
         ] {
             assert_eq!(dec.decode(&device, t.as_bytes()).unwrap(), Ok(()));
         }
-        let decode = RgfxVideoOpDecodeH264 {
+        let decode = RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 16,
             bitstream_size: 100,
@@ -7615,13 +7613,13 @@ mod tests {
         assert_eq!(dec.decode(&device, &read).unwrap(), Ok(()));
 
         // Queue 1's decode into the surface names it.
-        let decode = RgfxVideoOpDecodeH264 {
+        let decode = RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 16,
             bitstream_size: 100,
             luma_texture_obj_id: 7,
             chroma_texture_obj_id: 8,
-            ..RgfxVideoOpDecodeH264::default()
+            ..RgfxVideoOpDecode::default()
         };
         let pass = RgfxOpVideoPass { session_obj_id: 40 };
         let mut ops = order(&[(9, 5)]);
@@ -7693,24 +7691,24 @@ mod tests {
         let sets = [
             0u8, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x42, 1, 0, 0, 0, 1, 0x44, 1,
         ];
-        let mut hevc = body_of(&RgfxVideoOpDecodeH265 {
+        let mut hevc = body_of(&RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 0,
             bitstream_size: 64,
             luma_texture_obj_id: 7,
             chroma_texture_obj_id: 8,
             parameter_sets_size: sets.len() as u32,
-            ..RgfxVideoOpDecodeH265::default()
+            ..RgfxVideoOpDecode::default()
         });
         hevc.extend_from_slice(&sets);
         hevc.resize(hevc.len().next_multiple_of(8), 0);
-        let h264 = RgfxVideoOpDecodeH264 {
+        let h264 = RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 0,
             bitstream_size: 64,
             luma_texture_obj_id: 7,
             chroma_texture_obj_id: 8,
-            ..RgfxVideoOpDecodeH264::default()
+            ..RgfxVideoOpDecode::default()
         };
         let pass = |session_obj_id, tag, body: &[u8]| {
             let pass = RgfxOpVideoPass { session_obj_id };
@@ -7846,13 +7844,13 @@ mod tests {
         };
         let mut ops = op(RGFX_OP_SURFACE_USE, surface_use.as_bytes());
         if decodes {
-            let decode = RgfxVideoOpDecodeH264 {
+            let decode = RgfxVideoOpDecode {
                 bitstream_buffer_obj_id: 2,
                 bitstream_offset: 0,
                 bitstream_size: 100,
                 luma_texture_obj_id: 7,
                 chroma_texture_obj_id: 8,
-                ..RgfxVideoOpDecodeH264::default()
+                ..RgfxVideoOpDecode::default()
             };
             let pass = RgfxOpVideoPass { session_obj_id: 40 };
             ops.extend(op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes()));
@@ -8018,14 +8016,14 @@ mod tests {
         };
         let mut ops = op(RGFX_OP_SURFACE_USE, surface_use.as_bytes());
         if let Some(output_rows) = output_rows {
-            let decode = RgfxVideoOpDecodeH264 {
+            let decode = RgfxVideoOpDecode {
                 bitstream_buffer_obj_id: 2,
                 bitstream_offset: 0,
                 bitstream_size: 100,
                 luma_texture_obj_id: 7,
                 chroma_texture_obj_id: 8,
                 output_rows,
-                ..RgfxVideoOpDecodeH264::default()
+                ..RgfxVideoOpDecode::default()
             };
             let pass = RgfxOpVideoPass { session_obj_id: 40 };
             ops.extend(op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes()));
@@ -9536,13 +9534,13 @@ mod tests {
         ops.extend(surface_use(0, 0));
         let reader = on(3, 300, 1, &ops);
         // Queue 1's decode into the block at the CPU's generation 1, past the cache's 0.
-        let decode = RgfxVideoOpDecodeH264 {
+        let decode = RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 0,
             bitstream_size: 100,
             luma_texture_obj_id: 7,
             chroma_texture_obj_id: 8,
-            ..RgfxVideoOpDecodeH264::default()
+            ..RgfxVideoOpDecode::default()
         };
         let mut ops = surface_use(1, RGFX_SURFACE_USE_WRITES);
         let pass = RgfxOpVideoPass { session_obj_id: 40 };
@@ -10291,7 +10289,7 @@ mod tests {
         ] {
             assert_eq!(dec.decode(&device, t.as_bytes()).unwrap(), Ok(()));
         }
-        let decode = RgfxVideoOpDecodeH264 {
+        let decode = RgfxVideoOpDecode {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 16,
             bitstream_size: 100,
@@ -10806,10 +10804,10 @@ mod tests {
     /// until the first that never ran: a stream that renders asks of none
     #[test]
     fn the_take_asks_of_a_stream_s_compute_states_until_one_never_ran() {
-        use reims_vgpu_graphics::ops::compute::RgfxComputeOpSetComputePipelineState;
+        use reims_vgpu_graphics::ops::render::RgfxOpSetPipelineState;
 
         let set = |state: u64| {
-            let of = RgfxComputeOpSetComputePipelineState {
+            let of = RgfxOpSetPipelineState {
                 pipeline_obj_id: state,
             };
             op(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, of.as_bytes())
@@ -12033,8 +12031,8 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RGFX_OP_COMPUTE_SET_TEXTURES,
-            RgfxComputeSamplerBinding, RgfxComputeTextureBinding, RgfxOpBindRange,
+            RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RGFX_OP_COMPUTE_SET_TEXTURES, RgfxOpBindRange,
+            RgfxSamplerBinding, RgfxTextureBinding,
         };
         use reims_vgpu_graphics::wire::{
             RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CONTEXT_OBJ_ID_SHIFT,
@@ -12135,7 +12133,7 @@ mod tests {
             location: 0,
             length: 1,
         });
-        let binding = RgfxComputeTextureBinding {
+        let binding = RgfxTextureBinding {
             texture_obj_id: obj(10),
         };
         textures.extend_from_slice(binding.as_bytes());
@@ -12144,7 +12142,7 @@ mod tests {
             location: 0,
             length: 1,
         });
-        let binding = RgfxComputeSamplerBinding {
+        let binding = RgfxSamplerBinding {
             sampler_obj_id: obj(11),
         };
         samplers.extend_from_slice(binding.as_bytes());
@@ -12728,10 +12726,10 @@ mod tests {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin);
         ops.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpSetRenderPipelineState { pipeline_obj_id: 5 }.as_bytes(),
+            RgfxOpSetPipelineState { pipeline_obj_id: 5 }.as_bytes(),
         ));
         for (buffer_obj_id, index) in [(11, 0), (12, 1)] {
-            let bind = RgfxOpSetVertexBuffer {
+            let bind = RgfxOpSetBuffer {
                 buffer_obj_id,
                 offset: 0,
                 index,
@@ -13696,7 +13694,7 @@ mod tests {
     #[test]
     fn a_signal_before_more_of_its_buffer_goes_as_the_event_reaches_it() {
         use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState,
         };
         use reims_vgpu_graphics::wire::RGFX_CB_INTERNAL;
         use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
@@ -13783,7 +13781,7 @@ mod tests {
         // Pipeline 99 is nothing the decoder holds: the walk faults here.
         ops.extend(op(
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
-            RgfxComputeOpSetComputePipelineState {
+            RgfxOpSetPipelineState {
                 pipeline_obj_id: 99,
             }
             .as_bytes(),
@@ -13939,7 +13937,7 @@ mod tests {
     #[test]
     fn a_faulted_command_buffer_is_stood_in_for_by_its_event_ops() {
         use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState,
         };
         use reims_vgpu_graphics::wire::RGFX_CB_INTERNAL;
         let (p, mut dec) = setup();
@@ -13966,7 +13964,7 @@ mod tests {
         // Pipeline 99 is nothing the decoder holds: the walk faults here.
         ops.extend(op(
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
-            RgfxComputeOpSetComputePipelineState {
+            RgfxOpSetPipelineState {
                 pipeline_obj_id: 99,
             }
             .as_bytes(),
@@ -14656,8 +14654,8 @@ mod tests {
         use reims_vgpu_graphics::ops::compute::{
             RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RGFX_OP_COMPUTE_SET_BUFFERS,
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_USE_HEAPS,
-            RgfxComputeHeapBinding, RgfxComputeOpDispatchThreadgroups,
-            RgfxComputeOpSetComputePipelineState, RgfxComputeOpUseHeaps,
+            RgfxComputeOpDispatchThreadgroups, RgfxHeapBinding, RgfxOpSetPipelineState,
+            RgfxOpUseHeaps,
         };
         let mut ops = op(
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
@@ -14665,11 +14663,11 @@ mod tests {
         );
         ops.extend(op(
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
-            RgfxComputeOpSetComputePipelineState { pipeline_obj_id: 7 }.as_bytes(),
+            RgfxOpSetPipelineState { pipeline_obj_id: 7 }.as_bytes(),
         ));
         ops.extend(op(RGFX_OP_COMPUTE_SET_BUFFERS, &set_buffers(&[11, 0, 12])));
-        let mut heaps = RgfxComputeOpUseHeaps { count: 1 }.as_bytes().to_vec();
-        heaps.extend_from_slice(RgfxComputeHeapBinding { heap_obj_id: 31 }.as_bytes());
+        let mut heaps = RgfxOpUseHeaps { count: 1 }.as_bytes().to_vec();
+        heaps.extend_from_slice(RgfxHeapBinding { heap_obj_id: 31 }.as_bytes());
         ops.extend(op(RGFX_OP_COMPUTE_USE_HEAPS, &heaps));
         ops.extend(op(
             RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS,
@@ -14686,12 +14684,12 @@ mod tests {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
         ops.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpSetRenderPipelineState { pipeline_obj_id: 7 }.as_bytes(),
+            RgfxOpSetPipelineState { pipeline_obj_id: 7 }.as_bytes(),
         ));
         for buffer_obj_id in [11, 0, 11] {
             ops.extend(op(
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-                RgfxOpSetVertexBuffer {
+                RgfxOpSetBuffer {
                     buffer_obj_id,
                     offset: 0,
                     index: 0,
@@ -14710,7 +14708,7 @@ mod tests {
         }
         ops.extend(op(
             RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-            RgfxOpSetFragmentTexture {
+            RgfxOpSetTexture {
                 texture_obj_id: 21,
                 index: 0,
             }
@@ -14733,7 +14731,7 @@ mod tests {
         unknown.extend(op(0x1fff, &[0; 8]));
         unknown.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpSetRenderPipelineState { pipeline_obj_id: 7 }.as_bytes(),
+            RgfxOpSetPipelineState { pipeline_obj_id: 7 }.as_bytes(),
         ));
         assert_eq!(
             named(&unknown),
@@ -14749,7 +14747,7 @@ mod tests {
     fn a_short_or_malformed_stream_ends_the_reading() {
         use reims_vgpu_graphics::ops::compute::{
             RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
-            RgfxComputeOpSetComputePipelineState,
+            RgfxOpSetPipelineState,
         };
         let mut counted = op(RGFX_OP_COMPUTE_SET_BUFFERS, &set_buffers(&[11]));
         let mut short = set_buffers(&[12, 13]);
@@ -14768,7 +14766,7 @@ mod tests {
         assert_eq!(named(&cut), [11], "the second op runs past the stream");
         let mut odd = op(
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
-            RgfxComputeOpSetComputePipelineState { pipeline_obj_id: 7 }.as_bytes(),
+            RgfxOpSetPipelineState { pipeline_obj_id: 7 }.as_bytes(),
         );
         odd[4..8].copy_from_slice(&12u32.to_le_bytes());
         assert_eq!(named(&odd), Vec::<u64>::new());
@@ -14802,13 +14800,13 @@ mod tests {
 
     /// A `SET_BUFFERS` body binding `ids` from slot 0, each at offset 256.
     fn set_buffers(ids: &[u64]) -> Vec<u8> {
-        use reims_vgpu_graphics::ops::compute::{RgfxComputeBufferBinding, RgfxOpBindRange};
+        use reims_vgpu_graphics::ops::compute::{RgfxBufferBinding, RgfxOpBindRange};
         let mut body = body_of(&RgfxOpBindRange {
             location: 0,
             length: ids.len() as u64,
         });
         for &buffer_obj_id in ids {
-            let binding = RgfxComputeBufferBinding {
+            let binding = RgfxBufferBinding {
                 buffer_obj_id,
                 offset: 256,
             };
@@ -14826,8 +14824,8 @@ mod tests {
     #[test]
     fn a_walk_s_compute_names_found_at_its_start_are_its_begin_s() {
         use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_TEXTURE, RgfxComputeBufferBinding,
-            RgfxComputeOpSetTexture, RgfxOpBindRange,
+            RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_TEXTURE, RgfxBufferBinding,
+            RgfxOpBindRange, RgfxOpSetTexture,
         };
         let (p, dec) = setup();
         let device = p.device();
@@ -14852,7 +14850,7 @@ mod tests {
             length: 2,
         });
         for buffer_obj_id in [2, 3] {
-            let b = RgfxComputeBufferBinding {
+            let b = RgfxBufferBinding {
                 buffer_obj_id,
                 offset: 0,
             };
@@ -14861,7 +14859,7 @@ mod tests {
         ops.extend(op(RGFX_OP_COMPUTE_SET_BUFFERS, &binds));
         ops.extend(op(
             RGFX_OP_COMPUTE_SET_TEXTURE,
-            RgfxComputeOpSetTexture {
+            RgfxOpSetTexture {
                 texture_obj_id: 5,
                 index: 0,
             }
@@ -14916,7 +14914,7 @@ mod tests {
             location: 0,
             length: 1,
         });
-        let b = RgfxComputeBufferBinding {
+        let b = RgfxBufferBinding {
             buffer_obj_id: 2,
             offset: 0,
         };
@@ -16973,7 +16971,7 @@ mod tests {
     #[test]
     fn a_command_buffer_names_its_first_pipeline_states_in_its_encoders_order() {
         use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState,
         };
         use reims_vgpu_vulkan::core::platform::resource::Library as _;
         use reims_vgpu_vulkan::core::platform::values::RenderPipelineDesc;
@@ -17002,7 +17000,7 @@ mod tests {
         let compute = |pipeline_obj_id: u64| {
             let pass = RgfxComputePassDesc::default();
             let mut ops = op(RGFX_OP_ENCODER_BEGIN_COMPUTE, pass.as_bytes());
-            let set = RgfxComputeOpSetComputePipelineState { pipeline_obj_id };
+            let set = RgfxOpSetPipelineState { pipeline_obj_id };
             ops.extend(op(
                 RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
                 set.as_bytes(),
@@ -17012,7 +17010,7 @@ mod tests {
         };
         let render = |pipeline_obj_id: u64| {
             let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
-            let set = RgfxOpSetRenderPipelineState { pipeline_obj_id };
+            let set = RgfxOpSetPipelineState { pipeline_obj_id };
             ops.extend(op(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, set.as_bytes()));
             ops.extend(draw_ops(2, 0, 0));
             ops.extend(op(RGFX_OP_ENCODER_END, &[]));

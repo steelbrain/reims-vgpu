@@ -29,19 +29,17 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_SET_TEXTURES, RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
     RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE, RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES,
     RGFX_OP_COMPUTE_UPDATE_FENCE, RGFX_OP_COMPUTE_USE_HEAPS, RGFX_OP_COMPUTE_USE_RESOURCES,
-    RGFX_OP_COMPUTE_WAIT_FOR_FENCE, RGFX_RESOURCE_KIND_NONE, RgfxComputeBufferBinding,
-    RgfxComputeBufferStrideBinding, RgfxComputeHeapBinding, RgfxComputeOpDispatchThreadgroups,
+    RGFX_OP_COMPUTE_WAIT_FOR_FENCE, RGFX_RESOURCE_KIND_NONE, RgfxBufferBinding,
+    RgfxBufferStrideBinding, RgfxComputeOpDispatchThreadgroups,
     RgfxComputeOpDispatchThreadgroupsIndirect, RgfxComputeOpDispatchThreads,
     RgfxComputeOpExecuteCommandsInBuffer, RgfxComputeOpExecuteCommandsIndirect,
     RgfxComputeOpMemoryBarrierResources, RgfxComputeOpMemoryBarrierScope,
-    RgfxComputeOpSetBufferOffset, RgfxComputeOpSetBufferOffsetAttributeStride,
-    RgfxComputeOpSetComputePipelineState, RgfxComputeOpSetImageblockWidth,
-    RgfxComputeOpSetStageInRegion, RgfxComputeOpSetStageInRegionIndirect, RgfxComputeOpSetTexture,
-    RgfxComputeOpSetThreadgroupMemoryLength, RgfxComputeOpSetVisibleFunctionTable,
-    RgfxComputeOpUpdateFence, RgfxComputeOpUseHeaps, RgfxComputeOpUseResources,
-    RgfxComputeOpWaitForFence, RgfxComputeResourceRef, RgfxComputeSamplerBinding,
-    RgfxComputeSamplerLodBinding, RgfxComputeTextureBinding,
-    RgfxComputeVisibleFunctionTableBinding,
+    RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetStageInRegion,
+    RgfxComputeOpSetStageInRegionIndirect, RgfxComputeOpSetVisibleFunctionTable,
+    RgfxComputeOpUseResources, RgfxComputeResourceRef, RgfxComputeVisibleFunctionTableBinding,
+    RgfxOpFence, RgfxOpSetBufferOffset, RgfxOpSetBufferOffsetStride, RgfxOpSetPipelineState,
+    RgfxOpSetTexture, RgfxOpSetThreadgroupLength, RgfxOpUseHeaps, RgfxSamplerBinding,
+    RgfxSamplerLodBinding, RgfxTextureBinding,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
@@ -57,7 +55,6 @@ use super::refused::{self, Bound, Marks, Slot, Stage};
 
 tailed! {
     RgfxComputeOpMemoryBarrierResources: [RgfxComputeResourceRef; count],
-    RgfxComputeOpUseHeaps: [RgfxComputeHeapBinding; count],
     RgfxComputeOpUseResources: [RgfxComputeResourceRef; count],
 }
 
@@ -85,26 +82,21 @@ pub(crate) fn dispatches(tag: u16) -> bool {
 pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> bool) -> Option<bool> {
     let more = match tag {
         RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
-            head::<RgfxComputeOpSetComputePipelineState>(payload)
-                .map(|m| each(found, [m.pipeline_obj_id]))
+            head::<RgfxOpSetPipelineState>(payload).map(|m| each(found, [m.pipeline_obj_id]))
         }
-        RGFX_OP_COMPUTE_SET_BUFFERS => bound::<RgfxComputeBufferBinding>(payload)
+        RGFX_OP_COMPUTE_SET_BUFFERS => bound::<RgfxBufferBinding>(payload)
             .map(|r| each(found, r.iter().map(|r| r.buffer_obj_id))),
-        RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES => {
-            bound::<RgfxComputeBufferStrideBinding>(payload)
-                .map(|r| each(found, r.iter().map(|r| r.buffer_obj_id)))
-        }
+        RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES => bound::<RgfxBufferStrideBinding>(payload)
+            .map(|r| each(found, r.iter().map(|r| r.buffer_obj_id))),
         RGFX_OP_COMPUTE_SET_TEXTURE => {
-            head::<RgfxComputeOpSetTexture>(payload).map(|m| each(found, [m.texture_obj_id]))
+            head::<RgfxOpSetTexture>(payload).map(|m| each(found, [m.texture_obj_id]))
         }
-        RGFX_OP_COMPUTE_SET_TEXTURES => bound::<RgfxComputeTextureBinding>(payload)
+        RGFX_OP_COMPUTE_SET_TEXTURES => bound::<RgfxTextureBinding>(payload)
             .map(|r| each(found, r.iter().map(|r| r.texture_obj_id))),
-        RGFX_OP_COMPUTE_SET_SAMPLER_STATES => bound::<RgfxComputeSamplerBinding>(payload)
+        RGFX_OP_COMPUTE_SET_SAMPLER_STATES => bound::<RgfxSamplerBinding>(payload)
             .map(|r| each(found, r.iter().map(|r| r.sampler_obj_id))),
-        RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS => {
-            bound::<RgfxComputeSamplerLodBinding>(payload)
-                .map(|r| each(found, r.iter().map(|r| r.sampler_obj_id)))
-        }
+        RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS => bound::<RgfxSamplerLodBinding>(payload)
+            .map(|r| each(found, r.iter().map(|r| r.sampler_obj_id))),
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => {
             head::<RgfxComputeOpSetVisibleFunctionTable>(payload)
                 .map(|m| each(found, [m.table_obj_id]))
@@ -124,17 +116,18 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         RGFX_OP_COMPUTE_USE_RESOURCES => {
             run::<RgfxComputeOpUseResources>(payload).map(|r| each(found, resource_ids(&r)))
         }
-        RGFX_OP_COMPUTE_USE_HEAPS => run::<RgfxComputeOpUseHeaps>(payload)
-            .map(|r| each(found, r.iter().map(|r| r.heap_obj_id))),
+        RGFX_OP_COMPUTE_USE_HEAPS => {
+            run::<RgfxOpUseHeaps>(payload).map(|r| each(found, r.iter().map(|r| r.heap_obj_id)))
+        }
         RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES => {
             run::<RgfxComputeOpMemoryBarrierResources>(payload)
                 .map(|r| each(found, resource_ids(&r)))
         }
         RGFX_OP_COMPUTE_UPDATE_FENCE => {
-            head::<RgfxComputeOpUpdateFence>(payload).map(|m| each(found, [m.fence_obj_id]))
+            head::<RgfxOpFence>(payload).map(|m| each(found, [m.fence_obj_id]))
         }
         RGFX_OP_COMPUTE_WAIT_FOR_FENCE => {
-            head::<RgfxComputeOpWaitForFence>(payload).map(|m| each(found, [m.fence_obj_id]))
+            head::<RgfxOpFence>(payload).map(|m| each(found, [m.fence_obj_id]))
         }
         RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT => {
             head::<RgfxComputeOpExecuteCommandsIndirect>(payload).map(|m| {
@@ -195,7 +188,7 @@ pub(crate) fn decode_op<P: Platform>(
     }
     match tag {
         RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
-            let m: RgfxComputeOpSetComputePipelineState = body(tag, payload)?;
+            let m: RgfxOpSetPipelineState = body(tag, payload)?;
             let slot = Slot::state(Bound::Pipeline);
             let state = refused::bind!(marks, slot, objs.get_compute_pipeline(m.pipeline_obj_id));
             // A refused pipeline is not set: the encoder's dispatches are dropped until the next
@@ -209,7 +202,7 @@ pub(crate) fn decode_op<P: Platform>(
             objs.pipeline_set(false, m.pipeline_obj_id);
         }
         RGFX_OP_COMPUTE_SET_BUFFER_OFFSET => {
-            let m: RgfxComputeOpSetBufferOffset = body(tag, payload)?;
+            let m: RgfxOpSetBufferOffset = body(tag, payload)?;
             // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
             if marks.holds(Slot::new(Stage::Kernel, Bound::Buffer, m.index)) {
                 return Ok(true);
@@ -220,7 +213,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
-            let m: RgfxComputeOpSetBufferOffsetAttributeStride = body(tag, payload)?;
+            let m: RgfxOpSetBufferOffsetStride = body(tag, payload)?;
             // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
             if marks.holds(Slot::new(Stage::Kernel, Bound::Buffer, m.index)) {
                 return Ok(true);
@@ -232,7 +225,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_BUFFERS => {
-            let (range, recs) = bound_run::<RgfxComputeBufferBinding>(tag, payload)?;
+            let (range, recs) = bound_run::<RgfxBufferBinding>(tag, payload)?;
             let mut buffers: Listed<Option<&P::Buffer>> = Listed::new(recs.len());
             bind_each(
                 &recs,
@@ -248,7 +241,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES => {
-            let (range, recs) = bound_run::<RgfxComputeBufferStrideBinding>(tag, payload)?;
+            let (range, recs) = bound_run::<RgfxBufferStrideBinding>(tag, payload)?;
             let mut buffers: Listed<Option<&P::Buffer>> = Listed::new(recs.len());
             bind_each(
                 &recs,
@@ -266,7 +259,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_TEXTURE => {
-            let m: RgfxComputeOpSetTexture = body(tag, payload)?;
+            let m: RgfxOpSetTexture = body(tag, payload)?;
             let texture = refused::bind!(
                 marks,
                 Slot::new(Stage::Kernel, Bound::Texture, m.index),
@@ -305,7 +298,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_TEXTURES => {
-            let (range, recs) = bound_run::<RgfxComputeTextureBinding>(tag, payload)?;
+            let (range, recs) = bound_run::<RgfxTextureBinding>(tag, payload)?;
             let mut textures: Listed<Option<&P::Texture>> = Listed::new(recs.len());
             bind_each(
                 &recs,
@@ -319,7 +312,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES => {
-            let (range, recs) = bound_run::<RgfxComputeSamplerBinding>(tag, payload)?;
+            let (range, recs) = bound_run::<RgfxSamplerBinding>(tag, payload)?;
             let mut samplers: Listed<Option<&P::SamplerState>> = Listed::new(recs.len());
             bind_each(
                 &recs,
@@ -333,7 +326,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS => {
-            let (range, recs) = bound_run::<RgfxComputeSamplerLodBinding>(tag, payload)?;
+            let (range, recs) = bound_run::<RgfxSamplerLodBinding>(tag, payload)?;
             let mut samplers: Listed<Option<&P::SamplerState>> = Listed::new(recs.len());
             bind_each(
                 &recs,
@@ -357,7 +350,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => {
-            let m: RgfxComputeOpSetThreadgroupMemoryLength = body(tag, payload)?;
+            let m: RgfxOpSetThreadgroupLength = body(tag, payload)?;
             send!(ComputeCmd::SetThreadgroupMemoryLength {
                 length: m.length,
                 index: m.index,
@@ -441,7 +434,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_COMPUTE_USE_HEAPS => {
-            let (_, recs) = body_and_tail::<RgfxComputeOpUseHeaps>(tag, payload)?;
+            let (_, recs) = body_and_tail::<RgfxOpUseHeaps>(tag, payload)?;
             let mut heaps = Listed::new(recs.len());
             for r in recs.iter() {
                 heaps.push(refused::or_nil(objs.get_heap(r.heap_obj_id))?);
@@ -467,13 +460,13 @@ pub(crate) fn decode_op<P: Platform>(
             send!(ComputeCmd::MemoryBarrierWithScope { scope: m.scope });
         }
         RGFX_OP_COMPUTE_UPDATE_FENCE => {
-            let m: RgfxComputeOpUpdateFence = body(tag, payload)?;
+            let m: RgfxOpFence = body(tag, payload)?;
             // The fence must name an object (nil faults the stream).
             let fence = objs.require_fence(m.fence_obj_id)?;
             send!(ComputeCmd::UpdateFence { fence });
         }
         RGFX_OP_COMPUTE_WAIT_FOR_FENCE => {
-            let m: RgfxComputeOpWaitForFence = body(tag, payload)?;
+            let m: RgfxOpFence = body(tag, payload)?;
             // The fence must name an object (nil faults the stream).
             let fence = objs.require_fence(m.fence_obj_id)?;
             send!(ComputeCmd::WaitForFence { fence });
@@ -620,7 +613,7 @@ mod tests {
             &dec,
             &enc,
             RGFX_OP_COMPUTE_SET_BUFFER_OFFSET,
-            RgfxComputeOpSetBufferOffset {
+            RgfxOpSetBufferOffset {
                 offset: 128,
                 index: 2,
             }
@@ -695,7 +688,7 @@ mod tests {
             &dec,
             &enc,
             RGFX_OP_COMPUTE_SET_TEXTURE,
-            RgfxComputeOpSetTexture {
+            RgfxOpSetTexture {
                 texture_obj_id: 4,
                 index: 1,
             }
@@ -716,7 +709,7 @@ mod tests {
             &dec,
             &enc,
             RGFX_OP_COMPUTE_UPDATE_FENCE,
-            RgfxComputeOpUpdateFence { fence_obj_id: 5 }.as_bytes(),
+            RgfxOpFence { fence_obj_id: 5 }.as_bytes(),
         );
         let want = Arg::Obj(Some(dec.require_fence(5).unwrap().id()));
         assert_eq!(p.call_log().calls_to("updateFence:")[0].args, vec![want]);
@@ -733,7 +726,7 @@ mod tests {
         });
         for (buffer_obj_id, offset) in [(2u64, 0u64), (0, 0), (3, 512)] {
             msg.extend_from_slice(
-                RgfxComputeBufferBinding {
+                RgfxBufferBinding {
                     buffer_obj_id,
                     offset,
                 }
@@ -768,7 +761,7 @@ mod tests {
         });
         for i in 0..n {
             msg.extend_from_slice(
-                RgfxComputeBufferBinding {
+                RgfxBufferBinding {
                     buffer_obj_id: [2, 0, 3][i as usize % 3],
                     offset: i * 16,
                 }
@@ -802,7 +795,7 @@ mod tests {
             length: 1,
         });
         msg.extend_from_slice(
-            RgfxComputeSamplerLodBinding {
+            RgfxSamplerLodBinding {
                 sampler_obj_id: 0, // nil sampler
                 lod_min_clamp_bits: 0.5f32.to_bits(),
                 lod_max_clamp_bits: 7.0f32.to_bits(),
@@ -941,7 +934,7 @@ mod tests {
         // A fence the host never made.
         let r = decode_op(
             RGFX_OP_COMPUTE_UPDATE_FENCE,
-            RgfxComputeOpUpdateFence { fence_obj_id: 999 }.as_bytes(),
+            RgfxOpFence { fence_obj_id: 999 }.as_bytes(),
             &dec,
             &enc,
             &Marks::default(),
@@ -1014,7 +1007,7 @@ mod tests {
             &dec,
             &enc,
             RGFX_OP_COMPUTE_USE_HEAPS,
-            RgfxComputeOpUseHeaps { count: 0 }.as_bytes(),
+            RgfxOpUseHeaps { count: 0 }.as_bytes(),
         );
         drive(
             &dec,
@@ -1099,7 +1092,7 @@ mod tests {
             length: 3,
         });
         for buffer_obj_id in [11, 0, 12] {
-            let b = RgfxComputeBufferBinding {
+            let b = RgfxBufferBinding {
                 buffer_obj_id,
                 offset: 256,
             };

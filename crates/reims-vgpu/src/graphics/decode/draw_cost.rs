@@ -48,8 +48,7 @@ use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpBindRange,
     RgfxOpDrawIndexedPrimitives, RgfxOpDrawIndexedPrimitivesInstances, RgfxOpDrawPrimitives,
-    RgfxOpSetFragmentBuffer, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
-    RgfxOpSetVertexBuffer, RgfxSamplerBinding,
+    RgfxOpSetBuffer, RgfxOpSetPipelineState, RgfxOpSetTexture, RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -623,14 +622,14 @@ fn step_op(step: Step) -> Vec<u8> {
     match step {
         Step::Pipeline(id) => op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpSetRenderPipelineState {
+            RgfxOpSetPipelineState {
                 pipeline_obj_id: id,
             }
             .as_bytes(),
         ),
         Step::VertexBuffer(id, offset, index) => op(
             RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-            RgfxOpSetVertexBuffer {
+            RgfxOpSetBuffer {
                 buffer_obj_id: id,
                 offset,
                 index,
@@ -639,7 +638,7 @@ fn step_op(step: Step) -> Vec<u8> {
         ),
         Step::FragmentBuffer(id, offset, index) => op(
             RGFX_OP_RENDER_SET_FRAGMENT_BUFFER,
-            RgfxOpSetFragmentBuffer {
+            RgfxOpSetBuffer {
                 buffer_obj_id: id,
                 offset,
                 index,
@@ -648,7 +647,7 @@ fn step_op(step: Step) -> Vec<u8> {
         ),
         Step::FragmentTexture(id, index) => op(
             RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-            RgfxOpSetFragmentTexture {
+            RgfxOpSetTexture {
                 texture_obj_id: id,
                 index,
             }

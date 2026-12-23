@@ -237,7 +237,7 @@ pub(super) fn draw<'a, P: Platform>(
 }
 
 /// The viewport of a `SET_VIEWPORT`.
-pub(super) fn viewport(m: &RgfxOpSetViewport) -> MtlViewport {
+pub(super) fn viewport(m: &RgfxOpViewport) -> MtlViewport {
     MtlViewport {
         origin_x: f64::from_bits(m.origin_x_bits),
         origin_y: f64::from_bits(m.origin_y_bits),
@@ -249,7 +249,7 @@ pub(super) fn viewport(m: &RgfxOpSetViewport) -> MtlViewport {
 }
 
 /// The rectangle of a `SET_SCISSOR_RECT`.
-pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
+pub(super) fn scissor_rect(m: &RgfxOpScissorRect) -> MtlScissorRect {
     MtlScissorRect {
         x: m.x,
         y: m.y,
@@ -259,9 +259,9 @@ pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
 }
 
 tailed! {
-    RgfxOpSetScissorRects: [RgfxScissorRectElem; count],
+    RgfxOpSetScissorRects: [RgfxOpScissorRect; count],
     RgfxOpSetVertexAmplificationCount: [RgfxViewMapping; count],
-    RgfxOpSetViewports: [RgfxViewportElem; count],
+    RgfxOpSetViewports: [RgfxOpViewport; count],
     RgfxOpUseHeaps: [RgfxHeapBinding; count],
     RgfxOpUseHeapsStages: [RgfxHeapBinding; count],
     RgfxOpUseResources: [RgfxResourceBinding; count],
@@ -323,16 +323,16 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     }
     let more = match tag {
         RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => {
-            head::<RgfxOpSetRenderPipelineState>(payload).map(|m| each(found, [m.pipeline_obj_id]))
+            head::<RgfxOpSetPipelineState>(payload).map(|m| each(found, [m.pipeline_obj_id]))
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFER => {
-            head::<RgfxOpSetVertexBuffer>(payload).map(|m| each(found, [m.buffer_obj_id]))
+            head::<RgfxOpSetBuffer>(payload).map(|m| each(found, [m.buffer_obj_id]))
         }
         RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
-            head::<RgfxOpSetFragmentBuffer>(payload).map(|m| each(found, [m.buffer_obj_id]))
+            head::<RgfxOpSetBuffer>(payload).map(|m| each(found, [m.buffer_obj_id]))
         }
         RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE => {
-            head::<RgfxOpSetFragmentTexture>(payload).map(|m| each(found, [m.texture_obj_id]))
+            head::<RgfxOpSetTexture>(payload).map(|m| each(found, [m.texture_obj_id]))
         }
         RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => head::<RgfxOpDrawIndexedPrimitives>(payload)
             .map(|m| each(found, [m.index_buffer_obj_id])),
@@ -395,10 +395,10 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
                 )
             }),
         RGFX_OP_RENDER_UPDATE_FENCE => {
-            head::<RgfxOpUpdateFence>(payload).map(|m| each(found, [m.fence_obj_id]))
+            head::<RgfxOpFenceStages>(payload).map(|m| each(found, [m.fence_obj_id]))
         }
         RGFX_OP_RENDER_WAIT_FOR_FENCE => {
-            head::<RgfxOpWaitForFence>(payload).map(|m| each(found, [m.fence_obj_id]))
+            head::<RgfxOpFenceStages>(payload).map(|m| each(found, [m.fence_obj_id]))
         }
         RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE => head::<RgfxOpSetDepthStencilState>(payload)
             .map(|m| each(found, [m.depth_stencil_state_obj_id])),
@@ -572,7 +572,7 @@ pub(crate) fn decode_op<P: Platform>(
     }
     match tag {
         RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => {
-            let m: RgfxOpSetRenderPipelineState = body(tag, payload)?;
+            let m: RgfxOpSetPipelineState = body(tag, payload)?;
             let slot = Slot::state(Bound::Pipeline);
             let pipeline = refused::bind!(
                 pass.refused,
@@ -592,7 +592,7 @@ pub(crate) fn decode_op<P: Platform>(
             objs.pipeline_set(true, m.pipeline_obj_id);
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFER => {
-            let m: RgfxOpSetVertexBuffer = body(tag, payload)?;
+            let m: RgfxOpSetBuffer = body(tag, payload)?;
             let buffer = refused::bind!(
                 pass.refused,
                 Slot::new(Stage::Vertex, Bound::Buffer, m.index),
@@ -605,7 +605,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
-            let m: RgfxOpSetFragmentBuffer = body(tag, payload)?;
+            let m: RgfxOpSetBuffer = body(tag, payload)?;
             let buffer = refused::bind!(
                 pass.refused,
                 Slot::new(Stage::Fragment, Bound::Buffer, m.index),
@@ -618,7 +618,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE => {
-            let m: RgfxOpSetFragmentTexture = body(tag, payload)?;
+            let m: RgfxOpSetTexture = body(tag, payload)?;
             let texture = refused::bind!(
                 pass.refused,
                 Slot::new(Stage::Fragment, Bound::Texture, m.index),
@@ -630,13 +630,13 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_RENDER_SET_VIEWPORT => {
-            let m: RgfxOpSetViewport = body(tag, payload)?;
+            let m: RgfxOpViewport = body(tag, payload)?;
             send!(RenderCmd::SetViewport {
                 viewport: viewport(&m),
             });
         }
         RGFX_OP_RENDER_SET_SCISSOR_RECT => {
-            let m: RgfxOpSetScissorRect = body(tag, payload)?;
+            let m: RgfxOpScissorRect = body(tag, payload)?;
             send!(RenderCmd::SetScissorRect {
                 rect: scissor_rect(&m),
             });
@@ -784,7 +784,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_RENDER_UPDATE_FENCE => {
-            let m: RgfxOpUpdateFence = body(tag, payload)?;
+            let m: RgfxOpFenceStages = body(tag, payload)?;
             // The fence must name an object (core gets it from a non-nil getter).
             let fence = objs.require_fence(m.fence_obj_id)?;
             send!(RenderCmd::UpdateFence {
@@ -793,7 +793,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_RENDER_WAIT_FOR_FENCE => {
-            let m: RgfxOpWaitForFence = body(tag, payload)?;
+            let m: RgfxOpFenceStages = body(tag, payload)?;
             let fence = objs.require_fence(m.fence_obj_id)?;
             send!(RenderCmd::WaitForFence {
                 fence,
@@ -821,21 +821,21 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI => {
-            let m: RgfxOpSetDepthClipModeSpi = body(tag, payload)?;
+            let m: RgfxOpSetMode = body(tag, payload)?;
             send!(RenderCmd::SetDepthClipModeSpi { mode: m.mode });
         }
         RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE => {
-            let m: RgfxOpSetProvokingVertexMode = body(tag, payload)?;
+            let m: RgfxOpSetMode = body(tag, payload)?;
             send!(RenderCmd::SetProvokingVertexMode { mode: m.mode });
         }
         RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION => {
-            let m: RgfxOpSetDepthStoreAction = body(tag, payload)?;
+            let m: RgfxOpSetStoreAction = body(tag, payload)?;
             send!(RenderCmd::SetDepthStoreAction {
                 store_action: m.store_action,
             });
         }
         RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION => {
-            let m: RgfxOpSetStencilStoreAction = body(tag, payload)?;
+            let m: RgfxOpSetStoreAction = body(tag, payload)?;
             send!(RenderCmd::SetStencilStoreAction {
                 store_action: m.store_action,
             });
@@ -870,7 +870,7 @@ pub(crate) fn decode_op<P: Platform>(
         | RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET => {
             let stage = stage_of(tag);
-            let m: RgfxOpSetVertexBufferOffset = body(tag, payload)?;
+            let m: RgfxOpSetBufferOffset = body(tag, payload)?;
             // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
             if pass
                 .refused
@@ -885,7 +885,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
-            let m: RgfxOpSetVertexBufferOffsetAttributeStride = body(tag, payload)?;
+            let m: RgfxOpSetBufferOffsetStride = body(tag, payload)?;
             // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
             if pass
                 .refused
@@ -1076,7 +1076,7 @@ pub(crate) fn decode_op<P: Platform>(
 
         // ---- The object stage's memory, and the mesh draws ----
         RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH => {
-            let m: RgfxOpSetObjectThreadgroupMemoryLength = body(tag, payload)?;
+            let m: RgfxOpSetThreadgroupLength = body(tag, payload)?;
             send!(RenderCmd::SetObjectThreadgroupMemoryLength {
                 length: m.length,
                 index: m.index,
@@ -1543,7 +1543,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_UPDATE_FENCE,
-                body_of(&RgfxOpUpdateFence {
+                body_of(&RgfxOpFenceStages {
                     fence_obj_id: FENCE,
                     stages: 1,
                 }),
@@ -1551,7 +1551,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_WAIT_FOR_FENCE,
-                body_of(&RgfxOpWaitForFence {
+                body_of(&RgfxOpFenceStages {
                     fence_obj_id: FENCE,
                     stages: 1,
                 }),
@@ -1576,22 +1576,22 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI,
-                RgfxOpSetDepthClipModeSpi { mode: 1 }.as_bytes().to_vec(),
+                RgfxOpSetMode { mode: 1 }.as_bytes().to_vec(),
                 "setDepthClipModeSPI:",
             ),
             (
                 RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE,
-                RgfxOpSetProvokingVertexMode { mode: 1 }.as_bytes().to_vec(),
+                RgfxOpSetMode { mode: 1 }.as_bytes().to_vec(),
                 "setProvokingVertexMode:",
             ),
             (
                 RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION,
-                body_of(&RgfxOpSetDepthStoreAction { store_action: 1 }),
+                body_of(&RgfxOpSetStoreAction { store_action: 1 }),
                 "setDepthStoreAction:",
             ),
             (
                 RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION,
-                body_of(&RgfxOpSetStencilStoreAction { store_action: 1 }),
+                body_of(&RgfxOpSetStoreAction { store_action: 1 }),
                 "setStencilStoreAction:",
             ),
             (
@@ -1609,7 +1609,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
-                body_of(&RgfxOpSetVertexBufferOffset {
+                body_of(&RgfxOpSetBufferOffset {
                     offset: 32,
                     index: 1,
                 }),
@@ -1617,7 +1617,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET,
-                body_of(&RgfxOpSetFragmentBufferOffset {
+                body_of(&RgfxOpSetBufferOffset {
                     offset: 32,
                     index: 1,
                 }),
@@ -1625,7 +1625,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET,
-                body_of(&RgfxOpSetTileBufferOffset {
+                body_of(&RgfxOpSetBufferOffset {
                     offset: 32,
                     index: 1,
                 }),
@@ -1633,7 +1633,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE,
-                body_of(&RgfxOpSetVertexBufferOffsetAttributeStride {
+                body_of(&RgfxOpSetBufferOffsetStride {
                     offset: 32,
                     stride: 16,
                     index: 1,
@@ -1876,7 +1876,7 @@ mod tests {
                 RGFX_OP_RENDER_SET_SCISSOR_RECTS,
                 tailed(
                     RgfxOpSetScissorRects { count: 1 }.as_bytes(),
-                    &[RgfxScissorRectElem {
+                    &[RgfxOpScissorRect {
                         x: 0,
                         y: 0,
                         width: 100,
@@ -1890,7 +1890,7 @@ mod tests {
                 RGFX_OP_RENDER_SET_VIEWPORTS,
                 tailed(
                     RgfxOpSetViewports { count: 1 }.as_bytes(),
-                    &[RgfxViewportElem {
+                    &[RgfxOpViewport {
                         origin_x_bits: 0.0f64.to_bits(),
                         origin_y_bits: 0.0f64.to_bits(),
                         width_bits: 640.0f64.to_bits(),
@@ -2013,7 +2013,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET,
-                body_of(&RgfxOpSetObjectBufferOffset {
+                body_of(&RgfxOpSetBufferOffset {
                     offset: 32,
                     index: 0,
                 }),
@@ -2021,7 +2021,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET,
-                body_of(&RgfxOpSetMeshBufferOffset {
+                body_of(&RgfxOpSetBufferOffset {
                     offset: 48,
                     index: 0,
                 }),
@@ -2099,7 +2099,7 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH,
-                body_of(&RgfxOpSetObjectThreadgroupMemoryLength {
+                body_of(&RgfxOpSetThreadgroupLength {
                     length: 256,
                     index: 0,
                 }),
@@ -2414,7 +2414,7 @@ mod tests {
             .is_err()
         );
 
-        let fence = RgfxOpUpdateFence {
+        let fence = RgfxOpFenceStages {
             fence_obj_id: 999,
             stages: 1,
         };
@@ -2584,7 +2584,7 @@ mod tests {
         assert_eq!(
             read(
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-                &RgfxOpSetVertexBuffer::default().as_bytes()[..8]
+                &RgfxOpSetBuffer::default().as_bytes()[..8]
             ),
             (Some(false), vec![]),
             "a head too short"

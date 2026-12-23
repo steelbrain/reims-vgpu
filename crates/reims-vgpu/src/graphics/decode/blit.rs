@@ -223,7 +223,7 @@ pub(crate) fn decode_op<P: Platform>(
         | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU
         | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => {}
         RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER => {
-            let m: RgfxBlitOpOptimizeIndirectCommandBuffer = body(tag, payload)?;
+            let m: RgfxBlitOpIcbRange = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.icb_obj_id)?;
             send!(BlitCmd::OptimizeIndirectCommandBuffer {
                 indirect_command_buffer: icb,
@@ -231,7 +231,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => {
-            let m: RgfxBlitOpResetCommandsInBuffer = body(tag, payload)?;
+            let m: RgfxBlitOpIcbRange = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.icb_obj_id)?;
             let reset = enc.encode(
                 on,
@@ -306,12 +306,12 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
         RGFX_OP_BLIT_UPDATE_FENCE => {
-            let m: RgfxBlitOpUpdateFence = body(tag, payload)?;
+            let m: RgfxOpFence = body(tag, payload)?;
             let fence = objs.require_fence(m.fence_obj_id)?;
             send!(BlitCmd::UpdateFence { fence });
         }
         RGFX_OP_BLIT_WAIT_FOR_FENCE => {
-            let m: RgfxBlitOpWaitForFence = body(tag, payload)?;
+            let m: RgfxOpFence = body(tag, payload)?;
             let fence = objs.require_fence(m.fence_obj_id)?;
             send!(BlitCmd::WaitForFence { fence });
         }
@@ -777,7 +777,7 @@ mod tests {
             ),
         ] {
             let mark = p.call_log().mark();
-            let m = RgfxBlitOpResetCommandsInBuffer {
+            let m = RgfxBlitOpIcbRange {
                 icb_obj_id: 7,
                 range_location: 0,
                 range_length: 8,
@@ -797,7 +797,7 @@ mod tests {
             (RGFX_OP_BLIT_WAIT_FOR_FENCE, "waitForFence:"),
         ] {
             let mark = p.call_log().mark();
-            let m = RgfxBlitOpUpdateFence { fence_obj_id: 6 };
+            let m = RgfxOpFence { fence_obj_id: 6 };
             assert!(decode_op(tag, &body_of(&m), &dec, &enc, OnFault::Return).unwrap());
             let c = p.call_log().since(mark);
             assert_eq!(c[0].sel, sel);

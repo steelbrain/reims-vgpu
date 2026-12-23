@@ -31,7 +31,7 @@
 //! reads `producer` again.
 
 #[cfg(doc)]
-use crate::ops::video::RgfxVideoOpDecodeH264;
+use crate::ops::video::RgfxVideoOpDecode;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 /// The device's PCI vendor ID: a placeholder until the owner picks the device's own.
@@ -5566,7 +5566,7 @@ pub struct RgfxVideoCodecCaps {
 /// guest's video driver asks AppleGVA for such surfaces: each plane's rows the frame's height
 /// rounded up to a multiple of `granularity[1]` (chroma half), its rows `alignment` apart, from
 /// the frame's width rounded up to a multiple of `granularity[0]`, and its first byte at a
-/// multiple of `alignment` ([`RgfxVideoOpDecodeH264`]'s `output_rows` says what a surface holds).
+/// multiple of `alignment` ([`RgfxVideoOpDecode`]'s `output_rows` says what a surface holds).
 /// All zero where the host lands a picture by a copy of its crop alone, and from a host older
 /// than these: the driver then asks for planes of the frame's height.
 #[repr(C)]

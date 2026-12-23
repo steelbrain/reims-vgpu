@@ -12980,7 +12980,7 @@ void test_command_graph()
 			std::memcpy(&a, &col.clear_color_bits[3], 8);
 			CHECK(a == 1.0);
 		} else if (tag == RGFX_OP_RENDER_SET_VERTEX_BUFFER) {
-			RgfxOpSetVertexBuffer b;
+			RgfxOpSetBuffer b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.buffer_obj_id == 10 && b.offset == 16 && b.index == 0);
 		} else if (tag == RGFX_OP_RENDER_SET_VERTEX_BUFFERS) {
@@ -12994,7 +12994,7 @@ void test_command_graph()
 			CHECK(e0.buffer_obj_id == 10 && e0.offset == 0);
 			CHECK(e1.buffer_obj_id == 11 && e1.offset == 256);
 		} else if (tag == RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE) {
-			RgfxOpSetFragmentTexture b;
+			RgfxOpSetTexture b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.texture_obj_id == 42 && b.index == 3);
 		} else if (tag == RGFX_OP_RENDER_USE_RESOURCES) {
@@ -13017,11 +13017,11 @@ void test_command_graph()
 			RgfxOpBindRange head;
 			std::memcpy(&head, body, sizeof(head));
 			CHECK(head.location == 0 && head.length == 1);
-			RgfxComputeBufferBinding e;
+			RgfxBufferBinding e;
 			std::memcpy(&e, body + sizeof(head), sizeof(e));
 			CHECK(e.buffer_obj_id == 21 && e.offset == 64);
 		} else if (tag == RGFX_OP_COMPUTE_SET_TEXTURE) {
-			RgfxComputeOpSetTexture b;
+			RgfxOpSetTexture b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.texture_obj_id == 22 && b.index == 1);
 		} else if (tag == RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS) {
@@ -13030,7 +13030,7 @@ void test_command_graph()
 			CHECK(b.threadgroups_width == 16 && b.threadgroups_height == 8);
 			CHECK(b.threads_width == 32);
 		} else if (tag == RGFX_OP_COMPUTE_UPDATE_FENCE) {
-			RgfxComputeOpUpdateFence b;
+			RgfxOpFence b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.fence_obj_id == 30);
 		} else if (tag == RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER) {
@@ -13047,7 +13047,7 @@ void test_command_graph()
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.texture_obj_id == 51 && b.slice == 0 && b.level == 1);
 		} else if (tag == RGFX_OP_BLIT_WAIT_FOR_FENCE) {
-			RgfxBlitOpWaitForFence b;
+			RgfxOpFence b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.fence_obj_id == 60);
 		}
@@ -13195,7 +13195,7 @@ void test_parallel_sub_encoders_run_in_creation_order()
 		size_t body_len = 0;
 		CHECK(walk.next(&tag, &len, &body, &body_len));
 		if (tag == RGFX_OP_RENDER_SET_SCISSOR_RECT) {
-			RgfxOpSetScissorRect r = {};
+			RgfxOpScissorRect r = {};
 			std::memcpy(&r, body, sizeof(r));
 			scissored = r.width == 1 && r.height == 1;
 		}
@@ -14642,16 +14642,16 @@ void test_parallel_sub_encoders_start_from_defaults()
 		RgfxOpSetCullMode cull = {};
 		RgfxOpSetFrontFacingWinding winding = {};
 		RgfxOpSetTriangleFillMode fill = {};
-		RgfxOpSetDepthClipModeSpi clip = {};
+		RgfxOpSetMode clip = {};
 		RgfxOpSetDepthBias bias = {};
 		RgfxOpSetBlendColorRed blend = {};
 		RgfxOpSetStencilFrontReferenceValue stencil = {};
-		RgfxOpSetViewport viewport = {};
+		RgfxOpViewport viewport = {};
 		const double w = 32, h = 16, one = 1;
 		std::memcpy(&viewport.width_bits, &w, 8);
 		std::memcpy(&viewport.height_bits, &h, 8);
 		std::memcpy(&viewport.zfar_bits, &one, 8);
-		RgfxOpSetScissorRect scissor = {};
+		RgfxOpScissorRect scissor = {};
 		scissor.width = 32;
 		scissor.height = 16;
 		RgfxOpSetDepthStencilState depthStencil = {};
@@ -14661,7 +14661,7 @@ void test_parallel_sub_encoders_start_from_defaults()
 		std::memcpy(&scale, &fone, 4);
 		RgfxOpSetPrimitiveRestartEnabled restart = {};
 		restart.index = 0xffffffffu; // kRgfxRestartAtAllOnes: as before any call
-		RgfxOpSetProvokingVertexMode provoking = {};
+		RgfxOpSetMode provoking = {};
 		const std::vector<std::pair<uint16_t, std::vector<uint8_t>>> defaults = {
 		    {RGFX_OP_RENDER_SET_CULL_MODE, bytesOf(cull)},
 		    {RGFX_OP_RENDER_SET_FRONT_FACING_WINDING, bytesOf(winding)},

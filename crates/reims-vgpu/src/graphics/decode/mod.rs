@@ -13971,8 +13971,7 @@ lacks {part}"
             RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES,
             RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
             RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpBindRange, RgfxOpDrawPrimitives,
-            RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState, RgfxOpSetVertexBuffer,
-            RgfxSamplerBinding,
+            RgfxOpSetBuffer, RgfxOpSetPipelineState, RgfxOpSetTexture, RgfxSamplerBinding,
         };
         use reims_vgpu_graphics::ops::{
             RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END, RGFX_PASS_FLAG_RT_SIZE,
@@ -13996,7 +13995,7 @@ lacks {part}"
         let mut begin = desc.as_bytes().to_vec();
         begin.extend_from_slice(color.as_bytes());
         let mut ops = shared_op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin);
-        let state = RgfxOpSetRenderPipelineState {
+        let state = RgfxOpSetPipelineState {
             pipeline_obj_id: pipeline,
         };
         ops.extend(shared_op(
@@ -14004,7 +14003,7 @@ lacks {part}"
             state.as_bytes(),
         ));
         if let Some((texture, sampler)) = sampled {
-            let texture = RgfxOpSetFragmentTexture {
+            let texture = RgfxOpSetTexture {
                 texture_obj_id: texture,
                 index: 0,
             };
@@ -14031,7 +14030,7 @@ lacks {part}"
         }
         for &(quad, colour) in draws {
             for (buffer, offset, index) in [(positions, quad * 64, 0), (colours, colour * 16, 1)] {
-                let set = RgfxOpSetVertexBuffer {
+                let set = RgfxOpSetBuffer {
                     buffer_obj_id: buffer,
                     offset,
                     index,

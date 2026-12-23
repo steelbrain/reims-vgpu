@@ -5494,10 +5494,10 @@ mod tests {
     /// A compute encoder's op that binds pipeline `obj_id`.
     fn bind_pipeline(obj_id: u64) -> (u16, Vec<u8>) {
         use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState,
         };
         use zerocopy::IntoBytes as _;
-        let m = RgfxComputeOpSetComputePipelineState {
+        let m = RgfxOpSetPipelineState {
             pipeline_obj_id: obj_id,
         };
         (
@@ -5508,11 +5508,9 @@ mod tests {
 
     /// A compute encoder's op that binds texture `obj_id` (0 for nil) at slot `index`.
     fn bind_texture(obj_id: u64, index: u64) -> (u16, Vec<u8>) {
-        use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_TEXTURE, RgfxComputeOpSetTexture,
-        };
+        use reims_vgpu_graphics::ops::compute::{RGFX_OP_COMPUTE_SET_TEXTURE, RgfxOpSetTexture};
         use zerocopy::IntoBytes as _;
-        let m = RgfxComputeOpSetTexture {
+        let m = RgfxOpSetTexture {
             texture_obj_id: obj_id,
             index,
         };

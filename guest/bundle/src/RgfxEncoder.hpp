@@ -256,11 +256,11 @@ public:
 
 	/// Decodes an H.264 access unit (RGFX_OP_VIDEO_DECODE_H264): `body` then the `size` bytes of
 	/// SPS and PPS NAL units at `parameterSets` (none where `size` is 0), padded to whole words.
-	void videoDecodeH264(const RgfxVideoOpDecodeH264 &body, const uint8_t *parameterSets,
+	void videoDecodeH264(const RgfxVideoOpDecode &body, const uint8_t *parameterSets,
 	                     uint32_t size);
 	/// Decodes an HEVC access unit (RGFX_OP_VIDEO_DECODE_H265), as videoDecodeH264 does: `body`
 	/// then the `size` bytes of parameter sets at `parameterSets`, padded to whole words.
-	void videoDecodeH265(const RgfxVideoOpDecodeH265 &body, const uint8_t *parameterSets,
+	void videoDecodeH265(const RgfxVideoOpDecode &body, const uint8_t *parameterSets,
 	                     uint32_t size);
 	/// Encodes a frame (RGFX_OP_VIDEO_ENCODE_H264 or RGFX_OP_VIDEO_ENCODE_H265, `tag`): `body`,
 	/// then the session's settings at `settings` where they changed since its last encode (null
@@ -369,8 +369,8 @@ public:
 	                                        uint64_t indirect_buffer_offset,
 	                                        const uint64_t threads_per_object_threadgroup[3],
 	                                        const uint64_t threads_per_mesh_threadgroup[3]);
-	void renderSetScissorRects(const RgfxScissorRectElem *rects, uint32_t count);
-	void renderSetViewports(const RgfxViewportElem *viewports, uint32_t count);
+	void renderSetScissorRects(const RgfxOpScissorRect *rects, uint32_t count);
+	void renderSetViewports(const RgfxOpViewport *viewports, uint32_t count);
 	void renderSetVertexAmplificationCount(const RgfxViewMapping *mappings, uint32_t count);
 	void renderUseHeaps(const RgfxHeapBinding *heaps, uint32_t count);
 	void renderUseHeapsStages(const RgfxHeapBinding *heaps, uint32_t count, uint64_t stages);
@@ -393,16 +393,6 @@ public:
 	                 const RgfxSamplerBinding *bindings, uint32_t count);
 	void setBindings(uint16_t op, uint64_t location,
 	                 const RgfxSamplerLodBinding *bindings, uint32_t count);
-	void setBindings(uint16_t op, uint64_t location,
-	                 const RgfxComputeBufferBinding *bindings, uint32_t count);
-	void setBindings(uint16_t op, uint64_t location,
-	                 const RgfxComputeBufferStrideBinding *bindings, uint32_t count);
-	void setBindings(uint16_t op, uint64_t location,
-	                 const RgfxComputeTextureBinding *bindings, uint32_t count);
-	void setBindings(uint16_t op, uint64_t location,
-	                 const RgfxComputeSamplerBinding *bindings, uint32_t count);
-	void setBindings(uint16_t op, uint64_t location,
-	                 const RgfxComputeSamplerLodBinding *bindings, uint32_t count);
 	void setBindings(uint16_t op, uint64_t location,
 	                 const RgfxComputeVisibleFunctionTableBinding *bindings, uint32_t count);
 
@@ -430,7 +420,7 @@ public:
 	                            uint64_t threads_depth);
 	void computeUseResources(const RgfxComputeResourceRef *resources, uint32_t count,
 	                         uint64_t usage);
-	void computeUseHeaps(const RgfxComputeHeapBinding *heaps, uint32_t count);
+	void computeUseHeaps(const RgfxHeapBinding *heaps, uint32_t count);
 	void computeMemoryBarrierResources(const RgfxComputeResourceRef *resources,
 	                                   uint32_t count);
 	void computeMemoryBarrierScope(uint64_t scope);

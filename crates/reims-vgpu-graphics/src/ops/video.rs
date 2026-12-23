@@ -13,7 +13,7 @@
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-/// Op `DECODE_H264` ([`RgfxVideoOpDecodeH264`], then its parameter sets): decode one H.264
+/// Op `DECODE_H264` ([`RgfxVideoOpDecode`], then its parameter sets): decode one H.264
 /// access unit into an IOSurface of two planes, NV12's (`'420v'` or `'420f'`).
 ///
 /// The access unit is its slices' NAL units, in Annex-B form (each after a start code), the
@@ -36,7 +36,7 @@ pub const RGFX_OP_VIDEO_DECODE_H264: u16 = 0x4000;
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxVideoOpDecodeH264 {
+pub struct RgfxVideoOpDecode {
     /// The buffer that holds the access unit.
     pub bitstream_buffer_obj_id: u64,
     /// The access unit's first byte in the buffer.
@@ -62,7 +62,7 @@ pub struct RgfxVideoOpDecodeH264 {
 /// Where a `DECODE_H264` op's parameter sets start: right after its body.
 pub const RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET: u32 = 48;
 
-/// Op `DECODE_H265` ([`RgfxVideoOpDecodeH265`], then its parameter sets): decode one HEVC
+/// Op `DECODE_H265` ([`RgfxVideoOpDecode`], then its parameter sets): decode one HEVC
 /// access unit into an IOSurface of two planes: NV12's (`'420v'` or `'420f'`) for a stream of 8
 /// bits, P010's (`'x420'` or `'xf20'`) for one of 10.
 ///
@@ -80,28 +80,6 @@ pub const RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET: u32 = 48;
 /// picture after the CRA picture the session started at) lands nothing, and its command buffer
 /// completes as any other's.
 pub const RGFX_OP_VIDEO_DECODE_H265: u16 = 0x4001;
-
-/// The body of [`RGFX_OP_VIDEO_DECODE_H265`], followed by its parameter sets.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxVideoOpDecodeH265 {
-    /// The buffer that holds the access unit.
-    pub bitstream_buffer_obj_id: u64,
-    /// The access unit's first byte in the buffer.
-    pub bitstream_offset: u64,
-    /// The access unit's bytes.
-    pub bitstream_size: u64,
-    /// The texture over the output surface's plane 0.
-    pub luma_texture_obj_id: u64,
-    /// The texture over the output surface's plane 1.
-    pub chroma_texture_obj_id: u64,
-    /// The bytes of the SPS and PPS NAL units after this body, before its padding; 0 for none.
-    pub parameter_sets_size: u32,
-    /// As [`RgfxVideoOpDecodeH264::output_rows`].
-    pub output_rows: u32,
-}
 
 /// Where a `DECODE_H265` op's parameter sets start: right after its body.
 pub const RGFX_VIDEO_DECODE_H265_PARAMETER_SETS_OFFSET: u32 = 48;
@@ -346,10 +324,10 @@ pub struct RgfxVideoEncodeResult {
 const _: () = {
     use core::mem::size_of;
     assert!(
-        RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecodeH264>()
+        RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecode>()
     );
     assert!(
-        RGFX_VIDEO_DECODE_H265_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecodeH265>()
+        RGFX_VIDEO_DECODE_H265_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecode>()
     );
     assert!(core::mem::offset_of!(RgfxVideoOpEncode, flags) == 0x40);
     assert!(core::mem::offset_of!(RgfxVideoEncodeSettings, average_bitrate) == 0x18);

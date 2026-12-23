@@ -195,11 +195,9 @@ use std::time::Duration;
 use reims_vgpu_graphics::icb::{
     RGFX_ICB_OP_COMPUTE_PIPELINE, RGFX_ICB_OP_RENDER_PIPELINE, RgfxIcbObject, RgfxIcbRecord,
 };
-use reims_vgpu_graphics::ops::compute::{
-    RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
-};
+use reims_vgpu_graphics::ops::compute::RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
 use reims_vgpu_graphics::ops::render::{
-    RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpSetRenderPipelineState,
+    RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpSetPipelineState,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_BODY_OFFSET, RgfxCommandBuffer, RgfxOpHeader,
@@ -1600,12 +1598,12 @@ fn pipelines_named(message: &[u8]) -> impl Iterator<Item = u64> + '_ {
             at += len;
             let pipeline = match header.tag {
                 RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => {
-                    RgfxOpSetRenderPipelineState::read_from_prefix(body)
+                    RgfxOpSetPipelineState::read_from_prefix(body)
                         .ok()
                         .map(|(m, _)| m.pipeline_obj_id)
                 }
                 RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
-                    RgfxComputeOpSetComputePipelineState::read_from_prefix(body)
+                    RgfxOpSetPipelineState::read_from_prefix(body)
                         .ok()
                         .map(|(m, _)| m.pipeline_obj_id)
                 }

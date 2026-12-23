@@ -15,6 +15,8 @@
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
+pub use super::compute::RgfxOpFence;
+
 /// Op `COPY_BUFFER_TO_BUFFER` ([`RgfxBlitOpCopyBufferToBuffer`]):
 /// `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:`.
 pub const RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER: u16 = 0x3000;
@@ -52,19 +54,19 @@ pub const RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE: u16 = 0x3011;
 pub const RGFX_OP_BLIT_OPTIMIZE_FOR_GPU: u16 = 0x3012;
 /// Op `OPTIMIZE_FOR_GPU_SLICE`: `optimizeContentsForGPUAccess:slice:level:`.
 pub const RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE: u16 = 0x3013;
-/// Op `OPTIMIZE_INDIRECT_COMMAND_BUFFER` ([`RgfxBlitOpOptimizeIndirectCommandBuffer`]):
+/// Op `OPTIMIZE_INDIRECT_COMMAND_BUFFER` ([`RgfxBlitOpIcbRange`]):
 /// `optimizeIndirectCommandBuffer:withRange:`.
 pub const RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER: u16 = 0x3014;
-/// Op `RESET_COMMANDS_IN_BUFFER` ([`RgfxBlitOpResetCommandsInBuffer`]):
+/// Op `RESET_COMMANDS_IN_BUFFER` ([`RgfxBlitOpIcbRange`]):
 /// `resetCommandsInBuffer:withRange:`.
 pub const RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER: u16 = 0x3015;
 /// Op `SYNCHRONIZE_RESOURCE` ([`RgfxBlitOpSynchronizeResource`]): `synchronizeResource:`.
 pub const RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE: u16 = 0x3016;
 /// Op `SYNCHRONIZE_TEXTURE` ([`RgfxBlitOpSynchronizeTexture`]): `synchronizeTexture:slice:level:`.
 pub const RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE: u16 = 0x3017;
-/// Op `UPDATE_FENCE` ([`RgfxBlitOpUpdateFence`]): `updateFence:`.
+/// Op `UPDATE_FENCE` ([`RgfxOpFence`]): `updateFence:`.
 pub const RGFX_OP_BLIT_UPDATE_FENCE: u16 = 0x3018;
-/// Op `WAIT_FOR_FENCE` ([`RgfxBlitOpWaitForFence`]): `waitForFence:`.
+/// Op `WAIT_FOR_FENCE` ([`RgfxOpFence`]): `waitForFence:`.
 pub const RGFX_OP_BLIT_WAIT_FOR_FENCE: u16 = 0x3019;
 
 /// The kind of resource a [`RgfxBlitOpSynchronizeResource`] names, which picks the
@@ -354,28 +356,13 @@ pub struct RgfxBlitOpGenerateMipmaps {
     pub texture_obj_id: u64,
 }
 
-/// `optimizeIndirectCommandBuffer:withRange:`. The indirect command buffer must
-/// name an object (nil faults the stream).
+/// `optimizeIndirectCommandBuffer:withRange:` and `resetCommandsInBuffer:withRange:`. The indirect
+/// command buffer must name an object (nil faults the stream).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxBlitOpOptimizeIndirectCommandBuffer {
-    /// The indirect command buffer (must not be nil).
-    pub icb_obj_id: u64,
-    /// `range.location`.
-    pub range_location: u64,
-    /// `range.length`.
-    pub range_length: u64,
-}
-
-/// `resetCommandsInBuffer:withRange:`. The indirect command buffer must name an
-/// object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpResetCommandsInBuffer {
+pub struct RgfxBlitOpIcbRange {
     /// The indirect command buffer (must not be nil).
     pub icb_obj_id: u64,
     /// `range.location`.
@@ -413,24 +400,4 @@ pub struct RgfxBlitOpSynchronizeTexture {
     pub slice: u64,
     /// `level`.
     pub level: u64,
-}
-
-/// `updateFence:`. The fence must name an object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpUpdateFence {
-    /// The fence (must not be nil).
-    pub fence_obj_id: u64,
-}
-
-/// `waitForFence:`. The fence must name an object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpWaitForFence {
-    /// The fence (must not be nil).
-    pub fence_obj_id: u64,
 }

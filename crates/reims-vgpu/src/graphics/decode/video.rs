@@ -60,8 +60,7 @@ use std::sync::Arc;
 use reims_vgpu_graphics::ops::video::{
     RGFX_OP_VIDEO_DECODE_H264, RGFX_OP_VIDEO_DECODE_H265, RGFX_OP_VIDEO_ENCODE_H264,
     RGFX_OP_VIDEO_ENCODE_H265, RGFX_VIDEO_ENCODE_FORCE_KEYFRAME, RGFX_VIDEO_ENCODE_IN_PLACE,
-    RgfxVideoEncodeResult, RgfxVideoEncodeSettings, RgfxVideoOpDecodeH264, RgfxVideoOpDecodeH265,
-    RgfxVideoOpEncode,
+    RgfxVideoEncodeResult, RgfxVideoEncodeSettings, RgfxVideoOpDecode, RgfxVideoOpEncode,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RgfxSurfaceFacts,
@@ -982,8 +981,8 @@ impl DeviceMemory for RegionMemory {
     }
 }
 
-/// The fields the decode ops' bodies share ([`RgfxVideoOpDecodeH264`],
-/// [`RgfxVideoOpDecodeH265`]), and the session codec each op is of.
+/// The fields the decode ops' bodies share ([`RgfxVideoOpDecode`],
+/// [`RgfxVideoOpDecode`]), and the session codec each op is of.
 struct DecodeOp {
     codec: u32,
     bitstream_buffer_obj_id: u64,
@@ -1020,8 +1019,8 @@ impl DecodeOp {
             };
         }
         Some(match tag {
-            RGFX_OP_VIDEO_DECODE_H264 => body!(RgfxVideoOpDecodeH264, RGFX_VIDEO_CODEC_H264),
-            RGFX_OP_VIDEO_DECODE_H265 => body!(RgfxVideoOpDecodeH265, RGFX_VIDEO_CODEC_HEVC),
+            RGFX_OP_VIDEO_DECODE_H264 => body!(RgfxVideoOpDecode, RGFX_VIDEO_CODEC_H264),
+            RGFX_OP_VIDEO_DECODE_H265 => body!(RgfxVideoOpDecode, RGFX_VIDEO_CODEC_HEVC),
             _ => return None,
         })
     }

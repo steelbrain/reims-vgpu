@@ -894,13 +894,13 @@ void test_inline_bytes()
 
 	const Op *v = findOp(ops, RGFX_OP_RENDER_SET_VERTEX_BUFFER);
 	CHECK(v != nullptr);
-	auto vb = v->as<RgfxOpSetVertexBuffer>();
+	auto vb = v->as<RgfxOpSetBuffer>();
 	CHECK(vb.buffer_obj_id == chunk.obj_id && vb.offset == 0 && vb.index == 1);
 	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 0), a, sizeof(a)) == 0);
 
 	const Op *fr = findOp(ops, RGFX_OP_RENDER_SET_FRAGMENT_BUFFER);
 	CHECK(fr != nullptr);
-	auto fb = fr->as<RgfxOpSetFragmentBuffer>();
+	auto fb = fr->as<RgfxOpSetBuffer>();
 	CHECK(fb.buffer_obj_id == chunk.obj_id && fb.offset == 64 && fb.index == 2);
 	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 64), f, sizeof(f)) == 0);
 
@@ -922,14 +922,14 @@ void test_inline_bytes()
 	CHECK(cs != nullptr);
 	auto csh = cs->as<RgfxOpBindRange>();
 	CHECK(csh.location == 5 && csh.length == 1);
-	auto cse = cs->elem<RgfxOpBindRange, RgfxComputeBufferBinding>(0);
+	auto cse = cs->elem<RgfxOpBindRange, RgfxBufferBinding>(0);
 	CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 256);
 	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 256), t, sizeof(t)) == 0);
 
 	const Op *css = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES);
 	CHECK(css != nullptr);
 	auto csse =
-	    css->elem<RgfxOpBindRange, RgfxComputeBufferStrideBinding>(0);
+	    css->elem<RgfxOpBindRange, RgfxBufferStrideBinding>(0);
 	CHECK(csse.buffer_obj_id == chunk.obj_id && csse.offset == 320 && csse.stride == 8);
 	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 320), a, 12) == 0);
 
@@ -956,7 +956,7 @@ void test_inline_bytes()
 	uint64_t seqno3 = 0;
 	std::vector<Op> ops3 = fx.nextOps(&seqno3);
 	auto cse3 = findOp(ops3, RGFX_OP_COMPUTE_SET_BUFFERS)
-	                ->elem<RgfxOpBindRange, RgfxComputeBufferBinding>(0);
+	                ->elem<RgfxOpBindRange, RgfxBufferBinding>(0);
 	CHECK(cse3.buffer_obj_id == chunk.obj_id && cse3.offset == 0);
 	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 0), a, sizeof(a)) == 0);
 
@@ -1019,7 +1019,7 @@ void test_inline_bytes_keep_room()
 		CHECK(seen < std::size(calls));
 		if (seen == std::size(calls))
 			break;
-		auto bound = op.elem<RgfxOpBindRange, RgfxComputeBufferBinding>(0);
+		auto bound = op.elem<RgfxOpBindRange, RgfxBufferBinding>(0);
 		CHECK(bound.buffer_obj_id == chunks[calls[seen].chunk] &&
 		      bound.offset == calls[seen].offset);
 		seen++;
@@ -1102,7 +1102,7 @@ void test_inline_bytes_parallel()
 	for (const Op &op : ops) {
 		if (op.tag != RGFX_OP_RENDER_SET_VERTEX_BUFFER)
 			continue;
-		auto vb = op.as<RgfxOpSetVertexBuffer>();
+		auto vb = op.as<RgfxOpSetBuffer>();
 		const RgfxBufferOverHostMemory *c = chunkOf(vb.buffer_obj_id);
 		CHECK(c != nullptr && vb.index == 0 && vb.offset % 64 == 0);
 		if (c == nullptr)
@@ -1123,7 +1123,7 @@ void test_inline_bytes_parallel()
 	// The compute encoder's bytes follow a sub-encoder's last, in its chunk.
 	const Op *cs = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS);
 	CHECK(cs != nullptr);
-	auto cse = cs->elem<RgfxOpBindRange, RgfxComputeBufferBinding>(0);
+	auto cse = cs->elem<RgfxOpBindRange, RgfxBufferBinding>(0);
 	const RgfxBufferOverHostMemory *cc = chunkOf(cse.buffer_obj_id);
 	CHECK(cc != nullptr && cse.offset == kPuts * 64);
 	if (cc != nullptr)
@@ -1202,7 +1202,7 @@ void test_inline_bytes_managed()
 		CHECK(written.size() == 1 && written[0].buffer_obj_id == chunk.obj_id &&
 		      written[0].length == 64 + 8);
 		auto cse = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS)
-		               ->elem<RgfxOpBindRange, RgfxComputeBufferBinding>(0);
+		               ->elem<RgfxOpBindRange, RgfxBufferBinding>(0);
 		CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 64);
 		CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 64), t, sizeof(t)) == 0);
 
@@ -1237,7 +1237,7 @@ void test_inline_bytes_managed()
 		CHECK(written.size() == 1 && written[0].buffer_obj_id == chunk.obj_id &&
 		      written[0].length == 4);
 		auto cse3 = findOp(ops3, RGFX_OP_COMPUTE_SET_BUFFERS)
-		                ->elem<RgfxOpBindRange, RgfxComputeBufferBinding>(0);
+		                ->elem<RgfxOpBindRange, RgfxBufferBinding>(0);
 		CHECK(cse3.buffer_obj_id == chunk.obj_id && cse3.offset == 0);
 		CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 0), t, 4) == 0);
 
@@ -1361,11 +1361,11 @@ void test_inline_bytes_managed_parallel()
 	uint32_t bound = 0;
 	for (const Op &op : ops) {
 		if (op.tag == RGFX_OP_RENDER_SET_VERTEX_BUFFER) {
-			auto vb = op.as<RgfxOpSetVertexBuffer>();
+			auto vb = op.as<RgfxOpSetBuffer>();
 			CHECK(vb.offset + 16 <= extentOf(vb.buffer_obj_id));
 			bound++;
 		} else if (op.tag == RGFX_OP_COMPUTE_SET_BUFFERS) {
-			auto cse = op.elem<RgfxOpBindRange, RgfxComputeBufferBinding>(0);
+			auto cse = op.elem<RgfxOpBindRange, RgfxBufferBinding>(0);
 			CHECK(cse.offset + sizeof(last) <= extentOf(cse.buffer_obj_id));
 			bound++;
 		}
@@ -2918,7 +2918,7 @@ void test_framework_members()
 		const Op *b = findOp(apart, tag);
 		CHECK(a != nullptr && b != nullptr && a->body == b->body);
 	}
-	CHECK(findOp(together, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE)->as<RgfxOpSetFragmentTexture>().index == 3);
+	CHECK(findOp(together, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE)->as<RgfxOpSetTexture>().index == 3);
 	const float widths[] = {1.0f, 3.5f};
 	for (size_t n = 0; n < 2; n++) {
 		const Op *w = findOp(together, RGFX_OP_RENDER_SET_LINE_WIDTH, n);
@@ -2966,7 +2966,7 @@ void test_framework_members()
 		CHECK(findOp(ops, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED, 3) == nullptr);
 		for (uint64_t mode = 0; mode < 2; mode++) {
 			const Op *p = findOp(ops, RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE, mode);
-			CHECK(p != nullptr && p->as<RgfxOpSetProvokingVertexMode>().mode == 1 - mode);
+			CHECK(p != nullptr && p->as<RgfxOpSetMode>().mode == 1 - mode);
 		}
 		CHECK(findOp(ops, RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE, 2) == nullptr);
 	}

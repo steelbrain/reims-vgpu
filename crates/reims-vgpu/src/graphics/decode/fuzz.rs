@@ -2061,19 +2061,19 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE => DEPTH_STENCIL.to_le_bytes().to_vec(),
         // The two stages' bodies are alike.
         RGFX_OP_RENDER_SET_VERTEX_BUFFER | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
-            body_of(&RgfxOpSetVertexBuffer {
+            body_of(&RgfxOpSetBuffer {
                 buffer_obj_id: bound(rng),
                 offset: offset(rng, 4),
                 index: index(rng),
             })
         }
-        RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE => body_of(&RgfxOpSetFragmentTexture {
+        RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE => body_of(&RgfxOpSetTexture {
             texture_obj_id: texture(rng),
             index: index(rng),
         }),
         RGFX_OP_RENDER_SET_VIEWPORT => {
             let [origin_x_bits, origin_y_bits, width_bits, height_bits] = viewport(rng);
-            body_of(&RgfxOpSetViewport {
+            body_of(&RgfxOpViewport {
                 origin_x_bits,
                 origin_y_bits,
                 width_bits,
@@ -2084,7 +2084,7 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         RGFX_OP_RENDER_SET_SCISSOR_RECT => {
             let [x, y, width, height] = scissor(rng);
-            body_of(&RgfxOpSetScissorRect {
+            body_of(&RgfxOpScissorRect {
                 x,
                 y,
                 width,
@@ -2212,7 +2212,7 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }),
         // The two ops' bodies are alike.
         RGFX_OP_RENDER_UPDATE_FENCE | RGFX_OP_RENDER_WAIT_FOR_FENCE => {
-            body_of(&RgfxOpUpdateFence {
+            body_of(&RgfxOpFenceStages {
                 fence_obj_id: FENCE,
                 stages: stages(rng),
             })
@@ -2246,12 +2246,12 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET
-        | RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET => body_of(&RgfxOpSetVertexBufferOffset {
+        | RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET => body_of(&RgfxOpSetBufferOffset {
             offset: offset(rng, 4),
             index: index(rng),
         }),
         RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
-            body_of(&RgfxOpSetVertexBufferOffsetAttributeStride {
+            body_of(&RgfxOpSetBufferOffsetStride {
                 offset: offset(rng, 4),
                 stride: 4 * (1 + rng.below(16)),
                 index: index(rng),
@@ -2265,7 +2265,7 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             })
         }
         RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH => {
-            body_of(&RgfxOpSetObjectThreadgroupMemoryLength {
+            body_of(&RgfxOpSetThreadgroupLength {
                 length: 16 * (1 + rng.below(64)),
                 index: rng.below(4),
             })
@@ -2376,7 +2376,7 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             let head = RgfxOpSetScissorRects { count };
             records(head.as_bytes(), count, || {
                 let [x, y, width, height] = scissor(rng);
-                body_of(&RgfxScissorRectElem {
+                body_of(&RgfxOpScissorRect {
                     x,
                     y,
                     width,
@@ -2389,7 +2389,7 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             let head = RgfxOpSetViewports { count };
             records(head.as_bytes(), count, || {
                 let [origin_x_bits, origin_y_bits, width_bits, height_bits] = viewport(rng);
-                body_of(&RgfxViewportElem {
+                body_of(&RgfxOpViewport {
                     origin_x_bits,
                     origin_y_bits,
                     width_bits,
@@ -2478,7 +2478,7 @@ fn seeded_video(rng: &mut Rng, tag: u16) -> Vec<u8> {
                 (false, _) => &[0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x44, 0x01],
             };
             let bitstream_size = 1 + rng.below(0x1000);
-            let mut body = body_of(&RgfxVideoOpDecodeH264 {
+            let mut body = body_of(&RgfxVideoOpDecode {
                 bitstream_buffer_obj_id: buffer(rng),
                 bitstream_offset: rng.below(BUFFER_LEN - bitstream_size + 1),
                 bitstream_size,
@@ -2575,17 +2575,15 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
         body
     }
     match tag {
-        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
-            body_of(&RgfxComputeOpSetComputePipelineState {
-                pipeline_obj_id: PIPELINE,
-            })
-        }
-        RGFX_OP_COMPUTE_SET_BUFFER_OFFSET => body_of(&RgfxComputeOpSetBufferOffset {
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => body_of(&RgfxOpSetPipelineState {
+            pipeline_obj_id: PIPELINE,
+        }),
+        RGFX_OP_COMPUTE_SET_BUFFER_OFFSET => body_of(&RgfxOpSetBufferOffset {
             offset: offset(rng, 4),
             index: index(rng),
         }),
         RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
-            body_of(&RgfxComputeOpSetBufferOffsetAttributeStride {
+            body_of(&RgfxOpSetBufferOffsetStride {
                 offset: offset(rng, 4),
                 stride: 4 * (1 + rng.below(16)),
                 index: index(rng),
@@ -2595,7 +2593,7 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             let (location, length) = slots(rng);
             let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || {
-                body_of(&RgfxComputeBufferBinding {
+                body_of(&RgfxBufferBinding {
                     buffer_obj_id: if rng.one_in(8) { 0 } else { buffer(rng) },
                     offset: offset(rng, 4),
                 })
@@ -2605,14 +2603,14 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             let (location, length) = slots(rng);
             let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || {
-                body_of(&RgfxComputeBufferStrideBinding {
+                body_of(&RgfxBufferStrideBinding {
                     buffer_obj_id: if rng.one_in(8) { 0 } else { buffer(rng) },
                     offset: offset(rng, 4),
                     stride: 4 * (1 + rng.below(16)),
                 })
             })
         }
-        RGFX_OP_COMPUTE_SET_TEXTURE => body_of(&RgfxComputeOpSetTexture {
+        RGFX_OP_COMPUTE_SET_TEXTURE => body_of(&RgfxOpSetTexture {
             texture_obj_id: texture(rng),
             index: index(rng),
         }),
@@ -2633,19 +2631,17 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || {
                 let min = rng.below(4) as f32;
-                body_of(&RgfxComputeSamplerLodBinding {
+                body_of(&RgfxSamplerLodBinding {
                     sampler_obj_id: SAMPLER,
                     lod_min_clamp_bits: min.to_bits(),
                     lod_max_clamp_bits: (min + rng.below(13) as f32).to_bits(),
                 })
             })
         }
-        RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => {
-            body_of(&RgfxComputeOpSetThreadgroupMemoryLength {
-                length: 16 * (1 + rng.below(64)),
-                index: rng.below(4),
-            })
-        }
+        RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => body_of(&RgfxOpSetThreadgroupLength {
+            length: 16 * (1 + rng.below(64)),
+            index: rng.below(4),
+        }),
         RGFX_OP_COMPUTE_SET_STAGE_IN_REGION => body_of(&RgfxComputeOpSetStageInRegion {
             origin_x: rng.below(64),
             origin_y: rng.below(64),
@@ -2712,7 +2708,7 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         RGFX_OP_COMPUTE_USE_HEAPS => {
             let count = 1 + rng.below(3);
-            let head = RgfxComputeOpUseHeaps { count };
+            let head = RgfxOpUseHeaps { count };
             records(head.as_bytes(), count, || {
                 let heap = [HEAP, MEMORY_HEAP][rng.below(2) as usize];
                 heap.to_le_bytes().to_vec()
@@ -2884,7 +2880,7 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
         RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER | RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => {
             let (icb_obj_id, range_location, range_length) = commands(rng);
             // The two ops' bodies are alike.
-            body_of(&RgfxBlitOpResetCommandsInBuffer {
+            body_of(&RgfxBlitOpIcbRange {
                 icb_obj_id,
                 range_location,
                 range_length,

@@ -17,21 +17,21 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 pub use super::RgfxOpBindRange;
 
-/// Op `SET_RENDER_PIPELINE_STATE` ([`RgfxOpSetRenderPipelineState`]):
+/// Op `SET_RENDER_PIPELINE_STATE` ([`RgfxOpSetPipelineState`]):
 /// `setRenderPipelineState:`.
 pub const RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE: u16 = 0x1000;
-/// Op `SET_VERTEX_BUFFER` ([`RgfxOpSetVertexBuffer`]):
+/// Op `SET_VERTEX_BUFFER` ([`RgfxOpSetBuffer`]):
 /// `setVertexBuffer:offset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_BUFFER: u16 = 0x1001;
-/// Op `SET_FRAGMENT_BUFFER` ([`RgfxOpSetFragmentBuffer`]):
+/// Op `SET_FRAGMENT_BUFFER` ([`RgfxOpSetBuffer`]):
 /// `setFragmentBuffer:offset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_FRAGMENT_BUFFER: u16 = 0x1002;
-/// Op `SET_FRAGMENT_TEXTURE` ([`RgfxOpSetFragmentTexture`]):
+/// Op `SET_FRAGMENT_TEXTURE` ([`RgfxOpSetTexture`]):
 /// `setFragmentTexture:atIndex:`.
 pub const RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE: u16 = 0x1003;
-/// Op `SET_VIEWPORT` ([`RgfxOpSetViewport`]): `setViewport:`.
+/// Op `SET_VIEWPORT` ([`RgfxOpViewport`]): `setViewport:`.
 pub const RGFX_OP_RENDER_SET_VIEWPORT: u16 = 0x1004;
-/// Op `SET_SCISSOR_RECT` ([`RgfxOpSetScissorRect`]): `setScissorRect:`.
+/// Op `SET_SCISSOR_RECT` ([`RgfxOpScissorRect`]): `setScissorRect:`.
 pub const RGFX_OP_RENDER_SET_SCISSOR_RECT: u16 = 0x1005;
 /// Op `DRAW_PRIMITIVES` ([`RgfxOpDrawPrimitives`]):
 /// `drawPrimitives:vertexStart:vertexCount:`.
@@ -85,9 +85,9 @@ pub const RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT: u16 = 0x1016;
 /// Op `MEMORY_BARRIER_WITH_SCOPE` ([`RgfxOpMemoryBarrierWithScope`]):
 /// `memoryBarrierWithScope:afterStages:beforeStages:`.
 pub const RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE: u16 = 0x1017;
-/// Op `UPDATE_FENCE` ([`RgfxOpUpdateFence`]): `updateFence:afterStages:`.
+/// Op `UPDATE_FENCE` ([`RgfxOpFenceStages`]): `updateFence:afterStages:`.
 pub const RGFX_OP_RENDER_UPDATE_FENCE: u16 = 0x1018;
-/// Op `WAIT_FOR_FENCE` ([`RgfxOpWaitForFence`]): `waitForFence:beforeStages:`.
+/// Op `WAIT_FOR_FENCE` ([`RgfxOpFenceStages`]): `waitForFence:beforeStages:`.
 pub const RGFX_OP_RENDER_WAIT_FOR_FENCE: u16 = 0x1019;
 /// Op `SET_CULL_MODE` ([`RgfxOpSetCullMode`]): `setCullMode:`.
 pub const RGFX_OP_RENDER_SET_CULL_MODE: u16 = 0x101a;
@@ -96,15 +96,15 @@ pub const RGFX_OP_RENDER_SET_CULL_MODE: u16 = 0x101a;
 pub const RGFX_OP_RENDER_SET_FRONT_FACING_WINDING: u16 = 0x101b;
 /// Op `SET_TRIANGLE_FILL_MODE` ([`RgfxOpSetTriangleFillMode`]): `setTriangleFillMode:`.
 pub const RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE: u16 = 0x101c;
-/// Op `SET_DEPTH_CLIP_MODE_SPI` ([`RgfxOpSetDepthClipModeSpi`]): `setDepthClipModeSPI:`
+/// Op `SET_DEPTH_CLIP_MODE_SPI` ([`RgfxOpSetMode`]): `setDepthClipModeSPI:`
 /// (SPI).
 pub const RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI: u16 = 0x101d;
-/// Op `SET_PROVOKING_VERTEX_MODE` ([`RgfxOpSetProvokingVertexMode`]):
+/// Op `SET_PROVOKING_VERTEX_MODE` ([`RgfxOpSetMode`]):
 /// `setProvokingVertexMode:` (SPI).
 pub const RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE: u16 = 0x101e;
-/// Op `SET_DEPTH_STORE_ACTION` ([`RgfxOpSetDepthStoreAction`]): `setDepthStoreAction:`.
+/// Op `SET_DEPTH_STORE_ACTION` ([`RgfxOpSetStoreAction`]): `setDepthStoreAction:`.
 pub const RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION: u16 = 0x101f;
-/// Op `SET_STENCIL_STORE_ACTION` ([`RgfxOpSetStencilStoreAction`]):
+/// Op `SET_STENCIL_STORE_ACTION` ([`RgfxOpSetStoreAction`]):
 /// `setStencilStoreAction:`.
 pub const RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION: u16 = 0x1020;
 /// Op `SET_STENCIL_STORE_ACTION_OPTIONS`: `setStencilStoreActionOptions:`, which the host takes,
@@ -119,17 +119,17 @@ pub const RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS: u16 = 0x1023;
 /// Op `SET_VISIBILITY_RESULT_MODE` ([`RgfxOpSetVisibilityResultMode`]):
 /// `setVisibilityResultMode:offset:`.
 pub const RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE: u16 = 0x1024;
-/// Op `SET_VERTEX_BUFFER_OFFSET` ([`RgfxOpSetVertexBufferOffset`]):
+/// Op `SET_VERTEX_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 /// `setVertexBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET: u16 = 0x1026;
-/// Op `SET_FRAGMENT_BUFFER_OFFSET` ([`RgfxOpSetFragmentBufferOffset`]):
+/// Op `SET_FRAGMENT_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 /// `setFragmentBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET: u16 = 0x1027;
-/// Op `SET_TILE_BUFFER_OFFSET` ([`RgfxOpSetTileBufferOffset`]):
+/// Op `SET_TILE_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 /// `setTileBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET: u16 = 0x1028;
 /// Op `SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE`
-/// ([`RgfxOpSetVertexBufferOffsetAttributeStride`]):
+/// ([`RgfxOpSetBufferOffsetStride`]):
 /// `setVertexBufferOffset:attributeStride:atIndex:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE: u16 = 0x1029;
 /// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetThreadgroupMemoryLength`]):
@@ -225,10 +225,10 @@ pub const RGFX_OP_RENDER_SET_OBJECT_BUFFERS: u16 = 0x1051;
 /// Op `SET_MESH_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
 /// `setMeshBuffers:offsets:withRange:`, and `setMeshBuffer:offset:atIndex:` as a range of one.
 pub const RGFX_OP_RENDER_SET_MESH_BUFFERS: u16 = 0x1052;
-/// Op `SET_OBJECT_BUFFER_OFFSET` ([`RgfxOpSetObjectBufferOffset`]):
+/// Op `SET_OBJECT_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 /// `setObjectBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET: u16 = 0x1053;
-/// Op `SET_MESH_BUFFER_OFFSET` ([`RgfxOpSetMeshBufferOffset`]): `setMeshBufferOffset:atIndex:`.
+/// Op `SET_MESH_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]): `setMeshBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET: u16 = 0x1054;
 /// Op `SET_OBJECT_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
 /// `setObjectTextures:withRange:`.
@@ -248,7 +248,7 @@ pub const RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x1059;
 /// Op `SET_MESH_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
 /// records): `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x105a;
-/// Op `SET_OBJECT_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetObjectThreadgroupMemoryLength`]):
+/// Op `SET_OBJECT_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetThreadgroupLength`]):
 /// `setObjectThreadgroupMemoryLength:atIndex:`.
 pub const RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH: u16 = 0x105b;
 /// Op `DRAW_MESH_THREADGROUPS` ([`RgfxOpDrawMeshThreadgroups`]):
@@ -268,22 +268,23 @@ pub use super::{
     RGFX_RESOURCE_KIND_TEXTURE,
 };
 
-/// `setRenderPipelineState:`. The pipeline may be nil (`0`).
+/// `setRenderPipelineState:` and `setComputePipelineState:`. The pipeline may be nil (`0`).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetRenderPipelineState {
-    /// The render pipeline state, or 0 for nil.
+pub struct RgfxOpSetPipelineState {
+    /// The pipeline state, or 0 for nil.
     pub pipeline_obj_id: u64,
 }
 
-/// `setVertexBuffer:offset:atIndex:`. The buffer may be nil (`0`).
+/// `setVertexBuffer:offset:atIndex:` and `setFragmentBuffer:offset:atIndex:`. The buffer may be nil
+/// (`0`).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetVertexBuffer {
+pub struct RgfxOpSetBuffer {
     /// The buffer, or 0 for nil.
     pub buffer_obj_id: u64,
     /// The offset into the buffer.
@@ -292,38 +293,26 @@ pub struct RgfxOpSetVertexBuffer {
     pub index: u64,
 }
 
-/// `setFragmentBuffer:offset:atIndex:`. The buffer may be nil (`0`).
+/// `setFragmentTexture:atIndex:` and a compute encoder's `setTexture:atIndex:`. The texture may be
+/// nil (`0`).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetFragmentBuffer {
-    /// The buffer, or 0 for nil.
-    pub buffer_obj_id: u64,
-    /// The offset into the buffer.
-    pub offset: u64,
-    /// The buffer binding index.
-    pub index: u64,
-}
-
-/// `setFragmentTexture:atIndex:`. The texture may be nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetFragmentTexture {
+pub struct RgfxOpSetTexture {
     /// The texture, or 0 for nil.
     pub texture_obj_id: u64,
     /// The texture binding index.
     pub index: u64,
 }
 
-/// `setViewport:`. The six `MTLViewport` fields travel as the bits of their `f64`.
+/// An `MTLViewport`, `setViewport:`'s and one element of `setViewports:count:`'s. Its six fields
+/// travel as the bits of their `f64`.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetViewport {
+pub struct RgfxOpViewport {
     /// `originX` as `f64` bits.
     pub origin_x_bits: u64,
     /// `originY` as `f64` bits.
@@ -338,12 +327,12 @@ pub struct RgfxOpSetViewport {
     pub zfar_bits: u64,
 }
 
-/// `setScissorRect:`. The four `MTLScissorRect` fields are `NSUInteger`.
+/// An `MTLScissorRect`, `setScissorRect:`'s and one element of `setScissorRects:count:`'s.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetScissorRect {
+pub struct RgfxOpScissorRect {
     /// `x`.
     pub x: u64,
     /// `y`.
@@ -664,24 +653,12 @@ pub struct RgfxOpMemoryBarrierWithScope {
     pub before: u64,
 }
 
-/// `updateFence:afterStages:`. The fence must name an object.
+/// `updateFence:afterStages:` and `waitForFence:beforeStages:`. The fence must name an object.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpUpdateFence {
-    /// The fence (must not be nil).
-    pub fence_obj_id: u64,
-    /// `MTLRenderStages`.
-    pub stages: u64,
-}
-
-/// `waitForFence:beforeStages:`. The fence must name an object.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpWaitForFence {
+pub struct RgfxOpFenceStages {
     /// The fence (must not be nil).
     pub fence_obj_id: u64,
     /// `MTLRenderStages`.
@@ -718,42 +695,22 @@ pub struct RgfxOpSetTriangleFillMode {
     pub fill_mode: u64,
 }
 
-/// `setDepthClipModeSPI:` (SPI).
+/// `setDepthClipModeSPI:` and `setProvokingVertexMode:` (SPI).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetDepthClipModeSpi {
+pub struct RgfxOpSetMode {
     /// `MTLDepthClipMode`.
     pub mode: u64,
 }
 
-/// `setProvokingVertexMode:` (SPI).
+/// `setDepthStoreAction:` and `setStencilStoreAction:`.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetProvokingVertexMode {
-    /// The provoking-vertex mode.
-    pub mode: u64,
-}
-
-/// `setDepthStoreAction:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetDepthStoreAction {
-    /// `MTLStoreAction`.
-    pub store_action: u64,
-}
-
-/// `setStencilStoreAction:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetStencilStoreAction {
+pub struct RgfxOpSetStoreAction {
     /// `MTLStoreAction`.
     pub store_action: u64,
 }
@@ -782,48 +739,26 @@ pub struct RgfxOpSetVisibilityResultMode {
     pub offset: u64,
 }
 
-/// `setVertexBufferOffset:atIndex:`.
+/// `set{Vertex,Fragment,Tile,Object,Mesh}BufferOffset:atIndex:` and a compute encoder's
+/// `setBufferOffset:atIndex:`.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetVertexBufferOffset {
+pub struct RgfxOpSetBufferOffset {
     /// The new offset.
     pub offset: u64,
     /// The buffer binding index.
     pub index: u64,
 }
 
-/// `setFragmentBufferOffset:atIndex:`.
+/// `setVertexBufferOffset:attributeStride:atIndex:` and a compute encoder's
+/// `setBufferOffset:attributeStride:atIndex:`.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetFragmentBufferOffset {
-    /// The new offset.
-    pub offset: u64,
-    /// The buffer binding index.
-    pub index: u64,
-}
-
-/// `setTileBufferOffset:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetTileBufferOffset {
-    /// The new offset.
-    pub offset: u64,
-    /// The buffer binding index.
-    pub index: u64,
-}
-
-/// `setVertexBufferOffset:attributeStride:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetVertexBufferOffsetAttributeStride {
+pub struct RgfxOpSetBufferOffsetStride {
     /// The new offset.
     pub offset: u64,
     /// The attribute stride.
@@ -1021,44 +956,6 @@ pub struct RgfxSamplerLodBinding {
     pub lod_max_clamp_bits: u32,
 }
 
-/// One element of a scissor-rect array ([`RgfxOpSetScissorRects`]): an
-/// `MTLScissorRect`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxScissorRectElem {
-    /// `x`.
-    pub x: u64,
-    /// `y`.
-    pub y: u64,
-    /// `width`.
-    pub width: u64,
-    /// `height`.
-    pub height: u64,
-}
-
-/// One element of a viewport array ([`RgfxOpSetViewports`]): an `MTLViewport`, its
-/// `f64` fields as bits.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxViewportElem {
-    /// `originX` as `f64` bits.
-    pub origin_x_bits: u64,
-    /// `originY` as `f64` bits.
-    pub origin_y_bits: u64,
-    /// `width` as `f64` bits.
-    pub width_bits: u64,
-    /// `height` as `f64` bits.
-    pub height_bits: u64,
-    /// `znear` as `f64` bits.
-    pub znear_bits: u64,
-    /// `zfar` as `f64` bits.
-    pub zfar_bits: u64,
-}
-
 /// One element of a vertex-amplification view-mapping array
 /// ([`RgfxOpSetVertexAmplificationCount`]): an `MTLVertexAmplificationViewMapping`.
 #[repr(C)]
@@ -1099,25 +996,25 @@ pub struct RgfxResourceBinding {
     pub reserved_0c: u32,
 }
 
-/// `setScissorRects:count:`. `count` [`RgfxScissorRectElem`] records follow at
+/// `setScissorRects:count:`. `count` [`RgfxOpScissorRect`] records follow at
 /// `size_of::<Self>()`.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
 pub struct RgfxOpSetScissorRects {
-    /// The [`RgfxScissorRectElem`] records that follow.
+    /// The [`RgfxOpScissorRect`] records that follow.
     pub count: u64,
 }
 
-/// `setViewports:count:`. `count` [`RgfxViewportElem`] records follow at
+/// `setViewports:count:`. `count` [`RgfxOpViewport`] records follow at
 /// `size_of::<Self>()`.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
 pub struct RgfxOpSetViewports {
-    /// The [`RgfxViewportElem`] records that follow.
+    /// The [`RgfxOpViewport`] records that follow.
     pub count: u64,
 }
 
@@ -1186,36 +1083,13 @@ pub struct RgfxOpUseResourcesStages {
 
 // ---- The object and mesh stages and the mesh draws. ----
 
-/// `setObjectBufferOffset:atIndex:`.
+/// `setObjectThreadgroupMemoryLength:atIndex:` and a compute encoder's
+/// `setThreadgroupMemoryLength:atIndex:`.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxOpSetObjectBufferOffset {
-    /// The new offset.
-    pub offset: u64,
-    /// The buffer binding index.
-    pub index: u64,
-}
-
-/// `setMeshBufferOffset:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetMeshBufferOffset {
-    /// The new offset.
-    pub offset: u64,
-    /// The buffer binding index.
-    pub index: u64,
-}
-
-/// `setObjectThreadgroupMemoryLength:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetObjectThreadgroupMemoryLength {
+pub struct RgfxOpSetThreadgroupLength {
     /// The threadgroup memory length.
     pub length: u64,
     /// The binding index.

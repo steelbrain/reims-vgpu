@@ -39,8 +39,8 @@ use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE,
     RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpBindRange,
-    RgfxOpDrawPrimitives, RgfxOpMemoryBarrierWithScope, RgfxOpSetFragmentTexture,
-    RgfxOpSetRenderPipelineState, RgfxOpSetVertexBuffer, RgfxSamplerBinding,
+    RgfxOpDrawPrimitives, RgfxOpMemoryBarrierWithScope, RgfxOpSetBuffer, RgfxOpSetPipelineState,
+    RgfxOpSetTexture, RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -157,7 +157,7 @@ fn op(tag: u16, body: &[u8]) -> Vec<u8> {
 fn quad_ops(texture: u64, quad: u64) -> Vec<u8> {
     let mut ops = op(
         RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-        RgfxOpSetFragmentTexture {
+        RgfxOpSetTexture {
             texture_obj_id: texture,
             index: 0,
         }
@@ -165,7 +165,7 @@ fn quad_ops(texture: u64, quad: u64) -> Vec<u8> {
     );
     ops.extend(op(
         RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-        RgfxOpSetVertexBuffer {
+        RgfxOpSetBuffer {
             buffer_obj_id: CHUNK_ID,
             offset: quad * QUAD,
             index: 0,
@@ -213,14 +213,14 @@ fn frame(shape: Shape, cb_obj_id: u64) -> Vec<u8> {
         ops.extend(op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin));
         ops.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpSetRenderPipelineState {
+            RgfxOpSetPipelineState {
                 pipeline_obj_id: PIPELINE_ID,
             }
             .as_bytes(),
         ));
         ops.extend(op(
             RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-            RgfxOpSetVertexBuffer {
+            RgfxOpSetBuffer {
                 buffer_obj_id: CONSTANTS_ID,
                 offset: 0,
                 index: 1,

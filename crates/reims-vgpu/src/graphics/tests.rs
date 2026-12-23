@@ -3483,7 +3483,7 @@ fn compute_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
 /// pipeline `pipeline`.
 fn compute_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64) -> Vec<u8> {
     use reims_vgpu_graphics::ops::compute::{
-        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc, RgfxOpHeader,
@@ -3505,7 +3505,7 @@ fn compute_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64) -> V
     );
     ops.extend(op(
         RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
-        RgfxComputeOpSetComputePipelineState {
+        RgfxOpSetPipelineState {
             pipeline_obj_id: pipeline,
         }
         .as_bytes(),
@@ -3745,7 +3745,7 @@ fn a_command_buffer_naming_a_pending_pipeline_waits_for_it() {
 #[test]
 fn a_buffer_its_context_s_close_leaves_no_pipeline_fails_quietly() {
     use reims_vgpu_graphics::ops::compute::{
-        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SUBMITTED, RgfxComputePassDesc,
@@ -3772,7 +3772,7 @@ fn a_buffer_its_context_s_close_leaves_no_pipeline_fails_quietly() {
     guest.send(&device, compute_pipeline_create(obj(3, 11), obj(3, 10)));
     let mut ring = QueueRing::new(&device, SUBMIT_OFF, COMPLETE_OFF, u64::from(RING_DATA));
     let pass = RgfxComputePassDesc::default();
-    let set = RgfxComputeOpSetComputePipelineState {
+    let set = RgfxOpSetPipelineState {
         pipeline_obj_id: obj(3, 11),
     };
     let ops: [(u16, &[u8]); 4] = [
@@ -3816,7 +3816,7 @@ fn a_buffer_its_context_s_close_leaves_no_pipeline_fails_quietly() {
 #[test]
 fn a_surface_s_buffer_behind_a_compile_is_answered_once_the_compile_ends() {
     use reims_vgpu_graphics::ops::compute::{
-        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SUBMITTED,
@@ -3842,7 +3842,7 @@ fn a_surface_s_buffer_behind_a_compile_is_answered_once_the_compile_ends() {
     // On queue `queue`, naming pipeline `pipeline` where it is not 0, over a surface where
     // `surface`.
     let buffer = |queue: u64, cb: u64, pipeline: u64, surface: bool| {
-        let set = RgfxComputeOpSetComputePipelineState {
+        let set = RgfxOpSetPipelineState {
             pipeline_obj_id: pipeline,
         };
         let mut ops: Vec<(u16, &[u8])> = Vec::new();
@@ -4011,7 +4011,7 @@ fn sampler_answered(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest, ob
 /// A command buffer whose compute pass binds the sampler `sampler` at index 0.
 fn sampler_command_buffer(queue_obj_id: u64, cb_obj_id: u64, sampler: u64) -> Vec<u8> {
     use reims_vgpu_graphics::ops::compute::{
-        RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RgfxComputeSamplerBinding, RgfxOpBindRange,
+        RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RgfxOpBindRange, RgfxSamplerBinding,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc, RgfxOpHeader,
@@ -4038,7 +4038,7 @@ fn sampler_command_buffer(queue_obj_id: u64, cb_obj_id: u64, sampler: u64) -> Ve
     .as_bytes()
     .to_vec();
     bind.extend_from_slice(
-        RgfxComputeSamplerBinding {
+        RgfxSamplerBinding {
             sampler_obj_id: sampler,
         }
         .as_bytes(),
@@ -9032,7 +9032,7 @@ fn shared_event_create(obj_id: u64, initial_value: u64) -> Vec<u8> {
 fn render_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64, event: u64) -> Vec<u8> {
     use reims_vgpu_graphics::ops::render::{
         RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-        RgfxOpDrawPrimitives, RgfxOpSetRenderPipelineState,
+        RgfxOpDrawPrimitives, RgfxOpSetPipelineState,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END, RGFX_OP_SIGNAL_EVENT,
@@ -9074,7 +9074,7 @@ fn render_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64, event
     ));
     ops.extend(op(
         RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-        RgfxOpSetRenderPipelineState {
+        RgfxOpSetPipelineState {
             pipeline_obj_id: pipeline,
         }
         .as_bytes(),
@@ -9216,8 +9216,8 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_is_told() {
     };
     use reims_vgpu_graphics::ops::render::{
         RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-        RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpDrawPrimitives, RgfxOpSetFragmentTexture,
-        RgfxOpSetRenderPipelineState,
+        RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpDrawPrimitives, RgfxOpSetPipelineState,
+        RgfxOpSetTexture,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -9274,7 +9274,7 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_is_told() {
         default_raster_sample_count: 1,
         ..RgfxRenderPassDesc::default()
     };
-    let set_pipeline = RgfxOpSetRenderPipelineState {
+    let set_pipeline = RgfxOpSetPipelineState {
         pipeline_obj_id: pipeline,
     };
     let draw = RgfxOpDrawPrimitives {
@@ -9282,7 +9282,7 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_is_told() {
         vertex_start: 0,
         vertex_count: 3,
     };
-    let bind = |texture_obj_id| RgfxOpSetFragmentTexture {
+    let bind = |texture_obj_id| RgfxOpSetTexture {
         texture_obj_id,
         index: 0,
     };
@@ -9478,7 +9478,7 @@ fn a_buffer_naming_an_object_refused_for_memory_fails_out_of_memory() {
         RgfxBlitOpCopyTextureToBuffer, RgfxBlitOpFillBuffer,
     };
     use reims_vgpu_graphics::ops::compute::{
-        RGFX_OP_COMPUTE_USE_HEAPS, RgfxComputeHeapBinding, RgfxComputeOpUseHeaps,
+        RGFX_OP_COMPUTE_USE_HEAPS, RgfxHeapBinding, RgfxOpUseHeaps,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END,
@@ -9559,8 +9559,8 @@ fn a_buffer_naming_an_object_refused_for_memory_fails_out_of_memory() {
         ]
     };
     let use_heap = |heap_obj_id| {
-        let mut body = RgfxComputeOpUseHeaps { count: 1 }.as_bytes().to_vec();
-        body.extend_from_slice(RgfxComputeHeapBinding { heap_obj_id }.as_bytes());
+        let mut body = RgfxOpUseHeaps { count: 1 }.as_bytes().to_vec();
+        body.extend_from_slice(RgfxHeapBinding { heap_obj_id }.as_bytes());
         vec![
             op_of(
                 RGFX_OP_ENCODER_BEGIN_COMPUTE,

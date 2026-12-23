@@ -532,7 +532,7 @@ mod tests {
         use reims_vgpu_graphics::ops::RgfxOpHeader;
         use reims_vgpu_graphics::ops::render::{
             RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpDrawPrimitives,
-            RgfxOpSetVertexBuffer,
+            RgfxOpSetBuffer,
         };
 
         let mut r = rig(16);
@@ -550,7 +550,7 @@ mod tests {
             };
             [header.as_bytes(), body].concat()
         };
-        let bind = RgfxOpSetVertexBuffer {
+        let bind = RgfxOpSetBuffer {
             buffer_obj_id: 10,
             offset: 0,
             index: 0,

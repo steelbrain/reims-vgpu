@@ -800,7 +800,7 @@ fn a_frame_binds_and_draws_each_fish() {
         let body = &rest[8..header.len as usize];
         match header.tag {
             RGFX_OP_RENDER_SET_VERTEX_BUFFER => {
-                let bind = RgfxOpSetVertexBuffer::read_from_bytes(body).unwrap();
+                let bind = RgfxOpSetBuffer::read_from_bytes(body).unwrap();
                 if bind.index == UNIFORMS {
                     binds.push((bind.buffer_obj_id, bind.offset));
                 }

@@ -128,8 +128,8 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
     RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH, RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
     RgfxComputeOpDispatchThreadgroups, RgfxComputeOpDispatchThreadgroupsIndirect,
-    RgfxComputeOpDispatchThreads, RgfxComputeOpSetComputePipelineState,
-    RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetThreadgroupMemoryLength,
+    RgfxComputeOpDispatchThreads, RgfxComputeOpSetImageblockWidth, RgfxOpSetPipelineState,
+    RgfxOpSetThreadgroupLength,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxCommandBuffer,
@@ -156,7 +156,7 @@ pub(crate) fn states_named(ops: &[u8]) -> impl Iterator<Item = u64> + '_ {
 
 /// The compute state the body `body` of a `SET_COMPUTE_PIPELINE_STATE` names.
 pub(crate) fn state_named(body: &[u8]) -> Option<u64> {
-    read::<RgfxComputeOpSetComputePipelineState>(body)
+    read::<RgfxOpSetPipelineState>(body)
         .map(|op| op.pipeline_obj_id)
         .filter(|&id| id != 0)
 }
@@ -658,7 +658,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     None
                 }
                 RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
-                    state = read::<RgfxComputeOpSetComputePipelineState>(body)
+                    state = read::<RgfxOpSetPipelineState>(body)
                         .map(|op| op.pipeline_obj_id)
                         .filter(|&id| id != 0)
                         .and_then(|id| Some(id).zip(self.entry(id)))
@@ -671,7 +671,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     None
                 }
                 RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => {
-                    if let Some(op) = read::<RgfxComputeOpSetThreadgroupMemoryLength>(body) {
+                    if let Some(op) = read::<RgfxOpSetThreadgroupLength>(body) {
                         match lengths.iter_mut().find(|(index, _)| *index == op.index) {
                             Some((_, length)) => *length = op.length,
                             None => lengths.push((op.index, op.length)),

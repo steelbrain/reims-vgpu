@@ -9,8 +9,8 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_DISPATCH_THREADS, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
     RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH, RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
     RgfxComputeOpDispatchThreadgroups, RgfxComputeOpDispatchThreadgroupsIndirect,
-    RgfxComputeOpDispatchThreads, RgfxComputeOpSetComputePipelineState,
-    RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetThreadgroupMemoryLength,
+    RgfxComputeOpDispatchThreads, RgfxComputeOpSetImageblockWidth, RgfxOpSetPipelineState,
+    RgfxOpSetThreadgroupLength,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
@@ -128,7 +128,7 @@ pub(super) fn end() -> Vec<u8> {
 
 /// `setComputePipelineState:` of [`CONTEXT`]'s object `n`.
 pub(super) fn set_state(n: u64) -> Vec<u8> {
-    let body = RgfxComputeOpSetComputePipelineState {
+    let body = RgfxOpSetPipelineState {
         pipeline_obj_id: obj(CONTEXT, n),
     };
     op(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, body.as_bytes())
@@ -136,7 +136,7 @@ pub(super) fn set_state(n: u64) -> Vec<u8> {
 
 /// `setThreadgroupMemoryLength:atIndex:`.
 fn length(length: u64, index: u64) -> Vec<u8> {
-    let body = RgfxComputeOpSetThreadgroupMemoryLength { length, index };
+    let body = RgfxOpSetThreadgroupLength { length, index };
     op(
         RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
         body.as_bytes(),

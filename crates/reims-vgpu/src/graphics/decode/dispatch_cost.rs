@@ -40,9 +40,8 @@ use std::time::{Duration, Instant};
 use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RGFX_OP_COMPUTE_SET_BUFFERS,
     RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_SET_SAMPLER_STATES,
-    RGFX_OP_COMPUTE_SET_TEXTURE, RgfxComputeBufferBinding, RgfxComputeOpDispatchThreadgroups,
-    RgfxComputeOpSetComputePipelineState, RgfxComputeOpSetTexture, RgfxComputeSamplerBinding,
-    RgfxOpBindRange,
+    RGFX_OP_COMPUTE_SET_TEXTURE, RgfxBufferBinding, RgfxComputeOpDispatchThreadgroups,
+    RgfxOpBindRange, RgfxOpSetPipelineState, RgfxOpSetTexture, RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END,
@@ -231,14 +230,14 @@ fn step_op(step: Step, groups: u64) -> Vec<u8> {
         Step::End => op(RGFX_OP_ENCODER_END, &[]),
         Step::Pipeline => op(
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
-            RgfxComputeOpSetComputePipelineState {
+            RgfxOpSetPipelineState {
                 pipeline_obj_id: PIPELINE_ID,
             }
             .as_bytes(),
         ),
         Step::Texture(id, index) => op(
             RGFX_OP_COMPUTE_SET_TEXTURE,
-            RgfxComputeOpSetTexture {
+            RgfxOpSetTexture {
                 texture_obj_id: id,
                 index,
             }
@@ -252,7 +251,7 @@ fn step_op(step: Step, groups: u64) -> Vec<u8> {
             .as_bytes()
             .to_vec();
             body.extend_from_slice(
-                RgfxComputeSamplerBinding {
+                RgfxSamplerBinding {
                     sampler_obj_id: SAMPLER_ID,
                 }
                 .as_bytes(),
@@ -267,7 +266,7 @@ fn step_op(step: Step, groups: u64) -> Vec<u8> {
             .as_bytes()
             .to_vec();
             body.extend_from_slice(
-                RgfxComputeBufferBinding {
+                RgfxBufferBinding {
                     buffer_obj_id: id,
                     offset,
                 }

@@ -20,34 +20,41 @@
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
+pub use super::render::{
+    RgfxBufferBinding, RgfxBufferStrideBinding, RgfxHeapBinding, RgfxOpSetBufferOffset,
+    RgfxOpSetBufferOffsetStride, RgfxOpSetPipelineState, RgfxOpSetTexture,
+    RgfxOpSetThreadgroupLength, RgfxOpUseHeaps, RgfxSamplerBinding, RgfxSamplerLodBinding,
+    RgfxTextureBinding,
+};
+
 // The op tags, in the compute group's `0x2xxx` range.
 
-/// Op `SET_COMPUTE_PIPELINE_STATE` ([`RgfxComputeOpSetComputePipelineState`]):
+/// Op `SET_COMPUTE_PIPELINE_STATE` ([`RgfxOpSetPipelineState`]):
 /// `setComputePipelineState:`.
 pub const RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE: u16 = 0x2000;
-/// Op `SET_BUFFER_OFFSET` ([`RgfxComputeOpSetBufferOffset`]): `setBufferOffset:atIndex:`.
+/// Op `SET_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]): `setBufferOffset:atIndex:`.
 pub const RGFX_OP_COMPUTE_SET_BUFFER_OFFSET: u16 = 0x2001;
-/// Op `SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE` ([`RgfxComputeOpSetBufferOffsetAttributeStride`]):
+/// Op `SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE` ([`RgfxOpSetBufferOffsetStride`]):
 /// `setBufferOffset:attributeStride:atIndex:`.
 pub const RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE: u16 = 0x2002;
-/// Op `SET_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxComputeBufferBinding`] records):
+/// Op `SET_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
 /// `setBuffers:offsets:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_BUFFERS: u16 = 0x2003;
-/// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxComputeBufferStrideBinding`]
+/// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxBufferStrideBinding`]
 /// records): `setBuffers:offsets:attributeStrides:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES: u16 = 0x2004;
-/// Op `SET_TEXTURE` ([`RgfxComputeOpSetTexture`]): `setTexture:atIndex:`.
+/// Op `SET_TEXTURE` ([`RgfxOpSetTexture`]): `setTexture:atIndex:`.
 pub const RGFX_OP_COMPUTE_SET_TEXTURE: u16 = 0x2005;
-/// Op `SET_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxComputeTextureBinding`] records):
+/// Op `SET_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
 /// `setTextures:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_TEXTURES: u16 = 0x2006;
-/// Op `SET_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerBinding`] records):
+/// Op `SET_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 /// `setSamplerStates:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_SAMPLER_STATES: u16 = 0x2007;
-/// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerLodBinding`]
+/// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
 /// records): `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x2008;
-/// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxComputeOpSetThreadgroupMemoryLength`]):
+/// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetThreadgroupLength`]):
 /// `setThreadgroupMemoryLength:atIndex:`.
 pub const RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH: u16 = 0x2009;
 /// Op `SET_STAGE_IN_REGION` ([`RgfxComputeOpSetStageInRegion`]): `setStageInRegion:`.
@@ -69,7 +76,7 @@ pub const RGFX_OP_COMPUTE_DISPATCH_THREADS: u16 = 0x200f;
 /// Op `USE_RESOURCES` ([`RgfxComputeOpUseResources`] then [`RgfxComputeResourceRef`] records):
 /// `useResources:count:usage:`.
 pub const RGFX_OP_COMPUTE_USE_RESOURCES: u16 = 0x2011;
-/// Op `USE_HEAPS` ([`RgfxComputeOpUseHeaps`] then [`RgfxComputeHeapBinding`] records):
+/// Op `USE_HEAPS` ([`RgfxOpUseHeaps`] then [`RgfxHeapBinding`] records):
 /// `useHeaps:count:`.
 pub const RGFX_OP_COMPUTE_USE_HEAPS: u16 = 0x2012;
 /// Op `MEMORY_BARRIER_RESOURCES` ([`RgfxComputeOpMemoryBarrierResources`] then
@@ -77,9 +84,9 @@ pub const RGFX_OP_COMPUTE_USE_HEAPS: u16 = 0x2012;
 pub const RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES: u16 = 0x2013;
 /// Op `MEMORY_BARRIER_SCOPE` ([`RgfxComputeOpMemoryBarrierScope`]): `memoryBarrierWithScope:`.
 pub const RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE: u16 = 0x2014;
-/// Op `UPDATE_FENCE` ([`RgfxComputeOpUpdateFence`]): `updateFence:`.
+/// Op `UPDATE_FENCE` ([`RgfxOpFence`]): `updateFence:`.
 pub const RGFX_OP_COMPUTE_UPDATE_FENCE: u16 = 0x2015;
-/// Op `WAIT_FOR_FENCE` ([`RgfxComputeOpWaitForFence`]): `waitForFence:`.
+/// Op `WAIT_FOR_FENCE` ([`RgfxOpFence`]): `waitForFence:`.
 pub const RGFX_OP_COMPUTE_WAIT_FOR_FENCE: u16 = 0x2016;
 /// Op `EXECUTE_COMMANDS_INDIRECT` ([`RgfxComputeOpExecuteCommandsIndirect`]):
 /// `executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:`.
@@ -108,127 +115,6 @@ pub use super::{
     RGFX_RESOURCE_KIND_BUFFER, RGFX_RESOURCE_KIND_ICB, RGFX_RESOURCE_KIND_NONE,
     RGFX_RESOURCE_KIND_TEXTURE, RgfxOpBindRange,
 };
-
-/// `setComputePipelineState:`. The pipeline may be nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetComputePipelineState {
-    /// The compute pipeline state, or 0 for nil.
-    pub pipeline_obj_id: u64,
-}
-
-/// `setBufferOffset:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetBufferOffset {
-    /// The new offset into the bound buffer.
-    pub offset: u64,
-    /// The buffer binding index.
-    pub index: u64,
-}
-
-/// `setBufferOffset:attributeStride:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetBufferOffsetAttributeStride {
-    /// The new offset into the bound buffer.
-    pub offset: u64,
-    /// The attribute stride.
-    pub stride: u64,
-    /// The buffer binding index.
-    pub index: u64,
-}
-
-/// One `setBuffers:offsets:withRange:` binding.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeBufferBinding {
-    /// The buffer, or 0 for nil.
-    pub buffer_obj_id: u64,
-    /// The offset into the buffer.
-    pub offset: u64,
-}
-
-/// One `setBuffers:offsets:attributeStrides:withRange:` binding.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeBufferStrideBinding {
-    /// The buffer, or 0 for nil.
-    pub buffer_obj_id: u64,
-    /// The offset into the buffer.
-    pub offset: u64,
-    /// The attribute stride.
-    pub stride: u64,
-}
-
-/// `setTexture:atIndex:`. The texture may be nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetTexture {
-    /// The texture, or 0 for nil.
-    pub texture_obj_id: u64,
-    /// The texture binding index.
-    pub index: u64,
-}
-
-/// One `setTextures:withRange:` binding.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeTextureBinding {
-    /// The texture, or 0 for nil.
-    pub texture_obj_id: u64,
-}
-
-/// One `setSamplerStates:withRange:` binding.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeSamplerBinding {
-    /// The sampler, or 0 for nil.
-    pub sampler_obj_id: u64,
-}
-
-/// One `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:` binding. The LOD
-/// clamps travel as the bits of their `f32`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeSamplerLodBinding {
-    /// The sampler, or 0 for nil.
-    pub sampler_obj_id: u64,
-    /// `lodMinClamp` as `f32` bits.
-    pub lod_min_clamp_bits: u32,
-    /// `lodMaxClamp` as `f32` bits.
-    pub lod_max_clamp_bits: u32,
-}
-
-/// `setThreadgroupMemoryLength:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetThreadgroupMemoryLength {
-    /// The threadgroup memory length in bytes.
-    pub length: u64,
-    /// The threadgroup memory binding index.
-    pub index: u64,
-}
 
 /// `setStageInRegion:`. The `MTLRegion`'s six fields are `NSUInteger`.
 #[repr(C)]
@@ -365,26 +251,6 @@ pub struct RgfxComputeResourceRef {
     pub obj_id: u64,
 }
 
-/// `useHeaps:count:` head. `count` [`RgfxComputeHeapBinding`] records follow.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpUseHeaps {
-    /// How many heap records follow.
-    pub count: u64,
-}
-
-/// One `useHeaps:count:` heap.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeHeapBinding {
-    /// The heap, or 0 for nil.
-    pub heap_obj_id: u64,
-}
-
 /// `memoryBarrierWithResources:count:` head. `count` [`RgfxComputeResourceRef`]
 /// records follow.
 #[repr(C)]
@@ -406,22 +272,13 @@ pub struct RgfxComputeOpMemoryBarrierScope {
     pub scope: u64,
 }
 
-/// `updateFence:`. The fence must name an object (nil faults the stream).
+/// A compute or blit encoder's `updateFence:` and `waitForFence:`. The fence must name an object
+/// (nil faults the stream).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
-pub struct RgfxComputeOpUpdateFence {
-    /// The fence (must not be nil).
-    pub fence_obj_id: u64,
-}
-
-/// `waitForFence:`. The fence must name an object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpWaitForFence {
+pub struct RgfxOpFence {
     /// The fence (must not be nil).
     pub fence_obj_id: u64,
 }

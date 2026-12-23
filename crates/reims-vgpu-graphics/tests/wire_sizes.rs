@@ -115,7 +115,7 @@ fn the_size_table_names_each_record_of_the_header_once() {
         .filter_map(|l| l.strip_prefix("} ")?.strip_suffix(';'))
         .filter(|n| n.starts_with("Rgfx"))
         .collect();
-    assert!(records.len() > 300, "only {} records found", records.len());
+    assert!(records.len() > 250, "only {} records found", records.len());
     let table = table();
     let rows = rows(&table);
     let named: BTreeSet<&str> = rows.iter().map(|(n, _)| n.as_str()).collect();

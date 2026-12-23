@@ -372,11 +372,11 @@
 // Op `OPTIMIZE_FOR_GPU_SLICE`: `optimizeContentsForGPUAccess:slice:level:`.
 #define RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE 12307
 
-// Op `OPTIMIZE_INDIRECT_COMMAND_BUFFER` ([`RgfxBlitOpOptimizeIndirectCommandBuffer`]):
+// Op `OPTIMIZE_INDIRECT_COMMAND_BUFFER` ([`RgfxBlitOpIcbRange`]):
 // `optimizeIndirectCommandBuffer:withRange:`.
 #define RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER 12308
 
-// Op `RESET_COMMANDS_IN_BUFFER` ([`RgfxBlitOpResetCommandsInBuffer`]):
+// Op `RESET_COMMANDS_IN_BUFFER` ([`RgfxBlitOpIcbRange`]):
 // `resetCommandsInBuffer:withRange:`.
 #define RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER 12309
 
@@ -386,10 +386,10 @@
 // Op `SYNCHRONIZE_TEXTURE` ([`RgfxBlitOpSynchronizeTexture`]): `synchronizeTexture:slice:level:`.
 #define RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE 12311
 
-// Op `UPDATE_FENCE` ([`RgfxBlitOpUpdateFence`]): `updateFence:`.
+// Op `UPDATE_FENCE` ([`RgfxOpFence`]): `updateFence:`.
 #define RGFX_OP_BLIT_UPDATE_FENCE 12312
 
-// Op `WAIT_FOR_FENCE` ([`RgfxBlitOpWaitForFence`]): `waitForFence:`.
+// Op `WAIT_FOR_FENCE` ([`RgfxOpFence`]): `waitForFence:`.
 #define RGFX_OP_BLIT_WAIT_FOR_FENCE 12313
 
 // The kind of resource a [`RgfxBlitOpSynchronizeResource`] names, which picks the
@@ -407,41 +407,41 @@
 // An `id<MTLIndirectCommandBuffer>` resource.
 #define RGFX_BLIT_RESOURCE_ICB 3
 
-// Op `SET_COMPUTE_PIPELINE_STATE` ([`RgfxComputeOpSetComputePipelineState`]):
+// Op `SET_COMPUTE_PIPELINE_STATE` ([`RgfxOpSetPipelineState`]):
 // `setComputePipelineState:`.
 #define RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE 8192
 
-// Op `SET_BUFFER_OFFSET` ([`RgfxComputeOpSetBufferOffset`]): `setBufferOffset:atIndex:`.
+// Op `SET_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]): `setBufferOffset:atIndex:`.
 #define RGFX_OP_COMPUTE_SET_BUFFER_OFFSET 8193
 
-// Op `SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE` ([`RgfxComputeOpSetBufferOffsetAttributeStride`]):
+// Op `SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE` ([`RgfxOpSetBufferOffsetStride`]):
 // `setBufferOffset:attributeStride:atIndex:`.
 #define RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE 8194
 
-// Op `SET_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxComputeBufferBinding`] records):
+// Op `SET_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
 // `setBuffers:offsets:withRange:`.
 #define RGFX_OP_COMPUTE_SET_BUFFERS 8195
 
-// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxComputeBufferStrideBinding`]
+// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxBufferStrideBinding`]
 // records): `setBuffers:offsets:attributeStrides:withRange:`.
 #define RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES 8196
 
-// Op `SET_TEXTURE` ([`RgfxComputeOpSetTexture`]): `setTexture:atIndex:`.
+// Op `SET_TEXTURE` ([`RgfxOpSetTexture`]): `setTexture:atIndex:`.
 #define RGFX_OP_COMPUTE_SET_TEXTURE 8197
 
-// Op `SET_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxComputeTextureBinding`] records):
+// Op `SET_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
 // `setTextures:withRange:`.
 #define RGFX_OP_COMPUTE_SET_TEXTURES 8198
 
-// Op `SET_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerBinding`] records):
+// Op `SET_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 // `setSamplerStates:withRange:`.
 #define RGFX_OP_COMPUTE_SET_SAMPLER_STATES 8199
 
-// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerLodBinding`]
+// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
 // records): `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS 8200
 
-// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxComputeOpSetThreadgroupMemoryLength`]):
+// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetThreadgroupLength`]):
 // `setThreadgroupMemoryLength:atIndex:`.
 #define RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH 8201
 
@@ -471,7 +471,7 @@
 // `useResources:count:usage:`.
 #define RGFX_OP_COMPUTE_USE_RESOURCES 8209
 
-// Op `USE_HEAPS` ([`RgfxComputeOpUseHeaps`] then [`RgfxComputeHeapBinding`] records):
+// Op `USE_HEAPS` ([`RgfxOpUseHeaps`] then [`RgfxHeapBinding`] records):
 // `useHeaps:count:`.
 #define RGFX_OP_COMPUTE_USE_HEAPS 8210
 
@@ -482,10 +482,10 @@
 // Op `MEMORY_BARRIER_SCOPE` ([`RgfxComputeOpMemoryBarrierScope`]): `memoryBarrierWithScope:`.
 #define RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE 8212
 
-// Op `UPDATE_FENCE` ([`RgfxComputeOpUpdateFence`]): `updateFence:`.
+// Op `UPDATE_FENCE` ([`RgfxOpFence`]): `updateFence:`.
 #define RGFX_OP_COMPUTE_UPDATE_FENCE 8213
 
-// Op `WAIT_FOR_FENCE` ([`RgfxComputeOpWaitForFence`]): `waitForFence:`.
+// Op `WAIT_FOR_FENCE` ([`RgfxOpFence`]): `waitForFence:`.
 #define RGFX_OP_COMPUTE_WAIT_FOR_FENCE 8214
 
 // Op `EXECUTE_COMMANDS_INDIRECT` ([`RgfxComputeOpExecuteCommandsIndirect`]):
@@ -507,26 +507,26 @@
 // [`RGFX_FEATURE_FUNCTION_POINTERS`](crate::wire::RGFX_FEATURE_FUNCTION_POINTERS).
 #define RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES 8223
 
-// Op `SET_RENDER_PIPELINE_STATE` ([`RgfxOpSetRenderPipelineState`]):
+// Op `SET_RENDER_PIPELINE_STATE` ([`RgfxOpSetPipelineState`]):
 // `setRenderPipelineState:`.
 #define RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE 4096
 
-// Op `SET_VERTEX_BUFFER` ([`RgfxOpSetVertexBuffer`]):
+// Op `SET_VERTEX_BUFFER` ([`RgfxOpSetBuffer`]):
 // `setVertexBuffer:offset:atIndex:`.
 #define RGFX_OP_RENDER_SET_VERTEX_BUFFER 4097
 
-// Op `SET_FRAGMENT_BUFFER` ([`RgfxOpSetFragmentBuffer`]):
+// Op `SET_FRAGMENT_BUFFER` ([`RgfxOpSetBuffer`]):
 // `setFragmentBuffer:offset:atIndex:`.
 #define RGFX_OP_RENDER_SET_FRAGMENT_BUFFER 4098
 
-// Op `SET_FRAGMENT_TEXTURE` ([`RgfxOpSetFragmentTexture`]):
+// Op `SET_FRAGMENT_TEXTURE` ([`RgfxOpSetTexture`]):
 // `setFragmentTexture:atIndex:`.
 #define RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE 4099
 
-// Op `SET_VIEWPORT` ([`RgfxOpSetViewport`]): `setViewport:`.
+// Op `SET_VIEWPORT` ([`RgfxOpViewport`]): `setViewport:`.
 #define RGFX_OP_RENDER_SET_VIEWPORT 4100
 
-// Op `SET_SCISSOR_RECT` ([`RgfxOpSetScissorRect`]): `setScissorRect:`.
+// Op `SET_SCISSOR_RECT` ([`RgfxOpScissorRect`]): `setScissorRect:`.
 #define RGFX_OP_RENDER_SET_SCISSOR_RECT 4101
 
 // Op `DRAW_PRIMITIVES` ([`RgfxOpDrawPrimitives`]):
@@ -593,10 +593,10 @@
 // `memoryBarrierWithScope:afterStages:beforeStages:`.
 #define RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE 4119
 
-// Op `UPDATE_FENCE` ([`RgfxOpUpdateFence`]): `updateFence:afterStages:`.
+// Op `UPDATE_FENCE` ([`RgfxOpFenceStages`]): `updateFence:afterStages:`.
 #define RGFX_OP_RENDER_UPDATE_FENCE 4120
 
-// Op `WAIT_FOR_FENCE` ([`RgfxOpWaitForFence`]): `waitForFence:beforeStages:`.
+// Op `WAIT_FOR_FENCE` ([`RgfxOpFenceStages`]): `waitForFence:beforeStages:`.
 #define RGFX_OP_RENDER_WAIT_FOR_FENCE 4121
 
 // Op `SET_CULL_MODE` ([`RgfxOpSetCullMode`]): `setCullMode:`.
@@ -609,18 +609,18 @@
 // Op `SET_TRIANGLE_FILL_MODE` ([`RgfxOpSetTriangleFillMode`]): `setTriangleFillMode:`.
 #define RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE 4124
 
-// Op `SET_DEPTH_CLIP_MODE_SPI` ([`RgfxOpSetDepthClipModeSpi`]): `setDepthClipModeSPI:`
+// Op `SET_DEPTH_CLIP_MODE_SPI` ([`RgfxOpSetMode`]): `setDepthClipModeSPI:`
 // (SPI).
 #define RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI 4125
 
-// Op `SET_PROVOKING_VERTEX_MODE` ([`RgfxOpSetProvokingVertexMode`]):
+// Op `SET_PROVOKING_VERTEX_MODE` ([`RgfxOpSetMode`]):
 // `setProvokingVertexMode:` (SPI).
 #define RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE 4126
 
-// Op `SET_DEPTH_STORE_ACTION` ([`RgfxOpSetDepthStoreAction`]): `setDepthStoreAction:`.
+// Op `SET_DEPTH_STORE_ACTION` ([`RgfxOpSetStoreAction`]): `setDepthStoreAction:`.
 #define RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION 4127
 
-// Op `SET_STENCIL_STORE_ACTION` ([`RgfxOpSetStencilStoreAction`]):
+// Op `SET_STENCIL_STORE_ACTION` ([`RgfxOpSetStoreAction`]):
 // `setStencilStoreAction:`.
 #define RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION 4128
 
@@ -640,20 +640,20 @@
 // `setVisibilityResultMode:offset:`.
 #define RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE 4132
 
-// Op `SET_VERTEX_BUFFER_OFFSET` ([`RgfxOpSetVertexBufferOffset`]):
+// Op `SET_VERTEX_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 // `setVertexBufferOffset:atIndex:`.
 #define RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET 4134
 
-// Op `SET_FRAGMENT_BUFFER_OFFSET` ([`RgfxOpSetFragmentBufferOffset`]):
+// Op `SET_FRAGMENT_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 // `setFragmentBufferOffset:atIndex:`.
 #define RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET 4135
 
-// Op `SET_TILE_BUFFER_OFFSET` ([`RgfxOpSetTileBufferOffset`]):
+// Op `SET_TILE_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 // `setTileBufferOffset:atIndex:`.
 #define RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET 4136
 
 // Op `SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE`
-// ([`RgfxOpSetVertexBufferOffsetAttributeStride`]):
+// ([`RgfxOpSetBufferOffsetStride`]):
 // `setVertexBufferOffset:attributeStride:atIndex:`.
 #define RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE 4137
 
@@ -777,11 +777,11 @@
 // `setMeshBuffers:offsets:withRange:`, and `setMeshBuffer:offset:atIndex:` as a range of one.
 #define RGFX_OP_RENDER_SET_MESH_BUFFERS 4178
 
-// Op `SET_OBJECT_BUFFER_OFFSET` ([`RgfxOpSetObjectBufferOffset`]):
+// Op `SET_OBJECT_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]):
 // `setObjectBufferOffset:atIndex:`.
 #define RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET 4179
 
-// Op `SET_MESH_BUFFER_OFFSET` ([`RgfxOpSetMeshBufferOffset`]): `setMeshBufferOffset:atIndex:`.
+// Op `SET_MESH_BUFFER_OFFSET` ([`RgfxOpSetBufferOffset`]): `setMeshBufferOffset:atIndex:`.
 #define RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET 4180
 
 // Op `SET_OBJECT_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
@@ -808,7 +808,7 @@
 // records): `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS 4186
 
-// Op `SET_OBJECT_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetObjectThreadgroupMemoryLength`]):
+// Op `SET_OBJECT_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetThreadgroupLength`]):
 // `setObjectThreadgroupMemoryLength:atIndex:`.
 #define RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH 4187
 
@@ -824,7 +824,7 @@
 // `drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`.
 #define RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT 4190
 
-// Op `DECODE_H264` ([`RgfxVideoOpDecodeH264`], then its parameter sets): decode one H.264
+// Op `DECODE_H264` ([`RgfxVideoOpDecode`], then its parameter sets): decode one H.264
 // access unit into an IOSurface of two planes, NV12's (`'420v'` or `'420f'`).
 //
 // The access unit is its slices' NAL units, in Annex-B form (each after a start code), the
@@ -845,7 +845,7 @@
 // Where a `DECODE_H264` op's parameter sets start: right after its body.
 #define RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET 48
 
-// Op `DECODE_H265` ([`RgfxVideoOpDecodeH265`], then its parameter sets): decode one HEVC
+// Op `DECODE_H265` ([`RgfxVideoOpDecode`], then its parameter sets): decode one HEVC
 // access unit into an IOSurface of two planes: NV12's (`'420v'` or `'420f'`) for a stream of 8
 // bits, P010's (`'x420'` or `'xf20'`) for one of 10.
 //
@@ -4224,8 +4224,8 @@ typedef struct {
   uint64_t texture_obj_id;
 } RgfxBlitOpGenerateMipmaps;
 
-// `optimizeIndirectCommandBuffer:withRange:`. The indirect command buffer must
-// name an object (nil faults the stream).
+// `optimizeIndirectCommandBuffer:withRange:` and `resetCommandsInBuffer:withRange:`. The indirect
+// command buffer must name an object (nil faults the stream).
 typedef struct {
   // The indirect command buffer (must not be nil).
   uint64_t icb_obj_id;
@@ -4233,18 +4233,7 @@ typedef struct {
   uint64_t range_location;
   // `range.length`.
   uint64_t range_length;
-} RgfxBlitOpOptimizeIndirectCommandBuffer;
-
-// `resetCommandsInBuffer:withRange:`. The indirect command buffer must name an
-// object (nil faults the stream).
-typedef struct {
-  // The indirect command buffer (must not be nil).
-  uint64_t icb_obj_id;
-  // `range.location`.
-  uint64_t range_location;
-  // `range.length`.
-  uint64_t range_length;
-} RgfxBlitOpResetCommandsInBuffer;
+} RgfxBlitOpIcbRange;
 
 // `synchronizeResource:`. The resource is any `id<MTLResource>`; `resource_kind`
 // (an `RGFX_BLIT_RESOURCE_*`) picks the resolver, and [`RGFX_BLIT_RESOURCE_NIL`]
@@ -4269,17 +4258,12 @@ typedef struct {
   uint64_t level;
 } RgfxBlitOpSynchronizeTexture;
 
-// `updateFence:`. The fence must name an object (nil faults the stream).
+// A compute or blit encoder's `updateFence:` and `waitForFence:`. The fence must name an object
+// (nil faults the stream).
 typedef struct {
   // The fence (must not be nil).
   uint64_t fence_obj_id;
-} RgfxBlitOpUpdateFence;
-
-// `waitForFence:`. The fence must name an object (nil faults the stream).
-typedef struct {
-  // The fence (must not be nil).
-  uint64_t fence_obj_id;
-} RgfxBlitOpWaitForFence;
+} RgfxOpFence;
 
 // `BLOCK_GRANT`: the kext gave context `context` the region block of `size` bytes at `offset`.
 // `BLOCK_SHARE` and `BLOCK_UNSHARE` have its layout: context `context` holds, or no longer
@@ -4595,29 +4579,11 @@ typedef struct {
   uint32_t reserved_14;
 } RgfxComplete;
 
-// One `setBuffers:offsets:withRange:` binding.
-typedef struct {
-  // The buffer, or 0 for nil.
-  uint64_t buffer_obj_id;
-  // The offset into the buffer.
-  uint64_t offset;
-} RgfxComputeBufferBinding;
-
-// One `setBuffers:offsets:attributeStrides:withRange:` binding.
-typedef struct {
-  // The buffer, or 0 for nil.
-  uint64_t buffer_obj_id;
-  // The offset into the buffer.
-  uint64_t offset;
-  // The attribute stride.
-  uint64_t stride;
-} RgfxComputeBufferStrideBinding;
-
-// One `useHeaps:count:` heap.
+// One element of a heap array ([`RgfxOpUseHeaps`] and the like): a heap (0 = nil).
 typedef struct {
   // The heap, or 0 for nil.
   uint64_t heap_obj_id;
-} RgfxComputeHeapBinding;
+} RgfxHeapBinding;
 
 // `dispatchThreadgroups:threadsPerThreadgroup:`. Each `MTLSize` is three
 // `NSUInteger`.
@@ -4702,29 +4668,31 @@ typedef struct {
   uint64_t scope;
 } RgfxComputeOpMemoryBarrierScope;
 
+// `set{Vertex,Fragment,Tile,Object,Mesh}BufferOffset:atIndex:` and a compute encoder's
 // `setBufferOffset:atIndex:`.
 typedef struct {
-  // The new offset into the bound buffer.
+  // The new offset.
   uint64_t offset;
   // The buffer binding index.
   uint64_t index;
-} RgfxComputeOpSetBufferOffset;
+} RgfxOpSetBufferOffset;
 
+// `setVertexBufferOffset:attributeStride:atIndex:` and a compute encoder's
 // `setBufferOffset:attributeStride:atIndex:`.
 typedef struct {
-  // The new offset into the bound buffer.
+  // The new offset.
   uint64_t offset;
   // The attribute stride.
   uint64_t stride;
   // The buffer binding index.
   uint64_t index;
-} RgfxComputeOpSetBufferOffsetAttributeStride;
+} RgfxOpSetBufferOffsetStride;
 
-// `setComputePipelineState:`. The pipeline may be nil (`0`).
+// `setRenderPipelineState:` and `setComputePipelineState:`. The pipeline may be nil (`0`).
 typedef struct {
-  // The compute pipeline state, or 0 for nil.
+  // The pipeline state, or 0 for nil.
   uint64_t pipeline_obj_id;
-} RgfxComputeOpSetComputePipelineState;
+} RgfxOpSetPipelineState;
 
 // `setImageblockWidth:height:`.
 typedef struct {
@@ -4759,21 +4727,23 @@ typedef struct {
   uint64_t indirect_buffer_offset;
 } RgfxComputeOpSetStageInRegionIndirect;
 
-// `setTexture:atIndex:`. The texture may be nil (`0`).
+// `setFragmentTexture:atIndex:` and a compute encoder's `setTexture:atIndex:`. The texture may be
+// nil (`0`).
 typedef struct {
   // The texture, or 0 for nil.
   uint64_t texture_obj_id;
   // The texture binding index.
   uint64_t index;
-} RgfxComputeOpSetTexture;
+} RgfxOpSetTexture;
 
+// `setObjectThreadgroupMemoryLength:atIndex:` and a compute encoder's
 // `setThreadgroupMemoryLength:atIndex:`.
 typedef struct {
-  // The threadgroup memory length in bytes.
+  // The threadgroup memory length.
   uint64_t length;
-  // The threadgroup memory binding index.
+  // The binding index.
   uint64_t index;
-} RgfxComputeOpSetThreadgroupMemoryLength;
+} RgfxOpSetThreadgroupLength;
 
 // `setVisibleFunctionTable:atBufferIndex:`. The table may be nil (`0`), which unbinds the index.
 typedef struct {
@@ -4783,17 +4753,12 @@ typedef struct {
   uint64_t index;
 } RgfxComputeOpSetVisibleFunctionTable;
 
-// `updateFence:`. The fence must name an object (nil faults the stream).
+// `useHeaps:count:`. `count` [`RgfxHeapBinding`] records follow at
+// `size_of::<Self>()`.
 typedef struct {
-  // The fence (must not be nil).
-  uint64_t fence_obj_id;
-} RgfxComputeOpUpdateFence;
-
-// `useHeaps:count:` head. `count` [`RgfxComputeHeapBinding`] records follow.
-typedef struct {
-  // How many heap records follow.
+  // The [`RgfxHeapBinding`] records that follow.
   uint64_t count;
-} RgfxComputeOpUseHeaps;
+} RgfxOpUseHeaps;
 
 // `useResources:count:usage:` head. `count` [`RgfxComputeResourceRef`] records
 // follow.
@@ -4803,12 +4768,6 @@ typedef struct {
   // The `MTLResourceUsage`.
   uint64_t usage;
 } RgfxComputeOpUseResources;
-
-// `waitForFence:`. The fence must name an object (nil faults the stream).
-typedef struct {
-  // The fence (must not be nil).
-  uint64_t fence_obj_id;
-} RgfxComputeOpWaitForFence;
 
 // The body of an `ENCODER_BEGIN_COMPUTE` op: the compute pass's properties.
 typedef struct {
@@ -4888,14 +4847,16 @@ typedef struct {
   uint64_t obj_id;
 } RgfxComputeResourceRef;
 
-// One `setSamplerStates:withRange:` binding.
+// One element of a sampler-binding array
+// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES`] and the like): a sampler (0 = nil).
 typedef struct {
   // The sampler, or 0 for nil.
   uint64_t sampler_obj_id;
-} RgfxComputeSamplerBinding;
+} RgfxSamplerBinding;
 
-// One `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:` binding. The LOD
-// clamps travel as the bits of their `f32`.
+// One element of a sampler-with-LOD-clamps array
+// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS`] and the like): a sampler
+// (0 = nil) and its LOD clamps, which travel as their `f32` bits.
 typedef struct {
   // The sampler, or 0 for nil.
   uint64_t sampler_obj_id;
@@ -4903,13 +4864,14 @@ typedef struct {
   uint32_t lod_min_clamp_bits;
   // `lodMaxClamp` as `f32` bits.
   uint32_t lod_max_clamp_bits;
-} RgfxComputeSamplerLodBinding;
+} RgfxSamplerLodBinding;
 
-// One `setTextures:withRange:` binding.
+// One element of a texture-binding array ([`RGFX_OP_RENDER_SET_VERTEX_TEXTURES`] and
+// the like): a texture (0 = nil).
 typedef struct {
   // The texture, or 0 for nil.
   uint64_t texture_obj_id;
-} RgfxComputeTextureBinding;
+} RgfxTextureBinding;
 
 // One `setVisibleFunctionTables:withBufferRange:` binding.
 typedef struct {
@@ -5362,12 +5324,6 @@ typedef struct {
   // [`RGFX_CMD_GET_DISPLAYS`].
   RgfxMsgHeader header;
 } RgfxGetDisplays;
-
-// One element of a heap array ([`RgfxOpUseHeaps`] and the like): a heap (0 = nil).
-typedef struct {
-  // The heap, or 0 for nil.
-  uint64_t heap_obj_id;
-} RgfxHeapBinding;
 
 // `HEAP_CREATE`: a device heap of `size_bytes` at the guest-picked
 // `gpu_address`. `options` carries the heap's storage and cache modes and type.
@@ -6507,11 +6463,11 @@ typedef struct {
   uint32_t reserved_0c;
 } RgfxOpSetDepthBias;
 
-// `setDepthClipModeSPI:` (SPI).
+// `setDepthClipModeSPI:` and `setProvokingVertexMode:` (SPI).
 typedef struct {
   // `MTLDepthClipMode`.
   uint64_t mode;
-} RgfxOpSetDepthClipModeSpi;
+} RgfxOpSetMode;
 
 // `setDepthStencilState:`. The state may be nil (`0`).
 typedef struct {
@@ -6519,13 +6475,14 @@ typedef struct {
   uint64_t depth_stencil_state_obj_id;
 } RgfxOpSetDepthStencilState;
 
-// `setDepthStoreAction:`.
+// `setDepthStoreAction:` and `setStencilStoreAction:`.
 typedef struct {
   // `MTLStoreAction`.
   uint64_t store_action;
-} RgfxOpSetDepthStoreAction;
+} RgfxOpSetStoreAction;
 
-// `setFragmentBuffer:offset:atIndex:`. The buffer may be nil (`0`).
+// `setVertexBuffer:offset:atIndex:` and `setFragmentBuffer:offset:atIndex:`. The buffer may be nil
+// (`0`).
 typedef struct {
   // The buffer, or 0 for nil.
   uint64_t buffer_obj_id;
@@ -6533,23 +6490,7 @@ typedef struct {
   uint64_t offset;
   // The buffer binding index.
   uint64_t index;
-} RgfxOpSetFragmentBuffer;
-
-// `setFragmentBufferOffset:atIndex:`.
-typedef struct {
-  // The new offset.
-  uint64_t offset;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxOpSetFragmentBufferOffset;
-
-// `setFragmentTexture:atIndex:`. The texture may be nil (`0`).
-typedef struct {
-  // The texture, or 0 for nil.
-  uint64_t texture_obj_id;
-  // The texture binding index.
-  uint64_t index;
-} RgfxOpSetFragmentTexture;
+} RgfxOpSetBuffer;
 
 // `setFrontFacingWinding:`.
 typedef struct {
@@ -6565,30 +6506,6 @@ typedef struct {
   uint32_t reserved_04;
 } RgfxOpSetLineWidth;
 
-// `setMeshBufferOffset:atIndex:`.
-typedef struct {
-  // The new offset.
-  uint64_t offset;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxOpSetMeshBufferOffset;
-
-// `setObjectBufferOffset:atIndex:`.
-typedef struct {
-  // The new offset.
-  uint64_t offset;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxOpSetObjectBufferOffset;
-
-// `setObjectThreadgroupMemoryLength:atIndex:`.
-typedef struct {
-  // The threadgroup memory length.
-  uint64_t length;
-  // The binding index.
-  uint64_t index;
-} RgfxOpSetObjectThreadgroupMemoryLength;
-
 // `setPrimitiveRestartEnabled:index:` (SPI). `enabled` is a `BOOL` (0 or 1).
 typedef struct {
   // The restart index.
@@ -6599,19 +6516,7 @@ typedef struct {
   uint32_t reserved_0c;
 } RgfxOpSetPrimitiveRestartEnabled;
 
-// `setProvokingVertexMode:` (SPI).
-typedef struct {
-  // The provoking-vertex mode.
-  uint64_t mode;
-} RgfxOpSetProvokingVertexMode;
-
-// `setRenderPipelineState:`. The pipeline may be nil (`0`).
-typedef struct {
-  // The render pipeline state, or 0 for nil.
-  uint64_t pipeline_obj_id;
-} RgfxOpSetRenderPipelineState;
-
-// `setScissorRect:`. The four `MTLScissorRect` fields are `NSUInteger`.
+// An `MTLScissorRect`, `setScissorRect:`'s and one element of `setScissorRects:count:`'s.
 typedef struct {
   // `x`.
   uint64_t x;
@@ -6621,12 +6526,12 @@ typedef struct {
   uint64_t width;
   // `height`.
   uint64_t height;
-} RgfxOpSetScissorRect;
+} RgfxOpScissorRect;
 
-// `setScissorRects:count:`. `count` [`RgfxScissorRectElem`] records follow at
+// `setScissorRects:count:`. `count` [`RgfxOpScissorRect`] records follow at
 // `size_of::<Self>()`.
 typedef struct {
-  // The [`RgfxScissorRectElem`] records that follow.
+  // The [`RgfxOpScissorRect`] records that follow.
   uint64_t count;
 } RgfxOpSetScissorRects;
 
@@ -6637,12 +6542,6 @@ typedef struct {
   // The back reference value.
   uint32_t back_reference_value;
 } RgfxOpSetStencilFrontReferenceValue;
-
-// `setStencilStoreAction:`.
-typedef struct {
-  // `MTLStoreAction`.
-  uint64_t store_action;
-} RgfxOpSetStencilStoreAction;
 
 // `setTessellationFactorBuffer:offset:instanceStride:`. The buffer may be nil (`0`).
 typedef struct {
@@ -6672,14 +6571,6 @@ typedef struct {
   uint64_t index;
 } RgfxOpSetThreadgroupMemoryLength;
 
-// `setTileBufferOffset:atIndex:`.
-typedef struct {
-  // The new offset.
-  uint64_t offset;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxOpSetTileBufferOffset;
-
 // `setTriangleFillMode:`.
 typedef struct {
   // `MTLTriangleFillMode`.
@@ -6693,35 +6584,8 @@ typedef struct {
   uint64_t count;
 } RgfxOpSetVertexAmplificationCount;
 
-// `setVertexBuffer:offset:atIndex:`. The buffer may be nil (`0`).
-typedef struct {
-  // The buffer, or 0 for nil.
-  uint64_t buffer_obj_id;
-  // The offset into the buffer.
-  uint64_t offset;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxOpSetVertexBuffer;
-
-// `setVertexBufferOffset:atIndex:`.
-typedef struct {
-  // The new offset.
-  uint64_t offset;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxOpSetVertexBufferOffset;
-
-// `setVertexBufferOffset:attributeStride:atIndex:`.
-typedef struct {
-  // The new offset.
-  uint64_t offset;
-  // The attribute stride.
-  uint64_t stride;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxOpSetVertexBufferOffsetAttributeStride;
-
-// `setViewport:`. The six `MTLViewport` fields travel as the bits of their `f64`.
+// An `MTLViewport`, `setViewport:`'s and one element of `setViewports:count:`'s. Its six fields
+// travel as the bits of their `f64`.
 typedef struct {
   // `originX` as `f64` bits.
   uint64_t origin_x_bits;
@@ -6735,12 +6599,12 @@ typedef struct {
   uint64_t znear_bits;
   // `zfar` as `f64` bits.
   uint64_t zfar_bits;
-} RgfxOpSetViewport;
+} RgfxOpViewport;
 
-// `setViewports:count:`. `count` [`RgfxViewportElem`] records follow at
+// `setViewports:count:`. `count` [`RgfxOpViewport`] records follow at
 // `size_of::<Self>()`.
 typedef struct {
-  // The [`RgfxViewportElem`] records that follow.
+  // The [`RgfxOpViewport`] records that follow.
   uint64_t count;
 } RgfxOpSetViewports;
 
@@ -6765,20 +6629,13 @@ typedef struct {
   uint32_t reserved_14;
 } RgfxOpSurfaceUse;
 
-// `updateFence:afterStages:`. The fence must name an object.
+// `updateFence:afterStages:` and `waitForFence:beforeStages:`. The fence must name an object.
 typedef struct {
   // The fence (must not be nil).
   uint64_t fence_obj_id;
   // `MTLRenderStages`.
   uint64_t stages;
-} RgfxOpUpdateFence;
-
-// `useHeaps:count:`. `count` [`RgfxHeapBinding`] records follow at
-// `size_of::<Self>()`.
-typedef struct {
-  // The [`RgfxHeapBinding`] records that follow.
-  uint64_t count;
-} RgfxOpUseHeaps;
+} RgfxOpFenceStages;
 
 // `useHeaps:count:stages:`. `count` [`RgfxHeapBinding`] records follow at
 // `size_of::<Self>()`.
@@ -6815,14 +6672,6 @@ typedef struct {
   // ([`RGFX_CMD_VIDEO_SESSION_CREATE`](crate::wire::RGFX_CMD_VIDEO_SESSION_CREATE)'s object).
   uint64_t session_obj_id;
 } RgfxOpVideoPass;
-
-// `waitForFence:beforeStages:`. The fence must name an object.
-typedef struct {
-  // The fence (must not be nil).
-  uint64_t fence_obj_id;
-  // `MTLRenderStages`.
-  uint64_t stages;
-} RgfxOpWaitForFence;
 
 // A run of an IOSurface's guest RAM, which `SURFACE_PAGES` lists: `length` bytes at guest
 // physical address `address`, both multiples of the guest's page, 4 KiB, or 16 KiB where it took
@@ -7604,13 +7453,6 @@ typedef struct {
   uint8_t reserved_c8[56];
 } RgfxRingHeader;
 
-// One element of a sampler-binding array
-// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES`] and the like): a sampler (0 = nil).
-typedef struct {
-  // The sampler, or 0 for nil.
-  uint64_t sampler_obj_id;
-} RgfxSamplerBinding;
-
 // `SAMPLER_CREATE`: a sampler as `MTLSamplerDescriptor` gives it. Each enum is
 // its Metal raw value; `lod_min_clamp_bits`/`lod_max_clamp_bits` are the `f32`
 // clamps' bits (so the wire stays all-integer and comparable); `flags` packs
@@ -7656,18 +7498,6 @@ typedef struct {
   uint32_t lod_bias_bits;
 } RgfxSamplerCreateExt;
 
-// One element of a sampler-with-LOD-clamps array
-// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS`] and the like): a sampler
-// (0 = nil) and its LOD clamps, which travel as their `f32` bits.
-typedef struct {
-  // The sampler, or 0 for nil.
-  uint64_t sampler_obj_id;
-  // `lodMinClamp` as `f32` bits.
-  uint32_t lod_min_clamp_bits;
-  // `lodMaxClamp` as `f32` bits.
-  uint32_t lod_max_clamp_bits;
-} RgfxSamplerLodBinding;
-
 // `SAMPLER_STATE`: a `SAMPLER_CREATE`'s answer. `status` is [`RGFX_STATUS_OK`] with the sampler's
 // `gpu_resource_id`, or [`RGFX_STATUS_REFUSED`] (the device made none) or
 // [`RGFX_STATUS_INVALID_ARGUMENT`] (the create was short), with 0. The host's device numbers its
@@ -7694,19 +7524,6 @@ typedef struct {
   // The seqno of the buffer's `COMMAND_BUFFER` or `COMMAND_BUFFER_IN_REGION` on the ring.
   uint64_t cb_seqno;
 } RgfxScheduledAsk;
-
-// One element of a scissor-rect array ([`RgfxOpSetScissorRects`]): an
-// `MTLScissorRect`.
-typedef struct {
-  // `x`.
-  uint64_t x;
-  // `y`.
-  uint64_t y;
-  // `width`.
-  uint64_t width;
-  // `height`.
-  uint64_t height;
-} RgfxScissorRectElem;
 
 // `SCROLL`: the host's wheel turned `notches_up` notches up (away from the person) and
 // `notches_right` to the right, or its precise device (a trackpad) scrolled `fine_up` up and
@@ -8168,13 +7985,6 @@ typedef struct {
   RgfxSurfaceWriter writers[RGFX_SURFACE_WRITER_SLOTS];
 } RgfxSurfaceWriters;
 
-// One element of a texture-binding array ([`RGFX_OP_RENDER_SET_VERTEX_TEXTURES`] and
-// the like): a texture (0 = nil).
-typedef struct {
-  // The texture, or 0 for nil.
-  uint64_t texture_obj_id;
-} RgfxTextureBinding;
-
 // `TEXTURE_CREATE`: a texture of shape `desc` at the guest-picked `gpu_address`
 // (device-placed, `heap_obj_id` 0) or at `heap_offset` in `heap_obj_id`, with
 // the guest-picked `resource_id`.
@@ -8436,7 +8246,7 @@ typedef struct {
 // guest's video driver asks AppleGVA for such surfaces: each plane's rows the frame's height
 // rounded up to a multiple of `granularity[1]` (chroma half), its rows `alignment` apart, from
 // the frame's width rounded up to a multiple of `granularity[0]`, and its first byte at a
-// multiple of `alignment` ([`RgfxVideoOpDecodeH264`]'s `output_rows` says what a surface holds).
+// multiple of `alignment` ([`RgfxVideoOpDecode`]'s `output_rows` says what a surface holds).
 // All zero where the host lands a picture by a copy of its crop alone, and from a host older
 // than these: the driver then asks for planes of the frame's height.
 typedef struct {
@@ -8616,25 +8426,7 @@ typedef struct {
   // there. 0 where the textures are the picture's crop alone (a tile of a larger surface, or a
   // guest older than the field).
   uint32_t output_rows;
-} RgfxVideoOpDecodeH264;
-
-// The body of [`RGFX_OP_VIDEO_DECODE_H265`], followed by its parameter sets.
-typedef struct {
-  // The buffer that holds the access unit.
-  uint64_t bitstream_buffer_obj_id;
-  // The access unit's first byte in the buffer.
-  uint64_t bitstream_offset;
-  // The access unit's bytes.
-  uint64_t bitstream_size;
-  // The texture over the output surface's plane 0.
-  uint64_t luma_texture_obj_id;
-  // The texture over the output surface's plane 1.
-  uint64_t chroma_texture_obj_id;
-  // The bytes of the SPS and PPS NAL units after this body, before its padding; 0 for none.
-  uint32_t parameter_sets_size;
-  // As [`RgfxVideoOpDecodeH264::output_rows`].
-  uint32_t output_rows;
-} RgfxVideoOpDecodeH265;
+} RgfxVideoOpDecode;
 
 // The body of [`RGFX_OP_VIDEO_ENCODE_H264`] and [`RGFX_OP_VIDEO_ENCODE_H265`], followed by
 // `settings_size` bytes of [`RgfxVideoEncodeSettings`] where the settings changed since the
@@ -8684,23 +8476,6 @@ typedef struct {
   // `renderTargetArrayIndexOffset`.
   uint32_t render_target_array_index_offset;
 } RgfxViewMapping;
-
-// One element of a viewport array ([`RgfxOpSetViewports`]): an `MTLViewport`, its
-// `f64` fields as bits.
-typedef struct {
-  // `originX` as `f64` bits.
-  uint64_t origin_x_bits;
-  // `originY` as `f64` bits.
-  uint64_t origin_y_bits;
-  // `width` as `f64` bits.
-  uint64_t width_bits;
-  // `height` as `f64` bits.
-  uint64_t height_bits;
-  // `znear` as `f64` bits.
-  uint64_t znear_bits;
-  // `zfar` as `f64` bits.
-  uint64_t zfar_bits;
-} RgfxViewportElem;
 
 // The `VT_MESSAGE` event: one message of VideoToolbox's host side, its `length` bytes after
 // this struct.

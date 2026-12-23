@@ -605,18 +605,18 @@ void RgfxEncoder::beginVideoPass(RgfxObjId session)
 	appendOp(RGFX_OP_ENCODER_BEGIN_VIDEO, &b, sizeof(b));
 }
 
-void RgfxEncoder::videoDecodeH264(const RgfxVideoOpDecodeH264 &body, const uint8_t *parameterSets,
+void RgfxEncoder::videoDecodeH264(const RgfxVideoOpDecode &body, const uint8_t *parameterSets,
                                   uint32_t size)
 {
-	RgfxVideoOpDecodeH264 b = body;
+	RgfxVideoOpDecode b = body;
 	b.parameter_sets_size = size;
 	appendVideoDecode(RGFX_OP_VIDEO_DECODE_H264, &b, sizeof(b), parameterSets, size);
 }
 
-void RgfxEncoder::videoDecodeH265(const RgfxVideoOpDecodeH265 &body, const uint8_t *parameterSets,
+void RgfxEncoder::videoDecodeH265(const RgfxVideoOpDecode &body, const uint8_t *parameterSets,
                                   uint32_t size)
 {
-	RgfxVideoOpDecodeH265 b = body;
+	RgfxVideoOpDecode b = body;
 	b.parameter_sets_size = size;
 	appendVideoDecode(RGFX_OP_VIDEO_DECODE_H265, &b, sizeof(b), parameterSets, size);
 }
@@ -678,14 +678,14 @@ void RgfxEncoder::queueBarrier(uint64_t after, uint64_t before)
 
 void RgfxEncoder::renderSetRenderPipelineState(RgfxObjId pipeline)
 {
-	RgfxOpSetRenderPipelineState b = {};
+	RgfxOpSetPipelineState b = {};
 	b.pipeline_obj_id = pipeline;
 	appendOp(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, &b, sizeof(b));
 }
 
 void RgfxEncoder::renderSetVertexBuffer(RgfxObjId buffer, uint64_t offset, uint64_t index)
 {
-	RgfxOpSetVertexBuffer b = {};
+	RgfxOpSetBuffer b = {};
 	b.buffer_obj_id = buffer;
 	b.offset = offset;
 	b.index = index;
@@ -694,7 +694,7 @@ void RgfxEncoder::renderSetVertexBuffer(RgfxObjId buffer, uint64_t offset, uint6
 
 void RgfxEncoder::renderSetFragmentBuffer(RgfxObjId buffer, uint64_t offset, uint64_t index)
 {
-	RgfxOpSetFragmentBuffer b = {};
+	RgfxOpSetBuffer b = {};
 	b.buffer_obj_id = buffer;
 	b.offset = offset;
 	b.index = index;
@@ -703,7 +703,7 @@ void RgfxEncoder::renderSetFragmentBuffer(RgfxObjId buffer, uint64_t offset, uin
 
 void RgfxEncoder::renderSetFragmentTexture(RgfxObjId texture, uint64_t index)
 {
-	RgfxOpSetFragmentTexture b = {};
+	RgfxOpSetTexture b = {};
 	b.texture_obj_id = texture;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE, &b, sizeof(b));
@@ -713,7 +713,7 @@ void RgfxEncoder::renderSetViewport(double origin_x, double origin_y, double wid
                                     double znear, double zfar)
 {
 	m_renderStateSet |= kRgfxRenderStateViewport;
-	RgfxOpSetViewport b = {};
+	RgfxOpViewport b = {};
 	b.origin_x_bits = f64bits(origin_x);
 	b.origin_y_bits = f64bits(origin_y);
 	b.width_bits = f64bits(width);
@@ -726,7 +726,7 @@ void RgfxEncoder::renderSetViewport(double origin_x, double origin_y, double wid
 void RgfxEncoder::renderSetScissorRect(uint64_t x, uint64_t y, uint64_t width, uint64_t height)
 {
 	m_renderStateSet |= kRgfxRenderStateScissor;
-	RgfxOpSetScissorRect b = {};
+	RgfxOpScissorRect b = {};
 	b.x = x;
 	b.y = y;
 	b.width = width;
@@ -952,7 +952,7 @@ void RgfxEncoder::renderMemoryBarrierWithScope(uint64_t scope, uint64_t after, u
 
 void RgfxEncoder::renderUpdateFence(RgfxObjId fence, uint64_t stages)
 {
-	RgfxOpUpdateFence b = {};
+	RgfxOpFenceStages b = {};
 	b.fence_obj_id = fence;
 	b.stages = stages;
 	appendOp(RGFX_OP_RENDER_UPDATE_FENCE, &b, sizeof(b));
@@ -960,7 +960,7 @@ void RgfxEncoder::renderUpdateFence(RgfxObjId fence, uint64_t stages)
 
 void RgfxEncoder::renderWaitForFence(RgfxObjId fence, uint64_t stages)
 {
-	RgfxOpWaitForFence b = {};
+	RgfxOpFenceStages b = {};
 	b.fence_obj_id = fence;
 	b.stages = stages;
 	appendOp(RGFX_OP_RENDER_WAIT_FOR_FENCE, &b, sizeof(b));
@@ -993,7 +993,7 @@ void RgfxEncoder::renderSetTriangleFillMode(uint64_t fill_mode)
 void RgfxEncoder::renderSetDepthClipModeSpi(uint64_t mode)
 {
 	m_renderStateSet |= kRgfxRenderStateDepthClipMode;
-	RgfxOpSetDepthClipModeSpi b = {};
+	RgfxOpSetMode b = {};
 	b.mode = mode;
 	appendOp(RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI, &b, sizeof(b));
 }
@@ -1001,21 +1001,21 @@ void RgfxEncoder::renderSetDepthClipModeSpi(uint64_t mode)
 void RgfxEncoder::renderSetProvokingVertexMode(uint64_t mode)
 {
 	m_renderStateSet |= kRgfxRenderStateProvokingVertex;
-	RgfxOpSetProvokingVertexMode b = {};
+	RgfxOpSetMode b = {};
 	b.mode = mode;
 	appendOp(RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE, &b, sizeof(b));
 }
 
 void RgfxEncoder::renderSetDepthStoreAction(uint64_t store_action)
 {
-	RgfxOpSetDepthStoreAction b = {};
+	RgfxOpSetStoreAction b = {};
 	b.store_action = store_action;
 	appendOp(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION, &b, sizeof(b));
 }
 
 void RgfxEncoder::renderSetStencilStoreAction(uint64_t store_action)
 {
-	RgfxOpSetStencilStoreAction b = {};
+	RgfxOpSetStoreAction b = {};
 	b.store_action = store_action;
 	appendOp(RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION, &b, sizeof(b));
 }
@@ -1039,7 +1039,7 @@ void RgfxEncoder::renderSetVisibilityResultMode(uint64_t mode, uint64_t offset)
 
 void RgfxEncoder::renderSetVertexBufferOffset(uint64_t offset, uint64_t index)
 {
-	RgfxOpSetVertexBufferOffset b = {};
+	RgfxOpSetBufferOffset b = {};
 	b.offset = offset;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET, &b, sizeof(b));
@@ -1047,7 +1047,7 @@ void RgfxEncoder::renderSetVertexBufferOffset(uint64_t offset, uint64_t index)
 
 void RgfxEncoder::renderSetFragmentBufferOffset(uint64_t offset, uint64_t index)
 {
-	RgfxOpSetFragmentBufferOffset b = {};
+	RgfxOpSetBufferOffset b = {};
 	b.offset = offset;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET, &b, sizeof(b));
@@ -1055,7 +1055,7 @@ void RgfxEncoder::renderSetFragmentBufferOffset(uint64_t offset, uint64_t index)
 
 void RgfxEncoder::renderSetTileBufferOffset(uint64_t offset, uint64_t index)
 {
-	RgfxOpSetTileBufferOffset b = {};
+	RgfxOpSetBufferOffset b = {};
 	b.offset = offset;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET, &b, sizeof(b));
@@ -1064,7 +1064,7 @@ void RgfxEncoder::renderSetTileBufferOffset(uint64_t offset, uint64_t index)
 void RgfxEncoder::renderSetVertexBufferOffsetAttributeStride(uint64_t offset, uint64_t stride,
                                                              uint64_t index)
 {
-	RgfxOpSetVertexBufferOffsetAttributeStride b = {};
+	RgfxOpSetBufferOffsetStride b = {};
 	b.offset = offset;
 	b.stride = stride;
 	b.index = index;
@@ -1198,36 +1198,6 @@ void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
 }
 
 void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
-                              const RgfxComputeBufferBinding *bindings, uint32_t count)
-{
-	appendBindings(op, location, bindings, count);
-}
-
-void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
-                              const RgfxComputeBufferStrideBinding *bindings, uint32_t count)
-{
-	appendBindings(op, location, bindings, count);
-}
-
-void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
-                              const RgfxComputeTextureBinding *bindings, uint32_t count)
-{
-	appendBindings(op, location, bindings, count);
-}
-
-void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
-                              const RgfxComputeSamplerBinding *bindings, uint32_t count)
-{
-	appendBindings(op, location, bindings, count);
-}
-
-void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
-                              const RgfxComputeSamplerLodBinding *bindings, uint32_t count)
-{
-	appendBindings(op, location, bindings, count);
-}
-
-void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
                               const RgfxComputeVisibleFunctionTableBinding *bindings, uint32_t count)
 {
 	appendBindings(op, location, bindings, count);
@@ -1235,7 +1205,7 @@ void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
 
 void RgfxEncoder::renderSetObjectBufferOffset(uint64_t offset, uint64_t index)
 {
-	RgfxOpSetObjectBufferOffset b = {};
+	RgfxOpSetBufferOffset b = {};
 	b.offset = offset;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET, &b, sizeof(b));
@@ -1243,7 +1213,7 @@ void RgfxEncoder::renderSetObjectBufferOffset(uint64_t offset, uint64_t index)
 
 void RgfxEncoder::renderSetMeshBufferOffset(uint64_t offset, uint64_t index)
 {
-	RgfxOpSetMeshBufferOffset b = {};
+	RgfxOpSetBufferOffset b = {};
 	b.offset = offset;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET, &b, sizeof(b));
@@ -1251,7 +1221,7 @@ void RgfxEncoder::renderSetMeshBufferOffset(uint64_t offset, uint64_t index)
 
 void RgfxEncoder::renderSetObjectThreadgroupMemoryLength(uint64_t length, uint64_t index)
 {
-	RgfxOpSetObjectThreadgroupMemoryLength b = {};
+	RgfxOpSetThreadgroupLength b = {};
 	b.length = length;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH, &b, sizeof(b));
@@ -1298,22 +1268,22 @@ void RgfxEncoder::renderDrawMeshThreadgroupsIndirect(RgfxObjId indirect_buffer,
 	appendOp(RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetScissorRects(const RgfxScissorRectElem *rects, uint32_t count)
+void RgfxEncoder::renderSetScissorRects(const RgfxOpScissorRect *rects, uint32_t count)
 {
 	m_renderStateSet |= kRgfxRenderStateScissor;
 	RgfxOpSetScissorRects h = {};
 	h.count = count;
 	appendArrayOp(RGFX_OP_RENDER_SET_SCISSOR_RECTS, &h, sizeof(h), rects, count,
-	              sizeof(RgfxScissorRectElem));
+	              sizeof(RgfxOpScissorRect));
 }
 
-void RgfxEncoder::renderSetViewports(const RgfxViewportElem *viewports, uint32_t count)
+void RgfxEncoder::renderSetViewports(const RgfxOpViewport *viewports, uint32_t count)
 {
 	m_renderStateSet |= kRgfxRenderStateViewport;
 	RgfxOpSetViewports h = {};
 	h.count = count;
 	appendArrayOp(RGFX_OP_RENDER_SET_VIEWPORTS, &h, sizeof(h), viewports, count,
-	              sizeof(RgfxViewportElem));
+	              sizeof(RgfxOpViewport));
 }
 
 void RgfxEncoder::renderSetVertexAmplificationCount(const RgfxViewMapping *mappings, uint32_t count)
@@ -1366,14 +1336,14 @@ void RgfxEncoder::renderUseResourcesStages(const RgfxResourceBinding *resources,
 
 void RgfxEncoder::computeSetComputePipelineState(RgfxObjId pipeline)
 {
-	RgfxComputeOpSetComputePipelineState b = {};
+	RgfxOpSetPipelineState b = {};
 	b.pipeline_obj_id = pipeline;
 	appendOp(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, &b, sizeof(b));
 }
 
 void RgfxEncoder::computeSetBufferOffset(uint64_t offset, uint64_t index)
 {
-	RgfxComputeOpSetBufferOffset b = {};
+	RgfxOpSetBufferOffset b = {};
 	b.offset = offset;
 	b.index = index;
 	appendOp(RGFX_OP_COMPUTE_SET_BUFFER_OFFSET, &b, sizeof(b));
@@ -1382,7 +1352,7 @@ void RgfxEncoder::computeSetBufferOffset(uint64_t offset, uint64_t index)
 void RgfxEncoder::computeSetBufferOffsetAttributeStride(uint64_t offset, uint64_t stride,
                                                         uint64_t index)
 {
-	RgfxComputeOpSetBufferOffsetAttributeStride b = {};
+	RgfxOpSetBufferOffsetStride b = {};
 	b.offset = offset;
 	b.stride = stride;
 	b.index = index;
@@ -1391,7 +1361,7 @@ void RgfxEncoder::computeSetBufferOffsetAttributeStride(uint64_t offset, uint64_
 
 void RgfxEncoder::computeSetTexture(RgfxObjId texture, uint64_t index)
 {
-	RgfxComputeOpSetTexture b = {};
+	RgfxOpSetTexture b = {};
 	b.texture_obj_id = texture;
 	b.index = index;
 	appendOp(RGFX_OP_COMPUTE_SET_TEXTURE, &b, sizeof(b));
@@ -1407,7 +1377,7 @@ void RgfxEncoder::computeSetVisibleFunctionTable(RgfxObjId table, uint64_t index
 
 void RgfxEncoder::computeSetThreadgroupMemoryLength(uint64_t length, uint64_t index)
 {
-	RgfxComputeOpSetThreadgroupMemoryLength b = {};
+	RgfxOpSetThreadgroupLength b = {};
 	b.length = length;
 	b.index = index;
 	appendOp(RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH, &b, sizeof(b));
@@ -1496,12 +1466,12 @@ void RgfxEncoder::computeUseResources(const RgfxComputeResourceRef *resources,
 	              sizeof(RgfxComputeResourceRef));
 }
 
-void RgfxEncoder::computeUseHeaps(const RgfxComputeHeapBinding *heaps, uint32_t count)
+void RgfxEncoder::computeUseHeaps(const RgfxHeapBinding *heaps, uint32_t count)
 {
-	RgfxComputeOpUseHeaps h = {};
+	RgfxOpUseHeaps h = {};
 	h.count = count;
 	appendArrayOp(RGFX_OP_COMPUTE_USE_HEAPS, &h, sizeof(h), heaps, count,
-	              sizeof(RgfxComputeHeapBinding));
+	              sizeof(RgfxHeapBinding));
 }
 
 void RgfxEncoder::computeMemoryBarrierResources(
@@ -1522,14 +1492,14 @@ void RgfxEncoder::computeMemoryBarrierScope(uint64_t scope)
 
 void RgfxEncoder::computeUpdateFence(RgfxObjId fence)
 {
-	RgfxComputeOpUpdateFence b = {};
+	RgfxOpFence b = {};
 	b.fence_obj_id = fence;
 	appendOp(RGFX_OP_COMPUTE_UPDATE_FENCE, &b, sizeof(b));
 }
 
 void RgfxEncoder::computeWaitForFence(RgfxObjId fence)
 {
-	RgfxComputeOpWaitForFence b = {};
+	RgfxOpFence b = {};
 	b.fence_obj_id = fence;
 	appendOp(RGFX_OP_COMPUTE_WAIT_FOR_FENCE, &b, sizeof(b));
 }
@@ -1746,7 +1716,7 @@ void RgfxEncoder::blitGenerateMipmaps(RgfxObjId texture)
 void RgfxEncoder::blitOptimizeIndirectCommandBuffer(RgfxObjId icb, uint64_t range_location,
                                                     uint64_t range_length)
 {
-	RgfxBlitOpOptimizeIndirectCommandBuffer b = {};
+	RgfxBlitOpIcbRange b = {};
 	b.icb_obj_id = icb;
 	b.range_location = range_location;
 	b.range_length = range_length;
@@ -1756,7 +1726,7 @@ void RgfxEncoder::blitOptimizeIndirectCommandBuffer(RgfxObjId icb, uint64_t rang
 void RgfxEncoder::blitResetCommandsInBuffer(RgfxObjId icb, uint64_t range_location,
                                             uint64_t range_length)
 {
-	RgfxBlitOpResetCommandsInBuffer b = {};
+	RgfxBlitOpIcbRange b = {};
 	b.icb_obj_id = icb;
 	b.range_location = range_location;
 	b.range_length = range_length;
@@ -1782,14 +1752,14 @@ void RgfxEncoder::blitSynchronizeTexture(RgfxObjId texture, uint64_t slice, uint
 
 void RgfxEncoder::blitUpdateFence(RgfxObjId fence)
 {
-	RgfxBlitOpUpdateFence b = {};
+	RgfxOpFence b = {};
 	b.fence_obj_id = fence;
 	appendOp(RGFX_OP_BLIT_UPDATE_FENCE, &b, sizeof(b));
 }
 
 void RgfxEncoder::blitWaitForFence(RgfxObjId fence)
 {
-	RgfxBlitOpWaitForFence b = {};
+	RgfxOpFence b = {};
 	b.fence_obj_id = fence;
 	appendOp(RGFX_OP_BLIT_WAIT_FOR_FENCE, &b, sizeof(b));
 }

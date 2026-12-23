@@ -2049,7 +2049,7 @@ void test_mesh_ops()
 	const uint64_t offsetValues[][2] = {{32, 2}, {48, 3}};
 	for (int i = 0; i < 2; i++) {
 		CHECK(walk.next(&tag, &flags, &len, &body, &body_len) && tag == offsets[i]);
-		RgfxOpSetMeshBufferOffset o = {};
+		RgfxOpSetBufferOffset o = {};
 		CHECK(body_len == sizeof(o));
 		std::memcpy(&o, body, sizeof(o));
 		CHECK(o.offset == offsetValues[i][0] && o.index == offsetValues[i][1]);
@@ -2072,7 +2072,7 @@ void test_mesh_ops()
 	}
 	CHECK(walk.next(&tag, &flags, &len, &body, &body_len) &&
 	      tag == RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH);
-	RgfxOpSetObjectThreadgroupMemoryLength tml = {};
+	RgfxOpSetThreadgroupLength tml = {};
 	CHECK(body_len == sizeof(tml));
 	std::memcpy(&tml, body, sizeof(tml));
 	CHECK(tml.length == 256 && tml.index == 0);
@@ -3348,7 +3348,7 @@ void test_command_buffer_encoder()
 	enc.beginComputePass();
 	enc.computeSetComputePipelineState(8);
 	enc.computeDispatchThreadgroups(16, 8, 1, 32, 1, 1);
-	RgfxComputeBufferBinding cbs[2] = {};
+	RgfxBufferBinding cbs[2] = {};
 	cbs[0].buffer_obj_id = 2;
 	cbs[0].offset = 0;
 	cbs[1].buffer_obj_id = 3;
@@ -3459,7 +3459,7 @@ void test_command_buffer_encoder()
 			std::memcpy(&a, &gotColor.clear_color_bits[3], 8);
 			CHECK(a == 1.0);
 		} else if (tag == RGFX_OP_RENDER_SET_VERTEX_BUFFER) {
-			RgfxOpSetVertexBuffer b;
+			RgfxOpSetBuffer b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.buffer_obj_id == 2 && b.offset == 0 && b.index == 0);
 		} else if (tag == RGFX_OP_RENDER_SET_VERTEX_BUFFERS) {
@@ -3486,11 +3486,11 @@ void test_command_buffer_encoder()
 			CHECK(b.threads_width == 32 && b.threads_height == 1 && b.threads_depth == 1);
 		} else if (tag == RGFX_OP_COMPUTE_SET_BUFFERS) {
 			CHECK(len == 8 + sizeof(RgfxOpBindRange) +
-			                 2 * sizeof(RgfxComputeBufferBinding));
+			                 2 * sizeof(RgfxBufferBinding));
 			RgfxOpBindRange head;
 			std::memcpy(&head, body, sizeof(head));
 			CHECK(head.location == 0 && head.length == 2);
-			RgfxComputeBufferBinding e1;
+			RgfxBufferBinding e1;
 			std::memcpy(&e1, body + sizeof(head) + sizeof(e1), sizeof(e1));
 			CHECK(e1.buffer_obj_id == 3 && e1.offset == 512);
 		} else if (tag == RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER) {
@@ -3499,7 +3499,7 @@ void test_command_buffer_encoder()
 			CHECK(b.source_buffer_obj_id == 2 && b.destination_buffer_obj_id == 3);
 			CHECK(b.source_offset == 16 && b.destination_offset == 32 && b.size == 4096);
 		} else if (tag == RGFX_OP_BLIT_WAIT_FOR_FENCE) {
-			RgfxBlitOpWaitForFence b;
+			RgfxOpFence b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.fence_obj_id == 9);
 		}
@@ -3553,7 +3553,7 @@ void test_video_command_buffer()
 	                      nullptr);
 	RgfxEncoder enc(writer, /*queue*/ 1, /*cb*/ 200);
 	enc.beginVideoPass(77);
-	RgfxVideoOpDecodeH264 d = {};
+	RgfxVideoOpDecode d = {};
 	d.bitstream_buffer_obj_id = 5;
 	d.bitstream_offset = 0x100;
 	d.bitstream_size = 4321;
@@ -3563,7 +3563,7 @@ void test_video_command_buffer()
 	const uint8_t sets[11] = {0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68};
 	enc.videoDecodeH264(d, sets, sizeof(sets));
 	enc.videoDecodeH264(d, nullptr, 0);
-	RgfxVideoOpDecodeH265 e = {};
+	RgfxVideoOpDecode e = {};
 	e.bitstream_buffer_obj_id = 8;
 	e.bitstream_size = 512;
 	e.luma_texture_obj_id = 9;
@@ -3596,7 +3596,7 @@ void test_video_command_buffer()
 	std::memcpy(&oh, op, sizeof(oh));
 	CHECK(oh.tag == RGFX_OP_VIDEO_DECODE_H264);
 	CHECK(oh.len == RGFX_OP_BODY_OFFSET + RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET + 16);
-	RgfxVideoOpDecodeH264 got = {};
+	RgfxVideoOpDecode got = {};
 	std::memcpy(&got, op + RGFX_OP_BODY_OFFSET, sizeof(got));
 	CHECK(got.bitstream_buffer_obj_id == 5 && got.bitstream_offset == 0x100 &&
 	      got.bitstream_size == 4321 && got.luma_texture_obj_id == 6 &&
@@ -3619,7 +3619,7 @@ void test_video_command_buffer()
 	std::memcpy(&oh, op, sizeof(oh));
 	CHECK(oh.tag == RGFX_OP_VIDEO_DECODE_H265);
 	CHECK(oh.len == RGFX_OP_BODY_OFFSET + RGFX_VIDEO_DECODE_H265_PARAMETER_SETS_OFFSET + 24);
-	RgfxVideoOpDecodeH265 hevc = {};
+	RgfxVideoOpDecode hevc = {};
 	std::memcpy(&hevc, op + RGFX_OP_BODY_OFFSET, sizeof(hevc));
 	CHECK(hevc.bitstream_buffer_obj_id == 8 && hevc.bitstream_offset == 0 &&
 	      hevc.bitstream_size == 512 && hevc.luma_texture_obj_id == 9 &&

@@ -1872,7 +1872,7 @@ mod tests {
 
     use reims_vgpu_graphics::ops::blit::{
         RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER, RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER,
-        RgfxBlitOpCopyIndirectCommandBuffer, RgfxBlitOpResetCommandsInBuffer,
+        RgfxBlitOpCopyIndirectCommandBuffer, RgfxBlitOpIcbRange,
     };
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue};
     use reims_vgpu_vulkan::core::raise::OnFault;
@@ -2795,7 +2795,7 @@ mod tests {
             source_range_length: 1,
             destination_index: 5,
         };
-        let reset = RgfxBlitOpResetCommandsInBuffer {
+        let reset = RgfxBlitOpIcbRange {
             icb_obj_id: RENDER_ICB,
             range_location: 2,
             range_length: 1,
@@ -4309,14 +4309,13 @@ mod tests {
         use reims_vgpu_graphics::ops::compute::{
             RGFX_OP_COMPUTE_DISPATCH_THREADS, RGFX_OP_COMPUTE_SET_BUFFERS,
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_SET_SAMPLER_STATES,
-            RGFX_OP_COMPUTE_SET_TEXTURES, RGFX_OP_COMPUTE_USE_RESOURCES, RgfxComputeBufferBinding,
-            RgfxComputeOpDispatchThreads, RgfxComputeOpSetComputePipelineState,
-            RgfxComputeOpUseResources, RgfxComputeResourceRef, RgfxComputeSamplerBinding,
-            RgfxComputeTextureBinding, RgfxOpBindRange,
+            RGFX_OP_COMPUTE_SET_TEXTURES, RGFX_OP_COMPUTE_USE_RESOURCES, RgfxBufferBinding,
+            RgfxComputeOpDispatchThreads, RgfxComputeOpUseResources, RgfxComputeResourceRef,
+            RgfxOpBindRange, RgfxOpSetPipelineState, RgfxSamplerBinding, RgfxTextureBinding,
         };
         use reims_vgpu_graphics::ops::render::{
             RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-            RgfxOpExecuteCommandsIndirect, RgfxOpSetRenderPipelineState,
+            RgfxOpExecuteCommandsIndirect,
         };
         use reims_vgpu_graphics::ops::{
             RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_BLIT,
@@ -4384,20 +4383,20 @@ mod tests {
 
         /// `setComputePipelineState:` of `pipeline_obj_id`.
         fn pipeline(pipeline_obj_id: u64) -> Vec<u8> {
-            let set = RgfxComputeOpSetComputePipelineState { pipeline_obj_id };
+            let set = RgfxOpSetPipelineState { pipeline_obj_id };
             op(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, set.as_bytes())
         }
 
         /// A buffer's binding at offset 0.
-        fn binding(buffer_obj_id: u64) -> RgfxComputeBufferBinding {
-            RgfxComputeBufferBinding {
+        fn binding(buffer_obj_id: u64) -> RgfxBufferBinding {
+            RgfxBufferBinding {
                 buffer_obj_id,
                 offset: 0,
             }
         }
 
         /// `setBuffers:offsets:withRange:` from index 0: its head, then `bindings`.
-        fn buffers(bindings: &[RgfxComputeBufferBinding]) -> Vec<u8> {
+        fn buffers(bindings: &[RgfxBufferBinding]) -> Vec<u8> {
             let head = RgfxOpBindRange {
                 location: 0,
                 length: bindings.len() as u64,
@@ -4641,7 +4640,7 @@ mod tests {
             ..RgfxRenderPassColorAttachment::default()
         };
         let begin = [pass.as_bytes(), colour.as_bytes()].concat();
-        let state = RgfxOpSetRenderPipelineState {
+        let state = RgfxOpSetPipelineState {
             pipeline_obj_id: DRAW,
         };
         let held = RgfxOpExecuteCommandsIndirect {
@@ -4654,7 +4653,7 @@ mod tests {
                 location: 0,
                 length: 1,
             };
-            let record = RgfxComputeTextureBinding {
+            let record = RgfxTextureBinding {
                 texture_obj_id: SAMPLED,
             };
             [head.as_bytes(), record.as_bytes()].concat()
@@ -4664,7 +4663,7 @@ mod tests {
                 location: 0,
                 length: 1,
             };
-            let record = RgfxComputeSamplerBinding {
+            let record = RgfxSamplerBinding {
                 sampler_obj_id: SAMPLER,
             };
             [head.as_bytes(), record.as_bytes()].concat()
