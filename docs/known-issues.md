@@ -828,6 +828,13 @@ socket in a new place, so if such a VM is still running from before you update,
 `reims-ctl stop` can't ask it to shut down. It says so and leaves the VM running: shut macOS down
 from its Apple menu.
 
+## A VM on a network share must be used from one computer at a time
+
+If you keep a VM's folder on a network share that two computers reach, reims-ctl on one of them
+doesn't see that the VM runs on the other: it calls the VM stopped, and a start or a snapshot there
+can spoil the VM that runs. Shut the VM down on one computer before you use it on the other. This
+is about one VM's folder; different VMs on the same share are fine.
+
 ## Some VMs can't be suspended
 
 `reims-ctl suspend` works for Intel Mac guests on Linux, with KVM and an AMD or Intel GPU. Where it
