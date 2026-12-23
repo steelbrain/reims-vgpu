@@ -268,6 +268,23 @@ inline bool rgfxSurfaceSamePage(uint64_t a, uint64_t b)
 	return a / kRgfxSurfacePage == b / kRgfxSurfacePage;
 }
 
+// A free entry `e` becomes a new block's, `size` bytes at `offset` and of the block table's
+// `serial`, whose key is the `count` runs of `runs` over `length` bytes (rgfxSurfaceFind), the
+// memory of `runs` its own. One in place waits for the device's answer.
+inline void rgfxSurfaceFill(RgfxSurfaceEntry &e, uint64_t offset, uint64_t size, uint64_t serial,
+                            bool inPlace, uint64_t length, RgfxPageRun *runs, uint32_t count)
+{
+	e.used = true;
+	e.offset = offset;
+	e.size = size;
+	e.serial = serial;
+	e.inPlace = inPlace;
+	e.pending = inPlace;
+	e.length = length;
+	e.runs = runs;
+	e.runCount = count;
+}
+
 // The entry of mode `inPlace` whose key is the `count` runs of `runs` over `length` bytes, its
 // block `size` bytes, or -1. A plane whose pages match but whose block size does not is no
 // entry's, and nor is one whose first byte lies in the first page of an entry of the other mode:

@@ -47,6 +47,28 @@ RgfxSurfaceEntry &cachedEntry(RgfxSurfaceTable &t, uint32_t i, RgfxPageRun *run,
 	return e;
 }
 
+// A new block of either mode is found again by its pages, as the next process that asks the surface
+// finds it, and by no other length; the one in place is pending until the device answers.
+void filled()
+{
+	for (const bool inPlace : {false, true}) {
+		RgfxSurfaceEntry entries[2] = {};
+		RgfxSurfaceTable t = {entries, 2};
+		RgfxPageRun runs[2] = {{0x10000, 0x3000}, {0x40000, 0x1000}};
+		rgfxSurfaceFill(entries[1], 0x100000, 0x5000, 7, inPlace, 0x3e00, runs, 2);
+		const RgfxPageRun asked[2] = {{0x10000, 0x3000}, {0x40000, 0x1000}};
+		bool differs = true;
+		check(rgfxSurfaceFind(t, asked, 2, 0x3e00, 0x5000, inPlace, &differs) == 1 && !differs,
+		      "a new block is found by its pages");
+		check(rgfxSurfaceFind(t, asked, 2, 0x4000, 0x5000, inPlace, &differs) == -1 && !differs,
+		      "and by its length");
+		check(rgfxSurfaceFind(t, asked, 2, 0x3e00, 0x6000, inPlace, &differs) == -1 && differs,
+		      "one of another size differs");
+		check(entries[1].offset == 0x100000 && entries[1].serial == 7, "its place and serial");
+		check(rgfxSurfacePending(t, asked, 2) == inPlace, "one in place waits for the device");
+	}
+}
+
 void dormancy()
 {
 	RgfxSurfaceEntry entries[3] = {};
@@ -662,6 +684,7 @@ int main()
 	cachedBySurface();
 	askNotMapping();
 	runsWalk();
+	filled();
 	dormancy();
 	sharing();
 	unshareOrder();

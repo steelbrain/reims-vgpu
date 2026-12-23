@@ -2958,15 +2958,7 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 		                                 : refused(kRgfxCopyRefusedTable, kIOReturnNoResources);
 	}
 	RgfxSurfaceEntry &e = table.entries[slot];
-	e.used = true;
-	e.offset = offset;
-	e.size = size;
-	e.serial = pin.serial;
-	e.inPlace = inPlace;
-	e.pending = inPlace;
-	e.length = length;
-	e.runs = runs;
-	e.runCount = count;
+	rgfxSurfaceFill(e, offset, size, pin.serial, inPlace, length, runs, count);
 	// A block in place with no pages is deferred, its surface its key from here on.
 	const bool deferring = inPlace && !count;
 	if (deferring) {
