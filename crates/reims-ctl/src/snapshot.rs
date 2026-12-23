@@ -795,6 +795,7 @@ fn take_parts(
         check_cancel(cancel)?;
         crate::os::rename_held(&part, &root.join(&id), crate::os::HELD_FOLDER)
             .with_context(|| format!("write {}", root.join(&id).display()))?;
+        let _ = crate::os::sync_dir(&root);
         Ok(s)
     });
     match r {
