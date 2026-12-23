@@ -467,8 +467,8 @@
 //!   guest asks a refill once, so its next use asks none, nor where the host refused the command
 //!   buffer that asked it ([`SurfaceCaches::lost_refills`]); a buffer whose refill was refused
 //!   lacks the pages still, and takes no write-back and makes no copy out over them. A copy out
-//!   refused, a command of it or a later round of one that circulates its pieces ([`Rounds`]), moves no
-//!   more of a piece's bytes into the pages, and leaves the cache written
+//!   refused, a command of it or a later round of one that circulates its pieces ([`Rounds`]),
+//!   moves no more of a piece's bytes into the pages, and leaves the cache written
 //!   ([`SurfaceCache::take_refused_out`]): the `SURFACE_DOWNLOAD` it answers, and each that waits
 //!   for it, is answered failed (`RGFX_STATUS_REFUSED`), where before it was answered done over
 //!   the pages' older bytes; a release's is logged. So is a copy out that the platform makes no
