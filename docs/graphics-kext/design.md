@@ -3165,15 +3165,22 @@ decides: 3360 x 1890 at 180 Hz takes more pixels a second than 3840 x 2160 at
 120.
 
 So where a mode at the preferred one's rate is 3840 pixels or more either way
-and faster than 60 Hz, the kext flags safe only the modes at that rate and at
-least the preferred one's size, and answers the others valid alone
-(`RgfxDisplayModes::starts`, `ReimsGraphics::modeFlags`). macOS then starts on
-one of those and lists every mode: the 180 and 60 Hz display above started at
-180 Hz at 2560 x 1440 HiDPI on all three releases, with its 30 modes as before.
-On 26.7.2 the 180, 144 and 120 Hz one ran 2560 x 1440 HiDPI at 180, and one of
-120 Hz alone started at 120 with 3840 x 2160 at 1x listed. A mode the person
-sets, at 60 Hz on the three releases or a smaller size on 26.7.2, stays over a
-restart, and on 26.7.2 over the display's sleep.
+and faster than 60 Hz, the kext flags safe only the modes at that rate of the
+preferred one's size, or of a larger size that shows the desktop as many points
+wide as the host's screen does, where that screen is at 1.5x or more (5120 x
+2880 on a 3840 x 2160 screen at 1.5x, 4384 x 2466 at 1.75x), and answers the
+others valid alone (`RgfxDisplayModes::starts`, `ReimsGraphics::modeFlags`). At
+2x the preferred size is that one, and the larger is only listed: flagged safe
+too, macOS started on it at 120 Hz, a desktop of 2560 x 1440 points where the
+host shows 1920 x 1080. Below 1.5x the size of the host's points takes more than
+1.78 times the screen's pixels, 6144 x 3456 at 1.25x 2.56 times, so there too
+the preferred size alone is safe and the person picks a larger one. macOS then
+starts on one of the safe ones and lists every mode: the 180 and 60 Hz display
+above started at 180 Hz at 2560 x 1440 HiDPI on all three releases, with its 30
+modes as before. On 26.7.2 the 180, 144 and 120 Hz one ran 2560 x 1440 HiDPI at
+180, and one of 120 Hz alone started at 120 with 3840 x 2160 at 1x listed. A
+mode the person sets, at 60 Hz on the three releases or a smaller size on
+26.7.2, stays over a restart, and on 26.7.2 over the display's sleep.
 
 Other marks do not do it (scratch kexts, macOS 26.7.2). Taking the safe flag
 from the default size's 60 Hz mode alone started the guest on the next size

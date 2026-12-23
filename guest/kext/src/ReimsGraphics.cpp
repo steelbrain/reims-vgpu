@@ -3058,7 +3058,7 @@ IOReturn ReimsGraphics::getInformationForDisplayMode(IODisplayModeID displayMode
 	IOLockLock(stateLock);
 	bool ok = modeSet.modeFor(displayMode, &m);
 	bool preferred = ok && modeSet.isPreferred(m);
-	const bool starts = ok && modeSet.starts(m);
+	const bool starts = ok && modeSet.starts(m, displayScale);
 	const bool stale = ok && modeSet.stale(m.id);
 	const UInt32 scale = displayScale;
 	UInt16 mmWide = 0, mmHigh = 0;
@@ -3223,7 +3223,7 @@ IOReturn ReimsGraphics::connectFlags(IOIndex connectIndex, IODisplayModeID displ
 	IOLockLock(stateLock);
 	bool ok = modeSet.modeFor(displayMode, &m);
 	bool preferred = ok && modeSet.isPreferred(m);
-	const bool starts = ok && modeSet.starts(m);
+	const bool starts = ok && modeSet.starts(m, displayScale);
 	const bool stale = ok && modeSet.stale(m.id);
 	const UInt32 scale = displayScale;
 	IOLockUnlock(stateLock);
@@ -3261,7 +3261,7 @@ IOReturn ReimsGraphics::validateDetailedTiming(void *description, IOByteCount de
 	bool ok = !scaled && !(t->signalConfig & kIOInterlacedCEATiming) &&
 	          modeSet.deviceMode(t->horizontalActive, t->verticalActive, refresh, &host);
 	bool preferred = ok && host.id == modeSet.preferredId;
-	const bool starts = ok && modeSet.starts(host);
+	const bool starts = ok && modeSet.starts(host, displayScale);
 	const UInt32 scale = displayScale;
 	UInt16 mmWide = 0, mmHigh = 0;
 	if (ok)

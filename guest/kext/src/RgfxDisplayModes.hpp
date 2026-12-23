@@ -173,11 +173,16 @@ template <typename Timing, uint32_t Max> struct RgfxDisplayModes {
 	// seen on no such mode while it may start on another (measured at 120 and 180 Hz, macOS
 	// 26.7.2): with every mode safe, a 3840 x 2160 display on a host screen at 1.5x started at
 	// 60 Hz where it listed 180 and 60 Hz, and on 3360 x 1890 at 1x where it listed 180, 144 and
-	// 120 Hz. There the guest may start on the modes at the preferred one's rate and at least its
-	// size alone, and macOS picks among them: the display above started at 180 Hz on the size it
-	// had taken at 60, and listed every mode it had listed before. Marking the other modes valid
-	// for mirroring or for AirPlay instead started it at 180 too, but took them off macOS's list.
-	bool starts(const RgfxMode &m) const
+	// 120 Hz. There the guest may start, at the preferred one's rate alone, on its size and on a
+	// larger one that shows as many points as the host does (hostsPoints), and macOS picks among
+	// them: the display above started at 180 Hz on 5120 x 2880, and listed every mode it had listed
+	// before. On a host screen at 2x that size's text is smaller than the host's, for 1.78 times the
+	// pixels a frame, and macOS started on it all the same while it was safe (measured at 120 Hz).
+	// Below 1.5x the size of the host's points takes more pixels still, 2.56 times the screen's at
+	// 1.25x, and is the person's to pick: there the guest starts at the screen's size. Marking the
+	// other modes valid for mirroring or for AirPlay instead started it at 180 too, but took them
+	// off macOS's list. `scale120ths` is the host screen's scale (RgfxDisplayScale).
+	bool starts(const RgfxMode &m, uint32_t scale120ths) const
 	{
 		RgfxMode own;
 		if (!modeFor(preferredId, &own))
@@ -188,8 +193,21 @@ template <typename Timing, uint32_t Max> struct RgfxDisplayModes {
 			                                (modes[i].width >= 3840 || modes[i].height >= 3840) &&
 			                                modes[i].refreshMhz > 61000);
 		}
-		return !largeAndFast || (near(m.refreshMhz, own.refreshMhz) && m.width >= own.width &&
-		                         m.height >= own.height);
+		if (!largeAndFast)
+			return true;
+		return near(m.refreshMhz, own.refreshMhz) &&
+		       ((m.width == own.width && m.height == own.height) ||
+		        (scale120ths >= 180 && m.width > own.width && m.height > own.height &&
+		         hostsPoints(m.width, own.width, scale120ths)));
+	}
+
+	// Whether a mode `width` pixels wide, at half its points, shows the desktop as many points wide
+	// as a host screen of `scale120ths` does in the preferred mode's `own` pixels: 2/S of them, to
+	// within the 16 pixels, or the step of the window's shape, that the device rounds it down by.
+	static bool hostsPoints(uint32_t width, uint32_t own, uint32_t scale120ths)
+	{
+		const uint32_t has = width * scale120ths, host = own * 240;
+		return (has > host ? has - host : host - has) <= host / 64;
 	}
 
 	// Whether the framebuffer lists the mode of an ID only as the mode set, which the device no
