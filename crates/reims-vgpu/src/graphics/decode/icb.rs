@@ -66,6 +66,79 @@ fn in_region(run: &RgfxIcbSlotPagesRun) -> RgfxIcbSlotRun {
         bindings_b: run.bindings_b,
     }
 }
+/// The runs of an `ICB_SLOTS` or an `ICB_SLOTS_IN_PAGES` `message`, `m` its head, each an `R`:
+/// [`DecodeError::Malformed`] in place of the first past the message's end, and none after it.
+fn slot_runs<'m, R: FromBytes>(
+    message: &'m [u8],
+    m: &RgfxIcbSlots,
+) -> impl Iterator<Item = Result<R, DecodeError>> + use<'m, R> {
+    let end = (m.header.size as usize).min(message.len());
+    let runs = message.get(size_of::<RgfxIcbSlots>()..end);
+    let mut runs = runs.unwrap_or_default().chunks(size_of::<R>());
+    let mut left = m.run_count;
+    std::iter::from_fn(move || {
+        left = left.checked_sub(1)?;
+        let run = runs.next().and_then(read::<R>);
+        if run.is_none() {
+            left = 0;
+        }
+        Some(run.ok_or(DecodeError::Malformed))
+    })
+}
+
+/// Takes each run of a message of runs of slots, named `name`, by `take`, which counts it in the
+/// tally, and warns once of what was not carried out ([`GraphicsDecoder::icb_slots`]).
+fn slots_taken<R: FromBytes>(
+    name: &str,
+    message: &[u8],
+    mut take: impl FnMut(&R, &mut Tally),
+) -> Handled {
+    let m = message_of::<RgfxIcbSlots>(message)?;
+    let mut tally = Tally::default();
+    let framing = slot_runs(message, &m).try_for_each(|run| {
+        take(&run?, &mut tally);
+        Ok::<(), DecodeError>(())
+    });
+    if let Some((icb, index, why)) = &tally.first {
+        log::warn!(
+            target: "reims_vgpu::graphics", kind:% = why;
+            "{name} of {} runs (the first on buffer {:#x}): {} of {} runs and fields not carried \
+             out; the first, buffer {icb:#x} at command {index}: {why}",
+            m.run_count,
+            m.obj_id,
+            tally.skipped,
+            tally.tried
+        );
+    }
+    Ok(framing?)
+}
+
+/// The pipelines among those `pending` that the slots a message of runs of slots names set, each
+/// once ([`GraphicsDecoder::icb_slots_pipelines`]): `slots` answers a run's slots' bytes, a slot's,
+/// and what reads the word at a byte of them, none for a run that names none.
+fn slots_pipelines<R: FromBytes, W: Fn(u64) -> u64>(
+    message: &[u8],
+    mut pending: HashSet<u64>,
+    slots: impl Fn(&R) -> Option<(u64, u32, W)>,
+) -> Vec<u64> {
+    let mut named = Vec::new();
+    let Some(m) = read::<RgfxIcbSlots>(message) else {
+        return named;
+    };
+    for run in slot_runs(message, &m).map_while(Result::ok) {
+        let Some((len, slot_bytes, word)) = slots(&run) else {
+            continue;
+        };
+        for slot in (0..len).step_by(slot_bytes as usize) {
+            // The mask and the pipeline, the slot's first and third words.
+            note_pipeline((word(slot), word(slot + 16)), &mut pending, &mut named);
+            if pending.is_empty() {
+                return named;
+            }
+        }
+    }
+    named
+}
 
 /// The pipeline a slot of the mask and pipeline words `(mask, pipeline)` sets, nil left out: moved
 /// from `pending` to `named` where it is among those pending.
@@ -414,32 +487,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// refuses is skipped alone. One warning names how many were skipped. Malformed where the
     /// runs do not fit the message, after the runs before.
     pub(super) fn icb_slots(&self, message: &[u8]) -> Handled {
-        let m = message_of::<RgfxIcbSlots>(message)?;
-        let end = (m.header.size as usize).min(message.len());
-        let mut tally = Tally::default();
-        let mut framing = Ok(());
-        let mut at = size_of::<RgfxIcbSlots>();
-        for _ in 0..m.run_count {
-            let Some(run) = message.get(at..end).and_then(read::<RgfxIcbSlotRun>) else {
-                framing = Err(DecodeError::Malformed);
-                break;
-            };
-            at += size_of::<RgfxIcbSlotRun>();
-            let done = self.slot_run(&run, &mut tally);
+        slots_taken("ICB_SLOTS", message, |run: &RgfxIcbSlotRun, tally| {
+            let done = self.slot_run(run, tally);
             tally.count(run.icb_obj_id, run.first_command.into(), carried(Ok(done)));
-        }
-        if let Some((icb, index, why)) = &tally.first {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = why;
-                "ICB_SLOTS of {} runs (the first on buffer {:#x}): {} of {} runs and fields not \
-                 carried out; the first, buffer {icb:#x} at command {index}: {why}",
-                m.run_count,
-                m.obj_id,
-                tally.skipped,
-                tally.tried
-            );
-        }
-        Ok(framing?)
+        })
     }
 
     /// An `ICB_SLOTS_IN_PAGES`: as [`Self::icb_slots`], each run's slots taken in place from the
@@ -448,32 +499,14 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// whose slots pass its pages, is skipped alone, taking nothing, as is one whose block's view
     /// the platform could not make.
     pub(super) fn icb_slots_in_pages(&self, device: &P::Device, message: &[u8]) -> Handled {
-        let m = message_of::<RgfxIcbSlots>(message)?;
-        let end = (m.header.size as usize).min(message.len());
-        let mut tally = Tally::default();
-        let mut framing = Ok(());
-        let mut at = size_of::<RgfxIcbSlots>();
-        for _ in 0..m.run_count {
-            let Some(run) = message.get(at..end).and_then(read::<RgfxIcbSlotPagesRun>) else {
-                framing = Err(DecodeError::Malformed);
-                break;
-            };
-            at += size_of::<RgfxIcbSlotPagesRun>();
-            let done = self.pages_slot_run(device, &run, &mut tally);
-            tally.count(run.icb_obj_id, run.first_command.into(), carried(done));
-        }
-        if let Some((icb, index, why)) = &tally.first {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = why;
-                "ICB_SLOTS_IN_PAGES of {} runs (the first on buffer {:#x}): {} of {} runs and \
-                 fields not carried out; the first, buffer {icb:#x} at command {index}: {why}",
-                m.run_count,
-                m.obj_id,
-                tally.skipped,
-                tally.tried
-            );
-        }
-        Ok(framing?)
+        slots_taken(
+            "ICB_SLOTS_IN_PAGES",
+            message,
+            |run: &RgfxIcbSlotPagesRun, tally| {
+                let done = self.pages_slot_run(device, run, tally);
+                tally.count(run.icb_obj_id, run.first_command.into(), carried(done));
+            },
+        )
     }
 
     /// The pipelines among those `pending` that the slots an `ICB_SLOTS` `message` names set
@@ -483,40 +516,13 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// [`Self::slots_of`] refuses whole names none, so the read takes no longer than the
     /// message's own work would: as many slots a run as its buffer holds commands. It ends early
     /// once every pipeline pending is named.
-    pub(crate) fn icb_slots_pipelines(
-        &self,
-        message: &[u8],
-        mut pending: HashSet<u64>,
-    ) -> Vec<u64> {
-        let mut named = Vec::new();
-        let Some(m) = read::<RgfxIcbSlots>(message) else {
-            return named;
-        };
-        let end = (m.header.size as usize).min(message.len());
-        let mut at = size_of::<RgfxIcbSlots>();
-        for _ in 0..m.run_count {
-            let Some(run) = message.get(at..end).and_then(read::<RgfxIcbSlotRun>) else {
-                break;
-            };
-            at += size_of::<RgfxIcbSlotRun>();
-            let Some(len) =
-                (self.slots_len(&run)).filter(|&len| self.in_own_block(run.region_offset, len))
-            else {
-                continue;
-            };
-            for slot in (0..len).step_by(run.slot_bytes as usize) {
-                // The mask and the pipeline, the slot's first and third words.
-                let word = |k: u64| {
-                    let at = run.region_offset + slot + k * 8;
-                    self.region.load_u64(at).unwrap_or(0)
-                };
-                note_pipeline((word(0), word(2)), &mut pending, &mut named);
-                if pending.is_empty() {
-                    return named;
-                }
-            }
-        }
-        named
+    pub(crate) fn icb_slots_pipelines(&self, message: &[u8], pending: HashSet<u64>) -> Vec<u64> {
+        slots_pipelines(message, pending, |run: &RgfxIcbSlotRun| {
+            let len = self.slots_len(run)?;
+            let first = run.region_offset;
+            let word = move |at: u64| self.region.load_u64(first + at).unwrap_or(0);
+            (self.in_own_block(first, len)).then_some((len, run.slot_bytes, word))
+        })
     }
 
     /// The pipelines among those `pending` that the slots an `ICB_SLOTS_IN_PAGES` `message` names
@@ -528,44 +534,25 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-        mut pending: HashSet<u64>,
+        pending: HashSet<u64>,
     ) -> Vec<u64> {
-        let mut named = Vec::new();
-        let Some(m) = read::<RgfxIcbSlots>(message) else {
-            return named;
-        };
-        let end = (m.header.size as usize).min(message.len());
-        let mut at = size_of::<RgfxIcbSlots>();
-        for _ in 0..m.run_count {
-            let Some(run) = message.get(at..end).and_then(read::<RgfxIcbSlotPagesRun>) else {
-                break;
-            };
-            at += size_of::<RgfxIcbSlotPagesRun>();
-            let Some(len) = self.slots_len(&in_region(&run)) else {
-                continue;
-            };
-            let Ok(Ok(pages)) = self.own_pages(device, run.block_offset, run.block_size) else {
-                continue;
-            };
+        slots_pipelines(message, pending, |run: &RgfxIcbSlotPagesRun| {
+            let len = self.slots_len(&in_region(run))?;
+            let pages = self.own_pages(device, run.block_offset, run.block_size);
+            let pages = pages.ok()?.ok()?;
             if !pages.holds(run.pages_offset, len) {
-                continue;
+                return None;
             }
             let first = pages.at().wrapping_add(run.pages_offset);
-            for slot in (0..len).step_by(run.slot_bytes as usize) {
-                // The mask and the pipeline, the slot's first and third words.
-                let word = |k: u64| {
-                    // SAFETY: an 8-aligned word of a slot in the block's pages (checked above),
-                    // which `pages` keeps mapped; the guest writes it only through atomics.
-                    unsafe { AtomicU64::from_ptr(first.wrapping_add(slot + k * 8).as_ptr()) }
-                        .load(Ordering::Acquire)
-                };
-                note_pipeline((word(0), word(2)), &mut pending, &mut named);
-                if pending.is_empty() {
-                    return named;
-                }
-            }
-        }
-        named
+            let word = move |at: u64| {
+                let _mapped = &pages;
+                // SAFETY: an 8-aligned word of a slot in the block's pages (checked above),
+                // which `pages` keeps mapped; the guest writes it only through atomics.
+                unsafe { AtomicU64::from_ptr(first.wrapping_add(at).as_ptr()) }
+                    .load(Ordering::Acquire)
+            };
+            Some((len, run.slot_bytes, word))
+        })
     }
 
     /// The bytes of the slots of `run`'s commands, where [`Self::slots_of`] would read them: its
