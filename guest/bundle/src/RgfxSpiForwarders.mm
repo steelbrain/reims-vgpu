@@ -45,192 +45,109 @@
 
 // --- MTLLibrarySPI ---------------------------------------------------------------
 
+// The members of a library made here, whatever it is made of. newFunctionWithDescriptor:
+// destinationArchive:error: answers the function newFunctionWithDescriptor:error: makes, added to
+// the archive where that is one of the device's, as addFunctionWithDescriptor:library:error: adds
+// it.
+#define RGFX_LIBRARY_SPI_FORWARDERS                                                                \
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name                                            \
+                        constantValues:(MTLFunctionConstantValues *)constantValues                 \
+                       pipelineLibrary:(uintptr_t)pipelineLibrary                                  \
+                                 error:(__autoreleasing NSError **)error                           \
+{                                                                                                  \
+	(void)pipelineLibrary;                                                                         \
+	return [self newFunctionWithName:name constantValues:constantValues error:error];              \
+}                                                                                                  \
+- (void)newFunctionWithName:(NSString *)name                                                       \
+             constantValues:(MTLFunctionConstantValues *)constantValues                            \
+            pipelineLibrary:(uintptr_t)pipelineLibrary                                             \
+          completionHandler:                                                                       \
+              (void (^)(id<MTLFunction> _Nullable, NSError *_Nullable))completionHandler           \
+{                                                                                                  \
+	(void)pipelineLibrary;                                                                         \
+	[self newFunctionWithName:name                                                                 \
+	           constantValues:constantValues                                                       \
+	        completionHandler:completionHandler];                                                  \
+}                                                                                                  \
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name                                            \
+                        constantValues:(MTLFunctionConstantValues *)constantValues                 \
+                         functionCache:(uintptr_t)functionCache                                    \
+                                 error:(__autoreleasing NSError **)error                           \
+{                                                                                                  \
+	(void)functionCache;                                                                           \
+	return [self newFunctionWithName:name constantValues:constantValues error:error];              \
+}                                                                                                  \
+- (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor                   \
+                          destinationArchive:(id<MTLBinaryArchive>)destinationArchive              \
+                                       error:(__autoreleasing NSError **)error                     \
+{                                                                                                  \
+	id<MTLFunction> fn = [self newFunctionWithDescriptor:descriptor error:error];                  \
+	if (fn != nil && [(id)destinationArchive isKindOfClass:[RgfxBinaryArchive class]])             \
+		[destinationArchive addFunctionWithDescriptor:descriptor library:self error:nil];          \
+	return fn;                                                                                     \
+}
+
 @implementation RgfxLibrary (RgfxSpiForwarders)
-
-- (id<MTLFunction>)newFunctionWithName:(NSString *)name
-                        constantValues:(MTLFunctionConstantValues *)constantValues
-                       pipelineLibrary:(uintptr_t)pipelineLibrary
-                                 error:(__autoreleasing NSError **)error
-{
-	(void)pipelineLibrary;
-	return [self newFunctionWithName:name constantValues:constantValues error:error];
-}
-
-- (void)newFunctionWithName:(NSString *)name
-             constantValues:(MTLFunctionConstantValues *)constantValues
-            pipelineLibrary:(uintptr_t)pipelineLibrary
-          completionHandler:(void (^)(id<MTLFunction> _Nullable, NSError *_Nullable))completionHandler
-{
-	(void)pipelineLibrary;
-	[self newFunctionWithName:name constantValues:constantValues completionHandler:completionHandler];
-}
-
-- (id<MTLFunction>)newFunctionWithName:(NSString *)name
-                        constantValues:(MTLFunctionConstantValues *)constantValues
-                         functionCache:(uintptr_t)functionCache
-                                 error:(__autoreleasing NSError **)error
-{
-	(void)functionCache;
-	return [self newFunctionWithName:name constantValues:constantValues error:error];
-}
-
-// The function, as newFunctionWithDescriptor:error: makes it, added to `destinationArchive` where
-// that is one of the device's, as addFunctionWithDescriptor:library:error: adds it.
-- (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor
-                          destinationArchive:(id<MTLBinaryArchive>)destinationArchive
-                                       error:(__autoreleasing NSError **)error
-{
-	id<MTLFunction> fn = [self newFunctionWithDescriptor:descriptor error:error];
-	if (fn != nil && [(id)destinationArchive isKindOfClass:[RgfxBinaryArchive class]])
-		[destinationArchive addFunctionWithDescriptor:descriptor library:self error:nil];
-	return fn;
-}
-
+RGFX_LIBRARY_SPI_FORWARDERS
 @end
 
 @implementation RgfxFunctionArrayLibrary (RgfxSpiForwarders)
-
-- (id<MTLFunction>)newFunctionWithName:(NSString *)name
-                        constantValues:(MTLFunctionConstantValues *)constantValues
-                       pipelineLibrary:(uintptr_t)pipelineLibrary
-                                 error:(__autoreleasing NSError **)error
-{
-	(void)pipelineLibrary;
-	return [self newFunctionWithName:name constantValues:constantValues error:error];
-}
-
-- (void)newFunctionWithName:(NSString *)name
-             constantValues:(MTLFunctionConstantValues *)constantValues
-            pipelineLibrary:(uintptr_t)pipelineLibrary
-          completionHandler:(void (^)(id<MTLFunction> _Nullable, NSError *_Nullable))completionHandler
-{
-	(void)pipelineLibrary;
-	[self newFunctionWithName:name constantValues:constantValues completionHandler:completionHandler];
-}
-
-- (id<MTLFunction>)newFunctionWithName:(NSString *)name
-                        constantValues:(MTLFunctionConstantValues *)constantValues
-                         functionCache:(uintptr_t)functionCache
-                                 error:(__autoreleasing NSError **)error
-{
-	(void)functionCache;
-	return [self newFunctionWithName:name constantValues:constantValues error:error];
-}
-
-- (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor
-                          destinationArchive:(id<MTLBinaryArchive>)destinationArchive
-                                       error:(__autoreleasing NSError **)error
-{
-	id<MTLFunction> fn = [self newFunctionWithDescriptor:descriptor error:error];
-	if (fn != nil && [(id)destinationArchive isKindOfClass:[RgfxBinaryArchive class]])
-		[destinationArchive addFunctionWithDescriptor:descriptor library:self error:nil];
-	return fn;
-}
-
+RGFX_LIBRARY_SPI_FORWARDERS
 @end
 
 // --- MTLFunctionSPI --------------------------------------------------------------
 
+// The members of a function, of AIR or of GL IR. reflectionWithOptions:completionHandler: hands
+// reflectionWithOptions:'s answer to the handler on the creation queue, as the library's
+// asynchronous makers hand theirs (RgfxRunCreation).
+#define RGFX_FUNCTION_SPI_FORWARDERS                                                               \
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex                \
+                                            pipelineLibrary:(uintptr_t)pipelineLibrary             \
+{                                                                                                  \
+	(void)pipelineLibrary;                                                                         \
+	return [self newArgumentEncoderWithBufferIndex:bufferIndex];                                   \
+}                                                                                                  \
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex                \
+                                                 reflection:(MTLAutoreleasedArgument *)reflection  \
+                                            pipelineLibrary:(uintptr_t)pipelineLibrary             \
+{                                                                                                  \
+	(void)pipelineLibrary;                                                                         \
+	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];             \
+}                                                                                                  \
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex                \
+                                                 reflection:(MTLAutoreleasedArgument *)reflection  \
+                                             binaryArchives:(uintptr_t)binaryArchives              \
+{                                                                                                  \
+	(void)binaryArchives;                                                                          \
+	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];             \
+}                                                                                                  \
+- (id)reflectionWithOptions:(NSUInteger)options pipelineLibrary:(uintptr_t)pipelineLibrary         \
+{                                                                                                  \
+	(void)pipelineLibrary;                                                                         \
+	return [self reflectionWithOptions:options];                                                   \
+}                                                                                                  \
+- (id)reflectionWithOptions:(NSUInteger)options binaryArchives:(uintptr_t)binaryArchives           \
+{                                                                                                  \
+	(void)binaryArchives;                                                                          \
+	return [self reflectionWithOptions:options];                                                   \
+}                                                                                                  \
+- (void)reflectionWithOptions:(NSUInteger)options                                                  \
+            completionHandler:(void (^)(id _Nullable))completionHandler                            \
+{                                                                                                  \
+	completionHandler = [completionHandler copy];                                                  \
+	RgfxRunCreation(^{                                                                             \
+		id reflection = [self reflectionWithOptions:options];                                      \
+		if (completionHandler)                                                                     \
+			completionHandler(reflection);                                                         \
+	});                                                                                            \
+}
+
 @implementation RgfxFunction (RgfxSpiForwarders)
-
-- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
-                                            pipelineLibrary:(uintptr_t)pipelineLibrary
-{
-	(void)pipelineLibrary;
-	return [self newArgumentEncoderWithBufferIndex:bufferIndex];
-}
-
-- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
-                                                 reflection:(MTLAutoreleasedArgument *)reflection
-                                            pipelineLibrary:(uintptr_t)pipelineLibrary
-{
-	(void)pipelineLibrary;
-	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];
-}
-
-- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
-                                                 reflection:(MTLAutoreleasedArgument *)reflection
-                                             binaryArchives:(uintptr_t)binaryArchives
-{
-	(void)binaryArchives;
-	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];
-}
-
-- (id)reflectionWithOptions:(NSUInteger)options pipelineLibrary:(uintptr_t)pipelineLibrary
-{
-	(void)pipelineLibrary;
-	return [self reflectionWithOptions:options];
-}
-
-- (id)reflectionWithOptions:(NSUInteger)options binaryArchives:(uintptr_t)binaryArchives
-{
-	(void)binaryArchives;
-	return [self reflectionWithOptions:options];
-}
-
-// reflectionWithOptions:'s answer, handed to `completionHandler` on the creation queue, as the
-// library's asynchronous makers hand theirs (RgfxRunCreation).
-- (void)reflectionWithOptions:(NSUInteger)options completionHandler:(void (^)(id _Nullable))completionHandler
-{
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		id reflection = [self reflectionWithOptions:options];
-		if (completionHandler)
-			completionHandler(reflection);
-	});
-}
-
+RGFX_FUNCTION_SPI_FORWARDERS
 @end
 
 @implementation RgfxGLFunction (RgfxSpiForwarders)
-
-- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
-                                            pipelineLibrary:(uintptr_t)pipelineLibrary
-{
-	(void)pipelineLibrary;
-	return [self newArgumentEncoderWithBufferIndex:bufferIndex];
-}
-
-- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
-                                                 reflection:(MTLAutoreleasedArgument *)reflection
-                                            pipelineLibrary:(uintptr_t)pipelineLibrary
-{
-	(void)pipelineLibrary;
-	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];
-}
-
-- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
-                                                 reflection:(MTLAutoreleasedArgument *)reflection
-                                             binaryArchives:(uintptr_t)binaryArchives
-{
-	(void)binaryArchives;
-	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];
-}
-
-- (id)reflectionWithOptions:(NSUInteger)options pipelineLibrary:(uintptr_t)pipelineLibrary
-{
-	(void)pipelineLibrary;
-	return [self reflectionWithOptions:options];
-}
-
-- (id)reflectionWithOptions:(NSUInteger)options binaryArchives:(uintptr_t)binaryArchives
-{
-	(void)binaryArchives;
-	return [self reflectionWithOptions:options];
-}
-
-// reflectionWithOptions:'s answer, handed to `completionHandler` on the creation queue, as the
-// library's asynchronous makers hand theirs (RgfxRunCreation).
-- (void)reflectionWithOptions:(NSUInteger)options completionHandler:(void (^)(id _Nullable))completionHandler
-{
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		id reflection = [self reflectionWithOptions:options];
-		if (completionHandler)
-			completionHandler(reflection);
-	});
-}
-
+RGFX_FUNCTION_SPI_FORWARDERS
 @end
 
 // --- MTLBinaryArchiveSPI ---------------------------------------------------------
