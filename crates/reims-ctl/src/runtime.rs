@@ -1044,8 +1044,13 @@ const WINDOW_STOPPED: &str = "reims-vgpu: window stopped: ";
 /// the VM runs on without them.
 const DESKTOP_ENDED: &str = "reims-vgpu: no window: the desktop this VM's window was on has ended";
 
-/// What the library's guest drivers' lines in QEMU's log say of a run, and whether a window of its
-/// stopped ([`guest_drivers_in`]).
+/// How the library's warning starts that the GPU the VM asks for was not found (docs/api.md, "The
+/// GPU's line"), and what stands between that GPU's IDs or address and the one the VM runs on.
+const NOT_ASKED_FOR: &str = "not the GPU asked for: ";
+const RUNS_ON: &str = " was not found, so the VM runs on ";
+
+/// What the library's guest drivers' lines in QEMU's log say of a run, whether a window of its
+/// stopped, and whether it runs on another GPU than it asks for ([`guest_drivers_in`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestDrivers {
     /// The guest's graphics driver left the device: its kexts are of another build.
@@ -1054,6 +1059,8 @@ pub struct GuestDrivers {
     pub bundle: Option<String>,
     /// A display's window draws no more, or went with its desktop, and the VM runs on.
     pub window_stopped: bool,
+    /// The GPU asked for, by its IDs or address, that was not found, and the one the VM runs on.
+    pub other_gpu: Option<(String, String)>,
 }
 
 impl GuestDrivers {
@@ -1065,6 +1072,9 @@ impl GuestDrivers {
             self.left = true;
         } else if line.contains(WINDOW_STOPPED) || line.contains(DESKTOP_ENDED) {
             self.window_stopped = true;
+        } else if let Some((_, said)) = line.split_once(NOT_ASKED_FOR) {
+            let gpus = said.trim_end().split_once(RUNS_ON);
+            self.other_gpu = gpus.map(|(asked, on)| (asked.into(), on.into()));
         } else if let Some(i) = line.find(BUNDLE_NOT_USED) {
             self.bundle = Some(line[i + BUNDLE_NOT_USED.len()..].trim_end().to_string());
         } else if line.contains(BUNDLE_USED) {
@@ -1124,6 +1134,32 @@ fn guest_drivers_in(path: &Path) -> GuestDrivers {
     read.said.clone()
 }
 
+/// The GPU `vm` asks for that was not found as it started, by its name where its settings pick it,
+/// and the one it runs on instead: none where it runs on its own, or does not run.
+pub fn other_gpu(vm: &Vm) -> Option<(String, String)> {
+    pid(vm)?;
+    let (asked, on) = guest_drivers_in(&vm.qemu_log()).other_gpu?;
+    Some((gpu_named(&vm.config.gpu, asked), on))
+}
+
+/// The name of the GPU `asked` for by its IDs or address, where it is the one the settings `gpu`
+/// pick, else `asked`.
+fn gpu_named(gpu: &crate::vm::Gpu, asked: String) -> String {
+    let ids = gpu.select.as_deref().map(str::to_ascii_lowercase);
+    let address = gpu.dri_prime().ok().flatten();
+    let picked = [ids, address].into_iter().flatten().any(|p| p == asked);
+    gpu.name.clone().filter(|_| picked).unwrap_or(asked)
+}
+
+/// What to tell of the VM `name` that runs `on` another GPU than `asked` ([`other_gpu`]).
+pub fn other_gpu_warning(name: &str, (asked, on): &(String, String)) -> String {
+    format!(
+        "{name}'s GPU, {asked}, was not found, so it runs on {on}. To use {asked}, stop {name}, make \
+         the GPU available and start {name} again; to pick another, use reims-ctl set {name} --gpu \
+         (reims-ctl gpus lists them)."
+    )
+}
+
 /// What to tell of a VM on reims-vgpu's own device whose QEMU log says its guest's graphics
 /// drivers are of another build, or that its window stopped ([`guest_drivers_in`]): of the run
 /// going on, or, for the drivers, of the last one.
@@ -1133,12 +1169,14 @@ pub fn guest_drivers_warning(vm: &Vm) -> Vec<String> {
         return Vec::new();
     }
     let running = pid(vm).is_some();
-    guest_drivers_advice(
+    let mut w = guest_drivers_advice(
         vm.name(),
         &said,
         running,
         running || crate::opencore::guest_kexts_differ(vm),
-    )
+    );
+    w.extend(other_gpu(vm).map(|gpus| other_gpu_warning(vm.name(), &gpus)));
+    w
 }
 
 /// What to tell where `said` is what the library said of `name`'s current run (`running`) or its
@@ -4247,6 +4285,43 @@ mod tests {
             let next = guest_drivers_said(&format!("{log}{head}"));
             assert_eq!(next, GuestDrivers::default());
         }
+    }
+
+    /// A VM that runs on another GPU than the one it asks for is told of, the one asked for by its
+    /// name where the VM's settings pick it, while it runs and until its next start
+    #[test]
+    fn a_vm_on_another_gpu_than_its_own_is_told_of() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64\n----\n";
+        let log = |asked: &str| {
+            format!(
+                "{head}2026-12-23T10:00:00.1Z reims-vgpu WARN reims_vgpu::platform: not the GPU \
+                 asked for: {asked} was not found, so the VM runs on AMD Radeon 780M (RADV PHOENIX)\n"
+            )
+        };
+        let gpu = crate::vm::Gpu {
+            select: Some("10DE:2204".into()),
+            name: Some("NVIDIA GeForce RTX 3090".into()),
+            ..Default::default()
+        };
+        let (asked, on) = guest_drivers_said(&log("10de:2204")).other_gpu.unwrap();
+        assert_eq!(on, "AMD Radeon 780M (RADV PHOENIX)");
+        let gpus = (gpu_named(&gpu, asked), on);
+        assert!(other_gpu_warning("t", &gpus).starts_with(
+            "t's GPU, NVIDIA GeForce RTX 3090, was not found, so it runs on AMD Radeon 780M (RADV \
+             PHOENIX). "
+        ));
+        // Named by a variable of the user's, or by its address.
+        assert_eq!(gpu_named(&gpu, "8086:a7a0".into()), "8086:a7a0");
+        let twin = crate::vm::Gpu {
+            pci: Some("0000:02:00.0".into()),
+            ..gpu
+        };
+        assert_eq!(
+            gpu_named(&twin, "pci-0000_02_00_0".into()),
+            "NVIDIA GeForce RTX 3090"
+        );
+        let next = guest_drivers_said(&format!("{}{head}", log("10de:2204")));
+        assert_eq!(next, GuestDrivers::default());
     }
 
     /// What a failed start shows ends at QEMU's own error, or the library's fatal line, not at the

@@ -1817,6 +1817,9 @@ fn start_and_wait(
             eprintln!("warning: {n}");
         }
         println!("{name}: running, pid {}", started.pid);
+        if let Some(gpus) = runtime::other_gpu(vm) {
+            eprintln!("warning: {}", runtime::other_gpu_warning(name, &gpus));
+        }
         if let Some(w) = window_line(name, &started.window) {
             println!("{w}");
         }
@@ -2143,6 +2146,9 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
         add(
             "gpu",
             match (&c.gpu.name, &c.gpu.driver_file) {
+                _ if let Some((asked, on)) = runtime::other_gpu(vm) => {
+                    format!("{on}, as {asked} was not found")
+                }
                 (Some(n), _) => n.clone(),
                 (None, Some(f)) => paths::tilde(f),
                 _ => "automatic: the only GPU, or a discrete one before an integrated one".into(),
@@ -4327,6 +4333,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(disk(&Vm::load(&dir).unwrap()), "disk.qcow2 (qcow2, NVMe)");
+    }
+
+    /// A running VM's summary names the GPU it is on where the one its settings pick was not found,
+    /// and the picked one again once that run ends.
+    #[test]
+    fn the_summary_names_the_gpu_a_vm_runs_on() {
+        let env = Env::new("gpu-not-found");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let mut vm = Vm::load(&dir).unwrap();
+        vm.config.graphics = Some(vm::Graphics::ReimsVgpu);
+        vm.config.gpu.select = Some("10de:2204".into());
+        vm.config.gpu.name = Some("NVIDIA GeForce RTX 3090".into());
+        let host = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let gpu = |vm: &Vm| {
+            let said = describe(vm, host, None);
+            said.into_iter().find(|(k, _)| k == "gpu").unwrap().1
+        };
+        let log = vm.qemu_log();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let said = "started t\n----\nreims-vgpu WARN x: not the GPU asked for: 10de:2204 was not \
+                    found, so the VM runs on AMD Radeon 780M\n";
+        std::fs::write(&log, said).unwrap();
+        assert_eq!(gpu(&vm), "NVIDIA GeForce RTX 3090");
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 30);
+        assert_eq!(
+            gpu(&vm),
+            "AMD Radeon 780M, as NVIDIA GeForce RTX 3090 was not found"
+        );
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        assert_eq!(gpu(&vm), "NVIDIA GeForce RTX 3090");
     }
 
     /// `set --refresh-rate` takes a number of hertz, which the VM's settings keep and its summary

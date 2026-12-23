@@ -20,6 +20,10 @@ reims-ctl set mac --gpu 2      # the second GPU on the list
 reims-ctl set mac --gpu auto   # back to the default
 ```
 
+If the GPU you picked isn't there when the VM starts, such as an external one you left at home, the
+VM runs on another. The start says so and names the one it runs on, and so do `reims-ctl show` and
+the interface while the VM runs.
+
 You can also set the variable yourself, in QEMU's environment. On that host, this gives the VM the
 780M, whose vendor and device IDs are `1002:15bf`:
 

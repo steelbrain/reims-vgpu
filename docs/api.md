@@ -326,6 +326,15 @@ earlier, the pacing line of the span between them ([conventions.md](conventions.
 line"), for which it reads each of the process's threads' CPU time; `reims-ctl report` calls it
 twice, 10 s apart.
 
+### The GPU's line
+
+Where the host's user's selection variables (`MESA_VK_DEVICE_SELECT` and its kin, which reims-ctl
+sets for a VM whose GPU is picked) name a GPU and none names one the library can use, the library
+opens the loader's first candidate and warns, once as it chooses:
+`not the GPU asked for: <vendor:device or pci-address> was not found, so the VM runs on <name>`
+(`reims-vgpu-vulkan`'s `device_choice`). reims-ctl's start, `show` and the interface's details read
+it in QEMU's log and say which GPU the VM is on.
+
 ### The window's lines
 
 Each display's window writes one line on stderr, in one write, once it is known whether it shows,

@@ -39,7 +39,8 @@
 //!
 //! No vendor or device ID takes part: what a device reports picks it. The choice is logged once,
 //! at info: every device seen, then the one picked and why, with each device passed over for the
-//! window and why ([`choice_line`]).
+//! window and why ([`choice_line`]). Where the user's variables name only GPUs that are not here, a
+//! warning says so and names the one picked ([`not_asked_for`]).
 
 use std::ffi::{CStr, OsString};
 use std::fmt;
@@ -385,14 +386,39 @@ pub(crate) fn chosen(seen: &[Seen]) -> Option<usize> {
     for (at, device) in seen.iter().enumerate() {
         log::info!(target: TARGET, "Vulkan device {at}: {}", device.describe());
     }
-    let picked = choose(seen, &user_selection(|name| std::env::var_os(name)));
+    let user = user_selection(|name| std::env::var_os(name));
+    let picked = choose(seen, &user);
     log_choice(seen, picked);
+    if let Some(line) = not_asked_for(seen, &user, picked) {
+        log::warn!(target: TARGET, "{line}");
+    }
     picked.map(|(at, _)| at)
 }
 
 /// Logs the device of `seen` `picked`, with why, at info ([`choice_line`]).
 fn log_choice(seen: &[Seen], picked: Option<(usize, Why)>) {
     log::info!(target: TARGET, "{}", choice_line(seen, picked));
+}
+
+/// How the warning starts that the GPU the user's variables name is not here, which reims-ctl reads
+/// in QEMU's log (docs/api.md, "The GPU's line").
+const NOT_ASKED_FOR: &str = "not the GPU asked for: ";
+
+/// The warning that the device of `seen` `picked` is not the one the variables `user` name, as
+/// none of them names a candidate; `None` where one does, or they name none by themselves.
+fn not_asked_for(
+    seen: &[Seen],
+    user: &[(&'static str, Option<Named>)],
+    picked: Option<(usize, Why)>,
+) -> Option<String> {
+    let (at, Why::UserNamedNone(_)) = picked? else {
+        return None;
+    };
+    let asked = user.iter().find_map(|&(_, named)| named)?;
+    let name = &seen.get(at)?.name;
+    Some(format!(
+        "{NOT_ASKED_FOR}{asked} was not found, so the VM runs on {name}"
+    ))
 }
 
 /// The log line of the device of `seen` `picked`, with why, and each device the runtime makes
@@ -736,6 +762,40 @@ pub(crate) mod tests {
             Some((1, Why::UserChose("VK_LOADER_DEVICE_SELECT", moltenvk)))
         );
         assert_eq!(choose(&list[..1], &[kosmickrisp]), None);
+    }
+
+    /// A GPU the user's variables name that is not here is warned of, with the one the library runs
+    /// on, in the words reims-ctl looks for; one that is here, an index and no variable are not
+    #[test]
+    fn a_gpu_asked_for_that_is_not_here_is_warned_of() {
+        let mut card = seen(
+            "Radeon 780M",
+            vk::PhysicalDeviceType::INTEGRATED_GPU,
+            GIB,
+            1,
+        );
+        (card.vendor_id, card.device_id) = (0x1002, 0x15bf);
+        let list = [card];
+        let said = |user: &[(&'static str, Option<Named>)]| {
+            not_asked_for(&list, user, choose(&list, user))
+        };
+        let gone = Some(Named::Ids(0x10de, 0x2204));
+        let both = [
+            ("MESA_VK_DEVICE_SELECT", gone),
+            ("VK_LOADER_DEVICE_SELECT", gone),
+        ];
+        assert_eq!(
+            said(&both).as_deref(),
+            Some("not the GPU asked for: 10de:2204 was not found, so the VM runs on Radeon 780M")
+        );
+        let here = Some(Named::Ids(0x1002, 0x15bf));
+        assert_eq!(said(&[("MESA_VK_DEVICE_SELECT", here)]), None);
+        assert_eq!(said(&[("DRI_PRIME", Some(Named::Index))]), None);
+        assert_eq!(said(&[("DRI_PRIME", None)]), None);
+        assert_eq!(said(&[]), None);
+        let reims_ctl = include_str!("../../reims-ctl/src/runtime.rs");
+        let read = format!("const NOT_ASKED_FOR: &str = \"{NOT_ASKED_FOR}\";");
+        assert!(reims_ctl.contains(&read), "reims-ctl reads it by this name");
     }
 
     /// The choice's line names the pick and why, then each device the runtime makes that was
