@@ -274,7 +274,9 @@ On a Windows host, a VM's sound reaches your speakers about 0.07 s after the gue
 macOS in the VM is told it plays within about 2 ms. So a video player in the guest shows each
 frame about 0.07 s before you hear the sound that goes with it. On a Linux host the same wait is
 about 0.03 s, and 0.06 s at most. We measured these on our Windows and Linux test hosts, and haven't measured
-other hosts yet.
+other hosts yet. On a Windows host that is often late, with a game or a build beside the VM, the
+wait grows by up to 0.06 s until the sound stops breaking up, and stays so until the VM's next
+start.
 
 macOS gets that 2 ms from its own driver for the VM's sound device, which reports the same figure
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we

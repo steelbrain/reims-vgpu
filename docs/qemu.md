@@ -1940,7 +1940,8 @@ and what it has in hand is the wait of every sample:
   cursor, and starts 60 ms past it (`DSOUND_RESERVE_US`): the guest's posts and
   the cursors' 10 ms steps took up to 58.0 ms at the worst start a stream could
   have had (`m3-max-73700`). Where the audio runs out first, the voice plays
-  silence and is placed again (the trace event `dsound_place_out`, `gap=1`).
+  silence and is placed again (the trace event `dsound_place_out`, `gap=1`),
+  farther past the write cursor where it has learnt to keep more than 60 ms.
 
 **How a voice keeps level with its clock.** The guest's clock and the clock the
 host's sound plays by are two: the guest's was the slower on one host, by 27 to
@@ -1955,7 +1956,10 @@ million (1.7 cents of pitch), with no step in the audio:
   From then on they keep the first level.
 - DirectSound's trims from the start. It also brings the least margin past the
   write cursor down to 15 ms, 1 Hz of the rate for each millisecond over it,
-  and each gap keeps 10 ms more, up to 45 ms (the trace event `dsound_trim`).
+  and each gap keeps 10 ms more, up to 105 ms (the trace event
+  `dsound_trim`), until the VM's next start. 45 ms was too little for one
+  user's host, which woke QEMU 52 to 117 ms late beside other work and broke
+  the sound 210 times in 159 minutes. The other voices keep up to 45 ms.
   DirectSound's own frequency is not used, as each change of it clicked
   (`m3-max-78976`).
 - A recording is not corrected.
@@ -2789,6 +2793,23 @@ The M1's and the M4's are not known.
 on the device, and BAR 0 is at 0x50000000 and BAR 2 at 0x80000000, where the
 module puts them. With the device and no module the guest answers SSH as soon,
 the display stays black, and neither BAR is mapped.
+
+### arm64 guests: the disk's write barriers
+
+macOS asks the disk for a barrier where a write
+has to be on it ahead of those it makes next, as a file system's journal is
+ahead of its commit, and does so with other writes under way: 3,636 of 3,650
+in two boots of 27.3 (job 114018). `vmapple-virtio-blk` keeps its writes
+and barriers in the order they came. A barrier flushes once no write before it
+is left, and ends as that flush does. Reads and later writes do not wait for
+it: the guest waits for its own before the write that depends on it. The disk
+has one queue, the one macOS sets up of the four it was offered, since a
+barrier in one queue says nothing of a write not yet taken from another. A
+saved VM keeps the barriers that wait
+(`vendor/qemu`'s `tests/qtest/vmapple-virtio-blk-test.c`). An app's
+`F_BARRIERFSYNC` after a 4 KiB write took 1.8 ms at the median on an M3 Max,
+and 0.5 to 0.6 ms while the device answered barriers without doing them;
+`fsync` and the time to a login were the same (**measured**, two boots each).
 
 ### arm64 guests: the Neural Engine
 
