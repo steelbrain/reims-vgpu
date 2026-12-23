@@ -676,6 +676,7 @@ fn file_name(p: &Path) -> String {
 /// no reflink into its `snapshots`, for the interface to ask about first; None where it makes
 /// none.
 pub fn take_copy(vm: &Vm) -> Result<Option<FullCopy>> {
+    refuse_first_boot(vm)?;
     let raws: Vec<PathBuf> = (parts(vm).disks.into_iter())
         .filter(|(_, f)| *f == ImageFormat::Raw)
         .map(|(p, _)| vm.dir.join(p))
@@ -735,7 +736,23 @@ pub fn take(
     let _held = crate::hold::with_disk(vm, "taking a snapshot of it")?;
     refuse_waiting(vm)?;
     stopped(vm, "take the snapshot")?;
+    refuse_first_boot(vm)?;
     take_parts(vm, &parts(vm), name, progress, cancel)
+}
+
+/// Refuses a snapshot of an arm64 VM whose first boot is left ([`crate::first_boot::left`]): its
+/// disk needs that boot finished with the copies its restore left beside it, which the finish
+/// removes for good, so a VM put back on that disk later would never start.
+fn refuse_first_boot(vm: &Vm) -> Result<()> {
+    if crate::first_boot::left(vm) {
+        let name = vm.name();
+        bail!(
+            "{name} has not finished its first boot, and could not start from a snapshot taken \
+             before it has: start {name} once, shut it down when macOS is up, and take the snapshot \
+             then"
+        );
+    }
+    Ok(())
 }
 
 /// The level of reims-ctl's migrations a snapshot records ([`crate::migrate::level`]). Refused,

@@ -851,11 +851,8 @@ fn a_raw_disk_where_no_reflink_is_made_is_copied_in_full_or_refused() {
     assert!(!pairs[0].1.exists() && !pairs[1].1.exists());
 }
 
-/// An arm64 VM's raw disk and auxiliary storage are kept; a snapshot taken before its first
-/// start, which makes the storage QEMU attaches, puts it back without that file.
-#[test]
-fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
-    let env = Env::new("snap-arm64");
+/// An arm64 VM past its first boot, with a raw disk and its auxiliary storage.
+fn arm64_vm(env: &Env) -> Vm {
     let dir = env.root.join("vms").join("t");
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = crate::vm::tests::x86_64_config();
@@ -871,6 +868,15 @@ fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
     std::fs::write(dir.join("aux.img"), b"aux").unwrap();
     let vm = Vm { dir, config: c };
     register(&vm);
+    vm
+}
+
+/// An arm64 VM's raw disk and auxiliary storage are kept; a snapshot taken before its first
+/// start, which makes the storage QEMU attaches, puts it back without that file.
+#[test]
+fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
+    let env = Env::new("snap-arm64");
+    let vm = arm64_vm(&env);
     let cancel = AtomicBool::new(false);
     let first = take(&vm, Some("restored"), &mut |_| {}, &cancel).unwrap();
     assert_eq!(first.absent, [PathBuf::from("aux.img.trimmed")]);
@@ -883,6 +889,28 @@ fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
     restore(&vm, "restored", &mut |_| {}, &cancel).unwrap();
     assert!(!vm.aux_trimmed().exists());
     assert_eq!(leftovers(&vm), Vec::<String>::new());
+}
+
+/// An arm64 VM whose first boot is left, with the restore's copies beside its disk, is refused a
+/// snapshot, which it could not start from once that boot is finished; nothing of one is made.
+#[test]
+fn a_snapshot_waits_for_an_arm64_vms_first_boot() {
+    use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+    let env = Env::new("snap-first-boot");
+    let vm = arm64_vm(&env);
+    for f in [EACS_ISC, EACS_AUX] {
+        std::fs::write(vm.dir.join(f), b"before").unwrap();
+    }
+    let cancel = AtomicBool::new(false);
+    let e = take(&vm, Some("fresh"), &mut |_| {}, &cancel).unwrap_err();
+    let e = e.to_string();
+    assert!(e.starts_with("t has not finished its first boot"), "{e}");
+    assert!(e.contains("start t once"), "{e}");
+    assert!(take_copy(&vm).is_err());
+    assert!(!vm.dir.join(DIR).exists());
+    std::fs::remove_file(vm.dir.join(EACS_ISC)).unwrap();
+    std::fs::remove_file(vm.dir.join(EACS_AUX)).unwrap();
+    take(&vm, Some("fresh"), &mut |_| {}, &cancel).unwrap();
 }
 
 /// A disk used in place, outside the VM's directory, and a disk of the host's are left out, and
