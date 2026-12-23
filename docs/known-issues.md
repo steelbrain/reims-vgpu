@@ -426,9 +426,9 @@ With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth
   for VMs you trust.
 - The guest can't connect to a Bluetooth device that your computer has connected. Disconnect it there
   first.
-- If the Bluetooth sharing service stops while a VM runs and is away for more than a few seconds,
-  the guest's Bluetooth devices don't come back by themselves. Once the service runs again
-  (`reims-ctl bluetooth-sharing install` starts it), turn Bluetooth off and on in macOS.
+- If the guest's Bluetooth devices stop working after you installed the Bluetooth sharing service
+  again, or after your computer's Bluetooth adapter was off or unplugged, turn Bluetooth off and on
+  in the guest, where macOS shows it as on meanwhile. You don't have to pair the devices again.
 - If you put a Bluetooth device into pairing mode and pair it in the guest, you have to pair it with
   your computer again before your computer can use it.
 - A Bluetooth device you paired only in the guest waits for that VM. To use it on your computer,
