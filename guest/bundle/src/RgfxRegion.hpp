@@ -355,7 +355,7 @@ public:
 	/// block of the app's own memory is asked named kPagesUnchanging (and kPagesCopyOnWrite, or
 	/// kPagesSoleHolder), which the host reads once; else, and where the kext refuses that, it is
 	/// asked read-only with why not (kPagesWhyShift; RGFX_PAGES_WHY_REFUSED for the kext's
-	/// refusal). Each classification is counted (rgfxFilePagesNote), and only it is timed.
+	/// refusal).
 	Block acquirePages(const void *address, uint64_t length, bool writable,
 	                   uint32_t join = kPagesOwn);
 

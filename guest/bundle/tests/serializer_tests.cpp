@@ -5941,7 +5941,7 @@ void test_file_pages_classify()
 // own object, the GPU's pages the copy's bytes, and is read-only, why not a file, where the
 // process holds it alone, until the kext takes a sole holder's memory (setSoleHolderPages): then it
 // is named unchanging and a sole holder's, the GPU's pages its bytes, and asked again read-only,
-// why refused, where the kext refuses that. Each classification is counted.
+// why refused, where the kext refuses that.
 void test_region_unchanging_file_pages()
 {
 	const uint64_t page = vm_page_size;
@@ -6009,7 +6009,6 @@ void test_region_unchanging_file_pages()
 	region.setPagesBlockSource(&Source::block, &src);
 	region.setUnchangingPages(true);
 	CHECK(region.unchangingPages());
-	const RgfxFilePagesCounts before = rgfxFilePagesCounts();
 	const uint32_t join = 2;
 	const uint32_t shift = RgfxRegion::kPagesWhyShift;
 	auto privateOf = [&](bool lowerMax) {
@@ -6073,30 +6072,11 @@ void test_region_unchanging_file_pages()
 	      src.asked[4].address == shared + into && src.asked[5].address == shared + into);
 	src.refuseUnchanging = false;
 
-	// Writable memory is never classified, and is asked writable.
+	// Writable memory is asked writable.
 	std::vector<uint8_t> heap(4 * page, 0x33);
 	RgfxRegion::Block f = region.acquirePages(heap.data(), heap.size(), true, RgfxRegion::kPagesOwn);
 	CHECK(f.ok && src.asked.size() == 7 && src.asked[6].how == RgfxRegion::kPagesWritable &&
 	      src.asked[6].address == heap.data());
-
-	const RgfxFilePagesCounts after = rgfxFilePagesCounts();
-	auto grew = [&](const uint64_t (&now)[kRgfxFileClauses], const uint64_t (&was)[kRgfxFileClauses],
-	                RgfxFileClause clause) { return now[clause] - was[clause]; };
-	CHECK(after.classified - before.classified == 5);
-	CHECK(grew(after.count, before.count, kRgfxFileMaxNoWrite) == 2 &&
-	      grew(after.bytes, before.bytes, kRgfxFileMaxNoWrite) == 2 * length);
-	CHECK(grew(after.count, before.count, kRgfxFileCopyOnWrite) == 1 &&
-	      grew(after.bytes, before.bytes, kRgfxFileCopyOnWrite) == length);
-	CHECK(grew(after.count, before.count, kRgfxFileNeither) == 2);
-	for (RgfxFileNeither why : {kRgfxNeitherWritableMaxProtection, kRgfxNeitherShadowed})
-		CHECK(after.neitherCount[why] - before.neitherCount[why] == 1 &&
-		      after.neitherBytes[why] - before.neitherBytes[why] == length);
-	CHECK(after.kextRefused - before.kextRefused == 1 &&
-	      after.kextRefusedBytes - before.kextRefusedBytes == length);
-	uint64_t timed = 0;
-	for (unsigned i = 0; i < RgfxFilePagesCounts::kBuckets; i++)
-		timed += after.buckets[i] - before.buckets[i];
-	CHECK(timed == 5 && after.ns > before.ns);
 
 	// Without setUnchangingPages nothing is classified, and read-only memory is asked as it is.
 	RgfxRegion plain(mem.data(), mem.size());
@@ -6105,12 +6085,11 @@ void test_region_unchanging_file_pages()
 	RgfxRegion::Block g = plain.acquirePages(shared + into, length, false, RgfxRegion::kPagesOwn);
 	CHECK(g.ok && src.asked.size() == 8 && src.asked[7].how == 0 &&
 	      src.asked[7].address == shared + into);
-	CHECK(rgfxFilePagesCounts().classified == after.classified);
 
 	// Anonymous memory with a copy pending on its own object, vm_copy's destination, whose maximum
 	// protection has no write: named unchanging and copy-on-write, the GPU's pages the copy's
 	// bytes, which the source's write after leaves as they are. Anonymous memory the process holds
-	// alone (SM_PRIVATE) is read-only, why not a file. Each counted by its clause.
+	// alone (SM_PRIVATE) is read-only, why not a file.
 	const size_t large = 64 * page;
 	mach_vm_address_t from = 0, to = 0, alone = 0;
 	for (mach_vm_address_t *a : {&from, &to})
@@ -6134,15 +6113,10 @@ void test_region_unchanging_file_pages()
 	CHECK(k.ok && src.asked.size() == 10 &&
 	      src.asked[9].how == (RGFX_PAGES_WHY_NOT_A_FILE << shift) &&
 	      src.asked[9].address == own + into);
-	const RgfxFilePagesCounts last = rgfxFilePagesCounts();
-	CHECK(last.classified - after.classified == 2 &&
-	      grew(last.count, after.count, kRgfxAnonymousCopyOnWrite) == 1 &&
-	      grew(last.bytes, after.bytes, kRgfxAnonymousCopyOnWrite) == length &&
-	      last.neitherCount[kRgfxNeitherNotAFile] - after.neitherCount[kRgfxNeitherNotAFile] == 1);
 
 	// Where the kext takes a sole holder's memory, anonymous memory the process's mapping alone
 	// holds is named unchanging and a sole holder's, the GPU's pages its bytes; refused, it is
-	// asked again read-only, why refused. Each counted by its clause.
+	// asked again read-only, why refused.
 	CHECK(!region.soleHolderPages());
 	region.setSoleHolderPages(true);
 	CHECK(region.soleHolderPages());
@@ -6167,11 +6141,6 @@ void test_region_unchanging_file_pages()
 	      src.asked[12].how == (RGFX_PAGES_WHY_REFUSED << shift) &&
 	      src.asked[12].address == refusedBytes + into);
 	src.refuseUnchanging = false;
-	const RgfxFilePagesCounts soleCounts = rgfxFilePagesCounts();
-	CHECK(soleCounts.classified - last.classified == 2 &&
-	      grew(soleCounts.count, last.count, kRgfxAnonymousPrivate) == 2 &&
-	      grew(soleCounts.bytes, last.bytes, kRgfxAnonymousPrivate) == 2 * length &&
-	      soleCounts.kextRefused - last.kextRefused == 1);
 
 	for (const Source::Ask &ask : src.asked)
 		mach_port_deallocate(mach_task_self(), ask.held);
@@ -6183,19 +6152,6 @@ void test_region_unchanging_file_pages()
 	munmap(cow, mapped);
 	munmap(priv, mapped);
 	munmap(shared, mapped);
-}
-
-// The bucket of a classification's time (RgfxFilePagesCounts::buckets): four an octave, each
-// from its least time to the next one's.
-void test_file_pages_buckets()
-{
-	CHECK(rgfxFilePagesBucketNs(0) == 0 && rgfxFilePagesBucketNs(3) == 3);
-	CHECK(rgfxFilePagesBucketNs(8) == 4 && rgfxFilePagesBucketNs(11) == 7);
-	CHECK(rgfxFilePagesBucketNs(12) == 8 && rgfxFilePagesBucketNs(13) == 10);
-	CHECK(rgfxFilePagesBucketNs(4 * 10) == 1024 && rgfxFilePagesBucketNs(4 * 10 + 1) == 1280);
-	CHECK(rgfxFilePagesBucketNs(255) == 7ull << 61);
-	for (unsigned i = 8; i + 1 < RgfxFilePagesCounts::kBuckets; i++)
-		CHECK(rgfxFilePagesBucketNs(i) < rgfxFilePagesBucketNs(i + 1));
 }
 
 // Where the kext maps parts of blocks write-combined, a block asked with a write-combined part
@@ -6522,7 +6478,6 @@ int main(int argc, char **argv)
 	test_region_pages_join_over_remapped_memory();
 	test_file_pages_classify();
 	test_region_unchanging_file_pages();
-	test_file_pages_buckets();
 	test_region_write_combined_parts();
 	test_address_picks();
 	test_resource_id_chunks();

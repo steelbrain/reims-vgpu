@@ -1,28 +1,20 @@
 /*
- * RgfxFilePages: the classification of read-only memory at a no-copy buffer's make, and its
- * counts (RgfxFilePages.hpp).
+ * RgfxFilePages: the classification of read-only memory at a no-copy buffer's make
+ * (RgfxFilePages.hpp).
  */
 
 #include "RgfxFilePages.hpp"
 
-#include <dispatch/dispatch.h>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_region.h>
 #include <mach/vm_statistics.h>
-#include <os/log.h>
 #include <sys/mount.h>
 #include <sys/param.h>
-#include <time.h>
 #include <unistd.h>
 
-#include <atomic>
-#include <cstdarg>
-#include <cstdio>
 #include <vector>
-
-#include "RgfxLog.hpp"
 
 namespace {
 
@@ -161,142 +153,4 @@ RgfxFilePages rgfxFilePagesOf(const void *address, uint64_t length, bool soleHol
 	out.clause = copyOnWrite ? kRgfxFileCopyOnWrite : kRgfxFileMaxNoWrite;
 	out.why = kRgfxNeitherNone;
 	return out;
-}
-
-namespace {
-
-struct Totals {
-	std::atomic<uint64_t> classified{0};
-	std::atomic<uint64_t> count[kRgfxFileClauses] = {};
-	std::atomic<uint64_t> bytes[kRgfxFileClauses] = {};
-	std::atomic<uint64_t> neitherCount[kRgfxNeitherKinds] = {};
-	std::atomic<uint64_t> neitherBytes[kRgfxNeitherKinds] = {};
-	std::atomic<uint64_t> kextRefused{0};
-	std::atomic<uint64_t> kextRefusedBytes{0};
-	std::atomic<uint64_t> ns{0};
-	std::atomic<uint64_t> buckets[RgfxFilePagesCounts::kBuckets] = {};
-};
-
-Totals &totals()
-{
-	static Totals *t = new Totals;
-	return *t;
-}
-
-unsigned bucketOf(uint64_t ns)
-{
-	if (ns < 4)
-		return static_cast<unsigned>(ns);
-	const unsigned msb = 63u - static_cast<unsigned>(__builtin_clzll(ns));
-	return msb * 4 + static_cast<unsigned>((ns >> (msb - 2)) & 3);
-}
-
-// A report is due within a minute of the first change since the last (docs/conventions.md: a
-// summary at most once a minute).
-std::atomic<bool> gReportDue{false};
-const int64_t kReportNs = 60ll * 1000 * 1000 * 1000;
-
-const char *const kClauseNames[kRgfxFileClauses] = {
-    "max-no-write", "copy-on-write", "anonymous copy-on-write", "anonymous private", "neither",
-};
-
-const char *const kNeitherNames[kRgfxNeitherKinds] = {
-    "none",     "not a file",      "spans regions", "writable mapping", "writable max protection",
-    "shadowed", "writable volume", "other",
-};
-
-// A line built in parts, cut at its end.
-struct Line {
-	char text[1536];
-	size_t n = 0;
-	__attribute__((format(printf, 2, 3))) void put(const char *format, ...)
-	{
-		if (n >= sizeof(text))
-			return;
-		va_list args;
-		va_start(args, format);
-		const int wrote = vsnprintf(text + n, sizeof(text) - n, format, args);
-		va_end(args);
-		if (wrote > 0)
-			n += static_cast<size_t>(wrote);
-	}
-};
-
-void report(void *)
-{
-	gReportDue.store(false);
-	const RgfxFilePagesCounts c = rgfxFilePagesCounts();
-	Line line;
-	line.put("%llu classified, %.3f ms;", (unsigned long long)c.classified, c.ns / 1e6);
-	for (unsigned i = 0; i < kRgfxFileClauses; i++)
-		line.put("%s %s %llu %llu KiB", i == 0 ? "" : ",", kClauseNames[i],
-		         (unsigned long long)c.count[i], (unsigned long long)(c.bytes[i] / 1024));
-	line.put(" (");
-	for (unsigned i = 1; i < kRgfxNeitherKinds; i++)
-		line.put("%s%s %llu %llu KiB", i == 1 ? "" : ", ", kNeitherNames[i],
-		         (unsigned long long)c.neitherCount[i],
-		         (unsigned long long)(c.neitherBytes[i] / 1024));
-	line.put("); the kext refused %llu %llu KiB; times, ns from: count,",
-	         (unsigned long long)c.kextRefused, (unsigned long long)(c.kextRefusedBytes / 1024));
-	for (unsigned i = 0; i < RgfxFilePagesCounts::kBuckets; i++) {
-		if (c.buckets[i] != 0)
-			line.put(" %llu: %llu", (unsigned long long)rgfxFilePagesBucketNs(i),
-			         (unsigned long long)c.buckets[i]);
-	}
-	// The process's id and name are the log's own.
-	os_log_info(rgfxLog(), "RGFX: file pages, totals: %{public}s", line.text);
-}
-
-} // namespace
-
-uint64_t rgfxFilePagesBucketNs(unsigned i)
-{
-	if (i < 4)
-		return i;
-	if (i < 8)
-		return 4;
-	return static_cast<uint64_t>(4 + i % 4) << (i / 4 - 2);
-}
-
-void rgfxFilePagesNote(const RgfxFilePages &pages, uint64_t length, uint64_t ns, bool kextRefused)
-{
-	Totals &t = totals();
-	t.classified++;
-	t.count[pages.clause]++;
-	t.bytes[pages.clause] += length;
-	if (pages.clause == kRgfxFileNeither) {
-		t.neitherCount[pages.why]++;
-		t.neitherBytes[pages.why] += length;
-	}
-	if (kextRefused) {
-		t.kextRefused++;
-		t.kextRefusedBytes += length;
-	}
-	t.ns += ns;
-	t.buckets[bucketOf(ns)]++;
-	bool due = false;
-	if (gReportDue.compare_exchange_strong(due, true))
-		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, kReportNs),
-		                 dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), nullptr, &report);
-}
-
-RgfxFilePagesCounts rgfxFilePagesCounts()
-{
-	Totals &t = totals();
-	RgfxFilePagesCounts c = {};
-	c.classified = t.classified;
-	for (unsigned i = 0; i < kRgfxFileClauses; i++) {
-		c.count[i] = t.count[i];
-		c.bytes[i] = t.bytes[i];
-	}
-	for (unsigned i = 0; i < kRgfxNeitherKinds; i++) {
-		c.neitherCount[i] = t.neitherCount[i];
-		c.neitherBytes[i] = t.neitherBytes[i];
-	}
-	c.kextRefused = t.kextRefused;
-	c.kextRefusedBytes = t.kextRefusedBytes;
-	c.ns = t.ns;
-	for (unsigned i = 0; i < RgfxFilePagesCounts::kBuckets; i++)
-		c.buckets[i] = t.buckets[i];
-	return c;
 }

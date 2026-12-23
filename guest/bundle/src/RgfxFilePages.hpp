@@ -85,11 +85,8 @@
  * object (vm_object_iopl_request, vm_pageout.c:8584-8592), which no one else holds; the bytes the
  * GPU reads are the app's as of the make.
  *
- * COUNTS. Every make that classifies is counted (rgfxFilePagesNote): its bytes by clause, and by
- * why for memory that is neither, how long the classification took, and the unchanging blocks the
- * kext refused. They are logged at the info level, as totals for the process, within a minute of
- * a change. The why of memory that is neither goes to the host with its block too
- * (kRgfxPagesWhyShift, RGFX_SURFACE_PAGES_WHY), a diagnostic the host counts its copies by.
+ * THE WHY of memory that is neither goes to the host with its block (kRgfxPagesWhyShift,
+ * RGFX_SURFACE_PAGES_WHY), a diagnostic the host counts its copies by.
  */
 
 #ifndef RGFX_FILE_PAGES_HPP_
@@ -148,36 +145,5 @@ struct RgfxFilePages {
 /// The clause of the `length` bytes at `address` in this process, now; kRgfxAnonymousPrivate
 /// only where `soleHolder`, as the kext takes a sole holder's memory.
 RgfxFilePages rgfxFilePagesOf(const void *address, uint64_t length, bool soleHolder = false);
-
-/// The process's totals (rgfxFilePagesNote).
-struct RgfxFilePagesCounts {
-	// Makes that classified.
-	uint64_t classified;
-	// Their blocks and bytes by clause, and by why for kRgfxFileNeither.
-	uint64_t count[kRgfxFileClauses];
-	uint64_t bytes[kRgfxFileClauses];
-	uint64_t neitherCount[kRgfxNeitherKinds];
-	uint64_t neitherBytes[kRgfxNeitherKinds];
-	// Unchanging blocks the kext refused, which took the app's memory as read-only instead.
-	uint64_t kextRefused;
-	uint64_t kextRefusedBytes;
-	// The time the classifications took, in all.
-	uint64_t ns;
-	// How many took each time, four steps an octave: bucket i holds the times from
-	// rgfxFilePagesBucketNs(i) up to the next bucket's.
-	static const unsigned kBuckets = 256;
-	uint64_t buckets[kBuckets];
-};
-
-/// The least time, in nanoseconds, of bucket `i` (RgfxFilePagesCounts::buckets).
-uint64_t rgfxFilePagesBucketNs(unsigned i);
-
-/// Counts one make that classified: `pages`' clause and why, the `length` bytes asked, the `ns`
-/// its classification took, and whether the kext refused the unchanging block. Logs the totals
-/// within a minute.
-void rgfxFilePagesNote(const RgfxFilePages &pages, uint64_t length, uint64_t ns, bool kextRefused);
-
-/// The process's totals so far.
-RgfxFilePagesCounts rgfxFilePagesCounts();
 
 #endif // RGFX_FILE_PAGES_HPP_
