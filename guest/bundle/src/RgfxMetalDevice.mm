@@ -980,7 +980,6 @@ RGFX_LOG_UNRECOGNIZED
 
 - (id)copyWithZone:(NSZone *)zone
 {
-	(void)zone;
 	return self; // immutable
 }
 @end
@@ -1874,7 +1873,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
                           sparsePageSize:(MTLSparsePageSize)sparsePageSize
 {
 	// The host answers one tile for every texture type, as Metal does.
-	(void)textureType;
 	uint64_t tile[3];
 	_caps.sparseTile(static_cast<uint64_t>(pixelFormat), sampleCount,
 	                 static_cast<int64_t>(sparsePageSize), tile);
@@ -2053,7 +2051,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 // tools/oracle/oracle_binfn.m), and so does this.
 - (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
 	[self doesNotRecognizeSelector:_cmd];
 	return nil;
 }
@@ -2061,8 +2058,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 - (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function
                                       resourceIndex:(NSUInteger)resourceIndex
 {
-	(void)function;
-	(void)resourceIndex;
 	[self doesNotRecognizeSelector:_cmd];
 	return nil;
 }
@@ -2513,9 +2508,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
                                       indices:(uint64_t *)indices
                                    indexCount:(NSUInteger)indexCount
 {
-	(void)resourceType;
-	(void)indices;
-	(void)indexCount;
 }
 
 // As the public query, whose page size this takes first.
@@ -2563,7 +2555,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 // answers iosurface NULL (RgfxBuffer).
 - (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)surface
 {
-	(void)surface;
 	return nil;
 }
 
@@ -2605,14 +2596,12 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 // Nil, as Metal's answers.
 - (id)newIndirectComputeCommandEncoderWithBuffer:(id<MTLBuffer>)buffer
 {
-	(void)buffer;
 	RGFX_UNSUPPORTED("indirect command encoders (the bundle answers nil, as Metal's device does)");
 	return nil;
 }
 
 - (id)newIndirectRenderCommandEncoderWithBuffer:(id<MTLBuffer>)buffer
 {
-	(void)buffer;
 	RGFX_UNSUPPORTED("indirect command encoders (the bundle answers nil, as Metal's device does)");
 	return nil;
 }
@@ -2620,7 +2609,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 - (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:
     (MTLVisibleFunctionTableDescriptor *)descriptor
 {
-	(void)descriptor;
 	RGFX_UNSUPPORTED("visible function tables (function pointers)");
 	return nil;
 }
@@ -2655,8 +2643,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
                               count:(NSUInteger)count
 {
-	(void)resources;
-	(void)count;
 	RGFX_UNSUPPORTED("resource groups");
 	return nil;
 }
@@ -2664,8 +2650,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 - (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)descriptor
                 isHeapOrBufferBacked:(BOOL)isHeapOrBufferBacked
 {
-	(void)descriptor;
-	(void)isHeapOrBufferBacked;
 	RGFX_UNSUPPORTED("texture layouts");
 	return nil;
 }
@@ -2675,9 +2659,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
                                capacity:(NSUInteger)capacity
                                    size:(NSUInteger)size
 {
-	(void)buffer;
-	(void)capacity;
-	(void)size;
 	RGFX_UNSUPPORTED("shader sample buffers (shader profiling)");
 	return NO;
 }

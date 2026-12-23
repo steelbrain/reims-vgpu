@@ -712,7 +712,6 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 // and so does this.
 - (id)functionReflectionWithFunctionDescriptor:(id)descriptor
 {
-	(void)descriptor;
 	[self doesNotRecognizeSelector:_cmd];
 	return nil;
 }
@@ -758,7 +757,6 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 // respondsToSelector: YES (measured: macOS 26.7.1, oracle_fnptr), and so does this.
 - (id<MTLFunctionHandle>)functionHandleWithName:(NSString *)name
 {
-	(void)name;
 	[self doesNotRecognizeSelector:_cmd];
 	return nil;
 }
@@ -789,8 +787,6 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
     newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)functions
                                                    error:(__autoreleasing NSError **)error
 {
-	(void)functions;
-	(void)error;
 	return self;
 }
 

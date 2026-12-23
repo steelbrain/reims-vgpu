@@ -55,7 +55,6 @@
                        pipelineLibrary:(uintptr_t)pipelineLibrary                                  \
                                  error:(__autoreleasing NSError **)error                           \
 {                                                                                                  \
-	(void)pipelineLibrary;                                                                         \
 	return [self newFunctionWithName:name constantValues:constantValues error:error];              \
 }                                                                                                  \
 - (void)newFunctionWithName:(NSString *)name                                                       \
@@ -64,7 +63,6 @@
           completionHandler:                                                                       \
               (void (^)(id<MTLFunction> _Nullable, NSError *_Nullable))completionHandler           \
 {                                                                                                  \
-	(void)pipelineLibrary;                                                                         \
 	[self newFunctionWithName:name                                                                 \
 	           constantValues:constantValues                                                       \
 	        completionHandler:completionHandler];                                                  \
@@ -74,7 +72,6 @@
                          functionCache:(uintptr_t)functionCache                                    \
                                  error:(__autoreleasing NSError **)error                           \
 {                                                                                                  \
-	(void)functionCache;                                                                           \
 	return [self newFunctionWithName:name constantValues:constantValues error:error];              \
 }                                                                                                  \
 - (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor                   \
@@ -104,31 +101,26 @@ RGFX_LIBRARY_SPI_FORWARDERS
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex                \
                                             pipelineLibrary:(uintptr_t)pipelineLibrary             \
 {                                                                                                  \
-	(void)pipelineLibrary;                                                                         \
 	return [self newArgumentEncoderWithBufferIndex:bufferIndex];                                   \
 }                                                                                                  \
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex                \
                                                  reflection:(MTLAutoreleasedArgument *)reflection  \
                                             pipelineLibrary:(uintptr_t)pipelineLibrary             \
 {                                                                                                  \
-	(void)pipelineLibrary;                                                                         \
 	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];             \
 }                                                                                                  \
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex                \
                                                  reflection:(MTLAutoreleasedArgument *)reflection  \
                                              binaryArchives:(uintptr_t)binaryArchives              \
 {                                                                                                  \
-	(void)binaryArchives;                                                                          \
 	return [self newArgumentEncoderWithBufferIndex:bufferIndex reflection:reflection];             \
 }                                                                                                  \
 - (id)reflectionWithOptions:(NSUInteger)options pipelineLibrary:(uintptr_t)pipelineLibrary         \
 {                                                                                                  \
-	(void)pipelineLibrary;                                                                         \
 	return [self reflectionWithOptions:options];                                                   \
 }                                                                                                  \
 - (id)reflectionWithOptions:(NSUInteger)options binaryArchives:(uintptr_t)binaryArchives           \
 {                                                                                                  \
-	(void)binaryArchives;                                                                          \
 	return [self reflectionWithOptions:options];                                                   \
 }                                                                                                  \
 - (void)reflectionWithOptions:(NSUInteger)options                                                  \
@@ -158,7 +150,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
                                           options:(NSUInteger)options
                                             error:(__autoreleasing NSError **)error
 {
-	(void)options;
 	return [self addComputePipelineFunctionsWithDescriptor:descriptor error:error];
 }
 
@@ -166,7 +157,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
                                          options:(NSUInteger)options
                                            error:(__autoreleasing NSError **)error
 {
-	(void)options;
 	return [self addRenderPipelineFunctionsWithDescriptor:descriptor error:error];
 }
 
@@ -174,7 +164,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
                                              options:(NSUInteger)options
                                                error:(__autoreleasing NSError **)error
 {
-	(void)options;
 	return [self addTileRenderPipelineFunctionsWithDescriptor:descriptor error:error];
 }
 
@@ -182,13 +171,11 @@ RGFX_FUNCTION_SPI_FORWARDERS
                                              options:(NSUInteger)options
                                                error:(__autoreleasing NSError **)error
 {
-	(void)options;
 	return [self addMeshRenderPipelineFunctionsWithDescriptor:descriptor error:error];
 }
 
 - (BOOL)serializeToURL:(NSURL *)url options:(NSUInteger)options error:(__autoreleasing NSError **)error
 {
-	(void)options;
 	return [self serializeToURL:url error:error];
 }
 
@@ -200,7 +187,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
 
 - (BOOL)serializeToURL:(NSURL *)url options:(NSUInteger)options error:(__autoreleasing NSError **)error
 {
-	(void)options;
 	return [self serializeToURL:url error:error];
 }
 
@@ -212,7 +198,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
 
 - (void)presentDrawable:(id<MTLDrawable>)drawable options:(uintptr_t)options
 {
-	(void)options;
 	[self presentDrawable:drawable];
 }
 
@@ -225,7 +210,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
                                   resourceIndex:(NSUInteger)resourceIndex
 {
-	(void)resourceIndex;
 	return [self newTextureViewWithPixelFormat:pixelFormat];
 }
 
@@ -235,7 +219,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
                                          slices:(NSRange)sliceRange
                                   resourceIndex:(NSUInteger)resourceIndex
 {
-	(void)resourceIndex;
 	return [self newTextureViewWithPixelFormat:pixelFormat
 	                               textureType:textureType
 	                                    levels:levelRange
@@ -249,7 +232,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
                                         swizzle:(MTLTextureSwizzleChannels)swizzle
                                   resourceIndex:(NSUInteger)resourceIndex
 {
-	(void)resourceIndex;
 	return [self newTextureViewWithPixelFormat:pixelFormat
 	                               textureType:textureType
 	                                    levels:levelRange
@@ -266,7 +248,6 @@ RGFX_FUNCTION_SPI_FORWARDERS
                                          resourceIndices:(uintptr_t)resourceIndices
                                                    error:(__autoreleasing NSError **)error
 {
-	(void)resourceIndices;
 	return [self newComputePipelineStateWithAdditionalBinaryFunctions:functions error:error];
 }
 

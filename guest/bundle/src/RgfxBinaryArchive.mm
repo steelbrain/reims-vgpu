@@ -575,7 +575,6 @@ RGFX_LOG_UNRECOGNIZED
 - (BOOL)addMeshRenderPipelineFunctionsWithDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
                                                error:(__autoreleasing NSError **)error
 {
-	(void)descriptor;
 	if (error)
 		*error = archiveError(MTLBinaryArchiveErrorCompilationFailure,
 		                      @"Compiling mesh pipelines for binary archives is not supported!");
@@ -846,14 +845,12 @@ static BOOL rgfxAnyHolds(NSArray *archives, const RgfxArchiveEntry &entry)
 // neither, so these walk nothing.
 - (BOOL)enumerateArchivesFromBackingFile:(id)enumerator
 {
-	(void)enumerator;
 	RGFX_UNSUPPORTED("Metal's archive backing files");
 	return NO;
 }
 
 - (BOOL)enumerateArchivesFromPipelineCollection:(id)enumerator
 {
-	(void)enumerator;
 	RGFX_UNSUPPORTED("Metal's archive backing files");
 	return NO;
 }
@@ -865,7 +862,6 @@ static BOOL rgfxAnyHolds(NSArray *archives, const RgfxArchiveEntry &entry)
 // own GPU alone and keeps nothing to recompile, so every archive answers so.
 - (BOOL)recompileToArchiveWithURL:(NSURL *)url error:(__autoreleasing NSError **)error
 {
-	(void)url;
 	RGFX_UNSUPPORTED("recompiling an archive for another target");
 	if (error)
 		*error = archiveError(MTLBinaryArchiveErrorInvalidFile, @"No recompilable artifacts found");
@@ -876,28 +872,24 @@ static BOOL rgfxAnyHolds(NSArray *archives, const RgfxArchiveEntry &entry)
 // (the add…FunctionsWithDescriptor: members keep a pipeline's functions).
 - (BOOL)storeComputePipelineDescriptor:(MTLComputePipelineDescriptor *)descriptor
 {
-	(void)descriptor;
 	RGFX_UNSUPPORTED("Metal's archive pipeline collections");
 	return NO;
 }
 
 - (BOOL)storeRenderPipelineDescriptor:(MTLRenderPipelineDescriptor *)descriptor
 {
-	(void)descriptor;
 	RGFX_UNSUPPORTED("Metal's archive pipeline collections");
 	return NO;
 }
 
 - (BOOL)storeTileRenderPipelineDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
 {
-	(void)descriptor;
 	RGFX_UNSUPPORTED("Metal's archive pipeline collections");
 	return NO;
 }
 
 - (BOOL)storeMeshRenderPipelineDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
 {
-	(void)descriptor;
 	RGFX_UNSUPPORTED("Metal's archive pipeline collections");
 	return NO;
 }

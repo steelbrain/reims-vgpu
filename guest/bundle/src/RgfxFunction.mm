@@ -379,7 +379,6 @@ bool isRendererPluginData(NSData *data)
 // 1 were not compared: the answer is the same for every value. nil, logged, where it is not made.
 - (id)reflectionWithOptions:(NSUInteger)options
 {
-	(void)options;
 	return RgfxFunctionReflectionOf(self);
 }
 
@@ -711,7 +710,6 @@ bool isRendererPluginData(NSData *data)
 // Metal's function aborts here, for any argument, nil too (measured: macOS 27), and so does ours.
 - (void)setPluginData:(id)pluginData
 {
-	(void)pluginData;
 	rgfxLogDeathLine(@"RGFX: -[%s setPluginData:] ends the process, as Metal's function does",
 	            class_getName([self class]));
 	abort();

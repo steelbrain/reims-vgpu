@@ -151,7 +151,6 @@ void noteNoAnswer(const char *what, uint32_t status)
 // first two on every guest.
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
 {
-	(void)state;
 	return MTLPurgeableStateNonVolatile;
 }
 

@@ -176,7 +176,6 @@ NSError *metal4Refusal()
 // Metal's refusal of a device without Metal 4, at every URL (metal4Refusal).
 - (id<MTL4Archive>)newArchiveWithURL:(NSURL *)url error:(NSError **)error
 {
-	(void)url;
 	RGFX_UNSUPPORTED(kMetal4);
 	if (error)
 		*error = metal4Refusal();
@@ -290,7 +289,6 @@ NSError *metal4Refusal()
 // 5300M and the Intel UHD 630, and macOS 27.0.1, the M3 Max, alike, tools/oracle/oracle_urls.m).
 - (id)newBinaryLibraryWithOptions:(NSUInteger)options url:(NSURL *)url error:(NSError **)error
 {
-	(void)url;
 	if (options != 0) {
 		RGFX_UNSUPPORTED_ERROR(error, "binary libraries");
 		return nil;

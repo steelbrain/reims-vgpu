@@ -500,8 +500,6 @@ NSArray<MTLArgumentDescriptor *> *RgfxDescriptorsOfArguments(MTLStructType *type
 // .texnil and .nil, 11-13).
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)depthStencilState atIndex:(NSUInteger)index
 {
-	(void)depthStencilState;
-	(void)index;
 	if (!rgfxAppleGPU(self.device))
 		[self doesNotRecognizeSelector:_cmd];
 }

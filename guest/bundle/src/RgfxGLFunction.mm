@@ -377,7 +377,6 @@ RGFX_LOG_UNRECOGNIZED
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
                                                  reflection:(MTLAutoreleasedArgument *)reflection
 {
-	(void)reflection;
 	return [self newArgumentEncoderWithBufferIndex:bufferIndex];
 }
 
@@ -480,7 +479,6 @@ RGFX_LOG_UNRECOGNIZED
 // take an archive, a pipeline library or a handler are src/RgfxSpiForwarders.mm's.
 - (id)reflectionWithOptions:(NSUInteger)options
 {
-	(void)options;
 	RGFX_UNSUPPORTED("the reflection of a function of GL IR");
 	return nil;
 }

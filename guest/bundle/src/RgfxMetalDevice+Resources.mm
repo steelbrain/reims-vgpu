@@ -325,7 +325,6 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
                                      plane:(NSUInteger)plane
                                      slice:(NSUInteger)slice
 {
-	(void)slice;
 	return [self newTextureWithDescriptor:descriptor iosurface:iosurface plane:plane];
 }
 

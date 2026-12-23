@@ -314,7 +314,6 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 // An object no note covers owes none (RgfxBuffer and RgfxTexture answer for those that do).
 - (BOOL)rgfxNoteEscape:(uint32_t)kind
 {
-	(void)kind;
 	return YES;
 }
 
@@ -356,7 +355,6 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 // the change is taken and nothing else follows.
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)identity
 {
-	(void)identity;
 	return KERN_SUCCESS;
 }
 

@@ -1669,14 +1669,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // Metal's never called the handler after a command buffer completed; nor does this.
 - (void)addPerfSampleHandler:(void (^)(id))handler
 {
-	(void)handler;
 }
 
 // -1 for every list tried (nil, empty, one counter).
 - (int)requestCounters:(NSArray *)counters withIndex:(NSUInteger)index
 {
-	(void)counters;
-	(void)index;
 	return -1;
 }
 
@@ -1889,7 +1886,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // the device samples no counters.
 - (int)requestCounters:(NSArray *)counters
 {
-	(void)counters;
 	return -1;
 }
 
@@ -3735,7 +3731,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 
 - (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value timeout:(uint32_t)timeout
 {
-	(void)timeout;
 	[self rgfxEncodeWaitForEvent:event value:value];
 }
 
@@ -3936,7 +3931,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 
 - (void)pushDebugGroup:(NSString *)string
 {
-	(void)string;
 }
 - (void)popDebugGroup
 {
@@ -4078,7 +4072,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // encodeSignalEvent:value:.
 - (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value agentMask:(uint64_t)agentMask
 {
-	(void)agentMask;
 	[self encodeSignalEvent:event value:value];
 }
 
@@ -4146,11 +4139,9 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 }
 - (void)setStatLocations:(NSUInteger)locations
 {
-	(void)locations;
 }
 - (void)setStatOptions:(NSUInteger)options
 {
-	(void)options;
 }
 
 // Returns with nothing changed, before commit and after completion.
@@ -4248,13 +4239,11 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // buffer runs; the device has no such command.
 - (void)addPurgedResource:(id)resource
 {
-	(void)resource;
 	RGFX_UNSUPPORTED("purging a resource as a command buffer runs");
 }
 
 - (void)addPurgedHeap:(id)heap
 {
-	(void)heap;
 	RGFX_UNSUPPORTED("purging a heap as a command buffer runs");
 }
 
@@ -4262,7 +4251,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // itself doesNotRecognizeSelector:), and so does its wait for the submission, which commits so.
 - (void)commitWithDeadline:(uint64_t)deadline
 {
-	(void)deadline;
 	[self doesNotRecognizeSelector:_cmd];
 }
 
@@ -4276,7 +4264,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // the device makes no log state (newLogStateWithDescriptor:error:).
 - (void)configWithCommandBufferDescriptor:(MTLCommandBufferDescriptor *)descriptor
 {
-	(void)descriptor;
 }
 
 - (id)deadlineProfile
@@ -4295,14 +4282,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // A tool's hook that corrupts the buffer's kernel commands on purpose.
 - (void)doCorruptCBSPI:(NSUInteger)how
 {
-	(void)how;
 	RGFX_UNSUPPORTED("corrupting a command buffer on purpose");
 }
 
 // Metal's IOAccel buffer encodes a kernel command that aborts it where the event is signalled.
 - (void)encodeConditionalAbortEvent:(id<MTLEvent>)event
 {
-	(void)event;
 	RGFX_UNSUPPORTED("aborting a command buffer on an event");
 }
 
@@ -4310,7 +4295,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // its words.
 - (void)encodeDashboardTagForResourceGroup:(id)group
 {
-	(void)group;
 	RgfxMetalAssertionFailed("-[_MTLCommandBuffer encodeDashboardTagForResourceGroup:]",
 	                         @"-[_MTLCommandBuffer encodeDashboardTagForResourceGroup:] not "
 	                         @"supported on this device");
@@ -4321,10 +4305,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
                                           value:(uint64_t)value
                                        forIndex:(NSUInteger)index
 {
-	(void)group;
-	(void)dashboard;
-	(void)value;
-	(void)index;
 	RgfxMetalAssertionFailed(
 	    "-[_MTLCommandBuffer encodeDashboardFinalizeForResourceGroup:dashboard:value:forIndex:]",
 	    @"-[_MTLCommandBuffer encodeDashboardFinalizeForResourceGroup:dashboard:value:forIndex:] "
@@ -4337,11 +4317,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
                                         indices:(const NSUInteger *)indices
                                           count:(NSUInteger)count
 {
-	(void)group;
-	(void)dashboard;
-	(void)values;
-	(void)indices;
-	(void)count;
 	RgfxMetalAssertionFailed("-[_MTLCommandBuffer "
 	                         "encodeDashboardFinalizeForResourceGroup:dashboard:values:indices:count:]",
 	                         @"-[_MTLCommandBuffer "
@@ -4434,8 +4409,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // Which tasks the buffer's work is for, which Metal's IOAccel buffer takes and does nothing with.
 - (void)setResponsibleTaskIDs:(const int *)taskIDs count:(NSUInteger)count
 {
-	(void)taskIDs;
-	(void)count;
 }
 
 - (BOOL)sharedIndirectionTable
@@ -4452,8 +4425,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // each, and the device samples no counters.
 - (id)sampledBlitCommandEncoder:(uintptr_t)programInfoBuffer capacity:(NSUInteger)capacity
 {
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
@@ -4461,17 +4432,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
                             programInfoBuffer:(uintptr_t)programInfoBuffer
                                      capacity:(NSUInteger)capacity
 {
-	(void)descriptor;
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
 - (id)sampledComputeCommandEncoderWithProgramInfoBuffer:(uintptr_t)programInfoBuffer
                                                capacity:(NSUInteger)capacity
 {
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
@@ -4479,9 +4445,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
                                programInfoBuffer:(uintptr_t)programInfoBuffer
                                         capacity:(NSUInteger)capacity
 {
-	(void)descriptor;
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
@@ -4489,9 +4452,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
                                  programInfoBuffer:(uintptr_t)programInfoBuffer
                                           capacity:(NSUInteger)capacity
 {
-	(void)dispatchType;
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
@@ -4499,17 +4459,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
                               programInfoBuffer:(uintptr_t)programInfoBuffer
                                        capacity:(NSUInteger)capacity
 {
-	(void)descriptor;
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
 - (id)sampledAccelerationStructureCommandEncoder:(uintptr_t)programInfoBuffer
                                         capacity:(NSUInteger)capacity
 {
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
@@ -4517,9 +4472,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
                                              programInfoBuffer:(uintptr_t)programInfoBuffer
                                                       capacity:(NSUInteger)capacity
 {
-	(void)descriptor;
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
@@ -4624,7 +4576,6 @@ RGFX_LOG_UNRECOGNIZED
 
 - (void)pushDebugGroup:(NSString *)string
 {
-	(void)string;
 }
 
 - (void)popDebugGroup
@@ -5816,9 +5767,6 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                           atIndex:(NSUInteger)index
                            stages:(NSUInteger)stages
 {
-	(void)buffer;
-	(void)index;
-	(void)stages;
 	[self doesNotRecognizeSelector:_cmd];
 }
 
@@ -5826,8 +5774,6 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 // wire, so it is refused, and the draws amplify as that set them.
 - (void)setVertexAmplificationMode:(NSUInteger)mode value:(NSUInteger)value
 {
-	(void)mode;
-	(void)value;
 	RGFX_UNSUPPORTED("a vertex amplification mode");
 }
 
@@ -5835,7 +5781,6 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 // the pass to the host whole, so it reports no split and never calls one.
 - (void)addSplitHandler:(void (^)(void))handler
 {
-	(void)handler;
 }
 
 // --- what QuartzCore, SkyLight and MPS send a render encoder beyond its protocol -----
@@ -5897,8 +5842,6 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 // the bundle refuses it and sends nothing.
 - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile inRegion:(MTLRegion)region
 {
-	(void)threadsPerTile;
-	(void)region;
 	RGFX_UNSUPPORTED("tile dispatches over a region");
 }
 
@@ -6296,10 +6239,6 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
               comparison:(MTLCompareFunction)comparison
           referenceValue:(uint32_t)referenceValue
 {
-	(void)buffer;
-	(void)offset;
-	(void)comparison;
-	(void)referenceValue;
 	RGFX_UNSUPPORTED("GPU-side loops (the host's runtime has no command predication)");
 }
 
@@ -6324,10 +6263,6 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
             comparison:(MTLCompareFunction)comparison
         referenceValue:(uint32_t)referenceValue
 {
-	(void)buffer;
-	(void)offset;
-	(void)comparison;
-	(void)referenceValue;
 	RGFX_UNSUPPORTED("GPU-side conditionals (the host's runtime has no command predication)");
 }
 - (void)encodeStartElse
@@ -6343,10 +6278,6 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
               comparison:(MTLCompareFunction)comparison
           referenceValue:(uint32_t)referenceValue
 {
-	(void)buffer;
-	(void)offset;
-	(void)comparison;
-	(void)referenceValue;
 	RGFX_UNSUPPORTED("GPU-side loops (the host's runtime has no command predication)");
 	return NO;
 }
@@ -6361,11 +6292,9 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 // host's GPU spreads them.
 - (void)setThreadgroupDistributionMode:(NSInteger)mode
 {
-	(void)mode;
 }
 - (void)setThreadgroupDistributionModeWithClusterGroupIndex:(uint32_t)index
 {
-	(void)index;
 }
 
 // Metal's base encoder raises an unrecognized selector for these (it sends itself
@@ -6373,13 +6302,10 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 // macOS 27.0.1), and so does this.
 - (void)setThreadgroupPackingDisabled:(BOOL)disabled
 {
-	(void)disabled;
 	[self doesNotRecognizeSelector:_cmd];
 }
 - (void)setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index
 {
-	(void)buffer;
-	(void)index;
 	[self doesNotRecognizeSelector:_cmd];
 }
 
@@ -6658,10 +6584,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
               toTensor:(id)destinationTensor
       destinationSlice:(RgfxTensorSlice)destinationSlice
 {
-	(void)sourceTensor;
-	(void)sourceSlice;
-	(void)destinationTensor;
-	(void)destinationSlice;
 	RGFX_UNSUPPORTED("tensors");
 }
 
@@ -6669,25 +6591,18 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 // doesNotRecognizeSelector:; _MTLCommandEncoder, macOS 27.0.1), and so does this.
 - (void)invalidateCompressedTexture:(id<MTLTexture>)texture
 {
-	(void)texture;
 	[self doesNotRecognizeSelector:_cmd];
 }
 - (void)invalidateCompressedTexture:(id<MTLTexture>)texture
                               slice:(NSUInteger)slice
                               level:(NSUInteger)level
 {
-	(void)texture;
-	(void)slice;
-	(void)level;
 	[self doesNotRecognizeSelector:_cmd];
 }
 - (void)optimizeContentsForTexture:(id<MTLTexture>)texture
                  readAccessPattern:(NSInteger)readAccessPattern
                       readAccessor:(NSInteger)readAccessor
 {
-	(void)texture;
-	(void)readAccessPattern;
-	(void)readAccessor;
 	[self doesNotRecognizeSelector:_cmd];
 }
 - (void)optimizeContentsForTexture:(id<MTLTexture>)texture
@@ -6696,11 +6611,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
                              slice:(NSUInteger)slice
                              level:(NSUInteger)level
 {
-	(void)texture;
-	(void)readAccessPattern;
-	(void)readAccessor;
-	(void)slice;
-	(void)level;
 	[self doesNotRecognizeSelector:_cmd];
 }
 // The fills of Metal's IOAccel blit encoder, which both x86 Macs' encoders are
@@ -6710,9 +6620,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 // raises. So do these; the bytes passed on are never read.
 - (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range pattern4:(uint32_t)pattern
 {
-	(void)buffer;
-	(void)range;
-	(void)pattern;
 	[self doesNotRecognizeSelector:_cmd];
 }
 - (void)fillTexture:(id<MTLTexture>)texture
@@ -6722,12 +6629,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
               bytes:(const void *)bytes
              length:(NSUInteger)length
 {
-	(void)texture;
-	(void)level;
-	(void)slice;
-	(void)region;
-	(void)bytes;
-	(void)length;
 	[self doesNotRecognizeSelector:_cmd];
 }
 - (void)fillTexture:(id<MTLTexture>)texture
@@ -6750,8 +6651,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
               color:(MTLClearColor)color
         pixelFormat:(MTLPixelFormat)pixelFormat
 {
-	(void)color;
-	(void)pixelFormat;
 	const uint8_t packed[16] = {};
 	[self fillTexture:texture level:level slice:slice region:region bytes:packed length:sizeof packed];
 }
@@ -6870,8 +6769,6 @@ RGFX_STORE_ACTIONS
 - (nullable id)sampledRenderCommandEncoderWithProgramInfoBuffer:(void *)programInfoBuffer
                                                         capacity:(NSUInteger)capacity
 {
-	(void)programInfoBuffer;
-	(void)capacity;
 	return nil;
 }
 
@@ -6884,7 +6781,6 @@ RGFX_STORE_ACTIONS
 }
 - (void)setSeparateCommits:(BOOL)separateCommits
 {
-	(void)separateCommits;
 }
 
 @end

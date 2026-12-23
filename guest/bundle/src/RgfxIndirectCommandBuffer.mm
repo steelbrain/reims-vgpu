@@ -854,14 +854,12 @@ RGFX_LOG_UNRECOGNIZED
 
 - (void *)getVertexBufferAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return nullptr;
 }
 
 - (uint64_t)getVertexBufferAddressAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return 0;
 }
@@ -869,21 +867,18 @@ RGFX_LOG_UNRECOGNIZED
 // 0, as the AMD 5300M's fresh command answers (the Intel 630's answers ~0).
 - (uint64_t)getVertexAttributeStrideAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return 0;
 }
 
 - (void *)getFragmentBufferAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return nullptr;
 }
 
 - (uint64_t)getFragmentBufferAddressAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return 0;
 }
@@ -979,21 +974,18 @@ RGFX_LOG_UNRECOGNIZED
 
 - (uint64_t)getMeshBufferAddressAtIndex:(NSUInteger)index
 {
-	(void)index;
 	[self doesNotRecognizeSelector:_cmd];
 	return 0;
 }
 
 - (uint64_t)getObjectBufferAddressAtIndex:(NSUInteger)index
 {
-	(void)index;
 	[self doesNotRecognizeSelector:_cmd];
 	return 0;
 }
 
 - (uint64_t)getObjectThreadgroupMemoryLengthAtIndex:(NSUInteger)index
 {
-	(void)index;
 	[self doesNotRecognizeSelector:_cmd];
 	return 0;
 }
@@ -1211,28 +1203,24 @@ RGFX_LOG_UNRECOGNIZED
 
 - (void *)getKernelBufferAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return nullptr;
 }
 
 - (uint64_t)getKernelBufferAddressAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return 0;
 }
 
 - (uint64_t)getKernelAttributeStrideAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return 0;
 }
 
 - (uint64_t)getThreadgroupMemoryLengthAtIndex:(NSUInteger)index
 {
-	(void)index;
 	RGFX_UNSUPPORTED(kReadBack);
 	return 0;
 }

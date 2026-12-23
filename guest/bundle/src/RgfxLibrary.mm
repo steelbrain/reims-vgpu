@@ -1592,7 +1592,6 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
                         constantValues:(MTLFunctionConstantValues *)constantValues
                                  error:(__autoreleasing NSError **)error
 {
-	(void)constantValues;
 	return [self rgfxGiven:name error:error];
 }
 
@@ -1643,7 +1642,6 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
 
 - (MTLFunctionReflection *)reflectionForFunctionWithName:(NSString *)functionName
 {
-	(void)functionName;
 	return nil;
 }
 
@@ -1679,7 +1677,6 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
 
 - (BOOL)serializeToURL:(NSURL *)url error:(__autoreleasing NSError **)error
 {
-	(void)url;
 	if (error)
 		*error = [NSError
 		    errorWithDomain:MTLLibraryErrorDomain

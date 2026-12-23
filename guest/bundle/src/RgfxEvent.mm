@@ -24,7 +24,6 @@
                          device:(id<MTLDevice>)device
                      serializer:(RgfxSerializer *)serializer
 {
-	(void)options;
 	return [self eventWithDevice:device serializer:serializer];
 }
 

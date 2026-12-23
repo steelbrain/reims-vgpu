@@ -846,15 +846,12 @@ RGFX_ANSWERS(uint32_t, explicitVisibilityGroupID, 0)
 // and so does this.
 - (id)functionReflectionWithFunctionDescriptor:(id)descriptor stage:(NSUInteger)stage
 {
-	(void)descriptor;
-	(void)stage;
 	[self doesNotRecognizeSelector:_cmd];
 	return nil;
 }
 
 - (id)reflectionForFunctionDescriptor:(id)descriptor
 {
-	(void)descriptor;
 	[self doesNotRecognizeSelector:_cmd];
 	return nil;
 }
@@ -863,35 +860,30 @@ RGFX_ANSWERS(uint32_t, explicitVisibilityGroupID, 0)
 
 - (id)vertexFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
 	RGFX_UNSUPPORTED("function pointers");
 	return nil;
 }
 
 - (id)fragmentFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
 	RGFX_UNSUPPORTED("function pointers");
 	return nil;
 }
 
 - (id)tileFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
 	RGFX_UNSUPPORTED("function pointers");
 	return nil;
 }
 
 - (id)meshFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
 	RGFX_UNSUPPORTED("function pointers");
 	return nil;
 }
 
 - (id)objectFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
 	RGFX_UNSUPPORTED("function pointers");
 	return nil;
 }
@@ -922,7 +914,6 @@ RGFX_STAGE_FUNCTION_TABLES(Object)
 - (id)newTileRenderPipelineStateWithAdditionalBinaryFunctions:(id)functions
                                                         error:(__autoreleasing NSError **)error
 {
-	(void)functions;
 	RGFX_UNSUPPORTED_ERROR(error, "binary functions");
 	return nil;
 }
@@ -936,7 +927,6 @@ RGFX_ANSWERS(BOOL, usesMeshShaderEmulation, NO)
 
 - (void)setUsesMeshShaderEmulation:(BOOL)uses
 {
-	(void)uses;
 }
 
 RGFX_ANSWERS(id, emulationMeshShaderPSO, nil)
@@ -959,61 +949,51 @@ RGFX_ANSWERS(NSUInteger, emulationPayloadMemoryLength, 0)
 
 - (void)setEmulationMeshShaderPSO:(id)pipeline
 {
-	(void)pipeline;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationObjectShaderPSO:(id)pipeline
 {
-	(void)pipeline;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationMeshSize:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationMeshMaxVertexCount:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationMeshMaxPrimitiveCount:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationObjectShaderIntermediateBufferSlot:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationMeshShaderIntermediateBufferSlot:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationVertexShaderIntermediateBufferSlot:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationPrimitiveTopology:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
 - (void)setEmulationPayloadMemoryLength:(NSUInteger)value
 {
-	(void)value;
 	RGFX_UNSUPPORTED("Metal's mesh shader emulation (the host draws mesh pipelines)");
 }
 
