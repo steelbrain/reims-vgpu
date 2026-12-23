@@ -1990,6 +1990,7 @@ dependencies = [
  "plist",
  "png",
  "ratatui",
+ "reims-apfs",
  "reims-restore",
  "serde",
  "serde_json",

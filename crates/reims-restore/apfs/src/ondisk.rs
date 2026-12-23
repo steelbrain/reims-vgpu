@@ -598,4 +598,6 @@ pub mod part {
     pub const APFS_ISC: Uuid = Uuid::from_u128(0x69646961_6700_11aa_aa11_00306543ecac);
     /// The recoveryOS container (`Apple_APFS_Recovery`).
     pub const APFS_RECOVERY: Uuid = Uuid::from_u128(0x52637672_7900_11aa_aa11_00306543ecac);
+    /// An EFI system partition.
+    pub const EFI_SYSTEM: Uuid = Uuid::from_u128(0xc12a7328_f81f_11d2_ba4b_00a0c93ec93b);
 }

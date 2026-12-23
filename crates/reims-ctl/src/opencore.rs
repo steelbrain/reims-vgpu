@@ -22,6 +22,8 @@ use crate::prebuilt::Kext;
 use crate::vm::{Graphics, ImageFormat, Vm};
 use crate::{paths, prebuilt, reims_util, runtime};
 use anyhow::{Context, Result, bail, ensure};
+use reims_apfs::gpt;
+use reims_apfs::ondisk::part;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -1456,64 +1458,30 @@ fn read_file(image: &Path, format: ImageFormat, path: &str) -> Result<Option<Vec
 
 const SECTOR: u64 = 512;
 
-/// The EFI system partition's type GUID, C12A7328-F81F-11D2-BA4B-00A0C93EC93B, as GPT stores
-/// it.
-const ESP_TYPE: [u8; 16] = [
-    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
-];
-
 /// Where the GPT's EFI system partition is, in bytes: its first, and one past its last, which
 /// bounds its volume ([`Fat32::open`]) as the image may hold another partition, or the GPT's
 /// backup, after it.
 fn esp(disk: &Disk) -> Result<(u64, u64)> {
-    let mut header = [0u8; SECTOR as usize];
-    disk.read(SECTOR, &mut header)?;
-    ensure!(&header[..8] == b"EFI PART", "it has no GPT");
-    let (first, last) = gpt_entries(disk, &ESP_TYPE)?
-        .into_iter()
-        .next()
+    let table = gpt::read_unchecked(disk)?.context("it has no GPT")?;
+    let p = (table.partitions.iter())
+        .find(|p| p.type_guid == part::EFI_SYSTEM)
         .context("its GPT has no EFI system partition")?;
-    let start = lba_at(first)?;
     ensure!(
-        first <= last,
+        p.first_lba <= p.last_lba,
         "its GPT's EFI system partition ends before it starts"
     );
-    Ok((start, lba_at(last.saturating_add(1))?))
+    let (start, len) = p.byte_range(table.sector_size);
+    Ok((start, start.saturating_add(len)))
 }
 
-/// Where each partition of type `kind` (its GUID, as GPT stores it) starts, in bytes, in the
-/// GPT's order; none on a disk with no GPT.
-pub(crate) fn partitions(disk: &Disk, kind: &[u8; 16]) -> Result<Vec<u64>> {
-    gpt_entries(disk, kind)?
-        .into_iter()
-        .map(|(first, _)| lba_at(first))
-        .collect()
-}
-
-/// The first and last sector of each partition of type `kind` (its GUID, as GPT stores it), in
-/// the GPT's order; none on a disk with no GPT.
-fn gpt_entries(disk: &Disk, kind: &[u8; 16]) -> Result<Vec<(u64, u64)>> {
-    let mut header = [0u8; SECTOR as usize];
-    disk.read(SECTOR, &mut header)?;
-    if &header[..8] != b"EFI PART" {
-        return Ok(Vec::new());
-    }
-    let size = u64::from(le32(&header, 84));
-    ensure!((128..=4096).contains(&size), "GPT entries of {size} bytes");
-    let count = u64::from(le32(&header, 80).min(128));
-    let mut entries = vec![0u8; (count * size) as usize];
-    disk.read(lba_at(le64(&header, 72))?, &mut entries)?;
-    Ok(entries
-        .chunks_exact(size as usize)
-        .filter(|e| e[..16] == *kind)
-        .map(|e| (le64(e, 32), le64(e, 40)))
+/// Where each APFS partition starts, in bytes, in the GPT's order; none on a disk with no GPT.
+pub(crate) fn apfs_partitions(disk: &Disk) -> Result<Vec<u64>> {
+    let table = gpt::read_unchecked(disk)?;
+    Ok((table.iter())
+        .flat_map(|t| t.partitions.iter().map(|p| (p, t.sector_size)))
+        .filter(|(p, _)| p.type_guid == part::APFS)
+        .map(|(p, sector)| p.byte_range(sector).0)
         .collect())
-}
-
-/// Where sector `lba` starts, in bytes; an error where no image could hold it.
-fn lba_at(lba: u64) -> Result<u64> {
-    lba.checked_mul(SECTOR)
-        .context("its GPT names a sector past any image")
 }
 
 /// An image's bytes as the guest sees them.
@@ -1606,6 +1574,18 @@ impl Disk {
             Disk::Qcow2(q) => q.file.sync_all()?,
         }
         Ok(())
+    }
+}
+
+impl reims_apfs::source::ReadAt for Disk {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = (self.size().saturating_sub(offset)).min(buf.len() as u64) as usize;
+        self.read(offset, &mut buf[..n])
+            .map_err(std::io::Error::other)?;
+        Ok(n)
+    }
+    fn len(&self) -> u64 {
+        self.size()
     }
 }
 
@@ -2547,7 +2527,7 @@ pub(crate) mod tests {
         put(&mut img, 512 + 72, &2u64.to_le_bytes());
         put(&mut img, 512 + 80, &1u32.to_le_bytes());
         put(&mut img, 512 + 84, &128u32.to_le_bytes());
-        put(&mut img, 1024, &ESP_TYPE);
+        put(&mut img, 1024, &part::EFI_SYSTEM.to_bytes_le());
         put(&mut img, 1024 + 32, &(ESP as u64 / 512).to_le_bytes());
         put(
             &mut img,

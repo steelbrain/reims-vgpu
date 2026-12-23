@@ -51,16 +51,28 @@ const MOST_ENTRIES: u64 = 1 << 20;
 /// Neither sector size finds a table, or the one found does not check.
 pub fn read(src: &dyn ReadAt) -> Result<Table> {
     for sector_size in [512, 4096] {
-        if let Some(table) = read_with(src, sector_size)? {
+        if let Some(table) = read_with(src, sector_size, true)? {
             return Ok(table);
         }
     }
     Err(Error::Gpt("no header in the disk's second sector".into()))
 }
 
+/// Read the partition table of `src`, a disk of 512-byte sectors, checking no CRC-32 and no more
+/// than 128 entries; `None` where it has none. For an image a person may have edited: a table some
+/// tool left with a wrong sum still says where its partitions lie.
+///
+/// # Errors
+///
+/// The entries are of a size no table's are, or a read fails.
+pub fn read_unchecked(src: &dyn ReadAt) -> Result<Option<Table>> {
+    read_with(src, 512, false)
+}
+
 /// The partition table of `src`, a disk of `sector_size`-byte sectors: its primary header, in the
-/// second sector, and the entries the header names. `None` where no header is there.
-fn read_with(src: &dyn ReadAt, sector_size: u64) -> Result<Option<Table>> {
+/// second sector, and the entries the header names, both against their CRC-32s where `check`.
+/// `None` where no header is there.
+fn read_with(src: &dyn ReadAt, sector_size: u64, check: bool) -> Result<Option<Table>> {
     let bad = |what: String| Err(Error::Gpt(what));
     let mut h = vec![0u8; sector_size as usize];
     src.read_exact_at(sector_size, &mut h)?;
@@ -68,21 +80,22 @@ fn read_with(src: &dyn ReadAt, sector_size: u64) -> Result<Option<Table>> {
         return Ok(None);
     }
     let (len, sum) = (u32_at(&h, 12) as usize, u32_at(&h, 16));
-    if !(92..=h.len()).contains(&len) {
+    if check && !(92..=h.len()).contains(&len) {
         return bad(format!("a header of {len} bytes"));
     }
     h[16..20].fill(0);
-    if CRC32.checksum(&h[..len]) != sum {
+    if check && CRC32.checksum(&h[..len]) != sum {
         return bad("the header does not match its CRC-32".into());
     }
-    let (at, count, size) = (u64_at(&h, 72), u32_at(&h, 80), u32_at(&h, 84));
+    let (at, size) = (u64_at(&h, 72), u32_at(&h, 84));
+    let count = u32_at(&h, 80).min(if check { u32::MAX } else { 128 });
     let bytes = u64::from(count) * u64::from(size);
     if !(128..=4096).contains(&size) || bytes > MOST_ENTRIES {
         return bad(format!("{count} entries of {size} bytes"));
     }
     let mut entries = vec![0u8; bytes as usize];
     src.read_exact_at(at.saturating_mul(sector_size), &mut entries)?;
-    if CRC32.checksum(&entries) != u32_at(&h, 88) {
+    if check && CRC32.checksum(&entries) != u32_at(&h, 88) {
         return bad("the entries do not match their CRC-32".into());
     }
     let guid = |b: &[u8], at| Uuid::from_bytes_le(uuid_at(b, at));

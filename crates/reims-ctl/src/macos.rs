@@ -45,7 +45,7 @@ impl Macos {
 pub fn on_disk(path: &Path, format: crate::vm::ImageFormat) -> Result<Vec<Macos>> {
     let disk = Disk::open(path, format)?;
     let mut found = Vec::new();
-    for start in crate::opencore::partitions(&disk, &APFS_TYPE)? {
+    for start in crate::opencore::apfs_partitions(&disk)? {
         found.extend(Container::open(&disk, start)?.macos()?);
     }
     Ok(found)
@@ -67,7 +67,7 @@ pub fn may_hold(vm: &Vm) -> bool {
 fn gva_forced(vm: &Vm) -> Option<usize> {
     let read = || -> Result<Option<usize>> {
         let disk = Disk::open(&vm.disk(), vm.config.disk_format)?;
-        for start in crate::opencore::partitions(&disk, &APFS_TYPE)? {
+        for start in crate::opencore::apfs_partitions(&disk)? {
             let c = Container::open(&disk, start)?;
             for bytes in c.files(APFS_VOL_ROLE_DATA, GVA_PREFERENCES)? {
                 let v = plist::Value::from_reader(std::io::Cursor::new(bytes))?;
@@ -122,11 +122,6 @@ pub fn gva_note(vm: &Vm) -> Option<String> {
 
 /// AppleGVA's preferences, from the Data volume's root.
 const GVA_PREFERENCES: &str = "Library/Preferences/com.apple.AppleGVA.plist";
-
-/// An APFS partition's type GUID, 7C3457EF-0000-11AA-AA11-00306543ECAC, as GPT stores it.
-const APFS_TYPE: [u8; 16] = [
-    0xef, 0x57, 0x34, 0x7c, 0x00, 0x00, 0xaa, 0x11, 0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac,
-];
 
 const NX_MAGIC: &[u8; 4] = b"NXSB";
 const APFS_MAGIC: &[u8; 4] = b"APSB";
@@ -863,7 +858,11 @@ pub(crate) mod tests {
         put(&mut img, 512 + 72, &2u64.to_le_bytes());
         put(&mut img, 512 + 80, &1u32.to_le_bytes());
         put(&mut img, 512 + 84, &128u32.to_le_bytes());
-        put(&mut img, 1024, &APFS_TYPE);
+        put(
+            &mut img,
+            1024,
+            &reims_apfs::ondisk::part::APFS.to_bytes_le(),
+        );
         put(&mut img, 1024 + 32, &40u64.to_le_bytes());
         for (i, b) in blocks.iter().enumerate() {
             put(&mut img, START + i * BS, b);
