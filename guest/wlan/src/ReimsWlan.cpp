@@ -17,7 +17,11 @@ OSDefineMetaClassAndStructors(ReimsWlan, IO80211Controller)
 namespace {
 
 const char kName[] = "ReimsWlan";
-const char kOwner[] = "ai.aneesiqbal.ReimsWlan";
+#define TEXT(name) #name
+#define TEXT_OF(macro) TEXT(macro)
+const char kOwner[] = TEXT_OF(BUNDLE_ID);
+#undef TEXT_OF
+#undef TEXT
 // On the device, the macOS the kext did not start on.
 const char kRefused[] = "ReimsWlanUnknownKernel";
 // What an adapter answers for a request it does not take: ENOTSUP's own value.

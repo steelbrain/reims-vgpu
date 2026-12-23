@@ -894,12 +894,23 @@ void ReimsWlanInterface::announce()
 	qualityAt = uptimeMs();
 	controller->setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
 	                          controller->getSelectedMedium(), quality.transmit_kbps * 1000ull);
-	setLinkState(static_cast<IO80211LinkState>(2), 0, false, 0, 0);
+	setState(true);
 	rwlnTellJoined(message, network, elements, [this](uint32_t code, void *data, size_t length) {
 		tell(code, data, length);
 	});
 	setMeasure(rwlnLinkMeasure(quality.signal));
 	reportSoon();
+}
+
+// The link's state in the family's own numbers, 1 down and 2 up.
+void ReimsWlanInterface::setState(bool up)
+{
+	const auto state = static_cast<IO80211LinkState>(up ? 2 : 1);
+#if RWLN_MACOS >= 26
+	setLinkState(state, 0, false, 0, 0);
+#else
+	setLinkState(state, 0, false, 0);
+#endif
 }
 
 void ReimsWlanInterface::withdraw()
@@ -908,7 +919,7 @@ void ReimsWlanInterface::withdraw()
 	device->link(false);
 	counters.linkDowns++;
 	controller->setLinkStatus(kIONetworkLinkValid, nullptr, 0);
-	setLinkState(static_cast<IO80211LinkState>(1), 0, false, 0, 0);
+	setState(false);
 	uint8_t data[kRwlnLinkStatusSize];
 	rwlnPutLinkStatus(data, network.bssid, false);
 	tell(kRwlnLinkStatus, data, sizeof(data));
@@ -951,6 +962,9 @@ void ReimsWlanInterface::onQuality(const RwlQuality &now)
 	IOLockUnlock(linkLock);
 	if (!hostLink.told)
 		return;
+#if RWLN_MACOS >= 26
+	// macOS 15 takes the quality in another layout, which is not written here: it is told of the
+	// network stack's measure alone.
 	const uint64_t at = uptimeMs();
 	const uint32_t beacons = rwlnBeaconsIn(at - qualityAt, network.beacon_interval);
 	qualityAt = at;
@@ -958,6 +972,7 @@ void ReimsWlanInterface::onQuality(const RwlQuality &now)
 	tell(kRwlnBeacons, message, kRwlnBeaconsSize);
 	rwlnPutLinkQuality(message, now.signal, beacons, qualityCount++, counters.received);
 	tell(kRwlnLinkQuality, message, kRwlnLinkQualitySize);
+#endif
 	setMeasure(rwlnLinkMeasure(now.signal));
 }
 
@@ -1077,10 +1092,14 @@ void ReimsWlanInterface::setPower(bool on)
 }
 
 // The address macOS gives the station: before a join, one of its own for that network.
-IOReturn ReimsWlanInterface::setMacAddress(mloAddrArray &addresses)
+#if RWLN_MACOS >= 26
+IOReturn ReimsWlanInterface::setMacAddress(mloAddrArray &wanted) // its first is the station's
+#else
+IOReturn ReimsWlanInterface::setMacAddress(ether_addr &wanted)
+#endif
 {
 	uint8_t address[6];
-	memcpy(address, &addresses, 6);
+	memcpy(address, &wanted, 6);
 	if (!stationAddress(address))
 		return kIOReturnBadArgument;
 	return gated([this, &address]() -> IOReturn {

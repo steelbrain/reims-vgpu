@@ -1,5 +1,5 @@
 // The kernels the kext starts on (RwlnBuild.hpp): the ones its declarations describe, by the whole
-// of their version, and no other.
+// of their version, and no other. macOS 26's and 15's kexts each leave the other's kernels.
 #include "RwlnBuild.hpp"
 #include "check.hpp"
 
@@ -8,22 +8,30 @@
 int main()
 {
 	check(rwlnKernelKnown("Darwin Kernel Version 25.6.0: Thu Oct  8 2026; "
-	                      "root:xnu-12377.161.15.701.48~2/RELEASE_X86_64"),
+	                      "root:xnu-12377.161.15.701.48~2/RELEASE_X86_64") == (RWLN_MACOS == 26),
 	      "macOS 26.7.2");
+	check(rwlnKernelKnown("Darwin Kernel Version 24.6.0: Thu Oct  8 2026; "
+	                      "root:xnu-11417.140.69.713.47~2/RELEASE_X86_64") == (RWLN_MACOS == 15),
+	      "macOS 15.8.2");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.700.19~2/RELEASE_X86_64"), "macOS 26.7.1");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.702.13~1/RELEASE_X86_64"), "macOS 26.7.3");
-	check(rwlnKernelKnown("root:xnu-12377.161.15.702.20~3/RELEASE_X86_64"), "macOS 26.7.5");
+	check(rwlnKernelKnown("root:xnu-12377.161.15.702.20~3/RELEASE_X86_64") == (RWLN_MACOS == 26),
+	      "macOS 26.7.5");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.701.48~21/RELEASE_X86_64"), "a longer build number");
-	check(rwlnKernelKnown("root:xnu-12377.161.13~4/RELEASE_X86_64"), "macOS 26.6.1");
+	check(rwlnKernelKnown("root:xnu-12377.161.13~4/RELEASE_X86_64") == (RWLN_MACOS == 26),
+	      "macOS 26.6.1");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15~1/RELEASE_X86_64"), "another 26");
-	check(!rwlnKernelKnown("root:xnu-11417.140.69.712.4~1/RELEASE_X86_64"), "macOS 15");
+	check(!rwlnKernelKnown("root:xnu-11417.140.69.712.69~1/RELEASE_X86_64"), "macOS 15.8.1");
+	check(!rwlnKernelKnown("root:xnu-11417.140.69.713.47~21/RELEASE_X86_64"),
+	      "a longer build number of 15's");
 	check(!rwlnKernelKnown("root:xnu-7195.50.7.100.1~1/RELEASE_X86_64"), "macOS 11");
 	check(!rwlnKernelKnown("xnu-12377.161.15.701.48"), "a version cut short");
 	check(!rwlnKernelKnown(""), "nothing");
-	// Darwin 25's xnu alone, so that the kext, given to an older macOS against its MinKernel, does
-	// not start there either.
+	// The xnu of Darwin 25 alone, or of 24, so that a kext given to another macOS against its
+	// MinKernel and MaxKernel does not start there either.
+	const char *const xnu = RWLN_MACOS == 26 ? "xnu-12377." : "xnu-11417.";
 	for (const char *known : kRwlnKernels)
-		check(std::strncmp(known, "xnu-12377.", 10) == 0, "a kernel of macOS 26");
+		check(std::strncmp(known, xnu, std::strlen(xnu)) == 0, "a kernel of the kext's own macOS");
 	std::printf("build_test: OK (%d checks)\n", checks);
 	return 0;
 }

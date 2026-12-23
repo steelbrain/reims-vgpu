@@ -19,5 +19,6 @@ kern_return_t _stop(kmod_info_t *ki, void *data)
 	return KERN_SUCCESS;
 }
 
-// The macro quotes its first argument as written, so the ID is spelled here.
-KMOD_EXPLICIT_DECL(ai.aneesiqbal.ReimsWlan, BUNDLE_VERSION, _start, _stop)
+// The macro quotes its first argument as written, so the ID, a macro itself, goes through another.
+#define DECLARE(id) KMOD_EXPLICIT_DECL(id, BUNDLE_VERSION, _start, _stop)
+DECLARE(BUNDLE_ID)

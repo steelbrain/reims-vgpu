@@ -76,8 +76,12 @@ public:
 	IOSkywalkPacketBufferPool *getRxPacketPool() override;
 	uint8_t getNumTxQueues() override;
 
+#if RWLN_MACOS >= 26
 	IOReturn setMacAddress(mloAddrArray &addresses) override;
 	IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *data) override;
+#else
+	IOReturn setMacAddress(ether_addr &address) override;
+#endif
 	// Every request of the protocol, in ReimsWlanRequests.cpp.
 #define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data) override;
 	RWLN_REQUESTS(RWLN_OVERRIDE)
@@ -146,6 +150,7 @@ private:
 	// Tells macOS of the link the host has, once the data path is up.
 	void announce();
 	void withdraw();
+	void setState(bool up);
 	// Has macOS ask for the link the host has: soon, and then on a thread of its own.
 	void takeSoon();
 	void takeIn(uint32_t ms);

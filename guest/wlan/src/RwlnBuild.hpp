@@ -1,5 +1,6 @@
 /*
- * The kernels whose Wi-Fi classes the declarations in abi/ describe.
+ * The kernels whose Wi-Fi classes the declarations in abi/ describe, for the macOS release this
+ * kext is built for (abi/Release.h).
  *
  * Graft holds the running classes' sizes and slot counts to the compiled ones before it lets the
  * kext in, and the order of the requests they leave unanswered to that of Apple's own Wi-Fi driver,
@@ -12,12 +13,18 @@
 
 #include <stddef.h>
 
+#include "abi/Release.h"
+
 // A kernel joins the list once a guest has run on it, which also shows what no declaration says:
 // the order in which the family takes an adapter's messages, and where it panics.
 static constexpr const char *kRwlnKernels[] = {
+#if RWLN_MACOS >= 26
     "xnu-12377.161.13~4",        // macOS 26.6.1 (25G76)
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)
     "xnu-12377.161.15.702.20~3", // macOS 26.7.5 (25G450)
+#else
+    "xnu-11417.140.69.713.47~2", // macOS 15.8.2 (24H232)
+#endif
 };
 
 // Whether `version`, the kernel's own version text, names one of them.

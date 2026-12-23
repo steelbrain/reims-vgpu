@@ -1,14 +1,19 @@
-# ReimsWlan, the guest's Wi-Fi kext for x86-64 macOS 26: an adapter of macOS's own Wi-Fi family on
-# the reims-wlan device (src/ReimsWlan.hpp; the wire is
+# ReimsWlan, the guest's Wi-Fi kext for x86-64 macOS 26 and 15: an adapter of macOS's own Wi-Fi
+# family on the reims-wlan device (src/ReimsWlan.hpp; the wire is
 # ../../crates/reims-vgpu-wireless/include/reims_wlan_wire.h). Builds on a Mac with Xcode's clang
 # and ld against the macOS SDK's Kernel.framework, and stages the kext with Graft's consumer rules
 # (../graft/sdk/consumer.mk, src/graft.json): dormant, for Graft to bind to the Wi-Fi family of
 # the guest's kernel collection.
 #
-#   make        build/ReimsWlan.kext
-#   make test   build and run the native tests of the kext's own rules (tests/*.cpp, against the
-#               headers they test)
+#   make        build/ReimsWlan.kext, for macOS 26, and build/15/ReimsWlan15.kext, for macOS 15
+#   make test   both, with the layouts Graft holds a guest's classes to, and the native tests of
+#               the kext's own rules (tests/*.cpp, against the headers they test), for each
 #   make clean  remove build/
+#
+# The family's classes have other sizes and slots on the two releases, which a kext derived from
+# them has compiled in, so there is a kext for each from the one source. RWLN_MACOS says whose
+# classes a build declares (src/abi/Release.h). Each has an ID of its own, as one OpenCore image
+# holds both.
 #
 # src/abi declares classes of Apple's that no SDK header does. src/abi/NOTICE says where the
 # declarations are from, and carries the notices of its sources.
@@ -17,13 +22,13 @@
 
 NAME     = ReimsWlan
 VERSION  = 1.0.0
-# The macOS whose Wi-Fi classes the kext declares (src/abi/Release.h).
 RWLN_MACOS = 26
 SDK     ?= $(shell xcrun --sdk macosx --show-sdk-path)
 KERNEL   = $(SDK)/System/Library/Frameworks/Kernel.framework/Headers
 
 BUILD   ?= build
-KEXT     = $(BUILD)/$(NAME).kext
+BUNDLE   = $(NAME)$(filter-out 26,$(RWLN_MACOS))
+KEXT     = $(BUILD)/$(BUNDLE).kext
 BINARY   = $(KEXT)/Contents/MacOS/$(NAME)
 NOTICE   = $(KEXT)/Contents/Resources/NOTICE
 
@@ -34,7 +39,8 @@ WIRE = ../../crates/reims-vgpu-wireless/include
 # A method of Apple's classes often shares its name with one of a parent's: the declarations keep
 # both, as the slots do.
 FLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I$(WIRE) \
-	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' -DRWLN_MACOS=$(RWLN_MACOS) \
+	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' -DBUNDLE_ID=ai.aneesiqbal.$(BUNDLE) \
+	-DRWLN_MACOS=$(RWLN_MACOS) \
 	-Os -Wall -Wextra -Wshadow-all -Werror -Wno-unused-parameter \
 	-Wno-overloaded-virtual -Wno-deprecated-declarations
 
@@ -46,6 +52,12 @@ OBJECTS = $(BUILD)/obj/ReimsWlan.o $(BUILD)/obj/ReimsWlanInterface.o \
 	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o
 
 all: $(BINARY) $(NOTICE)
+
+# The kext's Info.plist, with its ID and the release it is for.
+GRAFT_INFO_PLIST = $(BUILD)/Info.plist
+$(GRAFT_INFO_PLIST): src/Info.plist Makefile
+	@mkdir -p $(@D)
+	sed -e 's/@BUNDLE_ID@/ai.aneesiqbal.$(BUNDLE)/' -e 's/@MACOS@/$(RWLN_MACOS)/' $< > $@
 
 $(BUILD)/obj/%.o: src/%.cpp $(HEADERS) Makefile
 	@mkdir -p $(@D)
@@ -66,7 +78,20 @@ $(NOTICE): src/abi/NOTICE $(BINARY)
 # The native tests, in a file of their own, which nothing the kext is built from belongs in.
 include tests.mk
 
+# macOS 15's, with the tool that staged macOS 26's.
+ifeq ($(RWLN_MACOS),26)
+FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
+
+all: all-15
+all-15: $(GRAFT_KEXT)
+	$(MAKE) $(FOR_15) all
+
+test: test-15
+test-15: all-15
+	$(MAKE) $(FOR_15) test
+endif
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all all-15 test-15 clean

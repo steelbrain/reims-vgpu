@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Check the layouts Graft recorded of the built kext's Apple classes (`make test` runs it).
+
+    python3 -I -B tests/layouts_check.py RELEASE LAYOUTS
+
+RELEASE is the macOS the kext is for, 26 or 15; LAYOUTS is the layouts.json of its build. Graft
+refuses a guest whose classes have other sizes or slot counts than these, and calls none by name,
+so a wrong declaration would show only in a guest. The numbers here are the test's own, as read of
+macOS 26.7.2 and 15.8.2, with slots counted from a class's first method.
+"""
+
+import json
+import sys
+
+PURE = "___cxa_pure_virtual"
+INFRA = "__ZN21IO80211InfraInterface"
+SKYWALK = "__ZN23IO80211SkywalkInterface"
+NETWORK = "__ZN25IOSkywalkNetworkInterface"
+# Of each class its size, its slot count and the slots where the two releases part.
+EXPECTED = {
+    "26": {
+        "IO80211Controller": (0x128, 463, {}),
+        "IO80211InfraProtocol": (0x130, 668, {
+            128: NETWORK + "13willTerminateEP9IOServicej",
+            293: NETWORK + "17setRxFlowSteeringEjP31ifnet_traffic_descriptor_commonj",
+            294: INFRA + "18setInterfaceEnableEb",
+            368: INFRA + "17isDebounceOnGoingEv",
+            369: INFRA + "9linkStateEv",
+            390: INFRA + "19setRxDataStallStatsEP22apple80211_stat_reportP31apple80211_rx_data_stall_report",
+            406: INFRA + "24createLinkQualityMonitorEP11IO80211Peerb",
+            415: SKYWALK + "14getSelfMacAddrEv",
+            416: SKYWALK + "13getPacketPoolEP8OSString",
+            460: SKYWALK + "12syncDPSStatsEP26apple82011_postMessage_dps",
+            461: INFRA + "12setLinkStateE16IO80211LinkStatejbjj",
+            462: INFRA + "20setLinkStateInternalE16IO80211LinkStatejbjj",
+            463: INFRA + "19setCurrentApAddressEP10ether_addr",
+            464: INFRA + "21setWCL_ADVISORTY_INFOEP28apple80211_wcl_advisory_info",
+            465: INFRA + "20getWCL_TX_RX_LATENCYEP28apple80211_wcl_tx_rx_latency",
+            466: INFRA + "24setWCL_LINK_STATE_UPDATEEP32apple80211_wcl_update_link_state",
+            467: INFRA + "13createLQMDataEv",
+            468: PURE,
+        }),
+    },
+    "15": {
+        "IO80211Controller": (0x128, 463, {}),
+        "IO80211InfraProtocol": (0x120, 655, {
+            128: "__ZN18IOSkywalkInterface13willTerminateEP9IOServicej",
+            293: INFRA + "18setInterfaceEnableEb",
+            367: INFRA + "17isDebounceOnGoingEv",
+            368: INFRA + "12setLinkStateE16IO80211LinkStatejbj",
+            369: INFRA + "9linkStateEv",
+            390: INFRA + "16getWmeTxCountersEPy",
+            405: INFRA + "24createLinkQualityMonitorEP11IO80211PeerP9IOService",
+            414: SKYWALK + "14getSelfMacAddrEv",
+            415: PURE,
+            416: SKYWALK + "13getPacketPoolEP8OSString",
+            459: SKYWALK + "18getLastRxTimeStampERy",
+            460: INFRA + "20setLinkStateInternalE16IO80211LinkStatejbj",
+            461: INFRA + "19setCurrentApAddressEP10ether_addr",
+            462: INFRA + "21setWCL_ADVISORTY_INFOEP28apple80211_wcl_advisory_info",
+            463: INFRA + "20getWCL_TX_RX_LATENCYEP28apple80211_wcl_tx_rx_latency",
+            464: INFRA + "13createLQMDataEv",
+        }),
+    },
+}
+# The first of the requests, which are pure to the last slot.
+REQUESTS = {"26": 469, "15": 465}
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] not in EXPECTED:
+        raise SystemExit(__doc__)
+    release = argv[1]
+    with open(argv[2], encoding="utf-8") as file:
+        built = {c["name"]: c for c in json.load(file)["classes"]}
+    errors, checks = [], 0
+
+    def check(ok, what):
+        nonlocal checks
+        checks += 1
+        if not ok:
+            errors.append(what)
+
+    check(sorted(built) == sorted(EXPECTED[release]), f"the classes are {sorted(built)}")
+    for name, (size, count, slots) in EXPECTED[release].items():
+        layout = built.get(name, {"size": 0, "slots": []})
+        check(layout["size"] == size, f"{name} has {layout['size']:#x} bytes, not {size:#x}")
+        check(len(layout["slots"]) == count, f"{name} has {len(layout['slots'])} slots, not {count}")
+        for slot, want in slots.items():
+            have = layout["slots"][slot] if slot < len(layout["slots"]) else "nothing"
+            check(have == want, f"{name}'s slot {slot} is {have}, not {want}")
+    requests = built.get("IO80211InfraProtocol", {"slots": []})["slots"][REQUESTS[release]:]
+    check(requests and set(requests) == {PURE}, "a request is not pure")
+    for error in errors:
+        print(f"layouts_check: macOS {release}: {error}", file=sys.stderr)
+    if errors:
+        return 1
+    print(f"layouts_check: OK ({checks} checks, macOS {release})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
