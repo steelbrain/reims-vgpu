@@ -16048,6 +16048,7 @@ pub(super) mod tests {
     /// past it, so the copy goes on, however long the queue uses no cache again
     #[test]
     fn a_refused_commit_s_stand_in_signals_the_end_a_copy_waits_for() {
+        use reims_vgpu_vulkan::core::testkit::Step;
         let mut r = cached();
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
         r.p.world().complete_all(CompleteOn::Caller);
