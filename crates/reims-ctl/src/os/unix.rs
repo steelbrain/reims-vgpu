@@ -824,7 +824,9 @@ pub fn held_against_delete(_p: &Path) -> bool {
 static INTERRUPT_FLAG: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBool> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
-/// From now, Ctrl-C (SIGINT) and SIGTERM set `flag`, and end the process no more.
+/// From now, Ctrl-C (SIGINT), SIGTERM and the terminal's close (SIGHUP, but where it is ignored,
+/// as under nohup) set `flag`, and end the process no more. What it says from then on goes through
+/// [`super::say`], as `println!` ends the process once the terminal is gone.
 pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
     use std::sync::atomic::Ordering;
     extern "C" fn stop(_: libc::c_int) {
@@ -842,6 +844,17 @@ pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
     }
+    at_hangup(handler);
+}
+
+/// Has the terminal's close (SIGHUP) do `action`, but where it is ignored.
+fn at_hangup(action: libc::sighandler_t) {
+    // SAFETY: action is SIG_DFL or set_at_interrupt's handler, which only loads and stores atomics.
+    unsafe {
+        if libc::signal(libc::SIGHUP, action) == libc::SIG_IGN {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
+    }
 }
 
 /// From now, the terminal's close (SIGHUP) and SIGTERM, as when the person logs out, end this
@@ -854,9 +867,9 @@ pub fn outlive_the_session() {
     }
 }
 
-/// Ctrl-C (SIGINT) and SIGTERM set `flag` while the guard lives ([`set_at_interrupt`]), and
-/// then do what they did before: set the flag an earlier [`set_at_interrupt`] gave, or end the
-/// process.
+/// Ctrl-C (SIGINT), SIGTERM and the terminal's close set `flag` while the guard lives
+/// ([`set_at_interrupt`]), and then do what they did before: set the flag an earlier
+/// [`set_at_interrupt`] gave, or end the process.
 pub fn at_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> AtInterrupt {
     let before = INTERRUPT_FLAG.load(std::sync::atomic::Ordering::SeqCst);
     set_at_interrupt(flag);
@@ -877,6 +890,7 @@ impl Drop for AtInterrupt {
                 libc::signal(libc::SIGINT, libc::SIG_DFL);
                 libc::signal(libc::SIGTERM, libc::SIG_DFL);
             }
+            at_hangup(libc::SIG_DFL);
         }
     }
 }
@@ -889,6 +903,41 @@ pub fn whpx_present() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terminal's close sets the flag while the guard lives and ends the process again after
+    /// it; where it was ignored before, as under nohup, it stays ignored throughout.
+    #[test]
+    fn a_closed_terminal_interrupts_but_where_it_is_ignored() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        // Held against the other tests that take the signals.
+        let _env = crate::testenv::Env::new("hangup");
+        let hangup = || {
+            // SAFETY: a null action only reads the signal's, into a structure of its own.
+            unsafe {
+                let mut now: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut now), 0);
+                now.sa_sigaction
+            }
+        };
+        // SAFETY: SIG_DFL is always a valid disposition.
+        let before = unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
+        let guard = at_interrupt_while(&FLAG);
+        assert!(![libc::SIG_DFL, libc::SIG_IGN].contains(&hangup()));
+        // SAFETY: the handler above takes it.
+        unsafe { libc::raise(libc::SIGHUP) };
+        assert!(FLAG.load(Ordering::SeqCst));
+        drop(guard);
+        assert_eq!(hangup(), libc::SIG_DFL);
+        // SAFETY: SIG_IGN is always a valid disposition.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+        let guard = at_interrupt_while(&FLAG);
+        assert_eq!(hangup(), libc::SIG_IGN);
+        drop(guard);
+        assert_eq!(hangup(), libc::SIG_IGN);
+        // SAFETY: the disposition the test found.
+        unsafe { libc::signal(libc::SIGHUP, before) };
+    }
 
     /// The memory a Linux host has available is read from `MemAvailable` as the kernel writes it.
     #[test]

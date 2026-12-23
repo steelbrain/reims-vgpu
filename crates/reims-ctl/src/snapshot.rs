@@ -335,8 +335,8 @@ pub fn cancel_flag() -> &'static AtomicBool {
     &CANCEL
 }
 
-/// From now, Ctrl-C (SIGINT) and SIGTERM, and Ctrl+Break on Windows, stop this process's take or
-/// restore where it is, which leaves the VM as it was.
+/// From now, Ctrl-C (SIGINT), SIGTERM and the terminal's close, and Ctrl+Break on Windows, stop
+/// this process's take or restore where it is, which leaves the VM as it was.
 pub fn stop_at_interrupt() {
     crate::os::set_at_interrupt(&CANCEL);
 }

@@ -770,7 +770,7 @@ fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
             let taken = snapshot::take(
                 &vm,
                 s.as_deref(),
-                &mut |p| println!("{name}: {p}"),
+                &mut |p| crate::os::say(&format!("{name}: {p}")),
                 snapshot::cancel_flag(),
             )?;
             println!(
@@ -806,7 +806,7 @@ fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
                 snapshot::restore(
                     &vm,
                     &s,
-                    &mut |p| println!("{name}: {p}"),
+                    &mut |p| crate::os::say(&format!("{name}: {p}")),
                     snapshot::cancel_flag()
                 )?
             );
@@ -1284,10 +1284,8 @@ pub fn main(cli: Cli) -> Result<i32> {
             let path = paths::absolute(&path.to_string_lossy());
             // Ctrl-C stops a DMG's conversion, which removes the part it wrote.
             let _stops = crate::restore::stop_at_interrupt();
-            println!(
-                "{}",
-                set_installer(&mut vm, Some(path), &mut |p| println!("{name}: {p}"))?
-            );
+            let mut say = |p: &str| crate::os::say(&format!("{name}: {p}"));
+            println!("{}", set_installer(&mut vm, Some(path), &mut say)?);
         }
         Cmd::Eject { name } => {
             let mut vm = Registry::load()?.open(&name)?;
@@ -1489,7 +1487,7 @@ fn prepare_start(
 ) -> Result<()> {
     let mut vm = Registry::load()?.open(name)?;
     prepare_and_warn(&mut vm, host)?;
-    let mut p = |s: &str| println!("{name}: {s}");
+    let mut p = |s: &str| crate::os::say(&format!("{name}: {s}"));
     runtime::prepare_start(&vm, host, headless, extras, written_from, command, &mut p)
 }
 
@@ -1773,7 +1771,7 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let stops = (host.default_profile()).is_some_and(|p| create::stops(&s, p));
     let created = stopping_at_interrupt(arm64 || stops, || {
-        create::create(s, host, &mut |p| println!("{name}: {p}"))
+        create::create(s, host, &mut |p| crate::os::say(&format!("{name}: {p}")))
     });
     let vm = created.map_err(|e| {
         if source {
@@ -1823,7 +1821,7 @@ fn start_and_wait(
     extras: &runtime::StartExtras,
 ) -> Result<()> {
     let name = vm.name();
-    let mut say = |p: &str| println!("{name}: {p}");
+    let mut say = |p: &str| crate::os::say(&format!("{name}: {p}"));
     let report = |started: &runtime::Started| {
         if let Some(n) = &started.note {
             eprintln!("warning: {n}");
