@@ -68,6 +68,7 @@
 #import "RgfxUploads.h"
 
 #include "RgfxCommitOrder.hpp"
+#include "RgfxTextureUploads.hpp"
 #include "RgfxHeapSizes.hpp"
 #include "RgfxSlabs.hpp"
 #include "../../kext/src/RgfxSurfaceRefill.hpp"
@@ -16281,6 +16282,67 @@ void test_a_buffer_with_no_region_block_still_signals_its_events()
 	}
 }
 
+// Such a buffer goes on its ring without the orders it named, the other queues' buffers its queue
+// is committed after and the texture upload it runs after: the queue's next buffer names both, and
+// the one after that neither, as after a buffer that carried them.
+void test_the_buffer_after_one_with_no_region_block_names_its_orders()
+{
+	QueueFixture f(0x1000);
+	@autoreleasepool {
+		auto order = std::make_shared<RgfxCommitOrder>();
+		[f.queue rgfxJoinCommitOrder:order];
+		order->posted(order->join(1001), 9);
+		auto uploads = std::make_shared<RgfxTextureUploads>();
+		[f.queue rgfxSetTextureUploads:uploads];
+		CHECK(uploads->begin(16));
+		uploads->posted(1002, 6);
+		rgfxIOSurfaceSetOrder(true);
+		// The queue and seqno each order op of the next buffer on the ring names, by its tag.
+		using Named = std::map<uint16_t, std::pair<uint64_t, uint64_t>>;
+		auto named = [&] {
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			CHECK(f.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+			RgfxCommandBuffer cbh = {};
+			std::memcpy(&cbh, bytes.data(), sizeof(cbh));
+			Named out;
+			OpWalk walk(bytes.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET, cbh.op_bytes);
+			while (!walk.done()) {
+				uint16_t tag = 0;
+				uint32_t len = 0;
+				const uint8_t *body = nullptr;
+				size_t bodyLen = 0;
+				CHECK(walk.next(&tag, &len, &body, &bodyLen));
+				if (tag != RGFX_OP_COMMIT_ORDER && tag != RGFX_OP_SURFACE_ORDER)
+					continue;
+				RgfxSurfaceOrderWait w = {};
+				CHECK(bodyLen == sizeof(w));
+				std::memcpy(&w, body, sizeof(w));
+				out[tag] = {w.queue_obj_id, w.seqno};
+			}
+			RgfxCbComplete done = cbComplete(h.seqno, cbh.cb_obj_id);
+			CHECK(f.completion.postFromHost(&done, sizeof(done)));
+			[f.queue replyReader]->pump();
+			return out;
+		};
+		RgfxEvent *ev = [RgfxEvent eventWithDevice:nil serializer:&f.ser];
+		id<MTLCommandBuffer> large = [f.queue commandBuffer];
+		id<MTLBlitCommandEncoder> blit = [large blitCommandEncoder];
+		for (int i = 0; i < 200; i++)
+			[blit fillBuffer:handle(40) range:NSMakeRange(4 * i, 4) value:1];
+		[blit endEncoding];
+		[large encodeSignalEvent:ev value:1];
+		[large commit];
+		CHECK(named().empty());
+		[[f.queue commandBuffer] commit];
+		CHECK((named() == Named{{RGFX_OP_COMMIT_ORDER, {1001, 9}}, {RGFX_OP_SURFACE_ORDER, {1002, 6}}}));
+		[[f.queue commandBuffer] commit];
+		CHECK(named().empty());
+		rgfxIOSurfaceSetOrder(false);
+		uploads->finished(16);
+	}
+}
+
 // A submitted wait asleep in the kext beside the completion thread at the device's stop: the
 // kext's close of the process's completions wakes every waiter at the count, the thread stops the
 // reader, which fails the buffers it awaits, and the wait returns at once, the buffer failed.
@@ -27562,6 +27624,7 @@ int main(int argc, char **argv)
 		test_a_submitted_wait_returns_when_a_signal_wakes_the_thread_alone();
 		test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group();
 		test_a_buffer_with_no_region_block_still_signals_its_events();
+		test_the_buffer_after_one_with_no_region_block_names_its_orders();
 		test_a_submitted_wait_in_the_kext_ends_at_the_device_stop();
 		test_a_submitted_wait_pumps_once_its_thread_ends();
 		test_submitted_waits_count_and_say_so_once_a_minute();

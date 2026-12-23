@@ -813,7 +813,7 @@ struct RgfxBarrierSlot {
 - (BOOL)rgfxPresents;
 /// Copy this post's waits on other queues into the encoder.
 - (void)rgfxPrependCommitOrder:(RgfxEncoder *)encoder;
-/// The post failed before the host could see those waits.
+/// The post failed before the host could see those waits, or went without them (`_eventsAlone`).
 - (void)rgfxCancelCommitOrder;
 /// A buffer of the queue went on its ring at `seqno` (RgfxCommitOrder::posted).
 - (void)rgfxNotePosted:(uint64_t)seqno;
@@ -2733,7 +2733,7 @@ enum RgfxStage : unsigned {
 	// posted after it runs after (RgfxTextureUploads.hpp).
 	std::vector<RgfxSurfaceOrderWait> order;
 	RgfxSurfaceOrderWait upload = {};
-	const bool afterUpload = [queue rgfxNameUpload:&upload];
+	bool afterUpload = [queue rgfxNameUpload:&upload];
 	_surfaceReads =
 	    rgfxIOSurfaceNameOrder(_encoder, _surfaceWrites, _surfaceUses, queue.rgfxObjId,
 	                           afterUpload || _isUpload ? &upload : nullptr, &order);
@@ -2882,6 +2882,9 @@ enum RgfxStage : unsigned {
 		written.clear();
 		read.clear();
 		order.clear();
+		// The orders it named went with its other ops: the queue's next buffer names them again.
+		[queue rgfxCancelCommitOrder];
+		afterUpload = false;
 		posted = _encoder->finish(&_seqno, whileWaiting, expectAt, nullptr,
 		                          via.control != nullptr ? &via : nullptr);
 	}
