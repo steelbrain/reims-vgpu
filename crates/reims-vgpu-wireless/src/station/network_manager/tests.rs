@@ -36,6 +36,7 @@ const LATER: &str = "/org/freedesktop/NetworkManager/ActiveConnection/3";
 const HOME_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
 const NEW_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/9";
 const NEXT_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/10";
+const LOFT_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/2";
 
 const YES: [&str; 4] = ["yes", "yes", "yes", "auth"];
 
@@ -751,6 +752,65 @@ fn a_failed_join_gives_the_host_its_connection_back() {
     // Where NetworkManager will not, what was tried still ends.
     let serial = calls[0].serial;
     played.refuse(serial, "org.freedesktop.NetworkManager.UnknownConnection");
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+}
+
+#[test]
+fn the_hosts_connection_is_gone_back_to_after_a_second_failed_join_too() {
+    let member = "AddAndActivateConnection2";
+    let goes_back = |played: &mut Played| {
+        let calls = played.calls();
+        let args = find(&calls, "ActivateConnection").args().unwrap();
+        assert_eq!(args[0].text(), Some(HOME_PROFILE));
+        assert_eq!(calls.len(), 1);
+    };
+    // The host's connection is not being made again yet as the second join starts.
+    let mut played = Played::on(true);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, JOINED, NEW_PROFILE, Some(HOME));
+    played.state(60, 8);
+    goes_back(&mut played);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
+    played.reports();
+    played.after(Duration::from_secs(15));
+    assert_eq!(played.reports(), ["join failed: timeout"]);
+    goes_back(&mut played);
+
+    // The same where the first join tried a profile of the user's own.
+    let mut played = Played::on(true);
+    played.join("Loft", Security::Wpa2, Key::None);
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Loft"))]);
+    played.add(LOFT_PROFILE, &profile());
+    played.starts("ActivateConnection", JOINED, LOFT_PROFILE, Some(HOME));
+    played.state(60, 8);
+    goes_back(&mut played);
+    played.remove(LOFT_PROFILE, PROFILE);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
+    played.state(60, 8);
+    goes_back(&mut played);
+
+    // Not once the guest has left.
+    played.follower.leave();
+    assert_eq!(played.named().0, ["Disconnect"]);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, JOINED, NEW_PROFILE, Some(LATER));
+    played.state(60, 8);
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+
+    // Nor once the host was connected again.
+    let mut played = Played::on(true);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, JOINED, NEW_PROFILE, Some(HOME));
+    played.connects(JOINED, LOFT);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+    played.state(30, 39);
+    assert_eq!(played.named().0, ["Update2"]);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, LATER, NEXT_PROFILE, None);
+    played.state(60, 8);
     assert_eq!(played.named().0, ["DeactivateConnection"]);
 }
 

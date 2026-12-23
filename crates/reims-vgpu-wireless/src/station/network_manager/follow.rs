@@ -128,8 +128,6 @@ struct Joining {
     id: u64,
     join: Join,
     due: Instant,
-    /// The profile of the connection the host had before the join, to go back to.
-    before: Option<String>,
     /// The highest priority of the user's profiles for this network, which a new one takes too.
     priority: i64,
     step: Step,
@@ -184,6 +182,10 @@ pub(super) struct Follower {
     joins: u64,
     /// The join given up before NetworkManager answered what was last asked for it.
     given_up: Option<Joining>,
+    /// The profile of the connection the host had before the guest's joins, to go back to where
+    /// they fail. It is kept until the host is connected again or the guest leaves, as a join may
+    /// follow a failed one before the host is back.
+    earlier: Option<String>,
     /// A connection made for the guest and its profile, which is saved once it is up.
     unsaved: Option<(String, String)>,
     /// The connection last tried for a join.
@@ -211,6 +213,7 @@ impl Follower {
             join: None,
             joins: 0,
             given_up: None,
+            earlier: None,
             unsaved: None,
             tried: None,
         }
@@ -283,6 +286,7 @@ impl Follower {
         self.early = None;
         self.unsaved = None;
         self.given_up = None;
+        self.earlier = None;
         self.tried = None;
         if self.scan.take().is_some() {
             (self.reports)(Report::ScanFailed);
@@ -511,7 +515,7 @@ impl Follower {
             Some(joining) => joining.step = Step::Answered,
             None => {
                 if let Some(over) = self.given_up.take_if(|over| over.id == id) {
-                    self.over(over.active.as_deref(), over.before);
+                    self.over(over.active.as_deref());
                 }
                 return false;
             }
@@ -688,7 +692,12 @@ impl Follower {
             }
         }
         match self.standing() {
-            Standing::Up { heard, active } => self.up(heard, active, now),
+            Standing::Up { heard, active } => {
+                self.up(heard, active, now);
+                if self.join.is_none() && self.given_up.is_none() {
+                    self.earlier = None;
+                }
+            }
             Standing::Down => self.down(),
             Standing::Unclear => {}
         }
@@ -829,7 +838,7 @@ impl Follower {
 
     /// Joins, by the user's own profile for the network where there is one that fits.
     pub(super) fn join(&mut self, join: Join, now: Instant) {
-        let before = self.before();
+        self.earlier = self.before();
         if let Some(Joining {
             active: Some(active),
             ..
@@ -839,7 +848,7 @@ impl Follower {
         }
         self.joins += 1;
         let id = self.joins;
-        let replaces = self.told.is_some() || before.is_some();
+        let replaces = self.told.is_some() || self.earlier.is_some();
         let within = if replaces {
             REPLACE_WITHIN
         } else {
@@ -854,7 +863,6 @@ impl Follower {
             id,
             join,
             due: now + within,
-            before,
             priority: 0,
             step: Step::Choosing {
                 left: profiles.len(),
@@ -1077,15 +1085,20 @@ impl Follower {
             return;
         }
         // Given up since; a newer join goes back for itself.
-        let over = self.given_up.take_if(|over| over.id == id);
-        self.over(Some(active), over.and_then(|over| over.before));
+        if self.given_up.as_ref().is_some_and(|over| over.id == id) {
+            self.given_up = None;
+        }
+        self.over(Some(active));
     }
 
     /// NetworkManager has answered for a join that was given up; a newer one that runs goes back
     /// for itself.
-    fn over(&mut self, tried: Option<&str>, before: Option<String>) {
-        let before = if self.join.is_none() { before } else { None };
-        self.back(tried, before);
+    fn over(&mut self, tried: Option<&str>) {
+        if self.join.is_none() {
+            self.back(tried);
+        } else if let Some(tried) = tried {
+            self.deactivate(tried);
+        }
     }
 
     /// The radio went into `state`.
@@ -1145,21 +1158,19 @@ impl Follower {
         if matches!(joining.step, Step::Asked) {
             self.given_up = Some(joining);
         } else {
-            self.back(joining.active.as_deref(), joining.before);
+            self.back(joining.active.as_deref());
         }
     }
 
-    /// The profile of the host's connection, up or being made, before a join; where a join runs
-    /// already and has taken its place, the one from before that.
+    /// The profile of the host's connection, up or being made, before a join; where another join
+    /// has taken its place, running or failed, the one from before that.
     fn before(&self) -> Option<String> {
-        let on = self.active();
-        if let Some(joining) = &self.join
-            && (on.is_none() || on == joining.active.as_deref())
-        {
-            return joining.before.clone();
-        }
-        let profile = self.objects.object(on?, ACTIVE, "Connection")?;
-        (!self.passing(profile)).then(|| profile.to_owned())
+        let tried = self.tried.as_deref().filter(|_| self.told.is_none());
+        let on = self.active().filter(|on| tried != Some(*on));
+        on.and_then(|on| self.objects.object(on, ACTIVE, "Connection"))
+            .filter(|profile| !self.passing(profile))
+            .map(str::to_owned)
+            .or_else(|| self.earlier.clone())
     }
 
     /// Whether NetworkManager removes this profile as its connection ends.
@@ -1170,11 +1181,12 @@ impl Follower {
     }
 
     /// Ends what NetworkManager still tries for a join that is over, and makes the connection by
-    /// the profile `before` again. NetworkManager ends a radio's connection as another one
+    /// the earlier profile again. NetworkManager ends a radio's connection as another one
     /// starts, and then goes by the profiles it may use unasked: it would not come back to one
     /// whose autoconnect is off, nor to this one where another in reach has a higher priority or
     /// was used later. Where the host has gone elsewhere since, it is left there.
-    fn back(&mut self, tried: Option<&str>, before: Option<String>) {
+    fn back(&mut self, tried: Option<&str>) {
+        let before = self.earlier.clone();
         let on = self.active();
         let profile = on.and_then(|on| self.objects.object(on, ACTIVE, "Connection"));
         // The earlier one still ends to make room for the join's.
@@ -1204,6 +1216,7 @@ impl Follower {
     pub(super) fn leave(&mut self) {
         self.join = None;
         self.given_up = None;
+        self.earlier = None;
         let allowed = self.rights.is_some_and(|rights| rights.control);
         let radio = self.radio.clone().filter(|_| allowed && !self.elsewhere());
         if let Some(radio) = radio {
