@@ -2072,6 +2072,14 @@ void test_texture_cpu_copies()
 	[tex replaceRegion:MTLRegionMake2D(3, 0, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
 	[tex replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:4];
 	CHECK(memory[16] == 0xee && memory[16 + 12] == 0xee);
+	// One row at a stride of 0, as a 1D texture's copies give it, is copied whole; two are not.
+	[tex replaceRegion:MTLRegionMake2D(0, 0, 2, 2) mipmapLevel:0 withBytes:in bytesPerRow:0];
+	CHECK(memory[16] == 0xee);
+	[tex replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:0];
+	CHECK(std::memcmp(&memory[16], in, 8) == 0 && memory[16 + 8] == 0xee);
+	std::memset(out, 0, sizeof out);
+	[tex getBytes:out bytesPerRow:0 fromRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0];
+	CHECK(std::memcmp(out, in, 8) == 0 && out[8] == 0);
 
 	// A Private texture: refused, nothing posted. A Shared device texture with no device:
 	// no queue to blit on, nothing posted.

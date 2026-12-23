@@ -2786,6 +2786,10 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	uint64_t width = std::max<uint64_t>(1, _desc.width >> level);
 	uint64_t height = std::max<uint64_t>(1, _desc.height >> level);
 	uint64_t depth = std::max<uint64_t>(1, _desc.depth >> level);
+	// One row has no next one for its stride to reach: a stride of 0, as apps give a 1D texture's
+	// copies, is the row's own bytes, as in a Managed texture's CPU copy (rgfxManagedCopy:).
+	if (bytesPerRow == 0 && shape.rows == 1 && shape.images == 1)
+		bytesPerRow = shape.rowBytes;
 	uint64_t imageBytes = shape.images > 1 ? bytesPerImage : bytesPerRow * shape.rows;
 	if (level >= std::max<uint32_t>(1, _desc.mipmap_level_count) ||
 	    region.origin.x + region.size.width > width ||
