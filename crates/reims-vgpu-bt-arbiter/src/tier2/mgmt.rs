@@ -15,6 +15,9 @@ pub const LE: u32 = 1 << 9;
 /// A device's address type in mgmt: LE public (`BDADDR_LE_PUBLIC`).
 pub const LE_PUBLIC: u8 = 0x01;
 
+/// LE random (`BDADDR_LE_RANDOM`).
+pub const LE_RANDOM: u8 = 0x02;
+
 /// Add Device's action that keeps reconnecting the device whenever it advertises.
 pub const AUTO_CONNECT: u8 = 0x02;
 
@@ -30,6 +33,8 @@ pub enum Op {
     ReadInfo,
     /// Set Powered.
     SetPowered,
+    /// Set Secure Simple Pairing.
+    SetSsp,
     /// Set Low Energy.
     SetLe,
     /// Get Connections.
@@ -47,6 +52,7 @@ impl Op {
             Op::ReadIndexList => 0x0003,
             Op::ReadInfo => 0x0004,
             Op::SetPowered => 0x0005,
+            Op::SetSsp => 0x000b,
             Op::SetLe => 0x000d,
             Op::GetConnections => 0x0015,
             Op::AddDevice => 0x0033,

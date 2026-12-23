@@ -398,7 +398,8 @@ fn p0(b: &mut Base) -> Result<(Vhci, String), String> {
     let steal = sys::stolen().ok_or("steal: /proc/stat unreadable")?;
     let figures = format!(
         "R hci{r} inited by the kernel and powered; A powered it off and bound it (mgmt New \
-         Settings, then Index Removed on R: the evidence of the user channel); H hci{h} added, address R's {r_address}, Set Powered 0; keyboard \
+         Settings, then Index Removed on R: the evidence of the user channel); H hci{h} added, \
+         address R's {r_address}, Set Powered 0; keyboard \
          connected; G's Reset, LE mask and scan answered, {reports} reports in 1 s; G's buffers \
          {credits}; monitor {on_r} packets on R, {on_h} on H; steal {steal} ticks"
     );
@@ -826,7 +827,7 @@ fn item5(v: &mut Vhci, b: &mut Base, secs: u32) -> (Verdict, String) {
             })
         })
         .collect();
-    let mut sock = match sys::att(peers::R_PUBLIC, peers::SINK) {
+    let mut sock = match sys::att(peers::R_PUBLIC, peers::SINK, mgmt::LE_PUBLIC) {
         Ok(s) => s,
         Err(e) => {
             return (

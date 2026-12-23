@@ -14,10 +14,13 @@
 //!   through the arbiter is timed on the guest's one clock;
 //! - each item's figures and verdict ([`figures`]) are printed on the guest's console.
 //!
+//! Tier 3, in the same binary, is the arbiter's own binary over a real adapter ([`air`]).
+//!
 //! Its Linux side (the module `linux`) is built only under the `testkit` feature; the rest,
 //! plain data and its tests, also builds for tests on any host. No host's build turns the
 //! feature on ([`product`]).
 
+pub mod air;
 pub mod figures;
 pub mod guest;
 pub mod mgmt;

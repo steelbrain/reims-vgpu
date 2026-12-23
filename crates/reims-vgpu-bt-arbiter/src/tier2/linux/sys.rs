@@ -217,10 +217,10 @@ pub fn read_stamped(fd: RawFd, buf: &mut [u8]) -> io::Result<(usize, u64)> {
     Ok((usize::try_from(n).unwrap_or(0), stamp))
 }
 
-/// An LE ATT channel from the controller whose address is `local` to `peer` (an LE public
-/// address), as BlueZ opens one to a device's GATT: it makes the link where there is none, and
+/// An LE ATT channel from the controller whose address is `local` to `peer`, of mgmt's address
+/// type `kind`, as BlueZ opens one to a device's GATT: it makes the link where there is none, and
 /// holds it while open. Its connect waits at most 10 s.
-pub fn att(local: [u8; 6], peer: [u8; 6]) -> io::Result<File> {
+pub fn att(local: [u8; 6], peer: [u8; 6], kind: u8) -> io::Result<File> {
     let family = libc::sa_family_t::try_from(libc::AF_BLUETOOTH)
         .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
     let len = libc::socklen_t::try_from(size_of::<SockaddrL2>())
@@ -251,17 +251,17 @@ pub fn att(local: [u8; 6], peer: [u8; 6]) -> io::Result<File> {
             size,
         )
     })?;
-    let at = |address: [u8; 6]| SockaddrL2 {
+    let at = |address: [u8; 6], kind: u8| SockaddrL2 {
         family,
         psm: 0,
         address,
         cid: ATT_CID,
-        kind: 0x01,
+        kind,
     };
-    let me = at(local);
+    let me = at(local, 0x01);
     // SAFETY: `me` is a live sockaddr_l2 of `len` bytes, read during the call only.
     check(unsafe { libc::bind(fd.as_raw_fd(), (&raw const me).cast(), len) })?;
-    let them = at(peer);
+    let them = at(peer, kind);
     // SAFETY: as for the bind.
     check(unsafe { libc::connect(fd.as_raw_fd(), (&raw const them).cast(), len) })?;
     Ok(File::from(fd))

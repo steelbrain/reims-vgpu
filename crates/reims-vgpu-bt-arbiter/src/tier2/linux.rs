@@ -1,9 +1,10 @@
-//! Tier 2's Linux side: the binary `reims-vgpu-bt-tier2`, in three roles.
+//! Tier 2's Linux side: the binary `reims-vgpu-bt-tier2`, in its roles.
 //! - As PID 1 of the throwaway guest, its init ([`init`]): the items, run and printed.
 //! - `arbiter --index N --guests PATH`, in the guest: the arbiter over a controller the radio
 //!   drives on /dev/vhci ([`arbiter`]).
 //! - `radio --socket PATH`, on the host: the radio behind the guest's second 16550, its bytes on
 //!   the UNIX socket QEMU's serial port connects to ([`radio`]).
+//! - `real ...`, on a machine with a real adapter: tier 3 ([`real`]).
 
 use std::fs;
 use std::os::fd::OwnedFd;
@@ -15,14 +16,17 @@ mod arbiter;
 mod att;
 mod control;
 mod init;
+mod peer;
 mod radio;
+mod real;
 mod scripted;
+mod stream;
 mod sys;
 mod watch;
 
 /// How the command line goes.
-const USAGE: &str =
-    "usage: reims-vgpu-bt-tier2 arbiter --index N --guests PATH | radio --socket PATH";
+const USAGE: &str = "usage: reims-vgpu-bt-tier2 arbiter --index N --guests PATH | \
+     radio --socket PATH | real ...";
 
 /// Runs the role the command line, or being PID 1, names.
 pub fn main() -> ExitCode {
@@ -33,6 +37,7 @@ pub fn main() -> ExitCode {
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
         Some("arbiter") => arbiter::main(rest),
+        Some("real") => real::main(rest),
         Some("radio") => match rest {
             [flag, path] if flag == "--socket" => serve_radio(path),
             _ => {
