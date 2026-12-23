@@ -326,9 +326,7 @@ fn address_for(heard: &[u8]) -> Option<(u8, Vec<u8>)> {
     told.resize(300, 0);
 
     let length = 8 + told.len() as u16;
-    let mut udp = [SERVER, CLIENT, length, 0]
-        .map(u16::to_be_bytes)
-        .concat();
+    let mut udp = [SERVER, CLIENT, length, 0].map(u16::to_be_bytes).concat();
     let mut ip = vec![0x45, 0];
     ip.extend((20 + length).to_be_bytes());
     ip.extend([0, 0, 0, 0, 64, UDP, 0, 0]);
@@ -371,8 +369,9 @@ fn a_station_that_asks_is_offered_the_address() {
 }
 
 /// Answers DHCP on `interface` alone, on a socket that hears and sends whole packets there: no
-/// packet filter of the host's is asked or changed. Root's, or CAP_NET_RAW's.
-fn give_address(interface: &str) {
+/// packet filter of the host's is asked or changed. Root's, or CAP_NET_RAW's. An offer comes
+/// `late` after the station first asked for one.
+fn give_address(interface: &str, late: Duration) {
     const IP: u16 = libc::ETH_P_IP as u16;
     let name = std::ffi::CString::new(interface).unwrap();
     // SAFETY: `name` ends with its NUL.
@@ -398,8 +397,25 @@ fn give_address(interface: &str) {
     // SAFETY: `here` is a whole link-layer address, of the size given.
     let bound = unsafe { libc::bind(socket.as_raw_fd(), (&raw const here).cast(), SIZE) };
     assert_eq!(bound, 0, "the socket is this interface's");
+    let wait = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 200_000,
+    };
+    // SAFETY: the option's value is a whole timeval, of the size given.
+    let bounded = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&raw const wait).cast(),
+            size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(bounded, 0, "the socket's wait is bounded");
     thread("trial-address", move || {
         let mut heard = [0; 2000];
+        // The station's last request, since when it asks, and its answer.
+        let mut asked: Option<(Instant, u8, Vec<u8>, libc::sockaddr_ll)> = None;
         loop {
             let (mut from, mut size) = (here, SIZE);
             // SAFETY: both buffers are writable for the sizes given.
@@ -413,29 +429,34 @@ fn give_address(interface: &str) {
                     &raw mut size,
                 )
             };
-            let Ok(length) = usize::try_from(length) else {
-                say("the access point's own socket failed");
-                return;
-            };
-            let Some((kind, answer)) = address_for(&heard[..length]) else {
+            let length = usize::try_from(length).unwrap_or(0);
+            if let Some((kind, answer)) = address_for(&heard[..length]) {
+                let since = asked.take().map_or_else(now, |(since, ..)| since);
+                if kind == OFFER {
+                    say("a station asks for an address");
+                }
+                asked = Some((since, kind, answer, from));
+            }
+            let due = asked.take_if(|asked| asked.1 == ACK || asked.0.elapsed() >= late);
+            let Some((_, kind, answer, to)) = due else {
                 continue;
             };
             // To the station alone.
-            // SAFETY: `answer` and `from` are readable for the sizes given.
+            // SAFETY: `answer` and `to` are readable for the sizes given.
             let sent = unsafe {
                 libc::sendto(
                     socket.as_raw_fd(),
                     answer.as_ptr().cast(),
                     answer.len(),
                     0,
-                    (&raw const from).cast(),
+                    (&raw const to).cast(),
                     SIZE,
                 )
             };
             say(match kind {
-                _ if sent < 0 => "a station asked for an address, and the answer was not sent",
+                _ if sent < 0 => "the answer was not sent",
                 ACK => "the station has an address",
-                _ => "a station asked for an address",
+                _ => "it is offered one",
             });
         }
     })
@@ -445,6 +466,17 @@ fn give_address(interface: &str) {
 #[test]
 #[ignore = "makes the host's idle Wi-Fi an access point that gives addresses, as root"]
 fn an_access_point() {
+    access_point(Duration::ZERO);
+}
+
+/// macOS gives a join up after 10 s, and this host has its address only later.
+#[test]
+#[ignore = "makes the host's idle Wi-Fi an access point slow to give addresses, as root"]
+fn an_access_point_with_late_addresses() {
+    access_point(Duration::from_secs(15));
+}
+
+fn access_point(late: Duration) {
     let Given {
         key,
         hold,
@@ -525,17 +557,17 @@ fn an_access_point() {
     ];
     let made = caller.call(NM_PATH, NM, "AddAndActivateConnection2", &args);
     let active = made[1].text().unwrap().to_owned();
-    let late = now() + Duration::from_secs(40);
+    let until_up = now() + Duration::from_secs(40);
     while caller.property(&active, ACTIVE, "State").number() != Some(2) {
-        assert!(now() < late, "no access point in 40 s");
+        assert!(now() < until_up, "no access point in 40 s");
         std::thread::sleep(Duration::from_millis(500));
     }
-    give_address(interface.text().unwrap());
+    give_address(interface.text().unwrap(), late);
     say("the access point is up");
     // A station that is let in says so to the IPv6 routers and neighbours there might be.
-    let (none, late) = (received(), now() + MEET);
+    let (none, until_met) = (received(), now() + MEET);
     while received() == none {
-        assert!(now() < late, "no station came");
+        assert!(now() < until_met, "no station came");
         std::thread::sleep(Duration::from_secs(1));
     }
     say("a station came");
