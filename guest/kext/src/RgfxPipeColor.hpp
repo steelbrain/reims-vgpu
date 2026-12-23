@@ -15,15 +15,14 @@
 //   0x18  n entries of 16 bytes: red, green and blue as floats, then a fourth word (0)
 // as macOS 26's IOAcceleratorFamily2 reads it (read). A structure shorter than its header or its
 // entries, or with more than 0x20000 entries, is refused kIOReturnBadArgument, and so is none at
-// all: macOS 12.7.6's and 26.7.2's display pipe clients send selector 7 with no structure before
-// some transactions that set an identity colour matrix (measured: two boots' kext logs on an Iris
-// Xe host, at login and at a screen saver's start), and macOS 26's IOAcceleratorFamily2 refuses it
-// kIOReturnBadArgument before it reads anything (its selector 7 takes a structure of any size, and
-// refuses one of no bytes or shorter than its header). A table that turns a stage off is a header
-// of no entries (n 0). One whose transaction is not the one begun changes nothing and succeeds;
-// for one that is, a plane past 1 is refused kIOReturnBadArgument. The table belongs to that
-// transaction: its submit sets it on the display, and a transaction begun after it without that
-// submit drops it. A stage keeps its table across transactions until one sets it again.
+// all. IOKit carries a structure of up to 4096 bytes inline and a larger one through a descriptor,
+// and beside a descriptor it still gives the inline buffer's address, with an inline size of 0: a
+// table of the 256 entries the display declares (RgfxGammaCapability.hpp) is 4120 bytes, so the
+// descriptor is looked at first (rgfxGammaSource). A table that turns a stage off is a header of no
+// entries (n 0). One whose transaction is not the one begun changes nothing and succeeds; for one
+// that is, a plane past 1 is refused kIOReturnBadArgument. The table belongs to that transaction:
+// its submit sets it on the display, and a transaction begun after it without that submit drops
+// it. A stage keeps its table across transactions until one sets it again.
 //
 // The colour matrix: a transaction whose dirty mask has kRgfxDirtyMatrix carries it at
 // kRgfxTxnMatrix, three rows of four floats (out_i = row_i[0] * r + row_i[1] * g + row_i[2] * b +
@@ -89,8 +88,26 @@ inline uint32_t rgfxColorRead32(const uint8_t *p, uint32_t off)
 	return v;
 }
 
-// Decodes a gamma selector's `size` bytes at `in` into `*out`: false where the kernel refuses
-// them, shorter than the header or its entries, or with more than kRgfxGammaMaxEntries.
+// Where a gamma selector's structure is: in the descriptor or inline, and its bytes.
+struct RgfxGammaSource {
+	bool descriptor;
+	uint64_t size;
+};
+
+// The structure's place, of a call's inline buffer (`inlineIn`, `inlineSize` bytes) and its
+// descriptor where it has one (`hasDescriptor`, `descriptorSize` bytes): the descriptor first, as
+// IOKit gives an inline buffer of 0 bytes beside it.
+inline RgfxGammaSource rgfxGammaSource(const void *inlineIn, uint32_t inlineSize,
+                                       bool hasDescriptor, uint64_t descriptorSize)
+{
+	if (hasDescriptor)
+		return {true, descriptorSize};
+	return {false, inlineIn ? inlineSize : 0};
+}
+
+// Decodes the header at `in` of a gamma selector's structure of `size` bytes into `*out`, reading
+// no byte past the header: false where the kernel refuses the structure, shorter than the header
+// or its entries, or with more than kRgfxGammaMaxEntries.
 inline bool rgfxGammaDecode(const uint8_t *in, uint64_t size, RgfxGammaArgs *out)
 {
 	if (!in || size < kRgfxGammaHeaderSize)

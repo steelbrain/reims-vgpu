@@ -1,11 +1,12 @@
 // The display pipe's colour (RgfxPipeColor.hpp), built natively: the gamma selectors' structures
-// are decoded and refused as macOS 26's kernel refuses them, a table belongs to the transaction
-// begun, plane 1's is accepted and not shown, and a stage goes to the host in parts of at most
+// are decoded and refused as macOS 26's kernel refuses them, one too large to come inline is read
+// from its descriptor, a table belongs to the transaction begun, plane 1's is accepted and not shown, and a stage goes to the host in parts of at most
 // RGFX_COLOR_PART_ENTRIES entries, in order, its entries as they came.
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
+#include "RgfxGammaCapability.hpp"
 #include "RgfxPipeColor.hpp"
 
 static int g_checks = 0, g_failed = 0;
@@ -80,6 +81,28 @@ static void decode()
 	// A count whose bytes pass 2^32 is refused, not wrapped.
 	put32(most, 0x08, 0x10000000);
 	CHECK(!rgfxGammaDecode(most.data(), 0x100000018ull, &a));
+}
+
+static void source()
+{
+	// Inline: its own bytes; no structure at all, none.
+	uint8_t inband[64] = {};
+	RgfxGammaSource s = rgfxGammaSource(inband, 40, false, 0);
+	CHECK(!s.descriptor && s.size == 40);
+	s = rgfxGammaSource(nullptr, 0, false, 0);
+	CHECK(!s.descriptor && s.size == 0);
+	// A table of the entries the display declares is past what IOKit carries inline: it comes in
+	// the descriptor, with the inline buffer's address and an inline size of 0 beside it.
+	const std::vector<uint8_t> b = gamma(3, 0, kRgfxGammaCapabilityTableEntries);
+	CHECK(b.size() == 4120 && b.size() > 4096);
+	s = rgfxGammaSource(inband, 0, true, b.size());
+	CHECK(s.descriptor && s.size == b.size());
+	// The header read out of it is all the decode reads.
+	uint8_t header[kRgfxGammaHeaderSize];
+	std::memcpy(header, b.data(), sizeof(header));
+	RgfxGammaArgs a = {};
+	CHECK(rgfxGammaDecode(header, s.size, &a) && a.count == 256 && a.transaction == 3);
+	CHECK(rgfxGammaAction(kRgfxPipePostGamma, a, 3) == RgfxGammaAction::Stage);
 }
 
 static void actions()
@@ -184,6 +207,7 @@ static void sends()
 int main()
 {
 	decode();
+	source();
 	actions();
 	parts();
 	matrix();

@@ -213,9 +213,12 @@ IOReturn RgfxDisplayPipeUserClient::externalMethod(uint32_t selector,
 	};
 	if (logged < kLogFirst) {
 		logged++;
-		IOLog("RGFX pipe: selector %u scalarIn %u structIn %u scalarOut %u structOut %u "
+		IOLog("RGFX pipe: selector %u scalarIn %u structIn %u inDesc %llu scalarOut %u structOut %u "
 		      "outDesc %u async %u\n",
 		      selector, arguments->scalarInputCount, arguments->structureInputSize,
+		      arguments->structureInputDescriptor
+		          ? static_cast<UInt64>(arguments->structureInputDescriptor->getLength())
+		          : 0ull,
 		      arguments->scalarOutputCount, arguments->structureOutputSize,
 		      arguments->structureOutputDescriptor ? arguments->structureOutputDescriptorSize : 0,
 		      arguments->asyncWakePort != MACH_PORT_NULL ? 1u : 0u);
@@ -432,8 +435,10 @@ IOReturn RgfxDisplayPipeUserClient::sSeven(OSObject *target, void *, IOExternalM
 }
 
 // Selectors 5 to 7, where the host took the feature: the gamma table, decoded as macOS's kernel
-// decodes it, staged for the begun transaction (RgfxPipeColor.hpp). The structure comes inline
-// or as a descriptor, which is mapped read-only (kIOReturnVMError where it cannot be).
+// decodes it, staged for the begun transaction (RgfxPipeColor.hpp). The structure comes in a
+// descriptor of the caller's memory, prepared for the read and completed after it
+// (kIOReturnVMError where it cannot be read), or inline (rgfxGammaSource). Its header and then
+// its entries are read once each, into the kext's own memory.
 IOReturn RgfxDisplayPipeUserClient::sGamma(OSObject *target, void *, IOExternalMethodArguments *a)
 {
 	RgfxDisplayPipeUserClient *self = OSDynamicCast(RgfxDisplayPipeUserClient, target);
@@ -442,41 +447,54 @@ IOReturn RgfxDisplayPipeUserClient::sGamma(OSObject *target, void *, IOExternalM
 	const int slot = rgfxGammaSlot(a->selector);
 	if (slot < 0)
 		return kIOReturnBadArgument;
-	IOMemoryMap *map = nullptr;
-	const UInt8 *in = nullptr;
-	UInt64 size = 0;
-	if (a->structureInput) {
-		in = static_cast<const UInt8 *>(a->structureInput);
-		size = a->structureInputSize;
-	} else if (a->structureInputDescriptor) {
-		map = a->structureInputDescriptor->map(kIOMapReadOnly);
-		if (!map)
-			return kIOReturnVMError;
-		in = reinterpret_cast<const UInt8 *>(map->getVirtualAddress());
-		size = map->getLength();
-	}
+	IOMemoryDescriptor *const desc = a->structureInputDescriptor;
+	const RgfxGammaSource source =
+	    rgfxGammaSource(a->structureInput, a->structureInputSize, desc != nullptr,
+	                    desc ? desc->getLength() : 0);
+	if (source.descriptor && desc->prepare(kIODirectionOut) != kIOReturnSuccess)
+		return kIOReturnVMError;
+	auto read = [&](IOByteCount at, void *to, IOByteCount bytes) {
+		if (source.descriptor)
+			return desc->readBytes(at, to, bytes) == bytes;
+		memcpy(to, static_cast<const UInt8 *>(a->structureInput) + at, bytes);
+		return true;
+	};
+	UInt8 header[kRgfxGammaHeaderSize] = {};
 	RgfxGammaArgs args = {};
-	if (!rgfxGammaDecode(in, size, &args)) {
-		OSSafeReleaseNULL(map);
+	UInt8 *entries = nullptr;
+	vm_size_t bytes = 0;
+	IOReturn r = kIOReturnSuccess;
+	if (source.size >= sizeof(header) && !read(0, header, sizeof(header)))
+		r = kIOReturnVMError;
+	else if (!rgfxGammaDecode(header, source.size, &args))
+		r = kIOReturnBadArgument;
+	// Copied before the lock: up to 2 MiB, which the work loop never waits behind.
+	if (r == kIOReturnSuccess && args.count) {
+		bytes = static_cast<vm_size_t>(args.count) * kRgfxGammaEntrySize;
+		entries = static_cast<UInt8 *>(IOMalloc(bytes));
+		if (!entries)
+			r = kIOReturnNoMemory;
+		else if (!read(sizeof(header), entries, bytes))
+			r = kIOReturnVMError;
+	}
+	if (source.descriptor)
+		desc->complete(kIODirectionOut);
+	if (r != kIOReturnSuccess) {
+		if (entries)
+			IOFree(entries, bytes);
 		if (self->colorLogged < kLogColor) {
 			self->colorLogged++;
-			IOLog("RGFX pipe: gamma selector %u: %llu bytes, refused\n", a->selector, size);
+			IOLog("RGFX pipe: gamma selector %u: %llu bytes %s, refused (0x%x)\n", a->selector,
+			      source.size, source.descriptor ? "in a descriptor" : "inline", r);
 		}
-		return kIOReturnBadArgument;
+		return r;
 	}
-	// Copied before the lock: up to 2 MiB, which the work loop never waits behind.
-	const UInt8 *from = in + kRgfxGammaHeaderSize;
-	const vm_size_t bytes = static_cast<vm_size_t>(args.count) * kRgfxGammaEntrySize;
-	UInt8 *entries = nullptr;
-	if (args.count) {
-		entries = static_cast<UInt8 *>(IOMalloc(bytes));
-		if (!entries) {
-			OSSafeReleaseNULL(map);
-			return kIOReturnNoMemory;
-		}
-		memcpy(entries, from, bytes);
+	// The first and the last entry's red, green and blue, for the log: the stage takes `entries`.
+	UInt32 first[3] = {}, last[3] = {};
+	for (UInt32 i = 0; i < 3 && args.count; i++) {
+		first[i] = rgfxColorRead32(entries, 4 * i);
+		last[i] = rgfxColorRead32(entries, static_cast<UInt32>(bytes) - kRgfxGammaEntrySize + 4 * i);
 	}
-	OSSafeReleaseNULL(map);
 
 	IOLockLock(self->lock);
 	const UInt32 begun = self->begun;
@@ -494,18 +512,16 @@ IOReturn RgfxDisplayPipeUserClient::sGamma(OSObject *target, void *, IOExternalM
 		self->colorLogged++;
 	IOLockUnlock(self->lock);
 	if (log) {
-		const UInt8 *last = args.count ? from + bytes - kRgfxGammaEntrySize : from;
-		IOLog("RGFX pipe: gamma selector %u transaction %u (begun %u) plane %u entries %u "
-		      "field_0c %x field_10 %08x field_14 %08x: %s; first %08x %08x %08x last %08x %08x "
-		      "%08x\n",
-		      a->selector, args.transaction, begun, args.plane, args.count, args.field_0c,
+		IOLog("RGFX pipe: gamma selector %u transaction %u (begun %u) plane %u, %llu bytes %s, "
+		      "entries %u field_0c %x field_10 %08x field_14 %08x: %s; first %08x %08x %08x last "
+		      "%08x %08x %08x\n",
+		      a->selector, args.transaction, begun, args.plane, source.size,
+		      source.descriptor ? "in a descriptor" : "inline", args.count, args.field_0c,
 		      args.field_10, args.field_14,
 		      action == RgfxGammaAction::Stage    ? "staged"
 		      : action == RgfxGammaAction::Ignore ? "not shown"
 		                                          : "refused",
-		      args.count ? rgfxColorRead32(from, 0) : 0, args.count ? rgfxColorRead32(from, 4) : 0,
-		      args.count ? rgfxColorRead32(from, 8) : 0, args.count ? rgfxColorRead32(last, 0) : 0,
-		      args.count ? rgfxColorRead32(last, 4) : 0, args.count ? rgfxColorRead32(last, 8) : 0);
+		      first[0], first[1], first[2], last[0], last[1], last[2]);
 	}
 	if (entries)
 		IOFree(entries, bytes);
