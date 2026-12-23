@@ -41,7 +41,6 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 pub const REPO: &str = "https://github.com/steelbrain/reims-util";
 /// The commit [`install`] installs.
@@ -599,7 +598,7 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
         s
     });
     let mut step = String::new();
-    let mut shown: Option<(u64, Instant)> = None;
+    let mut shown = crate::work::Paced::default();
     let mut result = None;
     let stdout = child.stdout.take().context("reims-util's output")?;
     for line in BufReader::new(stdout).lines() {
@@ -609,7 +608,7 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
         match event {
             Event::Step { message } => {
                 step = lower_first(&message);
-                shown = None;
+                shown = crate::work::Paced::default();
                 progress(&step);
             }
             Event::Note { message } => progress(&message),
@@ -623,12 +622,7 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
                     _ if done == 0 => continue,
                     _ => (done / 100_000_000, false, format!("{step}: {}", size(done))),
                 };
-                let due = match shown {
-                    None => true,
-                    Some((a, t)) => a != at && (last || t.elapsed() >= Duration::from_secs(1)),
-                };
-                if due {
-                    shown = Some((at, Instant::now()));
+                if shown.due(at, last) {
                     progress(&text);
                 }
             }
@@ -744,6 +738,7 @@ mod tests {
     #[test]
     fn a_child_ends_with_the_thread_that_started_it() {
         use std::os::unix::process::ExitStatusExt;
+        use std::time::{Duration, Instant};
         let mut child = std::thread::spawn(|| {
             let mut cmd = Command::new("sleep");
             cmd.arg("60");

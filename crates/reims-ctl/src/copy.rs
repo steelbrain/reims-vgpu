@@ -13,13 +13,13 @@
 use crate::os::FileExt;
 use crate::paths;
 use crate::reims_util::size;
+use crate::work::Paced;
 use anyhow::{Context, Result};
 use reims_restore::sys::{APART, UNSUPPORTED, clone, create};
 use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod unix;
@@ -178,7 +178,7 @@ fn full_told(
 ) -> io::Result<()> {
     let total: u64 = ranges.iter().map(|(a, b)| b - a).sum();
     let name = name_of(src);
-    let mut shown: Option<(u64, Instant)> = None;
+    let mut shown = Paced::default();
     full(
         from,
         to,
@@ -186,12 +186,7 @@ fn full_told(
         len,
         &mut |done| {
             let pct = (done.min(total) * 100).checked_div(total).unwrap_or(100);
-            let due = match shown {
-                None => true,
-                Some((p, t)) => p != pct && (pct == 100 || t.elapsed() >= Duration::from_secs(1)),
-            };
-            if due {
-                shown = Some((pct, Instant::now()));
+            if shown.due(pct, pct == 100) {
                 progress(&format!(
                     "copying {name} in full ({short}): {pct}% of {}",
                     size(total)

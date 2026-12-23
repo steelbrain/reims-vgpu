@@ -52,7 +52,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportMode {
@@ -2026,7 +2026,7 @@ pub(crate) fn convert_told(
             }
         }
     });
-    let mut shown: Option<(u64, Instant)> = None;
+    let mut shown = crate::work::Paced::default();
     let mut stopped = false;
     loop {
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
@@ -2039,12 +2039,7 @@ pub(crate) fn convert_told(
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        let due = match shown {
-            None => true,
-            Some((p, t)) => p != pct && (pct == 100 || t.elapsed() >= Duration::from_secs(1)),
-        };
-        if due {
-            shown = Some((pct, Instant::now()));
+        if shown.due(pct, pct == 100) {
             progress(&format!("{doing}: {pct}%{of}"));
         }
     }
@@ -2116,6 +2111,7 @@ fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     /// A sysfs topology for [`HybridCores::of_sysfs`]: each online CPU's package and core id,
     /// as their files hold them (with the newline).
