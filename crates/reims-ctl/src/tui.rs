@@ -1403,7 +1403,16 @@ impl App {
                 if let TextKind::Command { script, .. } = &kind {
                     match copy_to_clipboard(script) {
                         Some(tool) => self.say(&format!("copied the command ({tool})"), Level::Ok),
-                        None => self.say("no clipboard tool found (pbcopy, wl-copy, xclip or xsel): press w to write it to a file", Level::Warn),
+                        None => {
+                            let tools: Vec<_> = CLIPBOARD_TOOLS.iter().map(|t| t.0).collect();
+                            self.say(
+                                &format!(
+                                    "no clipboard tool found ({}): press w to write it to a file",
+                                    tools.join(", ")
+                                ),
+                                Level::Warn,
+                            );
+                        }
                     }
                 }
             }
@@ -3697,16 +3706,33 @@ fn report_keys(on: bool) -> std::io::Result<()> {
     out.flush()
 }
 
-fn copy_to_clipboard(s: &str) -> Option<&'static str> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let tools: &[(&'static str, &[&str])] = &[
+/// The programs that put their standard input on the clipboard, each with its arguments, in the
+/// order they are tried: on Windows its own, clip.exe.
+const CLIPBOARD_TOOLS: &[(&str, &[&str])] = if cfg!(windows) {
+    &[("clip", &[])]
+} else {
+    &[
         ("pbcopy", &[]),
         ("wl-copy", &[]),
         ("xclip", &["-selection", "clipboard"]),
         ("xsel", &["-b", "-i"]),
-    ];
-    for (tool, args) in tools {
+    ]
+};
+
+/// `s` as a clipboard program reads it: UTF-8, but for Windows' clip.exe, which takes bytes that
+/// are not UTF-16 for the console's code page.
+fn clipboard_input(windows: bool, s: &str) -> Vec<u8> {
+    if windows {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    } else {
+        s.as_bytes().to_vec()
+    }
+}
+
+fn copy_to_clipboard(s: &str) -> Option<&'static str> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for (tool, args) in CLIPBOARD_TOOLS {
         let Ok(mut child) = Command::new(tool)
             .args(*args)
             .stdin(Stdio::piped())
@@ -3717,7 +3743,7 @@ fn copy_to_clipboard(s: &str) -> Option<&'static str> {
             continue;
         };
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(s.as_bytes());
+            let _ = stdin.write_all(&clipboard_input(cfg!(windows), s));
         }
         if child.wait().map(|st| st.success()).unwrap_or(false) {
             return Some(tool);
@@ -6042,5 +6068,15 @@ mod tests {
         let _ = qemu.kill();
         let _ = qemu.wait();
         assert_eq!(said(&app), (fatal, Level::Error));
+    }
+
+    /// What the copy key gives Windows' clip.exe is UTF-16, which it takes whatever the console's
+    /// code page, and what it gives the other hosts' programs UTF-8.
+    #[test]
+    fn a_copied_command_reaches_clip_exe_as_utf_16() {
+        assert_eq!(clipboard_input(true, "aé"), [b'a', 0, 0xe9, 0]);
+        assert_eq!(clipboard_input(false, "aé"), "aé".as_bytes());
+        let clip = CLIPBOARD_TOOLS.iter().any(|t| t.0 == "clip");
+        assert_eq!(clip, cfg!(windows));
     }
 }
