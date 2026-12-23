@@ -81,6 +81,7 @@ pub mod unmade;
 pub mod window_times;
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -222,6 +223,26 @@ pub struct RtPlatform {
     /// ([`RtPlatform::let_go_of_device`]), for the exit's quiesce, which answers false while one
     /// lives.
     unended: Mutex<Vec<Unended>>,
+    /// The let-gos in progress that took the device ([`LettingGo`]): it is in neither
+    /// `device` nor `unended` until each returns, and lives meanwhile, for the exit's quiesce on
+    /// another thread, which answers false.
+    letting_go: AtomicUsize,
+}
+
+/// One of [`RtPlatform::letting_go`], from the let-go's take of the device to its return.
+struct LettingGo<'a>(&'a AtomicUsize);
+
+impl<'a> LettingGo<'a> {
+    fn new(count: &'a AtomicUsize) -> LettingGo<'a> {
+        count.fetch_add(1, Ordering::SeqCst);
+        LettingGo(count)
+    }
+}
+
+impl Drop for LettingGo<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A device a let-go took and did not see torn down within its bound
@@ -304,6 +325,7 @@ impl RtPlatform {
             device: Mutex::new(None),
             host_memory_limit: Mutex::new(None),
             unended: Mutex::new(Vec::new()),
+            letting_go: AtomicUsize::new(0),
         }
     }
 
@@ -378,7 +400,8 @@ impl RtPlatform {
     ///   (Teardown) puts after that wait. Where the teardown outlives the wait, `Err` gives rt's
     ///   gauges of the device, and the instance's handle is kept to the exit.
     ///
-    /// A device taken and not torn down makes the exit's quiesce answer false while it lives.
+    /// A device taken and not torn down makes the exit's quiesce answer false while it lives,
+    /// and one on another thread while this one is still at it.
     /// The next ask makes a new device, whose IDs start from new pools. `Ok`, with nothing let
     /// go of, where no device was made, where rt refused to make it (every ask still answers
     /// the refusal), and once the process's exit began (the exit gate closed): a thread the drop
@@ -388,7 +411,9 @@ impl RtPlatform {
             return Ok(());
         }
         let until = self.clock.now_mono().saturating_add(bound);
-        let device = loop {
+        // Counted under the slot's lock, and to the return, once the device is torn down or among
+        // the unended: the exit's quiesce finds the device in one of the three.
+        let (device, _letting_go) = loop {
             let mut slot = self.device.lock();
             let beyond = match slot.as_ref() {
                 Some(Ok(device)) => Arc::strong_count(&device.0).saturating_sub(1),
@@ -397,7 +422,7 @@ impl RtPlatform {
             if beyond == 0
                 && let Some(Ok(device)) = slot.take()
             {
-                break device;
+                break (device, LettingGo::new(&self.letting_go));
             }
             drop(slot);
             if self.clock.now_mono() >= until {
@@ -563,7 +588,8 @@ impl Platform for RtPlatform {
     /// none was made, or the release of the last graphics device let go of it
     /// ([`RtPlatform::let_go_of_device`]). False where one lives, quiesced or not, since rt
     /// supports no `exit()` with a device live (metal2vulkan-runtime's README, "Quiesce and exit"),
-    /// and where a step outlasted the wait, which it warns of.
+    /// or where a let-go on another thread is still tearing one down, and where a step outlasted
+    /// the wait, which it warns of.
     fn quiesce(&self, bound: Duration) -> bool {
         let until = self.clock.now_mono().saturating_add(bound);
         // First, so that no step the close waits for waits out a stage's fill.
@@ -590,10 +616,15 @@ impl Platform for RtPlatform {
                  GPU's work"
             );
         }
+        // The let-gos in progress before the unended, which one adds its device to before it
+        // returns: read the other way, a device could go from one to the other unseen.
+        let letting_go = self.letting_go.load(Ordering::SeqCst);
         let unended = (self.unended.lock().iter())
             .filter(|unended| !unended.ended())
             .count();
-        let live = usize::from(live.is_some()).saturating_add(unended);
+        let live = usize::from(live.is_some())
+            .saturating_add(letting_go)
+            .saturating_add(unended);
         if live > 0 {
             log::debug!(
                 target: "reims_vgpu_vulkan::let_go",
@@ -1068,6 +1099,53 @@ mod tests {
             "the ask after it made a device true",
             "the first torn down true",
             "the exit's quiesce answered false",
+        ] {
+            assert!(stderr.contains(line), "no {line:?}: {stderr}");
+        }
+    }
+
+    /// An exit's quiesce beside a let-go on another thread, which took the device and still
+    /// waits for its teardown, answers false: the device lives, though the platform's slot no
+    /// longer has it, so the host ends with `_exit` rather than racing the teardown. In a child
+    /// process, on the GPU the test holds, since the quiesce closes the exit gate; a plain handle
+    /// of rt's device, which the platform does not count, keeps the let-go waiting.
+    #[test]
+    fn on_vulkan_the_exit_s_quiesce_answers_false_beside_a_let_go_in_progress() {
+        const TEST: &str = "rt_platform::tests::\
+            on_vulkan_the_exit_s_quiesce_answers_false_beside_a_let_go_in_progress";
+        unsafe extern "C" {
+            /// The C library's `_exit`, as the quiesce's test declares it.
+            safe fn _exit(status: i32) -> !;
+        }
+        let say = |line: &str| eprintln!("{line}");
+        if std::env::var("RVG_QUIESCE_CHILD").as_deref() == Ok(TEST) {
+            let platform = RtPlatform::new();
+            let device = (platform.system_default_device()).expect("an rt device on the GPU");
+            let plain = device.rt().clone();
+            drop(device);
+            std::thread::scope(|scope| {
+                let let_go = scope.spawn(|| platform.let_go_of_device(Duration::from_secs(60)));
+                while platform.device.lock().is_some() {
+                    std::thread::sleep(POLL);
+                }
+                let quiesced = platform.quiesce(Duration::from_secs(5));
+                say(&format!("the let-go in progress {}", !let_go.is_finished()));
+                say(&format!("the exit's quiesce answered {quiesced}"));
+                drop(plain);
+                let let_go = let_go.join().expect("the let-go's thread");
+                say(&format!("let-go answered {let_go:?}"));
+                let left = platform.letting_go.load(Ordering::SeqCst);
+                say(&format!("let-gos in progress after it {left}"));
+            });
+            _exit(0)
+        }
+        let (status, stderr) = run_child(TEST);
+        assert_eq!(status, Some(0), "{stderr}");
+        for line in [
+            "the let-go in progress true",
+            "the exit's quiesce answered false",
+            "let-go answered Ok(())",
+            "let-gos in progress after it 0",
         ] {
             assert!(stderr.contains(line), "no {line:?}: {stderr}");
         }
