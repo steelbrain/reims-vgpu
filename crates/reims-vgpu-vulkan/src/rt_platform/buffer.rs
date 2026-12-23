@@ -3630,7 +3630,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 texture
             };
             let held = (self.options, texture::STORAGE_BITS);
-            let diag = |shape: &Shape| Made::new(Call::Tiled, shape);
+            let diag = |_: &Shape| Made::new(Call::Tiled);
             let copied = self.copied.as_ref();
             let texture = texture::make_over(&self.device, sel, &desc, held, over, diag, copied);
             if own.get()
@@ -5158,8 +5158,8 @@ mod tests {
             crate::rt_platform::diag::SURFACE_PLANE_COPIES_CODE,
             crate::rt_platform::diag::SURFACE_PLANE_COPY_BYTES_CODE,
         );
-        diag(Some(&luma), 0, (0x5a00_0001, 0), (0x1, 128), "over-buffer");
-        diag(Some(&chroma), 0, (0x5a00_0001, 1), (0x1, 64), "over-buffer");
+        diag(&luma, (0x5a00_0001, 0));
+        diag(&chroma, (0x5a00_0001, 1));
         let before = (counted(copies), counted(copy_bytes));
         assert_eq!(gpu_texels(), texels);
         assert_eq!((counted(copies), counted(copy_bytes)), before);
@@ -5231,7 +5231,7 @@ mod tests {
             .collect();
         assert_eq!(copied(), rows);
         assert_eq!((counted(copies), counted(copy_bytes)), before);
-        diag(Some(&luma), 0, (0x5a00_0002, 0), (0x1, 128), "over-buffer");
+        diag(&luma, (0x5a00_0002, 0));
         assert_eq!(copied(), rows);
         assert_eq!(
             (counted(copies), counted(copy_bytes)),

@@ -389,7 +389,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             writes: takes_storage(m),
             video_plane: caches.video_plane(block, &reference),
             reference,
-            diag: reims_vgpu_vulkan::rt_platform::diag::token(&view),
         };
         Ok(Some((view, shape)))
     }
@@ -410,7 +409,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         caches.count_shapes(|c| c.format_storage += 1);
         reims_vgpu_vulkan::answer::count_kind(FORMAT_STORAGE);
-        reims_vgpu_vulkan::rt_platform::diag::plain_view_refused(shape_format, pixel_format);
         if first_time!() {
             log::info!(
                 target: "reims_vgpu::graphics", kind:% = FORMAT_STORAGE;
@@ -504,7 +502,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             block,
             writes: takes_storage(m),
             reference,
-            diag: None,
             video_plane: None,
         })
     }

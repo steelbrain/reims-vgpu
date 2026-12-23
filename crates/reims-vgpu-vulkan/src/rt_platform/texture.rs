@@ -665,13 +665,12 @@ impl RtObj<RtTexture> {
         if let Err(error) = &made {
             super::unbuilt::refusal_detail(sel, error, Some(&asked));
         }
-        super::diag::plane_view(&self.made, format_raw, made.is_ok());
         let usage = match swizzle {
             Some(s) if s != DEFAULT_SWIZZLE => self.usage & SWIZZLED_VIEW_KEEPS,
             _ => self.usage,
         };
         let view = self.device.made(sel, made, own, |texture| {
-            let of = Made::view(&self.made, format_raw, first);
+            let of = Made::view(&self.made, first);
             let mut view = RtTexture::of(&self.device, texture, self.options, usage, own, of);
             view.viewed = viewed;
             view.protection_options = self.protection_options;
@@ -863,7 +862,7 @@ pub fn make_or_cause(
         }
         made
     };
-    let diag = |shape: &Shape| Made::new(Call::Plain, shape);
+    let diag = |_: &Shape| Made::new(Call::Plain);
     made_of(device, sel, desc, options, make, diag).ok_or_else(|| cause.get())
 }
 
@@ -950,7 +949,7 @@ pub(super) fn make_texture_buffer_in(
         Ok(row) => row,
         Err(error) => {
             let options = desc.resource_options.unwrap_or(0);
-            let diag = |shape: &Shape| Made::new(call, shape);
+            let diag = |_: &Shape| Made::new(call);
             return answered(device, sel, &desc, options, None, Err(error), diag);
         }
     };
@@ -1048,7 +1047,7 @@ pub(super) fn in_place_for_views(
     options: u64,
     made: Result<rt::Texture, rt::Error>,
 ) -> Option<RtObj<RtTexture>> {
-    let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
+    let diag = |_: &Shape| Made::new(Call::SurfaceImage);
     for_views(answered(device, sel, desc, options, None, made, diag))
 }
 
@@ -1076,15 +1075,7 @@ pub(super) fn drawable(
     texture: rt::Texture,
     own: Option<u32>,
 ) -> RtObj<RtTexture> {
-    let d = texture.descriptor();
-    let shape = Shape {
-        format: d.pixel_format.as_raw(),
-        width: d.width,
-        height: d.height,
-        storage: STORAGE_PRIVATE >> 4,
-        usage: USAGE_RENDER_TARGET,
-    };
-    let made = Made::new(Call::Drawable, &shape);
+    let made = Made::new(Call::Drawable);
     let (options, usage) = (STORAGE_PRIVATE, USAGE_RENDER_TARGET);
     let drawable = RtObj::new(RtTexture::of(device, texture, options, usage, own, made));
     super::fault::name_role_texture(&drawable, super::fault::Role::SwapchainImage);
@@ -1154,7 +1145,7 @@ pub(super) fn surface_plane(
     plane: rt::Texture,
 ) -> Option<RtObj<RtTexture>> {
     let options = desc.resource_options.unwrap_or(0);
-    let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
+    let diag = |_: &Shape| Made::new(Call::SurfaceImage);
     recorded_image(device, desc, || {
         answered(device, sel, desc, options, None, Ok(plane), diag)
     })
@@ -1174,7 +1165,7 @@ pub(super) fn exported_plane<S: Send + Sync + 'static>(
     plane: rt::Texture,
 ) -> Option<RtObj<RtTexture>> {
     let options = desc.resource_options.unwrap_or(0);
-    let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
+    let diag = |_: &Shape| Made::new(Call::SurfaceImage);
     let recorded_call = crate::recorder::rec_call!(crate::recorder::SURFACE_PLANE, surface, at);
     let recorded_answer =
         crate::recorder::run(|| answered(device, sel, desc, options, None, Ok(plane), diag));
@@ -1233,7 +1224,7 @@ impl RtObj<RtDevice> {
         };
         let options = desc.resource_options.unwrap_or(0);
         let made = self.rt().new_texture_for_views(&d);
-        let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
+        let diag = |_: &Shape| Made::new(Call::SurfaceImage);
         for_views(answered(self, sel, desc, options, None, made, diag))
     }
 
@@ -1279,7 +1270,7 @@ impl RtObj<RtDevice> {
         crate::answer::count_measure(PLACED_IMAGES_CODE);
         crate::answer::count_measure_by(PLACED_IMAGE_BYTES_CODE, len);
         let options = desc.resource_options.unwrap_or(0);
-        let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
+        let diag = |_: &Shape| Made::new(Call::SurfaceImage);
         for_views(answered(self, sel, desc, options, None, Ok(texture), diag))
     }
 
@@ -2864,56 +2855,6 @@ mod tests {
             (counts, read(&before), read(&after)),
             (RETARGET_CHAIN, [0x33; 64], [0x33; 64])
         );
-    }
-
-    /// On the GPU the test holds: a view of a guest surface texture, and a view of that view, is
-    /// counted by its pixel format, and a view of a texture no surface's is not; the surface
-    /// texture, declared with `PixelFormatView` usage, is counted for it.
-    #[test]
-    fn plane_views_count_on_vulkan() {
-        use crate::core::platform::device::GpuDevice as _;
-        use crate::core::raise::OnFault;
-        let platform = RtPlatform::new();
-        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let counted = |code: &str| {
-            (crate::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
-        let make = |pixel_format| {
-            let desc = TextureDesc {
-                pixel_format,
-                width: 4,
-                height: 4,
-                usage: 0x11,
-                ..TextureDesc::default()
-            };
-            let made = device.new_texture(OnFault::Return, &platform.texture_descriptor(&desc));
-            made.expect("never a raise").expect("a texture")
-        };
-        let view = |of: &RtObj<RtTexture>, pixel_format| {
-            let made = of.new_texture_view(pixel_format).expect("never a raise");
-            made.expect("a view")
-        };
-        let (srgb, plain_srgb) = ("rt-plane-views-format-81", "rt-plane-views-format-71");
-        let pfv = super::super::diag::PLANE_PIXEL_FORMAT_VIEW_CODE;
-        let before = (counted(srgb), counted("rt-plane-views-format-80"));
-        let (pfv_before, plain_before) = (counted(pfv), counted(plain_srgb));
-
-        let surface = make(80);
-        let form = "over-buffer: no cache";
-        super::super::diag::surface_texture(Some(&surface), 7, (0x5d5d_0000, 0), (0x11, 64), form);
-        assert_eq!(counted(pfv), pfv_before + 1);
-        let of_surface = view(&surface, 81);
-        let _of_view = view(&of_surface, 80);
-        assert_eq!(
-            (counted(srgb), counted("rt-plane-views-format-80")),
-            (before.0 + 1, before.1 + 1)
-        );
-
-        let plain = make(70);
-        let _of_plain = view(&plain, 71);
-        assert_eq!(counted(plain_srgb), plain_before);
     }
 
     /// On the GPU the test holds: the device's texture buffer (`newTextureWithDescriptor:` of

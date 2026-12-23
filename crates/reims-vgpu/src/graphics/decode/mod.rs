@@ -6185,16 +6185,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     _ => descriptor,
                 };
                 let at = (plane.offset, plane.bytes_per_row);
-                // The rt platform's boot diagnostics count the texture by how it is made.
-                let form = match (&shaped, span) {
-                    (Some(_), _) => "shape-view",
-                    (None, None) => "over-buffer: no region",
-                    (None, Some((block, _))) if !self.surface_caches.has(block) => {
-                        "over-buffer: no cache"
-                    }
-                    (None, Some(_)) if !self.surface_caches.shaped() => "over-buffer: default form",
-                    (None, Some(_)) => "over-buffer: unshaped",
-                };
                 let (made, shape) = match shaped {
                     Some((texture, shape)) => (Some(texture), Some(shape)),
                     None => {
@@ -6230,21 +6220,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                         (made, shadow)
                     }
                 };
-                reims_vgpu_vulkan::rt_platform::diag::surface_texture(
-                    made.as_ref(),
-                    context_of(m.obj_id),
-                    (
-                        span.map_or(m.buffer_obj_id | (1 << 63), |(at, _)| at),
-                        m.plane,
-                    ),
-                    (
-                        u64::from(m.desc.usage),
-                        row_bytes.saturating_mul(u64::from(m.desc.height)),
-                    ),
-                    form,
-                );
                 match made {
                     Some(texture) => {
+                        // The rt platform names the surface plane two textures share, and counts
+                        // the copies of one over an imported block.
+                        let surface = span.map_or(m.buffer_obj_id | (1 << 63), |(at, _)| at);
+                        let on = (surface, m.plane);
+                        reims_vgpu_vulkan::rt_platform::diag::surface_texture(&texture, on);
                         // An id made again names only its new texture's surface.
                         self.forget_surface_texture(m.obj_id);
                         let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
@@ -9046,11 +9028,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         if !written {
             self.surface_caches.count_shapes(|c| c.usage_writes += 1);
-        }
-        // The rt platform's boot diagnostics count the write against the other formats live
-        // over the texture's plane.
-        if let Some(token) = &used.diag {
-            reims_vgpu_vulkan::rt_platform::diag::shape_written(token);
         }
         let id = used.reference.id();
         let mut noted = self.shapes_written.borrow_mut();

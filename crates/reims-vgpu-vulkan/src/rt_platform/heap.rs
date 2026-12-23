@@ -594,7 +594,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                 true => ((self.options, FIELDS & !texture::STORAGE_BITS), None),
                 false => ((self.options, FIELDS), self.copied.as_ref()),
             };
-            let made = |shape: &diag::Shape| Made::new(Call::InHeap, shape);
+            let made = |_: &diag::Shape| Made::new(Call::InHeap);
             Ok(texture::make_over(
                 &self.device,
                 SEL,

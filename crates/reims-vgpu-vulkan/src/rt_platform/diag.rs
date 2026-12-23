@@ -70,18 +70,6 @@
 //!   files as they were made, as more than one dma-buf holds where its device imports no several
 //!   dma-bufs behind one buffer, with the most runs of one (`crate::os`'s
 //!   `views_past_one_dma_buf`); their imports count by the path each took.
-//! - **Guest surface textures by declared usage.** Each texture the decoder made, or was refused,
-//!   over a surface's plane (`TEXTURE_FROM_IOSURFACE`), by the usage the guest declared, how it
-//!   was made (a view of a shape's image, or over the cache's buffer and why) and whether its
-//!   process presents to the display ([`surface_texture`]); each kind says whether it takes
-//!   storage: usage 0 (Unknown), `ShaderWrite` (0x2) or `ShaderAtomic` (0x20).
-//! - **Two formats over one plane.** Each time a guest surface texture is made over a plane while
-//!   one of another format is live over it, by the pair of formats, with the most bytes of such a
-//!   texture; and each write noted through a texture of one of them while one of the other is
-//!   live ([`shape_written`]).
-//! - **Views refused over a plain shape.** Each texture over a plain shape (no texture over its
-//!   plane takes storage) in a format that is neither the shape's nor its sRGB sibling, by the
-//!   pair ([`plain_view_refused`]).
 //! - **Render passes over a video plane.** Each render pass the decoder began that takes a view of
 //!   a video plane image (a plane shape of a video cache's surface, its exported planes) as an
 //!   attachment, by its shape ([`plane_pass`]): one plane alone, the two planes of one picture
@@ -168,17 +156,13 @@
 //! bytes in place, and its bytes ([`SURFACE_PLANE_COPIES_CODE`]). A texture over a device
 //! cache's buffer, in a block of rt's own, is not counted: rt copies one only where its rows or
 //! place are off the device's linear lines, which the cache lays its planes on
-//! (`crate::gpu::resource`). Two more are degradation codes too, so a boot shows whether a view
-//! of a plane's texture ever asks a format the plane's image may not hold: each view made of a
-//! guest surface texture, or of a view of one, by the view's pixel format, and each one rt
-//! refused, by its format ([`plane_view`]); and each guest surface texture made whose declared
-//! usage has `PixelFormatView` (0x10) ([`PLANE_PIXEL_FORMAT_VIEW_CODE`]).
+//! (`crate::gpu::resource`).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 use metal2vulkan_runtime as rt;
@@ -245,13 +229,6 @@ pub struct Made {
     call: Call,
     /// Its image is a surface's shape image.
     surface: bool,
-    format: u32,
-    width: u32,
-    height: u32,
-    /// Its storage mode, the resource options' bits 4 to 7.
-    storage: u64,
-    /// The usage its descriptor asked; a view's, its texture's.
-    usage: u64,
     /// Where it is a tiled texture, its first level in it, 0; a view's of one, the view's first
     /// level in that texture; `None` for any other ([`Made::tiled_level`]).
     tiled_level: Option<u32>,
@@ -263,9 +240,7 @@ pub struct Made {
     /// one among them.
     in_buffer: Option<InBuffer>,
     /// A guest surface texture's plane ([`surface_texture`]).
-    on_plane: OnceLock<OnPlane>,
-    /// It is a view of a guest surface texture, or of a view of one ([`plane_view`]).
-    of_plane: AtomicBool,
+    on_plane: OnceLock<Plane>,
 }
 
 /// The texture of a descriptor, before it is made: what [`Made`] takes of it.
@@ -313,42 +288,20 @@ impl std::fmt::Display for InBuffer {
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 impl Made {
-    /// A texture made by `call` (not a view nor over a buffer) of `shape`.
-    pub fn new(call: Call, shape: &Shape) -> Arc<Made> {
+    /// A texture made by `call`, not a view nor over a buffer.
+    pub fn new(call: Call) -> Arc<Made> {
         let id = NEXT.fetch_add(1, Relaxed);
-        Made::of(
-            id,
-            Image::Own(id),
-            call,
-            call == Call::SurfaceImage,
-            shape,
-            (None, None, None),
-        )
+        let surface = call == Call::SurfaceImage;
+        Made::of(id, Image::Own(id), call, surface, (None, None, None))
     }
 
-    /// A view of `of`'s image, in `format`, from its level `level`.
-    pub fn view(of: &Made, format: u32, level: u32) -> Arc<Made> {
+    /// A view of `of`'s image, from its level `level`.
+    pub fn view(of: &Made, level: u32) -> Arc<Made> {
         let id = NEXT.fetch_add(1, Relaxed);
-        let shape = Shape {
-            format,
-            width: of.width >> level.min(31),
-            height: of.height >> level.min(31),
-            storage: of.storage,
-            usage: of.usage,
-        };
-        let mut made = Made::of(
-            id,
-            of.image,
-            Call::View,
-            of.surface,
-            &shape,
-            (None, of.block, None),
-        );
+        let on = (None, of.block, None);
+        let mut made = Made::of(id, of.image, Call::View, of.surface, on);
         if let Some(view) = Arc::get_mut(&mut made) {
             view.tiled_level = of.tiled_level.map(|first| first.saturating_add(level));
-        }
-        if of.of_a_plane() {
-            made.of_plane.store(true, Relaxed);
         }
         made
     }
@@ -365,11 +318,6 @@ impl Made {
         self.block
     }
 
-    /// Whether it is a guest surface texture, or a view of one ([`plane_view`]).
-    fn of_a_plane(&self) -> bool {
-        self.on_plane.get().is_some() || self.of_plane.load(Relaxed)
-    }
-
     /// A texture of `shape` over `buffer`'s bytes where `in_buffer` places it: with what rt
     /// copies of it where the buffer's block was imported ([`imported`]).
     pub fn over_buffer(buffer: &rt::Buffer, shape: &Shape, in_buffer: InBuffer) -> Arc<Made> {
@@ -379,15 +327,8 @@ impl Made {
             offset: buffer.offset(),
         };
         let over = Over::of(buffer, shape, in_buffer.offset, in_buffer.bytes_per_row);
-        let block = Some(buffer.block());
-        Made::of(
-            id,
-            image,
-            Call::OverBuffer,
-            false,
-            shape,
-            (over, block, Some(in_buffer)),
-        )
+        let on = (over, Some(buffer.block()), Some(in_buffer));
+        Made::of(id, image, Call::OverBuffer, false, on)
     }
 
     /// Where it lies in the buffer it was made over, as its make gave it: `None` but for a
@@ -401,7 +342,6 @@ impl Made {
         image: Image,
         call: Call,
         surface: bool,
-        shape: &Shape,
         (over, block, in_buffer): (Option<Over>, Option<rt::BlockId>, Option<InBuffer>),
     ) -> Arc<Made> {
         Arc::new(Made {
@@ -409,33 +349,22 @@ impl Made {
             image,
             call,
             surface,
-            format: shape.format,
-            width: shape.width,
-            height: shape.height,
-            storage: shape.storage,
-            usage: shape.usage,
             tiled_level: (call == Call::Tiled).then_some(0),
             over,
             block,
             in_buffer,
             on_plane: OnceLock::new(),
-            of_plane: AtomicBool::new(false),
         })
-    }
-
-    /// How it was made, a view of a surface's image named as one.
-    fn call_name(&self) -> &'static str {
-        match (self.call, self.surface) {
-            (Call::View, true) => "surface-view",
-            (call, _) => call.name(),
-        }
     }
 
     /// How it was made, as the boot diagnostics' lines name it: `ordinary`, `surface-image`,
     /// `view`, `surface-view` (a view of a surface's shape image, as a guest surface texture is),
     /// `over-buffer`, `tiled`, `in-heap` or `drawable` (over a window swapchain's image).
     pub fn made_as(&self) -> &'static str {
-        self.call_name()
+        match (self.call, self.surface) {
+            (Call::View, true) => "surface-view",
+            (call, _) => call.name(),
+        }
     }
 
     /// What it and `other`, two textures one call names (a copy's ends), share, as structure
@@ -444,7 +373,6 @@ impl Made {
     /// `one buffer` (two textures over one buffer's bytes, or views of them); `one surface plane`
     /// (two guest surface textures over one IOSurface plane, of two images); else `no image`.
     pub fn shared_with(&self, other: &Made) -> &'static str {
-        let plane = |m: &Made| m.on_plane.get().map(|on| on.plane);
         if self.id == other.id {
             "one texture"
         } else if self.image == other.image {
@@ -452,7 +380,7 @@ impl Made {
                 Image::Own(_) => "one image",
                 Image::Buffer { .. } => "one buffer",
             }
-        } else if plane(self).is_some() && plane(self) == plane(other) {
+        } else if self.on_plane.get().is_some() && self.on_plane.get() == other.on_plane.get() {
             "one surface plane"
         } else {
             "no image"
@@ -460,226 +388,20 @@ impl Made {
     }
 }
 
-impl Drop for Made {
-    /// A guest surface texture leaves its plane's live ones.
-    fn drop(&mut self) {
-        let Some(on) = self.on_plane.get() else {
-            return;
-        };
-        let mut planes = PLANES.lock();
-        let Some(p) = planes.get_mut(&on.plane) else {
-            return;
-        };
-        if on.storage {
-            p.storage = p.storage.saturating_sub(1);
-        }
-        if let Some(n) = p.formats.get_mut(&self.format) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                p.formats.remove(&self.format);
-            }
-        }
-        if p.formats.is_empty() {
-            planes.remove(&on.plane);
-        }
-    }
-}
-
 // ----- Guest surface textures.
-
-/// The usages that take storage on a shape's image, beside usage 0 (Unknown): `ShaderWrite`
-/// and `ShaderAtomic`.
-const STORAGE_USAGES: u64 = 0x2 | 0x20;
 
 /// A surface's plane: the block of its device cache, else its buffer's object id with the top
 /// bit set; and the plane's index.
 type Plane = (u64, u32);
 
-/// A guest surface texture's plane, and whether it takes storage.
-#[derive(Clone, Copy)]
-struct OnPlane {
-    plane: Plane,
-    storage: bool,
-}
-
-/// A plane's live guest textures: how many take storage, and how many there are of each format.
-#[derive(Default)]
-struct PlaneLive {
-    storage: u64,
-    formats: BTreeMap<u32, u64>,
-}
-
-/// The planes with live guest textures.
-static PLANES: Mutex<BTreeMap<Plane, PlaneLive>> = Mutex::new(BTreeMap::new());
-
-/// Two formats live over one plane at once: the meetings, the most bytes of a texture at one, and
-/// the writes through a texture of one while one of the other was live.
-#[derive(Default)]
-struct PairTotals {
-    met: u64,
-    bytes_most: u64,
-    writes: u64,
-}
-
-/// Two formats over one plane, the lesser first, with their totals.
-static PAIRS: Mutex<BTreeMap<(u32, u32), PairTotals>> = Mutex::new(BTreeMap::new());
-
-/// A kind of guest surface texture, the key of their totals.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct SurfaceKind {
-    context: u32,
-    usage: u64,
-    form: &'static str,
-    made: bool,
-}
-
-/// The guest surface textures made or refused, by kind.
-static SURFACES: Mutex<BTreeMap<SurfaceKind, u64>> = Mutex::new(BTreeMap::new());
-
-/// The views refused over a plain shape, by (shape's format, view's format).
-static PLAIN_REFUSED: Mutex<BTreeMap<(u64, u64), u64>> = Mutex::new(BTreeMap::new());
-
-/// Whether a texture of declared `usage` takes storage on a shape's image.
-fn takes_storage(usage: u64) -> bool {
-    usage == 0 || usage & STORAGE_USAGES != 0
-}
-
-/// The texture the decoder made of a guest surface texture, for [`shape_written`]: where it is
-/// one of the rt platform's.
-#[derive(Clone)]
-pub struct Token(Arc<Made>);
-
-impl std::fmt::Debug for Token {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Token({})", self.0.id)
-    }
-}
-
-/// [`Token`] of `texture`, where it is one of the rt platform's.
-pub fn token<T: 'static>(texture: &T) -> Option<Token> {
+/// The decoder made `texture` a guest surface texture over plane `plane` of a surface
+/// ([`Made::shared_with`], [`SURFACE_PLANE_COPIES_CODE`]): noted where it is one of the rt
+/// platform's.
+pub fn surface_texture<T: 'static>(texture: &T, plane: (u64, u32)) {
     let any: &dyn std::any::Any = texture;
-    let t = any.downcast_ref::<RtObj<RtTexture>>()?;
-    Some(Token(Arc::clone(t.made())))
-}
-
-/// Counts a guest surface texture the decoder made (`texture`) or was refused (`None`) for
-/// context `context` over plane `plane` of a surface (the block of its device cache, else its
-/// buffer's object id with the top bit set, and the plane's index), of the `usage` the guest
-/// declared and `bytes` bytes, made as `form` says (a view of a shape's image, or over the
-/// buffer and why). Where it is one of the rt platform's, notes its plane, whose live textures it
-/// is one of until it is let go, and counts each other format live over it ([`PairTotals`]).
-pub fn surface_texture<T: 'static>(
-    texture: Option<&T>,
-    context: u32,
-    plane: (u64, u32),
-    (usage, bytes): (u64, u64),
-    form: &'static str,
-) {
-    *SURFACES
-        .lock()
-        .entry(SurfaceKind {
-            context,
-            usage,
-            form,
-            made: texture.is_some(),
-        })
-        .or_insert(0) += 1;
-    if let Some(Token(made)) = texture.and_then(token) {
-        on_plane(&made, plane, usage, bytes);
-        if usage & PIXEL_FORMAT_VIEW != 0 {
-            crate::answer::count_measure(PLANE_PIXEL_FORMAT_VIEW_CODE);
-        }
+    if let Some(t) = any.downcast_ref::<RtObj<RtTexture>>() {
+        let _ = t.made().on_plane.set(plane);
     }
-}
-
-/// `MTLTextureUsagePixelFormatView`.
-const PIXEL_FORMAT_VIEW: u64 = 0x10;
-
-/// The code of the guest surface textures made whose declared usage has `PixelFormatView`.
-pub const PLANE_PIXEL_FORMAT_VIEW_CODE: &str = "rt-plane-textures-pixel-format-view";
-
-/// The family of the codes of the views made of a guest surface texture, or of a view of one,
-/// by the view's pixel format: `rt-plane-views-format-<raw>`.
-pub const PLANE_VIEWS_CODE: &str = "rt-plane-views-format";
-
-/// As [`PLANE_VIEWS_CODE`], of the views rt refused: `rt-plane-views-refused-format-<raw>`.
-pub const PLANE_VIEWS_REFUSED_CODE: &str = "rt-plane-views-refused-format";
-
-/// A view in pixel format `format` of `of` was made (`made`), or rt refused it: counted by the
-/// format where `of` is a guest surface texture or a view of one ([`PLANE_VIEWS_CODE`],
-/// [`PLANE_VIEWS_REFUSED_CODE`]).
-pub fn plane_view(of: &Made, format: u32, made: bool) {
-    if !of.of_a_plane() {
-        return;
-    }
-    if made {
-        crate::answer::count_measure(format_code(PLANE_VIEWS_CODE, format));
-    } else {
-        crate::answer::count_kind(format_code(PLANE_VIEWS_REFUSED_CODE, format));
-    }
-}
-
-/// The code `<family>-<format>`, made once a pair and kept for the process (the counts keep
-/// codes as `&'static str`).
-fn format_code(family: &'static str, format: u32) -> &'static str {
-    static CODES: Mutex<BTreeMap<(&'static str, u32), &'static str>> = Mutex::new(BTreeMap::new());
-    let mut codes = CODES.lock();
-    codes
-        .entry((family, format))
-        .or_insert_with(|| Box::leak(format!("{family}-{format}").into_boxed_str()))
-}
-
-/// Notes `made`'s plane `plane`, of declared `usage` and `bytes`, once.
-fn on_plane(made: &Made, plane: Plane, usage: u64, bytes: u64) {
-    let storage = takes_storage(usage);
-    if made.on_plane.set(OnPlane { plane, storage }).is_err() {
-        return;
-    }
-    let mut planes = PLANES.lock();
-    let p = planes.entry(plane).or_default();
-    let others: Vec<u32> = (p.formats.keys().copied())
-        .filter(|&f| f != made.format)
-        .collect();
-    *p.formats.entry(made.format).or_insert(0) += 1;
-    if storage {
-        p.storage += 1;
-    }
-    drop(planes);
-    let mut pairs = PAIRS.lock();
-    for other in others {
-        let pair = pairs.entry(pair_of(made.format, other)).or_default();
-        pair.met += 1;
-        pair.bytes_most = pair.bytes_most.max(bytes);
-    }
-}
-
-/// `a` and `b`, the lesser first.
-fn pair_of(a: u32, b: u32) -> (u32, u32) {
-    (a.min(b), a.max(b))
-}
-
-/// The decoder noted a write through the guest surface texture `token` is: counted for each
-/// other format live over its plane.
-pub fn shape_written(token: &Token) {
-    let made = &token.0;
-    let Some(on) = made.on_plane.get() else {
-        return;
-    };
-    let others: Vec<u32> = match PLANES.lock().get(&on.plane) {
-        Some(p) => (p.formats.keys().copied())
-            .filter(|&f| f != made.format)
-            .collect(),
-        None => return,
-    };
-    let mut pairs = PAIRS.lock();
-    for other in others {
-        pairs.entry(pair_of(made.format, other)).or_default().writes += 1;
-    }
-}
-
-/// Counts a view in `view`'s format of a plain shape of `shape`'s format, which rt refuses.
-pub fn plain_view_refused(shape: u64, view: u64) {
-    *PLAIN_REFUSED.lock().entry((shape, view)).or_insert(0) += 1;
 }
 
 // ----- Where a block was imported.
@@ -2520,43 +2242,6 @@ pub fn write() {
         );
     }
     drop(kept);
-    let mut surfaces: BTreeMap<(&str, u64, &str, bool), u64> = BTreeMap::new();
-    for (kind, n) in SURFACES.lock().iter() {
-        let process = if presenters.contains(&kind.context) {
-            "compositor"
-        } else {
-            "app"
-        };
-        *surfaces
-            .entry((process, kind.usage, kind.form, kind.made))
-            .or_insert(0) += n;
-    }
-    for ((process, usage, form, made), n) in &surfaces {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag surface-texture: {process}: usage {usage:#x} ({}) {form}{}: {n}",
-            if takes_storage(*usage) {
-                "takes storage"
-            } else {
-                "plain"
-            },
-            if *made { "" } else { " refused" },
-        );
-    }
-    for ((a, b), t) in PAIRS.lock().iter() {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag plane-formats: {a} and {b}: met {}, most bytes {}, writes while \
-             both live {}",
-            t.met, t.bytes_most, t.writes
-        );
-    }
-    for ((shape, view), n) in PLAIN_REFUSED.lock().iter() {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag plain-view-refused: shape format {shape}, view format {view}: {n}"
-        );
-    }
     for ((formats, samples), (n, answer)) in IMAGEBLOCKS.lock().iter() {
         let _ = writeln!(
             out,
@@ -3003,96 +2688,16 @@ mod tests {
         );
     }
 
-    /// A guest surface texture is one of its plane's live textures, and of those that take storage
-    /// where its usage is 0, `ShaderWrite` or `ShaderAtomic`, until it is let go; a texture of
-    /// another format made, or written, while it is live counts the pair.
-    #[test]
-    fn a_plane_counts_its_live_textures_and_formats() {
-        let shape = |format, usage| Shape {
-            format,
-            width: 4,
-            height: 4,
-            storage: 2,
-            usage,
-        };
-        let plane = (0x5a5a_0000, 1);
-        let plain = Made::new(Call::View, &shape(80, 0x5));
-        on_plane(&plain, plane, 0x5, 64);
-        let other = Made::new(Call::View, &shape(53, 0));
-        on_plane(&other, plane, 0, 128);
-        shape_written(&Token(Arc::clone(&other)));
-        drop(other);
-        shape_written(&Token(Arc::clone(&plain)));
-        let pairs = PAIRS.lock();
-        let pair = pairs.get(&(53, 80)).expect("the pair is counted");
-        assert_eq!((pair.met, pair.bytes_most, pair.writes), (1, 128, 1));
-        drop(pairs);
-    }
-
-    /// A view of a guest surface texture, or of a view of one, is counted by its format, made or
-    /// refused; a view of any other texture is not. A surface texture made with `PixelFormatView`
-    /// usage is counted; one without, or refused, is not.
-    #[test]
-    fn plane_views_count_by_format() {
-        let counted = |code: &str| {
-            (crate::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
-        let shape = Shape {
-            format: 80,
-            width: 4,
-            height: 4,
-            storage: 2,
-            usage: 0x11,
-        };
-        let plane = Made::new(Call::View, &shape);
-        on_plane(&plane, (0x5b5b_0000, 0), 0x11, 64);
-        let view = Made::view(&plane, 81, 0);
-        let plain = Made::new(Call::Plain, &shape);
-        let (made, refused) = (
-            "rt-plane-views-format-81",
-            "rt-plane-views-refused-format-71",
-        );
-        let before = (counted(made), counted(refused));
-        plane_view(&plane, 81, true);
-        plane_view(&view, 71, false);
-        plane_view(&plain, 81, true);
-        plane_view(&Made::view(&plain, 71, 0), 71, false);
-        assert_eq!(
-            (counted(made), counted(refused)),
-            (before.0 + 1, before.1 + 1)
-        );
-        assert_eq!(format_code(PLANE_VIEWS_CODE, 81), made);
-
-        let before = counted(PLANE_PIXEL_FORMAT_VIEW_CODE);
-        surface_texture::<()>(
-            None,
-            7,
-            (0x5c5c_0000, 0),
-            (0x11, 64),
-            "over-buffer: no cache",
-        );
-        assert_eq!(counted(PLANE_PIXEL_FORMAT_VIEW_CODE), before);
-    }
-
     /// Two textures one call names say what they share, by their makes: one texture, one image (a
     /// texture and a view of it, two views of one texture), one buffer (by its block and its place
     /// in the block, not its address), one surface plane, or no image; and each says how it was
     /// made.
     #[test]
     fn two_textures_say_what_they_share() {
-        let shape = Shape {
-            format: 80,
-            width: 8,
-            height: 8,
-            storage: 2,
-            usage: 0x5,
-        };
-        let texture = Made::new(Call::Plain, &shape);
-        let view = Made::view(&texture, 81, 1);
-        let other_view = Made::view(&texture, 80, 0);
-        let apart = Made::new(Call::Plain, &shape);
+        let texture = Made::new(Call::Plain);
+        let view = Made::view(&texture, 1);
+        let other_view = Made::view(&texture, 0);
+        let apart = Made::new(Call::Plain);
         assert_eq!(texture.shared_with(&texture), "one texture");
         assert_eq!(texture.shared_with(&view), "one image");
         assert_eq!(view.shared_with(&other_view), "one image");
@@ -3100,25 +2705,22 @@ mod tests {
         let over_at = |block, offset| {
             let id = NEXT.fetch_add(1, Relaxed);
             let image = Image::Buffer { block, offset };
-            Made::of(
-                id,
-                image,
-                Call::OverBuffer,
-                false,
-                &shape,
-                (None, None, None),
-            )
+            Made::of(id, image, Call::OverBuffer, false, (None, None, None))
         };
         let over = || over_at(7, 0x4000);
         assert_eq!(over().shared_with(&over()), "one buffer");
         assert_eq!(over().shared_with(&over_at(7, 0x8000)), "no image");
         assert_eq!(over().shared_with(&over_at(8, 0x4000)), "no image");
-        let (s, t) = (Made::new(Call::View, &shape), Made::new(Call::View, &shape));
-        on_plane(&s, (0x5d5d_0000, 0), 0x5, 64);
-        on_plane(&t, (0x5d5d_0000, 0), 0x5, 64);
+        let on_plane = |plane| {
+            let made = Made::new(Call::View);
+            made.on_plane.set(plane).expect("its first plane");
+            made
+        };
+        let (s, t) = (on_plane((0x5d5d_0000, 0)), on_plane((0x5d5d_0000, 0)));
         assert_eq!(s.shared_with(&t), "one surface plane");
+        assert_eq!(s.shared_with(&on_plane((0x5d5d_0000, 1))), "no image");
         assert_eq!(s.shared_with(&apart), "no image");
-        let drawable = Made::new(Call::Drawable, &shape);
+        let drawable = Made::new(Call::Drawable);
         let made_as = [&texture, &view, &over(), &drawable].map(|m| m.made_as());
         assert_eq!(made_as, ["ordinary", "view", "over-buffer", "drawable"]);
     }

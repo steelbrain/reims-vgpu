@@ -862,10 +862,6 @@ pub(crate) struct ShapeUse {
     pub(crate) block: u64,
     pub(crate) writes: bool,
     pub(crate) reference: ShapeRef,
-    /// The rt platform's boot diagnostics' note of the texture, which a write noted through it
-    /// counts against the other formats live over its plane
-    /// (`reims_vgpu_vulkan::rt_platform::diag::shape_written`).
-    pub(crate) diag: Option<reims_vgpu_vulkan::rt_platform::diag::Token>,
     /// The plane of its cache's surface whose image the shape is, where it is a plane shape (a
     /// video cache's, [`super::exported`]): the rt platform's boot diagnostics count the render
     /// passes that take a view of one as an attachment
@@ -880,7 +876,6 @@ impl ShapeUse {
             block: self.block,
             writes: self.writes,
             reference: self.reference.clone_ref(),
-            diag: self.diag.clone(),
             video_plane: self.video_plane,
         }
     }
