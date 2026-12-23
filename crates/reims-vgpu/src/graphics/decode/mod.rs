@@ -1561,9 +1561,42 @@ struct SurfaceNames {
     /// process's, or an older one's) to name the surface. A present names its
     /// surface by that id and shows the latest.
     by_surface: HashMap<u32, Vec<u64>>,
+    /// The surface each of those textures names, by the texture's id: a texture's destroy, of
+    /// any texture, finds here whether it named one.
+    named: HashMap<u64, u32>,
     /// Where in the region each of those textures' copy keeps its
     /// [`RgfxSurfaceWriters`], by the texture's id, where its message gave one.
     writers: HashMap<u64, u64>,
+}
+
+impl SurfaceNames {
+    /// Texture `obj_id`, which names no surface ([`Self::forget`]), names IOSurface
+    /// `iosurface_id` from now, the latest of its textures, its copy's writers at `writers` in
+    /// the region where its message gave them.
+    fn name(&mut self, obj_id: u64, iosurface_id: u32, writers: Option<u64>) {
+        self.by_surface
+            .entry(iosurface_id)
+            .or_default()
+            .push(obj_id);
+        self.named.insert(obj_id, iosurface_id);
+        if let Some(at) = writers {
+            self.writers.insert(obj_id, at);
+        }
+    }
+
+    /// Texture `obj_id` names no surface from now.
+    fn forget(&mut self, obj_id: u64) {
+        let Some(surface) = self.named.remove(&obj_id) else {
+            return;
+        };
+        self.writers.remove(&obj_id);
+        if let Some(textures) = self.by_surface.get_mut(&surface) {
+            textures.retain(|t| *t != obj_id);
+            if textures.is_empty() {
+                self.by_surface.remove(&surface);
+            }
+        }
+    }
 }
 
 /// The views of guest RAM a decoder's shared state makes, as VideoToolbox's paravirtual decoders
@@ -4966,12 +4999,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Forgets texture `obj_id` as a name of the surfaces it lies over.
     fn forget_surface_texture(&self, obj_id: u64) {
-        let mut names = self.shared.surfaces.lock();
-        names.by_surface.retain(|_, textures| {
-            textures.retain(|t| *t != obj_id);
-            !textures.is_empty()
-        });
-        names.writers.remove(&obj_id);
+        self.shared.surfaces.lock().forget(obj_id);
     }
 
     /// Forgets the surface names of context `context`'s textures: at its close, so a later object
@@ -4979,6 +5007,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     fn forget_context_surfaces(&self, context: u32) {
         let ours = |t: &u64| context_of(*t) == context;
         let mut names = self.shared.surfaces.lock();
+        names.named.retain(|t, _| !ours(t));
         names.writers.retain(|t, _| !ours(t));
         names.by_surface.retain(|_, textures| {
             textures.retain(|t| !ours(t));
@@ -6393,15 +6422,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         entry.shown_view = (m.plane == 0).then(Arc::default);
                         self.store(m.obj_id, entry);
                         if m.plane == 0 {
-                            let mut names = self.shared.surfaces.lock();
-                            names
-                                .by_surface
-                                .entry(m.iosurface_id)
-                                .or_default()
-                                .push(m.obj_id);
-                            if let Some(at) = writers {
-                                names.writers.insert(m.obj_id, at);
-                            }
+                            (self.shared.surfaces.lock()).name(m.obj_id, m.iosurface_id, writers);
                         }
                         Ok(Ok(()))
                     }
@@ -9718,6 +9739,31 @@ fn stencil(s: &RgfxStencilDescriptor) -> StencilDesc {
 
 #[cfg(test)]
 mod tests {
+
+    /// A texture's destroy forgets its name of its surface and its copy's writers, and leaves the
+    /// surface's other textures, in the order made, and every other surface's; one that names no
+    /// surface changes nothing, and an id that names another surface now is that one's alone
+    #[test]
+    fn a_destroyed_texture_names_its_surface_no_longer() {
+        let mut names = super::SurfaceNames::default();
+        names.name(1, 0x40, Some(0x1000));
+        names.name(2, 0x40, None);
+        names.name(3, 0x40, None);
+        names.name(4, 0x41, Some(0x2000));
+        names.forget(9);
+        names.forget(2);
+        assert_eq!(names.by_surface[&0x40], [1, 3]);
+        assert_eq!(names.writers[&1], 0x1000);
+        names.forget(4);
+        assert!(!names.by_surface.contains_key(&0x41), "no texture left");
+        assert!(!names.writers.contains_key(&4));
+        names.forget(1);
+        names.name(1, 0x41, None);
+        assert_eq!(names.by_surface[&0x40], [3]);
+        names.forget(1);
+        names.forget(3);
+        assert!(names.by_surface.is_empty() && names.named.is_empty() && names.writers.is_empty());
+    }
 
     /// A pipeline's functions read each constant's value as its type's lanes read it,
     /// little-endian, before its bytes in order: a `uint` in hex, a `float` in decimal, a vector's
