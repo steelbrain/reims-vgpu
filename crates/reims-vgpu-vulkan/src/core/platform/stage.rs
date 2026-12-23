@@ -28,10 +28,10 @@
 //!   holder ([`Holding`]), and a dispatch's wait for its fill ([`held`]) runs inside it: a lane's
 //!   thread steps out of the lane's walks while it waits, so the lane's other buffers walk on.
 //!   Where none is installed, the wait is the wait alone.
-//! - **Cancels.** [`StageFills::cancel_all`] ends every fill running as cancelled, and cancels what
-//!   runs it, at once. [`StageFills::suspend`] does too, and ends every fill asked for as cancelled
-//!   until its [`StageFills::resume`]: a device's reset so waits for no fill, neither one a walk
-//!   that began before it waits for nor one a walk asks for while the reset waits for that walk.
+//! - **Cancels.** [`StageFills::suspend`] ends every fill running as cancelled, and cancels what
+//!   runs it, at once; it ends every fill asked for as cancelled too, until its
+//!   [`StageFills::resume`]: a device's reset so waits for no fill, neither one a walk that began
+//!   before it waits for nor one a walk asks for while the reset waits for that walk.
 //!   [`StageFills::close`] does it for good: a process's exit waits for no fill, and starts none.
 //!   Dropping the fills closes them.
 
@@ -337,14 +337,10 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
         fill
     }
 
-    /// Ends every fill running as cancelled, and cancels what runs each; returns at once.
-    pub fn cancel_all(&self) {
-        self.shared.cancel(|_| {});
-    }
-
-    /// [`Self::cancel_all`], and every fill asked for ends cancelled at once, starting none, until
-    /// [`Self::resume`]: a device's reset, which waits for its walks, waits for no fill. Suspends
-    /// nest: the fills start again once each has been resumed.
+    /// Ends every fill running as cancelled, and cancels what runs each; returns at once. Every fill
+    /// asked for ends cancelled at once too, starting none, until [`Self::resume`]: a device's reset,
+    /// which waits for its walks, waits for no fill. Suspends nest: the fills start again once each
+    /// has been resumed.
     pub fn suspend(&self) {
         self.shared.cancel(|state| {
             state.suspended = state.suspended.saturating_add(1);
@@ -358,7 +354,7 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
         state.suspended = state.suspended.saturating_sub(1);
     }
 
-    /// [`Self::cancel_all`], and every fill asked for from now on ends cancelled at once.
+    /// [`Self::suspend`], for good: every fill asked for from now on ends cancelled at once.
     pub fn close(&self) {
         self.shared.cancel(|state| state.closed = true);
     }
@@ -654,7 +650,8 @@ mod tests {
                 .spawn(move || fill.wait())
                 .unwrap()
         };
-        fills.cancel_all();
+        fills.suspend();
+        fills.resume();
         assert_eq!(waiter.join().unwrap(), FillEnd::Cancelled);
         assert_eq!(fake.cancels(), 1);
         // What ran it ends late, breached: nothing is kept.
@@ -729,7 +726,7 @@ mod tests {
         }));
         assert_eq!(fills.fill(1, Site::Dispatch).end(), Some(FillEnd::Failed));
         assert_eq!(fills.fill(1, Site::Dispatch).end(), Some(FillEnd::Failed));
-        fills.cancel_all();
+        fills.close();
         assert_eq!(cancels.load(Ordering::SeqCst), 0);
     }
 

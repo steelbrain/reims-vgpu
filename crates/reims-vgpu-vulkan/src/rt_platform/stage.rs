@@ -966,7 +966,7 @@ mod tests {
         ));
         let fill = fills.fill(2, Site::Dispatch);
         assert_eq!(fill.end(), None);
-        fills.cancel_all();
+        fills.close();
         assert_eq!(fill.end(), Some(FillEnd::Cancelled));
         assert_eq!(ended.recv_timeout(WAIT).unwrap(), HelperEnd::Cancelled);
         assert_eq!(fill.end(), Some(FillEnd::Cancelled));

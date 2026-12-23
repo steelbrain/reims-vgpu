@@ -636,11 +636,6 @@ pub fn run<R>(body: impl FnOnce() -> R) -> R {
     body()
 }
 
-/// An encoder command's arguments, read from its `Debug` text: its variant's fields, in order.
-pub fn cmd_args<T: std::fmt::Debug>(cmd: &T) -> Vec<Value> {
-    cmd_args_text(&debug_text(cmd))
-}
-
 /// `x`'s `Debug` text, its objects as their stream ids.
 fn debug_text<T: std::fmt::Debug + ?Sized>(x: &T) -> String {
     formatting(|| format!("{x:?}"))
@@ -661,7 +656,7 @@ fn parse_text(text: &str) -> Value {
     v
 }
 
-/// An encoder command's arguments from its `Debug` text.
+/// An encoder command's arguments, read from its `Debug` text: its variant's fields, in order.
 fn cmd_args_text(text: &str) -> Vec<Value> {
     cmd_args_of(parse_text(text))
 }
@@ -3721,16 +3716,17 @@ mod tests {
             One(u64),
             End,
         }
+        let args = |cmd: &Cmd| cmd_args_text(&debug_text(cmd));
         assert_eq!(
-            cmd_args(&Cmd::Draw {
+            args(&Cmd::Draw {
                 primitive_type: 3,
                 vertex_start: 0,
                 vertex_count: 6
             }),
             [Value::Uint(3), Value::Uint(0), Value::Uint(6)]
         );
-        assert_eq!(cmd_args(&Cmd::One(7)), [Value::Uint(7)]);
-        assert!(cmd_args(&Cmd::End).is_empty());
+        assert_eq!(args(&Cmd::One(7)), [Value::Uint(7)]);
+        assert!(args(&Cmd::End).is_empty());
     }
 
     /// A call record of `args`, as the stream writes it.

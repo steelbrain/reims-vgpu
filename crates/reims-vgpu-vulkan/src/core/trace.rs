@@ -202,25 +202,6 @@ pub fn event_at(at: u64, kind: &str, values: &[u64]) {
     write_line(&line);
 }
 
-/// Writes one event whose last value is text (a label: its spaces become `_`).
-pub fn event_text(kind: &str, values: &[u64], text: &str) {
-    if !on() {
-        return;
-    }
-    let mut line = String::with_capacity(96);
-    let _ = write!(line, "{} {} {kind}", now(), thread_number());
-    for v in values {
-        let _ = write!(line, " {v}");
-    }
-    line.push(' ');
-    line.extend(
-        text.chars()
-            .map(|c| if c.is_whitespace() { '_' } else { c }),
-    );
-    line.push('\n');
-    write_line(&line);
-}
-
 /// Appends `line` to the buffer, for the trace's thread to write.
 fn write_line(line: &str) {
     if let Some(writer) = writer() {
@@ -256,12 +237,11 @@ mod tests {
         set_clock(|| 7);
         assert!(!on());
         event("cmd", &[1, 2]);
-        event_text("cbcommit", &[1], "a label");
         assert_eq!(now(), 7);
     }
 
-    /// With a file, each event is a line, its thread's name written once before its first, a
-    /// text's spaces as `_`; a death's flush writes what the buffer held
+    /// With a file, each event is a line, its thread's name written once before its first, the
+    /// name's spaces as `_`; a death's flush writes what the buffer held
     #[test]
     fn a_line_per_event() {
         // nextest runs each test in a process of its own, where the file is this one
@@ -270,7 +250,6 @@ mod tests {
         set_clock(|| 7);
         assert!(on());
         event("imp", &[6, 0x4000, 64, 0x4000]);
-        event_text("cbcommit", &[1], "a label");
         event("impfree", &[0x4000]);
         flush_before_death();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -282,7 +261,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "7 1 thread 1 {name}\n7 1 imp 6 16384 64 16384\n7 1 cbcommit 1 a_label\n\
+                "7 1 thread 1 {name}\n7 1 imp 6 16384 64 16384\n\
                  7 1 impfree 16384\n"
             )
         );

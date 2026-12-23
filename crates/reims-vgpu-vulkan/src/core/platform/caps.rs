@@ -11,17 +11,11 @@ use crate::core::raise::{OnFault, RaiseResult};
 
 /// The sample counts core asks `supportsTextureSampleCount:` about, in order.
 pub const SAMPLE_COUNTS: [u64; 4] = [1, 2, 4, 8];
-/// The primitive types core asks `supportsPrimitiveType:` about: `0..10`, raw.
-pub const PRIMITIVE_TYPE_COUNT: u64 = 10;
 /// The families core asks `supportsFamily:` about, in order: `MTLGPUFamilyApple5` to
 /// `MTLGPUFamilyApple10`, then -1009, which no SDK family is.
 pub const FAMILIES: [i64; 7] = [1005, 1006, 1007, 1008, 1009, 1010, -1009];
 /// The modes core asks `supportsTextureWriteRoundingMode:` about, in order.
 pub const WRITE_ROUNDING_MODES: [i64; 2] = [1, 2];
-/// The storage mode of the heap-buffer size query: `MTLResourceStorageModePrivate`.
-pub const HEAP_QUERY_OPTIONS: u64 = 0x20;
-/// The pixel format of the linear-alignment query: `MTLPixelFormatBGRA8Unorm`.
-pub const LINEAR_ALIGNMENT_FORMAT: u64 = 80;
 
 /// Declares a struct with one `pub` field of `$ty` per property, named after its selector.
 macro_rules! caps_struct {
@@ -122,9 +116,10 @@ pub struct DeviceCaps {
     pub families: [RaiseResult<bool>; 7],
     /// `supportsTextureWriteRoundingMode:` of each of [`WRITE_ROUNDING_MODES`].
     pub write_rounding_modes: [RaiseResult<bool>; 2],
-    /// `heapBufferSizeAndAlignWithLength:options:` of (`vm_page_size`, [`HEAP_QUERY_OPTIONS`]).
+    /// `heapBufferSizeAndAlignWithLength:options:` of (`vm_page_size`, `0x20`),
+    /// `MTLResourceStorageModePrivate`.
     pub heap_buffer_page_private: RaiseResult<SizeAndAlign>,
-    /// `minimumLinearTextureAlignmentForPixelFormat:` of [`LINEAR_ALIGNMENT_FORMAT`].
+    /// `minimumLinearTextureAlignmentForPixelFormat:` of `MTLPixelFormatBGRA8Unorm` (80).
     pub min_linear_alignment_bgra8: RaiseResult<u64>,
 }
 
@@ -171,11 +166,6 @@ pub const fn feature_set_family(set: u64) -> Option<i64> {
 /// The `MTLCounterSamplingPoint`s [`IdentityCaps`] answers `supportsCounterSampling:` of, in order:
 /// at stage, draw, dispatch, tile and blit boundaries.
 pub const COUNTER_SAMPLING_POINTS: [u64; 5] = [0, 1, 2, 3, 4];
-
-/// The largest count `supportsVertexAmplificationCount:` and
-/// `supportsRasterizationRateMapWithLayerCount:` are asked about: each answer of
-/// [`IdentitySizes`] is the largest count up to it the query takes.
-pub const LARGEST_COUNT_ASKED: u64 = 16;
 
 /// Every `MTLPixelFormat` of the macOS 27 SDK but Invalid, in its order. [`IdentityCaps`] answers
 /// `sparseTileSizeWithTextureType:pixelFormat:sampleCount:sparsePageSize:` of each.

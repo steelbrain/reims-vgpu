@@ -281,11 +281,6 @@ impl Stream {
         true
     }
 
-    /// Whether the stream wrote the blob of `hash` already.
-    pub fn holds_blob(&self, hash: &Hash) -> bool {
-        self.blobs.contains(hash)
-    }
-
     /// Writes `call` as a call record, after the name records its names need; the record's
     /// length.
     pub fn call(&mut self, call: &Call) -> usize {
