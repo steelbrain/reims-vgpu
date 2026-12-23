@@ -3128,8 +3128,9 @@ struct Walk {
     alone: bool,
     /// It runs no compute encoder, or its pre-pass found every dispatch it runs made
     /// (`decode::prepass`, "Whether every dispatch is made"): its walk waits for no make, nor
-    /// for a stage's fill. False for one whose pre-pass runs on its lane ([`Walk::read_on_lane`]),
-    /// which the service thread never walks whatever this says.
+    /// for a stage's fill, so it may be dealt to two threads. False for one whose pre-pass runs on
+    /// its lane ([`Walk::read_on_lane`]), which the service thread never walks whatever this says,
+    /// and which its pre-pass says it of there.
     made: bool,
     /// Its pre-pass runs as its job starts, on its lane, not on the queue's service thread
     /// ([`GraphicsControl::begin_command_buffer`]): it computes, and the service thread would not
@@ -5835,7 +5836,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             _ => false,
         };
         let control = Arc::clone(self);
-        let read_on_lane = walk.read_on_lane;
+        let (made, read_on_lane) = (walk.made, walk.read_on_lane);
         let awaited = walk.awaited;
         // The trip's stamps (`trip`): the buffer's take and its begin here, on the queue's thread,
         // and its hand to the lane's.
@@ -5887,14 +5888,17 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 }
                 // One the service thread never walks has its dispatches read now, before its walk,
                 // through the views it walks with (those stored since its begin among them).
-                let prepass = match &begun {
-                    Ok(Ok(_)) if read_on_lane => control.hand_prepass(&decoder, &message).0,
-                    _ => prepass,
+                let (prepass, made) = match &begun {
+                    Ok(Ok(_)) if read_on_lane => control.hand_prepass(&decoder, &message),
+                    _ => (prepass, made),
                 };
                 // Its walk makes, at its first dispatch, the shapes no compile thread took.
                 decoder.make_at_first_dispatch(prepass.as_ref().map(Prepass::untaken));
                 let outcome = match begun {
-                    Ok(Ok(begun)) => {
+                    Ok(Ok(mut begun)) => {
+                        if !made {
+                            begun.walk_on_one_thread();
+                        }
                         refusing(|| decoder.finish_command_buffer(&control.device, &message, begun))
                     }
                     Ok(Err(e)) => Ok(Err(e)),

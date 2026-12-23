@@ -1026,7 +1026,8 @@ pub(crate) struct Begun<P: Platform> {
     ahead: Option<Vec<u64>>,
     /// It holds a compute encoder ([`Take::computes`]).
     computes: bool,
-    /// Its stream may be cut into chunks dealt to two threads ([`Take::may_deal`]).
+    /// Its stream may be cut into chunks dealt to two threads ([`Take::may_deal`],
+    /// [`Begun::walk_on_one_thread`]).
     may_deal: bool,
     /// The names of its work, which the platform keeps for the line of a lost device that loses
     /// it in flight ([`WorkNames`]), its walk noting the firsts of them.
@@ -1111,6 +1112,15 @@ impl<P: Platform> Begun<P> {
     /// It holds a compute encoder, whose dispatches its pre-pass reads ([`super::prepass`]).
     pub(crate) fn computes(&self) -> bool {
         self.computes
+    }
+
+    /// Its walk is dealt to no second thread: a dispatch of it runs a pipeline not made as its
+    /// pre-pass read it, which its walk may make, or wait minutes for a stage's fill for. A lane's
+    /// thread waits out of the lane's walks then ([`super::lane`]), and makes the shapes no
+    /// compile thread took ([`super::prepass`]); a helper would do neither, the lane's thread
+    /// waiting for its chunk meanwhile.
+    pub(crate) fn walk_on_one_thread(&mut self) {
+        self.may_deal = false;
     }
 
     /// Its `CB_SUBMITTED` at its take, where it asks for one, has no pending event wait,
@@ -1371,6 +1381,8 @@ struct Take {
     work: bool,
     /// How many render and blit encoders the stream holds ([`Self::may_deal`]).
     passes: usize,
+    /// How many of them are render encoders.
+    renders: usize,
     /// The stream holds a compute encoder, whose dispatches its pre-pass reads
     /// ([`super::prepass`]).
     computes: bool,
@@ -1392,12 +1404,13 @@ struct Take {
 
 impl Take {
     /// Whether [`deal`] may cut the stream, by what the take found in it: `deal` cuts no stream of
-    /// fewer encoders than [`DEAL_MIN_ENCODERS`], nor one with a compute or video encoder or an
-    /// event's signal or wait. So a buffer of one long pass, whose cut reads the header of its
-    /// every op only to find a single encoder, is not read again for it.
+    /// fewer encoders than it asks for ([`encoders_to_deal`]), nor one with a video encoder, an
+    /// event's signal or wait or a record of command predication. So a buffer of one long pass,
+    /// whose cut reads the header of its every op only to find a single encoder, is not read
+    /// again for it.
     fn may_deal(&self) -> bool {
-        self.passes >= DEAL_MIN_ENCODERS
-            && !(self.computes || self.video || self.signals || self.waits)
+        encoders_to_deal(self.passes, self.renders, self.computes)
+            && !(self.predicates || self.video || self.signals || self.waits)
     }
 }
 
@@ -1467,6 +1480,7 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
             RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => {
                 out.work = true;
                 out.passes += 1;
+                out.renders += usize::from(h.tag == RGFX_OP_ENCODER_BEGIN_RENDER);
             }
             RGFX_OP_COMPUTE_ENCODE_START_IF
             | RGFX_OP_COMPUTE_ENCODE_START_WHILE
@@ -5191,11 +5205,12 @@ const DEALT_BEHIND_WORK: usize = 2;
 /// Whether the op `tag` may lie in a chunk of a command buffer dealt to two threads at once
 /// ([`deal`]): one whose walk reads nothing the walk of another op of the buffer writes, but what
 /// is read again in the chunks' order as they are committed
-/// ([`GraphicsDecoder::commit_dealt`]). So do a render or blit encoder and its ops, an indirect
-/// command buffer's executions and optimization and a residency of resources (`useResource:`)
-/// among them. Not:
+/// ([`GraphicsDecoder::commit_dealt`]). So do a render, blit or compute encoder and its ops, an
+/// indirect command buffer's executions and optimization and a residency of resources
+/// (`useResource:`) among them. Not:
 /// - an event's signal or wait, whose value reaches the guest as the walk carries it out;
-/// - a compute or video encoder;
+/// - a video encoder;
+/// - a record of command predication, which says whether the encoders after it run;
 /// - a synchronize of a resource or a texture, which copies what the walk saw written before it,
 ///   in every chunk before its own ([`GraphicsDecoder::synchronize_surface`]);
 /// - a blit's copy of an indirect command buffer's commands or its reset of some, whose walk
@@ -5207,6 +5222,7 @@ fn lies_in_a_chunk(tag: u16) -> bool {
     match tag {
         RGFX_OP_ENCODER_BEGIN_RENDER
         | RGFX_OP_ENCODER_BEGIN_BLIT
+        | RGFX_OP_ENCODER_BEGIN_COMPUTE
         | RGFX_OP_ENCODER_END
         | RGFX_OP_SURFACE_USE
         | RGFX_OP_SUBMITTED
@@ -5219,18 +5235,37 @@ fn lies_in_a_chunk(tag: u16) -> bool {
         RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER
         | RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER
         | RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE
-        | RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE => false,
-        tag => matches!(op_group(tag), RGFX_OP_GROUP_RENDER | RGFX_OP_GROUP_BLIT),
+        | RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE
+        | RGFX_OP_COMPUTE_ENCODE_START_IF
+        | RGFX_OP_COMPUTE_ENCODE_START_WHILE
+        | RGFX_OP_COMPUTE_ENCODE_START_ELSE
+        | RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE => false,
+        tag => matches!(
+            op_group(tag),
+            RGFX_OP_GROUP_RENDER | RGFX_OP_GROUP_BLIT | RGFX_OP_GROUP_COMPUTE
+        ),
     }
+}
+
+/// Whether a command buffer of `passes` render and blit encoders, `renders` of them render
+/// encoders, and of compute encoders where `computes`, holds the encoders a deal asks for
+/// ([`deal`]): [`DEAL_MIN_ENCODERS`], and with a compute encoder as many render encoders, as a
+/// frame that computes between its passes holds. One of dispatches and blits is walked on one
+/// thread: a compute encoder's GPU time follows its grid and not its walk, so a second thread
+/// gains such a buffer little, and only a walk on one thread waits for the GPU between its parts
+/// ([`super::split`], "How far ahead of the GPU"), which keeps an ML burst's from holding up the
+/// other queues' work.
+fn encoders_to_deal(passes: usize, renders: usize, computes: bool) -> bool {
+    (if computes { renders } else { passes }) >= DEAL_MIN_ENCODERS
 }
 
 /// Where a command buffer's op stream `ops` is cut into chunks dealt to two threads at once
 /// ([`super::split`], "Two threads at once"): at the end of each encoder that another encoder
 /// follows ([`encoder_follows`]), that ends `chunk_bytes` of ops after the last cut or more (a
 /// `most`th of the stream, where that is more), into `most` chunks at most; where it holds
-/// [`DEAL_MIN_ENCODERS`] encoders and `min_bytes` of ops at least, each of them an op that may lie
-/// in a chunk ([`lies_in_a_chunk`]). So every chunk holds an encoder, and the platform cuts the
-/// buffer at each chunk's end, or keeps it whole only where it fails from an encoder in it on
+/// encoders enough ([`encoders_to_deal`]) and `min_bytes` of ops at least, each of them an op that
+/// may lie in a chunk ([`lies_in_a_chunk`]). So every chunk holds an encoder, and the platform cuts
+/// the buffer at each chunk's end, or keeps it whole only where it fails from an encoder in it on
 /// ([`PartCut`]). `None` otherwise, and for a stream that does not parse, which the walk then
 /// faults at. Reads each op's header; a stream shorter than `min_bytes` is not read.
 fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option<Vec<usize>> {
@@ -5238,7 +5273,8 @@ fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option
         return None;
     }
     let each = chunk_bytes.max(ops.len() / most);
-    let (mut at, mut encoders, mut from) = (0, 0, 0);
+    let (mut at, mut from) = (0, 0);
+    let (mut passes, mut renders, mut computes) = (0, 0, false);
     // Where the last encoder seen begins: a cut after it has no encoder after it.
     let mut last_begin = 0;
     let mut cuts = Vec::new();
@@ -5249,7 +5285,12 @@ fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option
         }
         match tag {
             RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => {
-                encoders += 1;
+                passes += 1;
+                renders += usize::from(tag == RGFX_OP_ENCODER_BEGIN_RENDER);
+                last_begin = at;
+            }
+            RGFX_OP_ENCODER_BEGIN_COMPUTE => {
+                computes = true;
                 last_begin = at;
             }
             RGFX_OP_ENCODER_END => {
@@ -5266,7 +5307,7 @@ fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option
     // The last chunk holds an encoder: a cut after the last one would leave it only the framing
     // ops after it, no work.
     cuts.retain(|&cut| cut <= last_begin);
-    (!cuts.is_empty() && encoders >= DEAL_MIN_ENCODERS).then_some(cuts)
+    (!cuts.is_empty() && encoders_to_deal(passes, renders, computes)).then_some(cuts)
 }
 
 /// Which of the `chunks` of a command buffer dealt to two threads at once the helper walks
@@ -16119,13 +16160,14 @@ mod tests {
     /// ends the least bytes of a chunk after the last cut, into the most chunks at most, where it
     /// holds 8 render or blit encoders and the least bytes at least, a queue barrier in them or
     /// not, an indirect command buffer's execution or optimization, or a residency of resources;
-    /// never where it holds an event's signal or wait, a compute or video encoder, a copy or a
-    /// reset of an indirect command buffer's commands, or a synchronize.
+    /// and where it holds a compute encoder among 8 render encoders. Never where it holds an
+    /// event's signal or wait, a video encoder, a record of command predication, a copy or a reset
+    /// of an indirect command buffer's commands, or a synchronize.
     ///
     /// A stream whose take says it may not be dealt ([`Take::may_deal`]), which the finish then
     /// does not read for a cut, is none a deal would cut; one a deal cuts may be.
     #[test]
-    fn deal_cuts_only_streams_of_render_and_blit_encoders() {
+    fn deal_cuts_only_streams_a_second_thread_may_walk() {
         use reims_vgpu_graphics::ops::blit::RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER;
         use reims_vgpu_graphics::ops::render::{
             RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
@@ -16195,7 +16237,40 @@ mod tests {
             op(RGFX_OP_ENCODER_END, &[]),
         ]
         .concat();
-        assert_eq!(deal(&with(compute), 0, 0, 64), None, "a compute encoder");
+        let computed = with(compute.clone());
+        assert_eq!(
+            deal(&computed, 0, 0, 64).map(|c| c.len()),
+            Some(8),
+            "a compute encoder"
+        );
+        let dispatches = [passes(7), blits.clone(), compute.clone()].concat();
+        assert_eq!(
+            deal(&dispatches, 0, 0, 64),
+            None,
+            "a compute encoder, and 7 render encoders"
+        );
+        let computes = (0..16).map(|_| compute.clone()).collect::<Vec<_>>();
+        assert_eq!(deal(&computes.concat(), 0, 0, 64), None, "compute alone");
+        let video = [
+            op(RGFX_OP_ENCODER_BEGIN_VIDEO, &[0; 16]),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        assert_eq!(deal(&with(video), 0, 0, 64), None, "a video encoder");
+        for tag in [
+            RGFX_OP_COMPUTE_ENCODE_START_IF,
+            RGFX_OP_COMPUTE_ENCODE_START_WHILE,
+            RGFX_OP_COMPUTE_ENCODE_START_ELSE,
+            RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE,
+        ] {
+            let predicated = [
+                op(RGFX_OP_ENCODER_BEGIN_COMPUTE, &[]),
+                op(tag, &[0; 24]),
+                op(RGFX_OP_ENCODER_END, &[]),
+            ]
+            .concat();
+            assert_eq!(deal(&with(predicated), 0, 0, 64), None, "{tag:#x}");
+        }
         assert_eq!(
             deal(&with(event_op(RGFX_OP_SIGNAL_EVENT, 7, 3)), 0, 0, 64),
             None,
@@ -16688,7 +16763,7 @@ mod tests {
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         assert_eq!(named(&p), (5, 402, (71, 81)), "a part an encoder");
 
-        // A chunk a pass, the helper's, the odd ones, walked first: the first render pipeline
+        // A chunk an encoder, the helper's, the odd ones, walked first: the first render pipeline
         // state set is the second chunk's, though this thread may set the third's first.
         let Split { p, mut dec, .. } = dealing();
         pipelines(&p, &mut dec);
@@ -16704,6 +16779,13 @@ mod tests {
             .count();
         assert!(helped > 0, "the helper walked chunks of it");
         assert_eq!(named(&p), (8, 403, (0, 81)), "dealt");
+
+        // With compute encoders among its passes, the first of theirs too.
+        passes.insert(1, compute(71));
+        passes.insert(2, compute(70));
+        let message = command_buffer_message(404, 44, &passes.concat());
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        assert_eq!(named(&p), (10, 404, (71, 81)), "dealt with dispatches");
     }
 
     /// A dealt buffer's chunks go to the two threads the longest first, each to the thread dealt

@@ -96,7 +96,8 @@
 //!   which only a pipeline not made can be refused for. Only such a buffer is walked on its
 //!   queue's service thread, which takes the queue's next messages once it is done
 //!   (`graphics.rs`'s `carry_out`); any other goes to its queue's lane, whose thread steps out of
-//!   the lane's walks while it waits (`decode::lane`).
+//!   the lane's walks while it waits (`decode::lane`). Nor is any other dealt to two threads
+//!   (`super::split`, "Two threads at once"), so its first dispatch is the lane's thread's.
 //! - **What a make ahead made**, in the compile's end line where that line is on
 //!   (`graphics::compile`, "The compile in flight"): the platform's key of the pipeline
 //!   ([`ComputePipeline::dispatch_variant`], as the platform's `Debug` writes it) and the shape it

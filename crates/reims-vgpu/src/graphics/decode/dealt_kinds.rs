@@ -10,6 +10,11 @@ use std::time::Duration;
 use reims_vgpu_graphics::ops::blit::{
     RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, RgfxBlitOpCopyTextureToBuffer,
 };
+use reims_vgpu_graphics::ops::compute::{
+    RGFX_OP_COMPUTE_DISPATCH_THREADS, RGFX_OP_COMPUTE_SET_BUFFERS,
+    RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeBufferBinding,
+    RgfxComputeOpDispatchThreads, RgfxComputeOpSetBuffers, RgfxComputeOpSetComputePipelineState,
+};
 use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
@@ -18,9 +23,10 @@ use reims_vgpu_graphics::ops::render::{
     RgfxOpUseResources, RgfxOpUseResourcesStages, RgfxResourceBinding,
 };
 use reims_vgpu_graphics::ops::{
-    RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_RENDER,
-    RGFX_OP_ENCODER_END, RGFX_RESOURCE_KIND_BUFFER, RgfxCommandBuffer, RgfxOpHeader,
-    RgfxRenderPassColorAttachment, RgfxRenderPassDesc,
+    RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_COMPUTE,
+    RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END, RGFX_RESOURCE_KIND_BUFFER,
+    RgfxCommandBuffer, RgfxComputePassDesc, RgfxOpHeader, RgfxRenderPassColorAttachment,
+    RgfxRenderPassDesc,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_CB_OK, RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_QUEUE_CREATE, RgfxMsgHeader, RgfxQueueCreate,
@@ -31,7 +37,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::icb::{
     IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _,
 };
-use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
 use reims_vgpu_vulkan::core::platform::values::{
     ColorAttachmentDesc, FullRenderPipelineDesc, IcbDesc, TextureDesc,
 };
@@ -50,6 +56,8 @@ const OUT: u64 = 4;
 const TARGET: u64 = 5;
 const DRAW: u64 = 6;
 const ICB: u64 = 7;
+const SEEDS: u64 = 8;
+const ADD: u64 = 9;
 
 /// The target's width and height.
 const SIDE: u64 = 64;
@@ -66,6 +74,8 @@ enum Kind {
     Residency,
     /// Its draw is a command of an indirect command buffer it executes.
     Commands,
+    /// A compute encoder before it writes its colour over the one before.
+    Dispatches,
 }
 
 /// One op: its header, then its body.
@@ -76,6 +86,45 @@ fn op(tag: u16, body: &[u8]) -> Vec<u8> {
         len: (size_of::<RgfxOpHeader>() + body.len()) as u32,
     };
     [header.as_bytes(), body].concat()
+}
+
+/// The compute encoder that writes pass `i`'s colour into the first place of [`COLOURS`]:
+/// `compute_add.metal`'s kernel adds 1 to each word of the seeds' `i`th.
+fn dispatch(i: u64) -> Vec<u8> {
+    let state = RgfxComputeOpSetComputePipelineState {
+        pipeline_obj_id: ADD,
+    };
+    let head = RgfxComputeOpSetBuffers {
+        location: 0,
+        length: 2,
+    };
+    let bound =
+        [(COLOURS, 0), (SEEDS, 16 * i)].map(|(buffer_obj_id, offset)| RgfxComputeBufferBinding {
+            buffer_obj_id,
+            offset,
+        });
+    let threads = RgfxComputeOpDispatchThreads {
+        grid_width: 4,
+        grid_height: 1,
+        grid_depth: 1,
+        threads_width: 4,
+        threads_height: 1,
+        threads_depth: 1,
+    };
+    [
+        op(
+            RGFX_OP_ENCODER_BEGIN_COMPUTE,
+            RgfxComputePassDesc::default().as_bytes(),
+        ),
+        op(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, state.as_bytes()),
+        op(
+            RGFX_OP_COMPUTE_SET_BUFFERS,
+            &[head.as_bytes(), bound.as_bytes()].concat(),
+        ),
+        op(RGFX_OP_COMPUTE_DISPATCH_THREADS, threads.as_bytes()),
+        op(RGFX_OP_ENCODER_END, &[]),
+    ]
+    .concat()
 }
 
 /// Pass `i`'s colour, RGBA8.
@@ -90,6 +139,12 @@ fn colour(i: u64) -> [u8; 4] {
 fn ops(kind: Kind) -> Vec<u8> {
     let mut ops = Vec::new();
     for i in 0..PASSES {
+        // Where the pass's colour lies in its buffer.
+        let mut colour_at = 16 * i;
+        if kind == Kind::Dispatches {
+            ops.extend(dispatch(i));
+            colour_at = 0;
+        }
         let pass = RgfxRenderPassDesc {
             color_count: 1,
             ..RgfxRenderPassDesc::default()
@@ -130,7 +185,7 @@ fn ops(kind: Kind) -> Vec<u8> {
                 op(RGFX_OP_RENDER_USE_RESOURCES_STAGES, &body)
             });
         }
-        for (buffer_obj_id, offset, index) in [(POSITIONS, 0, 0), (COLOURS, 16 * i, 1)] {
+        for (buffer_obj_id, offset, index) in [(POSITIONS, 0, 0), (COLOURS, colour_at, 1)] {
             let bind = RgfxOpSetVertexBuffer {
                 buffer_obj_id,
                 offset,
@@ -203,9 +258,16 @@ fn same_either_way(kind: Kind) {
         positions.extend([corner(left, -1.0), corner(1.0, -1.0), corner(left, 1.0)]);
         positions.extend([corner(left, 1.0), corner(1.0, -1.0), corner(1.0, 1.0)]);
     }
-    let colours: Vec<[f32; 4]> = (0..PASSES)
+    let mut colours: Vec<[f32; 4]> = (0..PASSES)
         .map(|i| colour(i).map(|c| f32::from(c) / 255.0))
         .collect();
+    // Each word of the colours less 1, which the kernel adds.
+    let seeds: Vec<u32> = (colours.as_flattened().iter())
+        .map(|c| c.to_bits().wrapping_sub(1))
+        .collect();
+    if kind == Kind::Dispatches {
+        colours.fill([0.0; 4]);
+    }
     let target = platform.texture_descriptor(&TextureDesc {
         width: SIDE,
         height: SIDE,
@@ -235,6 +297,14 @@ fn same_either_way(kind: Kind) {
         (TARGET, ObjHandle::Texture(target)),
         (DRAW, ObjHandle::RenderPipeline(draw.unwrap().unwrap())),
     ];
+    if kind == Kind::Dispatches {
+        let library = include_bytes!("../../../../../tests/shaders/compute_add.metallib");
+        let library = device.new_library(library).unwrap().unwrap().unwrap();
+        let add = library.new_function(on, "add_one").unwrap().unwrap();
+        let add = device.new_compute_pipeline_state_for_function(Some(&add));
+        handles.push((ADD, ObjHandle::ComputePipeline(add.unwrap().unwrap())));
+        handles.push((SEEDS, ObjHandle::Buffer(shared(seeds.as_bytes()))));
+    }
     if kind == Kind::Commands {
         let commands = IcbDesc {
             command_types: 1, // MTLIndirectCommandTypeDraw
@@ -356,4 +426,11 @@ fn on_vulkan_a_dealt_buffer_of_residencies_draws_as_on_one_thread() {
 #[test]
 fn on_vulkan_a_dealt_buffer_of_indirect_commands_draws_as_on_one_thread() {
     same_either_way(Kind::Commands);
+}
+
+/// Passes that each draw with what a compute encoder before it wrote, over what the last one read,
+/// draw the same on two threads.
+#[test]
+fn on_vulkan_a_dealt_buffer_of_dispatches_and_passes_draws_as_on_one_thread() {
+    same_either_way(Kind::Dispatches);
 }

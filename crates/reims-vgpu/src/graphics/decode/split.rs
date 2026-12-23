@@ -240,9 +240,10 @@
 //! present was answered two refreshes on (an RTX 3090 host, every driver listed, metal2vulkan
 //! pin 92; m3-max-30753, measured). So a buffer that may be cut, of
 //! [`DEAL_MIN_BYTES`](super::cmdbuf::DEAL_MIN_BYTES) of ops and
-//! [`DEAL_MIN_ENCODERS`](super::cmdbuf::DEAL_MIN_ENCODERS) at least, all of them render and
-//! blit encoders that hold no event, synchronize, or copy or reset of an indirect command buffer's
-//! commands (`cmdbuf.rs`'s `lies_in_a_chunk`), is cut at encoder ends into chunks of
+//! [`DEAL_MIN_ENCODERS`](super::cmdbuf::DEAL_MIN_ENCODERS) at least, all of them render, blit
+//! and compute encoders that hold no event, synchronize, command predication, or copy or reset of
+//! an indirect command buffer's commands (`cmdbuf.rs`'s `lies_in_a_chunk`), and with a compute
+//! encoder as many render encoders (`encoders_to_deal`), is cut at encoder ends into chunks of
 //! [`DEAL_CHUNK_BYTES`](super::cmdbuf::DEAL_CHUNK_BYTES) of ops or more (into two chunks, at the
 //! first encoder's end past half its ops, where its walk starts behind work its queue committed
 //! and not yet complete: "How many parts"), dealt to the lane's
@@ -276,7 +277,10 @@
 //! buffer's completion. None copies or resets an indirect command buffer's commands: an
 //! execution's walk reads what the CPU set of its commands (their pipeline states, and which of
 //! them name a refused object), which the walk of a copy or a reset before it changes. An
-//! execution's commands themselves the GPU reads as it runs, whichever part holds it. A walk
+//! execution's commands themselves the GPU reads as it runs, whichever part holds it. None
+//! dispatches a pipeline its pre-pass did not find made (`Begun::walk_on_one_thread`): the walk may
+//! wait for its make, or minutes for its stage's fill, which a lane's thread does out of the
+//! lane's walks and a helper would have it do inside one, waiting for the helper's chunk. A walk
 //! that faults or stops in a chunk answers as the first such chunk in their order does, as a
 //! whole walk that faults there after its parts: the parts committed before it ran, and nothing
 //! at or after it is committed. Where a part fails from one of its encoders on (a draw of
