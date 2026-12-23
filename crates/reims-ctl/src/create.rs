@@ -447,7 +447,7 @@ pub fn create_with(
         check_room(f, path, &dir)?;
     }
     // Asked before a download, and again as the disk is copied, after it.
-    drop(hold_source(&spec)?);
+    drop(hold_source(&spec, &mut |_| {})?);
     // Asked before the copy: where the list of VMs can't tell, the create stops here.
     let copy_of = copy_of_a_vm(&spec)?;
     let mut spec = spec;
@@ -541,8 +541,8 @@ pub fn create_with(
         foreign: foreign.as_ref(),
         cancel,
     };
-    let result =
-        hold_source(&spec).and_then(|_held| make_q35(&spec, graphics, &dir, &made, progress));
+    let result = hold_source(&spec, progress)
+        .and_then(|_held| make_q35(&spec, graphics, &dir, &made, progress));
     let result = result.map_err(|e| {
         // Stopped, it is no failure to report.
         if stops && cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1700,8 +1700,13 @@ pub fn stops(spec: &Spec, profile: Profile) -> bool {
 /// Holds the VM whose disk the spec's copied disk is ([`crate::hold`]), so that it does not start
 /// while its disk is copied; none for any other disk. Refused while a VM runs on the disk: QEMU
 /// holds a part of the image's tables, and the guest of its files, in memory, and a full copy
-/// takes minutes over what they write meanwhile, so the copy would be of no one moment.
-fn hold_source(spec: &Spec) -> Result<Option<crate::hold::Hold>> {
+/// takes minutes over what they write meanwhile, so the copy would be of no one moment. Refused
+/// too where a restore of a snapshot of the VM was cut off, which may have left the disk half
+/// restored. A suspended VM's disk is whole, as after a power cut: `progress` is told so.
+fn hold_source(
+    spec: &Spec,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Option<crate::hold::Hold>> {
     let Some(DiskSource::Existing {
         path,
         mode: ImportMode::Copy,
@@ -1729,9 +1734,17 @@ fn hold_source(spec: &Spec) -> Result<Option<crate::hold::Hold>> {
     let Some(name) = vm_with_disk(path)? else {
         return Ok(None);
     };
-    let held = crate::hold::with_disk(&Registry::load()?.open(&name)?, "copying its disk")?;
+    let vm = Registry::load()?.open(&name)?;
+    let held = crate::hold::with_disk(&vm, "copying its disk")?;
     // One started since it was looked at, before it was held.
     refuse(running()?)?;
+    crate::snapshot::refuse_cut_off(&vm)?;
+    if crate::suspend::saved(&vm) {
+        progress(&format!(
+            "{name} is suspended: the copy of its disk starts as after a power cut, without what \
+             was unsaved in {name}'s open apps"
+        ));
+    }
     Ok(Some(held))
 }
 
@@ -3795,8 +3808,9 @@ esac
         );
     }
 
-    /// A create does not copy the disk of a VM that runs, nor of one another command holds, and
-    /// makes nothing then; stopped, the VM is held while its disk is copied, and is free after.
+    /// A create does not copy the disk of a VM that runs, nor of one another command holds, nor of
+    /// one whose restore was cut off, and makes nothing then; stopped, the VM is held while its
+    /// disk is copied, and is free after. Of a suspended one, it says what its disk holds.
     #[test]
     fn a_disk_in_use_is_not_copied() {
         let env = crate::testenv::Env::new("create-in-use");
@@ -3838,8 +3852,25 @@ esac
         let e = create(spec(), linux, &mut |_| {}).unwrap_err().to_string();
         assert!(e.starts_with("mac is busy: another reims-ctl"), "{e}");
         drop(other);
-        let held = hold_source(&spec()).unwrap();
+        let snapshots = mac.dir.join(crate::snapshot::DIR);
+        std::fs::create_dir_all(&snapshots).unwrap();
+        let journal = snapshots.join(".restoring");
+        std::fs::write(
+            &journal,
+            "id = \"a\"\nname = \"before\"\nstep = \"apply\"\n",
+        )
+        .unwrap();
+        let e = create(spec(), linux, &mut |_| {}).unwrap_err().to_string();
+        assert!(
+            e.starts_with("mac: a restore of \"before\" was cut off"),
+            "{e}"
+        );
+        assert!(!made.exists());
+        std::fs::remove_file(&journal).unwrap();
+        let mut said = Vec::new();
+        let held = hold_source(&spec(), &mut |s| said.push(s.to_string())).unwrap();
         assert!(held.is_some());
+        assert!(said.is_empty(), "{said:?}");
         std::thread::scope(|s| {
             let e = s.spawn(|| crate::hold::of(&mac, "starting it").map(drop));
             let e = e.join().unwrap().unwrap_err().to_string();
@@ -3853,8 +3884,13 @@ esac
         ] {
             let mut spec = spec();
             spec.disk = Some(DiskSource::Existing { path, mode });
-            assert!(hold_source(&spec).unwrap().is_none());
+            assert!(hold_source(&spec, &mut |_| {}).unwrap().is_none());
         }
+        drop(held);
+        crate::suspend::suspended_on(&mac.dir, &[]);
+        drop(hold_source(&spec(), &mut |s| said.push(s.to_string())).unwrap());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("mac is suspended: "), "{said:?}");
     }
 
     #[test]
