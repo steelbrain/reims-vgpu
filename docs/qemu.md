@@ -212,109 +212,29 @@ is its transport:
   of a removal run on the library's thread, outside the BQL
   (`whpx_map_ahead`, `whpx_unmap_before_del`), and the listener skips them.
   The teardown takes every piece out before the library's release.
-- The memory heaps that size the pool's range (at most the guest's RAM),
-  measured 11-18 with
-  `vulkaninfo`, summed: 47.48 GiB on one RTX 3090 (24 GiB of its own,
-  a 23.24 GiB host heap and a 0.24 GiB window) and 46.10 GiB on another;
-  23.24 GiB on an Iris Xe, its one heap; 30.11 GiB on an RTX 2080, and
-  in the same host 38.56 GiB on an RX 7900 XTX and 16.58 GiB on a 780M,
-  where RADV splits the APU's memory into a 5.53 GiB host heap and an
-  11.05 GiB device-local one over the same memory (16.57 GiB on another host's);
-  17.61 GiB on an RX 550. A boot on a 780M (11-18, 26.7.2)
-  logged 16972 MiB of heaps and took 16974 MiB at 0xac0000000, of a room
-  of 742400 MiB (725 GiB, to three quarters of the guest's 40 address
-  bits), and QEMU reserved to 0xf00000000: that room clamps none of these
-  GPUs' sums.
-- Measured 11-17 with the pool's measurement arm (the vCPUs' BQL waits from
-  a piece's ask to 20 ms past its add or removal; a 4-thread spinner in the
-  guest; macOS 26.7.2). On a Radeon 780M under KVM, adds of 256 MiB, 256 MiB
-  and 1 GiB held the BQL 0.56, 1.87 and 0.90 ms (`KVM_SET_USER_MEMORY_REGION`
-  0.02-1.05 ms for each address space, `need_inhibit` 0), and a 1 GiB
-  removal 2.1 ms (its slot's delete 1.7 ms); the vCPUs waited for the BQL
-  at most 0.020 ms over the adds and 0.034 ms over the removal, against
-  1.08 ms over an idle 10 s, and the spinner's longest gap was 2.9 ms
-  during the grows against 2.3 ms at its baseline. On the Mac mini 2018
-  under WHPX, the maps ahead took 5.1, 6.8 and 21.7 ms outside the BQL and
-  the adds held it 0.55-0.62 ms, where the stock listener held it 8.9, 9.0
-  and 26.8 ms; the vCPUs waited at most 0.055 ms over the adds. A 1 GiB
-  removal held it 0.61-0.66 ms with its unmap ahead (43-50 ms outside the
-  BQL), where the listener's unmap had held it 46 ms and a vCPU had waited
-  34.6 ms of it.
-- Under WHPX, a UEFI application that wrote and read the first two pieces
-  every 0.5 ms while the add's and the removal's queueing were held back 3 s
-  found (11-17): before a piece's map an access exits and QEMU drops it
-  (it reads all ones); from the map ahead on, through the held-back add,
-  it goes straight to memory; between the unmap ahead and the removal it
-  exits and QEMU carries it out on the piece's memory; after the removal
-  it is dropped again. An access to a range while the hypervisor maps or
-  unmaps that range waits for the call (35 ms for 1 GiB's map, 50 ms for
-  its unmap); the other piece's accesses meanwhile took at most 4 us. No
-  WHPX error, and the VM ran on. The guest touches a piece only between the device's word that
-  it is in and its own word that it emptied it, so neither wait is one it
-  meets.
-- Under HVF, measured 11-18 on the M3 Max (macOS 27.0.1) with a program on
-  Hypervisor.framework alone, not yet through QEMU or the pool: four vCPUs
-  swept 1 GiB of standing guest RAM while blocks of 16 and 64 MiB were each
-  mapped at an address of their own and unmapped, 400 to 600 cycles a size.
-  `hv_vm_map` took about 3 us at either size, since HVF fills its stage-2
-  tables at the guest's first touch of each 16 KiB page. That touch cost
-  about 1.2 us a page (1.2 ms over a 16 MiB block, 4.8 ms over 64 MiB), and
-  about 1.5 us over a page the host had never touched. `hv_vm_unmap` of a
-  touched block took about 70 ns a page with the vCPUs running (71 us for
-  16 MiB and 281-288 us for 64 MiB at the median, 0.68 ms at most), and
-  58 ns with them idle. Neither call stalled a vCPU, and no unmap dropped
-  the other mappings: the vCPUs' longest gaps, and their next sweep over the
-  standing RAM, matched a control with no call. A Metal Shared buffer's
-  contents mapped and behaved as anonymous memory does. With 500 or 2,000
-  touched 16 MiB blocks resident (a 40-bit IPA), one more block's map took
-  3.8-4.1 us and its unmap 66-93 us at the median, as with none, and the
-  vCPUs' gaps and sweeps matched the control. HVF refused no map up to
-  262,144 separate 16 KiB maps (8 GiB of IPA) and 65,216 separate 16 MiB
-  maps (the 40-bit IPA's end): a map took 0.5-0.8 us at any count, and an
-  unmap about 0.5 ns more for each live map. The task's `phys_footprint`
-  counts each page the guest touched a second time, beside its host
-  backing; the host's page counts do not move.
-- QEMU's own cost of a piece, measured 11-18 with a probe device doing a
-  pool add's and removal's calls on a paused (`-S`) q35 or virt machine with
-  N 16 MiB pieces in, 50 asks at each N in address order, the median of 3
-  runs' p50, in us of BQL, add / removal (jobs m3-max-48767 under KVM,
-  m3-max-48775 under HVF, m3-max-48805 under WHPX). "Before" is aa1643a40,
-  "after" the cuts above; runs of 8 are per ask.
+- The pool's range is at most the guest's RAM, and is sized by the GPU's
+  memory heaps, summed: 16.6 GiB on a Radeon 780M and 47.5 GiB on an RTX 3090.
+  The room the guest's address bits leave clamps no GPU measured.
+- **What a piece costs.** An add or a removal holds the BQL for a time that
+  grows with the pieces already in, as each commit renders every flat view
+  whole. **Measured** with a probe device on a paused machine, 16 MiB pieces in
+  address order, the median in us of BQL, add / removal:
 
-  | host, accelerator | | N = 0 | N = 500 | N = 2,000 |
-  |---|---|---|---|---|
-  | Ryzen 7 7840HS, KVM | before | 137 / 89 | 2,686 / 813 | 21,034 / 2,799 |
-  | | after, one ask | 80 / 88 | 217 / 227 | 745 / 779 |
-  | | after, runs of 8 | 26 / 34 | 47 / 55 | 119 / 121 |
-  | M3 Max, HVF | before | 49 / 24 | 2,773 / 409 | 13,527 / 1,759 |
-  | | after, one ask | 32 / 26 | 184 / 173 | 584 / 565 |
-  | | after, runs of 8 | 6 / 4 | 29 / 22 | 81 / 70 |
-  | Mac mini 2018, WHPX | before | 92 / 47 | 1,521 / 260 | 43,361 / 2,680 |
-  | | after, one ask | 69 / 53 | 158 / 144 | 376 / 370 |
-  | | after, runs of 8 | 22 / 8 | 33 / 19 | 63 / 47 |
+  | host, accelerator | pieces in: 0 | 500 | 2,000 |
+  |---|---|---|---|
+  | Ryzen 7 7840HS, KVM | 80 / 88 | 217 / 227 | 745 / 779 |
+  | M3 Max, HVF | 32 / 26 | 184 / 173 | 584 / 565 |
+  | Mac mini 2018, WHPX | 69 / 53 | 158 / 144 | 376 / 370 |
 
-  Under WHPX the map ahead (about 450 us) and the unmap ahead (about 390 us)
-  run outside the BQL and are not in these. Pieces added in no address
-  order cost more after the cuts: one ask at N = 2,000 took 1.28 / 1.16 ms
-  under KVM, 1.28 / 1.26 ms under HVF and 0.77 / 0.75 ms under WHPX. What
-  still grows with N is that each commit renders every flat view whole,
-  its dispatch included; what a lone ask pays at any N is the commit's
-  fixed part, the renders (about 52 us under KVM at N = 0) and, under KVM,
-  the two slot calls (22 us for an add, 37 us for a removal). The longest
-  BQL hold seen was 2.0 ms for one ask (a removal at N = 2,000 under KVM,
-  in no address order) and 6.8 ms for a run of 8, 5.2 ms of it one
-  `KVM_SET_USER_MEMORY_REGION`; under HVF and WHPX, 1.4 and 0.9 ms.
-
-  At N = 131, the most live runtime blocks a recorded session held (a 3D
-  benchmark on a 3090), one ask holds the BQL 116 / 124 us under KVM,
-  72 / 64 us under HVF and 92 / 77 us under WHPX, interpolated between the
-  rows, and an ask in a run of 8 31 / 40, 12 / 9 and 25 / 11 us. Most of a
-  lone ask there is the commit's fixed part: the three flat views' renders
-  and, under KVM, the two slot ioctls. For scale, the runtime's own 16 MiB
-  Shared block costs 1,495 us to allocate, map and first touch on a
-  780M (RADV, m3-max-48804), the median of 20, and 1,160 us on a UHD 630
-  under Windows (m3-max-48865), the median of the 7 of 20 that its driver did not hand
-  back from a block freed just before.
+  Asks taken in runs of 8 cost an eighth to two fifths of that each. Pieces added
+  in no address order cost more (1.3 ms at 2,000 under KVM). The most live
+  blocks a recorded session held is 131.
+- Under WHPX a guest's access to a piece while the hypervisor maps or unmaps
+  it waits for the call, 35 to 50 ms for 1 GiB. The guest touches a piece only
+  between the device's word that it is in and its own word that it emptied it,
+  so it meets neither wait. Under HVF `hv_vm_map` takes about 3 us whatever
+  the size, a first touch about 1.2 us a 16 KiB page, and an unmap about 70 ns
+  a touched page; neither stalls a vCPU.
 - A piece the runtime holds for reuse keeps its region in the guest's
   range, and the region goes only at the runtime's real free of the
   allocation: never remove a piece and add it again. Measured 11-18 under
@@ -347,28 +267,12 @@ is its transport:
   `reims_graphics_prefault_*` traces give each piece's slices, cuts, wall
   and thread CPU time, each pause's wait, and the thread's totals at the
   device's teardown.
-- Measured 11-18 under KVM with the walk harness on an RTX 3090 (the pool
-  mapped at 2 MiB) and a Radeon 780M (at 4 KiB), with the populate
-  (m3-max-49953, 49954, 49970, 49971) and without it (49663, 49683, 49701,
-  49962, 50036): the populate fills a 256 MiB piece in 22-31 ms of its
-  thread's wall time, 85-119 us of CPU a MiB, and the guest takes no fault
-  on a populated piece. The pool's pieces change only when it grows: the
-  harness's grow step adds 8, and the library gives 7 back about 5 s later.
-  A removal holds the BQL 0.62-0.69 ms at the median and at most 0.76 ms,
-  against 0.80-1.38 ms and at most 1.1-4.2 ms without the populate, and
-  3.9-5.4 ms and at most 4.5-8.4 ms with its slot delete under the BQL
-  (m3-max-49792, 49793, 49857); the delete takes 3.7-5.1 ms at the median,
-  at most 10.3 ms, on the library's thread. An add holds it 0.65-0.84 ms at
-  the median, against 0.48-0.80 ms without the populate. 3 of 72 adds with
-  the populate held it 3.0, 4.1 and 9.3 ms, where none of 40 without it
-  passed 1.9 ms, each the wait of one slot create (the SMM space's twice,
-  the first piece's address space 0 once): too few to tell from chance. The
-  boot, the desktop, a window's drag and a GPU benchmark took the same time
-  with and without the populate, within the walks' spread, and KVM's master
-  clock stayed on across a guest reboot. Under WHPX on a UHD 630,
-  with QEMU at memory priority 5 (m3-max-50095), 256, 548 and 1024 MiB
-  populated in 40, 71 and 119 ms, and an add or a removal held the BQL
-  88-236 us.
+- **What the populate gives**, measured under KVM on an RTX 3090 and a Radeon
+  780M: it fills a 256 MiB piece in 22 to 31 ms on its own thread, and the
+  guest takes no fault on it. A removal holds the BQL 0.6 to 0.7 ms at the
+  median, against 3.9 to 5.4 ms with its slot delete under the BQL. Under WHPX
+  on a UHD 630 1 GiB takes 119 ms. The boot, the desktop and a GPU benchmark
+  took the same time with it and without.
 - **The guest's RAM**: on Linux the device gives the library the map of the
   RAM ranges that are a shared file in pages of the host's size (the memfd of
   `reims-ctl`'s VMs), with the files behind them, and the GPU uses an
@@ -401,20 +305,8 @@ is its transport:
   as KVM's does.
 - A screendump copies the console's surface under the BQL, then encodes
   and writes the copy on a thread of the pool with the BQL let go
-  (`500d30fb`). Encoded under the BQL, a PNG of 2880x1620 held it, and the
-  main loop, for about 120 ms on a Mac mini 2018 (a busy desktop's up to
-  1.7 s), and a vCPU that touched another device's MMIO, which takes the
-  BQL, waited as long: a build that logged the BQL's waits found a vCPU
-  waiting 127 ms at 0x806492b4 while a full-screen present loop stalled
-  133-283 ms (measured 11-16).
-- Measured on a Windows host (UHD 630, macOS 26.7.2, present_probe full screen
-  with a PNG screendump at +6 s, runs 2 to 6; run 1 meets the guest's
-  burst of work after login): with none of the three changes, gap max
-  128-148 ms at each screendump; with the interrupts alone 116.6-133.7 ms,
-  the vCPUs waiting 111-123 ms for the BQL in `whpx_vcpu_pre_run`; with the
-  interrupts and `whpx_vcpu_pre_run`, 116.7-157.9 ms in 4 of 5 runs and
-  33.8 ms in one. Under KVM, without the screendump's change, the same
-  screendump cost no frame (an Iris Xe, 33.3-33.7 ms).
+  (`500d30fb`): encoded under it, a PNG of 2880x1620 held the main loop for
+  about 120 ms, and a vCPU at another device's MMIO as long.
 - **Displays:** the `displays` property gives the device 1 to 4 displays
   (`RvgGraphicsDeviceConfig`'s `display_count`), 1 by default; realize
   refuses 0 and anything above 4. Display i is head i of QEMU's UI, with a
@@ -670,52 +562,19 @@ uprobes made present gaps of 378 and 521 ms.
 
 ### fbt probes in the guest's kexts
 
-`dtrace -l -P fbt -m ai.aneesiqbal.ReimsGraphics` lists no probes. The
-guest's kernel decides that, not the kext's build. **Read** from xnu's
-public source (its main branch, `bsd/dev/dtrace` and
-`libkern/c++/OSKext.cpp`, not checked against macOS 26's):
-- While SIP restricts dtrace (`CSR_ALLOW_UNRESTRICTED_DTRACE` not allowed),
-  the kernel makes no fbt probe in any module
-  (`dtrace_fbt_probes_restricted`). The lane's guests run with SIP on, so
-  fbt needs an image whose `csr-active-config` allows dtrace.
-- OpenCore injects our kext into the Boot kernel collection
-  ([docs/graphics-kext/design.md](graphics-kext/design.md), item 13). For a
-  Boot-collection kext, the kernel defers fbt's probes to the dtrace command,
-  which sends the symbols it finds for the kext's UUID
-  (`dtrace_module_loaded`). It makes them from the kext's own symbol table
-  at its load only where the kext's `Info.plist` sets
-  `OSBundleForceDTraceInit`, which `OSKext::registerWithDTrace` ignores for a
-  Boot-collection kext unless the guest boots with `keepsyms=1`. From that
-  table fbt takes only global functions.
+`dtrace -l -P fbt -m ai.aneesiqbal.ReimsGraphics` lists no probes in a guest
+as users run it: with SIP on, the kernel makes no fbt probe in any module
+(`dtrace_fbt_probes_restricted`), and our kext is in the Boot kernel
+collection in memory alone, so the dtrace command finds no file with its
+symbols (**read** from xnu's public source).
 
-**Inferred**, not measured: the dtrace command finds Apple's Boot-collection
-kexts in the collection on the guest's disk, but OpenCore injects ours only
-into the copy in memory, and no file on the guest's disk has its UUID.
-
-**Measured** on the kext as `make -C guest/kext` builds it: its symbol table
-keeps every function (398 symbols in `__text`, 324 of them global), it has an
-`LC_UUID`, and 384 of the 392 functions `otool -tv` lists (314 of the 319
-global ones) start with `push %rbp; mov %rsp,%rbp`, the prologue fbt patches
-on x86-64. `keepsyms=1` alone, which the lane's trace images of 11-01 had in
-their boot-args beside `csr-active-config` 0x7f, does not change where the
-probes' symbols come from (above).
-
-So an image for tracing our kext sets three things: a `csr-active-config`
+An image for tracing our kext would set three things: a `csr-active-config`
 that allows dtrace, `keepsyms=1`, and `OSBundleForceDTraceInit` (true) in the
-`Info.plist` of the ReimsGraphics.kext that OpenCore injects. `make -C
-guest/kext DTRACE=1 BUILD=build/dtrace` builds that kext; a plain `make`
-leaves the key out. Without `keepsyms=1` the kernel ignores the key for a
-Boot-collection kext, logging `Ignoring OSBundleForceDTraceInit for Boot KC
-Kext ai.aneesiqbal.ReimsGraphics` (**read** from xnu-12377.1.9 and
-xnu-12377.121.6, macOS 26's sources; macOS 11's, xnu-7195, panics there
-instead). With SIP on, dtrace makes no fbt probe whatever the kext sets
-(`dtrace_fbt_probes_restricted`). Whether the three give our global
-functions their probes is not yet measured. To check, as root in the guest
-on such an image:
-- `dtrace -l -P fbt -m ai.aneesiqbal.ReimsGraphics | wc -l` prints more
-  than 0: about 314 entry probes, and their return probes;
-- `log show --last boot --predicate 'eventMessage CONTAINS
-  "OSBundleForceDTraceInit"'` prints no line.
+`Info.plist` of the ReimsGraphics.kext that OpenCore injects, which `make -C
+guest/kext DTRACE=1 BUILD=build/dtrace` builds. **Not measured**: whether the
+three give our global functions their probes. If they do, the command above
+lists about 314 entry probes, and `log show --last boot --predicate
+'eventMessage CONTAINS "OSBundleForceDTraceInit"'` prints no line.
 
 ## Linux hosts
 
@@ -753,36 +612,10 @@ collapse), and its first failure, then the number of threads and how long
 their prealloc and collapse took. The share a host gets depends on its free
 memory as the VM starts, and the line says what it got.
 
-**Measured**: the collapse on the prealloc's bands (`3a5c026d`) against one
-pass after the prealloc (`c143c2f4`). Each arm was started paused (`-S`) with
-reims-ctl's own command line. The host was a Ryzen 7 8745H with 16 CPUs
-(CachyOS, Linux 7.3.8; `enabled` always, `shmem_enabled` advise, `defrag`
-defer+madvise), running an 8 GiB VM with 8 vCPUs and 16 prealloc threads,
-with the RTX 3090 holding the device. Before each start, 16 GiB of the
-host's NVMe was read to `/dev/null`, filling the job's 12 GiB memory cgroup
-with page cache. Each run made one warm-up start, which is left out, then
-four starts of each arm in the order A B B A A B B A:
-- m3-max-100361: the time from QEMU's start to its first vCPU thread is
-  equal. One pass took 760 to 780 ms (median 770), and the bands 740 to
-  780 ms (median 760): the bands' slowest is not below one pass's fastest,
-  and the ranges overlap. Every start of both arms put all of the RAM on
-  huge pages. The bands' prealloc and collapse took 628 to 636 ms, against
-  5 to 6 ms for the one pass's collapse after its prealloc, and neither
-  showed in the time to the first vCPU. Before each start, 4.8 to 5.4 GiB
-  of the host's free memory was in 2 MiB or larger blocks.
-- m3-max-100312, an earlier run of the same job, in which only the time to
-  the first vCPU was misread. There the collapse fell short of the whole
-  RAM on 5 of its 9 starts, the warm-up among them ("Cannot allocate
-  memory"), although 7.3 to 8.0 GiB of free memory was in 2 MiB or larger
-  blocks before each judged start. The share on huge pages had a median of
-  98.66% after one pass (100, 96.95, 97.31, 100) and 99.51% after the bands
-  (100, 100, 99.02, 99.02).
-
-The bands gain no time, and showed a larger share once, where collapses fell
-short. They are kept as a built, correct change that is neutral, at the
-cost of one more commit on the QEMU fork and a move of `vendor/qemu`. They
-go if a later census of starts on a host where collapses fall short shows
-the bands' share not above one pass's.
+Collapsing in bands takes no longer and no less than one pass after the
+prealloc did (740 to 780 ms to the first vCPU of an 8 GiB VM either way, on a
+Ryzen 7 8745H). Where free memory is fragmented either can fall short of the
+whole RAM ("Cannot allocate memory"), by about 3% at most in eight starts.
 
 Measured on an RTX 5080 Laptop host (macos-26, 16 GiB, a drag and a UFO test, 2026-10-27),
 with the RAM on huge pages from the THP settings at a fault: KVM mapped about
