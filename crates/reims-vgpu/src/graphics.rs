@@ -6224,8 +6224,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             self.store_made(compiled, creating);
             return;
         }
-        let of = CompileOf::new(CompileKind::Finish, creating.obj_id)
-            .of_compute(compiled.is_compute());
+        let of =
+            CompileOf::new(CompileKind::Finish, creating.obj_id).of_compute(compiled.is_compute());
         let me = Arc::clone(self);
         let store: crate::graphics::compile::CompileJob =
             Box::new(move || entry::run(|_| me.store_made(compiled, creating)));
