@@ -4282,6 +4282,20 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let settled = (self.device.settle(bounds, &mut waiting)).map_err(|left| {
                     format!("the GPU had not run the work committed before the reset: {left}")
                 })?;
+                // Then the surfaces' copies whose GPU work that was, whose bytes the host's CPU
+                // moves into the pages: one on its way ends here, the others move none.
+                let from = clock.now_mono();
+                let landed = decoder.copies_landed_for_reset(&|| {
+                    RESET_SETTLE_BOUND
+                        .saturating_sub(clock.now_mono().saturating_duration_since(from))
+                });
+                if !landed {
+                    log::warn!(
+                        target: "reims_vgpu::graphics",
+                        "the device's reset waited {RESET_SETTLE_BOUND:?} for the surfaces' \
+                         copies into the guest's memory begun before it, and went on without them"
+                    );
+                }
                 Ok((walks, settled))
             });
             drop(decoder);

@@ -331,7 +331,10 @@
 //!   idle, else made, let go of with the copy. Such a copy signals no value of the transfer
 //!   event: an event of its own stands for it, which the host sets once the last round's bytes
 //!   are in the pages, and which a use of the cache after it waits for, a fill or a copy out of
-//!   it on the transfer queue among them ([`OutCopy`]). A use's
+//!   it on the transfer queue among them ([`OutCopy`]). A reset of the device leaves each copy
+//!   out begun before it whose CPU's part is still to come out of the pages, which may be the
+//!   rebooted guest's by then, and waits for one whose bytes are on their way
+//!   ([`Staging::past_reset`]). A use's
 //!   fill, at once or deferred, a present's fill, a placed shape's first fill, a download's
 //!   copy out and a release's find their pieces made ahead: where the idle kept pieces and the
 //!   pieces reserved for the block lack some a copy of all of the bytes it may move would take
@@ -649,6 +652,7 @@ use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
 use super::age_timer::{AgeStop, AgeTimer};
 use super::cmdbuf::OnQueue;
+use super::commit_order::Cancel;
 use super::refusing;
 use super::surface_pages::{PagesOf, PagesRefusal, SurfaceView, Unmade, buffer_over};
 use super::worker::{Job, Worker};
@@ -2106,6 +2110,12 @@ fn out_failed(info: &CompletedInfo, block: u64) -> bool {
 fn copy_refused_raise() -> Raise {
     Raise::foreign("rgfx.platform.refused").with_detail(format!("refused: {COPY_REFUSED}"))
 }
+
+/// The code of a staged copy out whose bytes the host's CPU left out of the pages, as the device
+/// was reset since the copy was encoded: the pages may be the rebooted guest's
+/// ([`Staging::past_reset`]). Counted once a copy, or once a round of one that circulates its
+/// pieces.
+const PAST_RESET: &str = "surface-copy-past-reset";
 
 /// Folds `encoded`, the platform's answer to a command of a copy of the host's own, into
 /// `whole`, the copy's: refused once any is (the module doc, "Refused copies").
@@ -3940,6 +3950,8 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The threads that move a staged download's bytes into its pages and land it
     /// ([`INTO_PAGES_THREADS`]), a block's in the order their command buffers completed.
     lands_out: Arc<Worker>,
+    /// The device's resets, as the decoder tells of them ([`Staging::past_reset`]).
+    resets: Arc<Cancel>,
     /// How a fill since it was last taken failed its command buffer: the platform refused a
     /// cache's buffer its memory ([`Self::fill`], [`Self::fill_shapes`]), or a command of the
     /// fill or of a copy into a wide home ([`Self::home_in`], the module doc, "Refused copies").
@@ -4300,9 +4312,14 @@ impl DeferredFill {
 }
 
 impl<P: Platform> SurfaceCaches<P> {
-    /// No caches, each fill telling `on_fill_done` as it finishes, and what a begin reads without
-    /// their lock telling `unlocked`.
-    fn new(on_fill_done: Arc<OnceLock<FillHook>>, unlocked: Arc<Unlocked>) -> Self {
+    /// No caches, each fill telling `on_fill_done` as it finishes, what a begin reads without
+    /// their lock telling `unlocked`, and each staged copy out landing on `lands_out`, unless one
+    /// of `resets` came.
+    fn new(
+        on_fill_done: Arc<OnceLock<FillHook>>,
+        unlocked: Arc<Unlocked>,
+        (lands_out, resets): (Arc<Worker>, Arc<Cancel>),
+    ) -> Self {
         SurfaceCaches {
             early: true,
             by_block: HashMap::default(),
@@ -4365,7 +4382,8 @@ impl<P: Platform> SurfaceCaches<P> {
             reserved: HashMap::default(),
             left_over: HashMap::default(),
             let_go: Vec::new(),
-            lands_out: Arc::new(Worker::new(INTO_PAGES_THREADS)),
+            lands_out,
+            resets,
             failed: Failure::None,
         }
     }
@@ -9171,6 +9189,8 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         wait_before::<P>(&cb, signal.as_ref())?;
         let users = wait_for_users::<P>(&cb, &self.ends, cache)?;
+        // Its bytes go into the pages only while no reset came since ([`Staging::past_reset`]).
+        let begun = self.resets.now();
         let timed = self.staged.as_ref();
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
@@ -9244,6 +9264,9 @@ impl<P: Platform> SurfaceCaches<P> {
             self.left_over.insert(block, reserve);
         }
         let (mut staged, copied) = staged?;
+        if let Some(staged) = staged.as_mut() {
+            staged.resets = Some((Arc::clone(&self.resets), begun));
+        }
         fold(&mut whole, copied);
         let whole = whole.recorded();
         // A copy that circulates its pieces commits its second round after `cb`, and each later
@@ -9470,6 +9493,8 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
         let mut stagings = Vec::new();
+        // Its bytes go into the pages only while no reset came since ([`Staging::past_reset`]).
+        let begun = self.resets.now();
         let mut whole = Encoded::RECORDED;
         // The buffer takes the pages first where it lacks them, so the copy moves the pages' own
         // bytes beside the shapes' writes ("Straight fills"). Its staged read of the pages is
@@ -9534,7 +9559,10 @@ impl<P: Platform> SurfaceCaches<P> {
                 staging,
                 (None, false, None),
             ) {
-                Ok((staged, out)) => {
+                Ok((mut staged, out)) => {
+                    if let Some(staged) = staged.as_mut() {
+                        staged.resets = Some((Arc::clone(&self.resets), begun));
+                    }
                     stagings.extend(staged);
                     fold(&mut whole, out);
                 }
@@ -9875,6 +9903,9 @@ pub(crate) struct Caches<P: Platform> {
     budget_source: OnceLock<BudgetSource>,
     /// Every cache's copies are staged ([`Self::set_staged`]).
     staged: AtomicBool,
+    /// The state's own [`SurfaceCaches::lands_out`], waited for without its lock
+    /// ([`Self::landed_within`]).
+    lands_out: Arc<Worker>,
     /// The spare surfaces over Direct3D 11 textures made ahead ([`Self::set_drawn`], `exported`).
     #[cfg(windows)]
     drawn_spares: OnceLock<exported::DrawnSpares<P>>,
@@ -11065,14 +11096,16 @@ impl<P: Platform> Drop for Locked<'_, P> {
 }
 
 impl<P: Platform> Caches<P> {
-    /// No caches.
-    pub(crate) fn new() -> Self {
+    /// No caches, of the device whose resets are `resets`.
+    pub(crate) fn new(resets: Arc<Cancel>) -> Self {
         let on_fill_done = Arc::default();
         let unlocked = Arc::new(Unlocked::default());
+        let lands_out = Arc::new(Worker::new(INTO_PAGES_THREADS));
         Caches {
             state: Mutex::new(SurfaceCaches::new(
                 Arc::clone(&on_fill_done),
                 Arc::clone(&unlocked),
+                (Arc::clone(&lands_out), resets),
             )),
             commits: Commits::new(),
             unlocked,
@@ -11091,6 +11124,7 @@ impl<P: Platform> Caches<P> {
             age_timer: OnceLock::new(),
             budget_source: OnceLock::new(),
             staged: AtomicBool::new(false),
+            lands_out,
             #[cfg(windows)]
             drawn_spares: OnceLock::new(),
         }
@@ -12287,6 +12321,13 @@ impl<P: Platform> Caches<P> {
             }
         }
         true
+    }
+
+    /// Waits until every staged copy out whose command buffer completed has landed, or, the
+    /// device reset since its encode, been left out of the pages ([`Staging::past_reset`]);
+    /// false where `within`, asked again as it waits, answers no time left before that.
+    pub(crate) fn landed_within(&self, within: &dyn Fn() -> std::time::Duration) -> bool {
+        self.lands_out.flush_within(within)
     }
 
     /// The device's reset ([`SurfaceCaches::reset`]), which no command buffer is begun across:
@@ -15063,14 +15104,39 @@ struct Staging<P: Platform> {
     copied: shapes::Copied,
     /// Where a copy out circulates its pieces, its rounds.
     rounds: Option<Rounds<P>>,
+    /// The device's resets, and their count as the copy was encoded ([`Self::past_reset`]); none
+    /// for a fill's, which moves nothing into the pages.
+    resets: Option<(Arc<Cancel>, u64)>,
 }
 
 impl<P: Platform> Staging<P> {
+    /// Whether the device was reset since this copy out was encoded, or is being: its bytes then
+    /// go into the pages no more, as nothing begun before a reset reaches the guest after it,
+    /// and the pages may be the rebooted guest's. The rest of the copy's end is as ever: its
+    /// events set, its pieces given back, its answers told, so nothing that waits for it waits for
+    /// good. Counted ([`PAST_RESET`]), and the process's first logged. A copy whose bytes are on
+    /// their way as a reset begins ends before the reset returns
+    /// (`GraphicsControl::settle_for_reset`, [`Caches::landed_within`]).
+    fn past_reset(&self) -> bool {
+        let past = (self.resets.as_ref()).is_some_and(|(resets, at)| resets.cut_since(*at));
+        if past {
+            reims_vgpu_vulkan::counted!(
+                info, PAST_RESET, target: "reims_vgpu::graphics",
+                "a surface's copy out of its device cache was not moved into its pages, as the \
+                 device was reset since the copy was made ({PAST_RESET})"
+            );
+        }
+        past
+    }
+
     /// The copy's command buffer has completed: a copy out of the cache moves the bytes its GPU
-    /// copy wrote into the pages, the spans alone; then the pieces are given back
+    /// copy wrote into the pages, the spans alone, none past a reset ([`Self::past_reset`]); then
+    /// the pieces are given back
     /// ([`Piece::give_back`]): the kept ones to the idle kept pieces, the scratch ones let go of.
     fn done(self) {
-        if let Some((pages, spans)) = &self.into {
+        if let Some((pages, spans)) = &self.into
+            && !self.past_reset()
+        {
             let at = self.timed.as_ref().map(|now| now());
             let spans = addresses::<P>(spans, &self.pieces);
             // SAFETY: each span's bytes of its piece's Shared bytes, which hold them and which
@@ -15155,8 +15221,9 @@ struct Rounds<P: Platform> {
     /// How many rounds the copy makes: fewer than its pieces' where the platform made a later
     /// round not, or a round's command buffer ended in error ([`Circulation::round_done`]).
     count: usize,
-    /// Whether a round's command buffer ended in error: no round from it on moves its bytes into
-    /// the pages (the module doc, "Refused copies").
+    /// Whether a round's command buffer ended in error, or the device was reset as one completed
+    /// ([`Staging::past_reset`]): no round from it on moves its bytes into the pages (the module
+    /// doc, "Refused copies").
     failed: bool,
 }
 
@@ -15258,7 +15325,8 @@ impl<P: Platform> Circulation<P> {
     /// round's command buffer ended in error (`failed`), counted and logged the same, neither its
     /// bytes nor a later round's move into the pages, no later round is committed, and the copy
     /// ends short once the rounds in flight have completed, the deferred copy's number set on
-    /// the CPU.
+    /// the CPU. So it does where the device was reset since the copy was encoded
+    /// ([`Staging::past_reset`]).
     fn round_done(self: &Arc<Self>, round: usize, gpu_times: Option<(u64, u64)>, failed: bool) {
         let at = self.now.as_ref().map(|now| now());
         let mut staged = self.staged.lock();
@@ -15273,9 +15341,11 @@ impl<P: Platform> Circulation<P> {
                      {round}, the copy ending with the rounds in flight"
                 ),
             );
-            if let Some(rounds) = staging.rounds.as_mut() {
-                rounds.failed = true;
-            }
+        }
+        if (failed || staging.past_reset())
+            && let Some(rounds) = staging.rounds.as_mut()
+        {
+            rounds.failed = true;
         }
         if !(staging.rounds.as_ref()).is_some_and(|rounds| rounds.failed) {
             staging.drain(round);
@@ -16244,6 +16314,7 @@ fn copy_on<P: Platform>(
                 timed,
                 copied: shapes::Copied::default(),
                 rounds,
+                resets: None,
             });
         }
         // Pieces as a staged copy's, unzeroed: the CPU copy writes each of their bytes, the
@@ -16304,6 +16375,7 @@ fn copy_on<P: Platform>(
                 timed: None,
                 copied: shapes::Copied::default(),
                 rounds: None,
+                resets: None,
             });
         }
         end_rounds::<P>(rounds)?;
@@ -24180,6 +24252,65 @@ pub(super) mod tests {
         );
     }
 
+    /// A copy out whose command buffer the device's reset's settle waited for, and whose bytes
+    /// the host's CPU has not moved yet as the reset begins, moves none of them into the pages,
+    /// which may be the rebooted guest's: the reset waits for its end, the pages hold what they
+    /// held, and the copy is answered and its piece given back all the same, so nothing that
+    /// waits for it waits for good. Counted. A copy made after the reset lands as ever.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the reset waits on a thread
+    fn a_copy_out_completed_as_the_device_resets_writes_no_page() {
+        let mut r = rig(8);
+        r.dec.set_staged_surface_copies();
+        queues(&mut r);
+        let length = 2 * r.page;
+        let before = ram_bytes(&r, 1, length, Some(0x11));
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 2)], length, true),
+            RGFX_STATUS_OK
+        );
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
+        complete_staged(&r);
+
+        let lands_out = r.dec.caches().lands_out();
+        lands_out.hold();
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let out = copies(&r.p.call_log().since(mark));
+        assert_eq!(out.len(), 1, "{out:?}");
+        buffer_bytes(&r, out[0].1, Some(0xc3));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let past = counted(PAST_RESET);
+        let decoders = r.dec.decoders();
+        decoders.resetting();
+        let settling = r.dec.sibling();
+        let settled = std::thread::spawn(move || {
+            settling.copies_landed_for_reset(&|| std::time::Duration::from_secs(60))
+        });
+        assert!(!done.load(Ordering::SeqCst), "held still");
+        lands_out.release();
+        assert!(settled.join().unwrap(), "the reset waited for its end");
+        decoders.reset_done();
+        assert!(done.load(Ordering::SeqCst), "answered");
+        assert_eq!(ram_bytes(&r, 1, length, None), before, "no page written");
+        assert_eq!(counted(PAST_RESET) - past, 1);
+
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, true)]);
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let out = copies(&r.p.call_log().since(mark));
+        assert_eq!(out.len(), 1, "{out:?}");
+        buffer_bytes(&r, out[0].1, Some(0xc3));
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        assert!(
+            ram_bytes(&r, 1, length, None).iter().all(|&b| b == 0xc3),
+            "a copy after the reset lands"
+        );
+        assert_eq!(counted(PAST_RESET) - past, 1);
+    }
+
     /// Where the caches' copies are staged, a cache's fill reads its pages into its piece with
     /// the caches' lock let go of, before its command buffer's commit ([`OwedRead`]): while a
     /// begin's fill reads them (a full-screen surface's read takes milliseconds; here held until
@@ -26214,6 +26345,50 @@ pub(super) mod tests {
         );
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// A circulating download the device's reset finds with its first rounds done on the GPU and
+    /// their bytes not moved yet moves none into the pages and commits no later round, whose
+    /// bytes would reach the pages past the reset; it is answered, and its pieces are given back
+    #[test]
+    fn a_circulating_download_the_reset_finds_commits_no_later_round() {
+        let r = circulating();
+        let length = 9 * r.page;
+        let pages = ram_bytes(&r, 1, length, None);
+        let lands_out = r.dec.caches().lands_out();
+        lands_out.hold();
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        for (_, piece) in copies(&r.p.call_log().since(mark)) {
+            buffer_bytes(&r, piece, Some(0xc3));
+        }
+        r.p.world().complete_all(CompleteOn::Caller);
+        let decoders = r.dec.decoders();
+        decoders.resetting();
+        lands_out.release();
+        assert!(
+            r.dec
+                .copies_landed_for_reset(&|| std::time::Duration::from_secs(60))
+        );
+        decoders.reset_done();
+        assert!(
+            done.load(Ordering::SeqCst) != refused.load(Ordering::SeqCst),
+            "answered once"
+        );
+        assert_eq!(
+            copies(&r.p.call_log().since(mark)).len(),
+            2,
+            "the first two rounds, and no later one"
+        );
+        assert!(
+            ram_bytes(&r, 1, length, None) == pages,
+            "the pages as they were"
+        );
+        assert_eq!(
+            r.dec.caches().spares.held(),
+            (vec![2 * r.page, 2 * r.page], 2),
+            "both kept pieces idle again"
+        );
     }
 
     /// Writes `bytes` over the Shared buffer of id `id` from its byte `at`, as a GPU copy into it

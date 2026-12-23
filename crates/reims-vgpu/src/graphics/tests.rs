@@ -13286,6 +13286,34 @@ fn a_reset_waits_on_while_its_gpu_work_completes() {
     reset_done(&device);
 }
 
+/// A reset returns only once the surfaces' copies whose GPU work it waited for have ended on the
+/// host's CPU too, which moves their bytes into the guest's memory: a job of theirs that runs as
+/// the reset settles holds the reset up until it ends
+#[test]
+#[allow(clippy::disallowed_methods)] // test scaffolding: a thread that waits
+fn a_reset_waits_for_a_surface_s_copy_the_cpu_moves() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let lands_out = device.control.decoder().caches().lands_out();
+    let (began, begun) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    lands_out.submit_waitless(
+        0,
+        Box::new(move || {
+            began.send(()).unwrap();
+            let _ = ended.recv();
+        }),
+    );
+    begun.recv().unwrap();
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let reset = std::thread::spawn(move || resetter.reset());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!reset.is_finished(), "the reset did not wait for the copy");
+    end.send(()).unwrap();
+    reset.join().unwrap();
+}
+
 /// A reset whose GPU work from before it completes, each command buffer within
 /// [`RESET_SETTLE_BOUND`] of the one before, but runs past [`RESET_SETTLE_MOST`] in all ends the
 /// process there, at the device's reset, as one that completes none of it for the bound does

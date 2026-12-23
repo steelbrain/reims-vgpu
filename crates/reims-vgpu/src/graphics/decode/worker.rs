@@ -527,6 +527,20 @@ impl Worker {
             self.shared.done.wait(&mut state);
         }
     }
+
+    /// [`Self::flush`], while `within`, asked again as it waits, answers some time left; whether
+    /// no job of any key waits or runs.
+    pub(crate) fn flush_within(&self, within: &dyn Fn() -> std::time::Duration) -> bool {
+        let mut state = self.shared.state.lock();
+        while !state.keys.is_empty() {
+            let left = within().min(super::TAKEN_WITHIN_SLICE);
+            if left.is_zero() {
+                return false;
+            }
+            let _ = self.shared.done.wait_for(&mut state, left);
+        }
+        true
+    }
 }
 
 impl Drop for Worker {

@@ -1293,8 +1293,10 @@ pub(crate) struct Shared<P: Platform> {
     /// buffer of another queue that uses one waits for ([`surface_order::CompletedAhead`]).
     completed_ahead: Arc<surface_order::CompletedAhead>,
     /// The device's resets, which end every wait for another queue's buffers
-    /// ([`commit_order`]), and a walk's end's wait for its pre-pass's makes ([`prepass`]).
-    commit_cancel: commit_order::Cancel,
+    /// ([`commit_order`]), and a walk's end's wait for its pre-pass's makes ([`prepass`]), and
+    /// leave the caches' staged copies out made before them out of the pages
+    /// ([`surface_cache`], "Staged copies").
+    commit_cancel: Arc<commit_order::Cancel>,
     /// The pre-passes whose close waits for makes still running, which a reset wakes as it begins
     /// ([`prepass::Closes`]).
     prepass_closes: prepass::Closes<P>,
@@ -2039,6 +2041,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         super::cb_times::start(&platform);
         super::copy_counts::start(&platform);
         let made_at = platform.clock().now_mono();
+        let commit_cancel = Arc::new(commit_order::Cancel::default());
         // The views' reset count, which ring 0 reads without the views' lock.
         let views_resets = Arc::new(AtomicU64::new(0));
         let views_now: surface_cache::Now = {
@@ -2101,12 +2104,12 @@ impl<P: Platform> GraphicsDecoder<P> {
             views_let_go,
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
-            surface_caches: Arc::new(Caches::new()),
+            surface_caches: Arc::new(Caches::new(Arc::clone(&commit_cancel))),
             sequencer: Arc::default(),
             split_gate: Arc::default(),
             surface_order: Mutex::new(surface_order::SurfaceOrder::new()),
             completed_ahead: Arc::default(),
-            commit_cancel: commit_order::Cancel::default(),
+            commit_cancel,
             prepass_closes: prepass::Closes::default(),
             release_queue: OnceLock::new(),
             shares: Arc::default(),
@@ -5064,6 +5067,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
         }
         Ok(())
+    }
+
+    /// Waits, on the thread that resets the device, for the staged copies out of the device caches
+    /// whose GPU work has completed to end, those the reset finds before their CPU's part leaving
+    /// the pages as they are ([`Caches::landed_within`]); false where `within`, the time left,
+    /// ran out first.
+    pub(crate) fn copies_landed_for_reset(&self, within: &dyn Fn() -> std::time::Duration) -> bool {
+        self.surface_caches.landed_within(within)
     }
 
     /// The device's reset (`reims_vgpu_graphics::Host::device_reset`): every context's objects dropped

@@ -2624,9 +2624,10 @@ the pipelines compiling. Nothing begun before the reset reaches the guest
 after it. The reset returns only once every command buffer the host committed
 to its GPU before it has completed and run its completed handlers, so none of
 the guest's work from before the reset writes the guest's memory after it, as
-a GPU's reset stops its DMA; a GPU still running that work 30 s on is one no
-driver recovered, and the process ends there (docs/api.md section 1,
-"Waiting"). The guest then finds what a new device gives it: the ids it picks
+a GPU's reset stops its DMA; a surface's copy into its pages whose bytes the
+host's CPU was still to move moves none, and one on its way ends first; a GPU
+still running that work 30 s on is one no driver recovered, and the process
+ends there (docs/api.md section 1, "Waiting"). The guest then finds what a new device gives it: the ids it picks
 free from 1 again, every texture resource id and GPU address free (a range a
 buffer of the guest's before the reset still held would refuse the rebooted
 WindowServer's pin of it), a library lookup that misses, and VBLANK counts
