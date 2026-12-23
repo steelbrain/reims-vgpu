@@ -6328,6 +6328,40 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
     }
 
+    /// A write through a texture over the cache's buffer itself, which no shape holds, is copied
+    /// out again after a copy of it that ended in error: that download is answered refused, and
+    /// the next one copies the buffer again before it is answered done (`surface_cache`'s module
+    /// doc, "Refused copies")
+    #[test]
+    fn a_write_over_the_buffer_is_copied_again_after_a_copy_that_ended_in_error() {
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        buffer_made(&r);
+        over_buffer(&mut r, 30, (32, 8));
+        source(&mut r);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        blits_with(&mut r, 0x101, true, &[write_op(30, (32, 8))]);
+        complete_staged(&r);
+
+        let asked = |r: &Rig| {
+            let mark = r.p.call_log().mark();
+            let answers = download_answered(r, BLOCK);
+            let calls = copies(&r.p.call_log().since(mark));
+            let out = calls.iter().filter(|&&(from, _)| from == cache).count();
+            (out, answers)
+        };
+        let (out, (done, refused)) = asked(&r);
+        assert_eq!(out, 1, "the buffer, into a piece");
+        fail_staged(&r);
+        assert!(refused.load(Ordering::SeqCst) && !done.load(Ordering::SeqCst));
+
+        let (out, (done, refused)) = asked(&r);
+        assert_eq!(out, 1, "again");
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
     /// A guest's `synchronizeTexture:slice:level:` of a texture over a surface whose cache's
     /// copies are staged copies the write into a staging piece inside the guest's blit encoder,
     /// and the host's CPU moves the piece's bytes into the pages once the command buffer

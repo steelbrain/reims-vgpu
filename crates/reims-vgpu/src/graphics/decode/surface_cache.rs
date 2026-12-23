@@ -477,9 +477,10 @@
 //!   ends each once its device is lost, lands short the same, counted and logged: what its GPU
 //!   copy wrote is not known, so a staged one moves none of its pieces' bytes into the pages,
 //!   which may hold another copy's, one that circulates its pieces moves none from its failed
-//!   round on and commits no later round, and the shapes it took into the pages
-//!   ([`Landing::took`]) are dirty again once it is taken back. An early copy refused is not
-//!   made, its command buffer not committed.
+//!   round on and commits no later round, and once it is taken back the shapes it took into the
+//!   pages ([`Landing::took`]) are dirty again, and the record holds again the bytes it was to
+//!   move ([`OutCopy::moved`]), a write through a texture or a buffer over the cache's among
+//!   them. An early copy refused is not made, its command buffer not committed.
 //!   A fill whose command buffer ends in error fails each command buffer that waited for it, as
 //!   it reads what the fill did not write ([`Fills::fail_with`]): with `OutOfMemory` where the
 //!   fill ended with that, else with `Internal`. The cache is filled from its pages again at its
@@ -1109,6 +1110,14 @@ impl Changed {
         };
         spans.splice(first..last, [joined]);
     }
+
+    /// The bytes `other` holds may differ too.
+    fn join(&mut self, other: Changed) {
+        match other {
+            Changed::All => *self = Changed::All,
+            Changed::Spans(spans) => spans.into_iter().for_each(|span| self.add(span)),
+        }
+    }
 }
 
 /// [`shapes::UNREFERENCED_FOR`] in nanoseconds, the shapes' clock's unit in the per-shape form.
@@ -1255,12 +1264,14 @@ impl<P: Platform> SurfaceCache<P> {
     /// The cache's last copy into its pages, where it landed short of what it was to move (a
     /// later round of a copy that circulates its pieces the platform refused, [`Rounds`], or a
     /// command buffer of it that ended in error), is taken back: the cache holds its write still,
-    /// the shapes it took into the pages are dirty again ([`Landing::took`]), and the next
-    /// download or release copies them again (the module doc, "Refused copies"). The copy has
-    /// ended, so nothing waits for it.
+    /// the shapes it took into the pages are dirty again ([`Landing::took`]), the record holds
+    /// the bytes it was to move again ([`OutCopy::moved`]), and the next download or release
+    /// copies them again (the module doc, "Refused copies"). The copy has ended, so nothing waits
+    /// for it.
     fn take_refused_out(&mut self) {
         if let Some(out) = self.out.take_if(|out| out.landing.refused()) {
             self.written = true;
+            self.changed.join(out.moved);
             for shape in out.landing.shapes() {
                 self.shapes.mark_dirty(shape.id());
             }
@@ -1627,6 +1638,9 @@ struct OutCopy<P: Platform> {
     value: u64,
     landing: Arc<Landing>,
     own: Option<P::SharedEvent>,
+    /// The record as its encode found it ([`SurfaceCache::changed`]), which it emptied, with that
+    /// of the copy before it that had not landed: what the pages lack still where it lands short.
+    moved: Changed,
 }
 
 impl<P: Platform> OutCopy<P> {
@@ -9028,6 +9042,7 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         };
         cache.wrote_shapes(&back);
+        let mut moved = cache.changed.clone();
         let staged = match whole.recorded() {
             true => copy::<P>(
                 device,
@@ -9204,10 +9219,14 @@ impl<P: Platform> SurfaceCaches<P> {
                 took.extend(taken.filter_map(|&id| cache.shapes.reference(id)));
             }
             *landing.took.lock() = took;
+            if let Some(before) = cache.out.take_if(|out| !out.landing.landed()) {
+                moved.join(before.moved);
+            }
             cache.out = Some(OutCopy {
                 value,
                 landing: Arc::clone(&landing),
                 own,
+                moved,
             });
         }
         let runs = self.pages_at.get(&block).cloned().unwrap_or_default();
