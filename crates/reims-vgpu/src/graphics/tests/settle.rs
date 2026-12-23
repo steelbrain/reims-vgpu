@@ -169,6 +169,40 @@ fn a_create_s_reply_comes_before_its_store_with_the_state_s_answers() {
     );
 }
 
+/// A create is answered while a finish holds each driver thread, each finish of a process of its
+/// own, and its own finish waits for one of them. The pipelines are render ones, whose finishes no
+/// host short of memory holds back
+#[test]
+fn a_create_is_answered_while_finishes_hold_every_driver_thread() {
+    let (device, platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let world = platform.world();
+    let mut guest = Guest::new(&device);
+    let drivers = device.control.pool.driver_threads() as u32;
+    for context in 1..=drivers + 1 {
+        make_library(&device, &mut guest, obj(context, 10));
+    }
+    let mut create = |context: u32| {
+        let id = obj(context, 11);
+        guest.send(&device, render_pipeline_create(id, obj(context, 10)));
+        reply_unstored(&mut guest, id, RGFX_PIPELINE_OK);
+        id
+    };
+    let mut held = Vec::new();
+    for context in 1..=drivers {
+        let finish = hold_finish(world);
+        create(context);
+        assert!(finish.reached(REACHED), "no thread took the finish");
+        held.push(finish);
+    }
+    let id = create(drivers + 1);
+    assert!(pending(&device, id), "a finish ran beside those held");
+    for finish in &held {
+        finish.open();
+    }
+    assert!(eventually(|| !pending(&device, id)), "the store never came");
+}
+
 /// A command buffer that names a pipeline whose create was answered and whose finish is slow
 /// waits for its store, then runs with it, its dispatch sent once
 #[test]
