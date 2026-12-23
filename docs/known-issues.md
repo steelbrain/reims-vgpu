@@ -713,8 +713,8 @@ it can reach is the same VM's own, never the host's or another VM's.
 On Linux and macOS, a VM whose folder path is long enough that the folder's path plus
 `/qmp.sock` comes to 100 bytes or more (the default folders are far shorter) gets its control
 socket in a new place, so if such a VM is still running from before you update,
-`reims-ctl stop` can't ask it to shut down and powers it off when its timeout runs out: shut such
-a VM down before you update.
+`reims-ctl stop` can't ask it to shut down. It says so and leaves the VM running: shut macOS down
+from its Apple menu.
 
 ## Some VMs can't be suspended
 

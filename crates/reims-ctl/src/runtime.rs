@@ -3424,6 +3424,11 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// out as for any guest that does not shut down, then powers the VM off, saying that it stood still
 /// ([`STOOD_STILL`]) or, on a full disk, what that loses.
 ///
+/// A VM whose control socket is gone, as after a cleaner of temporary files took it, can be asked
+/// nothing: a stop of it, with a `timeout` or none, ends within
+/// [`SOCKET_WAIT`] with an error ([`unreachable`]) and leaves it running, as waiting the `timeout` out would power off a guest that nothing asked
+/// to shut down. The first boot's stop, which asks the guest nothing, is as ever.
+///
 /// A stop of a VM that is being suspended waits for the suspend, which ends the VM once it is saved,
 /// whatever its `timeout` ([`crate::suspend::end_with`]); with `force` it gives the save up and ends
 /// the VM, saying that the save was not finished.
@@ -3485,6 +3490,13 @@ fn stop_qemu(
             first_boot_stop(vm),
             vm.name()
         );
+    }
+    if !force && !first_boot && !has_socket(vm, p) {
+        if alive(p) {
+            bail!(unreachable(vm));
+        }
+        progress("shut down");
+        return Ok(());
     }
     if !force && crate::suspend::cut_off(vm) && matches!(paused(vm, PAUSE_WAIT), Ok(Some(_))) {
         if crate::suspend::saved(vm) {
@@ -3589,6 +3601,37 @@ fn stop_qemu(
         _ => {}
     }
     power_off(vm, p, &mut progress)
+}
+
+/// How long a stop looks for the VM's control socket: QEMU makes it a moment after its pid file as
+/// it starts, and removes it a moment before it ends.
+const SOCKET_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether the control socket of `vm`, whose QEMU is `p`, is there, within [`SOCKET_WAIT`], or
+/// until `p` ends.
+fn has_socket(vm: &Vm, p: i32) -> bool {
+    let mut waited = crate::work::Waited::new();
+    loop {
+        if std::fs::symlink_metadata(vm.qmp_socket()).is_ok() {
+            return true;
+        }
+        if waited.look() >= SOCKET_WAIT || !alive(p) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What a stop says of a running VM whose control socket is gone: where it was, and the two ways
+/// to stop the VM.
+fn unreachable(vm: &Vm) -> String {
+    format!(
+        "{} runs on, but its control socket, {}, is gone, so reims-ctl can't ask it to shut down. \
+         Shut macOS down from inside it (Apple menu, Shut Down), which keeps your work; a forced \
+         stop powers it off",
+        vm.name(),
+        crate::paths::tilde(&vm.qmp_socket())
+    )
 }
 
 /// The display device's property whose set to true asks the guest to shut down (QEMU's
@@ -7972,6 +8015,34 @@ mod tests {
         );
         let e = format!("{:#}", unreached.unwrap_err());
         assert!(e.ends_with("a forced stop powers it off"), "{e}");
+    }
+
+    /// A stop of a running VM whose control socket is gone, as after a cleaner of temporary files
+    /// took it, ends with an error before its timeout and leaves the VM running, where it once
+    /// waited the timeout out and powered off a guest it had asked nothing. A forced stop powers
+    /// it off.
+    #[test]
+    fn a_stop_of_a_vm_whose_socket_is_gone_powers_nothing_off() {
+        let f = FakeQemu::new("stop-no-socket", "running", false);
+        std::fs::remove_file(f.vm.qmp_socket()).unwrap();
+        let p = pid(&f.vm).unwrap();
+        let mut steps = Vec::new();
+        let timeout = Some(SOCKET_WAIT + Duration::from_secs(3));
+        let refused = stop(&f.vm, false, timeout, |s| steps.push(s.to_string()));
+        // Not `alive`: a child that ended and is not waited for still has its pid.
+        let ended = f.qemu.lock().unwrap().as_mut().unwrap().try_wait().unwrap();
+        assert_eq!((ended, steps), (None, Vec::<String>::new()));
+        let e = format!("{:#}", refused.unwrap_err());
+        assert!(
+            e.contains("its control socket") && e.contains("is gone"),
+            "{e}"
+        );
+        assert!(e.contains("Shut macOS down from inside it"), "{e}");
+        let mut qemu = f.qemu.lock().unwrap().take().unwrap();
+        let reaped = std::thread::spawn(move || qemu.wait());
+        stop(&f.vm, true, None, |_| {}).unwrap();
+        reaped.join().unwrap().unwrap();
+        assert!(!alive(p));
     }
 
     /// A stop whose keys do not reach the guest says so, and why, with every cause: where QEMU
