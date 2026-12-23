@@ -45,17 +45,21 @@ it:
 A boot overrides all four: what a guest's frameworks do on the lane decides, whatever the class.
 The tags below, *(class N)*, say which class each answer is read in.
 
-## Ranked relaxations
+## Relaxations taken
 
-| # | relaxation | evidence | what it removes | expected win |
-|---|---|---|---|---|
-| 1 | *(class 2)* **An IOSurface's GPU copy is a device cache.** Copy the surface's pages in only at the first GPU use after a CPU read-write unlock, and write the GPU copy back only when a CPU lock follows a GPU write. | Q1: on x86 an unlocked CPU write is never seen by the GPU, and a GPU write is never seen in the pages without a lock, the committing process included. | m2v's whole-surface shadow copy-in before each command buffer, and its merge-back after each writing encoder, of every render-target surface. The copy path's per-command-buffer write-back on the guest CPU. | In WindowServer's steady state nothing CPU-locks the 3840x2400 display surface, so both copies of 36.9 MB per composite go to zero. That is most of the pl1 gap: CLTD 28.2 ms against stock's 0.53. The copies x86 does make cost 5.6 to 7.6 ms each at 4K, paid only at those locks. |
-| 2 | *(class 3; landed, c95fca750)* **`commitAndWaitUntilSubmitted` and `waitUntilScheduled` return at submission.** | Q7: x86 returns 0.29 to 0.41 ms after commit, behind a 200 ms command buffer, as the M3 does. | The wait for completion the bundle restored (bbb153d9e), once rgk-lock's lock wait lands. | rgk-perf's fix 1 measured CLTD 19.6 to 6.1 ms. This is the M3's rule too; the oracle confirms x86 has no stricter one. |
-| 3 | *(class 3; the handler's queue class 2)* **Asynchronous pipeline creators return before the compile.** | Q7: the handler runs about 60 ms later, on Metal's `Device serial queue`. | Our bundle compiles on the caller's thread, inside the call. | Compile time moves off apps' calling threads (launch, first frames). Nothing in WindowServer's steady state. |
-| 4 | *(withdrawn)* **Shared textures' CPU access on a discrete host may use a CPU copy.** | Q3: on AMD, `getBytes:` of a Shared texture never sees GPU writes, and `replaceRegion:` uploads the CPU copy whole. | The waited staging blit of each `getBytes:`/`replaceRegion:` of a Shared texture. | Small: the calls are rare, and Intel and the M3 keep such textures coherent. |
+Where the x86 Macs promise less than the M3 does, or than the lane did, the host does less work.
+Each is built:
+- *(class 2)* **An IOSurface's GPU copy is a device cache** (Q1): filled from the surface's pages at
+  the first GPU use after a CPU read-write lock, and written back to them only when a CPU lock
+  follows a GPU write. In design.md, Decided 14, "The device cache".
+- *(class 3)* **`commitAndWaitUntilSubmitted` and `waitUntilScheduled` return at submission** (Q7),
+  not at completion.
+- *(class 3; the handler's queue class 2)* **Asynchronous pipeline creators return before the
+  compile** (Q7), which then runs off the app's calling thread.
 
-Relaxation 4 is withdrawn: the calls are rare, and Intel and the M3 keep such textures
-coherent, as ours does.
+One was found and is not taken: on the AMD, `getBytes:` of a Shared texture never sees GPU writes,
+and `replaceRegion:` uploads the CPU copy whole (Q3), so a discrete host could keep a CPU copy of
+one. The calls are rare, and Intel and the M3 keep such textures coherent, as ours does.
 
 No relaxation was found for Managed storage (Q2: our discrete path already keeps two copies
 synced by `didModifyRange:` and `synchronizeResource:`, as AMD does), Shared buffers (Q3:
@@ -136,41 +140,15 @@ use (AMD 5.6 + 5.6 ms at 4K), even when the CPU wrote nothing.
 
 ### What our stack does
 
-- **In place** (`RGFX_FEATURE_SURFACE_PAGES`): the host maps the surface's guest pages and
-  makes each texture over them. A texture the GPU only samples is a linear image over the
-  pages. One the GPU renders to or writes is a shadow image: m2v copies the pages in before the
-  first command of each command buffer that uses it, and merges the changed words back at the
-  end of each encoder that wrote it. The copy-in is the whole texture: the graphics device
-  takes no dirty-page source, whose resolution of the surface's pages cost the host more per
-  command buffer than the copies it saved (measured on the 5080).
-  Nothing consults the seed or a lock.
-- **The copy:** at each commit the bundle copies every surface of the process whose seed moved
-  into its block, and at each completion writes every written surface back under a lock.
-
-### The relaxation
-
-Hold one GPU copy per surface (m2v's shadow image is that copy), keyed by the surface, not the
-texture:
-- **In:** copy the pages to the GPU copy only at the first GPU use after a CPU read-write unlock
-  took the seed past the GPU copy's. Record the seed after each GPU write as the GPU copy's own.
-- **Out:** copy the GPU copy back to the pages only when a CPU lock comes after a GPU write.
-  That is rgk-lock's page-off (op 0) at the kext's lock callback, which op 2 then waits for.
-- Unlocked CPU readers and writers then see what they see on x86.
-
-What it needs:
-- the surface's seed at the host at each use (the copy path's block header holds it; the
-  in-place path would report it);
-- the lock callback (rgk-lock);
-- every texture over a surface reading the one GPU copy, where a sampled-only texture today
-  reads the pages in place;
-- the host's scanout or present reading the GPU copy. AMD scans out of VRAM; a present that
-  read the pages would need the copy back once a present.
-
-**Expected win:** WindowServer composites into the 3840 x 2400 display surface every frame and
-nothing locks it on the CPU, so the steady state copies nothing. Today each composite copies
-36.9 MB in and merges back the changed words; pl1 measured CLTD 28.2 ms against stock's 0.53.
-Surfaces apps draw on the CPU (backing stores) are copied in once per read-write unlock, as on
-x86.
+- **A device cache**, as x86 keeps one: one GPU copy a surface, shared by every texture and every
+  process over it, moved to and from the pages at the points above (design.md, Decided 14, "The
+  device cache"). A lane that held no such copy copied each surface that the GPU draws to, whole,
+  into a shadow image before each command buffer. For WindowServer's 3840 x 2400 display surface
+  that is 36.9 MB a composite, though nothing on the CPU locks it, and a composite took 28.2 ms of
+  WindowServer's time, against 0.53 ms on Apple's own paravirtual device.
+- **The copy**, for a surface that cannot go in place: at each commit the bundle copies every
+  surface of the process whose seed moved into its block, and at each completion writes every
+  written surface back.
 
 ## Q2: Managed storage
 
@@ -302,7 +280,7 @@ Probes: `oracle_storage DEVICE shtex`, `lintex shared|managed`, `argenc shared|m
   coherent at command-buffer boundaries only. (Over a 6 s kernel the 5300M saw the CPU's write
   at 5.8 s, once.) Ours is in place and at least as coherent.
 
-**Relaxation:** only the Shared texture's CPU access (ranked 4), and only on a discrete host.
+**Relaxation:** only the Shared texture's CPU access, only on a discrete host, and not taken.
 
 ## Q4: render-pass load and store actions
 
@@ -496,7 +474,7 @@ is still `Committed`, as on all three. The host
 sends the platform's GPU times, from which the bundle answers `GPUStartTime` and `GPUEndTime`,
 and the async creators run their create and handler on the global default-QoS queue, after the
 creator returns, as the M3 does.
-**Relaxations:** ranked 2 and 3.
+**Relaxations:** the waits' return at submission and the asynchronous creators, both above.
 
 ## Q8: errors and refusals
 
@@ -1014,10 +992,8 @@ compute commands add 5 into an output.
 
 - **What a reset keeps of the state** *(class 2: divergent. The M3 keeps a compute command's
   state, the Intel 630 drops it and the AMD times out; the AMD alone keeps a render command's.
-  The lane takes the cheapest answer)*. The lane's Vulkan arm keeps a compute command's state
-  after its `reset`, as the M3 does. A range reset, one platform call for the range however many
-  commands it spans, leaves every command fresh, as the Intel 630 does. A render command's reset
-  leaves it fresh on both arms.
+  The lane takes the cheapest answer)*. In the lane a render command is fresh after either reset,
+  as on the Intel 630 and the M3, and there is no compute command to reset ("Dispatches", below).
 
 `freed` executes commands whose buffers the app released before the execute:
 - a render command's fragment buffer, then also its vertex buffer, then buffers made since at

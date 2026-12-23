@@ -129,8 +129,8 @@ It was built in stages, which the sections are named after:
    - Real discrete Macs keep Shared in system memory, so this is Metal's
      discrete model.
    - IOSurfaces are the one place the host reaches guest RAM: where the
-     device has `RGFX_FEATURE_SURFACE_PAGES`, the host maps a surface's own
-     guest pages for its GPU in place (Decided 14, "Today"), from the guest
+     device has `RGFX_FEATURE_SURFACE_PAGES`, the host reads and writes a
+     surface's own guest pages (Decided 14, "The pages"), through the guest
      RAM's map QEMU gives it.
    - VRAM mapped into the guest was considered and dropped. It needed
      resizable BAR, and was good for guest writes only:
@@ -287,8 +287,10 @@ It was built in stages, which the sections are named after:
      placement in `Automatic` heaps with the heap texture size, programmable
      sample positions, texture views and Metal IO queues (the IO queues are
      Metal's own over the bundle's device, with nothing on the wire),
-     indirect command buffers, render and compute, with the memory barriers
-     of a compute one's commands, and binary archives. Of the later
+     indirect command buffers and binary archives. The wire carries an
+     indirect command buffer's render and compute commands, with the memory
+     barriers of a compute one's; the Vulkan platform makes buffers of draws
+     alone, and the guest gets nil for one of dispatches. Of the later
      families' pieces it carries mesh shading and rasterization rate maps,
      each where the platform makes them. It still claims no Apple family:
      the families stay at none until it carries every piece up to Apple7's,
@@ -499,23 +501,25 @@ It was built in stages, which the sections are named after:
     host memory (over a Shared buffer, or a CPU-locked surface) follows
     metal2vulkan's host-page rules: in place where only sampled, otherwise a
     shadow copy that is announced.
-    - **Today:** the GPU works on a surface's own guest pages in place, and
-      copies them only where the host cannot use them. Where the device has
-      `RGFX_FEATURE_SURFACE_PAGES` and the host's linear textures can lie over
-      every plane (the base is a page's, each plane's offset from it and its
-      rows are multiples of the host's linear texture alignment, every plane
-      lies in the allocation), the bundle asks the kext for the surface's shared
-      block in place. The kext wires the surface's whole allocation (on x86-64
-      the kernel gives its pages in ascending runs of a clump, 16 KiB at the
-      stock clump size and 64 KiB under the `clump_size=16` that new OpenCore
-      images set, on macOS 15 and 26 through RgfxGate's free-page order route:
-      "Free-page order (x86-64)", below), writes its page runs into the block
-      past the part the processes map, and hands them to the host
-      (`SURFACE_PAGES`, answered), which maps them as one view. Each process's
-      buffer lies over the view (`BUFFER_OVER_SURFACE_PAGES`), and each texture
-      over its plane's own offset and rows. The block holds only the header and
-      the writers, and nothing is copied or synced: the GPU and every CPU use
-      the same pages, so such a surface has no GPU copy to keep in step. The
+    - **The pages:** where the device has `RGFX_FEATURE_SURFACE_PAGES` and the
+      host's linear textures can lie over every plane (the base is a page's,
+      each plane's offset from it and its rows are multiples of the host's
+      linear texture alignment, or of 16 bytes where every surface is cached,
+      every plane lies in the allocation), the bundle asks the kext for the
+      surface's shared block in place. The kext wires the surface's whole
+      allocation (on x86-64 the kernel gives its pages in ascending runs of a
+      clump, 16 KiB at the stock clump size and 64 KiB under the `clump_size=16`
+      that new OpenCore images set, on macOS 15 and 26 through RgfxGate's
+      free-page order route: "Free-page order (x86-64)", below), writes its page
+      runs into the block past the part the processes map, and hands them to the
+      host (`SURFACE_PAGES`, answered). The block holds only the header and the
+      writers. Each process's buffer over it is one `BUFFER_OVER_SURFACE_PAGES`,
+      and each texture lies over its plane's own offset and rows in that buffer.
+      What the buffer holds is the host's device cache of the surface, on the
+      Vulkan platform for every such block ("The device cache" and "Every
+      surface cached", below). Where a block has no cache, it is the pages
+      themselves, which the host maps as one view: the GPU and every CPU then
+      use the same bytes, and nothing is copied or synced. The
       kext takes a plane in place of up to 4 GiB of whole pages, past 256 MiB as
       below it: its block's span and the runs past it, at most 16 MiB of runs,
       fit 512 MiB together (`guest/kext/src/RgfxSurfaceBlockShape.hpp`). Where
