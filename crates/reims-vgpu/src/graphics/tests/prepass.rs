@@ -684,6 +684,7 @@ fn a_buffer_is_dealt_to_two_threads_only_where_its_dispatches_are_made() {
     let decoder = device.control.decoder();
     decoder.set_deal_min_bytes(Some(0));
     decoder.set_deal_chunk_bytes(Some(0));
+    decoder.set_cut_behind_work(true);
     let pass = RgfxRenderPassDesc {
         flags: RGFX_PASS_FLAG_RT_SIZE,
         render_target_width: 64,

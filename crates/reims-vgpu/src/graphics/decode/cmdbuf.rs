@@ -16239,7 +16239,7 @@ mod tests {
         .concat();
         let computed = with(compute.clone());
         assert_eq!(
-            deal(&computed, 0, 0, 64).map(|c| c.len()),
+            deal(&computed, 0, 0, usize::MAX).map(|c| c.len()),
             Some(8),
             "a compute encoder"
         );
@@ -16298,7 +16298,7 @@ mod tests {
             assert_eq!(deal(&with(blit_with(tag)), 0, 0, 64), None, "{tag:#x}");
         }
         let optimize = with(blit_with(RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER));
-        assert_eq!(deal(&optimize, 0, 0, 64).map(|c| c.len()), Some(8));
+        assert_eq!(deal(&optimize, 0, 0, usize::MAX).map(|c| c.len()), Some(8));
         for tag in [
             RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
             RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
@@ -16306,7 +16306,11 @@ mod tests {
             RGFX_OP_RENDER_USE_RESOURCES_STAGES,
         ] {
             let ops = with(pass_of(&op(tag, &[0; 32])));
-            assert_eq!(deal(&ops, 0, 0, 64).map(|c| c.len()), Some(8), "{tag:#x}");
+            assert_eq!(
+                deal(&ops, 0, 0, usize::MAX).map(|c| c.len()),
+                Some(8),
+                "{tag:#x}"
+            );
         }
         let mut short = eight.clone();
         short.truncate(eight.len() - 4);
@@ -16780,12 +16784,12 @@ mod tests {
         assert!(helped > 0, "the helper walked chunks of it");
         assert_eq!(named(&p), (8, 403, (0, 81)), "dealt");
 
-        // With compute encoders among its passes, the first of theirs too.
+        // With a compute encoder in its second chunk and one in its third, the first's too.
         passes.insert(1, compute(71));
-        passes.insert(2, compute(70));
+        passes.insert(3, compute(70));
         let message = command_buffer_message(404, 44, &passes.concat());
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-        assert_eq!(named(&p), (10, 404, (71, 81)), "dealt with dispatches");
+        assert_eq!(named(&p), (8, 404, (71, 81)), "dealt with compute encoders");
     }
 
     /// A dealt buffer's chunks go to the two threads the longest first, each to the thread dealt
