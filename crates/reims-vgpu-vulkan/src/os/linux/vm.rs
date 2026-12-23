@@ -11,8 +11,9 @@
 //! - **`allocate_anywhere`** is private anonymous memory (`MAP_NORESERVE`), zero-filled and in no
 //!   file, so no view can be made of it: it serves reservations and the address space views are
 //!   mapped over. A range a view must be made of comes from [`allocate_aliasable`], a shared
-//!   mapping of a file of its own, as a dma-buf takes file pages alone: the tests' stand-in for guest memory is one. A graphics device's region is such
-//!   a mapping too, registered in the table rather than recorded as a run ([`RegionMemory`]).
+//!   mapping of a file of its own, as a dma-buf takes file pages alone: the tests' stand-in for
+//!   guest memory is one. A graphics device's region is such a mapping too, registered in the table
+//!   rather than recorded as a run ([`RegionMemory`]).
 //! - **`remap_shared_overwrite`** fails with `KERN_INVALID_ADDRESS` where a byte of the source
 //!   has no file behind it, as Mach fails for an unmapped source, before it maps anything. A
 //!   piece the kernel refuses fails the call with nothing changed, as Mach's remap is all or
