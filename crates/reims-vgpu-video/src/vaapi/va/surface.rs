@@ -1193,7 +1193,7 @@ impl PoolInner {
         // The staged surface's planes are whole rows from its first byte at rows of 256 bytes,
         // which a driver that writes rows of whole alignments alone takes too.
         let why = match self.display.writes_imports(self.format) {
-            Ok(()) => match Staging::new(&self.display, self.format, self.width, self.height) {
+            Ok(_) => match Staging::new(&self.display, self.format, self.width, self.height) {
                 Ok(staging) => return Readback::Staged(staging),
                 Err(error) => error.to_string(),
             },

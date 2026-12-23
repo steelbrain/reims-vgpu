@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 /// A struct's size and its fields' offsets, onto the lines `$out`: the C struct has the Rust one's
 /// name, and so has each field but one given as `field => "cField"`.
 macro_rules! layout {
-    ($out:ident, $ty:ident { $($field:ident $(=> $c:literal)?),* $(,)? }) => {
+    ($out:ident, $ty:ident: $($field:ident $(=> $c:literal)?),* $(,)?) => {
         $out.push(format!("{} size {}", stringify!($ty), ::core::mem::size_of::<$ty>()));
         $( $out.push(format!(
             "{}.{} {}",
@@ -106,7 +106,9 @@ pub(crate) fn check_program(
         .ok_or("no stdin")?
         .write_all(program.as_bytes())?;
     let compiled = compile.wait()?.success();
-    let output = compiled.then(|| Command::new(&binary).output()).transpose()?;
+    let output = compiled
+        .then(|| Command::new(&binary).output())
+        .transpose()?;
     std::fs::remove_dir_all(&dir)?;
     let printed = String::from_utf8(output.ok_or("the C compiler failed")?.stdout)?;
     let c: Vec<&str> = printed.lines().collect();

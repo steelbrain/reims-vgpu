@@ -499,13 +499,10 @@ mod tests {
     use super::*;
     use crate::c_layout::{check_layout, constants, fields, layout};
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one list of every field"
-    )]
+    #[expect(clippy::too_many_lines, reason = "one list of every field")]
     fn rust_layout() -> Vec<String> {
         let mut out = Vec::new();
-        layout!(out, VAEncSequenceParameterBufferH264 {
+        layout!(out, VAEncSequenceParameterBufferH264:
             seq_parameter_set_id, level_idc, intra_period, intra_idr_period, ip_period,
             bits_per_second, max_num_ref_frames, picture_width_in_mbs, picture_height_in_mbs,
             seq_fields, bit_depth_luma_minus8, bit_depth_chroma_minus8,
@@ -513,28 +510,25 @@ mod tests {
             offset_for_top_to_bottom_field, offset_for_ref_frame, frame_cropping_flag,
             frame_crop_left_offset, frame_crop_right_offset, frame_crop_top_offset,
             frame_crop_bottom_offset, vui_parameters_present_flag, vui_fields, aspect_ratio_idc,
-            sar_width, sar_height, num_units_in_tick, time_scale, va_reserved,
-        });
-        layout!(out, VAEncPictureParameterBufferH264 {
+            sar_width, sar_height, num_units_in_tick, time_scale, va_reserved);
+        layout!(out, VAEncPictureParameterBufferH264:
             curr_pic => "CurrPic", reference_frames => "ReferenceFrames", coded_buf,
             pic_parameter_set_id, seq_parameter_set_id, last_picture, frame_num, pic_init_qp,
             num_ref_idx_l0_active_minus1, num_ref_idx_l1_active_minus1, chroma_qp_index_offset,
-            second_chroma_qp_index_offset, pic_fields, va_reserved,
-        });
-        layout!(out, VAEncSliceParameterBufferH264 {
+            second_chroma_qp_index_offset, pic_fields, va_reserved);
+        layout!(out, VAEncSliceParameterBufferH264:
             macroblock_address, num_macroblocks, macroblock_info, slice_type, pic_parameter_set_id,
             idr_pic_id, pic_order_cnt_lsb, delta_pic_order_cnt_bottom, delta_pic_order_cnt,
             direct_spatial_mv_pred_flag, num_ref_idx_active_override_flag,
-            num_ref_idx_l0_active_minus1, num_ref_idx_l1_active_minus1, ref_pic_list0 =>
-            "RefPicList0", ref_pic_list1 => "RefPicList1", luma_log2_weight_denom,
+            num_ref_idx_l0_active_minus1, num_ref_idx_l1_active_minus1,
+            ref_pic_list0 => "RefPicList0", ref_pic_list1 => "RefPicList1", luma_log2_weight_denom,
             chroma_log2_weight_denom, luma_weight_l0_flag, luma_weight_l0, luma_offset_l0,
             chroma_weight_l0_flag, chroma_weight_l0, chroma_offset_l0, luma_weight_l1_flag,
             luma_weight_l1, luma_offset_l1, chroma_weight_l1_flag, chroma_weight_l1,
             chroma_offset_l1, cabac_init_idc, slice_qp_delta, disable_deblocking_filter_idc,
-            slice_alpha_c0_offset_div2, slice_beta_offset_div2, va_reserved,
-        });
-        layout!(out, VAPictureHEVC { picture_id, pic_order_cnt, flags, va_reserved });
-        layout!(out, VAEncSequenceParameterBufferHEVC {
+            slice_alpha_c0_offset_div2, slice_beta_offset_div2, va_reserved);
+        layout!(out, VAPictureHEVC: picture_id, pic_order_cnt, flags, va_reserved);
+        layout!(out, VAEncSequenceParameterBufferHEVC:
             general_profile_idc, general_level_idc, general_tier_flag, intra_period,
             intra_idr_period, ip_period, bits_per_second, pic_width_in_luma_samples,
             pic_height_in_luma_samples, seq_fields, log2_min_luma_coding_block_size_minus3,
@@ -545,18 +539,16 @@ mod tests {
             log2_max_pcm_luma_coding_block_size_minus3, vui_parameters_present_flag, vui_fields,
             aspect_ratio_idc, sar_width, sar_height, vui_num_units_in_tick, vui_time_scale,
             min_spatial_segmentation_idc, max_bytes_per_pic_denom, max_bits_per_min_cu_denom,
-            scc_fields, va_reserved,
-        });
-        layout!(out, VAEncPictureParameterBufferHEVC {
+            scc_fields, va_reserved);
+        layout!(out, VAEncPictureParameterBufferHEVC:
             decoded_curr_pic, reference_frames, coded_buf, collocated_ref_pic_index, last_picture,
             pic_init_qp, diff_cu_qp_delta_depth, pps_cb_qp_offset, pps_cr_qp_offset,
             num_tile_columns_minus1, num_tile_rows_minus1, column_width_minus1, row_height_minus1,
             log2_parallel_merge_level_minus2, ctu_max_bitsize_allowed,
             num_ref_idx_l0_default_active_minus1, num_ref_idx_l1_default_active_minus1,
             slice_pic_parameter_set_id, nal_unit_type, pic_fields, hierarchical_level_plus1,
-            va_byte_reserved, scc_fields, va_reserved,
-        });
-        layout!(out, VAEncSliceParameterBufferHEVC {
+            va_byte_reserved, scc_fields, va_reserved);
+        layout!(out, VAEncSliceParameterBufferHEVC:
             slice_segment_address, num_ctu_in_slice, slice_type, slice_pic_parameter_set_id,
             num_ref_idx_l0_active_minus1, num_ref_idx_l1_active_minus1, ref_pic_list0,
             ref_pic_list1, luma_log2_weight_denom, delta_chroma_log2_weight_denom,
@@ -564,29 +556,24 @@ mod tests {
             delta_luma_weight_l1, luma_offset_l1, delta_chroma_weight_l1, chroma_offset_l1,
             max_num_merge_cand, slice_qp_delta, slice_cb_qp_offset, slice_cr_qp_offset,
             slice_beta_offset_div2, slice_tc_offset_div2, slice_fields,
-            pred_weight_table_bit_offset, pred_weight_table_bit_length, va_reserved,
-        });
-        layout!(out, VAEncPackedHeaderParameterBuffer {
-            type_ => "type", bit_length, has_emulation_bytes, va_reserved,
-        });
+            pred_weight_table_bit_offset, pred_weight_table_bit_length, va_reserved);
+        layout!(out, VAEncPackedHeaderParameterBuffer:
+            type_ => "type", bit_length, has_emulation_bytes, va_reserved);
         out.push(format!(
             "VAEncMiscParameterBuffer.data {}",
             offset_of!(VAEncMiscParameterBuffer<u32>, data)
         ));
-        layout!(out, VAEncMiscParameterRateControl {
+        layout!(out, VAEncMiscParameterRateControl:
             bits_per_second, target_percentage, window_size, initial_qp, min_qp, basic_unit_size,
             rc_flags, icq_quality_factor => "ICQ_quality_factor", max_qp, quality_factor,
-            target_frame_size, va_reserved,
-        });
-        layout!(out, VAEncMiscParameterFrameRate { framerate, framerate_flags, va_reserved });
-        layout!(out, VAEncMiscParameterHRD { initial_buffer_fullness, buffer_size, va_reserved });
-        layout!(out, VAEncMiscParameterBufferQualityLevel { quality_level, va_reserved });
-        layout!(out, VAEncMiscParameterBufferMaxFrameSize {
-            type_ => "type", max_frame_size, va_reserved,
-        });
-        layout!(out, VACodedBufferSegment {
-            size, bit_offset, status, reserved, buf, next, va_reserved,
-        });
+            target_frame_size, va_reserved);
+        layout!(out, VAEncMiscParameterFrameRate: framerate, framerate_flags, va_reserved);
+        layout!(out, VAEncMiscParameterHRD: initial_buffer_fullness, buffer_size, va_reserved);
+        layout!(out, VAEncMiscParameterBufferQualityLevel: quality_level, va_reserved);
+        layout!(out, VAEncMiscParameterBufferMaxFrameSize:
+            type_ => "type", max_frame_size, va_reserved);
+        layout!(out, VACodedBufferSegment:
+            size, bit_offset, status, reserved, buf, next, va_reserved);
         use {h264_pic_fields as hp, h264_seq_fields as hs, h264_vui_fields as hv};
         fields(
             &mut out,

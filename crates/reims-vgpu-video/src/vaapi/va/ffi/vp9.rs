@@ -115,18 +115,15 @@ mod tests {
 
     fn rust_layout() -> Vec<String> {
         let mut out = Vec::new();
-        layout!(out, VADecPictureParameterBufferVP9 {
+        layout!(out, VADecPictureParameterBufferVP9:
             frame_width, frame_height, reference_frames, pic_fields, filter_level, sharpness_level,
             log2_tile_rows, log2_tile_columns, frame_header_length_in_bytes, first_partition_size,
-            mb_segment_tree_probs, segment_pred_probs, profile, bit_depth, va_reserved,
-        });
-        layout!(out, VASegmentParameterVP9 {
+            mb_segment_tree_probs, segment_pred_probs, profile, bit_depth, va_reserved);
+        layout!(out, VASegmentParameterVP9:
             segment_flags, filter_level, luma_ac_quant_scale, luma_dc_quant_scale,
-            chroma_ac_quant_scale, chroma_dc_quant_scale, va_reserved,
-        });
-        layout!(out, VASliceParameterBufferVP9 {
-            slice_data_size, slice_data_offset, slice_data_flag, seg_param, va_reserved,
-        });
+            chroma_ac_quant_scale, chroma_dc_quant_scale, va_reserved);
+        layout!(out, VASliceParameterBufferVP9:
+            slice_data_size, slice_data_offset, slice_data_flag, seg_param, va_reserved);
         use vp9_pic_fields as pf;
         fields(
             &mut out,

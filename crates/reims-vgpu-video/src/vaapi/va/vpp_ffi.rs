@@ -125,19 +125,17 @@ mod tests {
 
     fn rust_layout() -> Vec<String> {
         let mut out = Vec::new();
-        layout!(out, VARectangle { x, y, width, height });
-        layout!(out, VAProcColorProperties {
+        layout!(out, VARectangle: x, y, width, height);
+        layout!(out, VAProcColorProperties:
             chroma_sample_location, color_range, colour_primaries, transfer_characteristics,
-            matrix_coefficients, reserved,
-        });
-        layout!(out, VAProcPipelineParameterBuffer {
+            matrix_coefficients, reserved);
+        layout!(out, VAProcPipelineParameterBuffer:
             surface, surface_region, surface_color_standard, output_region, output_background_color,
             output_color_standard, pipeline_flags, filter_flags, filters, num_filters,
             forward_references, num_forward_references, backward_references,
             num_backward_references, rotation_state, blend_state, mirror_state, additional_outputs,
             num_additional_outputs, input_surface_flag, output_surface_flag, input_color_properties,
-            output_color_properties, processing_mode, output_hdr_metadata, va_reserved,
-        });
+            output_color_properties, processing_mode, output_hdr_metadata, va_reserved);
         constants!(
             out,
             VAProcPipelineParameterBufferType,
@@ -153,10 +151,6 @@ mod tests {
     #[test]
     #[ignore = "needs libva's headers and a C compiler: run on the test host"]
     fn vpp_layouts_match_libva_headers() -> Result<(), Box<dyn std::error::Error>> {
-        check_layout(
-            "vpp-layout",
-            &["va/va.h", "va/va_vpp.h"],
-            &rust_layout(),
-        )
+        check_layout("vpp-layout", &["va/va.h", "va/va_vpp.h"], &rust_layout())
     }
 }

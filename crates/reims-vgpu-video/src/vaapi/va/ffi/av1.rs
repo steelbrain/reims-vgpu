@@ -299,23 +299,18 @@ mod tests {
     use super::*;
     use crate::c_layout::{check_layout, constants, fields, layout};
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one list of every field"
-    )]
+    #[expect(clippy::too_many_lines, reason = "one list of every field")]
     fn rust_layout() -> Vec<String> {
         let mut out = Vec::new();
-        layout!(out, VASegmentationStructAV1 {
-            segment_info_fields, feature_data, feature_mask, va_reserved,
-        });
-        layout!(out, VAFilmGrainStructAV1 {
+        layout!(out, VASegmentationStructAV1:
+            segment_info_fields, feature_data, feature_mask, va_reserved);
+        layout!(out, VAFilmGrainStructAV1:
             film_grain_info_fields, grain_seed, num_y_points, point_y_value, point_y_scaling,
             num_cb_points, point_cb_value, point_cb_scaling, num_cr_points, point_cr_value,
             point_cr_scaling, ar_coeffs_y, ar_coeffs_cb, ar_coeffs_cr, cb_mult, cb_luma_mult,
-            cb_offset, cr_mult, cr_luma_mult, cr_offset, va_reserved,
-        });
-        layout!(out, VAWarpedMotionParamsAV1 { wmtype, wmmat, invalid, va_reserved });
-        layout!(out, VADecPictureParameterBufferAV1 {
+            cb_offset, cr_mult, cr_luma_mult, cr_offset, va_reserved);
+        layout!(out, VAWarpedMotionParamsAV1: wmtype, wmmat, invalid, va_reserved);
+        layout!(out, VADecPictureParameterBufferAV1:
             profile, order_hint_bits_minus_1, bit_depth_idx, matrix_coefficients, seq_info_fields,
             current_frame, current_display_picture, anchor_frames_num, anchor_frames_list,
             frame_width_minus1, frame_height_minus1, output_frame_width_in_tiles_minus_1,
@@ -326,12 +321,10 @@ mod tests {
             loop_filter_info_fields, ref_deltas, mode_deltas, base_qindex, y_dc_delta_q,
             u_dc_delta_q, u_ac_delta_q, v_dc_delta_q, v_ac_delta_q, qmatrix_fields,
             mode_control_fields, cdef_damping_minus_3, cdef_bits, cdef_y_strengths,
-            cdef_uv_strengths, loop_restoration_fields, wm, va_reserved,
-        });
-        layout!(out, VASliceParameterBufferAV1 {
+            cdef_uv_strengths, loop_restoration_fields, wm, va_reserved);
+        layout!(out, VASliceParameterBufferAV1:
             slice_data_size, slice_data_offset, slice_data_flag, tile_row, tile_column, tg_start,
-            tg_end, anchor_frame_idx, tile_idx_in_tile_list, va_reserved,
-        });
+            tg_end, anchor_frame_idx, tile_idx_in_tile_list, va_reserved);
         {
             use seq_info_fields as f;
             fields(

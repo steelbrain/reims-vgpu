@@ -733,20 +733,17 @@ mod tests {
 
     fn rust_layout() -> Vec<String> {
         let mut out = Vec::new();
-        layout!(out, VAConfigAttrib { type_ => "type", value });
-        layout!(out, VAGenericValue { type_ => "type", value });
-        layout!(out, VASurfaceAttrib { type_ => "type", flags, value });
-        layout!(out, VAImageFormat {
+        layout!(out, VAConfigAttrib: type_ => "type", value);
+        layout!(out, VAGenericValue: type_ => "type", value);
+        layout!(out, VASurfaceAttrib: type_ => "type", flags, value);
+        layout!(out, VAImageFormat:
             fourcc, byte_order, bits_per_pixel, depth, red_mask, green_mask, blue_mask, alpha_mask,
-            va_reserved,
-        });
-        layout!(out, VAImage {
+            va_reserved);
+        layout!(out, VAImage:
             image_id, format, buf, width, height, data_size, num_planes, pitches, offsets,
-            num_palette_entries, entry_bytes, component_order, va_reserved,
-        });
-        layout!(out, VADRMPRIMESurfaceDescriptor {
-            fourcc, width, height, num_objects, objects, num_layers, layers,
-        });
+            num_palette_entries, entry_bytes, component_order, va_reserved);
+        layout!(out, VADRMPRIMESurfaceDescriptor:
+            fourcc, width, height, num_objects, objects, num_layers, layers);
         let object = |n: usize, field: usize| {
             offset_of!(VADRMPRIMESurfaceDescriptor, objects)
                 + n * size_of::<VADRMPRIMESurfaceObject>()
@@ -765,22 +762,20 @@ mod tests {
             "VADRMPRIMESurfaceDescriptor.layers[1].pitch {}",
             layer(1, offset_of!(VADRMPRIMESurfaceLayer, pitch))
         ));
-        layout!(out, VAPictureH264 {
+        layout!(out, VAPictureH264:
             picture_id, frame_idx, flags, top_field_order_cnt => "TopFieldOrderCnt",
-            bottom_field_order_cnt => "BottomFieldOrderCnt", va_reserved,
-        });
-        layout!(out, VAPictureParameterBufferH264 {
+            bottom_field_order_cnt => "BottomFieldOrderCnt", va_reserved);
+        layout!(out, VAPictureParameterBufferH264:
             curr_pic => "CurrPic", reference_frames => "ReferenceFrames",
             picture_width_in_mbs_minus1, picture_height_in_mbs_minus1, bit_depth_luma_minus8,
             bit_depth_chroma_minus8, num_ref_frames, seq_fields, num_slice_groups_minus1,
             slice_group_map_type, slice_group_change_rate_minus1, pic_init_qp_minus26,
             pic_init_qs_minus26, chroma_qp_index_offset, second_chroma_qp_index_offset, pic_fields,
-            frame_num, va_reserved,
-        });
-        layout!(out, VAIQMatrixBufferH264 {
-            scaling_list_4x4 => "ScalingList4x4", scaling_list_8x8 => "ScalingList8x8", va_reserved,
-        });
-        layout!(out, VASliceParameterBufferH264 {
+            frame_num, va_reserved);
+        layout!(out, VAIQMatrixBufferH264:
+            scaling_list_4x4 => "ScalingList4x4", scaling_list_8x8 => "ScalingList8x8",
+            va_reserved);
+        layout!(out, VASliceParameterBufferH264:
             slice_data_size, slice_data_offset, slice_data_flag, slice_data_bit_offset,
             first_mb_in_slice, slice_type, direct_spatial_mv_pred_flag,
             num_ref_idx_l0_active_minus1, num_ref_idx_l1_active_minus1, cabac_init_idc,
@@ -789,10 +784,9 @@ mod tests {
             luma_log2_weight_denom, chroma_log2_weight_denom, luma_weight_l0_flag, luma_weight_l0,
             luma_offset_l0, chroma_weight_l0_flag, chroma_weight_l0, chroma_offset_l0,
             luma_weight_l1_flag, luma_weight_l1, luma_offset_l1, chroma_weight_l1_flag,
-            chroma_weight_l1, chroma_offset_l1, va_reserved,
-        });
-        layout!(out, VAPictureHEVC { picture_id, pic_order_cnt, flags, va_reserved });
-        layout!(out, VAPictureParameterBufferHEVC {
+            chroma_weight_l1, chroma_offset_l1, va_reserved);
+        layout!(out, VAPictureHEVC: picture_id, pic_order_cnt, flags, va_reserved);
+        layout!(out, VAPictureParameterBufferHEVC:
             curr_pic => "CurrPic", reference_frames => "ReferenceFrames", pic_width_in_luma_samples,
             pic_height_in_luma_samples, pic_fields, sps_max_dec_pic_buffering_minus1,
             bit_depth_luma_minus8, bit_depth_chroma_minus8, pcm_sample_bit_depth_luma_minus1,
@@ -806,47 +800,38 @@ mod tests {
             slice_parsing_fields, log2_max_pic_order_cnt_lsb_minus4, num_short_term_ref_pic_sets,
             num_long_term_ref_pic_sps, num_ref_idx_l0_default_active_minus1,
             num_ref_idx_l1_default_active_minus1, pps_beta_offset_div2, pps_tc_offset_div2,
-            num_extra_slice_header_bits, st_rps_bits, va_reserved,
-        });
-        layout!(out, VASliceParameterBufferHEVC {
+            num_extra_slice_header_bits, st_rps_bits, va_reserved);
+        layout!(out, VASliceParameterBufferHEVC:
             slice_data_size, slice_data_offset, slice_data_flag, slice_data_byte_offset,
-            slice_segment_address, ref_pic_list => "RefPicList", long_slice_flags =>
-            "LongSliceFlags", collocated_ref_idx, num_ref_idx_l0_active_minus1,
+            slice_segment_address, ref_pic_list => "RefPicList",
+            long_slice_flags => "LongSliceFlags", collocated_ref_idx, num_ref_idx_l0_active_minus1,
             num_ref_idx_l1_active_minus1, slice_qp_delta, slice_cb_qp_offset, slice_cr_qp_offset,
             slice_beta_offset_div2, slice_tc_offset_div2, luma_log2_weight_denom,
             delta_chroma_log2_weight_denom, delta_luma_weight_l0, luma_offset_l0,
             delta_chroma_weight_l0, chroma_offset_l0 => "ChromaOffsetL0", delta_luma_weight_l1,
             luma_offset_l1, delta_chroma_weight_l1, chroma_offset_l1 => "ChromaOffsetL1",
             five_minus_max_num_merge_cand, num_entry_point_offsets, entry_offset_to_subset_array,
-            slice_data_num_emu_prevn_bytes, va_reserved,
-        });
-        layout!(out, VAIQMatrixBufferHEVC {
+            slice_data_num_emu_prevn_bytes, va_reserved);
+        layout!(out, VAIQMatrixBufferHEVC:
             scaling_list_4x4 => "ScalingList4x4", scaling_list_8x8 => "ScalingList8x8",
             scaling_list_16x16 => "ScalingList16x16", scaling_list_32x32 => "ScalingList32x32",
-            scaling_list_dc_16x16 => "ScalingListDC16x16", scaling_list_dc_32x32 =>
-            "ScalingListDC32x32", va_reserved,
-        });
-        layout!(out, VAPictureParameterBufferHEVCRext {
+            scaling_list_dc_16x16 => "ScalingListDC16x16",
+            scaling_list_dc_32x32 => "ScalingListDC32x32", va_reserved);
+        layout!(out, VAPictureParameterBufferHEVCRext:
             range_extension_pic_fields, diff_cu_chroma_qp_offset_depth,
             chroma_qp_offset_list_len_minus1, log2_sao_offset_scale_luma,
             log2_sao_offset_scale_chroma, log2_max_transform_skip_block_size_minus2,
-            cb_qp_offset_list, cr_qp_offset_list,
-        });
-        layout!(out, VAPictureParameterBufferHEVCScc {
+            cb_qp_offset_list, cr_qp_offset_list);
+        layout!(out, VAPictureParameterBufferHEVCScc:
             screen_content_pic_fields, palette_max_size, delta_palette_max_predictor_size,
             predictor_palette_size, predictor_palette_entries, pps_act_y_qp_offset_plus5,
-            pps_act_cb_qp_offset_plus5, pps_act_cr_qp_offset_plus3,
-        });
-        layout!(out, VAPictureParameterBufferHEVCExtension,
-            "VAPictureParameterBufferHEVCExtension", {
-            base => "base", rext => "rext", scc => "scc",
-        });
-        layout!(out, VASliceParameterBufferHEVCRext {
-            luma_offset_l0, chroma_offset_l0 => "ChromaOffsetL0", luma_offset_l1, chroma_offset_l1
-            => "ChromaOffsetL1", slice_ext_flags, slice_act_y_qp_offset, slice_act_cb_qp_offset,
-            slice_act_cr_qp_offset,
-        });
-        layout!(out, VASliceParameterBufferHEVCExtension { base, rext });
+            pps_act_cb_qp_offset_plus5, pps_act_cr_qp_offset_plus3);
+        layout!(out, VAPictureParameterBufferHEVCExtension: base, rext, scc);
+        layout!(out, VASliceParameterBufferHEVCRext:
+            luma_offset_l0, chroma_offset_l0 => "ChromaOffsetL0", luma_offset_l1,
+            chroma_offset_l1 => "ChromaOffsetL1", slice_ext_flags, slice_act_y_qp_offset,
+            slice_act_cb_qp_offset, slice_act_cr_qp_offset);
+        layout!(out, VASliceParameterBufferHEVCExtension: base, rext);
         let seq = [
             ("chroma_format_idc", seq_fields::CHROMA_FORMAT_IDC),
             (
@@ -881,7 +866,11 @@ mod tests {
                 seq_fields::DELTA_PIC_ORDER_ALWAYS_ZERO_FLAG,
             ),
         ];
-        fields(&mut out, "VAPictureParameterBufferH264.seq_fields.bits", &seq);
+        fields(
+            &mut out,
+            "VAPictureParameterBufferH264.seq_fields.bits",
+            &seq,
+        );
         let pic = [
             (
                 "entropy_coding_mode_flag",
@@ -909,7 +898,11 @@ mod tests {
             ),
             ("reference_pic_flag", pic_fields::REFERENCE_PIC_FLAG),
         ];
-        fields(&mut out, "VAPictureParameterBufferH264.pic_fields.bits", &pic);
+        fields(
+            &mut out,
+            "VAPictureParameterBufferH264.pic_fields.bits",
+            &pic,
+        );
         {
             use hevc_pic_fields as f;
             let fields = [
@@ -961,7 +954,11 @@ mod tests {
                 ("NoPicReorderingFlag", f::NO_PIC_REORDERING_FLAG),
                 ("NoBiPredFlag", f::NO_BI_PRED_FLAG),
             ];
-            fields(&mut out, "VAPictureParameterBufferHEVC.pic_fields.bits", &fields);
+            fields(
+                &mut out,
+                "VAPictureParameterBufferHEVC.pic_fields.bits",
+                &fields,
+            );
         }
         {
             use hevc_slice_parsing_fields as f;
@@ -1008,7 +1005,11 @@ mod tests {
                 ("IdrPicFlag", f::IDR_PIC_FLAG),
                 ("IntraPicFlag", f::INTRA_PIC_FLAG),
             ];
-            fields(&mut out, "VAPictureParameterBufferHEVC.slice_parsing_fields.bits", &fields);
+            fields(
+                &mut out,
+                "VAPictureParameterBufferHEVC.slice_parsing_fields.bits",
+                &fields,
+            );
         }
         {
             use hevc_long_slice_flags as f;
@@ -1038,7 +1039,11 @@ mod tests {
                     f::SLICE_LOOP_FILTER_ACROSS_SLICES_ENABLED_FLAG,
                 ),
             ];
-            fields(&mut out, "VASliceParameterBufferHEVC.LongSliceFlags.fields", &fields);
+            fields(
+                &mut out,
+                "VASliceParameterBufferHEVC.LongSliceFlags.fields",
+                &fields,
+            );
         }
         {
             use hevc_range_extension_pic_fields as f;
@@ -1088,7 +1093,11 @@ mod tests {
                     f::CHROMA_QP_OFFSET_LIST_ENABLED_FLAG,
                 ),
             ];
-            fields(&mut out, "VAPictureParameterBufferHEVCRext.range_extension_pic_fields.bits", &fields);
+            fields(
+                &mut out,
+                "VAPictureParameterBufferHEVCRext.range_extension_pic_fields.bits",
+                &fields,
+            );
             fields(
                 &mut out,
                 "VASliceParameterBufferHEVCRext.slice_ext_flags.bits",
