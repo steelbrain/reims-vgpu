@@ -10,9 +10,11 @@
 //! that picture fails, each later call fails at once, and the session,
 //! with its coded buffer, context and surfaces, is kept until the GPU is
 //! done with the coded buffer and the display's call thread with what it
-//! has (an upload's map of a derived image is made there).
+//! has (an upload's map of a derived image is made there). Then the encoder
+//! makes another at its next frame ([`Accelerator::renew`]).
 //!
-//! A dropped encoder's session that coded a picture is kept open, in
+//! A dropped encoder's session that coded a picture, and a stalled one's
+//! once the GPU is done with it, is kept open, in
 //! [`KEPT`], until a later session on the same render node is about to
 //! submit a picture after its first: then it is destroyed, its close
 //! followed on the VCN by that picture. radeonsi's VCN hangs otherwise
@@ -36,6 +38,7 @@
 //! 7 its config lists, where its H.264 encoder and radeonsi take them.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::runtime::MonoTime;
 use crate::core::sync::Mutex;
@@ -53,13 +56,14 @@ use crate::codec::encode::encoder::{
     Accelerator, Headers, PackedKind, PackedUnit, PictureParams, StreamParams,
 };
 use crate::codec::encode::{EncoderSettings, FrameType, InputFrame, RateControl};
+use crate::video_delay::{self, Delay, Point};
 
 /// Surfaces beyond the references and B pictures in flight, so that one
 /// is always free.
 const SPARE_SURFACES: usize = 1;
 
-/// The sessions of dropped encoders kept open, each with its display's
-/// render node (module docs).
+/// The sessions of dropped and stalled encoders kept open, each with its
+/// display's render node (module docs).
 static KEPT: Mutex<Vec<(String, Session)>> = Mutex::new(Vec::new());
 
 /// Destroys the kept sessions on render node `node`.
@@ -108,6 +112,9 @@ struct Session {
     /// The quality level asked of the driver and the one it took, once one
     /// was sent (module docs, "The quality level").
     quality: Option<QualityLevel>,
+    /// Before which the picture in hand is not done: a test's slow encode
+    /// ([`Point::EncodeWait`]); none in any other build.
+    delay: Delay,
 }
 
 /// The quality level a session asked of the driver (`VAEncMiscParameterBufferQualityLevel`), and
@@ -140,6 +147,28 @@ pub(crate) fn quality_choices(asked: u32, range: Option<u32>) -> Vec<u32> {
 impl Session {
     fn context_id(&self) -> ffi::VAContextID {
         self.context.as_ref().map_or(ffi::VA_INVALID_ID, |c| c.id)
+    }
+}
+
+/// A stalled encoder's session, held until the GPU is done with it: then it
+/// is kept open where it coded a picture (module docs), and `done` is set.
+struct Late {
+    session: Option<Session>,
+    done: Arc<AtomicBool>,
+}
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        keep_open(self.session.take());
+        self.done.store(true, Ordering::Release);
+    }
+}
+
+/// Keeps `session` open where it coded a picture (module docs).
+fn keep_open(session: Option<Session>) {
+    if let Some(session) = session.filter(|s| s.coded) {
+        KEPT.lock()
+            .push((session.display.path().to_owned(), session));
     }
 }
 
@@ -180,8 +209,8 @@ pub(crate) struct VaAccelerator {
     session: Option<Session>,
     forced_upload: Option<UploadMethod>,
     /// The picture the GPU did not finish by its deadline, once it has not
-    /// (module docs).
-    stalled: Option<String>,
+    /// (module docs), and whether it was since found done with it.
+    stalled: Option<(String, Arc<AtomicBool>)>,
 }
 
 impl VaAccelerator {
@@ -207,7 +236,7 @@ impl VaAccelerator {
     /// `Err` where the encoder is stalled (module docs).
     fn unstalled(&self) -> Result<(), Error> {
         match &self.stalled {
-            Some(what) => Err(Error::Stalled(format!("{what}, of an earlier picture"))),
+            Some((what, _)) => Err(Error::Stalled(format!("{what}, of an earlier picture"))),
             None => Ok(()),
         }
     }
@@ -217,14 +246,20 @@ impl VaAccelerator {
     /// its imported input, until the GPU is done with the picture's coded
     /// buffer and the display's call thread with what it has.
     fn stall(&mut self, what: &str, reconstructed: Option<Lent>, imported: Option<Target>) {
-        self.stalled = Some(what.to_owned());
-        if let Some(session) = self.session.take() {
+        let done = Arc::new(AtomicBool::new(false));
+        self.stalled = Some((what.to_owned(), Arc::clone(&done)));
+        if let Some(mut session) = self.session.take() {
+            // The driver may have begun the session with the late picture.
+            session.coded |= reconstructed.is_some();
             let works = vec![Work::Buffer(session.coded_buffer), Work::Calls];
-            wait::keep(
+            let delay = session.delay;
+            let session = Some(session);
+            wait::keep_delayed(
                 &self.display,
                 "a stalled encoder's session",
                 works,
-                (reconstructed, imported, session),
+                (reconstructed, imported, Late { session, done }),
+                delay,
             );
         }
     }
@@ -313,9 +348,7 @@ fn rate_control_mode(rate_control: RateControl) -> u32 {
 impl Drop for VaAccelerator {
     /// Keeps the session open where it coded a picture (module docs).
     fn drop(&mut self) {
-        if let Some(session) = self.session.take().filter(|s| s.coded) {
-            KEPT.lock().push((self.display.path().to_owned(), session));
-        }
+        keep_open(self.session.take());
     }
 }
 
@@ -323,8 +356,14 @@ impl Accelerator for VaAccelerator {
     type Input = Input;
     type Error = Error;
 
+    fn renew(&mut self) -> bool {
+        (self.stalled.as_ref()).is_some_and(|(_, done)| done.load(Ordering::Acquire))
+    }
+
     fn configure(&mut self, stream: &StreamParams<'_>) -> Result<(), Error> {
-        self.unstalled()?;
+        if !self.renew() {
+            self.unstalled()?;
+        }
         let settings = stream.settings;
         let format = settings.input_format();
         let (rt_format, _) = super::surfaces::va_format(format);
@@ -407,7 +446,9 @@ impl Accelerator for VaAccelerator {
             attempt: None,
             coded: false,
             quality: None,
+            delay: Delay::none(),
         });
+        self.stalled = None;
         Ok(())
     }
 
@@ -649,12 +690,8 @@ fn code_picture(
         session.quality = Some(QualityLevel { asked, taken });
     }
     let deadline = wait::current(display);
-    let coded = read_coded(
-        display,
-        session.coded_buffer,
-        session.coded_buffer_size,
-        deadline,
-    );
+    session.delay = video_delay::at(Point::EncodeWait);
+    let coded = read_coded(display, session, deadline);
     drop(buffers);
     coded
 }
@@ -773,16 +810,13 @@ fn create_coded_buffer(
 /// picture is written in, so that a list that loops ends.
 const MOST_SEGMENTS: usize = 64;
 
-/// Waits for the coded buffer until `deadline`, and copies its segments
-/// out, to `capacity` bytes at most.
-fn read_coded(
-    display: &Display,
-    buffer: ffi::VABufferID,
-    capacity: usize,
-    deadline: MonoTime,
-) -> Result<Vec<u8>, Error> {
+/// Waits for `session`'s coded buffer until `deadline`, and copies its
+/// segments out, to its size at most.
+fn read_coded(display: &Display, session: &Session, deadline: MonoTime) -> Result<Vec<u8>, Error> {
+    let (buffer, capacity) = (session.coded_buffer, session.coded_buffer_size);
     // A coded buffer of this display, with a picture ended into it.
-    wait::wait_for(display, Work::Buffer(buffer), deadline, "an encode in time")?;
+    let work = Work::Buffer(buffer);
+    wait::wait_for_delayed(display, work, deadline, "an encode in time", session.delay)?;
     let mut mapped: *mut core::ffi::c_void = core::ptr::null_mut();
     check(
         "vaMapBuffer",

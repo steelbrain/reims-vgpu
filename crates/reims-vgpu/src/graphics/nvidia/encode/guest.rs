@@ -293,6 +293,7 @@ impl<P: Platform> NvGuestEncoder<P> {
         index: u64,
         force_idr: bool,
     ) -> Result<Vec<Bitstream>, VideoError> {
+        self.encoder.renew().map_err(video_error)?;
         let settings = &self.config.settings;
         let planes = source_planes(source, settings)?;
         let size = (settings.width, settings.height);

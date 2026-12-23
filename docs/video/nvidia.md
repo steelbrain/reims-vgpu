@@ -499,7 +499,9 @@ unmapped, freed or destroyed until it has. Once the GPU is found done with
 a decoder's late work, the session makes another decoder at the stream's
 next picture that may start afresh: H.264's IDR picture, HEVC's IRAP
 picture, VP9's key frame, AV1's shown key frame (`Accelerator::renew`,
-`src/codec`). Until then each picture fails as above.
+`src/codec`); once NVENC is done with an encoder's, another session takes
+its place at the next frame, which is an IDR picture
+(`NvencEncoder::renew`). Until then each picture fails as above.
 
 ## Tests
 

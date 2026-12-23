@@ -297,7 +297,8 @@ fn a_copy_back_still_running_at_its_deadline_is_kept_until_it_is_done() {
 /// is done with the picture's coded buffer. The frame's deadline starts at
 /// its upload's map of the input surface, made on the display's call
 /// thread ([`ENCODE_WAIT`]); a try whose map is not made by then is not
-/// taken, and the next try is made.
+/// taken, and the next try is made, as where the encode is found done
+/// before the next frame, which then starts a session again.
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn an_encode_still_running_at_its_deadline_is_kept_until_it_is_done() {
@@ -321,6 +322,9 @@ fn an_encode_still_running_at_its_deadline_is_kept_until_it_is_done() {
         assert!(matches!(missed, Some(Error::Stalled(_))), "{missed:?}");
         let start = StdRuntime.now();
         let later = encoder.encode(&input(&second, 1));
+        if later.is_ok() {
+            continue;
+        }
         assert!(stalled(&later), "{:?}", later.map(|c| c.len()));
         assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(5));
         let ever = KEPT_EVER.load(Ordering::SeqCst);

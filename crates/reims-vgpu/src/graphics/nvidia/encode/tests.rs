@@ -1296,6 +1296,199 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
     );
 }
 
+/// [`a_late_frame_starts_the_session_again_once_nvenc_is_done`] on the rt platform, whose
+/// exported buffers CUDA imports (`fill`'s module doc), of an H.264 and an HEVC session. The rt
+/// device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_late_frame_starts_the_session_again_once_nvenc_is_done_on_rt() {
+    use reims_vgpu_vulkan::RtPlatform;
+
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
+        let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
+            .expect("NVENC on the GPU");
+        assert!(video.imports.is_some(), "CUDA imports no rt export");
+        for (codec, profile) in [
+            (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH),
+            (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN),
+        ] {
+            a_late_frame_starts_the_session_again_once_nvenc_is_done(
+                &device, &video, codec, profile,
+            );
+        }
+    });
+}
+
+/// A session whose frame 1 NVENC answers 6 s after it began, past the arm's 5 s wait
+/// (`DEVICE_WAIT`): that frame fails, and frame 2, sent while NVENC still has it, fails at once,
+/// before any copy of it. Frame 3, sent once NVENC is done, is an IDR picture with its parameter
+/// sets, at the QP frame 2's settings gave, and frame 4 a P picture after it. The frames the
+/// guest got decode back on NVDEC to pictures that reach [`LEAST_PSNR`], and the GPU goes on
+/// writing the session's frames.
+fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
+    device: &P::Device,
+    video: &super::super::NvidiaVideo<P>,
+    codec: u32,
+    profile: u32,
+) {
+    use std::time::{Duration, Instant};
+
+    use reims_vgpu_graphics::ops::video::RGFX_VIDEO_ENCODE_FAILED;
+    use reims_vgpu_video::video_delay::{self, Point, Schedule};
+
+    let (width, height) = (1280u32, 720u32);
+    let entry = (video.encode.iter())
+        .find(|e| e.codec == codec)
+        .expect("the codec's encode entry");
+    let caps = encode_caps(entry, &video.encoders);
+    let s = settings(codec, profile, width, height);
+    let changed = RgfxVideoEncodeSettings { qp_p: 26, ..s };
+    let pitch = 1536usize;
+    let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
+    let len = (planes[1].0 + pitch * height as usize / 2) as u64;
+    let buffer = |len| {
+        (device.new_buffer_of_length(OnFault::Return, len, SHARED))
+            .expect("no raise")
+            .expect("a buffer")
+    };
+    let source = buffer(len);
+    let (bitstream, result) = (buffer(4 << 20), buffer(64));
+    let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {
+        buffer: &source,
+        offset: offset as u64,
+        bytes_per_row: pitch as u64,
+        row_bytes: u64::from(width),
+        width: u64::from(width),
+        height: rows,
+        cached: false,
+        pages: None,
+        cache: None,
+        rows_room: None,
+        image: None,
+        surface: None,
+        #[cfg(windows)]
+        drawn: None,
+    };
+    let encoder = NvencHostEncoder::<P>::new(
+        &video.gpu,
+        codec,
+        &video.encoders,
+        entry,
+        &caps,
+        Ok(Filler::new(device, &video.gpu, &video.runtime)),
+    );
+    let (state, fills) = (Arc::clone(&encoder.state), Arc::clone(&encoder.fills));
+    let session =
+        HostEncodeSession::new(device, codec, "NVENC", Box::new(encoder)).expect("a session");
+    let event = match session.event() {
+        EventRef::Shared(event) => event,
+        EventRef::Event(_) => panic!("a plain event"),
+    };
+    let late = Schedule::new().with(Point::EncodeWait, 1, Duration::from_secs(6));
+    let _late = video_delay::install(late, Arc::clone(&video.runtime));
+    let mut units = Vec::new();
+    for n in 0..5u64 {
+        if n == 3 {
+            // Frame 1's encode is answered about 1 s after its frame failed.
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        write_planes::<P>(&source, &s, planes, n as usize);
+        let encode = VideoEncode {
+            luma: plane(planes[0], u64::from(height)),
+            chroma: plane(planes[1], u64::from(height / 2)),
+            bitstream: &bitstream,
+            bitstream_offset: 0,
+            bitstream_capacity: 4 << 20,
+            result: &result,
+            result_offset: 0,
+            frame_index: n,
+            force_keyframe: false,
+            in_place: false,
+            settings: match n {
+                0 => Some(s),
+                2 => Some(changed),
+                _ => None,
+            },
+        };
+        let start = Instant::now();
+        let value = session
+            .encode(&encode)
+            .expect("an encode the session takes");
+        assert!(event.wait_until_signaled_value(value, 10_000), "frame {n}");
+        let took = start.elapsed();
+        // SAFETY: the Shared buffers hold their bytes, which the session wrote before its signal
+        // and writes no more until the next encode.
+        let (result_bytes, au) = unsafe {
+            (
+                std::slice::from_raw_parts(result.contents().as_ptr::<u8>(), 32),
+                std::slice::from_raw_parts(bitstream.contents().as_ptr::<u8>(), 4 << 20),
+            )
+        };
+        let r = RgfxVideoEncodeResult::read_from_bytes(result_bytes).expect("a result");
+        let what = format!("codec {codec} frame {n}, in {took:?}: {r:?}");
+        if matches!(n, 1 | 2) {
+            assert_eq!(r.status, RGFX_VIDEO_ENCODE_FAILED, "{what}");
+            assert_eq!(took.as_secs() >= 4, n == 1, "{what}");
+            continue;
+        }
+        assert_eq!(r.status, RGFX_VIDEO_ENCODE_OK, "{what}");
+        let (flags, picture_type) = if n == 4 {
+            (0, RGFX_VIDEO_PICTURE_P)
+        } else {
+            (
+                RGFX_VIDEO_ENCODED_KEYFRAME | RGFX_VIDEO_ENCODED_PARAMETER_SETS,
+                RGFX_VIDEO_PICTURE_I,
+            )
+        };
+        assert_eq!((r.flags, r.picture_type), (flags, picture_type), "{what}");
+        units.push((n, au[..r.bitstream_size as usize].to_vec()));
+    }
+    let rate = (state.lock().encoder.as_ref()).map(|e| e.params().rate_control);
+    assert_eq!(rate, Some(rate_of(&changed)), "the settings sent meanwhile");
+    drop(session);
+    let filled = fills.lock().filler.as_ref().map(Filler::filled);
+    assert_eq!(filled, Ok(4), "frame 2 alone not copied");
+    let of_codec = if codec == RGFX_VIDEO_CODEC_H264 {
+        AnnexBCodec::H264
+    } else {
+        AnnexBCodec::Hevc
+    };
+    let mut decoder = AnnexBDecoder::new(&video.gpu, of_codec, &video.runtime);
+    let mut sets = Vec::new();
+    for (_, unit) in (nal_units(codec, &units[0].1).iter())
+        .filter(|(kind, _)| parameter_set_types(codec).contains(kind))
+    {
+        sets.extend_from_slice(&START_CODE);
+        sets.extend_from_slice(unit);
+    }
+    decoder.parameter_sets(&sets).expect("the parameter sets");
+    for (n, au) in &units {
+        let picture = (decoder.decode(au)).expect("a decode").expect("a picture");
+        let read = picture.read_back((width, height)).expect("a read back");
+        for (plane, read) in read.planes().iter().enumerate() {
+            let (w, rows) = (width as usize, read.rows as usize);
+            let db = psnr(
+                read.bytes,
+                read.bytes_per_row,
+                plane,
+                *n as usize,
+                w,
+                rows,
+                false,
+            );
+            assert!(
+                db >= LEAST_PSNR,
+                "codec {codec} frame {n} plane {plane}: {db:.1} dB"
+            );
+        }
+    }
+}
+
 /// An encoder NVENC does not make fails its frame alone: the next frame, which carries no
 /// settings, as the guest sends them once, makes it again, and it and the frames after it are
 /// encoded, the first an IDR picture with its parameter sets. The test fails the session's first

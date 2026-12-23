@@ -947,13 +947,15 @@ waits"):
   strip is done (`src/vaapi/va/zero_copy.rs`);
 - an encoder's: its session, with the coded buffer, the context and both
   pools of surfaces, until the coded buffer is done
-  (`src/vaapi/va/encoder/accelerator.rs`).
+  (`src/vaapi/va/encoder/accelerator.rs`), and then open until a later
+  session codes, as a dropped encoder's is (U27).
 
 An answer that is an error keeps the work, and a GPU that never finishes
 keeps it until the process ends. Once the GPU is found done with a stalled
 pool's work, the decoder makes another context and pool at the stream's
 next picture that may start afresh, as NVDEC's does ([nvidia.md](nvidia.md),
-"Waiting for the GPU"); an encoder makes none.
+"Waiting for the GPU"), and an encoder another session at its next frame,
+which is an IDR picture (`Accelerator::renew`, `src/codec/encode/encoder.rs`).
 
 **What the waits answer**, measured on the RX 7900 XTX and the Radeon 780M
 (radeonsi, Mesa 26.2.4, libva 2.24.1, 2026-10-25), the questions asked

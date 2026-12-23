@@ -167,7 +167,8 @@ pub(crate) fn check_status(
 /// deadline ([`locks`], which says why). Past the deadline the session is
 /// stalled: that lock and every later call fail at once
 /// ([`Error::Stalled`]), and when it drops, its lock thread finishes it
-/// and destroys it once the lock returns.
+/// and destroys it once the lock returns. Its encoder may make another once
+/// it has ([`Session::late_work_done`]).
 pub(crate) struct Session {
     pub(crate) nvenc: &'static Nvenc,
     encoder: ffi::Encoder,
@@ -322,6 +323,12 @@ impl Session {
             ));
         }
         Ok(())
+    }
+
+    /// Whether a lock of the session's passed its deadline and has returned
+    /// since, or never will be made.
+    fn late_work_done(&self) -> bool {
+        (self.stuck.borrow().as_ref()).is_some_and(|(_, locking)| locking.is_given())
     }
 
     /// Initialises the session with `init`, which this points at

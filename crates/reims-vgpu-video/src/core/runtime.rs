@@ -321,6 +321,14 @@ impl<T> Answer<T> {
     }
 }
 
+impl<T> Answer<T> {
+    /// Whether the answer was given, or none is to come: asked with no wait, the answer left to
+    /// take.
+    pub fn is_given(&self) -> bool {
+        !matches!(*self.0.given.lock(), Held::Waiting)
+    }
+}
+
 impl<T> fmt::Debug for Answer<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Answer")
@@ -617,6 +625,19 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(10);
+
+    /// Asking whether an answer was given leaves it to take.
+    #[test]
+    fn an_answer_asked_after_is_left_to_take() {
+        let (answerer, given) = answer();
+        assert!(!given.is_given());
+        answerer.give(7);
+        assert!(given.is_given() && given.is_given());
+        assert_eq!(given.wait_until(&StdRuntime, MonoTime::END), Ok(7));
+        let (answerer, none) = answer::<u8>();
+        drop(answerer);
+        assert!(none.is_given(), "none is to come");
+    }
 
     /// Time arithmetic saturates, and a runtime's provided calls measure on its clock.
     #[test]

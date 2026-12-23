@@ -232,8 +232,17 @@ pub trait Accelerator {
     /// The accelerator's error, which carries the encoder's too.
     type Error: From<Unsupported>;
 
-    /// Prepares for the stream, before the first frame.
+    /// Prepares for the stream, before the first frame, and again after
+    /// [`Accelerator::renew`] says so.
     fn configure(&mut self, stream: &StreamParams<'_>) -> Result<(), Self::Error>;
+
+    /// Whether it stopped at a picture whose work ran past its deadline and
+    /// the hardware was since found done with that work: it is then
+    /// configured again before the next frame, which starts the stream
+    /// again. Until it is configured it answers the same.
+    fn renew(&mut self) -> bool {
+        false
+    }
 
     /// Copies a frame out of host memory.
     fn upload(&mut self, frame: &InputFrame<'_>) -> Result<Self::Input, Self::Error>;
@@ -504,7 +513,7 @@ impl<A: Accelerator> Encoder<A> {
     /// An encoder for `settings` on `accelerator`, within what the driver
     /// allows.
     pub fn new(
-        mut accelerator: A,
+        accelerator: A,
         settings: EncoderSettings,
         limits: &DriverLimits,
     ) -> Result<Self, A::Error> {
@@ -549,7 +558,6 @@ impl<A: Accelerator> Encoder<A> {
         };
         let peak = s.rate_control.peak_bits_per_second();
         let fps = s.frame_rate.as_f64();
-        let intra_period = s.key_frame_interval.unwrap_or(0);
         // The coded size: the settings' raised to the driver's least and
         // rounded up to `to`, and what the SPS crops off it.
         // The codec's block, or the driver's alignment where it is wider.
@@ -667,17 +675,6 @@ impl<A: Accelerator> Encoder<A> {
         let (parameter_sets, record_units) = parameter_sets(&headers)?;
         let record = Record::new(settings.profile.codec(), record_units)
             .ok_or_else(|| Unsupported("our own SPS did not read back".into()))?;
-        accelerator.configure(&StreamParams {
-            settings: &settings,
-            coded_width: coded_size.0,
-            coded_height: coded_size.1,
-            // In coding order, the stream's B pictures run one at a time, and
-            // nothing waits here.
-            b_frames: if s.coding_order { 1 } else { b_frames },
-            max_references,
-            intra_period,
-            picture_qp: limit_rate.is_some(),
-        })?;
         let planner = GopPlanner::new(GopConfig {
             key_frame_interval: settings.key_frame_interval,
             key_frame_interval_duration: settings.key_frame_interval_duration,
@@ -690,7 +687,7 @@ impl<A: Accelerator> Encoder<A> {
                 bidirectional,
             )
         });
-        Ok(Self {
+        let mut encoder = Self {
             accelerator,
             settings,
             headers,
@@ -712,7 +709,37 @@ impl<A: Accelerator> Encoder<A> {
             limit_rate,
             since_key: 0,
             held: None,
+        };
+        encoder.configure()?;
+        Ok(encoder)
+    }
+
+    /// Configures the accelerator for the stream, with the settings as they
+    /// are now.
+    fn configure(&mut self) -> Result<(), A::Error> {
+        let s = &self.settings;
+        self.accelerator.configure(&StreamParams {
+            settings: s,
+            coded_width: self.coded_size.0,
+            coded_height: self.coded_size.1,
+            // In coding order, the stream's B pictures run one at a time, and
+            // nothing waits here.
+            b_frames: if s.coding_order { 1 } else { self.b_frames },
+            max_references: u32::try_from(self.max_references).unwrap_or(u32::MAX),
+            intra_period: s.key_frame_interval.unwrap_or(0),
+            picture_qp: self.limit_rate.is_some(),
         })
+    }
+
+    /// Before a frame is taken: configures an accelerator again whose late
+    /// work the hardware is done with ([`Accelerator::renew`]), the frame
+    /// coded as an IDR picture.
+    fn renew(&mut self) -> Result<(), A::Error> {
+        if self.accelerator.renew() {
+            self.start_again();
+            self.configure()?;
+        }
+        Ok(())
     }
 
     /// The settings, as changed since.
@@ -762,6 +789,7 @@ impl<A: Accelerator> Encoder<A> {
     /// place ([`Self::takes`]), or that does not upload.
     pub fn encode(&mut self, frame: &InputFrame<'_>) -> Result<Vec<Coded<A::Error>>, A::Error> {
         let place = self.takes(frame)?;
+        self.renew()?;
         let input = self.accelerator.upload(frame)?;
         Ok(self.push(input, frame, place))
     }
@@ -775,6 +803,7 @@ impl<A: Accelerator> Encoder<A> {
         frame: &InputFrame<'_>,
     ) -> Result<Vec<Coded<A::Error>>, A::Error> {
         let place = self.takes(frame)?;
+        self.renew()?;
         Ok(self.push(input, frame, place))
     }
 
@@ -1453,6 +1482,12 @@ pub mod tests {
         ref_idcs: Vec<u8>,
         /// Whether the stream was configured for QPs the encoder picks.
         picture_qp: bool,
+        /// The encode call that runs past its deadline, counted from 0; then
+        /// whether the hardware is done with it, until configured again; and
+        /// the times it was configured.
+        stall_call: Option<usize>,
+        late: Option<bool>,
+        configured: usize,
     }
 
     impl Accelerator for Fake {
@@ -1461,16 +1496,27 @@ pub mod tests {
 
         fn configure(&mut self, stream: &StreamParams<'_>) -> Result<(), Unsupported> {
             self.picture_qp = stream.picture_qp;
+            self.late = None;
+            self.configured += 1;
             Ok(())
         }
 
+        fn renew(&mut self) -> bool {
+            self.late == Some(true)
+        }
+
         fn upload(&mut self, _: &InputFrame<'_>) -> Result<u64, Unsupported> {
+            check(self.late.is_none(), || "an earlier picture is late".into())?;
             self.uploads += 1;
             Ok(self.uploads)
         }
 
         fn encode(&mut self, _: &u64, p: &PictureParams<'_>) -> Result<Vec<u8>, Unsupported> {
             self.calls += 1;
+            if self.stall_call == Some(self.calls - 1) {
+                self.late = Some(false);
+                return Err(Unsupported("the picture is late".into()));
+            }
             if self.fail_call == Some(self.calls - 1) {
                 return Err(Unsupported("the picture fails".into()));
             }
@@ -1770,6 +1816,59 @@ pub mod tests {
         assert_eq!(types, [Idr, P, Idr, P, B, P]);
         let dts: Vec<i64> = samples.iter().map(|s| s.dts).collect();
         assert_eq!(dts, [0, 3000, 9000, 12000, 15000, 18000]);
+        Ok(())
+    }
+
+    /// A picture that runs past its deadline fails, and so does each frame
+    /// after it while the hardware still has it, the accelerator configured
+    /// once. The first frame once the hardware is done has it configured
+    /// again, and is an IDR picture that carries the rate control set
+    /// meanwhile; the stream goes on from it, its times its frames' own and
+    /// its configuration record not sent again. A late upload, after which no
+    /// picture failed, starts it again the same way.
+    #[test]
+    fn a_late_picture_starts_the_stream_again_once_the_hardware_is_done() -> Result<(), Unsupported>
+    {
+        use FrameType::{Idr, P};
+        let fake = Fake {
+            stall_call: Some(2),
+            ..Fake::default()
+        };
+        let mut settings = EncoderSettings::new(Profile::H264Main, 640, 360);
+        settings.allow_frame_reordering = false;
+        let mut encoder = Encoder::new(fake, settings, &limits())?;
+        let mut coded = Vec::new();
+        for n in 0..3 {
+            coded.extend(encoder.encode(&frame(n, false))?);
+        }
+        assert!(matches!(coded.pop(), Some(Err(_))), "the late picture");
+        for n in 3..5 {
+            assert!(encoder.encode(&frame(n, false)).is_err(), "frame {n}");
+        }
+        encoder.set_rate_control(RateControl::VariableBitRate {
+            average_bits_per_second: 2_000_000,
+            peak_bits_per_second: 3_000_000,
+        })?;
+        assert_eq!(encoder.accelerator().configured, 1);
+        encoder.accelerator_mut().late = Some(true);
+        for n in 5..8 {
+            coded.extend(encoder.encode(&frame(n, false))?);
+        }
+        encoder.accelerator_mut().late = Some(false);
+        assert!(encoder.encode(&frame(8, false)).is_err(), "a late upload");
+        encoder.accelerator_mut().late = Some(true);
+        coded.extend(encoder.encode(&frame(9, false))?);
+        drop(encoder.flush());
+        let samples = samples(coded)?;
+        let types: Vec<FrameType> = samples.iter().map(|s| s.frame_type).collect();
+        assert_eq!(types, [Idr, P, Idr, P, P, Idr]);
+        assert!(samples.iter().all(|s| s.dts == s.pts));
+        assert!(samples[1..].iter().all(|s| s.configuration.is_none()));
+        let fake = encoder.accelerator();
+        assert_eq!(fake.configured, 3);
+        // The picture held as the late upload came is not the stream's.
+        let changed: Vec<bool> = fake.pictures.iter().map(|p| p.5).collect();
+        assert_eq!(changed, [true, false, true, false, false]);
         Ok(())
     }
 

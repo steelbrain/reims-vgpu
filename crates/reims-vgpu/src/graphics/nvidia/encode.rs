@@ -47,7 +47,9 @@
 //!   same bytes either way. It writes the access unit in Annex-B form, its parameter sets before
 //!   each IDR picture (the crate's `repeatSPSPPS`), so it is written as it comes. One that does
 //!   not fit the capacity is not written, and the next frame is made an IDR picture, as it is
-//!   after one that could not be read from NVENC.
+//!   after one that could not be read from NVENC. A frame NVENC does not finish within the
+//!   arm's wait fails, and so does each after it until NVENC is done with it: the next one then
+//!   starts a session again, as an IDR picture (`NvencEncoder::renew`).
 //! - **VideoToolbox's paravirtual encoders** ([`guest`]) take the same preset and tuning of the
 //!   device's quality ([`speed_of`]), and their frames reach NVENC the same two ways
 //!   ([`Fills::encode_filled`]).
@@ -679,6 +681,10 @@ impl<P: Platform> NvencFrame<P> {
         if in_place {
             let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
             encoder.check_in_place(self.frame.frame_index, force_idr)?;
+        }
+        // Before any copy of the frame, which a session a late frame stopped does not take.
+        if let Some(encoder) = state.encoder.as_mut() {
+            encoder.renew()?;
         }
         if let Some(packets) = self.filled(state, source, force_idr)? {
             return finish_packets(&mut state.key_next, packets, out);

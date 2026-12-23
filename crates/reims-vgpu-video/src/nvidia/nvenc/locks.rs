@@ -57,6 +57,7 @@ use crate::nvidia::cuda::Gpu;
 use crate::nvidia::dl::Zeroed;
 use crate::nvidia::error::Error;
 use crate::nvidia::wait::{self, Calls, Unreturned};
+use crate::video_delay::{self, Point};
 
 /// The thread's name (ours).
 const THREAD_NAME: &str = "reims-vgpu-video.nvenc-locks";
@@ -146,7 +147,13 @@ impl Locks {
             gpu: Arc::clone(&self.gpu),
             output,
         };
-        self.calls.call(move || order.make())
+        // A test's slow encode ([`Point::EncodeWait`]): none in any other build.
+        let encoding = video_delay::at(Point::EncodeWait);
+        self.calls.call(move || {
+            let lock = order.make();
+            encoding.wait();
+            lock
+        })
     }
 
     /// Gives the thread the stalled session to finish once its lock

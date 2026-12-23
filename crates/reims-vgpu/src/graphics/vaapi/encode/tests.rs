@@ -1899,6 +1899,110 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
     }
 }
 
+/// On the driver, an H.264 and an HEVC session whose frame 1 is answered 6 s after its encode
+/// began, past the arm's 5 s wait (`DEVICE_WAIT`): that frame fails, and frame 2, sent while the
+/// GPU may still have it, fails at once. Frame 3, sent once the GPU is done, is a keyframe with
+/// its parameter sets, and frames 4 and 5 P pictures after it, on a context made while the late
+/// one is still open, as radeonsi's VCN needs (the VA crate's `encoder`'s docs). The driver's own
+/// decoder decodes every frame the guest got.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`).
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_late_frame_starts_the_session_again_once_the_gpu_is_done() {
+    use std::time::{Duration, Instant};
+
+    use reims_vgpu_video::video_delay::{self, Point, Schedule};
+
+    let display = display();
+    let Some(supports) = listed_encoders(&display, &node()) else {
+        return;
+    };
+    let caps = display.capabilities().unwrap();
+    for entry in &encode_caps_of(&supports, &caps) {
+        let bit = (0..32)
+            .map(|b| 1u32 << b)
+            .find(|b| entry.profiles & b != 0)
+            .expect("a profile of the entry");
+        let s = settings(entry.codec, bit);
+        let encoder = VaEncoder::<RtPlatform>::new(
+            &display,
+            entry.codec,
+            Arc::clone(&supports),
+            entry,
+            &encode_caps(entry, &supports),
+            Err("the test copies none by the GPU".to_owned()),
+        );
+        let late = Schedule::new().with(Point::EncodeWait, 1, Duration::from_secs(6));
+        let _late = video_delay::install(late, Arc::new(StdRuntime));
+        let mut units = Vec::new();
+        for index in 0..6u64 {
+            if index == 3 {
+                // Frame 1's encode is answered about 1 s after its frame failed.
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            let frame = encoder.frame(EncodeFrame {
+                settings: (index == 0).then_some(s),
+                frame_index: index,
+                force_keyframe: false,
+                in_place: false,
+            });
+            let (luma, chroma) = picture(&s, index);
+            let row = luma.len() / s.height as usize;
+            let plane = |bytes: &[u8], rows| SourcePlane {
+                at: bytes.as_ptr(),
+                bytes_per_row: row,
+                row_bytes: row,
+                rows,
+            };
+            let source = EncodeSource {
+                luma: plane(&luma, s.height as usize),
+                chroma: plane(&chroma, s.height as usize / 2),
+                width: s.width,
+                height: s.height,
+            };
+            let mut out = vec![0u8; 1 << 20];
+            let start = Instant::now();
+            let encoded = frame.finish_from_host(&source, &mut out);
+            let took = start.elapsed();
+            let what = format!(
+                "codec {} profile {bit:#x} frame {index}, in {took:?}: {encoded:?}",
+                entry.codec
+            );
+            if matches!(index, 1 | 2) {
+                assert!(encoded.is_err(), "{what}");
+                assert_eq!(took.as_secs() >= 4, index == 1, "{what}");
+                continue;
+            }
+            let Ok(encoded) = encoded else {
+                panic!("{what}");
+            };
+            let key = matches!(index, 0 | 3);
+            assert_eq!(
+                (encoded.keyframe, encoded.parameter_sets, encoded.overflow),
+                (key, key, false),
+                "{what}"
+            );
+            out.truncate(encoded.size as usize);
+            units.push(out);
+        }
+        let mut decoded = 0;
+        if entry.codec == RGFX_VIDEO_CODEC_H264 {
+            let mut decoder = H264Decoder::new_annex_b(&display);
+            for (id, au) in units.iter().enumerate() {
+                decoded += decoder.decode(au, id as u64).unwrap().len();
+            }
+            decoded += decoder.flush().unwrap().len();
+        } else {
+            let mut decoder = HevcDecoder::new_annex_b(&display);
+            for (id, au) in units.iter().enumerate() {
+                decoded += decoder.decode(au, id as u64).unwrap().len();
+            }
+            decoded += decoder.flush().unwrap().len();
+        }
+        assert_eq!(decoded, 4, "codec {} profile {bit:#x}", entry.codec);
+    }
+}
+
 /// An encode's settings are held to their profile's own config's rate controls, not the
 /// entry's, which lists those of any of the codec's configs: on a driver whose H.264 High config
 /// lists CQP, CBR and VBR and whose Main config lists CQP alone, CBR and VBR are refused for Main

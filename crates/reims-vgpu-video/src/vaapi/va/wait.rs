@@ -35,8 +35,10 @@
 //!
 //! What a decoder or an encoder does once a wait of its has passed its
 //! deadline: that frame fails as a malfunction ([`Error::Stalled`]), and
-//! each later call on it fails at once the same way, for as long as it
-//! lives, so that each frame is answered without a wait of its own.
+//! each later call on it fails at once the same way, so that each frame is
+//! answered without a wait of its own, until the GPU is found done with the
+//! work and another decoder or encoding session is made in its place
+//! (`Accelerator::renew`, the codec modules').
 //! Nothing of the work is destroyed until the GPU is done with it: a
 //! decoder's surfaces, its staged copy back's memory and its context, an
 //! encoder's session, and zero copy's import of a guest buffer. Nothing a

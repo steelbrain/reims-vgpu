@@ -550,6 +550,25 @@ impl NvencEncoder {
         Ok(encoder)
     }
 
+    /// Before a frame: `Err` where a picture of the session ran past its
+    /// deadline (`crate::nvidia::wait`) and NVENC still has it. Once NVENC
+    /// is done with it, another session is made in its place, of the same
+    /// parameters as changed since, whose first frame is an IDR picture; one
+    /// not made is made at the next call.
+    pub fn renew(&mut self) -> Result<(), Error> {
+        let Err(stalled) = self.session.check_not_stalled() else {
+            return Ok(());
+        };
+        if !self.session.late_work_done() {
+            return Err(stalled);
+        }
+        let gpu = Arc::clone(&self.session.gpu);
+        let mut made = Self::open(gpu, &self.params, self.holds, self.interactive.is_some())?;
+        made.set_disposable(self.interactive.as_ref().is_some_and(|i| i.disposable));
+        *self = made;
+        Ok(())
+    }
+
     /// What the session was made with.
     pub fn params(&self) -> &EncodeParams {
         &self.params
@@ -938,7 +957,9 @@ impl NvencEncoder {
     }
 
     /// Changes the bitrate, and the frame rate, of the running session
-    /// (`nvEncReconfigureEncoder`, with no reset and no forced IDR).
+    /// (`nvEncReconfigureEncoder`, with no reset and no forced IDR); of one
+    /// a late picture stopped, the session's made after it
+    /// ([`Self::renew`]).
     pub fn reconfigure(
         &mut self,
         rate_control: EncodeRateControl,
@@ -947,6 +968,10 @@ impl NvencEncoder {
         let mut params = self.params.clone();
         params.rate_control = rate_control;
         params.frame_rate = frame_rate;
+        if self.session.check_not_stalled().is_err() {
+            self.params = params;
+            return Ok(());
+        }
         self.session.reconfigure(|init, config| {
             set_rate_control(&mut config.rcParams, &params);
             init.frameRateNum = frame_rate.0.max(1);
