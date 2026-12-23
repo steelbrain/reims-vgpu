@@ -46,7 +46,9 @@ pub fn check_url(url: &str) -> Result<()> {
     let rest = url
         .strip_prefix("https://")
         .with_context(|| format!("{url} is not HTTPS"))?;
-    let host = rest.split(['/', ':', '?', '#']).next().unwrap_or_default();
+    // All before the path is the host: with a port, or a name and password before an `@`, which
+    // would put another host after them, it is none of Apple's.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     ensure!(
         HOSTS.contains(&host),
         "{url} is not on Apple's hosts for IPSWs ({})",
@@ -327,6 +329,8 @@ mod tests {
         assert!(check_url("https://updates.cdn-apple.com.example.net/b.ipsw").is_err());
         assert!(check_url("https://example.com/updates.cdn-apple.com/b.ipsw").is_err());
         assert!(check_url("https://example.com#updates.cdn-apple.com").is_err());
+        assert!(check_url("https://updates.cdn-apple.com:x@example.com/b.ipsw").is_err());
+        assert!(check_url("https://updates.cdn-apple.com@example.com/b.ipsw").is_err());
     }
 
     #[test]
