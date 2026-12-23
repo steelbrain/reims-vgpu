@@ -21,8 +21,8 @@ reims-ctl set mac --gpu auto   # back to the default
 ```
 
 If the GPU you picked isn't there when the VM starts, such as an external one you left at home, the
-VM runs on another. The start says so and names the one it runs on, and so do `reims-ctl show` and
-the interface while the VM runs.
+VM runs on the one it would get without a pick. The start says so and names the one it runs on, and
+so do `reims-ctl show` and the interface while the VM runs.
 
 You can also set the variable yourself, in QEMU's environment. On that host, this gives the VM the
 780M, whose vendor and device IDs are `1002:15bf`:
@@ -32,9 +32,9 @@ reims-ctl set mac --env MESA_VK_DEVICE_SELECT=1002:15bf
 ```
 
 `DRI_PRIME` and `VK_LOADER_DEVICE_SELECT` work too, with the same `vendor:device` in hex, and
-`DRI_PRIME` also takes a PCI address, such as `pci-0000_03_00_0`. If what you set doesn't name a
-GPU on your host, the VM gets the first GPU Vulkan lists. A Mac has one GPU, so there's nothing to
-pick there.
+`DRI_PRIME` also takes a PCI address, such as `pci-0000_03_00_0`. If what you set doesn't name a GPU
+on your host, the VM gets the GPU it would without it. A Mac has one GPU, so there's nothing to pick
+there.
 
 ## About This Mac can say "Unknown" for the processor
 

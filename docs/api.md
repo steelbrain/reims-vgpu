@@ -330,7 +330,7 @@ twice, 10 s apart.
 
 Where the host's user's selection variables (`MESA_VK_DEVICE_SELECT` and its kin, which reims-ctl
 sets for a VM whose GPU is picked) name a GPU and none names one the library can use, the library
-opens the loader's first candidate and warns, once as it chooses:
+opens the one it would with none of them set and warns, once as it chooses:
 `not the GPU asked for: <vendor:device or pci-address> was not found, so the VM runs on <name>`
 (`reims-vgpu-vulkan`'s `device_choice`). reims-ctl's start, `show` and the interface's details read
 it in QEMU's log and say which GPU the VM is on.

@@ -27,8 +27,8 @@
 //!   `DRI_PRIME`'s index (`DRI_PRIME=1`, with or without its `!`) selects the Nth GPU other than
 //!   the layer's default, which the library cannot tell, and the layer lists the GPU it selects
 //!   first, so there the pick is the loader's first candidate (read from Mesa's documentation of
-//!   `DRI_PRIME`). Where no variable set names a candidate, the pick is the loader's first
-//!   candidate, and the log line says that none names one.
+//!   `DRI_PRIME`). Where no variable set names a candidate, the pick is the one made with none
+//!   set, below, and the log line says that none names one.
 //! - A device the window cannot present on is passed over even where the user's variable names
 //!   it, as one below Vulkan 1.2 is.
 //! - Otherwise, where one candidate is a GPU (any kind but a CPU implementation such as
@@ -277,7 +277,7 @@ pub(crate) enum Why {
     /// loader's first candidate, which Mesa's device-select layer lists first for it.
     UserIndex(&'static str),
     /// The host's user set selection variables, the first of them this one, and none names a
-    /// candidate: the loader's first candidate.
+    /// candidate: the device picked with none set.
     UserNamedNone(&'static str),
     /// It is the first of several GPUs by kind (discrete, integrated, virtual, CPU), then in
     /// the loader's order.
@@ -299,7 +299,7 @@ impl Why {
             ),
             Why::UserNamedNone(var) => format!(
                 "{var} is set, but no selection variable set names a candidate here, so the \
-                 loader's first candidate"
+                 one picked with none set"
             ),
             Why::KindOrder => "first of the candidates by kind (discrete, integrated, virtual, \
                                CPU), then in the loader's order"
@@ -311,9 +311,8 @@ impl Why {
 /// The device of `seen` (the loader's order) the library opens, and why: where `user` lists the
 /// selection variables the host's user set, with what each names ([`user_selection`]), the
 /// candidate the first of them to name one names, or the loader's first candidate where an index
-/// comes before it or none names one (the module doc); else the one candidate, or the one GPU
-/// among the candidates; else the first candidate by kind (the module doc). `None` where no
-/// device is a candidate.
+/// comes before it (the module doc); else the one candidate, or the one GPU among the candidates;
+/// else the first candidate by kind (the module doc). `None` where no device is a candidate.
 pub(crate) fn choose(
     seen: &[Seen],
     user: &[(&'static str, Option<Named>)],
@@ -336,7 +335,9 @@ pub(crate) fn choose(
                 None => {}
             }
         }
-        return loaders_first(Why::UserNamedNone(first));
+        // Not the loader's first: Mesa's layer lists its own default first where its variable names
+        // a device that is not here.
+        return choose(seen, &[]).map(|(at, _)| (at, Why::UserNamedNone(first)));
     }
     if let &[only] = candidates.as_slice() {
         return Some((only, Why::Only));
@@ -585,9 +586,9 @@ pub(crate) mod tests {
     }
 
     /// A variable that names no candidate is passed over for the next one set; where none names
-    /// one, the loader's first candidate, said so. An index names no device: the loader's first
-    /// candidate, which Mesa's layer lists first for it, even before a later variable that names
-    /// one
+    /// one, the device picked with none set, a discrete GPU before the integrated one the loader
+    /// lists first, said so. An index names no device: the loader's first candidate, which Mesa's
+    /// layer lists first for it, even before a later variable that names one
     #[test]
     fn a_variable_that_names_no_candidate_is_passed_over() {
         let list = a_780m_a_3090_and_lavapipe();
@@ -604,8 +605,9 @@ pub(crate) mod tests {
         ];
         assert_eq!(
             choose(&list, &user),
-            Some((0, Why::UserNamedNone("MESA_VK_DEVICE_SELECT")))
+            Some((1, Why::UserNamedNone("MESA_VK_DEVICE_SELECT")))
         );
+        assert_eq!(choose(&list, &[]), Some((1, Why::KindOrder)));
         let user = [
             ("DRI_PRIME", Some(Named::Index)),
             ("VK_LOADER_DEVICE_SELECT", Some(Named::Ids(0x10de, 0x2204))),
@@ -745,8 +747,8 @@ pub(crate) mod tests {
     }
 
     /// A selection variable that names a device the window cannot present on is passed over,
-    /// as one that names a device below Vulkan 1.2 is: the next variable's device, else the
-    /// loader's first candidate
+    /// as one that names a device below Vulkan 1.2 is: the next variable's device, else the one
+    /// picked with none set
     #[test]
     fn a_variable_naming_a_device_the_window_cannot_present_on_is_passed_over() {
         let list = kosmickrisp_then_moltenvk();
