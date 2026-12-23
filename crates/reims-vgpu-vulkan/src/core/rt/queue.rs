@@ -200,13 +200,6 @@ impl SerialQueue {
         );
     }
 
-    /// Whether the current thread owns this queue (runs one of its blocks, directly or through
-    /// a chain of `sync`s).
-    pub fn is_current(&self) -> bool {
-        let id = self.shared().id;
-        owned_chain().iter().any(|&(i, _)| i == id)
-    }
-
     /// Runs `f` on the caller's thread once every block submitted before it has run, and holds
     /// the queue until it returns. `f` starts with no handler (a raise in it with no handler of
     /// its own dies at the raise, whatever handler the caller has) and no holder
@@ -722,18 +715,6 @@ mod tests {
         let r: RaiseResult<u32> = queue.sync(|| Err(raise(OnFault::Return, "device", "x")));
         assert!(r.is_err());
         assert_eq!(queue.sync(|| 4), 4);
-    }
-
-    /// is_current, including through a sync chain
-    #[test]
-    fn current_queue_checks() {
-        let a = q("A");
-        let b = q("B");
-        assert!(!a.is_current());
-        let a2 = a.clone();
-        assert!(a.sync(move || a2.is_current()));
-        let a3 = a.clone();
-        assert!(a.sync(move || b.sync(move || a3.is_current())));
     }
 
     /// Blocks still queued when the last reference drops still run

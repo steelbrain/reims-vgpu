@@ -1112,6 +1112,6 @@ Core denies `indexing_slicing`, `unwrap_used`, `expect_used`, `panic`, `unreacha
 `disallowed_types`, `disallowed_methods` and `mod_module_files` everywhere, and `as_conversions`,
 the lossy casts, `integer_division_remainder_used` and `undocumented_unsafe_blocks` outside tests.
 Arithmetic uses std's explicit forms; `num.rs` holds the rest: wrapping alignment, the lossless
-`usize` conversions, truncation to the low bits, and the integer results the guest sees, each a
-named rule that says why it is kept. It is the only production module of core that may use `as`.
+`usize` conversions, and the integer results the guest sees, each a named rule that says why it is
+kept. It is the only production module of core that may use `as`.
 `#[expect(lint, reason = "…")]` on the narrowest item replaces an `allow` with a comment.

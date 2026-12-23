@@ -188,22 +188,6 @@ impl<'u> Hold<'u> {
         r.deferred_mut().land(self.held);
     }
 
-    /// One step of an R frame's cleanup, after its caught body (`body`): a raise from the step
-    /// goes on in place of the body's, which ends here ([`Hold::land`]), its values going to this
-    /// holder before the frame's locals drop.
-    pub fn cleanup_step<T>(
-        self,
-        body: &mut RaiseResult<()>,
-        step: RaiseResult<T>,
-    ) -> RaiseResult<T> {
-        if step.is_err()
-            && let Err(r) = std::mem::replace(body, Ok(()))
-        {
-            self.land(r);
-        }
-        step
-    }
-
     /// A deep hold: `v` is kept to the end of this holder, or with none, of the thread's
     /// last-resort holder.
     pub fn keep<T: Any + Send>(self, v: T) {
@@ -641,27 +625,5 @@ mod tests {
         assert_eq!(released.load(Ordering::SeqCst), 0);
         drop(held);
         assert_eq!(released.load(Ordering::SeqCst), 2);
-    }
-
-    /// A cleanup step that returns leaves the caught body's raise to go on; one that raises goes
-    /// on in its place, and the body's ends there, what it carries released at the holder's end
-    #[test]
-    fn a_cleanup_raise_ends_the_raise_it_replaces() {
-        let released = Arc::new(AtomicU32::new(0));
-        let held = Held::new();
-        let hold = Hold::of(&held);
-        let mut body: RaiseResult<()> = Err(a_raise().defer(Counted(released.clone())));
-        assert_eq!(hold.cleanup_step(&mut body, Ok(3)), Ok(3));
-        assert_eq!(body.as_ref().map_err(Raise::id), Err(a_raise().id()));
-        let step: RaiseResult<u32> = Err(Raise::platform("commit"));
-        let r = hold.cleanup_step(&mut body, step).unwrap_err();
-        assert_eq!(r, Raise::platform("commit"));
-        assert_eq!(body, Ok(()));
-        assert_eq!(released.load(Ordering::SeqCst), 0);
-        // A body that returned: the step's raise is all there is
-        let step: RaiseResult<u32> = Err(Raise::platform("commit"));
-        assert_eq!(hold.cleanup_step(&mut body, step), Err(r));
-        drop(held);
-        assert_eq!(released.load(Ordering::SeqCst), 1);
     }
 }

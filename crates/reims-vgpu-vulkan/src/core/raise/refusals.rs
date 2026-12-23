@@ -171,11 +171,6 @@ pub fn carry() -> Carried {
 }
 
 impl Carried {
-    /// Whether the work runs in a scope.
-    pub fn refuses(self) -> bool {
-        self.0
-    }
-
     /// Runs `f`: in a refusal scope where the registration was in one ([`refusing`]), so a death
     /// in it is its `Err`; else plainly, so a death in it ends the process, as outside every
     /// scope.
@@ -287,7 +282,6 @@ mod tests {
     #[test]
     fn a_carried_scope_refuses_on_the_thread_that_runs_it() {
         let carried = refusing(carry).unwrap();
-        assert!(carried.refuses());
         let refused = std::thread::spawn(move || {
             let r = carried.run(|| -> u32 { Raise::platform("addCompletedHandler:").fatal() });
             (r, is_refusing())
@@ -303,7 +297,6 @@ mod tests {
         assert_eq!(carried.run(|| 3), Ok(3));
 
         let plain = carry();
-        assert!(!plain.refuses());
         assert_eq!(plain.run(|| 4), Ok(4));
         let d = catch_death(|| plain.run(|| crate::fatal!(SITE)));
         assert_eq!(d.map(|_| ()), Err(SITE));

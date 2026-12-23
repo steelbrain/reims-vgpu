@@ -185,7 +185,6 @@ use std::time::Duration;
 
 use metal2vulkan_runtime as rt;
 
-use crate::core::num::rem0;
 use crate::core::platform::device::{SettleBounds, Settled};
 use crate::core::platform::os::{Clock, Deadline};
 use crate::core::platform::resource::{GpuResource as _, Heap as _};
@@ -297,7 +296,7 @@ impl Ranged for MappedBlock {
 /// of two, and that many bytes on (rt's `FaultAddress`); a precision of 0 is read as 1.
 pub fn fault_range(address: u64, precision: u64) -> (u64, u64) {
     let precision = precision.max(1);
-    let start = address - rem0(address, precision);
+    let start = address - address % precision;
     (start, start.saturating_add(precision))
 }
 

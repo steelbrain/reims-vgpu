@@ -70,11 +70,8 @@ impl Area {
 
     /// The page indices covering `off..off+len` (whole pages).
     fn pages(&self, off: u64, len: u64) -> std::ops::Range<usize> {
-        let first = num::div0(off, PAGE_SIZE);
-        let end = num::div0(
-            num::align_up_wrapping(off.wrapping_add(len), PAGE_SIZE),
-            PAGE_SIZE,
-        );
+        let first = off / PAGE_SIZE;
+        let end = num::align_up_wrapping(off.wrapping_add(len), PAGE_SIZE) / PAGE_SIZE;
         first.to_usize()..end.to_usize().min(self.prot.len())
     }
 
@@ -233,7 +230,7 @@ impl VmState {
 }
 
 fn pages_of(len: u64) -> u64 {
-    num::div0(num::align_up_wrapping(len, PAGE_SIZE), PAGE_SIZE)
+    num::align_up_wrapping(len, PAGE_SIZE) / PAGE_SIZE
 }
 
 /// Mach VM on fake memory. `Clone` shares the address space.
@@ -353,7 +350,7 @@ impl FakeVm {
         let g = self.state.lock();
         let (i, off) = g.find(addr, 0)?;
         let a = g.areas.get(i)?;
-        a.prot.get(num::div0(off, PAGE_SIZE).to_usize()).copied()
+        a.prot.get((off / PAGE_SIZE).to_usize()).copied()
     }
 
     /// Reads `len` bytes at `addr` after a sync; `None` if unmapped or not readable.
