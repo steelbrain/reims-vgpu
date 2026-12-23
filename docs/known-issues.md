@@ -286,6 +286,20 @@ lets only a program with a window do that: it turns off with Windows. Shut it do
 `reims-ctl stop NAME`. We don't know whether a restart that Windows Update makes by itself waits for
 a VM's window, so shut your VMs down before you leave one to install.
 
+## Shutting down Linux can turn a VM off as if its power were cut
+
+A Linux host that shuts down or restarts ends each running VM at once, and what was unsaved in it
+is lost. So shut macOS down first, or run `reims-ctl stop NAME`, which asks macOS to shut down and
+waits for it. How much the host asks before it goes depends on your session:
+
+- On Reims OS, the menu and the power button name the running VMs and ask you first.
+- On sway and other sessions without a desktop of their own, and for a VM started with no desktop,
+  `systemctl poweroff` and `systemctl reboot` are refused while macOS runs. With `-i`
+  (`systemctl reboot -i`) they go on, and the VM is cut off. This needs systemd 257 or later.
+- On KDE Plasma's Wayland session, the VM's window asks whether to turn the VM off. A VM with no
+  window (`--headless`) is cut off without a question.
+- On GNOME and the other desktops, nothing asks you.
+
 ## An Apple silicon VM has sound only on an arm64 Linux host
 
 On a Mac, and emulated on an x86-64 host, an Apple silicon VM has no speaker and no microphone,
