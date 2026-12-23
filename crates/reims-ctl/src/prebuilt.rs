@@ -77,7 +77,8 @@ impl Kext {
 include!(concat!(env!("OUT_DIR"), "/set.rs"));
 
 /// The config.plist of the device's bundle for Ambrosia, `firmware/ambrosia/config.plist`: it
-/// names the module and the vtables Ambrosia hands Graft.
+/// names the module, the vtables Ambrosia hands Graft, and the kernel patch that refuses Intel
+/// programs, which macOS's kernel panics at in a VM (the file says why and where it was measured).
 pub static AMBROSIA_CONFIG: &[u8] = include_bytes!("../../../firmware/ambrosia/config.plist");
 
 /// What an arm64 VM's configuration adds under KVM, `firmware/ambrosia/kvm.plist`: its
@@ -303,7 +304,8 @@ fn newc_config_plist(bytes: &[u8]) -> Result<&[u8]> {
 /// [`AMBROSIA_CONFIG`] with a `Kernel > Add` entry for each kext and the displays' nodes, then
 /// the module as `Drivers/ReimsGraphics.elf`, then each kext's files under
 /// `Kexts/<its name>.kext/`, all of them in byte order of their paths. A VM's own `patches`
-/// ([`vm_patches`]) are its `Kernel > Patch`, where it has any, and `boot_args` its `BootArgs`.
+/// ([`vm_patches`]) follow the configuration's in its `Kernel > Patch`, and `boot_args` is its
+/// `BootArgs`.
 fn config_bundle(
     set: &[Kext],
     module: &[u8],
@@ -341,8 +343,12 @@ fn config_bundle(
         })
         .collect();
     kernel.insert("Add".into(), plist::Value::Array(add));
-    if !patches.is_empty() {
-        kernel.insert("Patch".into(), plist::Value::Array(patches));
+    match kernel
+        .entry("Patch".into())
+        .or_insert_with(|| plist::Value::Array(Vec::new()))
+    {
+        plist::Value::Array(ours) => ours.extend(patches),
+        _ => bail!("firmware/ambrosia/config.plist's Kernel > Patch is not an array"),
     }
     config.insert("Kernel".into(), plist::Value::Dictionary(kernel));
     if let Some(args) = boot_args {
@@ -800,7 +806,7 @@ mod tests {
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
             .unwrap();
-        assert_eq!(kernel["Patch"], plist::Value::Array(patches));
+        assert_eq!(kernel["Patch"], plist::Value::Array(after_ours(patches)));
         assert!(kernel.contains_key("Add") && kernel.contains_key("ExportVtableDiscriminators"));
 
         config.insert(
@@ -817,6 +823,35 @@ mod tests {
         std::fs::write(&file, b"not a bundle").unwrap();
         assert!(vm_patches(&file).is_err());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// config.plist's own `Kernel > Patch` entries, then `patches`: what a bundle holds.
+    fn after_ours(patches: Vec<plist::Value>) -> Vec<plist::Value> {
+        let config = plist::Value::from_reader(std::io::Cursor::new(AMBROSIA_CONFIG)).unwrap();
+        let kernel = config.as_dictionary().unwrap()["Kernel"].as_dictionary();
+        let mut all = kernel.unwrap()["Patch"].as_array().unwrap().clone();
+        all.extend(patches);
+        all
+    }
+
+    /// Every arm64 VM's kernel looks for Rosetta's runtime at a path no file has, so that an Intel
+    /// program is refused, not started into the kernel's panic. A kernel without the path boots
+    /// as it is: the entry has no `Expect`, which would stop the boot.
+    #[test]
+    fn an_arm64_vm_refuses_intel_programs() {
+        let patches = after_ours(Vec::new());
+        assert_eq!(patches.len(), 1);
+        let p = patches[0].as_dictionary().unwrap();
+        assert_eq!(p["Identifier"].as_string(), Some("com.apple.kernel"));
+        let (find, replace) = (p["Find"].as_data(), p["Replace"].as_data());
+        assert_eq!(find, Some(&b"/usr/libexec/rosetta/runtime\0"[..]));
+        assert_eq!(replace, Some(&b"/usr/libexec/rosetta/refused\0"[..]));
+        assert_eq!(p["Count"].as_signed_integer(), Some(1));
+        assert!(!p.contains_key("Expect"));
+        let bundle = members(&config_bundle(SET_ARM64E, b"m", Vec::new(), None).unwrap());
+        let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
+        let kernel = plist.as_dictionary().unwrap()["Kernel"].as_dictionary();
+        assert_eq!(kernel.unwrap()["Patch"], plist::Value::Array(patches));
     }
 
     /// A VM on KVM boots with kvm.plist's patch for macOS's GIC setup, after the VM's own
@@ -880,7 +915,7 @@ mod tests {
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
             .unwrap();
-        assert_eq!(kernel["Patch"], plist::Value::Array(want));
+        assert_eq!(kernel["Patch"], plist::Value::Array(after_ours(want)));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

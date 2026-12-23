@@ -43,6 +43,9 @@
 #   firmware   Ambrosia entered the kernel. Where it stops the boot instead ("bad configuration:
 #              ...", "boot failed: ...", docs/running.md in Ambrosia), this fails with its line,
 #              QEMU is stopped, and the guest's checks fail as not run.
+#   patches    each Kernel > Patch entry of the bundle replaced something in this guest's kernel. An
+#              entry that finds nothing stops no boot (Ambrosia's Expect would), and what it is
+#              for is then missing: config.plist's refuses Intel programs, which panic a VM's kernel.
 #   console    Ambrosia logged the module's early console.
 #   ssh        the guest took an SSH login within 90 s of QEMU's start under HVF and KVM, 450 s under
 #              TCG.
@@ -575,7 +578,7 @@ qpid=$!
 
 # --- the checks ---------------------------------------------------------------------------------
 
-names=(firmware console ssh sip boot-args kexts windowserver-metal metal-app sole-holder bundle-install amfi-map
+names=(firmware patches console ssh sip boot-args kexts windowserver-metal metal-app sole-holder bundle-install amfi-map
   page-count ax-matrix icc amfi-refuse poweroff screen no-fatal)
 # What a check reports beside its verdict, printed under it: neither a pass nor a failure.
 findings=()
@@ -739,6 +742,15 @@ elif [[ -n $entered ]]; then
   verdict firmware PASS "${entered#ambrosia: } ($(serial | grep -a -m1 '^ambrosia: Ambrosia ' | sed 's/^ambrosia: //'))"
 else
   verdict firmware FAIL "Ambrosia did not enter the kernel in $limit s; its last line: $(serial | grep -a '^ambrosia: ' | tail -1)"
+fi
+
+patched=$(serial | grep -a -o -E '^ambrosia: patch for [^ ]+: [0-9]+ replaced' | sed 's/^ambrosia: patch for //')
+if [[ -z $patched ]]; then
+  verdict patches FAIL "Ambrosia names no kernel patch, and config.plist has one"
+elif grep -q ': 0 replaced$' <<< "$patched"; then
+  verdict patches FAIL "a kernel patch of the bundle finds nothing in this guest's kernel: $(tr '\n' ';' <<< "$patched")"
+else
+  verdict patches PASS "$(tr '\n' ';' <<< "$patched")"
 fi
 
 console=$(serial | grep -a -m1 -E '^ambrosia: .*: early console, ')

@@ -3073,7 +3073,8 @@ boots it with `-accel kvm`, and stops before the boot where the bundle
 lacks the patch.
 
 - **The bundle.** `config-bundle` writes `build/Config.cpio`: the module's
-  `config.plist` with a `Kernel` > `Add` entry for each kext, Graft first,
+  `config.plist`, whose `Kernel` > `Patch` refuses Intel programs, with a
+  `Kernel` > `Add` entry for each kext, Graft first,
   `Graphics` > `DisplayNode` set to the list `reims-display0` to
   `reims-display3`, and the kexts under
   `Kexts/`. It checks each kext's `CFBundleIdentifier`

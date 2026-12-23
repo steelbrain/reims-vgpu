@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+Kernel > Patch refuses Intel programs. Rosetta keeps two of Intel's flags in a register of Apple's
+processors, S3_6_C15_C8_3, which macOS's kernel reads and writes for a translated thread with no
+check that it is there. No VM has it: its first Intel program, which Rosetta's install starts,
+panics the kernel. With the access patched away instead, the parity flag reads 0 in every
+translated program, and a NaN compares equal to any number (measured, 2026-12-23). So the path of
+Rosetta's runtime, which the kernel opens to start an Intel program, becomes one no file has, and
+the program is killed as it starts.
+
+  Find    "/usr/libexec/rosetta/runtime" and its NUL
+  Replace "/usr/libexec/rosetta/refused" and its NUL
+
+com.apple.kernel holds the path once in each VirtualMac2,1 kernelcache of macOS 14.6.1, 15.6.1,
+26.6.2 and 27.0.1 (measured, 2026-12-23). The entry has a Count and no Expect: a kernel that holds
+it no longer boots as before, and Ambrosia logs "patch for com.apple.kernel: 0 replaced", which
+check-boot.sh fails on.
+-->
 <plist version="1.0">
 <dict>
 	<key>Graphics</key>
@@ -14,6 +31,19 @@
 			<string>__ZTV25IOMobileFramebufferLegacy</string>
 			<string>__ZTV26IOMobileFramebufferService</string>
 			<string>__ZTV19IOMobileFramebuffer</string>
+		</array>
+		<key>Patch</key>
+		<array>
+			<dict>
+				<key>Identifier</key>
+				<string>com.apple.kernel</string>
+				<key>Find</key>
+				<data>L3Vzci9saWJleGVjL3Jvc2V0dGEvcnVudGltZQA=</data>
+				<key>Replace</key>
+				<data>L3Vzci9saWJleGVjL3Jvc2V0dGEvcmVmdXNlZAA=</data>
+				<key>Count</key>
+				<integer>1</integer>
+			</dict>
 		</array>
 	</dict>
 </dict>

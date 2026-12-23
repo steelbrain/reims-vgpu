@@ -763,7 +763,8 @@ config.plist             the bundle's configuration: the module, and the vtables
                          and its superclasses, IOMobileFramebufferService and IOMobileFramebuffer, whose
                          slots' pointer-authentication discriminators Ambrosia reads from the Boot KC and
                          hands over, for Graft to sign the arm64e display's vtable with
-                         (Kernel > ExportVtableDiscriminators)
+                         (Kernel > ExportVtableDiscriminators); and the kernel patch that refuses Intel
+                         programs, which would panic a VM's kernel (Kernel > Patch; the file says why)
 tools/stage-config.py    our configuration: config.plist with a Kernel > Add entry for Graft and each
                          of our two kexts, after checking each is an arm64e kext with its identifier,
                          and the displays' nodes in the device tree (Graphics > DisplayNode)
