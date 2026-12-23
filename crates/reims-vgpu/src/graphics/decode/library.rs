@@ -315,13 +315,18 @@ impl<P: Platform> LibraryCache<P> {
     }
 
     /// Puts the entry under `key` on the released list, then drops the oldest released entries
-    /// while their bytes pass the budget.
+    /// while their bytes pass the budget. An entry larger than the budget goes alone: the list
+    /// would drop every other one before it, and then it.
     fn release_entry(&mut self, key: LibraryKey) {
         let tick = self.tick;
         self.tick += 1;
         let Some(entry) = self.entries.get_mut(&key) else {
             return;
         };
+        if entry.size > self.budget {
+            self.entries.remove(&key);
+            return;
+        }
         entry.released_at = Some(tick);
         self.released.insert(tick, key);
         self.released_bytes += entry.size;
@@ -1138,6 +1143,25 @@ pub(crate) mod tests {
         assert_eq!(cache.len(), 2);
         assert!(cache.take(&b, 40).is_some());
         assert!(cache.take(&a, 40).is_some());
+    }
+
+    /// An entry larger than the whole budget goes alone at its release: the released entries stay,
+    /// though they are older
+    #[test]
+    fn an_entry_past_the_budget_drops_no_other() {
+        use reims_vgpu_vulkan::core::testkit::FakePlatform;
+        let platform = FakePlatform::new();
+        let device = platform.device();
+        let library = || device.new_library(&[1]).unwrap().unwrap().unwrap();
+        let mut cache = LibraryCache::<FakePlatform>::new(100);
+        let (a, b, large) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        assert!(cache.insert(a, 40, &library(), false));
+        assert!(cache.insert(b, 40, &library(), false));
+        assert!(cache.insert(large, 101, &library(), true));
+        cache.release(&large);
+        assert!(cache.take(&large, 101).is_none());
+        assert!(cache.take(&a, 40).is_some());
+        assert!(cache.take(&b, 40).is_some());
     }
 
     /// The bytes kept of a library's chunks are what came, not the length the chunks state,
