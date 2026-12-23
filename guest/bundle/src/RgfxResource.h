@@ -252,6 +252,25 @@ void RgfxResourceWaitUntilComplete(__unsafe_unretained RgfxResource *r);
 void RgfxResourceWaitsStop(void);
 #endif
 
+/// The modes `resourceOptions` holds, of a class that answers those: in its @implementation.
+#define RGFX_RESOURCE_MODES                                                                        \
+	-(MTLStorageMode)storageMode                                                                   \
+	{                                                                                              \
+		return static_cast<MTLStorageMode>((self.resourceOptions & MTLResourceStorageModeMask) >>  \
+		                                   MTLResourceStorageModeShift);                           \
+	}                                                                                              \
+	-(MTLCPUCacheMode)cpuCacheMode                                                                 \
+	{                                                                                              \
+		return static_cast<MTLCPUCacheMode>(                                                       \
+		    (self.resourceOptions & MTLResourceCPUCacheModeMask) >> MTLResourceCPUCacheModeShift); \
+	}                                                                                              \
+	-(MTLHazardTrackingMode)hazardTrackingMode                                                     \
+	{                                                                                              \
+		return static_cast<MTLHazardTrackingMode>(                                                 \
+		    (self.resourceOptions & MTLResourceHazardTrackingModeMask) >>                          \
+		    MTLResourceHazardTrackingModeShift);                                                   \
+	}
+
 /// The resource SPI members (RgfxMetalPrivate.h) a buffer and a texture answer alike, as Metal's
 /// (measured on the M3 Max under macOS 27):
 ///  - allocationID: the id of the allocation it lies in, which a heap's resources share;

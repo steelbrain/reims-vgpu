@@ -889,24 +889,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 
 // The modes `resourceOptions` holds: an app reads `storageMode` to tell a Managed buffer, whose
 // writes it names with didModifyRange:.
-- (MTLStorageMode)storageMode
-{
-	return static_cast<MTLStorageMode>((self.resourceOptions & MTLResourceStorageModeMask) >>
-	                                   MTLResourceStorageModeShift);
-}
-
-- (MTLCPUCacheMode)cpuCacheMode
-{
-	return static_cast<MTLCPUCacheMode>((self.resourceOptions & MTLResourceCPUCacheModeMask) >>
-	                                    MTLResourceCPUCacheModeShift);
-}
-
-- (MTLHazardTrackingMode)hazardTrackingMode
-{
-	return static_cast<MTLHazardTrackingMode>((self.resourceOptions &
-	                                           MTLResourceHazardTrackingModeMask) >>
-	                                          MTLResourceHazardTrackingModeShift);
-}
+RGFX_RESOURCE_MODES
 
 // --- the resource SPI (RgfxMetalPrivate.h) ---------------------------------------------
 

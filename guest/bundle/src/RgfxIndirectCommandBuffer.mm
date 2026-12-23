@@ -497,24 +497,7 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 // not purgeable (measured: its answers).
 RGFX_RESOURCE_SPI
 
-- (MTLStorageMode)storageMode
-{
-	return static_cast<MTLStorageMode>((self.resourceOptions & MTLResourceStorageModeMask) >>
-	                                   MTLResourceStorageModeShift);
-}
-
-- (MTLCPUCacheMode)cpuCacheMode
-{
-	return static_cast<MTLCPUCacheMode>((self.resourceOptions & MTLResourceCPUCacheModeMask) >>
-	                                    MTLResourceCPUCacheModeShift);
-}
-
-- (MTLHazardTrackingMode)hazardTrackingMode
-{
-	return static_cast<MTLHazardTrackingMode>((self.resourceOptions &
-	                                           MTLResourceHazardTrackingModeMask) >>
-	                                          MTLResourceHazardTrackingModeShift);
-}
+RGFX_RESOURCE_MODES
 
 // 64 bytes a command in whole pages, one at least: the AMD 5300M's rate for a draw command (4096
 // bytes for 16 of them; 68 bytes a command at 1024, 66 at 2048), inside what Macs answer (the M3
