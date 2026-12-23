@@ -122,36 +122,9 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_slice,
                 destination_level,
                 destination_origin,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::obj(source_buffer),
-                    Arg::U64(source_offset),
-                    Arg::U64(source_bytes_per_row),
-                    Arg::U64(source_bytes_per_image),
-                    Arg::val(&source_size),
-                    Arg::obj(destination_texture),
-                    Arg::U64(destination_slice),
-                    Arg::U64(destination_level),
-                    Arg::val(&destination_origin),
-                ],
-            ),
-            BlitCmd::CopyBufferToTextureOptions {
-                source_buffer,
-                source_offset,
-                source_bytes_per_row,
-                source_bytes_per_image,
-                source_size,
-                destination_texture,
-                destination_slice,
-                destination_level,
-                destination_origin,
                 options,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
+            } => {
+                let mut args = vec![
                     Arg::opt(source_buffer),
                     Arg::U64(source_offset),
                     Arg::U64(source_bytes_per_row),
@@ -161,9 +134,10 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                     Arg::U64(destination_slice),
                     Arg::U64(destination_level),
                     Arg::val(&destination_origin),
-                    Arg::U64(options),
-                ],
-            ),
+                ];
+                args.extend(options.map(Arg::U64));
+                self.blit_act(Policy::Caught, sel, args)
+            }
             BlitCmd::CopyBufferToBuffer {
                 source_buffer,
                 source_offset,
@@ -191,36 +165,9 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_offset,
                 destination_bytes_per_row,
                 destination_bytes_per_image,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::obj(source_texture),
-                    Arg::U64(source_slice),
-                    Arg::U64(source_level),
-                    Arg::val(&source_origin),
-                    Arg::val(&source_size),
-                    Arg::obj(destination_buffer),
-                    Arg::U64(destination_offset),
-                    Arg::U64(destination_bytes_per_row),
-                    Arg::U64(destination_bytes_per_image),
-                ],
-            ),
-            BlitCmd::CopyTextureToBufferOptions {
-                source_texture,
-                source_slice,
-                source_level,
-                source_origin,
-                source_size,
-                destination_buffer,
-                destination_offset,
-                destination_bytes_per_row,
-                destination_bytes_per_image,
                 options,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
+            } => {
+                let mut args = vec![
                     Arg::opt(source_texture),
                     Arg::U64(source_slice),
                     Arg::U64(source_level),
@@ -230,9 +177,10 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                     Arg::U64(destination_offset),
                     Arg::U64(destination_bytes_per_row),
                     Arg::U64(destination_bytes_per_image),
-                    Arg::U64(options),
-                ],
-            ),
+                ];
+                args.extend(options.map(Arg::U64));
+                self.blit_act(Policy::Caught, sel, args)
+            }
             BlitCmd::CopyTextureRegion {
                 source_texture,
                 source_slice,
@@ -385,23 +333,6 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
                 || (range.location.checked_add(range.length)).is_none_or(|end| end > len)
         }),
         BlitCmd::CopyBufferToTexture {
-            source_buffer,
-            source_offset,
-            source_bytes_per_row,
-            source_bytes_per_image,
-            source_size,
-            destination_texture,
-            destination_slice,
-            destination_level,
-            destination_origin,
-        } => bytes_copy(
-            (destination_texture, destination_slice, destination_level),
-            destination_origin,
-            source_size,
-            source_buffer,
-            Some((source_offset, source_bytes_per_row, source_bytes_per_image)),
-        ),
-        BlitCmd::CopyBufferToTextureOptions {
             source_buffer: Some(buffer),
             source_offset,
             source_bytes_per_row,
@@ -417,30 +348,13 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
             destination_origin,
             source_size,
             buffer,
-            (options == 0).then_some((source_offset, source_bytes_per_row, source_bytes_per_image)),
-        ),
-        BlitCmd::CopyTextureToBuffer {
-            source_texture,
-            source_slice,
-            source_level,
-            source_origin,
-            source_size,
-            destination_buffer,
-            destination_offset,
-            destination_bytes_per_row,
-            destination_bytes_per_image,
-        } => bytes_copy(
-            (source_texture, source_slice, source_level),
-            source_origin,
-            source_size,
-            destination_buffer,
-            Some((
-                destination_offset,
-                destination_bytes_per_row,
-                destination_bytes_per_image,
+            matches!(options, None | Some(0)).then_some((
+                source_offset,
+                source_bytes_per_row,
+                source_bytes_per_image,
             )),
         ),
-        BlitCmd::CopyTextureToBufferOptions {
+        BlitCmd::CopyTextureToBuffer {
             source_texture: Some(texture),
             source_slice,
             source_level,
@@ -456,7 +370,7 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
             source_origin,
             source_size,
             buffer,
-            (options == 0).then_some((
+            matches!(options, None | Some(0)).then_some((
                 destination_offset,
                 destination_bytes_per_row,
                 destination_bytes_per_image,

@@ -56,23 +56,11 @@ pub enum BlitCmd<'a, P: Platform> {
         after_queue_stages: u64,
         before_stages: u64,
     },
-    /// `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
-    /// nil: `source_buffer`, `destination_texture` —
-    /// never nil: sends `_transferBuffer` after `-ensurePhysical` threw on nil, and `_textures[i]`
-    /// (an NSArray element).
+    /// `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`,
+    /// or the selector of the same keywords and `options:` where `options` are given.
+    /// nil: `source_buffer`, `destination_texture` — never nil without `options`: that selector
+    /// throws on nil.
     CopyBufferToTexture {
-        source_buffer: &'a P::Buffer,
-        source_offset: u64,
-        source_bytes_per_row: u64,
-        source_bytes_per_image: u64,
-        source_size: MtlSize,
-        destination_texture: &'a P::Texture,
-        destination_slice: u64,
-        destination_level: u64,
-        destination_origin: MtlOrigin,
-    },
-    /// `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:`
-    CopyBufferToTextureOptions {
         source_buffer: Option<&'a P::Buffer>,
         source_offset: u64,
         source_bytes_per_row: u64,
@@ -82,7 +70,7 @@ pub enum BlitCmd<'a, P: Platform> {
         destination_slice: u64,
         destination_level: u64,
         destination_origin: MtlOrigin,
-        options: u64,
+        options: Option<u64>,
     },
     /// `copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:`
     CopyBufferToBuffer {
@@ -92,23 +80,11 @@ pub enum BlitCmd<'a, P: Platform> {
         destination_offset: u64,
         size: u64,
     },
-    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:`
-    /// nil: `source_texture`, `destination_buffer` —
-    /// never nil: sends `_textures[i]` (an NSArray element) and `_transferBuffer` after
-    /// `-ensurePhysical` threw on nil.
+    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:`,
+    /// or the selector of the same keywords and `options:` where `options` are given.
+    /// nil: `source_texture`, `destination_buffer` — never nil without `options`: that selector
+    /// throws on nil.
     CopyTextureToBuffer {
-        source_texture: &'a P::Texture,
-        source_slice: u64,
-        source_level: u64,
-        source_origin: MtlOrigin,
-        source_size: MtlSize,
-        destination_buffer: &'a P::Buffer,
-        destination_offset: u64,
-        destination_bytes_per_row: u64,
-        destination_bytes_per_image: u64,
-    },
-    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:`
-    CopyTextureToBufferOptions {
         source_texture: Option<&'a P::Texture>,
         source_slice: u64,
         source_level: u64,
@@ -118,7 +94,7 @@ pub enum BlitCmd<'a, P: Platform> {
         destination_offset: u64,
         destination_bytes_per_row: u64,
         destination_bytes_per_image: u64,
-        options: u64,
+        options: Option<u64>,
     },
     /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
     /// nil: `source_texture`, `destination_texture` — never nil: both come from
@@ -208,19 +184,19 @@ impl<P: Platform> BlitCmd<'_, P> {
     pub fn selector(&self) -> &'static str {
         match self {
             Self::BarrierAfterQueueStages { .. } => "barrierAfterQueueStages:beforeStages:",
-            Self::CopyBufferToTexture { .. } => {
+            Self::CopyBufferToTexture { options: None, .. } => {
                 "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"
             }
-            Self::CopyBufferToTextureOptions { .. } => {
+            Self::CopyBufferToTexture { .. } => {
                 "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:"
             }
             Self::CopyBufferToBuffer { .. } => {
                 "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"
             }
-            Self::CopyTextureToBuffer { .. } => {
+            Self::CopyTextureToBuffer { options: None, .. } => {
                 "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"
             }
-            Self::CopyTextureToBufferOptions { .. } => {
+            Self::CopyTextureToBuffer { .. } => {
                 "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:"
             }
             Self::CopyTextureRegion { .. } => {

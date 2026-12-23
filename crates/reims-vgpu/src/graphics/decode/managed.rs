@@ -1047,7 +1047,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             enc.encode(
                 on,
                 BlitCmd::CopyTextureToBuffer {
-                    source_texture: texture,
+                    source_texture: Some(texture),
                     source_slice: slice,
                     source_level: level,
                     source_origin: MtlOrigin { x: 0, y: 0, z: 0 },
@@ -1056,10 +1056,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                         height: l.size[1],
                         depth: l.size[2],
                     },
-                    destination_buffer: cpu,
+                    destination_buffer: Some(cpu),
                     destination_offset: l.offset + slice * l.bytes_per_slice,
                     destination_bytes_per_row: l.bytes_per_row,
                     destination_bytes_per_image: if three_d { l.bytes_per_image } else { 0 },
+                    options: None,
                 },
             )?
             .go_on();
@@ -3403,15 +3404,16 @@ mod tests {
         let whole = MtlSize::new(W, H, 1);
         run(
             vec![BlitCmd::CopyTextureToBuffer {
-                source_texture: t,
+                source_texture: Some(t),
                 source_slice: 2,
                 source_level: 0,
                 source_origin: MtlOrigin::new(0, 0, 0),
                 source_size: whole,
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: W * 4,
                 destination_bytes_per_image: W * H * 4,
+                options: None,
             }],
             None,
         );
@@ -3428,15 +3430,16 @@ mod tests {
         // The guest's synchronizeTexture: of the slice after the write.
         run(
             vec![BlitCmd::CopyBufferToTexture {
-                source_buffer: &fill,
+                source_buffer: Some(&fill),
                 source_offset: 0,
                 source_bytes_per_row: W * 4,
                 source_bytes_per_image: W * H * 4,
                 source_size: whole,
-                destination_texture: t,
+                destination_texture: Some(t),
                 destination_slice: 1,
                 destination_level: 0,
                 destination_origin: MtlOrigin::new(0, 0, 0),
+                options: None,
             }],
             Some(1),
         );
@@ -3635,26 +3638,28 @@ mod tests {
             let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
             for cmd in [
                 BlitCmd::CopyTextureToBuffer {
-                    source_texture: t,
+                    source_texture: Some(t),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: MtlOrigin::new(0, 0, 0),
                     source_size: MtlSize::new(w.into(), h.into(), 1),
-                    destination_buffer: &out,
+                    destination_buffer: Some(&out),
                     destination_offset: 0,
                     destination_bytes_per_row: tight,
                     destination_bytes_per_image: tight * u64::from(h),
+                    options: None,
                 },
                 BlitCmd::CopyBufferToTexture {
-                    source_buffer: &fill,
+                    source_buffer: Some(&fill),
                     source_offset: 0,
                     source_bytes_per_row: texel.into(),
                     source_bytes_per_image: texel.into(),
                     source_size: MtlSize::new(1, 1, 1),
-                    destination_texture: t,
+                    destination_texture: Some(t),
                     destination_slice: 0,
                     destination_level: 0,
                     destination_origin: MtlOrigin::new(u64::from(w) - 1, u64::from(h) - 1, 0),
+                    options: None,
                 },
             ] {
                 e.encode(OnFault::Return, cmd).unwrap().go_on();

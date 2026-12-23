@@ -1332,15 +1332,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let copied = no_catch(blit.get().encode(
             OnFault::Die,
             BlitCmd::CopyTextureToBuffer {
-                source_texture: texture,
+                source_texture: Some(texture),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::new(x, row, 0),
                 source_size: MtlSize::new(width, 1, 1),
-                destination_buffer: &buffer,
+                destination_buffer: Some(&buffer),
                 destination_offset: 0,
                 destination_bytes_per_row: length,
                 destination_bytes_per_image: length,
+                options: None,
             },
         ))
         .recorded();

@@ -535,15 +535,16 @@ fn copy_out<P: ApiPlatform>(
     let copied = no_catch(blit.get().encode(
         OnFault::Die,
         BlitCmd::CopyTextureToBuffer {
-            source_texture: texture,
+            source_texture: Some(texture),
             source_slice: 0,
             source_level: 0,
             source_origin: MtlOrigin::new(0, 0, 0),
             source_size: MtlSize::new(whole.width, whole.height, 1),
-            destination_buffer: into,
+            destination_buffer: Some(into),
             destination_offset: 0,
             destination_bytes_per_row: row,
             destination_bytes_per_image: row * whole.height,
+            options: None,
         },
     ));
     blit.end();

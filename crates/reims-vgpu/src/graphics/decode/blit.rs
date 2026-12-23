@@ -56,10 +56,19 @@ pub(crate) fn decode_op<P: Platform>(
                 size: m.size,
             });
         }
-        RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE => {
+        RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE | RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS => {
             let m: RgfxBlitOpCopyBufferToTexture = body(tag, payload)?;
-            let source = objs.require_buffer(m.source_buffer_obj_id)?;
-            let destination = objs.require_texture(m.destination_texture_obj_id)?;
+            let (source, destination) = (m.source_buffer_obj_id, m.destination_texture_obj_id);
+            // The selector without options throws on a nil; rt refuses one of the other's.
+            let (options, source, destination) =
+                if tag == RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS {
+                    let options = body(tag, after::<RgfxBlitOpCopyBufferToTexture>(payload))?;
+                    let source = objs.get_buffer(source)?;
+                    (Some(options), source, objs.get_texture(destination)?)
+                } else {
+                    let source = objs.require_buffer(source)?;
+                    (None, Some(source), Some(objs.require_texture(destination)?))
+                };
             objs.texture_written(m.destination_texture_obj_id);
             send!(BlitCmd::CopyBufferToTexture {
                 source_buffer: source,
@@ -79,38 +88,22 @@ pub(crate) fn decode_op<P: Platform>(
                     m.destination_origin_y,
                     m.destination_origin_z,
                 ),
+                options,
             });
         }
-        RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS => {
-            let m: RgfxBlitOpCopyBufferToTextureOptions = body(tag, payload)?;
-            let source = objs.get_buffer(m.source_buffer_obj_id)?;
-            let destination = objs.get_texture(m.destination_texture_obj_id)?;
-            objs.texture_written(m.destination_texture_obj_id);
-            send!(BlitCmd::CopyBufferToTextureOptions {
-                source_buffer: source,
-                source_offset: m.source_offset,
-                source_bytes_per_row: m.source_bytes_per_row,
-                source_bytes_per_image: m.source_bytes_per_image,
-                source_size: MtlSize::new(
-                    m.source_size_width,
-                    m.source_size_height,
-                    m.source_size_depth,
-                ),
-                destination_texture: destination,
-                destination_slice: m.destination_slice,
-                destination_level: m.destination_level,
-                destination_origin: MtlOrigin::new(
-                    m.destination_origin_x,
-                    m.destination_origin_y,
-                    m.destination_origin_z,
-                ),
-                options: m.options,
-            });
-        }
-        RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER => {
+        RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER | RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS => {
             let m: RgfxBlitOpCopyTextureToBuffer = body(tag, payload)?;
-            let source = objs.require_texture(m.source_texture_obj_id)?;
-            let destination = objs.require_buffer(m.destination_buffer_obj_id)?;
+            let (source, destination) = (m.source_texture_obj_id, m.destination_buffer_obj_id);
+            // The selector without options throws on a nil; rt refuses one of the other's.
+            let (options, source, destination) =
+                if tag == RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS {
+                    let options = body(tag, after::<RgfxBlitOpCopyTextureToBuffer>(payload))?;
+                    let source = objs.get_texture(source)?;
+                    (Some(options), source, objs.get_buffer(destination)?)
+                } else {
+                    let source = objs.require_texture(source)?;
+                    (None, Some(source), Some(objs.require_buffer(destination)?))
+                };
             objs.count_managed_blit(
                 m.source_texture_obj_id,
                 [
@@ -137,39 +130,7 @@ pub(crate) fn decode_op<P: Platform>(
                 destination_offset: m.destination_offset,
                 destination_bytes_per_row: m.destination_bytes_per_row,
                 destination_bytes_per_image: m.destination_bytes_per_image,
-            });
-        }
-        RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS => {
-            let m: RgfxBlitOpCopyTextureToBufferOptions = body(tag, payload)?;
-            let source = objs.get_texture(m.source_texture_obj_id)?;
-            let destination = objs.get_buffer(m.destination_buffer_obj_id)?;
-            objs.count_managed_blit(
-                m.source_texture_obj_id,
-                [
-                    m.source_size_width,
-                    m.source_size_height,
-                    m.source_size_depth,
-                ],
-            );
-            send!(BlitCmd::CopyTextureToBufferOptions {
-                source_texture: source,
-                source_slice: m.source_slice,
-                source_level: m.source_level,
-                source_origin: MtlOrigin::new(
-                    m.source_origin_x,
-                    m.source_origin_y,
-                    m.source_origin_z,
-                ),
-                source_size: MtlSize::new(
-                    m.source_size_width,
-                    m.source_size_height,
-                    m.source_size_depth,
-                ),
-                destination_buffer: destination,
-                destination_offset: m.destination_offset,
-                destination_bytes_per_row: m.destination_bytes_per_row,
-                destination_bytes_per_image: m.destination_bytes_per_image,
-                options: m.options,
+                options,
             });
         }
         RGFX_OP_BLIT_COPY_TEXTURE_REGION => {
@@ -358,6 +319,24 @@ pub(crate) fn decode_op<P: Platform>(
     }
     Ok(true)
 }
+
+/// What follows the op body `T` in `payload`: the options of a copy between a buffer and a
+/// texture, whose op with them has the body of the one without and then them.
+fn after<T>(payload: &[u8]) -> &[u8] {
+    payload.get(size_of::<T>()..).unwrap_or_default()
+}
+
+const _: () = {
+    use std::mem::offset_of;
+    assert!(
+        offset_of!(RgfxBlitOpCopyBufferToTextureOptions, options)
+            == size_of::<RgfxBlitOpCopyBufferToTexture>()
+    );
+    assert!(
+        offset_of!(RgfxBlitOpCopyTextureToBufferOptions, options)
+            == size_of::<RgfxBlitOpCopyTextureToBuffer>()
+    );
+};
 
 #[cfg(test)]
 mod tests {

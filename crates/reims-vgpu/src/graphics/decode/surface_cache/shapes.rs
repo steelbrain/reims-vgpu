@@ -2041,15 +2041,16 @@ pub(crate) fn fill_after<P: Platform>(
         let encoded = blit.encode(
             ON,
             BlitCmd::CopyBufferToTexture {
-                source_buffer: buffer,
+                source_buffer: Some(buffer),
                 source_offset: key.offset,
                 source_bytes_per_row: key.bytes_per_row,
                 source_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
                 source_size: MtlSize::new(key.width, key.height, 1),
-                destination_texture: &shape.image,
+                destination_texture: Some(&shape.image),
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
+                options: None,
             },
         )?;
         fold(&mut whole, encoded);
@@ -2195,15 +2196,16 @@ pub(crate) fn fill_from<P: Platform>(
                 let encoded = blit.encode(
                     ON,
                     BlitCmd::CopyBufferToTexture {
-                        source_buffer: buffer,
+                        source_buffer: Some(buffer),
                         source_offset: at + (start - held.start),
                         source_bytes_per_row: key.bytes_per_row,
                         source_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
                         source_size: MtlSize::new(key.width, rows, 1),
-                        destination_texture: &shape.image,
+                        destination_texture: Some(&shape.image),
                         destination_slice: 0,
                         destination_level: 0,
                         destination_origin: MtlOrigin { x: 0, y, z: 0 },
+                        options: None,
                     },
                 )?;
                 fold(&mut took, encoded);
@@ -2221,12 +2223,12 @@ pub(crate) fn fill_from<P: Platform>(
                 let encoded = blit.encode(
                     ON,
                     BlitCmd::CopyBufferToTexture {
-                        source_buffer: buffer,
+                        source_buffer: Some(buffer),
                         source_offset: at + (from - held.start),
                         source_bytes_per_row: part,
                         source_bytes_per_image: part,
                         source_size: MtlSize::new(part / key.texel_bytes, 1, 1),
-                        destination_texture: &shape.image,
+                        destination_texture: Some(&shape.image),
                         destination_slice: 0,
                         destination_level: 0,
                         destination_origin: MtlOrigin {
@@ -2234,6 +2236,7 @@ pub(crate) fn fill_from<P: Platform>(
                             y,
                             z: 0,
                         },
+                        options: None,
                     },
                 )?;
                 fold(&mut took, encoded);
@@ -2300,15 +2303,16 @@ pub(crate) fn write_back_on<P: Platform>(
         let encoded = blit.encode(
             ON,
             BlitCmd::CopyTextureToBuffer {
-                source_texture: &shape.image,
+                source_texture: Some(&shape.image),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::default(),
                 source_size: MtlSize::new(key.width, key.height, 1),
-                destination_buffer: buffer,
+                destination_buffer: Some(buffer),
                 destination_offset: key.offset,
                 destination_bytes_per_row: key.bytes_per_row,
                 destination_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
+                options: None,
             },
         )?;
         fold(&mut whole, encoded);
@@ -2358,15 +2362,16 @@ pub(crate) fn download_into<P: Platform>(
             let encoded = blit.encode(
                 ON,
                 BlitCmd::CopyTextureToBuffer {
-                    source_texture: &shape.image,
+                    source_texture: Some(&shape.image),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: MtlOrigin { x: 0, y, z: 0 },
                     source_size: MtlSize::new(key.width, rows, 1),
-                    destination_buffer: buffer,
+                    destination_buffer: Some(buffer),
                     destination_offset: at + (start - held.start),
                     destination_bytes_per_row: key.bytes_per_row,
                     destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+                    options: None,
                 },
             )?;
             fold(&mut took, encoded);
@@ -2431,15 +2436,16 @@ pub(crate) fn copy_overlaps<P: Platform>(
         let encoded = blit.encode(
             ON,
             BlitCmd::CopyTextureToBuffer {
-                source_texture: &from.image,
+                source_texture: Some(&from.image),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::default(),
                 source_size: MtlSize::new(bytes.div_ceil(key.texel_bytes), rows, 1),
-                destination_buffer: buffer,
+                destination_buffer: Some(buffer),
                 destination_offset: key.offset,
                 destination_bytes_per_row: key.bytes_per_row,
                 destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+                options: None,
             },
         )?;
         fold(&mut whole, encoded);
@@ -2475,15 +2481,16 @@ pub(crate) fn copy_overlaps<P: Platform>(
         let encoded = blit.encode(
             ON,
             BlitCmd::CopyBufferToTexture {
-                source_buffer: buffer,
+                source_buffer: Some(buffer),
                 source_offset: key.offset,
                 source_bytes_per_row: key.bytes_per_row,
                 source_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
                 source_size: MtlSize::new(width, rows, 1),
-                destination_texture: &target.image,
+                destination_texture: Some(&target.image),
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
+                options: None,
             },
         )?;
         fold(&mut whole, encoded);
@@ -3300,26 +3307,28 @@ mod tests {
                 let blit = cb.blit_encoder(ON).unwrap().unwrap();
                 let cmd = match to {
                     true => BlitCmd::CopyBufferToTexture {
-                        source_buffer: buffer,
+                        source_buffer: Some(buffer),
                         source_offset: 0,
                         source_bytes_per_row: row,
                         source_bytes_per_image: row * HEIGHT,
                         source_size: MtlSize::new(WIDTH, HEIGHT, 1),
-                        destination_texture: image,
+                        destination_texture: Some(image),
                         destination_slice: 0,
                         destination_level: 0,
                         destination_origin: MtlOrigin::default(),
+                        options: None,
                     },
                     false => BlitCmd::CopyTextureToBuffer {
-                        source_texture: image,
+                        source_texture: Some(image),
                         source_slice: 0,
                         source_level: 0,
                         source_origin: MtlOrigin::default(),
                         source_size: MtlSize::new(WIDTH, HEIGHT, 1),
-                        destination_buffer: buffer,
+                        destination_buffer: Some(buffer),
                         destination_offset: 0,
                         destination_bytes_per_row: row,
                         destination_bytes_per_image: row * HEIGHT,
+                        options: None,
                     },
                 };
                 blit.encode(ON, cmd).unwrap().go_on();
@@ -3467,15 +3476,16 @@ mod tests {
                 blit.encode(
                     ON,
                     BlitCmd::CopyTextureToBuffer {
-                        source_texture: &view,
+                        source_texture: Some(&view),
                         source_slice: 0,
                         source_level: 0,
                         source_origin: MtlOrigin::default(),
                         source_size: MtlSize::new(width, height, 1),
-                        destination_buffer: &out,
+                        destination_buffer: Some(&out),
                         destination_offset: 0,
                         destination_bytes_per_row: row,
                         destination_bytes_per_image: row * height,
+                        options: None,
                     },
                 )
                 .unwrap()
@@ -3636,15 +3646,16 @@ mod tests {
                 blit.encode(
                     ON,
                     BlitCmd::CopyTextureToBuffer {
-                        source_texture: &shape.image,
+                        source_texture: Some(&shape.image),
                         source_slice: 0,
                         source_level: 0,
                         source_origin: MtlOrigin::default(),
                         source_size: MtlSize::new(key.width, key.height, 1),
-                        destination_buffer: &out,
+                        destination_buffer: Some(&out),
                         destination_offset: 0,
                         destination_bytes_per_row: row,
                         destination_bytes_per_image: row * key.height,
+                        options: None,
                     },
                 )
                 .unwrap()

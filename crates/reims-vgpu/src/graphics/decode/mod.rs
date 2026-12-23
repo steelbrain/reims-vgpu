@@ -14736,15 +14736,16 @@ lacks {part}"
             let s = side(level);
             let out = shared(&vec![0; (s * s * 4) as usize]);
             run(vec![BlitCmd::CopyTextureToBuffer {
-                source_texture: t,
+                source_texture: Some(t),
                 source_slice: 0,
                 source_level: level,
                 source_origin: MtlOrigin::new(0, 0, 0),
                 source_size: MtlSize::new(s, s, 1),
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: s * 4,
                 destination_bytes_per_image: s * s * 4,
+                options: None,
             }]);
             // SAFETY: a Shared buffer's bytes, read after the blit completed.
             unsafe {
@@ -14756,15 +14757,16 @@ lacks {part}"
             let s = side(level);
             let source = shared(texels);
             run(vec![BlitCmd::CopyBufferToTexture {
-                source_buffer: &source,
+                source_buffer: Some(&source),
                 source_offset: 0,
                 source_bytes_per_row: s * 4,
                 source_bytes_per_image: s * s * 4,
                 source_size: MtlSize::new(s, s, 1),
-                destination_texture: t,
+                destination_texture: Some(t),
                 destination_slice: 0,
                 destination_level: level,
                 destination_origin: MtlOrigin::new(0, 0, 0),
+                options: None,
             }]);
         };
         let pattern = |level: u64, seed: u8| {
@@ -15050,15 +15052,16 @@ lacks {part}"
             let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
             let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
             let copy = BlitCmd::CopyTextureToBuffer {
-                source_texture: t,
+                source_texture: Some(t),
                 source_slice: 0,
                 source_level: level,
                 source_origin: MtlOrigin::new(0, 0, 0),
                 source_size: MtlSize::new(s, s, 1),
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: s * 4,
                 destination_bytes_per_image: s * s * 4,
+                options: None,
             };
             e.encode(OnFault::Return, copy).unwrap().go_on();
             e.encode(OnFault::Return, BlitCmd::EndEncoding)
@@ -15300,15 +15303,16 @@ lacks {part}"
         let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
         let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
         let write = BlitCmd::CopyBufferToTexture {
-            source_buffer: &source,
+            source_buffer: Some(&source),
             source_offset: 0,
             source_bytes_per_row: TILED_SIZE * 4,
             source_bytes_per_image: TILED_SIZE * TILED_SIZE * 4,
             source_size: MtlSize::new(TILED_SIZE, TILED_SIZE, 1),
-            destination_texture: t,
+            destination_texture: Some(t),
             destination_slice: 0,
             destination_level: 0,
             destination_origin: MtlOrigin::new(0, 0, 0),
+            options: None,
         };
         e.encode(OnFault::Return, write).unwrap().go_on();
         e.encode(OnFault::Return, BlitCmd::EndEncoding)
@@ -15564,15 +15568,16 @@ lacks {part}"
         for &level in levels {
             let side = (TILED_SIZE >> level).max(1);
             let copy = BlitCmd::CopyTextureToBuffer {
-                source_texture: t,
+                source_texture: Some(t),
                 source_slice: 0,
                 source_level: level,
                 source_origin: MtlOrigin::new(0, 0, 0),
                 source_size: MtlSize::new(side, side, 1),
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: side * 4,
                 destination_bytes_per_image: side * side * 4,
+                options: None,
             };
             e.encode(OnFault::Return, copy).unwrap().go_on();
         }
@@ -15880,15 +15885,16 @@ lacks {part}"
         for (view, &(first, level)) in views.iter().zip(copies) {
             let side = (TILED_SIZE >> (first + level)).max(1);
             let copy = BlitCmd::CopyTextureToBuffer {
-                source_texture: view,
+                source_texture: Some(view),
                 source_slice: 0,
                 source_level: level,
                 source_origin: MtlOrigin::new(0, 0, 0),
                 source_size: MtlSize::new(side, side, 1),
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: side * 4,
                 destination_bytes_per_image: side * side * 4,
+                options: None,
             };
             e.encode(OnFault::Return, copy).unwrap().go_on();
         }

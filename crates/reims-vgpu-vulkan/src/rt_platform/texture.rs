@@ -2857,15 +2857,16 @@ mod tests {
         let read = |texture: &RtObj<RtTexture>| -> Vec<u8> {
             let out = shared(BYTES, 0x5a);
             blit(BlitCmd::CopyTextureToBuffer {
-                source_texture: texture,
+                source_texture: Some(texture),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::default(),
                 source_size: MtlSize::new(SIDE, SIDE, 1),
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: SIDE * 4,
                 destination_bytes_per_image: BYTES,
+                options: None,
             });
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let bytes = unsafe {
@@ -2879,15 +2880,16 @@ mod tests {
             .expect("an image for views");
         let bytes = shared(BYTES, 0xa5);
         blit(BlitCmd::CopyBufferToTexture {
-            source_buffer: &bytes,
+            source_buffer: Some(&bytes),
             source_offset: 0,
             source_bytes_per_row: SIDE * 4,
             source_bytes_per_image: BYTES,
             source_size: MtlSize::new(SIDE, SIDE, 1),
-            destination_texture: &dirty,
+            destination_texture: Some(&dirty),
             destination_slice: 0,
             destination_level: 0,
             destination_origin: MtlOrigin::default(),
+            options: None,
         });
         assert!(
             read(&dirty).iter().all(|&b| b == 0xa5),

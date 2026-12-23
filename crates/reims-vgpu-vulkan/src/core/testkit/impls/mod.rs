@@ -1085,15 +1085,16 @@ mod tests {
         };
         let upload = |offset: u64, bytes_per_row: u64, size: MtlSize, origin: MtlOrigin| {
             BlitCmd::CopyBufferToTexture {
-                source_buffer: &a,
+                source_buffer: Some(&a),
                 source_offset: offset,
                 source_bytes_per_row: bytes_per_row,
                 source_bytes_per_image: 0x400,
                 source_size: size,
-                destination_texture: &t,
+                destination_texture: Some(&t),
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: origin,
+                options: None,
             }
         };
         let slices = |level: u64, levels: u64| BlitCmd::CopyTextureSlices {
@@ -1224,28 +1225,30 @@ mod tests {
         }
         fn upload<'a>(source: &'a Buf, destination: &'a Tex) -> Cmd<'a> {
             BlitCmd::CopyBufferToTexture {
-                source_buffer: source,
+                source_buffer: Some(source),
                 source_offset: 0,
                 source_bytes_per_row: 256,
                 source_bytes_per_image: 0x4000,
                 source_size: MtlSize::new(64, 64, 1),
-                destination_texture: destination,
+                destination_texture: Some(destination),
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: AT,
+                options: None,
             }
         }
         fn download<'a>(source: &'a Tex, destination: &'a Buf) -> Cmd<'a> {
             BlitCmd::CopyTextureToBuffer {
-                source_texture: source,
+                source_texture: Some(source),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: AT,
                 source_size: MtlSize::new(64, 64, 1),
-                destination_buffer: destination,
+                destination_buffer: Some(destination),
                 destination_offset: 0,
                 destination_bytes_per_row: 256,
                 destination_bytes_per_image: 0x4000,
+                options: None,
             }
         }
         let recorded = [

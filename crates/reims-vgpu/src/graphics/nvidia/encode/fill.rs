@@ -363,15 +363,16 @@ fn copy_frame<P: Platform>(
                 ));
             };
             let copy = BlitCmd::CopyTextureToBuffer {
-                source_texture: texture,
+                source_texture: Some(texture),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::default(),
                 source_size: MtlSize::new(row_bytes / texel, rows, 1),
-                destination_buffer: destination,
+                destination_buffer: Some(destination),
                 destination_offset: at,
                 destination_bytes_per_row: pitch,
                 destination_bytes_per_image: pitch * rows,
+                options: None,
             };
             match blit.encode(OnFault::Return, copy) {
                 Ok(encoded) if encoded.recorded() => continue,

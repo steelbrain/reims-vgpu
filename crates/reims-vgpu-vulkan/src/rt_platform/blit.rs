@@ -119,13 +119,8 @@ impl RtBlitEncoder {
             BlitCmd::CopyBufferToTexture {
                 destination_texture,
                 ..
-            } => (None, Some(destination_texture)),
-            BlitCmd::CopyBufferToTextureOptions {
-                destination_texture,
-                ..
             } => (None, destination_texture),
-            BlitCmd::CopyTextureToBuffer { source_texture, .. } => (Some(source_texture), None),
-            BlitCmd::CopyTextureToBufferOptions { source_texture, .. } => (source_texture, None),
+            BlitCmd::CopyTextureToBuffer { source_texture, .. } => (source_texture, None),
             BlitCmd::CopyTextureRegion {
                 source_texture,
                 destination_texture,
@@ -180,14 +175,6 @@ fn note_operands(operands: &mut Operands, cmd: &BlitCmd<'_, RtPlatform>) {
             destination_texture,
             ..
         } => {
-            reads.add_named(source_buffer.named());
-            writes.add_named(destination_texture.named());
-        }
-        BlitCmd::CopyBufferToTextureOptions {
-            source_buffer,
-            destination_texture,
-            ..
-        } => {
             if let Some(buffer) = source_buffer {
                 reads.add_named(buffer.named());
             }
@@ -208,14 +195,6 @@ fn note_operands(operands: &mut Operands, cmd: &BlitCmd<'_, RtPlatform>) {
             }
         }
         BlitCmd::CopyTextureToBuffer {
-            source_texture,
-            destination_buffer,
-            ..
-        } => {
-            reads.add_named(source_texture.named());
-            writes.add_named(destination_buffer.named());
-        }
-        BlitCmd::CopyTextureToBufferOptions {
             source_texture,
             destination_buffer,
             ..
@@ -717,37 +696,12 @@ fn encode(
             destination_slice,
             destination_level,
             destination_origin,
-        } => {
-            let to = place(destination_slice, destination_level, destination_origin)?;
-            let lies = layout(source_offset, source_bytes_per_row, source_bytes_per_image);
-            let (source, destination) = (source_buffer, destination_texture);
-            let size = size(source_size)?;
-            copy_bytes(
-                e,
-                (sel, used),
-                (source, lies),
-                size,
-                (destination, to),
-                true,
-                NONE,
-            )?;
-        }
-        BlitCmd::CopyBufferToTextureOptions {
-            source_buffer,
-            source_offset,
-            source_bytes_per_row,
-            source_bytes_per_image,
-            source_size,
-            destination_texture,
-            destination_slice,
-            destination_level,
-            destination_origin,
             options,
         } => {
             let (Some(source), Some(destination)) = (source_buffer, destination_texture) else {
                 return Err(NIL);
             };
-            let option = blit_option(options)?;
+            let option = options.map_or(Ok(NONE), blit_option)?;
             let to = place(destination_slice, destination_level, destination_origin)?;
             let lies = layout(source_offset, source_bytes_per_row, source_bytes_per_image);
             let size = size(source_size)?;
@@ -799,41 +753,12 @@ fn encode(
             destination_offset,
             destination_bytes_per_row,
             destination_bytes_per_image,
-        } => {
-            let from = place(source_slice, source_level, source_origin)?;
-            let lies = layout(
-                destination_offset,
-                destination_bytes_per_row,
-                destination_bytes_per_image,
-            );
-            let (source, destination) = (source_texture, destination_buffer);
-            let size = size(source_size)?;
-            copy_bytes(
-                e,
-                (sel, used),
-                (destination, lies),
-                size,
-                (source, from),
-                false,
-                NONE,
-            )?;
-        }
-        BlitCmd::CopyTextureToBufferOptions {
-            source_texture,
-            source_slice,
-            source_level,
-            source_origin,
-            source_size,
-            destination_buffer,
-            destination_offset,
-            destination_bytes_per_row,
-            destination_bytes_per_image,
             options,
         } => {
             let (Some(source), Some(destination)) = (source_texture, destination_buffer) else {
                 return Err(NIL);
             };
-            let option = blit_option(options)?;
+            let option = options.map_or(Ok(NONE), blit_option)?;
             let from = place(source_slice, source_level, source_origin)?;
             let lies = layout(
                 destination_offset,
@@ -1317,27 +1242,29 @@ mod tests {
         let origin = MtlOrigin::default();
         if up {
             BlitCmd::CopyBufferToTexture {
-                source_buffer: buffer,
+                source_buffer: Some(buffer),
                 source_offset: offset,
                 source_bytes_per_row: row,
                 source_bytes_per_image: row * extent,
                 source_size: size,
-                destination_texture: texture,
+                destination_texture: Some(texture),
                 destination_slice: slice,
                 destination_level: level,
                 destination_origin: origin,
+                options: None,
             }
         } else {
             BlitCmd::CopyTextureToBuffer {
-                source_texture: texture,
+                source_texture: Some(texture),
                 source_slice: slice,
                 source_level: level,
                 source_origin: origin,
                 source_size: size,
-                destination_buffer: buffer,
+                destination_buffer: Some(buffer),
                 destination_offset: offset,
                 destination_bytes_per_row: row,
                 destination_bytes_per_image: row * extent,
+                options: None,
             }
         }
     }
@@ -1372,7 +1299,7 @@ mod tests {
     ) -> BlitCmd<'a, RtPlatform> {
         let (size, origin) = (MtlSize::new(4, 4, 1), MtlOrigin::default());
         if up {
-            BlitCmd::CopyBufferToTextureOptions {
+            BlitCmd::CopyBufferToTexture {
                 source_buffer: Some(buffer),
                 source_offset: 0,
                 source_bytes_per_row: row,
@@ -1382,10 +1309,10 @@ mod tests {
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: origin,
-                options,
+                options: Some(options),
             }
         } else {
-            BlitCmd::CopyTextureToBufferOptions {
+            BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(texture),
                 source_slice: 0,
                 source_level: 0,
@@ -1395,7 +1322,7 @@ mod tests {
                 destination_offset: 0,
                 destination_bytes_per_row: row,
                 destination_bytes_per_image: row * 4,
-                options,
+                options: Some(options),
             }
         }
     }
@@ -1601,7 +1528,7 @@ mod tests {
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
             },
-            BlitCmd::CopyTextureToBufferOptions {
+            BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(&u),
                 source_slice: 0,
                 source_level: 0,
@@ -1611,7 +1538,7 @@ mod tests {
                 destination_offset: 0,
                 destination_bytes_per_row: 8,
                 destination_bytes_per_image: 16,
-                options: 0,
+                options: Some(0),
             },
         ];
         assert_eq!(blit(&queue, cmds), done);
@@ -1699,7 +1626,7 @@ mod tests {
         // What encodes nothing: the bytes stay as they were.
         let before = [counted(metal), counted(unbuilt)];
         let cmds = vec![
-            BlitCmd::CopyBufferToTextureOptions {
+            BlitCmd::CopyBufferToTexture {
                 source_buffer: Some(&a),
                 source_offset: 0,
                 source_bytes_per_row: 16,
@@ -1709,9 +1636,9 @@ mod tests {
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
-                options: 4,
+                options: Some(4),
             },
-            BlitCmd::CopyBufferToTextureOptions {
+            BlitCmd::CopyBufferToTexture {
                 source_buffer: None,
                 source_offset: 0,
                 source_bytes_per_row: 16,
@@ -1721,7 +1648,7 @@ mod tests {
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
-                options: 0,
+                options: Some(0),
             },
             BlitCmd::GenerateMipmaps { texture: None },
             copy(false, (&down, 0), (&t, 0, 0), 4),

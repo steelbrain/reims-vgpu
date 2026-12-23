@@ -662,15 +662,16 @@ fn a_new_private_texture_reads_zero() {
     blit.encode(
         OnFault::Die,
         BlitCmd::CopyTextureToBuffer {
-            source_texture: &texture,
+            source_texture: Some(&texture),
             source_slice: 0,
             source_level: 0,
             source_origin: MtlOrigin::new(0, 0, 0),
             source_size: MtlSize::new(SIDE, SIDE, 1),
-            destination_buffer: &out,
+            destination_buffer: Some(&out),
             destination_offset: 0,
             destination_bytes_per_row: SIDE * 4,
             destination_bytes_per_image: length,
+            options: None,
         },
     )
     .unwrap()

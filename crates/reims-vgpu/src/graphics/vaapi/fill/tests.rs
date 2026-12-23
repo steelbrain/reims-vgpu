@@ -986,15 +986,16 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
             run("the image's copy", &|cb| {
                 let blit = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
                 let copy = BlitCmd::CopyBufferToTexture {
-                    source_buffer: source,
+                    source_buffer: Some(source),
                     source_offset: from,
                     source_bytes_per_row: texels * texel,
                     source_bytes_per_image: texels * texel * rows,
                     source_size: MtlSize::new(texels, rows, 1),
-                    destination_texture: &image,
+                    destination_texture: Some(&image),
                     destination_slice: 0,
                     destination_level: 0,
                     destination_origin: MtlOrigin::default(),
+                    options: None,
                 };
                 assert!(blit.encode(OnFault::Return, copy).unwrap().recorded());
                 assert!(

@@ -16585,7 +16585,7 @@ pub(super) mod tests {
             on_vulkan_blit::<V>(
                 &queue,
                 BlitCmd::CopyTextureToBuffer {
-                    source_texture: &texture,
+                    source_texture: Some(&texture),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: reims_vgpu_vulkan::core::platform::types::MtlOrigin::new(
@@ -16596,10 +16596,11 @@ pub(super) mod tests {
                         plane.rows,
                         1,
                     ),
-                    destination_buffer: &out,
+                    destination_buffer: Some(&out),
                     destination_offset: 0,
                     destination_bytes_per_row: plane.row_bytes,
                     destination_bytes_per_image: plane.row_bytes * plane.rows,
+                    options: None,
                 },
             );
             // SAFETY: the Shared buffer's bytes, which no command writes any more.

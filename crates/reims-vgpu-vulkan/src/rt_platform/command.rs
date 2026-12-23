@@ -2347,15 +2347,16 @@ mod tests {
         let blit = made.blit_encoder(on).expect("never a raise");
         let blit = blit.expect("a blit encoder");
         let copy = BlitCmd::CopyTextureToBuffer {
-            source_texture: &memoryless,
+            source_texture: Some(&memoryless),
             source_slice: 0,
             source_level: 0,
             source_origin: MtlOrigin::default(),
             source_size: MtlSize::new(4, 4, 1),
-            destination_buffer: &out,
+            destination_buffer: Some(&out),
             destination_offset: 0,
             destination_bytes_per_row: 16,
             destination_bytes_per_image: 64,
+            options: None,
         };
         assert_eq!(
             blit.encode(on, copy),
@@ -2616,15 +2617,16 @@ mod tests {
         let blit = made.blit_encoder(on).expect("never a raise");
         let blit = blit.expect("a blit encoder");
         let copy = BlitCmd::CopyBufferToTexture {
-            source_buffer: &scanout,
+            source_buffer: Some(&scanout),
             source_offset: 0,
             source_bytes_per_row: 16,
             source_bytes_per_image: 64,
             source_size: MtlSize::new(4, 4, 1),
-            destination_texture: &image,
+            destination_texture: Some(&image),
             destination_slice: 0,
             destination_level: 0,
             destination_origin: MtlOrigin::new(0, 0, 0),
+            options: None,
         };
         assert_eq!(
             blit.encode(on, copy),

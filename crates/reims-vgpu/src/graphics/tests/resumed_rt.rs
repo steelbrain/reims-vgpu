@@ -205,15 +205,16 @@ impl Vm {
     /// `first` on, on the GPU.
     fn copy_rows(&self, obj_id: u64, first: u64, rows: u64) {
         self.blit(vec![BlitCmd::CopyBufferToTexture {
-            source_buffer: &self.buffer(PRIVATE),
+            source_buffer: Some(&self.buffer(PRIVATE)),
             source_offset: 0,
             source_bytes_per_row: 64 * 4,
             source_bytes_per_image: 0,
             source_size: MtlSize::new(64, rows, 1),
-            destination_texture: &self.texture(obj_id),
+            destination_texture: Some(&self.texture(obj_id)),
             destination_slice: 0,
             destination_level: 0,
             destination_origin: MtlOrigin::new(0, first, 0),
+            options: None,
         }]);
     }
 
@@ -236,15 +237,16 @@ impl Vm {
         self.blit(vec![if [TEXTURE, OVER, RESOLVED].contains(&obj_id) {
             texture = self.texture(obj_id);
             BlitCmd::CopyTextureToBuffer {
-                source_texture: &texture,
+                source_texture: Some(&texture),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::new(0, 0, 0),
                 source_size: MtlSize::new(64, length / (64 * 4), 1),
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: 64 * 4,
                 destination_bytes_per_image: length,
+                options: None,
             }
         } else {
             buffer = self.buffer(obj_id);

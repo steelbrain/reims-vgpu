@@ -1477,15 +1477,16 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
                     .expect("a buffer to read the plane back into");
                 blit_and_wait(
                     BlitCmd::CopyTextureToBuffer {
-                        source_texture: &made.planes[n],
+                        source_texture: Some(&made.planes[n]),
                         source_slice: 0,
                         source_level: 0,
                         source_origin: MtlOrigin::new(0, 0, 0),
                         source_size: MtlSize::new(sizes[n].0, sizes[n].1, 1),
-                        destination_buffer: &back,
+                        destination_buffer: Some(&back),
                         destination_offset: 0,
                         destination_bytes_per_row: row,
                         destination_bytes_per_image: len,
+                        options: None,
                     },
                     "the plane's read back",
                 );

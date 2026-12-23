@@ -4990,15 +4990,16 @@ mod tests {
             let encoder = encoder.expect("a blit encoder");
             for (texture, (width, height), at) in [(&luma, (8, 4), 0), (&chroma, (4, 2), 64)] {
                 let cmd = BlitCmd::CopyTextureToBuffer {
-                    source_texture: texture,
+                    source_texture: Some(texture),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: MtlOrigin::default(),
                     source_size: MtlSize::new(width, height, 1),
-                    destination_buffer: &out,
+                    destination_buffer: Some(&out),
                     destination_offset: at,
                     destination_bytes_per_row: 16,
                     destination_bytes_per_image: 16 * height,
+                    options: None,
                 };
                 assert_eq!(
                     encoder.encode(on, cmd),
@@ -5084,15 +5085,16 @@ mod tests {
             // Twice, which counts once.
             for _ in 0..2 {
                 let cmd = BlitCmd::CopyTextureToBuffer {
-                    source_texture: &luma,
+                    source_texture: Some(&luma),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: MtlOrigin::default(),
                     source_size: MtlSize::new(8, 4, 1),
-                    destination_buffer: &out,
+                    destination_buffer: Some(&out),
                     destination_offset: 0,
                     destination_bytes_per_row: 16,
                     destination_bytes_per_image: 64,
+                    options: None,
                 };
                 assert_eq!(
                     encoder.encode(on, cmd),
@@ -5212,15 +5214,16 @@ mod tests {
         let encoder = made_cb.blit_encoder(on).expect("never a raise");
         let encoder = encoder.expect("a blit encoder");
         let cmd = BlitCmd::CopyTextureToBuffer {
-            source_texture: &made,
+            source_texture: Some(&made),
             source_slice: 0,
             source_level: 0,
             source_origin: MtlOrigin::default(),
             source_size: MtlSize::new(8, 4, 1),
-            destination_buffer: &words,
+            destination_buffer: Some(&words),
             destination_offset: 0,
             destination_bytes_per_row: 32,
             destination_bytes_per_image: 128,
+            options: None,
         };
         assert_eq!(
             encoder.encode(on, cmd),
@@ -7829,26 +7832,28 @@ mod tests {
             &queue,
             vec![
                 BlitCmd::CopyBufferToTexture {
-                    source_buffer: &source.buffer,
+                    source_buffer: Some(&source.buffer),
                     source_offset: offset,
                     source_bytes_per_row: pitch,
                     source_bytes_per_image: 0,
                     source_size: size,
-                    destination_texture: &texture,
+                    destination_texture: Some(&texture),
                     destination_slice: 0,
                     destination_level: 0,
                     destination_origin: origin,
+                    options: None,
                 },
                 BlitCmd::CopyTextureToBuffer {
-                    source_texture: &texture,
+                    source_texture: Some(&texture),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: origin,
                     source_size: size,
-                    destination_buffer: &destination.buffer,
+                    destination_buffer: Some(&destination.buffer),
                     destination_offset: offset,
                     destination_bytes_per_row: pitch,
                     destination_bytes_per_image: 0,
+                    options: None,
                 },
             ],
         );
@@ -7988,15 +7993,16 @@ mod tests {
             // SAFETY: inside the test's pages: two rows of the pitch, within two pages.
             unsafe { row(y).write_bytes(value, 256) };
             let copy = BlitCmd::CopyTextureToBuffer {
-                source_texture: &texture,
+                source_texture: Some(&texture),
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::new(0, 0, 0),
                 source_size: MtlSize::new(64, 2, 1),
-                destination_buffer: &out,
+                destination_buffer: Some(&out),
                 destination_offset: 0,
                 destination_bytes_per_row: 256,
                 destination_bytes_per_image: 512,
+                options: None,
             };
             blit_and_wait(&queue, vec![copy]);
             let rows = match y {
@@ -9343,15 +9349,16 @@ mod tests {
         let out = device.new_buffer_of_length(on, 512, 0);
         let out = out.expect("never a raise").expect("a buffer");
         let read_texture = || BlitCmd::CopyTextureToBuffer {
-            source_texture: &texture,
+            source_texture: Some(&texture),
             source_slice: 0,
             source_level: 0,
             source_origin: MtlOrigin::new(0, 0, 0),
             source_size: MtlSize::new(64, 2, 1),
-            destination_buffer: &out,
+            destination_buffer: Some(&out),
             destination_offset: 0,
             destination_bytes_per_row: 256,
             destination_bytes_per_image: 512,
+            options: None,
         };
         blit_and_wait(&queue, vec![read_texture()]);
         assert_eq!(read(out.contents(), 512), [0x11; 512], "the pages' bytes");

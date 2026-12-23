@@ -5242,15 +5242,16 @@ mod tests {
                 let encoder = made.blit_encoder(on).expect("never a raise");
                 let encoder = encoder.expect("a blit encoder");
                 let fill = BlitCmd::CopyBufferToTexture {
-                    source_buffer: &cache,
+                    source_buffer: Some(&cache),
                     source_offset: 0,
                     source_bytes_per_row: SIDE * 4,
                     source_bytes_per_image: length,
                     source_size: MtlSize::new(SIDE, SIDE, 1),
-                    destination_texture: &image,
+                    destination_texture: Some(&image),
                     destination_slice: 0,
                     destination_level: 0,
                     destination_origin: MtlOrigin::default(),
+                    options: None,
                 };
                 assert_eq!(
                     encoder.encode(on, fill),
@@ -5456,15 +5457,16 @@ mod tests {
                 let encoder = encoder.expect("a blit encoder");
                 for (plane, desc) in surface.planes.iter().zip(&planes) {
                     let cmd = BlitCmd::CopyTextureToBuffer {
-                        source_texture: plane,
+                        source_texture: Some(plane),
                         source_slice: 0,
                         source_level: 0,
                         source_origin: MtlOrigin::default(),
                         source_size: MtlSize::new(desc.width, desc.height, 1),
-                        destination_buffer: &out,
+                        destination_buffer: Some(&out),
                         destination_offset: 0,
                         destination_bytes_per_row: 64,
                         destination_bytes_per_image: 64 * desc.height,
+                        options: None,
                     };
                     assert_eq!(
                         encoder.encode(on, cmd),
@@ -5577,15 +5579,16 @@ mod tests {
                 let encoder = made.blit_encoder(on).expect("never a raise");
                 let encoder = encoder.expect("a blit encoder");
                 let cmd = BlitCmd::CopyTextureToBuffer {
-                    source_texture: texture,
+                    source_texture: Some(texture),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: MtlOrigin::default(),
                     source_size: MtlSize::new(size.0, size.1, 1),
-                    destination_buffer: &out,
+                    destination_buffer: Some(&out),
                     destination_offset: 0,
                     destination_bytes_per_row: size.0 * 4,
                     destination_bytes_per_image: size.0 * size.1 * 4,
+                    options: None,
                 };
                 assert_eq!(
                     encoder.encode(on, cmd),

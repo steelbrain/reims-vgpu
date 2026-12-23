@@ -1174,15 +1174,16 @@ impl<P: Platform> Stage<P> {
             let image = image.or_else(|| plane.drawn.as_ref().map(|target| &target.texture));
             if let Some(texture) = image.filter(|_| into) {
                 let copy = BlitCmd::CopyBufferToTexture {
-                    source_buffer: buffer,
+                    source_buffer: Some(buffer),
                     source_offset: at,
                     source_bytes_per_row: plane.bytes_per_row,
                     source_bytes_per_image: plane.bytes_per_row.saturating_mul(plane.height),
                     source_size: MtlSize::new(plane.width, plane.height, 1),
-                    destination_texture: texture,
+                    destination_texture: Some(texture),
                     destination_slice: 0,
                     destination_level: 0,
                     destination_origin: MtlOrigin::default(),
+                    options: None,
                 };
                 let copied = (blit.encode(OnFault::Return, copy))
                     .map_err(|r| fault("a copy into a surface's plane", r))?
@@ -1206,15 +1207,16 @@ impl<P: Platform> Stage<P> {
                         )
                     })?;
                 let copy = BlitCmd::CopyTextureToBuffer {
-                    source_texture: texture,
+                    source_texture: Some(texture),
                     source_slice: 0,
                     source_level: 0,
                     source_origin: MtlOrigin::default(),
                     source_size: MtlSize::new(plane.row_bytes / texel, plane.height, 1),
-                    destination_buffer: buffer,
+                    destination_buffer: Some(buffer),
                     destination_offset: at,
                     destination_bytes_per_row: plane.bytes_per_row,
                     destination_bytes_per_image: plane.bytes_per_row.saturating_mul(plane.height),
+                    options: None,
                 };
                 let copied = (blit.encode(OnFault::Return, copy))
                     .map_err(|r| fault("a copy out of a surface's plane", r))?
