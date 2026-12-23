@@ -39,7 +39,7 @@ fn next(mut key: Block, constant: u8) -> Block {
     if let Some(first) = last.first_mut() {
         *first ^= constant;
     }
-    for word in key.chunks_exact_mut(4) {
+    for word in key.as_chunks_mut::<4>().0 {
         for (k, l) in word.iter_mut().zip(&mut last) {
             *k ^= *l;
             *l = *k;
