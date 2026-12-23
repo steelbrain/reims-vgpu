@@ -1095,6 +1095,17 @@ namespace {
 struct Registry {
 	std::mutex lock;
 	std::map<uint32_t, std::weak_ptr<RgfxSurfaceShadow>> shadows;
+	size_t sweepAt = 64; // how many entries it holds before the dead copies' go
+	// Drops the entries of dead copies, each of which keeps its copy's memory, once there are
+	// twice as many as the last sweep left. Caller holds the lock.
+	void sweep()
+	{
+		if (shadows.size() < sweepAt)
+			return;
+		for (auto it = shadows.begin(); it != shadows.end();)
+			it = it->second.expired() ? shadows.erase(it) : std::next(it);
+		sweepAt = std::max<size_t>(64, 2 * shadows.size());
+	}
 };
 
 Registry &registry()
@@ -1257,6 +1268,7 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 		shadow->madeFormat = IOSurfaceGetPixelFormat(surface);
 		shadow->madeNs = nowNs();
 		making = std::unique_lock<std::mutex>(shadow->making);
+		r.sweep();
 		r.shadows[surfaceId] = shadow;
 	}
 	// The registry's lock is let go: the kext's asks below wire a new surface's pages and wait for
