@@ -10569,7 +10569,9 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!((lines.iter()).all(|(level, _)| *level == log::Level::Info));
     assert!(
-        lines[0].1.starts_with("the window system holds a window's frame for 2.")
+        lines[0]
+            .1
+            .starts_with("the window system holds a window's frame for 2.")
             && lines[0].1.contains("vkQueuePresentKHR with FIFO: "),
         "{lines:?}"
     );
