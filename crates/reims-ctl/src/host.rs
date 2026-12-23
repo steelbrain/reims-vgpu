@@ -706,7 +706,12 @@ pub(crate) mod tests {
         };
         assert_eq!(on(Os::Linux, Arch::Aarch64, ARMV9), None);
         let why = on(Os::Linux, Arch::Aarch64, ARMV8_2).expect("refused");
-        for word in ["pointer authentication", "KVM", "Apple silicon Mac", "x86-64"] {
+        for word in [
+            "pointer authentication",
+            "KVM",
+            "Apple silicon Mac",
+            "x86-64",
+        ] {
             assert!(why.contains(word), "{why}");
         }
         for lacks in ["paca", "pacg", "atomics"] {

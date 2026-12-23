@@ -4456,7 +4456,13 @@ esac
             let mut said = Vec::new();
             let made = with_arm64_features(features, || {
                 let progress = &mut |s: &str| said.push(s.to_string());
-                create_with(arm64_spec(&env), arm64(), progress, &Fake::Succeeds, &cancel)
+                create_with(
+                    arm64_spec(&env),
+                    arm64(),
+                    progress,
+                    &Fake::Succeeds,
+                    &cancel,
+                )
             });
             (made, said)
         };
