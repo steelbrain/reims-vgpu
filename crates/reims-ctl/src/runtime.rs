@@ -1365,12 +1365,11 @@ fn context(vm: &Vm, host: Host, asked: AskedDriver) -> Result<Ctx> {
 fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     let qemu = crate::install::qemu_binary(vm.config.profile)?;
     let backends = crate::install::audio_backends(&qemu);
-    let audio_backend = default_audio_backend(vm, &backends);
     if vm.config.audio.enabled {
         refuse_no_backend(vm, &backends)?;
     }
-    let screen = crate::host::has_screen(&vm.config.extra_env);
-    if vm.config.graphics() == Graphics::VmwareSvga && screen {
+    let vmware = vm.config.graphics() == Graphics::VmwareSvga;
+    if vmware && crate::host::has_screen(&vm.config.extra_env) {
         let displays = crate::install::display_backends(&qemu);
         if !displays.is_empty() && !displays.iter().any(|d| d == "gtk") {
             bail!(
@@ -1389,46 +1388,52 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
             crate::install::run_install_again()
         );
     }
-    let arm64 = match vm.config.profile {
-        Profile::VmappleArm64 => Some(qemu::Arm64Boot {
-            ambrosia: crate::ambrosia::path(),
-            bundle: crate::prebuilt::ambrosia_bundle(
-                &vm.ambrosia_config(),
-                vm.config.profile.accel(host) == "kvm",
-            )?,
-        }),
-        Profile::Q35X86_64 => None,
+    let kvm = vm.config.profile.accel(host) == "kvm";
+    let bundle = match vm.config.profile {
+        Profile::VmappleArm64 => crate::prebuilt::ambrosia_bundle(&vm.ambrosia_config(), kvm)?,
+        Profile::Q35X86_64 => PathBuf::new(),
     };
-    let nested_vmx = crate::host::kvm_nested_vmx();
-    let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
-    let avx512_xstate = avx512_xstate(vm, host, &qemu);
-    let cpu_extra_features = cpu_extra_features(vm);
-    let smbios_memory_type = smbios_memory_type(vm, &qemu);
-    let smbios_error_correction = smbios_error_correction(vm, &qemu);
-    let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
-    Ok(Ctx {
+    let rom = graphics_rom(vm)?;
+    Ok(context_of(vm, host, qemu, &backends, bundle, rom))
+}
+
+/// [`context_but_gpu`] of a VM on `qemu`, built with the audio `backends`, with its arm64
+/// `bundle`, empty for an x86-64 VM, and its option `rom`.
+fn context_of(
+    vm: &Vm,
+    host: Host,
+    qemu: PathBuf,
+    backends: &[String],
+    bundle: PathBuf,
+    rom: PathBuf,
+) -> Ctx {
+    let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
+    Ctx {
         host,
         host_cpus: crate::create::host_cpus(),
-        qemu,
-        audio_backend,
+        audio_backend: default_audio_backend(vm, backends),
         sound: crate::os::sound_devices(),
-        nested_vmx,
-        whpx_nested_virt_off,
+        nested_vmx: crate::host::kvm_nested_vmx(),
+        whpx_nested_virt_off: whpx_nested_virt_off(vm, host, &qemu),
         model_without_avx2: crate::host::host_model_without_avx2(),
-        avx512_xstate,
-        cpu_extra_features,
-        smbios_memory_type,
+        avx512_xstate: avx512_xstate(vm, host, &qemu),
+        cpu_extra_features: cpu_extra_features(vm),
+        smbios_memory_type: smbios_memory_type(vm, &qemu),
         smbios_error_correction,
         smbios_memory_slots,
         cpu_brand: crate::host::cpu_brand(),
-        screen,
+        screen: crate::host::has_screen(&vm.config.extra_env),
         headless: false,
-        graphics_rom: graphics_rom(vm)?,
+        graphics_rom: rom,
         gpu_driver: None,
-        arm64,
+        arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
+            ambrosia: crate::ambrosia::path(),
+            bundle,
+        }),
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_holds_macos: disk_holds_macos(vm),
-    })
+        qemu,
+    }
 }
 
 /// Whether the system disk of `vm`, an x86-64 VM with an installer attached, holds macOS, or may
@@ -1499,38 +1504,34 @@ fn smbios_memory_type(vm: &Vm, qemu: &Path) -> bool {
     vm.config.profile == Profile::Q35X86_64 && crate::install::smbios_takes_memory_type(qemu)
 }
 
-/// The SMBIOS Memory Error Correction an x86-64 VM's memory gets: that of the Mac its OpenCore
-/// image presents ([`crate::reims_util::model_memory_error_correction`]), where `qemu` takes the
-/// option ([`crate::install::smbios_takes_error_correction`]). None for an arm64 VM, whose command
-/// has no `-smbios`, and where the image cannot be read or presents a Mac whose RAM reims-ctl
-/// does not know: QEMU then keeps its own, multi-bit ECC.
-fn smbios_error_correction(vm: &Vm, qemu: &Path) -> Option<u8> {
-    let q = vm.config.q35.as_ref()?;
-    if vm.config.profile != Profile::Q35X86_64 {
-        return None;
+/// The SMBIOS Memory Error Correction and the memory slots an x86-64 VM's memory gets: those of
+/// the Mac its OpenCore image presents ([`crate::reims_util::model_memory_error_correction`],
+/// [`crate::reims_util::model_memory_slots`]), each where `qemu` takes its options
+/// ([`crate::install::smbios_takes_error_correction`],
+/// [`crate::install::smbios_takes_memory_slots`]). None for an arm64 VM, whose command has no
+/// `-smbios`, and where the image cannot be read or presents a Mac whose RAM or slots reims-ctl
+/// does not know: QEMU then keeps its own, multi-bit ECC and one DIMM.
+fn smbios_of_the_model(
+    vm: &Vm,
+    qemu: &Path,
+) -> (Option<u8>, Option<crate::reims_util::MemorySlots>) {
+    let q35 = vm.config.q35.as_ref();
+    let Some(q) = q35.filter(|_| vm.config.profile == Profile::Q35X86_64) else {
+        return (None, None);
+    };
+    let correction = crate::install::smbios_takes_error_correction(qemu);
+    let slots = crate::install::smbios_takes_memory_slots(qemu);
+    if !correction && !slots {
+        return (None, None);
     }
-    if !crate::install::smbios_takes_error_correction(qemu) {
-        return None;
-    }
-    let config = crate::opencore::Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
-    crate::reims_util::model_memory_error_correction(&config.identity().ok()?.model)
-}
-
-/// The memory slots an x86-64 VM's memory array gets: those of the Mac its OpenCore image
-/// presents ([`crate::reims_util::model_memory_slots`]), where `qemu` takes the options
-/// ([`crate::install::smbios_takes_memory_slots`]). None for an arm64 VM, whose command has no
-/// `-smbios`, and where the image cannot be read or presents a Mac whose slots reims-ctl does not
-/// know: QEMU then keeps its one DIMM.
-fn smbios_memory_slots(vm: &Vm, qemu: &Path) -> Option<crate::reims_util::MemorySlots> {
-    let q = vm.config.q35.as_ref()?;
-    if vm.config.profile != Profile::Q35X86_64 {
-        return None;
-    }
-    if !crate::install::smbios_takes_memory_slots(qemu) {
-        return None;
-    }
-    let config = crate::opencore::Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
-    crate::reims_util::model_memory_slots(&config.identity().ok()?.model)
+    let config = crate::opencore::Config::read(&vm.path(&q.opencore), q.opencore_format);
+    let Ok(identity) = config.and_then(|c| c.identity()) else {
+        return (None, None);
+    };
+    let model = &identity.model;
+    let correction = correction.then(|| crate::reims_util::model_memory_error_correction(model));
+    let slots = slots.then(|| crate::reims_util::model_memory_slots(model));
+    (correction.flatten(), slots.flatten())
 }
 
 /// The option ROM of reims-vgpu's own device, written into the data directory for an x86-64 VM
@@ -1598,42 +1599,15 @@ pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocat
     let vm = &started;
     let ctx = context_but_gpu(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
-        let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
-        let avx512_xstate = avx512_xstate(vm, host, &qemu);
-        let cpu_extra_features = cpu_extra_features(vm);
-        let smbios_memory_type = smbios_memory_type(vm, &qemu);
-        let smbios_error_correction = smbios_error_correction(vm, &qemu);
-        let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
-        Ctx {
-            host,
-            host_cpus: crate::create::host_cpus(),
-            qemu,
-            audio_backend: default_audio_backend(vm, &[]),
-            sound: crate::os::sound_devices(),
-            nested_vmx: crate::host::kvm_nested_vmx(),
-            whpx_nested_virt_off,
-            model_without_avx2: crate::host::host_model_without_avx2(),
-            avx512_xstate,
-            cpu_extra_features,
-            smbios_memory_type,
-            smbios_error_correction,
-            smbios_memory_slots,
-            cpu_brand: crate::host::cpu_brand(),
-            screen: crate::host::has_screen(&vm.config.extra_env),
-            headless: false,
-            graphics_rom: graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path()),
-            gpu_driver: None,
-            arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
-                ambrosia: crate::ambrosia::path(),
-                bundle: crate::prebuilt::ambrosia_bundle_path(
-                    &vm.ambrosia_config(),
-                    vm.config.profile.accel(host) == "kvm",
-                )
-                .unwrap_or_default(),
-            }),
-            disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
-            disk_holds_macos: disk_holds_macos(vm),
-        }
+        let kvm = vm.config.profile.accel(host) == "kvm";
+        let bundle = match vm.config.profile {
+            Profile::VmappleArm64 => {
+                crate::prebuilt::ambrosia_bundle_path(&vm.ambrosia_config(), kvm)
+            }
+            Profile::Q35X86_64 => None,
+        };
+        let rom = graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path());
+        context_of(vm, host, qemu, &[], bundle.unwrap_or_default(), rom)
     });
     // With the guest's kexts its OpenCore image holds once the start's prepare has renewed it.
     let held = || crate::opencore::holds_guest_kexts_once_prepared(vm);
