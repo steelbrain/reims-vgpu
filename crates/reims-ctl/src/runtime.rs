@@ -161,15 +161,30 @@ impl DiskFull {
     }
 }
 
-/// Why a running VM's guest stands still ([`paused`]), which a resume ends ([`resume`]).
+/// Why a running VM's guest stands still ([`paused`]), which a resume ends ([`resume`]) but where
+/// the hypervisor failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Paused {
     DiskFull(DiskFull),
     /// A suspend of it, or a start that brought it back from one, was cut off
     /// ([`crate::suspend::cut_off`]).
     CutOff,
+    /// The host's hypervisor could not go on with it ([`hypervisor_failed`]): no resume does.
+    Failed,
     /// Something else paused it, over QMP.
     Asked,
+}
+
+/// The start of QEMU's line of an exit of a vCPU that WHPX has no handler for, on which it pauses
+/// the VM.
+const WHPX_FAILED: &str = "WHPX: Unexpected VP exit code";
+
+/// Whether the hypervisor stopped the running `vm`, whose QEMU's state is `status`, for good: as
+/// QEMU says of KVM (`internal-error`, with the vCPU's registers in the log), or, under WHPX, by a
+/// line in the log of a VM it then only pauses.
+fn hypervisor_failed(vm: &Vm, status: &str) -> bool {
+    status == "internal-error"
+        || (status == "paused" && last_run_has(&run_log(&vm.qemu_log()), WHPX_FAILED))
 }
 
 impl Paused {
@@ -177,6 +192,7 @@ impl Paused {
     pub fn short(&self) -> &'static str {
         match self {
             Paused::DiskFull(_) => "paused: disk full",
+            Paused::Failed => "failed",
             Paused::CutOff | Paused::Asked => "paused",
         }
     }
@@ -185,6 +201,14 @@ impl Paused {
     pub fn explain(&self, vm: &Vm) -> String {
         let why = match self {
             Paused::DiskFull(full) => return full.explain(vm),
+            Paused::Failed => {
+                let name = vm.name();
+                return format!(
+                    "this computer's hypervisor could not go on with it. Turn it off (reims-ctl \
+                     stop {name} --force). {}",
+                    after_a_crash(name)
+                );
+            }
             Paused::CutOff => "a suspend of it, or its start after one, was cut off part way",
             Paused::Asked => "something paused it through QEMU's control socket",
         };
@@ -221,6 +245,7 @@ pub fn paused(vm: &Vm, wait: Duration) -> Result<Option<Paused>> {
         Some("paused" | "finish-migrate" | "postmigrate") if crate::suspend::cut_off(vm) => {
             Some(Paused::CutOff)
         }
+        Some(status) if hypervisor_failed(vm, status) => Some(Paused::Failed),
         Some("paused" | "postmigrate") => Some(Paused::Asked),
         _ => None,
     })
@@ -288,8 +313,12 @@ fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
     }
     let held = crate::hold::of(vm, "resuming it")?;
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(10))?;
-    if q.execute("query-status", None)?["running"] == true {
+    let status = q.execute("query-status", None)?;
+    if status["running"] == true {
         bail!("{name} is not paused: it runs");
+    }
+    if hypervisor_failed(vm, status["status"].as_str().unwrap_or_default()) {
+        bail!("{name} cannot be resumed: {}", Paused::Failed.explain(vm));
     }
     if crate::suspend::saved(vm) {
         let cut = |e: anyhow::Error| {
@@ -6545,6 +6574,33 @@ mod tests {
         assert!(at("cont") < at("device_add"), "{commands:?}");
         assert!(!part.exists());
         assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), None);
+    }
+
+    /// A VM the hypervisor could not go on with says so, and what to do, where QEMU's state would
+    /// have it running (KVM) or paused by a person (WHPX). It isn't resumed: QEMU refuses the one,
+    /// and the other stops again at once.
+    #[test]
+    fn a_vm_the_hypervisor_failed_on_says_so() {
+        for (status, log) in [
+            ("internal-error", "KVM internal error. Suberror: 1\n"),
+            ("paused", "qemu-system-x86_64: WHPX: Unexpected VP exit code 4\n"),
+        ] {
+            let f = FakeQemu::new("hypervisor", status, false);
+            std::fs::write(f.vm.qemu_log(), format!("qemu\n----\n{log}")).unwrap();
+            let (name, p) = (f.vm.name(), pid(&f.vm));
+            let state = paused(&f.vm, PAUSE_WAIT).unwrap();
+            assert_eq!(state, Some(Paused::Failed), "{status}");
+            let why = format!(
+                "this computer's hypervisor could not go on with it. Turn it off (reims-ctl stop \
+                 {name} --force). Start it again; if it happens again, reims-ctl report {name} \
+                 zips what a bug report needs"
+            );
+            let line = state_line(&f.vm, p, state.as_ref());
+            assert_eq!(line, format!("paused (pid {}): {why}", p.unwrap()));
+            let refused = resume(&f.vm).unwrap_err().to_string();
+            assert_eq!(refused, format!("{name} cannot be resumed: {why}"));
+            assert!(!f.commands().contains(&"cont".into()));
+        }
     }
 
     /// While a suspend is under way, whose QEMU answers it alone, the VM's state says so at once,
