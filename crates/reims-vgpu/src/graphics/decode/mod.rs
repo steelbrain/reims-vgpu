@@ -4778,7 +4778,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 return Ok(true);
             }
             encoded?;
-            cb.commit(OnFault::Return)?;
+            // Its signals are made where the platform refuses it too.
+            if let Some(raise) = cb.commit_or_end() {
+                log::warn!(
+                    target: "reims_vgpu::graphics", kind:% = raise;
+                    "the platform refused the commit that signals context {context}'s events past \
+                     every value at its close, and signals them without it: {raise}"
+                );
+            }
             Ok(true)
         });
         match signalled {
@@ -9918,6 +9925,24 @@ mod tests {
         let calls = p.call_log().since(mark);
         assert_eq!(sets(&calls), [(s42, u64::MAX)]);
         assert_eq!(signals(&calls), [(e41, u64::MAX)]);
+
+        // Signalled too where the platform refuses the command buffer that is to.
+        made(&mut dec, 5, &[event(obj(5, 1))]);
+        let Some(ObjHandle::Event(gone)) = dec.named(obj(5, 1)) else {
+            panic!("an event");
+        };
+        let gone = gone.clone_ref();
+        p.script().push(
+            "commit",
+            reims_vgpu_vulkan::core::testkit::Step::RaiseMemory,
+        );
+        assert_eq!(dec.drop_context(&device, 5), 1);
+        p.world()
+            .complete_all(reims_vgpu_vulkan::core::testkit::objects::CompleteOn::Caller);
+        assert_eq!(
+            reims_vgpu_vulkan::core::testkit::objects::event_value(gone.obj()),
+            u64::MAX
+        );
     }
 
     /// A create of each state object calls the platform and holds its handle;
