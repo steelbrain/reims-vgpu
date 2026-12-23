@@ -35,12 +35,6 @@ uint64_t f64bits(double value)
 	return bits;
 }
 
-/// `n` rounded up to a multiple of 8, as every op's `len` is.
-size_t roundUp8(size_t n)
-{
-	return (n + 7) & ~static_cast<size_t>(7);
-}
-
 } // namespace
 
 namespace {
