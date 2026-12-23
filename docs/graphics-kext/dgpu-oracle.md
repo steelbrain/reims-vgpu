@@ -2450,11 +2450,13 @@ each GPU answers as for a texture of its own: what decides the resolve is the fo
 the texture's memory *(class 2: the M3 Max leaves the texture untouched where the x86 Macs write
 it)*.
 
-What our stack does: the runtime builds no resolve into a texture of another format than its
-attachment's (metal2vulkan-runtime's `Gap::RenderPass`, `Resolve`), so the whole pass is skipped
-([accuracy-ledger.md](../accuracy-ledger.md), "skipped whole"; read from code). The texture keeps
-its texels, the M3 Max's answer, where the x86 Macs write the drawn colour; and the pass's draws
-are lost, where every GPU above keeps their samples after `StoreAndMultisampleResolve`.
+What our stack does: the runtime refuses a pass that resolves into a texture of another format
+than its attachment's (metal2vulkan-runtime's `Gap::RenderPass`, `Resolve`), and the host skips
+the whole pass, its clear and its draws ([accuracy-ledger.md](../accuracy-ledger.md), "skipped
+whole"; read from code). The attachment and the resolve texture both keep what they held. The M3
+Max draws the pass and leaves the resolve texture alone, and the x86 Macs draw it and write the
+resolve texture, so ours differs from both *(class 4: metal2vulkan's to build)*. No log kept of a
+guest holds such a refusal.
 
 ## Q42: the device's compiler target, and Metal's archive readers
 
