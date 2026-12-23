@@ -817,6 +817,44 @@ void test_upload_chunks_of_the_pool_alone()
 	}
 }
 
+// An upload pool with no slabs makes its chunks over blocks of the region, and the blocks go back
+// to it once the pool has gone and each chunk's buffer has been destroyed (RgfxUploads.h).
+void test_upload_chunks_give_their_blocks_back()
+{
+	Fixture fx;
+	struct Blocks {
+		uint64_t next = RGFX_ALLOCATIONS_OFFSET;
+		std::set<uint64_t> live;
+	} blocks;
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x80000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	region.setBlockSource(
+	    [](void *c, uint64_t size, uint64_t align, uint64_t *offset) {
+		    Blocks *b = static_cast<Blocks *>(c);
+		    *offset = (b->next + align - 1) & ~(align - 1);
+		    b->next = *offset + size;
+		    b->live.insert(*offset);
+		    return true;
+	    },
+	    [](void *c, uint64_t offset) { CHECK(static_cast<Blocks *>(c)->live.erase(offset) == 1); },
+	    &blocks);
+	for (const bool managed : {false, true}) {
+		@autoreleasepool {
+			RgfxUploadPool uploads(&region, &fx.ser, nil, nullptr, managed);
+			std::vector<RgfxUploadChunk> chunks(2);
+			CHECK(uploads.take(0x100, &chunks[0]) && uploads.take(0x20000, &chunks[1]));
+			CHECK(blocks.live.size() == 2);
+			uploads.giveBack(chunks);
+			CHECK(blocks.live.size() == 2); // the pool's still, for its queue's next buffer
+		}
+		CHECK(blocks.live.empty());
+	}
+	std::vector<uint8_t> drain;
+	RgfxMsgHeader h;
+	while (fx.ring.next(&h, &drain)) {
+	}
+}
+
 // A Managed device buffer over a Shared copy in a slab (MANAGED_BUFFER_SLABS) says in its create
 // which bytes of its CPU copy read zero (RgfxManagedBufferZero), so the host's GPU copy takes
 // them as zeros: one made with no bytes, from its first byte, over a slab whose memory held other
@@ -26514,6 +26552,7 @@ int main(int argc, char **argv)
 		test_private_buffer_has_no_contents();
 		test_device_buffers_answer_as_metal();
 		test_upload_chunks_of_the_pool_alone();
+		test_upload_chunks_give_their_blocks_back();
 		test_managed_device_buffers_say_their_zero_bytes();
 		test_device_buffers_take_pages_of_slabs();
 		test_managed_buffers_place_their_cpu_copies_in_heaps();

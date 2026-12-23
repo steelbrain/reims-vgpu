@@ -87,13 +87,15 @@ bool RgfxUploadPool::take(uint64_t size, RgfxUploadChunk *chunk)
 	}
 	uint8_t *ptr = const_cast<uint8_t *>(block.ptr);
 	// A buffer over the block: the host reads a Shared one's bytes in place, and a Managed one's
-	// CPU copy is them.
+	// CPU copy is them. The block goes back once the buffer's destroy has gone.
+	RgfxRegion *region = m_region;
+	const uint64_t offset = block.offset;
 	RgfxBuffer *buffer =
 	    [RgfxBuffer bufferOverHostMemoryWithContents:ptr
 	                                    regionOffset:block.offset
 	                                          length:static_cast<NSUInteger>(bytes)
 	                                         options:options
-	                                     deallocator:nil
+	                                     deallocator:^{ region->release(offset); }
 	                                          device:m_device
 	                                      serializer:m_serializer];
 	if (buffer == nil) {
