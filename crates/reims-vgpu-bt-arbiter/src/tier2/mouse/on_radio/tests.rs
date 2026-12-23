@@ -201,8 +201,8 @@ fn a_central_pairs_the_mouse_over_the_radio() {
     assert_eq!(whole, REPORT_MAP);
     // A packet of the peer's as long as the central's LE buffers, more than one packet on the air
     // carries on such a link, comes whole.
-    let long = frame(ATT, &[0x1b; 247]);
-    assert!(c.rig.r.peer_sends(handle, &long));
+    let longest = frame(ATT, &[0x1b; 247]);
+    assert!(c.rig.r.peer_sends(handle, &longest));
     assert_eq!(on(ATT, &c.rounds(1)), [[0x1b; 247]]);
     // The report's configuration is the attribute after the report.
     let find = c.ask(handle, ATT, &[0x08, 1, 0, 0xff, 0xff, 0x4d, 0x2a]);
