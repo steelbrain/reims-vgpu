@@ -134,6 +134,10 @@ where core may use `unsafe` and which lints it denies.
   ([AGENTS.md](../AGENTS.md), "Behaviour changes are deliberate").
 - **Comments** say why, in terms of what the guest or host observes ("the
   stamp is in guest memory before its interrupt"), and may name a test.
+- **A page in `docs/` says what is so**, with the last figure measured, its
+  date and the kind of host. How it came to be (the runs before, the causes
+  ruled out, the jobs' numbers) is in the commit that changes the page. An
+  entry of [lessons.md](lessons.md) is at most 700 characters.
 - **Each degradation is logged once per boot, then counted.** A
   degradation, fallback, refusal or unsupported case writes its first line
   of each kind, and counts the rest:
