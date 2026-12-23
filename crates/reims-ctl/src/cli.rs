@@ -539,13 +539,6 @@ QEMU opens the disk's file, which only root and the disk group may open, and the
 may write every disk of this host. Where you can't open a disk, reims-ctl gives the udev rule \
 that makes that disk alone yours, and the commands that add it.";
 
-/// `--flag`, `--flag=true`, `--flag false`.
-fn bool_arg() -> clap::Arg {
-    clap::Arg::new("x")
-        .num_args(0..=1)
-        .default_missing_value("true")
-}
-
 /// `create --help`'s examples, under a header styled as clap styles its own.
 fn create_examples() -> String {
     let h = *clap::builder::Styles::default().get_header();
@@ -1345,7 +1338,6 @@ pub fn main(cli: Cli) -> Result<i32> {
             })?;
         }
     }
-    let _ = bool_arg;
     Ok(0)
 }
 
