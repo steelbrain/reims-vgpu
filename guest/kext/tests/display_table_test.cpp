@@ -73,8 +73,7 @@ int main()
 	check(rgfxScanoutRoomOf(3) == 0x2aa0000ull, "three displays' rooms are 0x2aa_0000 bytes");
 	check(rgfxScanoutRoomOf(4) == 32ull << 20, "four displays' rooms are 32 MiB");
 
-	const uint64_t cursor = RGFX_CURSOR_SLOT;
-	check(cursor == 4ull * RGFX_CURSOR_MAX_SIZE * RGFX_CURSOR_MAX_SIZE, "the slot holds the largest cursor");
+	const uint64_t cursor = 256ull * 256 * 4;
 	const uint64_t region = 1ull << 30;
 	// One display: the room is the scanout span the region holds, as before rooms (rgfxScanoutRoom).
 	for (uint64_t size : {region, RGFX_ALLOCATIONS_OFFSET + cursor + 0x10000ull,

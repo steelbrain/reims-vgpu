@@ -1265,8 +1265,8 @@ fn the_cursor_reaches_the_screen() {
     };
     rig.send(moved.as_bytes().to_vec());
     for bad in [
-        cursor(513, 1, 0, 0),
-        cursor(1, 513, 0, 0),
+        cursor(257, 1, 0, 0),
+        cursor(1, 257, 0, 0),
         cursor(2, 1, 2, 0),
         cursor(2, 1, 0, 1),
     ] {
@@ -1290,14 +1290,14 @@ fn the_cursor_reaches_the_screen() {
     );
 }
 
-/// An image taller than it is wide, 256 x 512, and the largest image there is, from the slot a kext
+/// An image taller than it is wide, 128 x 256, and the largest image there is, from the slot a kext
 /// keeps for it at the region's end, reach the screen whole
 #[test]
 fn the_largest_pointers_reach_the_screen() {
     let mut rig = Rig::new();
     rig.start();
-    let offset = REGION_SIZE - RGFX_CURSOR_SLOT;
-    for (width, height) in [(256, 512), (RGFX_CURSOR_MAX_SIZE, RGFX_CURSOR_MAX_SIZE)] {
+    let offset = REGION_SIZE - RGFX_CURSOR_SPAN;
+    for (width, height) in [(128, 256), (RGFX_CURSOR_MAX_SIZE, RGFX_CURSOR_MAX_SIZE)] {
         let len = (width * height * 4) as usize;
         // Opaque, so that the image's straight colours are its premultiplied ones.
         let bgra: Vec<u8> = (0..len)

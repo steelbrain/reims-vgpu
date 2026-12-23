@@ -637,11 +637,9 @@ private:
 	IOMemoryMap *controlDataMap;
 	volatile UInt8 *controlData;
 	// The cursor image's slot, at the region's end: kCursorMax x kCursorMax BGRA8, the largest
-	// image the device takes (RGFX_CURSOR_MAX_SIZE). On x86-64 IOFramebuffer hands over none over
-	// 256 each way, and the pointer keeps its last image; on arm64 the display shows a larger one's
-	// top left corner.
+	// image the device takes (RGFX_CURSOR_MAX_SIZE). macOS hands over none larger.
 	static constexpr UInt32 kCursorMax = RGFX_CURSOR_MAX_SIZE;
-	static constexpr UInt64 kCursorSlot = RGFX_CURSOR_SLOT;
+	static constexpr UInt64 kCursorSlot = static_cast<UInt64>(kCursorMax) * kCursorMax * 4;
 	IOMemoryMap *cursorMap;
 	UInt8 *cursorPixels;
 	IOWorkLoop *workLoop;

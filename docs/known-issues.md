@@ -668,6 +668,9 @@ than 256 pixels, and at 2x the larger sizes need more. If you need a larger poin
 display size in macOS's Displays settings: there it grew to four times its size. We checked this on
 macOS 26.7.2, at 3840x2160 for 2x and at 1920x1080 for 1x.
 
+On an Apple silicon guest the pointer grows to its full size at 2x too, as macOS draws a large one
+itself. We checked that on macOS 27.3, at 3840x2160.
+
 ## Touchpad gestures don't reach Intel Mac guests from an X11 or Windows host
 
 In an x86-64 macOS guest, a touchpad on your host scrolls by as far as your fingers move. On Linux
