@@ -647,6 +647,24 @@ struct Deferred {
 }
 
 impl RtBuffer {
+    /// The handle of rt's buffer `rt` on `device`, answering `options`, in no heap, over no copy,
+    /// not deferred, not exported and with no deallocator: what every maker starts from.
+    fn over(device: &RtObj<RtDevice>, rt: OnceLock<rt::Buffer>, options: u64) -> RtBuffer {
+        RtBuffer {
+            named: super::fault::Named::default(),
+            rt,
+            deferred: None,
+            device: device.clone_ref(),
+            options,
+            purgeable: texture::purgeable_state(),
+            in_heap: false,
+            deallocator: None,
+            exported: OnceLock::new(),
+            copied: None,
+            pending: None,
+        }
+    }
+
     /// rt's buffer where it is made: a deferred one's is not until its first use (the module's
     /// docs, "Deferred memory"). What a lost device's fault is placed among (`super::fault`),
     /// which makes nothing.
@@ -712,7 +730,7 @@ impl RtBuffer {
         if let Some(made) = self.rt.get() {
             return Some(made);
         }
-        // As `own`'s, its two calls of rt's timed apart ([`DeferredSplit`]); an exported one's
+        // As `own`'s, its two calls of rt's timed apart ([`Split`]); an exported one's
         // make whole as its take.
         let length = deferred.length;
         let start = rt::host_time();
@@ -743,14 +761,19 @@ impl RtBuffer {
             crate::answer::count_kind(DEFERRED_REFUSED_CODE);
             return None;
         };
-        DeferredSplit {
+        let split = Split {
             length,
-            made_for,
             take: taken.saturating_sub(start),
             buffer: end.saturating_sub(taken),
             allocations,
-        }
-        .count();
+        };
+        let (take, over) = split.rise(&DEFERRED_SPLIT_MOST, || match made_for {
+            Some(made_for) => format!("a deferred buffer's memory, made for {made_for:?},"),
+            None => "a deferred buffer's memory, made for its use,".to_owned(),
+        });
+        crate::answer::count_kind_by(DEFERRED_TAKE_NS_MOST_CODE, take);
+        crate::answer::count_kind_by(DEFERRED_BUFFER_NS_MOST_CODE, over);
+        crate::answer::count_kind_by(DEFERRED_TAKE_ALLOCATION_NS_CODE, split.allocation_ns());
         crate::answer::count_made(DEFERRED_MADE);
         crate::answer::count_gone(DEFERRED_UNMADE);
         crate::answer::count_measure_by(DEFERRED_MADE_NS_CODE, took);
@@ -806,53 +829,52 @@ static DEFERRED_MOST_NS: AtomicU64 = AtomicU64::new(0);
 
 /// The longest take, buffer's make and whole make of a deferred buffer's memory so far, which
 /// [`DEFERRED_TAKE_NS_MOST_CODE`] and [`DEFERRED_BUFFER_NS_MOST_CODE`] rise to, and past which a
-/// make is logged ([`DeferredSplit`]).
+/// make is logged ([`Split`]).
 static DEFERRED_SPLIT_MOST: [AtomicU64; 3] =
     [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
-/// One deferred buffer's memory made (the module's docs, "Deferred memory"), of `length` bytes,
-/// for `made_for` (`None`, the use itself): its two calls of rt's apart, the block's take
-/// (`Device::take_block`, which allocates where no free range fits) and the buffer's make over it
-/// (`Device::new_buffer`, which asks its zeros), in nanoseconds; and the allocations of rt's pool
-/// the take made ([`pool_allocations_here`]).
-struct DeferredSplit {
+/// A buffer's make over a block taken for it, of `length` bytes: its two calls of rt's apart, the
+/// block's take (`Device::take_block`, which allocates where no free range fits) and the buffer's
+/// make over it (`Device::new_buffer`, which asks a Private one's zeros), in nanoseconds; and the
+/// allocations of rt's pool the take made ([`pool_allocations_here`]).
+struct Split {
     length: u64,
-    made_for: Option<MemoryFor>,
     take: u64,
     buffer: u64,
     allocations: u64,
 }
 
-impl DeferredSplit {
-    /// Counted ([`DEFERRED_TAKE_NS_MOST_CODE`], [`DEFERRED_BUFFER_NS_MOST_CODE`],
-    /// [`DEFERRED_TAKE_ALLOCATION_NS_CODE`]), and logged where the make is the longest so far.
-    fn count(&self) {
-        let rise = |at: usize, value: u64| {
-            let was = DEFERRED_SPLIT_MOST[at].fetch_max(value, Ordering::Relaxed);
-            value.saturating_sub(was)
-        };
-        let allocations = self.allocations;
-        let allocation_ns = if allocations > 0 { self.take } else { 0 };
-        crate::answer::count_measure_by(DEFERRED_TAKE_NS_MOST_CODE, rise(0, self.take));
-        crate::answer::count_measure_by(DEFERRED_BUFFER_NS_MOST_CODE, rise(1, self.buffer));
-        crate::answer::count_measure_by(DEFERRED_TAKE_ALLOCATION_NS_CODE, allocation_ns);
+impl Split {
+    /// The nanoseconds of a take that made an allocation of rt's pool; 0 for any other.
+    fn allocation_ns(&self) -> u64 {
+        match self.allocations {
+            0 => 0,
+            _ => self.take,
+        }
+    }
+
+    /// Raises `most`, the longest take, buffer's make and whole make so far, to this make's: how
+    /// far the first two rose, and, where the whole is the longest yet, the line that says so of
+    /// `what`.
+    fn rise(&self, most: &[AtomicU64; 3], what: impl FnOnce() -> String) -> (u64, u64) {
         let whole = self.take.saturating_add(self.buffer);
-        if rise(2, whole) > 0 {
+        let [take, buffer, longest] = [(0, self.take), (1, self.buffer), (2, whole)]
+            .map(|(at, ns)| ns.saturating_sub(most[at].fetch_max(ns, Ordering::Relaxed)));
+        if longest > 0 {
             let ms = |ns: u64| ns as f64 / 1e6;
-            let made_for = self
-                .made_for
-                .map_or("its use".to_owned(), |m| format!("{m:?}"));
             log::info!(
                 target: TARGET,
-                "a deferred buffer's memory of {} KiB took {:.3} ms to make for {made_for}, the \
-                 longest yet: its block's take {:.3} ms (which made {allocations} allocations of \
-                 rt's pool), the buffer over it {:.3} ms",
+                "{} of {} KiB took {:.3} ms, the longest yet: its block's take {:.3} ms \
+                 (which made {} allocations of rt's pool), the buffer over it {:.3} ms",
+                what(),
                 self.length.div_ceil(1024),
                 ms(whole),
                 ms(self.take),
+                self.allocations,
                 ms(self.buffer)
             );
         }
+        (take, buffer)
     }
 }
 
@@ -1064,14 +1086,8 @@ impl KnownBlocks {
     }
 
     /// Whether `id` is a live dma-buf import of the device's ([`HostMappings`]).
-    fn is_dma_buf(&self, id: rt::BlockId) -> bool {
+    pub(super) fn is_dma_buf(&self, id: rt::BlockId) -> bool {
         self.mapped.of(id).is_some()
-    }
-
-    /// Whether `id` is a live dma-buf import of the device's, for a lost device's fault
-    /// (`super::fault`).
-    pub(super) fn is_live_dma_buf(&self, id: rt::BlockId) -> bool {
-        self.is_dma_buf(id)
     }
 
     /// The device's live dma-buf imports, known or not, for a lost device's fault
@@ -1182,13 +1198,19 @@ pub fn scratch_of_length(
     let taken = clock.now_mono();
     let allocations = pool_allocations_here().wrapping_sub(allocated);
     let made = device.rt().new_buffer(block.id, 0, length, None);
-    let split = ScratchSplit {
+    let split = Split {
         length,
         take: nanos(taken.saturating_duration_since(began)),
         buffer: nanos(clock.now_mono().saturating_duration_since(taken)),
         allocations,
     };
-    split.count();
+    let (take, over) = split.rise(&SCRATCH_MOST, || "a scratch buffer".to_owned());
+    crate::answer::count_kind(SCRATCH_MAKES_CODE);
+    crate::answer::count_kind_by(SCRATCH_TAKE_NS_CODE, split.take);
+    crate::answer::count_kind_by(SCRATCH_TAKE_MAX_NS_CODE, take);
+    crate::answer::count_kind_by(SCRATCH_TAKE_ALLOCATION_NS_CODE, split.allocation_ns());
+    crate::answer::count_kind_by(SCRATCH_BUFFER_NS_CODE, split.buffer);
+    crate::answer::count_kind_by(SCRATCH_BUFFER_MAX_NS_CODE, over);
     match made {
         Ok(made) => Some(buffer(device, made, o.answered)),
         Err(error) => {
@@ -1244,47 +1266,6 @@ fn pool_allocations_here() -> u64 {
 /// `took` in nanoseconds.
 fn nanos(took: std::time::Duration) -> u64 {
     u64::try_from(took.as_nanos()).unwrap_or(u64::MAX)
-}
-
-/// One scratch buffer's make of `length` bytes: its take's and its buffer's nanoseconds, and the
-/// allocations of rt's pool the take made ([`SCRATCH_MAKES_CODE`]).
-struct ScratchSplit {
-    length: u64,
-    take: u64,
-    buffer: u64,
-    allocations: u64,
-}
-
-impl ScratchSplit {
-    /// Counted, and logged where the make is the longest so far.
-    fn count(&self) {
-        let rise = |at: usize, value: u64| {
-            let was = SCRATCH_MOST[at].fetch_max(value, Ordering::Relaxed);
-            value.saturating_sub(was)
-        };
-        let allocations = self.allocations;
-        let allocation_ns = if allocations > 0 { self.take } else { 0 };
-        crate::answer::count_measure(SCRATCH_MAKES_CODE);
-        crate::answer::count_measure_by(SCRATCH_TAKE_NS_CODE, self.take);
-        crate::answer::count_measure_by(SCRATCH_TAKE_MAX_NS_CODE, rise(0, self.take));
-        crate::answer::count_measure_by(SCRATCH_TAKE_ALLOCATION_NS_CODE, allocation_ns);
-        crate::answer::count_measure_by(SCRATCH_BUFFER_NS_CODE, self.buffer);
-        crate::answer::count_measure_by(SCRATCH_BUFFER_MAX_NS_CODE, rise(1, self.buffer));
-        let whole = self.take.saturating_add(self.buffer);
-        if rise(2, whole) > 0 {
-            let ms = |ns: u64| ns as f64 / 1e6;
-            log::info!(
-                target: TARGET,
-                "a scratch buffer of {} KiB took {:.3} ms, the longest yet: its block's take \
-                 {:.3} ms (which made {allocations} allocations of rt's pool), the buffer over \
-                 it {:.3} ms",
-                self.length.div_ceil(1024),
-                ms(whole),
-                ms(self.take),
-                ms(self.buffer)
-            );
-        }
-    }
 }
 
 /// [`of_length`]'s buffer whose memory is made at its first use
@@ -1345,19 +1326,9 @@ fn deferred_as(
     }
     crate::answer::count_made(DEFERRED);
     crate::answer::count_made(DEFERRED_UNMADE);
-    Some(RtObj::new(RtBuffer {
-        named: super::fault::Named::default(),
-        rt: OnceLock::new(),
-        deferred: Some(deferred),
-        device: device.clone_ref(),
-        options: o.answered,
-        purgeable: texture::purgeable_state(),
-        in_heap: false,
-        deallocator: None,
-        exported: OnceLock::new(),
-        copied: None,
-        pending: None,
-    }))
+    let mut buffer = RtBuffer::over(device, OnceLock::new(), o.answered);
+    buffer.deferred = Some(deferred);
+    Some(RtObj::new(buffer))
 }
 
 /// `newBufferWithDescriptor:` of `desc` on `device`: a no-copy one as [`over_host_memory`]'s, its
@@ -1398,7 +1369,7 @@ pub fn of_desc(
                 let why = format!("contents of {} bytes for {length}", bytes.len());
                 return other(refused_metal(SEL, &why));
             }
-            over_host_memory_or_cause(device, SEL, bytes, length, raw, zero_from, pin, release)
+            over_host_memory(device, SEL, bytes, length, raw, zero_from, pin, release)
         }
         (None, true, deallocator) => {
             drop(deallocator);
@@ -1485,19 +1456,12 @@ pub(super) fn buffer_of(
                 rt.length(),
             ))
         });
-    RtObj::new(RtBuffer {
-        named: super::fault::Named::default(),
-        rt: OnceLock::from(rt),
-        deferred: None,
-        device: device.clone_ref(),
-        options,
-        purgeable: texture::purgeable_state(),
-        in_heap,
-        deallocator,
-        exported: OnceLock::new(),
-        copied,
-        pending,
-    })
+    let mut buffer = RtBuffer::over(device, OnceLock::from(rt), options);
+    buffer.in_heap = in_heap;
+    buffer.deallocator = deallocator;
+    buffer.copied = copied;
+    buffer.pending = pending;
+    RtObj::new(buffer)
 }
 
 /// Whether a buffer answering `options` on `device` has a copy the GPU's work writes apart from
@@ -1515,19 +1479,9 @@ pub(super) fn with_export(
     options: u64,
     exported: super::export::Exported,
 ) -> RtObj<RtBuffer> {
-    RtObj::new(RtBuffer {
-        named: super::fault::Named::default(),
-        rt: OnceLock::from(rt),
-        deferred: None,
-        device: device.clone_ref(),
-        options,
-        purgeable: texture::purgeable_state(),
-        in_heap: false,
-        deallocator: None,
-        exported: OnceLock::from(exported),
-        copied: None,
-        pending: None,
-    })
+    let mut buffer = RtBuffer::over(device, OnceLock::from(rt), options);
+    buffer.exported = OnceLock::from(exported);
+    RtObj::new(buffer)
 }
 
 /// The options a buffer of the raw options `raw` answers, where they are Private ones Metal takes
@@ -1710,32 +1664,14 @@ fn let_go_unrun(slot: &Slot) {
 /// the bytes are a known block's mapping there (or, for a Managed one's device copy, in the known
 /// Private block the pin names), else over rt's import of their pages at rt's address (the
 /// module's docs, "A pinned address", "Imports"); a Managed one's bytes from `zero_from` read as
-/// zeros by its device copy. Nil where Metal or rt refuses it, counted, `deallocator` then
-/// dropped unrun.
+/// zeros by its device copy. Else what the nil is for, counted, `deallocator` dropped unrun: memory
+/// where rt refused the import of the bytes' pages or memory for the buffer, or another refusal of
+/// Metal's or rt's.
 #[expect(
     clippy::too_many_arguments,
     reason = "the descriptor's no-copy fields, which the creators share"
 )]
 pub fn over_host_memory(
-    device: &RtObj<RtDevice>,
-    sel: &'static str,
-    bytes: HostRange<'_>,
-    length: u64,
-    raw: u64,
-    zero_from: Option<u64>,
-    pin: Option<Pin>,
-    deallocator: Option<NoCopyDeallocator>,
-) -> Option<RtObj<RtBuffer>> {
-    over_host_memory_or_cause(device, sel, bytes, length, raw, zero_from, pin, deallocator).ok()
-}
-
-/// [`over_host_memory`], with what a nil was for: memory where rt refused the import of the
-/// bytes' pages, or memory for the buffer.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the descriptor's no-copy fields, which the creators share"
-)]
-pub fn over_host_memory_or_cause(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     bytes: HostRange<'_>,

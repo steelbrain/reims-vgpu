@@ -3416,7 +3416,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     None,
                     deallocator,
                 );
-                Ok(made)
+                Ok(made.ok())
             },
         );
         crate::recorder::rec_done!(recorded_call, recorded_answer);

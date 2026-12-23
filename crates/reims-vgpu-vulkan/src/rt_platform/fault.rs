@@ -1861,7 +1861,7 @@ pub trait LiveObjects: Send + Sync {
 /// (a `Shared` block of rt's pool), an import of the pages by their pointer; `None` where it is
 /// none (`super::diag`'s record of the imports).
 fn import_kind(known: &KnownBlocks, id: rt::BlockId) -> Option<&'static str> {
-    if known.is_live_dma_buf(id) {
+    if known.is_dma_buf(id) {
         return Some("a dma-buf import of host pages");
     }
     match super::diag::import_range(id)?.copy {

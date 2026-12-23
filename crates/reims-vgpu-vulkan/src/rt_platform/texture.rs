@@ -443,6 +443,38 @@ impl Drop for RtTexture {
 }
 
 impl RtTexture {
+    /// The handle of rt's `texture` on `device`, answering `options`, their hazard tracking
+    /// resolved, and `usage`, at the platform's own index `own`, `made` what the boot diagnostics
+    /// know it as; over no memory of a buffer's or a copy's and no view: what every maker starts
+    /// from.
+    fn of(
+        device: &RtObj<RtDevice>,
+        texture: rt::Texture,
+        options: u64,
+        usage: u64,
+        own: Option<u32>,
+        made: Arc<Made>,
+    ) -> RtTexture {
+        RtTexture {
+            rt: Current::new(texture),
+            device: device.clone_ref(),
+            options: tracked(options),
+            usage,
+            protection_options: 0,
+            own,
+            purgeable: purgeable_state(),
+            made,
+            tiled: OnceLock::new(),
+            copied: OnceLock::new(),
+            over: OnceLock::new(),
+            two_plane: OnceLock::new(),
+            held: OnceLock::new(),
+            named: super::fault::Named::default(),
+            viewed: None,
+            views: OnceLock::new(),
+        }
+    }
+
     /// rt's texture: a retarget's where one was made (the module's docs, "Retargets"), read by
     /// one plain atomic load.
     pub fn rt(&self) -> &rt::Texture {
@@ -640,29 +672,22 @@ impl RtObj<RtTexture> {
             Some(s) if s != DEFAULT_SWIZZLE => self.usage & SWIZZLED_VIEW_KEEPS,
             _ => self.usage,
         };
-        let view = self.device.made(sel, made, own, |texture| RtTexture {
-            named: super::fault::Named::default(),
-            rt: Current::new(texture),
-            viewed,
-            views: match &views {
-                Some(views) => OnceLock::from(Arc::clone(views)),
-                None => OnceLock::new(),
-            },
-            device: self.device.clone_ref(),
-            options: self.options,
-            usage,
-            protection_options: self.protection_options,
-            own,
-            purgeable: purgeable_state(),
-            made: Made::view(&self.made, format_raw, first),
-            tiled: self.tiled.clone(),
-            copied: self.copied.clone(),
-            over: self.over.clone(),
-            two_plane: self.two_plane.clone(),
-            held: match self.held.get() {
-                Some(buffer) => OnceLock::from(buffer.clone_ref()),
-                None => OnceLock::new(),
-            },
+        let view = self.device.made(sel, made, own, |texture| {
+            let of = Made::view(&self.made, format_raw, first);
+            let mut view = RtTexture::of(&self.device, texture, self.options, usage, own, of);
+            view.viewed = viewed;
+            view.protection_options = self.protection_options;
+            view.tiled = self.tiled.clone();
+            view.copied = self.copied.clone();
+            view.over = self.over.clone();
+            view.two_plane = self.two_plane.clone();
+            if let Some(views) = &views {
+                view.views = OnceLock::from(Arc::clone(views));
+            }
+            if let Some(buffer) = self.held.get() {
+                view.held = OnceLock::from(buffer.clone_ref());
+            }
+            view
         });
         if let (Some(state), Some(view)) = (&mut state, &view) {
             state.made.retain(|made| made.strong_count() > 0);
@@ -1008,23 +1033,10 @@ fn answered(
         let what = TextureDetail { desc, options };
         super::unbuilt::refusal_detail(sel, error, Some(&what));
     }
-    device.made(sel, made, own, |texture| RtTexture {
-        named: super::fault::Named::default(),
-        rt: Current::new(texture),
-        viewed: None,
-        views: OnceLock::new(),
-        device: device.clone_ref(),
-        options: tracked(options),
-        usage,
-        protection_options: desc.protection_options.unwrap_or(0),
-        own,
-        purgeable: purgeable_state(),
-        made: diag(&shape),
-        tiled: OnceLock::new(),
-        copied: OnceLock::new(),
-        over: OnceLock::new(),
-        two_plane: OnceLock::new(),
-        held: OnceLock::new(),
+    device.made(sel, made, own, |texture| {
+        let mut texture = RtTexture::of(device, texture, options, usage, own, diag(&shape));
+        texture.protection_options = desc.protection_options.unwrap_or(0);
+        texture
     })
 }
 
@@ -1075,24 +1087,8 @@ pub(super) fn drawable(
         usage: USAGE_RENDER_TARGET,
     };
     let made = Made::new(Call::Drawable, &shape);
-    let drawable = RtObj::new(RtTexture {
-        named: super::fault::Named::default(),
-        rt: Current::new(texture),
-        viewed: None,
-        views: OnceLock::new(),
-        device: device.clone_ref(),
-        options: tracked(STORAGE_PRIVATE),
-        usage: USAGE_RENDER_TARGET,
-        protection_options: 0,
-        own,
-        purgeable: purgeable_state(),
-        made,
-        tiled: OnceLock::new(),
-        copied: OnceLock::new(),
-        over: OnceLock::new(),
-        two_plane: OnceLock::new(),
-        held: OnceLock::new(),
-    });
+    let (options, usage) = (STORAGE_PRIVATE, USAGE_RENDER_TARGET);
+    let drawable = RtObj::new(RtTexture::of(device, texture, options, usage, own, made));
     super::fault::name_role_texture(&drawable, super::fault::Role::SwapchainImage);
     drawable
 }
