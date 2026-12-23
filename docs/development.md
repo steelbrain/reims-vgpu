@@ -128,24 +128,6 @@ rust-cache keeps each job's dependencies, saved from `development` alone, so a r
 branch or of a pull request builds cold. A job whose target directories hold more than 4 GiB
 (`CACHE_TARGET_MAX_GIB`) saves cargo's home alone.
 
-The first green run's times, all cold (run 47245616506, 2026-12-04), beside the lab's warm figures
-of 2026-12-03 where the lab runs the same step:
-
-| job | cold on GitHub | warm in the lab |
-|---|---|---|
-| Linux, cargo xtask check | 9 min 1 s | lints 72-108 s, build 210 s |
-| Linux, make check-ctl | 5 min 22 s | 76 s |
-| Linux, rustdoc | 3 min 25 s | |
-| Linux, QEMU and its unit tests | 16 min 26 s | the fork's tests 249 s |
-| Linux, device tests on lavapipe | 5 min 43 s | |
-| macOS, cargo xtask check --lints | 9 min 53 s | Mac build 92 s |
-| macOS, cargo xtask check --tests | 15 min 14 s | |
-| macOS, make check-ctl | 6 min 13 s | 107 s |
-| macOS, rustdoc | 4 min 43 s | |
-| macOS, guest tests | 8 min 56 s | |
-| Windows, clippy and tests | 7 min 24 s | a cold base build on an i7-8700B, 560 s on 6 cores |
-| Windows, make check-ctl | 8 min 4 s | |
-
 ## Releases
 
 `.github/workflows/release.yml` publishes reims-vgpu's binaries and Reims OS's installer ISO as
@@ -532,17 +514,12 @@ rebase) compiles incrementally instead, with incremental state of its own in the
 and kache neither stores nor restores it for up to eight builds, each within 15 minutes of the
 last. A compile error keeps the state. A worktree's first incremental compile of a unit imports
 compatible finished incremental state from another worktree's build of it on the host, as clones,
-so a new worktree's edits start warm (rustc 1.98 or later; read from kache 2.0.0's documentation).
+so a new worktree's edits start warm (rustc 1.98 or later).
 
 kache seeds only between target directories inside their worktrees, cargo's default `target/` with
 no `CARGO_TARGET_DIR`. It maps the compiler's working directory, the worktree's root, to one path
 (`-Zremap-cwd-prefix=/src`), and a target directory elsewhere puts a path of its own in the
-compiler's arguments, so each target's state is compatible with no other's. Measured on the M3 Max
-on 2026-11-03, the first edit of core (then the crate `reims-vgpu-core`) after a build of the
-tree: with targets inside the worktrees, a second worktree's compile seeded from the first's state
-took 4.3 s, against 7.0 s for the first worktree's, which had no donor; with each target in a
-directory of its own under `~/.cache`, the two units' seed identities differed and the second took
-5.7 s, against 6.0 s.
+compiler's arguments, so each target's state is compatible with no other's.
 
 A unit is shared between worktrees when nothing it is built from names the worktree's path, and a
 build script's run when nothing it writes does. So the tests find the tree at run time: they read
@@ -560,32 +537,15 @@ worktree, and then reads it at run time. These are built again in each worktree:
 
 A build script runs hermetically (`KACHE_BUILD_SCRIPT_HERMETIC=1`): kache runs it with its `OUT_DIR`
 in the store, under `out-dirs/v2/`, in a directory named by everything the script sees but its
-`OUT_DIR`, and makes the target directory's `OUT_DIR` a link to it. A registry package's run is
-then shared between worktrees even where what it writes names its `OUT_DIR`, as SDL3's library
-does: its objects name their build directory there (`sdl3-sys`), so otherwise each worktree builds
-SDL again (22 s on the Ryzen 7 7840HS, 31 to 67 s on the M3 Max beside other work) and links a
-library of other bytes into `sdl3-sys`, the C API's library and the tests of the window,
-`reims-vgpu` and the C API. A run kache cannot share (one that fails, writes outside its `OUT_DIR`
-or declares other inputs) runs in the target directory, as without it. What ships is the same: a
-host without kache builds SDL in its target directory, and through kache only SDL's objects' debug
-build directory names the store instead. kache's gc (`kache gc`, and the daemon's) removes a run
-no target directory has linked to for a week; removing the store leaves the links dangling, so
-remove the target directories built through it with it.
+`OUT_DIR`, and makes the target directory's `OUT_DIR` a link to it. So worktrees share a registry
+package's run even where what it writes names its `OUT_DIR`, as SDL3's library does (`sdl3-sys`). A
+run kache cannot share (one that fails, writes outside its `OUT_DIR` or declares other inputs) runs
+in the target directory, as without it. kache's gc removes a run no target directory has linked to
+for a week; removing the store leaves the links dangling, so remove the target directories built
+through it with it.
 
-Measured on 2026-10-26: a second worktree's build from an empty target directory, after a first
-worktree had built the same tree through kache (`cargo build --workspace`, then `cargo nextest run
---workspace --no-run`, with `cargo xtask check`'s features), and the test targets of the 31 it
-built that came from the store:
-
-| | Ryzen 7 7840HS, Linux | M3 Max, macOS, beside other work |
-|---|---|---|
-| tests compiling the tree's paths in | 170 s (26 s + 144 s), 23 | 216 s (36 s + 180 s), 21 |
-| tests reading them at run time | 30 s (26 s + 5 s), 24 | 87 s (37 s + 50 s), 24 |
-| and build scripts run hermetically | 1.5 s (0.7 s + 0.8 s), 30 | 9.5 s (6.1 s + 3.4 s), 30 |
-
-Each dependency and workspace library came from the store but `sdl3-sys` (all of them with hermetic
-runs), and in the last row only `xtask` and its tests compiled. The M3 Max ran them beside
-another project's tests (load averages 11 to 34), so its times are upper bounds.
+A second worktree's build of a tree the host has built, tests and all, took 1.5 s on a Ryzen 7
+7840HS and 9.5 s on an M3 Max beside other work (**measured** 2026-10-26).
 
 kache does not restore what a build script writes outside its `OUT_DIR`. The one such write here,
 `cargo xtask metallibs`' export, always runs: the export rewrites the record it declares as an
@@ -628,24 +588,10 @@ cargo xtask dist --profile dev --out /tmp/reims-vgpu
 ```
 
 `cargo xtask dist` builds `reims-vgpu-c` and writes the library for a host that links it the way it
-links its other dependencies, through pkg-config:
-
-```text
-target/dist-vulkan/
-  include/reims_vgpu.h                   the committed header
-  lib/libreims_vgpu.a                    the staticlib
-  lib/libreims_vgpu.so                   the cdylib (on a Mac libreims_vgpu.dylib,
-                                         @rpath/libreims_vgpu.dylib, signed ad hoc; on
-                                         Windows libreims_vgpu.dll, linked from the archive)
-  lib/pkgconfig/reims-vgpu.pc            the package
-  share/doc/reims-vgpu/                  the license: LICENSE and LICENSES/, as in the repository
-```
-
-`reims-vgpu.pc` takes its prefix from its own path, so the tree can move. Its `Libs.private` lists
-the system frameworks and libraries a static link needs. QEMU links `libreims_vgpu.a`, so the
-library is part of its binary; the C API's tests link the shared library.
-
-The library is built on the Vulkan platform, its only one (architecture 11.3). `CARGO_TARGET_DIR`
+links its other dependencies, through pkg-config: the header, the static and shared libraries, the
+package and the license ([architecture.md](architecture.md) 11.3). QEMU links `libreims_vgpu.a`, so
+the library is part of its binary; the C API's tests link the shared library. The library is built
+on the Vulkan platform, its only one. `CARGO_TARGET_DIR`
 moves every output, the dist tree included, out of `target`.
 
 #### The link order
@@ -667,21 +613,8 @@ order.
 
 ### Profiles
 
-Set in `Cargo.toml` (architecture 2.3):
-
-| profile | settings | why |
-|---|---|---|
-| `dev` | `panic = "unwind"`, overflow checks on, `debug = "line-tables-only"`, dependencies without debuginfo | an unannotated arithmetic slip dies in tests. Line tables keep a backtrace's files and lines, at a fraction of full debuginfo's build time and disk |
-| `debugging` | `dev` with full debuginfo, dependencies' too | a debugger session's build (`--profile debugging`), whose variables and types lldb shows |
-| `release` | `panic = "unwind"`, overflow checks off, `debug = "line-tables-only"`, thin LTO | the product. Wrapping is explicit where the guest's values wrap (D19), so the checks add nothing |
-
-- **`panic = "unwind"` everywhere** (D9). objc2's `exception::catch` needs it. It is not a way to
-  survive a panic: `reims-vgpu`'s singleton installs a hook that aborts before anything unwinds, so
-  an unintended panic dies at its op with no side effects.
-- **objc2's debug assertions are on in `dev`** alone (D36). They panic on a message to nil, a
-  missing method and an encoding the runtime disagrees with, which the library never sends, so the
-  tests that send to real Metal check each send.
-- objc2's `exception` feature is always on, and `catch-all` never.
+Set in `Cargo.toml`: `dev` for the tests, `debugging` for a debugger and `release` for the product,
+each with its reasons in [architecture.md](architecture.md) 2.3.
 
 ### Features
 

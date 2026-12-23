@@ -190,12 +190,17 @@ reims-vgpu-graphics, reims-vgpu-video  <-  reims-vgpu  <-  reims-vgpu-c  <-  QEM
 
 | profile | what | notes |
 |---|---|---|
-| `release` | the product | `panic = "unwind"` (D9), no overflow checks (wrapping is explicit), thin LTO |
-| `dev` | tests | overflow checks on |
+| `release` | the product | no overflow checks (wrapping is explicit where the guest's values wrap, D19), thin LTO, `debug = "line-tables-only"` |
+| `dev` | tests | overflow checks on, so an unannotated arithmetic slip dies in tests; line tables alone, which keep a backtrace's files and lines at a fraction of full debuginfo's build time |
+| `debugging` | a debugger session's build | `dev` with full debuginfo, dependencies' too |
 
-objc2's debug assertions are on in `dev` alone (D36). Every macOS binary is
-`aarch64-apple-darwin`, the Linux library `x86_64-unknown-linux-gnu` and the Windows one
-`x86_64-pc-windows-gnullvm` (D32). `cargo xtask dist`
+Every profile has `panic = "unwind"` (D9), which objc2's `exception::catch` needs. It is not a way
+to survive a panic: `reims-vgpu`'s singleton installs a hook that aborts before anything unwinds.
+
+objc2's debug assertions are on in `dev` alone (D36): they panic on a message to nil, a missing
+method and an encoding the runtime disagrees with. objc2's `exception` feature is always on, and
+`catch-all` never. Every macOS binary is `aarch64-apple-darwin`, the Linux library
+`x86_64-unknown-linux-gnu` and the Windows one `x86_64-pc-windows-gnullvm` (D32). `cargo xtask dist`
 builds the library for macOS 11.0, rustc's default, so the C that objc2's exception helper compiles
 is built for it too.
 
