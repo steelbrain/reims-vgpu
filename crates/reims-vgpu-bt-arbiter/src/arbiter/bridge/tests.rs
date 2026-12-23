@@ -811,3 +811,42 @@ fn a_guest_never_receives_bytes_of_a_host_key() {
         }
     }
 }
+
+/// The host's devices outlive a VM's end, wherever the service was when it ended: a new service
+/// with the saved records, no guest linked, takes the request of a peer that the host paired
+/// first and the guest after to the host, whose reply with its old key goes to R as the
+/// guest's, the key the peer holds. The host hears that key and holds it from then on, and the
+/// peer's next request goes to it at once.
+#[test]
+fn a_gone_guests_peer_connects_to_the_host_that_paired_it_first() {
+    let mut a = under_mgmt();
+    guest_keyed(&mut a, HEADSET, Some(HOST_KEY), 0x04);
+    let saved = Records::from_bytes(&a.records().to_bytes()).unwrap();
+    let mut rig = Rig::with(Config::default(), Caps::default());
+    rig.settle();
+    let mut a = rig.a;
+    a.load_records(saved);
+    a.input(End::Host, &command(hci::RESET, &[]));
+    answer_r(&mut a);
+    a.input(End::Host, &negative(NOWHERE));
+    drain(&mut a, End::Host);
+    let request = connection_request(HEADSET);
+    a.input(End::Real, &request);
+    a.input(End::Host, &key_reply(HEADSET, HOST_KEY));
+    assert_eq!(drain(&mut a, End::Host).last(), Some(&request));
+    a.input(End::Host, &naming(0x0409, HEADSET, &[0x01]));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    host_asked(&mut a, HEADSET, 0x0043);
+    a.input(End::Host, &key_reply(HEADSET, HOST_KEY));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    drain(&mut a, End::Host);
+    let done = authentication_complete(0, 0x0043);
+    a.input(End::Real, &done);
+    let given = key_notification(HEADSET, GUEST_KEY, 0x04);
+    assert_eq!(drain(&mut a, End::Host), vec![given, done]);
+    assert_eq!(a.records().claim(HEADSET), None);
+    link_ends(&mut a, 0x0043);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![request]);
+}

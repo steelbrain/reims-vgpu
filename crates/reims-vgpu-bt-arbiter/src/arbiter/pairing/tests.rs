@@ -268,9 +268,9 @@ fn an_inbound_from_an_unknown_peer_goes_to_the_host_when_neither_is_discoverable
     assert!(drain(&mut a, End::Guest).is_empty());
 }
 
-/// R's Connection Request from a peer whose key a guest that is not here holds is rejected,
-/// counted, the peer then seeing a computer that is away: here another VM's guest holds it,
-/// and then, with no guest named, the guest's own claim.
+/// R's Connection Request from a peer whose key a guest that is not here holds, and the host
+/// never held one for, is rejected, counted, the peer then seeing a computer that is away: here
+/// another VM's guest holds it, and then, with no guest named, the guest's own claim.
 #[test]
 fn an_inbound_for_a_gone_guests_peer_is_rejected() {
     let reject = naming(0x040a, HEADSET, &[0x0d]);
@@ -292,24 +292,59 @@ fn an_inbound_for_a_gone_guests_peer_is_rejected() {
     assert_eq!(a.count(GUEST_AWAY), 1);
 }
 
-/// Once the runner says a guest went for good (its VM deleted), its claims end: its peer's
-/// request, rejected while the claim held, then goes to the host at once, and the records
-/// changed, for the runner to save.
+/// A VM's guest that is away, its VM off or deleted, keeps no peer from the host whose user
+/// paired it too: R's request from it goes to the host where H holds the key it held at the
+/// claim, and nothing is rejected.
 #[test]
-fn a_forgotten_identitys_peers_are_no_longer_rejected() {
+fn a_gone_guests_peer_that_the_host_paired_too_goes_to_the_host() {
     let mut a = under_mgmt();
-    claimed(&mut a, OTHER, HEADSET, None);
+    claimed(&mut a, OTHER, HEADSET, Some(HOST_KEY));
     let request = connection_request(HEADSET);
     a.input(End::Real, &request);
-    a.input(End::Host, &negative(HEADSET));
-    assert_eq!(answer_r(&mut a), vec![naming(0x040a, HEADSET, &[0x0d])]);
-    a.input(End::Real, &connection_complete(0x0d, 0, HEADSET));
+    assert_eq!(drain(&mut a, End::Host), vec![key_request(HEADSET)]);
+    a.input(End::Host, &key_reply(HEADSET, HOST_KEY));
+    let heard = drain(&mut a, End::Host);
+    assert_eq!(heard, vec![replied(0x040b, HEADSET), request]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(a.count(GUEST_AWAY), 0);
+}
+
+/// A peer that only a gone guest paired reaches the host once its user has the host found by
+/// devices: rejected before, its request goes to the host while the host is discoverable.
+#[test]
+fn a_gone_guests_peer_reaches_a_host_that_waits_for_devices() {
+    let mut a = under_mgmt();
+    claimed(&mut a, OTHER, PHONE, None);
+    let request = connection_request(PHONE);
+    a.input(End::Real, &request);
+    a.input(End::Host, &negative(PHONE));
+    assert_eq!(answer_r(&mut a), vec![naming(0x040a, PHONE, &[0x0d])]);
+    a.input(End::Real, &connection_complete(0x0d, 0, PHONE));
+    a.input(End::Host, &command(0x0c1a, &[0x03]));
+    answer_r(&mut a);
     drain(&mut a, End::Host);
-    assert!(a.records_to_save().is_some());
-    assert!(a.records_to_save().is_none());
-    a.forget_guest(OTHER);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![key_request(PHONE)]);
+    a.input(End::Host, &negative(PHONE));
+    let heard = drain(&mut a, End::Host);
+    assert_eq!(heard, vec![replied(0x040c, PHONE), request]);
+    assert_eq!(a.count(GUEST_AWAY), 1, "the first alone");
+}
+
+/// The host's own pairing with a gone guest's peer ends the guest's claim, with no word of the
+/// VM's end: the peer's requests then go to the host at once, with no probe.
+#[test]
+fn the_hosts_pairing_with_a_gone_guests_peer_ends_the_claim() {
+    let mut a = under_mgmt();
+    claimed(&mut a, OTHER, HEADSET, None);
+    host_link(&mut a, HEADSET, 0x0043);
+    a.input(End::Real, &key_notification(HEADSET, NEW_HOST_KEY));
+    a.input(End::Real, &disconnected(0x0043));
+    drain(&mut a, End::Host);
     assert!(a.records().claim(HEADSET).is_none());
     assert!(a.records_to_save().is_some(), "the records changed");
+    let request = connection_request(HEADSET);
     a.input(End::Real, &request);
     assert_eq!(drain(&mut a, End::Host), vec![request]);
 }

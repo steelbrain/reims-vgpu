@@ -24,8 +24,10 @@
 //!   - where the peer's key is shared, to the side that last held a link to it, with no probe
 //!     ([`super::bridge`]);
 //!   - where a guest claims the peer's key ([`crate::records`]) and H's key for the peer is
-//!     absent or the one it had at the claim: to that guest, where it is here, and else it is
-//!     rejected;
+//!     absent or the one it had at the claim: to that guest, where it is here; where it is
+//!     away, to the host where H holds that key, the peer being one the host's user paired
+//!     too, or where the host is the discoverable stack, its user waiting for a device to come
+//!     in; and else it is rejected, the peer being a VM's alone;
 //!   - where a guest claims the key and H holds another now: to the host, whose newer pairing
 //!     ends the claim;
 //!   - where a guest claims the key and H, under mgmt, does not answer, or H is down and was
@@ -38,6 +40,10 @@
 //!   arbiter's own Reject Connection Request with reason Limited Resources, so that the peer
 //!   sees a computer that is away and never lands on a stack without its key; its retry is
 //!   decided again, and the reject's Connection Complete goes to no stack.
+//! - **A guest gone for good.** No one tells the arbiter that a VM was deleted, and it needs no
+//!   word: a guest that never comes back is one that is away. The host has the peers its user
+//!   paired too, as above; its own link to any other, by its user's connect or pairing, ends
+//!   the claim, with the guest's key given to it ([`super::bridge`]) or with its own new one.
 //! - **A guest's pairing.** R's Link Key Request for a guest's link waits on a probe of H. It
 //!   then goes to the guest, but where H, under mgmt, did not answer, or H is down and was seen
 //!   to hold a key for the peer: there the pairing is refused, the arbiter answering R's request
@@ -251,12 +257,6 @@ impl Arbiter {
         &self.pairing.records
     }
 
-    /// The guest named `identity` went for good, its VM deleted: its claims end, so that its
-    /// peers are no longer rejected for it.
-    pub fn forget_guest(&mut self, identity: [u8; 6]) {
-        self.pairing.records.forget(identity);
-    }
-
     /// A write to H failed because H is down (its index neither up nor initialising): every
     /// probe ends without H's answer, now and until H's next Reset.
     pub fn host_down(&mut self) {
@@ -436,8 +436,10 @@ impl Arbiter {
                 }
                 Answer::Unanswered => return self.reject(peer, UNANSWERED),
                 Answer::Down if self.rekeyed(peer, claim) => return self.reject(peer, UNANSWERED),
-                _ if !self.guest_is(id) => return self.reject(peer, GUEST_AWAY),
-                _ => Stack::Guest,
+                _ if self.guest_is(id) => Stack::Guest,
+                Answer::Key(..) => Stack::Host,
+                Answer::NoKey if self.discoverable() == Some(Stack::Host) => Stack::Host,
+                _ => return self.reject(peer, GUEST_AWAY),
             },
             None => match answer {
                 Answer::Key(..) | Answer::Unanswered => Stack::Host,

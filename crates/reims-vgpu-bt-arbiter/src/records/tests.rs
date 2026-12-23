@@ -66,8 +66,8 @@ fn a_pairing_moves_a_peers_claim() {
     assert_eq!(r.host_key(HEADSET), Some(9));
 }
 
-/// A guest's Negative Reply ends its claim, a probe's Negative Reply the host's key, and a
-/// forgotten identity's claims all end; each change is flagged once for the runner to save.
+/// A guest's Negative Reply ends its claim, and a probe's Negative Reply the host's key; each
+/// change is flagged once for the runner to save.
 #[test]
 fn claims_and_host_keys_end() {
     let mut r = Records::new([7; 16]);
@@ -83,9 +83,6 @@ fn claims_and_host_keys_end() {
     r.host_keyed(HEADSET, 3, false);
     r.host_unkeyed(HEADSET);
     assert_eq!(r.host_key(HEADSET), None);
-    r.guest_paired(GUEST, HEADSET, None);
-    r.forget(GUEST);
-    assert_eq!(r.claim(HEADSET), None);
 }
 
 /// A probe's answer of the key the host was known to hold changes nothing; a new key replaces
@@ -157,7 +154,7 @@ fn the_records_drop_their_oldest_past_their_bounds() {
 
 /// A shared key ends every guest's claim on its peer and another guest's share of it; the side
 /// holding the peer's link is kept, the host's new pairing is the shared key, a guest's own
-/// pairing with the peer and its identity's end end the share, and the shares are bounded.
+/// pairing with the peer ends the share, and the shares are bounded.
 #[test]
 fn sharing_a_key_ends_the_peers_claims_and_other_shares() {
     let mut r = Records::new([7; 16]);
@@ -180,9 +177,6 @@ fn sharing_a_key_ends_the_peers_claims_and_other_shares() {
     assert_eq!(s.stand_in, Some(LinkKey(STAND_IN)));
     r.guest_paired(OTHER, HEADSET, None);
     assert_eq!(r.shared_peer(HEADSET), None, "a guest pairing ends it");
-    r.share(GUEST, HEADSET, shared(&r, Stack::Guest));
-    r.forget(GUEST);
-    assert_eq!(r.shared_peer(HEADSET), None, "so does its identity's end");
     for i in 0..=MAX_SHARED {
         r.share(GUEST, peer(i), shared(&r, Stack::Guest));
     }

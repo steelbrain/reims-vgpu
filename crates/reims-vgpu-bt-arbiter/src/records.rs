@@ -358,15 +358,6 @@ impl Records {
         self.changed |= self.host.remove(&p).is_some();
     }
 
-    /// The guest named `identity` went for good (its VM deleted): its claims and shared keys
-    /// end, and its peers are no longer kept for it.
-    pub fn forget(&mut self, identity: [u8; 6]) {
-        let id = self.hash(&identity);
-        let shared = self.shared.len();
-        self.shared.retain(|(of, _), _| *of != id);
-        self.changed |= self.guests.remove(&id).is_some() || self.shared.len() != shared;
-    }
-
     /// The key the guest named `identity` and the host share for `peer`, where they share one.
     pub(crate) fn shared(&self, identity: [u8; 6], peer: [u8; 6]) -> Option<Shared> {
         let key = (self.hash(&identity), self.hash(&peer));
