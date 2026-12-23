@@ -12,11 +12,10 @@
 
 #include <stddef.h>
 
-// macOS 26.7.1 (25G241), 26.7.2 (25G332) and 26.7.3 (25G416), whose declarations are the same.
+// A kernel joins the list once a guest has run on it, which also shows what no declaration says:
+// the order in which the family takes an adapter's messages, and where it panics.
 static constexpr const char *kRwlnKernels[] = {
-    "xnu-12377.161.15.700.19~2",
-    "xnu-12377.161.15.701.48~2",
-    "xnu-12377.161.15.702.13~1",
+    "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)
 };
 
 // Whether `version`, the kernel's own version text, names one of them.
