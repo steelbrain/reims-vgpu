@@ -3801,6 +3801,10 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// ([`Self::queue_ended`]). A shared event, which the CPU reads and waits on too: the host's
     /// video waits there for the buffers that used its cache ([`Caches::wait_users_ended`]).
     ends: HashMap<u64, (P::SharedEvent, u64)>,
+    /// The queues whose last end value a buffer took ([`Self::after`]) that was not committed, or
+    /// is not yet: its stand-in, or the queue's next buffer that uses a cache, signals past it
+    /// ([`Caches::signal_end`]).
+    unsignalled: HashSet<u64>,
     /// The queues gone whose end event a cache still names, for a later copy of it to wait for:
     /// each let go of once none does ([`Self::sweep_gone`]).
     gone: HashSet<u64>,
@@ -4315,6 +4319,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 by_block: HashMap::default(),
             },
             ends: HashMap::default(),
+            unsignalled: HashSet::default(),
             gone: HashSet::default(),
             watched,
             counts: CacheCounts::default(),
@@ -7812,6 +7817,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 },
             };
             *value += 1;
+            self.unsignalled.insert(queue);
             cb.encode_signal(Some(EventRef::Shared(event)), *value)?;
             *value
         };
@@ -9503,6 +9509,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut events = Vec::with_capacity(unnamed.len());
         for queue in unnamed {
             self.gone.remove(&queue);
+            self.unsignalled.remove(&queue);
             if let Some((event, _)) = self.ends.remove(&queue) {
                 events.push(event);
             }
@@ -9524,6 +9531,7 @@ impl<P: Platform> SurfaceCaches<P> {
         for parked in std::mem::take(&mut self.parked) {
             self.forget(&parked.counts);
         }
+        self.unsignalled.clear();
         self.gone.clear();
         self.owed.clear();
         self.deferred_bytes = 0;
@@ -12587,12 +12595,13 @@ impl<P: Platform> Caches<P> {
             self.make_memory(buffers, MemoryFor::EarlyCopy);
         }
         let mut state = self.lock();
-        // Committed with no video op, its end is a mark the CPU's waits of the host's video find
-        // in each cache it used ([`SurfaceCache::ended`]).
-        if let Ok(Some(value)) = done
-            && !uses.video
-        {
-            state.note_ended(queue, value, &uses.blocks);
+        if let Ok(Some(value)) = done {
+            state.unsignalled.remove(&queue);
+            // Committed with no video op, its end is a mark the CPU's waits of the host's video
+            // find in each cache it used ([`SurfaceCache::ended`]).
+            if !uses.video {
+                state.note_ended(queue, value, &uses.blocks);
+            }
         }
         let done = done.map(|_| ());
         // The pieces the copies its finish makes (those deferred behind it), and a recovery's
@@ -12632,13 +12641,17 @@ impl<P: Platform> Caches<P> {
     }
 
     /// Has `cb`, which stands in on queue `queue` for a command buffer that was not carried out,
-    /// signal the queue's end event past every value a buffer of the queue took for its own: a
-    /// copy may wait on the GPU for the one it stands for, whose commit was refused after its
-    /// [`SurfaceCaches::after`]. Called in that buffer's turn. Nothing where no buffer of the
-    /// queue used a cache. Where no stand-in is committed either, the queue's next buffer that
-    /// uses a cache signals past it.
+    /// signal the queue's end event past the value that buffer took for its own, where its commit
+    /// was refused after its [`SurfaceCaches::after`]: a copy may wait on the GPU for it. Called in
+    /// that buffer's turn. Nothing where no value is left unsignalled so
+    /// ([`SurfaceCaches::unsignalled`]), as where the buffer faulted in its walk. Where no
+    /// stand-in is committed either, the queue's next buffer that uses a cache signals past it.
     pub(super) fn signal_end(&self, queue: u64, cb: &P::CommandBuffer) -> RaiseResult<()> {
-        match self.lock().ends.get_mut(&queue) {
+        let mut state = self.lock();
+        if !state.unsignalled.remove(&queue) {
+            return Ok(());
+        }
+        match state.ends.get_mut(&queue) {
             Some((event, value)) => {
                 *value += 1;
                 cb.encode_signal(Some(EventRef::Shared(event)), *value)
