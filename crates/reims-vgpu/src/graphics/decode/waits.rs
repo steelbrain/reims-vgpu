@@ -311,7 +311,8 @@ mod tests {
         let p = Arc::new(FakePlatform::new());
         let watch = WaitWatch::new(Arc::clone(&p));
         let first = watch.watch(1, 1, None, vec![(6, 1)]);
-        let behind: Vec<_> = (2..=u64::from(WAITS_LOGGED))
+        // One line of the minute's is left for the watch after them.
+        let behind: Vec<_> = (2..u64::from(WAITS_LOGGED))
             .map(|n| watch.watch(n, n, None, vec![(6, n)]))
             .collect();
         assert_eq!(watch.shared.woken.load(Ordering::SeqCst), 1);
