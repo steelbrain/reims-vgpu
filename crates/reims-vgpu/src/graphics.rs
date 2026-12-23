@@ -83,9 +83,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
     RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH,
-    RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE,
-    RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
-    RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
+    RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_FEATURE_BUFFER_ESCAPED,
+    RGFX_FEATURE_CB_SUBMITTED,
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
@@ -114,11 +113,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
     RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease,
     RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
-    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState, RgfxIcbState,
-    RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive,
-    RgfxPrivateTake, RgfxRateMapAnswer, RgfxRateMapState, RgfxSamplerState, RgfxScheduledAsk,
-    RgfxSharedEventName, RgfxSharedTexture, RgfxSurfacePages, RgfxSurfacePagesLayout,
-    RgfxVideoCaps,
+    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup, RgfxMsgHeader,
+    RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxScheduledAsk,
+    RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
@@ -162,6 +159,7 @@ pub(crate) use crate::graphics::compile::{
     IN_FLIGHT_BYTES, InFlight, THREAD_PREFIX as COMPILE_THREAD_PREFIX,
 };
 use crate::graphics::completion::{cb_failed, cb_out_of_memory};
+use crate::graphics::decode::answers::Answer;
 use crate::graphics::decode::prepass::{Ahead, Prepass, WalkEnd};
 use crate::graphics::decode::shares::ListenSink;
 use crate::graphics::decode::surface_pages::PagesOf;
@@ -5238,8 +5236,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     if poster.stale() {
                         return Vec::new();
                     }
-                    let decoder = (self.decoders)
-                        .sender(Some(sender_context(poster, message)), Sinks::default());
+                    let decoder = self.sender(poster, message);
                     if r#type == RGFX_CMD_ICB_SLOTS {
                         decoder.icb_slots_pipelines(message, pending)
                     } else {
@@ -5342,6 +5339,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// A decoder over the shared state for what is no context's message, posting nothing.
     fn decoder(&self) -> GraphicsDecoder<P> {
         self.decoders.sender(None, Sinks::default())
+    }
+
+    /// A decoder for `message`'s sender, of the ring `poster` posts onto, posting nothing.
+    fn sender(&self, poster: &CompletionPoster, message: &[u8]) -> GraphicsDecoder<P> {
+        (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default())
     }
 
     /// The sinks of the ring `poster` posts onto, for a message from it ([`Self::handle_stage3`]):
@@ -5874,8 +5876,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             if poster.stale() {
                 return;
             }
-            let decoder =
-                (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
+            let decoder = self.sender(poster, message);
             decoder.ask_scheduled(queue, ask.cb_seqno, ask.cb_obj_id);
         });
     }
@@ -5887,9 +5888,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// answers, before its store ([`Self::compile`], [`Self::settle`]).
     fn start_pipeline(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
         let prepared = entry::run(|| {
-            let decoder = self
-                .decoders
-                .sender(Some(sender_context(poster, message)), Sinks::default());
+            let decoder = self.sender(poster, message);
             let prepared = decoder
                 .prepare_pipeline(message)
                 .map(|job| (self.pending.begin(job.obj_id), job));
@@ -6119,8 +6118,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// library the device keeps under its key, and no bytes cross.
     fn lookup_library(&self, poster: &CompletionPoster, message: &[u8]) {
         let (seqno, status) = entry::run(|| {
-            (self.decoders)
-                .sender(Some(sender_context(poster, message)), Sinks::default())
+            self.sender(poster, message)
                 .lookup_library(message)
         });
         let (obj_id, size) = RgfxLibraryLookup::read_from_prefix(message)
@@ -6145,8 +6143,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// address: the address is the one the buffer lies at.
     fn pages_buffer_address(&self, poster: &CompletionPoster, message: &[u8]) {
         let answer = entry::run(|| {
-            (self.decoders)
-                .sender(Some(sender_context(poster, message)), Sinks::default())
+            self.sender(poster, message)
                 .pages_buffer_address(message)
         });
         if let Some(answer) = answer {
@@ -6166,8 +6163,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         taken_at: Option<MonoTime>,
     ) {
         let answer = entry::run(|| {
-            (self.decoders)
-                .sender(Some(sender_context(poster, message)), Sinks::default())
+            self.sender(poster, message)
                 .managed_texture_place(message)
         });
         if let Some((seqno, status)) = answer {
@@ -6184,8 +6180,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// size and alignment, or a refusal, which the guest answers by a bound of its own.
     fn heap_texture_size(&self, poster: &CompletionPoster, message: &[u8]) {
         let answer = entry::run(|| {
-            (self.decoders)
-                .sender(Some(sender_context(poster, message)), Sinks::default())
+            self.sender(poster, message)
                 .heap_texture_size_and_align(&self.device, message)
         });
         if let Some(answer) = answer {
@@ -6211,8 +6206,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let listen = self.presents.queue_poster(listen_queue).map(|ring| {
             Arc::new(move |m: &RgfxEventSignalled| ring.try_post(m.as_bytes())) as ListenSink
         });
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
+        let decoder = self.sender(poster, message);
         if ty == RGFX_CMD_SHARED_EVENT_NAME {
             let (seqno, status) = entry::run(|| decoder.name_shared_event(message, listen));
             log::debug!(
@@ -6242,16 +6236,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// a name's `COMPLETE`, an import's `SHARED_TEXTURE`. An import the platform raises or dies at
     /// is answered `NOT_FOUND`, as one it refuses, and makes nothing.
     fn share_texture(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (ty, seqno, obj_id) = message_identity(message);
+        let (ty, _, obj_id) = message_identity(message);
         if ty == RGFX_CMD_SHARED_TEXTURE_UNNAME {
             let decoder = (self.decoders).sender(Some(0), Sinks::default());
             entry::run(|| decoder.unname_shared_texture(message));
             return;
         }
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
         if ty == RGFX_CMD_SHARED_TEXTURE_NAME {
-            let (seqno, status) = entry::run(|| decoder.name_shared_texture(message));
+            let (seqno, status) =
+                entry::run(|| self.sender(poster, message).name_shared_texture(message));
             log::debug!(
                 target: "reims_vgpu::graphics",
                 "shared texture {obj_id:#x} named for other processes: status {status}"
@@ -6261,23 +6254,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             }
             return;
         }
-        let answer = entry::run(|| refusing(|| decoder.import_shared_texture(message)));
-        let answer = answer.unwrap_or_else(|raise| {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "a shared texture's import (seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
-            );
-            Some(RgfxSharedTexture {
-                header: RgfxMsgHeader::of(
-                    RGFX_EVT_SHARED_TEXTURE,
-                    size_of::<RgfxSharedTexture>(),
-                    seqno,
-                ),
-                status: RGFX_STATUS_NOT_FOUND,
-                reserved_14: 0,
-                desc: zerocopy::FromZeros::new_zeroed(),
-            })
-        });
+        let what = "a shared texture's import";
+        let ask = |decoder: &GraphicsDecoder<P>| decoder.import_shared_texture(message);
+        let answer = self.answer_of(poster, message, what, RGFX_STATUS_NOT_FOUND, ask);
         if let Some(answer) = answer {
             log::debug!(
                 target: "reims_vgpu::graphics",
@@ -6288,20 +6267,18 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
     }
 
-    /// The answer to `message`, `what` of ring 0's, that `ask` has the sender's decoder make: where
-    /// the platform raises or dies at it, logged, `refused`'s of the header of an answer of `event`
-    /// at the message's seqno. `None` for a message too short to carry its seqno.
-    fn answer_of<A>(
+    /// The answer to `message`, `what` of ring 0's, that `ask` has the sender's decoder make: one
+    /// of status `raised` where the platform raises or dies at it, logged. `None` for a message
+    /// too short to carry its seqno.
+    fn answer_of<A: Answer>(
         &self,
         poster: &CompletionPoster,
         message: &[u8],
         what: &str,
-        event: u32,
+        raised: u32,
         ask: impl FnOnce(&GraphicsDecoder<P>) -> RaiseResult<Option<A>>,
-        refused: impl FnOnce(RgfxMsgHeader) -> A,
     ) -> Option<A> {
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
+        let decoder = self.sender(poster, message);
         let answer = entry::run(|| refusing(|| ask(&decoder)));
         answer.unwrap_or_else(|raise| {
             let (ty, seqno, obj_id) = message_identity(message);
@@ -6310,12 +6287,23 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 "{what} (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
             );
             let (header, _) = RgfxMsgHeader::read_from_prefix(message).ok()?;
-            Some(refused(RgfxMsgHeader::of(
-                event,
-                size_of::<A>(),
-                header.seqno,
-            )))
+            Some(A::of(header.seqno, raised))
         })
+    }
+
+    /// Answers `message` through `poster` as [`Self::answer_of`] says, refused where the platform
+    /// raises, and logs a status that is not `RGFX_STATUS_OK` ([`not_ok_said`]).
+    fn answer_with<A: Answer>(
+        &self,
+        poster: &CompletionPoster,
+        message: &[u8],
+        what: &str,
+        ask: impl FnOnce(&GraphicsDecoder<P>) -> RaiseResult<Option<A>>,
+    ) {
+        if let Some(answer) = self.answer_of(poster, message, what, RGFX_STATUS_REFUSED, ask) {
+            not_ok_said(what, message, answer.status());
+            poster.post(answer.as_bytes());
+        }
     }
 
     /// A rasterization rate map's create or reset from ring 0, answered at once through `poster`
@@ -6325,19 +6313,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn rate_map_state(&self, poster: &CompletionPoster, message: &[u8]) {
         let what = "a rate map's create or reset";
         let reset = message_identity(message).0 == RGFX_CMD_RATE_MAP_RESET;
-        let ask =
-            |decoder: &GraphicsDecoder<P>| decoder.rate_map_state(&self.device, message, reset);
-        let refused = |header| RgfxRateMapState {
-            header,
-            status: RGFX_STATUS_REFUSED,
-            ..RgfxRateMapState::default()
-        };
-        let event = RGFX_EVT_RATE_MAP_STATE;
-        let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) else {
-            return;
-        };
-        not_ok_said(what, message, answer.status);
-        poster.post(answer.as_bytes());
+        self.answer_with(poster, message, what, |decoder| {
+            decoder.rate_map_state(&self.device, message, reset)
+        });
     }
 
     /// A compute pipeline state's function handle or visible function table from ring 0
@@ -6352,13 +6330,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
         let what = "a function handle's or table's create";
         let ask = |decoder: &GraphicsDecoder<P>| decoder.function_pointer_state(message);
-        let refused = |header| RgfxFunctionPointerState {
-            header,
-            status: RGFX_STATUS_REFUSED,
-            ..RgfxFunctionPointerState::default()
-        };
-        let event = RGFX_EVT_FUNCTION_POINTER_STATE;
-        let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) else {
+        let Some(answer) = self.answer_of(poster, message, what, RGFX_STATUS_REFUSED, ask) else {
             return;
         };
         // A handle Metal answers nil for (a function the state does not link) is not found, as
@@ -6375,19 +6347,18 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// at is answered refused.
     fn dynamic_library_create(&self, poster: &CompletionPoster, message: &[u8]) {
         let what = "a dynamic library create";
-        let ask =
-            |decoder: &GraphicsDecoder<P>| decoder.dynamic_library_create(&self.device, message);
-        let refused = |header: RgfxMsgHeader| (header.seqno, RGFX_STATUS_REFUSED);
-        let event = RGFX_EVT_COMPLETE;
-        let answer = self.answer_of(poster, message, what, event, ask, refused);
-        let Some((seqno, status)) = answer else {
+        let ask = |decoder: &GraphicsDecoder<P>| {
+            let answer = decoder.dynamic_library_create(&self.device, message)?;
+            Ok(answer.map(|(seqno, status)| complete(seqno, status)))
+        };
+        let Some(answer) = self.answer_of(poster, message, what, RGFX_STATUS_REFUSED, ask) else {
             return;
         };
-        if status != RGFX_STATUS_OK {
+        if answer.status != RGFX_STATUS_OK {
             let (ty, seqno, obj_id) = message_identity(message);
-            dynamic_library_failed(ty, seqno, obj_id, status);
+            dynamic_library_failed(ty, seqno, obj_id, answer.status);
         }
-        poster.post(complete(seqno, status).as_bytes());
+        poster.post(answer.as_bytes());
     }
 
     /// A rasterization rate map's query from ring 0, answered at once through `poster`
@@ -6395,13 +6366,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// Metal ends the process, is answered refused.
     fn rate_map_query(&self, poster: &CompletionPoster, message: &[u8]) {
         let ask = |decoder: &GraphicsDecoder<P>| decoder.rate_map_answer(message);
-        let refused = |header| RgfxRateMapAnswer {
-            header,
-            status: RGFX_STATUS_REFUSED,
-            ..RgfxRateMapAnswer::default()
-        };
-        let (what, event) = ("a rate map's query", RGFX_EVT_RATE_MAP_ANSWER);
-        if let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) {
+        let what = "a rate map's query";
+        if let Some(answer) = self.answer_of(poster, message, what, RGFX_STATUS_REFUSED, ask) {
             poster.post(answer.as_bytes());
         }
     }
@@ -6413,18 +6379,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// id before the answer. A create the platform raises at is answered refused, as one it
     /// refuses.
     fn create_sampler(&self, poster: &CompletionPoster, message: &[u8]) {
-        let ask = |decoder: &GraphicsDecoder<P>| decoder.sampler_state(&self.device, message);
-        let refused = |header| RgfxSamplerState {
-            header,
-            status: RGFX_STATUS_REFUSED,
-            ..RgfxSamplerState::default()
-        };
-        let (what, event) = ("a sampler create", RGFX_EVT_SAMPLER_STATE);
-        let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) else {
-            return;
-        };
-        not_ok_said(what, message, answer.status);
-        poster.post(answer.as_bytes());
+        self.answer_with(poster, message, "a sampler create", |decoder| {
+            decoder.sampler_state(&self.device, message)
+        });
     }
 
     /// Waits for the no-copy buffers and heaps of `message`'s context being made on the surface
@@ -6570,13 +6527,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// raises at is answered refused, as one it refuses.
     fn create_icb(&self, poster: &CompletionPoster, message: &[u8]) {
         let ask = |decoder: &GraphicsDecoder<P>| decoder.icb_state(&self.device, message);
-        let refused = |header| RgfxIcbState {
-            header,
-            status: RGFX_STATUS_REFUSED,
-            ..RgfxIcbState::default()
-        };
-        let (what, event) = ("an indirect command buffer create", RGFX_EVT_ICB_STATE);
-        if let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) {
+        let what = "an indirect command buffer create";
+        if let Some(answer) = self.answer_of(poster, message, what, RGFX_STATUS_REFUSED, ask) {
             poster.post(answer.as_bytes());
         }
     }
@@ -6587,8 +6539,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn argument_layout(&self, poster: &CompletionPoster, message: &[u8]) {
         let (ty, seqno, obj_id) = message_identity(message);
         let answer = entry::run(|| {
-            let decoder =
-                (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
+            let decoder = self.sender(poster, message);
             refusing(|| decoder.argument_layout(&self.device, message))
         });
         let (seqno, status) = answer.unwrap_or((Some(seqno), RGFX_STATUS_REFUSED));
@@ -6610,8 +6561,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// the compile pool ([`Self::make`]), so ring 0 goes on meanwhile.
     fn start_library(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
         let start = entry::run(|| {
-            (self.decoders)
-                .sender(Some(sender_context(poster, message)), Sinks::default())
+            self.sender(poster, message)
                 .prepare_library(message)
         });
         let job = match start {

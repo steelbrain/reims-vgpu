@@ -14,10 +14,10 @@
 //! a set out before the process's later command buffers.
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
-    RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_LINKED_FUNCTIONS, RGFX_STATUS_INVALID_ARGUMENT,
-    RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RgfxFunctionHandleCreate,
-    RgfxFunctionPointerState, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxMsgHeader,
+    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE, RGFX_LINKED_FUNCTIONS,
+    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_REFUSED,
+    RgfxFunctionHandleCreate, RgfxFunctionPointerState, RgfxFunctionTableCreate,
+    RgfxFunctionTableSet, RgfxMsgHeader,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable;
@@ -25,6 +25,7 @@ use reims_vgpu_vulkan::core::platform::resource::ComputePipeline;
 use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 
+use super::answers::answered;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
 use crate::pool::MemoryClass;
 
@@ -62,90 +63,72 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         message: &[u8],
     ) -> RaiseResult<Option<RgfxFunctionPointerState>> {
-        let Some(header) = read::<RgfxMsgHeader>(message) else {
-            return Ok(None);
-        };
-        let answer = |status| RgfxFunctionPointerState {
-            header: RgfxMsgHeader::of(
-                RGFX_EVT_FUNCTION_POINTER_STATE,
-                size_of::<RgfxFunctionPointerState>(),
-                header.seqno,
-            ),
-            status,
-            ..RgfxFunctionPointerState::default()
-        };
-        let (obj_id, pipeline_obj_id) = match header.r#type {
-            RGFX_CMD_FUNCTION_HANDLE_CREATE => match read::<RgfxFunctionHandleCreate>(message) {
-                Some(m) => (m.obj_id, m.pipeline_obj_id),
-                None => return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT))),
-            },
-            RGFX_CMD_FUNCTION_TABLE_CREATE => match read::<RgfxFunctionTableCreate>(message) {
-                Some(m) => (m.obj_id, m.pipeline_obj_id),
-                None => return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT))),
-            },
-            _ => return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT))),
-        };
-        if !self.owned(obj_id) {
-            return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT)));
-        }
-        let pipeline = match self.named(pipeline_obj_id) {
-            Some(ObjHandle::ComputePipeline(p)) => p,
-            Some(ObjHandle::Refused(_)) => return Ok(Some(answer(RGFX_STATUS_REFUSED))),
-            _ => return Ok(Some(answer(RGFX_STATUS_NOT_FOUND))),
-        };
-        if header.r#type == RGFX_CMD_FUNCTION_TABLE_CREATE {
-            let Some(m) = read::<RgfxFunctionTableCreate>(message) else {
-                return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT)));
-            };
-            let length = pipeline.visible_function_table_length(m.function_count);
-            let (own_block, table) = self.in_a_block(obj_id, MemoryClass::Shared, length, || {
-                pipeline.new_visible_function_table(m.function_count)
-            });
-            let Some(table) = table? else {
-                return Ok(Some(answer(RGFX_STATUS_REFUSED)));
-            };
-            let made = RgfxFunctionPointerState {
-                gpu_resource_id: table.gpu_resource_id(),
-                allocated_size: table.allocated_size(),
-                resource_options: table.resource_options(),
-                ..answer(RGFX_STATUS_OK)
-            };
-            let mut entry = super::Entry::of(ObjHandle::FunctionTable(table));
-            entry.own_block = own_block;
-            self.record_create(message);
-            self.store(obj_id, entry);
-            return Ok(Some(made));
-        }
-        let refs = match self.linked_tail(message, FUNCTION_AT, 1) {
-            Ok(refs) => refs,
-            Err(DecodeError::BadReference) => return Ok(Some(answer(RGFX_STATUS_NOT_FOUND))),
-            Err(_) => return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT))),
-        };
-        let listed = read::<RgfxFunctionHandleCreate>(message)
-            .is_some_and(|m| m.function.list == RGFX_LINKED_FUNCTIONS);
-        if !listed {
-            return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT)));
-        }
-        let function = match super::linked_functions::<P>(refs)? {
-            Ok(mut made) => made.functions.pop(),
-            Err(reason) => {
-                reims_vgpu_vulkan::counted_warn!(
-                    FUNCTION_HANDLE_UNMADE, target: "reims_vgpu::graphics", kind: reason,
-                    "function handle {obj_id:#x} of pipeline state {pipeline_obj_id:#x} not made: \
-                     {reason}"
-                );
-                None
+        answered(message, |ok| {
+            let r#type = read::<RgfxMsgHeader>(message).map_or(0, |header| header.r#type);
+            let (obj_id, pipeline_obj_id) = match r#type {
+                RGFX_CMD_FUNCTION_HANDLE_CREATE => {
+                    read::<RgfxFunctionHandleCreate>(message).map(|m| (m.obj_id, m.pipeline_obj_id))
+                }
+                RGFX_CMD_FUNCTION_TABLE_CREATE => {
+                    read::<RgfxFunctionTableCreate>(message).map(|m| (m.obj_id, m.pipeline_obj_id))
+                }
+                _ => None,
             }
-        };
-        let Some(function) = function else {
-            return Ok(Some(answer(RGFX_STATUS_REFUSED)));
-        };
-        let Some(handle) = pipeline.function_handle(&function)? else {
-            return Ok(Some(answer(RGFX_STATUS_NOT_FOUND)));
-        };
-        self.record_create(message);
-        self.store(obj_id, super::Entry::of(ObjHandle::FunctionHandle(handle)));
-        Ok(Some(answer(RGFX_STATUS_OK)))
+            .ok_or(RGFX_STATUS_INVALID_ARGUMENT)?;
+            if !self.owned(obj_id) {
+                return Err(RGFX_STATUS_INVALID_ARGUMENT.into());
+            }
+            let pipeline = match self.named(pipeline_obj_id) {
+                Some(ObjHandle::ComputePipeline(p)) => p,
+                Some(ObjHandle::Refused(_)) => return Err(RGFX_STATUS_REFUSED.into()),
+                _ => return Err(RGFX_STATUS_NOT_FOUND.into()),
+            };
+            if r#type == RGFX_CMD_FUNCTION_TABLE_CREATE {
+                let m = read::<RgfxFunctionTableCreate>(message).ok_or(RGFX_STATUS_INVALID_ARGUMENT)?;
+                let length = pipeline.visible_function_table_length(m.function_count);
+                let (own_block, table) = self.in_a_block(obj_id, MemoryClass::Shared, length, || {
+                    pipeline.new_visible_function_table(m.function_count)
+                });
+                let table = table?.ok_or(RGFX_STATUS_REFUSED)?;
+                let made = RgfxFunctionPointerState {
+                    gpu_resource_id: table.gpu_resource_id(),
+                    allocated_size: table.allocated_size(),
+                    resource_options: table.resource_options(),
+                    ..ok
+                };
+                let mut entry = super::Entry::of(ObjHandle::FunctionTable(table));
+                entry.own_block = own_block;
+                self.record_create(message);
+                self.store(obj_id, entry);
+                return Ok(made);
+            }
+            let refs = match self.linked_tail(message, FUNCTION_AT, 1) {
+                Ok(refs) => refs,
+                Err(DecodeError::BadReference) => return Err(RGFX_STATUS_NOT_FOUND.into()),
+                Err(_) => return Err(RGFX_STATUS_INVALID_ARGUMENT.into()),
+            };
+            let listed = read::<RgfxFunctionHandleCreate>(message)
+                .is_some_and(|m| m.function.list == RGFX_LINKED_FUNCTIONS);
+            if !listed {
+                return Err(RGFX_STATUS_INVALID_ARGUMENT.into());
+            }
+            let function = match super::linked_functions::<P>(refs)? {
+                Ok(mut made) => made.functions.pop(),
+                Err(reason) => {
+                    reims_vgpu_vulkan::counted_warn!(
+                        FUNCTION_HANDLE_UNMADE, target: "reims_vgpu::graphics", kind: reason,
+                        "function handle {obj_id:#x} of pipeline state {pipeline_obj_id:#x} not \
+                         made: {reason}"
+                    );
+                    None
+                }
+            };
+            let function = function.ok_or(RGFX_STATUS_REFUSED)?;
+            let handle = pipeline.function_handle(&function)?.ok_or(RGFX_STATUS_NOT_FOUND)?;
+            self.record_create(message);
+            self.store(obj_id, super::Entry::of(ObjHandle::FunctionHandle(handle)));
+            Ok(ok)
+        })
     }
 
     /// `FUNCTION_TABLE_SET`: the entries the message names set through the table's platform
@@ -200,9 +183,9 @@ mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::wire::{
-        RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_LIBRARY_CREATE, RGFX_LIBRARY_BYTES_OFFSET,
-        RGFX_LINKED_PRIVATE_FUNCTIONS, RGFX_PIPELINE_OK, RgfxComputePipelineCreate,
-        RgfxLibraryCreate, RgfxLinkedFunction,
+        RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_LIBRARY_CREATE, RGFX_EVT_FUNCTION_POINTER_STATE,
+        RGFX_LIBRARY_BYTES_OFFSET, RGFX_LINKED_PRIVATE_FUNCTIONS, RGFX_PIPELINE_OK, RGFX_STATUS_OK,
+        RgfxComputePipelineCreate, RgfxLibraryCreate, RgfxLinkedFunction,
     };
     use reims_vgpu_vulkan::core::platform::Handle as _;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;

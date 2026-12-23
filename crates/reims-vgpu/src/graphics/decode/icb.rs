@@ -21,10 +21,8 @@
 
 use reims_vgpu_graphics::icb::*;
 use reims_vgpu_graphics::wire::{
-    RGFX_EVT_ICB_STATE, RGFX_ICB_INHERIT_BUFFERS, RGFX_ICB_INHERIT_PIPELINE_STATE,
-    RGFX_ICB_SLOTS_RENDER, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
-    RgfxIcbCreate, RgfxIcbSlotPagesRun, RgfxIcbSlotRun, RgfxIcbSlots, RgfxIcbState, RgfxIcbWrite,
-    RgfxMsgHeader,
+    RGFX_ICB_INHERIT_BUFFERS, RGFX_ICB_INHERIT_PIPELINE_STATE, RGFX_ICB_SLOTS_RENDER, RgfxIcbCreate,
+    RgfxIcbSlotPagesRun, RgfxIcbSlotRun, RgfxIcbSlots, RgfxIcbState, RgfxIcbWrite,
 };
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -44,6 +42,7 @@ use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::FromBytes;
 
+use super::answers::{answered, create_refused};
 use super::refused::Cause;
 use super::{
     DecodeError, Entry, GraphicsDecoder, Handled, ObjHandle, message_of, op_fault, read, refused,
@@ -306,29 +305,22 @@ impl Dropped {
 impl<P: Platform> GraphicsDecoder<P> {
     /// An `ICB_CREATE`'s answer (`ICB_STATE`): the buffer made, stored under the message's id
     /// before the answer, so an `ICB_WRITE` or a command buffer of its process, which names it
-    /// only after the answer, finds it; with its `gpuResourceID`. [`RGFX_STATUS_REFUSED`] with
-    /// 0 where the platform makes none, and
-    /// [`RGFX_STATUS_INVALID_ARGUMENT`] for a short create. `None` for a message too short to
-    /// carry its seqno, which no one can be answered by.
+    /// only after the answer, finds it; with its `gpuResourceID`. Refused with 0 where the
+    /// platform makes none, and an invalid argument for a short create. `None` as [`answered`]
+    /// says.
     pub(crate) fn icb_state(
         &self,
         device: &P::Device,
         message: &[u8],
     ) -> RaiseResult<Option<RgfxIcbState>> {
-        let Some(header) = read::<RgfxMsgHeader>(message) else {
-            return Ok(None);
-        };
-        let answer = |status, gpu_resource_id| RgfxIcbState {
-            header: RgfxMsgHeader::of(RGFX_EVT_ICB_STATE, size_of::<RgfxIcbState>(), header.seqno),
-            status,
-            reserved_14: 0,
-            gpu_resource_id,
-        };
-        Ok(Some(match self.new_icb(device, message, true)? {
-            Ok(id) => answer(RGFX_STATUS_OK, id),
-            Err(DecodeError::Malformed) => answer(RGFX_STATUS_INVALID_ARGUMENT, 0),
-            Err(_) => answer(RGFX_STATUS_REFUSED, 0),
-        }))
+        answered(message, |ok| {
+            let made = self.new_icb(device, message, true)?;
+            let gpu_resource_id = made.map_err(create_refused)?;
+            Ok(RgfxIcbState {
+                gpu_resource_id,
+                ..ok
+            })
+        })
     }
 
     /// The buffer of an `ICB_CREATE`, stored under its id; its `gpuResourceID`. `late` for one
@@ -1859,7 +1851,9 @@ mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::wire::{
-        RGFX_CMD_BUFFER_CREATE, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_WRITE, RgfxBufferCreate,
+        RGFX_CMD_BUFFER_CREATE, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_WRITE, RGFX_EVT_ICB_STATE,
+        RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RgfxBufferCreate,
+        RgfxMsgHeader,
     };
     use reims_vgpu_vulkan::core::platform::Handle;
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, Step};

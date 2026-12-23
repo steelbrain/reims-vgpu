@@ -126,9 +126,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
     RGFX_COMPUTE_PIPELINE_SUPPORT_ICB, RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH,
     RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
-    RGFX_EVT_PIPELINE_REFLECTION, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SIZE_AND_ALIGN,
-    RGFX_LINKED_BINARY_FUNCTIONS, RGFX_LINKED_FUNCTIONS, RGFX_LINKED_GROUP,
-    RGFX_LINKED_PRIVATE_FUNCTIONS, RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH,
+    RGFX_EVT_PIPELINE_REFLECTION, RGFX_EVT_SIZE_AND_ALIGN, RGFX_LINKED_BINARY_FUNCTIONS,
+    RGFX_LINKED_FUNCTIONS, RGFX_LINKED_GROUP, RGFX_LINKED_PRIVATE_FUNCTIONS,
+    RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH,
     RGFX_MESH_PIPELINE_OBJECT_TG_MULTIPLE_OF_EXEC_WIDTH, RGFX_PAGE_RUN_ZEROS,
     RGFX_PIPELINE_KIND_COMPUTE, RGFX_PIPELINE_KIND_MESH, RGFX_PIPELINE_KIND_RENDER,
     RGFX_PIPELINE_OK, RGFX_PIPELINE_REFLECT_KEYED, RGFX_PIPELINE_REFLECT_SUPPORT_ICB,
@@ -147,9 +147,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_YCBCR_MATRIX_ITU_R_601_4, RGFX_YCBCR_MATRIX_ITU_R_709_2, RGFX_YCBCR_MATRIX_ITU_R_2020,
     RGFX_YCBCR_MATRIX_NONE, RGFX_YCBCR_MATRIX_OTHER, RGFX_YCBCR_MATRIX_P3_D65,
     RGFX_YCBCR_MATRIX_SMPTE_240M_1995, RgfxBufferAtOffset, RgfxBufferCreate,
-    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled,
-    RgfxCbSubmitted, RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
-    RgfxEventSignalled, RgfxFunctionConstant, RgfxHeapCreate, RgfxHeapOverHostMemory,
+    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted,
+    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxEventSignalled,
+    RgfxFunctionConstant, RgfxHeapCreate, RgfxHeapOverHostMemory,
     RgfxHeapTextureSizeAndAlign, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
     RgfxMeshPipelineReflection, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
     RgfxObjectDestroy, RgfxPageRun, RgfxPipelineReflection, RgfxQueueCreate, RgfxQueueCreateFlags,
@@ -163,9 +163,7 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_video::core::device_memory::{DeviceMemory, MemoryLife};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
-use reims_vgpu_vulkan::core::platform::command::{
-    CommandBuffer as _, CommandQueue as _, WorkNames,
-};
+use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _, WorkNames};
 use reims_vgpu_vulkan::core::platform::device::{
     GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator,
 };
@@ -198,6 +196,7 @@ const HEAP_PAGE: u64 = 0x4000;
 pub(crate) const POOL_SPANS: u64 = 1 << 62;
 
 mod age_timer;
+pub(crate) mod answers;
 mod argument;
 mod blit;
 mod census;
@@ -265,6 +264,7 @@ pub use video::{
 };
 
 use age_timer::{AgeStop, AgeTimer};
+use answers::{answered, create_refused};
 pub(crate) use census::Census;
 pub(crate) use cmdbuf::Begun;
 pub(crate) use function_table::named_pipeline as function_table_pipeline;
@@ -571,40 +571,6 @@ impl Runs {
     }
 }
 
-/// A `SAMPLER_CREATE`'s answer (`SAMPLER_STATE`): the sampler made, handed to `keep` with the
-/// message's id, and its `gpuResourceID`, the id the platform numbers it by, which the guest's
-/// sampler answers and its argument buffers hold; [`RGFX_STATUS_REFUSED`] with 0 where the
-/// platform makes none, and [`RGFX_STATUS_INVALID_ARGUMENT`] for a short create. `None` for a
-/// message too short to carry its seqno, which no one can be answered by.
-fn sampler_answer<P: Platform>(
-    device: &P::Device,
-    message: &[u8],
-    keep: impl FnOnce(u64, P::SamplerState),
-) -> RaiseResult<Option<RgfxSamplerState>> {
-    let Some(header) = read::<RgfxMsgHeader>(message) else {
-        return Ok(None);
-    };
-    let answer = |status, gpu_resource_id| RgfxSamplerState {
-        header: RgfxMsgHeader::of(
-            RGFX_EVT_SAMPLER_STATE,
-            size_of::<RgfxSamplerState>(),
-            header.seqno,
-        ),
-        status,
-        reserved_14: 0,
-        gpu_resource_id,
-    };
-    Ok(Some(match new_sampler::<P>(device, message)? {
-        Ok((obj_id, sampler)) => {
-            let id = sampler.gpu_resource_id();
-            keep(obj_id, sampler);
-            answer(RGFX_STATUS_OK, id)
-        }
-        Err(DecodeError::Malformed) => answer(RGFX_STATUS_INVALID_ARGUMENT, 0),
-        Err(_) => answer(RGFX_STATUS_REFUSED, 0),
-    }))
-}
-
 /// The sampler a `SAMPLER_CREATE` describes, made on `device`, with the id it is stored under.
 fn new_sampler<P: Platform>(
     device: &P::Device,
@@ -776,6 +742,12 @@ impl<E> From<Raise> for Stop<E> {
 impl From<DecodeError> for Stop {
     fn from(error: DecodeError) -> Stop {
         Stop::Refused(error)
+    }
+}
+
+impl From<u32> for Stop<u32> {
+    fn from(status: u32) -> Self {
+        Stop::Refused(status)
     }
 }
 
@@ -5148,17 +5120,26 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.id_chunks.lock()[small].fill(Some(context));
     }
 
-    /// A `SAMPLER_CREATE`'s answer ([`sampler_answer`]), the sampler stored under the message's id
-    /// before it is answered, so a command buffer of its process, which names it only after the
-    /// answer, finds it. Its make holds no lock of the decoder's.
+    /// A `SAMPLER_CREATE`'s answer (`SAMPLER_STATE`), the sampler stored under the message's id
+    /// before it: its `gpuResourceID`, the id the platform numbers it by, which the guest's
+    /// sampler answers and its argument buffers hold; [`RGFX_STATUS_REFUSED`] with 0 where the
+    /// platform makes none, and [`RGFX_STATUS_INVALID_ARGUMENT`] for a short create. `None` for a
+    /// message too short to carry its seqno, which no one can be answered by.
     pub(crate) fn sampler_state(
         &self,
         device: &P::Device,
         message: &[u8],
     ) -> RaiseResult<Option<RgfxSamplerState>> {
         self.record_create(message);
-        sampler_answer::<P>(device, message, |obj_id, sampler| {
+        answered(message, |ok| {
+            let made = new_sampler::<P>(device, message)?;
+            let (obj_id, sampler) = made.map_err(create_refused)?;
+            let gpu_resource_id = sampler.gpu_resource_id();
             self.store(obj_id, Entry::of(ObjHandle::Sampler(sampler)));
+            Ok(RgfxSamplerState {
+                gpu_resource_id,
+                ..ok
+            })
         })
     }
 
@@ -9314,11 +9295,11 @@ mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::wire::{
-        RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_LIBRARY_BYTES_OFFSET, RGFX_RESOURCE_ID_CHUNKS,
-        RGFX_TEXTURE_CREATOR_IN_HEAP, RGFX_TEXTURE_CREATOR_PUBLIC, RGFX_TEXTURE_CREATOR_TILED,
-        RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA, RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION,
-        RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxTextureDidModifyDataCause,
-        RgfxTextureFromBufferCreator, RgfxTextureView,
+        RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_EVT_SAMPLER_STATE, RGFX_LIBRARY_BYTES_OFFSET,
+        RGFX_RESOURCE_ID_CHUNKS, RGFX_TEXTURE_CREATOR_IN_HEAP, RGFX_TEXTURE_CREATOR_PUBLIC,
+        RGFX_TEXTURE_CREATOR_TILED, RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA,
+        RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION, RgfxLibraryCreate, RgfxLibraryFromRegion,
+        RgfxTextureDidModifyDataCause, RgfxTextureFromBufferCreator, RgfxTextureView,
     };
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, Step};
     use zerocopy::IntoBytes;

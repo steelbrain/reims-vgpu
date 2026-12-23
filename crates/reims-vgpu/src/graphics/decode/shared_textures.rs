@@ -25,10 +25,9 @@
 use std::mem::size_of;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_EVT_SHARED_TEXTURE, RGFX_STATUS_INVALID_ARGUMENT,
-    RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RgfxMsgHeader, RgfxSharedTexture,
-    RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSharedTextureName,
-    RgfxSharedTextureUnname, RgfxTextureDescriptor,
+    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND,
+    RGFX_STATUS_OK, RgfxMsgHeader, RgfxSharedTexture, RgfxSharedTextureCreate,
+    RgfxSharedTextureImport, RgfxSharedTextureName, RgfxSharedTextureUnname, RgfxTextureDescriptor,
 };
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
@@ -36,10 +35,11 @@ use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::platform::values::NilCause;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
-use zerocopy::{FromZeros as _, IntoBytes as _};
+use zerocopy::IntoBytes as _;
 
 use super::names::Names;
 use super::view::own_swizzle;
+use super::answers::answered;
 use super::{DecodeError, Entry, GraphicsDecoder, Handled, ObjHandle, message_of, read};
 
 /// `MTLResourceStorageModePrivate`, in a texture's options.
@@ -368,41 +368,23 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         message: &[u8],
     ) -> RaiseResult<Option<RgfxSharedTexture>> {
-        let Some(header) = read::<RgfxMsgHeader>(message) else {
-            return Ok(None);
-        };
-        let answer = |status, desc| RgfxSharedTexture {
-            header: RgfxMsgHeader::of(
-                RGFX_EVT_SHARED_TEXTURE,
-                size_of::<RgfxSharedTexture>(),
-                header.seqno,
-            ),
-            status,
-            reserved_14: 0,
-            desc,
-        };
-        let none = RgfxTextureDescriptor::new_zeroed();
-        let Some(m) = read::<RgfxSharedTextureImport>(message) else {
-            return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT, none)));
-        };
-        if m.obj_id == 0
-            || !self.owned(m.obj_id)
-            || !self.holds_resource_id(m.obj_id, m.resource_id)
-        {
-            return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT, none)));
-        }
-        let Some((storage, desc)) = self.shared.shared_textures.named(m.name) else {
-            return Ok(Some(answer(RGFX_STATUS_NOT_FOUND, none)));
-        };
-        let Some(view) = view_over::<P>(&storage, &desc, m.resource_id)? else {
-            return Ok(Some(answer(RGFX_STATUS_NOT_FOUND, none)));
-        };
-        if !self.shared.shared_textures.imported(m.obj_id, m.name) {
-            return Ok(Some(answer(RGFX_STATUS_NOT_FOUND, none)));
-        }
-        self.record_create(message);
-        self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
-        Ok(Some(answer(RGFX_STATUS_OK, desc)))
+        answered(message, |ok| {
+            let m = read::<RgfxSharedTextureImport>(message).ok_or(RGFX_STATUS_INVALID_ARGUMENT)?;
+            if m.obj_id == 0
+                || !self.owned(m.obj_id)
+                || !self.holds_resource_id(m.obj_id, m.resource_id)
+            {
+                return Err(RGFX_STATUS_INVALID_ARGUMENT.into());
+            }
+            let (storage, desc) = self.shared.shared_textures.named(m.name).ok_or(RGFX_STATUS_NOT_FOUND)?;
+            let view = view_over::<P>(&storage, &desc, m.resource_id)?.ok_or(RGFX_STATUS_NOT_FOUND)?;
+            if !self.shared.shared_textures.imported(m.obj_id, m.name) {
+                return Err(RGFX_STATUS_NOT_FOUND.into());
+            }
+            self.record_create(message);
+            self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
+            Ok(RgfxSharedTexture { desc, ..ok })
+        })
     }
 
     /// A `SHARED_TEXTURE_UNNAME` from ring 0: the name's hold goes, and the storage with it where
@@ -421,7 +403,7 @@ mod tests {
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT,
         RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_CREATE,
-        RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxObjectDestroy, RgfxTextureCreate,
+        RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_SHARED_TEXTURE, RgfxObjectDestroy, RgfxTextureCreate,
     };
     use reims_vgpu_vulkan::core::platform::ObjId;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
