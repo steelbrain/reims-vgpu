@@ -56,7 +56,8 @@ use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::paravirt::status::{self, OsStatus};
 use reims_vgpu_video::paravirt::{
     Backend, BackendDecoder, BackendEncoder, Codec, Decoded, DecoderConfig, EncoderBackend,
-    EncoderConfig, LentSurface, OutputAlignment, Ready, SourceFrame, Stream, TileLimits, TileRegion,
+    EncoderConfig, LentSurface, OutputAlignment, Ready, SourceFrame, Stream, TileLimits,
+    TileRegion,
 };
 use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};

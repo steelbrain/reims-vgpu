@@ -53,6 +53,28 @@ impl LentSurface for Surface {
     }
 }
 
+/// A lent surface that notes, as the host lets go of it, how many encoders were dropped by then.
+#[derive(Debug)]
+struct Watching {
+    id: u64,
+    dropped: Arc<AtomicUsize>,
+    seen: Arc<Mutex<Vec<usize>>>,
+}
+
+impl LentSurface for Watching {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn letting_go(&self) {
+        self.seen.lock().push(self.dropped.load(Ordering::SeqCst));
+    }
+}
+
 /// How the fake encoder answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -1075,13 +1097,22 @@ fn three_frames_under_way_come_out_in_order_each_with_its_own_result() {
 fn an_invalidate_with_frames_under_way_ends_the_encoder_before_their_surfaces_go() {
     let guest = Guest::new(Mode::Hold, Ok(()));
     guest.started(64, 48);
+    let seen = Arc::<Mutex<Vec<usize>>>::default();
     for frame in 0..3 {
-        guest.frame(frame, 20 + frame as u64, None);
+        let surface = Watching {
+            id: 20 + frame as u64,
+            dropped: Arc::clone(&guest.dropped),
+            seen: Arc::clone(&seen),
+        };
+        guest.request(b"efrm", 100, vec![Arc::new(surface)], |m| {
+            m.s64(names::FRAME, frame);
+            m.time(names::PRESENTATION_TIME, time(frame, 30));
+        });
         guest.next_of(b"efrm");
     }
     guest.request(b"einv", 9, Vec::new(), |_| {});
     assert_eq!(guest.next_release(), vec![20, 21, 22]);
-    assert_eq!(guest.dropped.load(Ordering::SeqCst), 1, "before the `rels`");
+    assert_eq!(*seen.lock(), [1, 1, 1], "each let go of past the encoder");
     let (_, reply) = guest.next_of(b"einv");
     assert_eq!(status_of(&reply), Some(0));
 

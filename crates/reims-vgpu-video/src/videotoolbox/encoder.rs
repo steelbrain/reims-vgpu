@@ -39,10 +39,10 @@ use crate::codec::encode::{Codec as EncodeCodec, InputFormat, Profile, RateContr
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::{Bell, Runtime};
 use crate::core::sync::Mutex;
-use crate::paravirt::{EncoderConfig, Ready};
 use crate::paravirt::encoder::{
     auto_level_profile, colour_names, entropy_name, profile_level_name,
 };
+use crate::paravirt::{EncoderConfig, Ready};
 
 use super::decoder::Surface;
 use super::{
@@ -459,8 +459,9 @@ impl Encoder {
                 &raw mut session,
             )
         };
-        let made = checked("VTCompressionSessionCreate", status)
-            .and_then(|()| Cf::created(session).ok_or(VtError::new("VTCompressionSessionCreate", -1)));
+        let made = checked("VTCompressionSessionCreate", status).and_then(|()| {
+            Cf::created(session).ok_or(VtError::new("VTCompressionSessionCreate", -1))
+        });
         let session = match made {
             Ok(session) => session,
             Err(error) => {
@@ -552,7 +553,11 @@ impl Encoder {
     /// whether it is so.
     fn out_at_most(&self, most: usize, within: Duration) -> bool {
         let deadline = self.runtime.deadline_in(within);
-        let few = || self.pending.saturating_sub(self.shared.outputs.lock().len()) <= most;
+        let few = || {
+            self.pending
+                .saturating_sub(self.shared.outputs.lock().len())
+                <= most
+        };
         (self.shared.bell)
             .wait_until(&*self.runtime, deadline, || few().then_some(()))
             .is_some()

@@ -22,7 +22,7 @@ use reims_vgpu_graphics::wire::{
 };
 
 use reims_vgpu_video::codec::encode::{
-    Coded, Codec as EncodeCodec, EncoderSettings, InputFormat, Profile,
+    Codec as EncodeCodec, Coded, EncoderSettings, InputFormat, Profile,
 };
 use reims_vgpu_video::codec::h264::avcc;
 use reims_vgpu_video::codec::h264::nal::LengthPrefixed;
