@@ -2422,7 +2422,8 @@ pub fn start_after(
 /// [`start_after`] of a suspended VM ([`crate::suspend`]): its QEMU runs again on the command it ran
 /// on, loads the VM's state and lets the guest run on. A state that does not load is kept, and the
 /// QEMU, which never ran the guest, is ended. `headless` and `extras`, which are for a boot, are
-/// not taken: the VM comes back on the command it ran on, in the environment its settings give. `held` is let go of once the state is loaded.
+/// not taken: the VM comes back on the command it ran on, in the environment its settings give.
+/// `held` is let go of once the state is loaded.
 fn bring_back(
     vm: &Vm,
     host: Host,
@@ -2442,8 +2443,8 @@ fn bring_back(
     let saved = crate::suspend::open(vm)?;
     if !extras.is_none() || (headless && !saved.headless()) {
         bail!(
-            "{name} is suspended, and comes back on the command it ran on, without an --env its \
-             start was given: --headless, --extra-args and --env are for a boot: start it without them, or add --discard-suspended to boot it fresh, \
+            "{name} is suspended and comes back as it ran, so --headless, --extra-args and --env \
+             can't be given: start it without them, or add --discard-suspended to boot it fresh, \
              which loses what was unsaved in its open apps"
         );
     }
@@ -6005,6 +6006,37 @@ mod tests {
         stop(&f.vm, false, timeout, |_| {}).unwrap();
         assert_eq!(f.commands(), ["query-status", "quit"]);
         assert!(crate::suspend::saved(&f.vm));
+    }
+
+    /// A start of a suspended VM with an option that is for a boot is refused in one sentence, which
+    /// names both ways on, and the VM stays suspended.
+    #[test]
+    fn a_start_of_a_suspended_vm_takes_no_option_of_a_boot() {
+        let env = crate::testenv::Env::new("suspended-extras");
+        let vm = Vm {
+            dir: env.root.join("t"),
+            config: crate::vm::tests::x86_64_config(),
+        };
+        crate::suspend::tests::leave_suspended(&vm);
+        let linux = Host {
+            os: Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let extras = StartExtras {
+            args: vec!["-snapshot".into()],
+            ..StartExtras::default()
+        };
+        let e = start(&vm, linux, false, &extras, &mut |_| {}).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{} is suspended and comes back as it ran, so --headless, --extra-args and --env \
+                 can't be given: start it without them, or add --discard-suspended to boot it \
+                 fresh, which loses what was unsaved in its open apps",
+                vm.name()
+            )
+        );
+        assert!(crate::suspend::saved(&vm));
     }
 
     /// An audio backend the VM's QEMU was not built with is refused, naming those it has; where
