@@ -424,10 +424,11 @@ is its transport:
   option ROM, drive display 0 alone, and the other displays show black
   (docs/graphics-kext/design.md, "Multiple displays"). A window's pointer
   goes to its own display's console in that display's pixels, and every
-  window's keys reach the one keyboard. A VM has one `usb-tablet`, so a
-  position over display 1's window reaches the guest as the same position
-  over display 0's would; how the guest should place it (the design's X1)
-  is still open. With `displays=1` QEMU makes the same console, window,
+  window's keys reach the one keyboard. A VM has one `usb-tablet`, whose
+  position the guest scales over the display its cursor is on, so the device
+  first moves the cursor to the window's display with the event
+  `POINTER_OVER` (docs/graphics-kext/design.md, "The pointer across
+  displays"). With `displays=1` QEMU makes the same console, window,
   reads and callbacks as before.
 - Under `-display none` the library opens a window for each display, unless
   `REIMS_VGPU_WINDOW` is `0`. Each opens at its size of the `resolution`
@@ -631,19 +632,6 @@ is its transport:
 `CONFIG_REIMS_GRAPHICS` is set for every target when the library is found,
 whatever its accelerator, so `make qemu` on a Mac builds the device into
 `qemu-system-x86_64` too, where it runs under TCG.
-
-**Measured** on the M3 Max, under TCG on q35, paused (`-S`), when the region
-was 256 MiB:
-- headless (`REIMS_VGPU_WINDOW=0`), QMP's `query-pci` shows 1234:5247,
-  class 0x0380, BAR 0 4 KiB of 32-bit memory and BAR 2 256 MiB of 64-bit
-  prefetchable memory; `system_reset` and `quit` exit 0;
-- under the qtest accelerator, with the BARs programmed by hand, MAGIC reads
-  0x58464752, VERSION 1 and the region size 0x10000000; a GET_DISPLAYS
-  written into the submission ring and rung through DOORBELL's ioeventfd is
-  answered with DISPLAYS, one display of one mode, 1920 x 1080 at 60000
-  mHz; STATUS 0 empties the completion ring;
-- under `-display none`, the window opens and the library imports the
-  region for it with no refusal.
 
 **Measured** on an RTX 3090 (NVIDIA 620.70.06) under KVM, macOS 26.7.2 with
 the window open: the guest's `shutdown -h now` ended QEMU 11 s later with
@@ -2632,8 +2620,7 @@ whose `Cpuid1Data` is `0x00050654`:
   Accelerate's sgemm and dgemm run about a third faster than on
   Haswell-noTSX.
 
-**Unknown**: a boot on Skylake-Client-noTSX-IBRS itself, and a boot behind
-an OpenCore that leaves leaf 1 as it is.
+**Unknown**: a boot behind an OpenCore that leaves leaf 1 as it is.
 
 **Measured** 2026-12-03, a CPU without AVX2: the lab's x86-64 guests (their
 images' `Cpuid1Data` as above) under KVM on the Core i9-13900H. macOS
@@ -3209,7 +3196,7 @@ reached the menu in 40 s and listed the NVMe disk in Disk Utility (job
 Recovery came up at last, and without the disk, as reported, was not seen.
 reims-ctl made new VMs on SATA from that report until NVMe became the
 default again, with its drive without `discard=unmap` (below), which it kept
-until it took `discard-no-unref=on` beside it on Linux hosts (above).
+until it took `discard-no-unref=on` beside it (above).
 
 **Measured** on 2026-11-12, six cold boots of macOS 26.7.2 (25G332) on
 the Lexar NM620's host (above), three with the disk on NVMe and three on AHCI, in
@@ -3238,7 +3225,7 @@ disk"):
 reims-ctl and QEMU of `8bd7dbf2d`, six cold boots in two rounds of three
 arms in turn, each from a reflink clone of one disk, kept until the last
 boot ended (job m3-max-89317): AHCI; NVMe with `discard=unmap`; and NVMe
-without it, as reims-ctl gives it now. Waits as above, of 300 ms or more;
+without it, as reims-ctl gave it then. Waits as above, of 300 ms or more;
 each figure is per boot, the two rounds in order:
 - In the first 150 s, NVMe with `discard=unmap` had 3 waits (7.21 s in
   all, the longest 3.79 s) and 5 (6.09 s, the longest 1.77 s). AHCI had
@@ -3865,8 +3852,8 @@ its blocks there as the pool grows.
   at 00:05.0: 1920x1080, framebuffer 0x80400000, registers 0x50000000` and
   started its console there. The screendumps showed its log from the
   console's start to the kernel's entry, and the kernel's progress bar
-  beneath it, advancing; the guest has no driver for the device (our kexts
-  are x86-64), so that is all the display showed. The guest answered SSH
+  beneath it, advancing; the guest had none of our kexts, so that is all the
+  display showed. The guest answered SSH
   12 s after QEMU started, with System Integrity Protection enabled and
   `kern.bootargs` empty, and QEMU logged no `reims-vgpu: fatal` line. Once
   the second boot answered SSH, QEMU's `info pci` had BAR 0 at 0x50000000
@@ -4496,8 +4483,7 @@ and the error). After a refusal the thread runs as it would have.
 - **The device's library and our QEMU, built on the node**, in one potluck
   workspace that the boots then reuse (`--workspace`): `cargo xtask dist`
   (the library on Vulkan, `target/dist-vulkan`), then our QEMU at
-  `vendor/qemu`'s commit, `bc378624`, configured as above against that dist
-  tree but without `--enable-hvf`, for TCG: `--target-list=aarch64-softmmu
+  `vendor/qemu`'s commit, configured as above against that dist tree but without `--enable-hvf`, for TCG: `--target-list=aarch64-softmmu
   --enable-reims-vgpu --enable-gnutls --disable-docs --disable-bsd-user
   --disable-linux-user --disable-tools`, then `make qemu-system-aarch64`.
   The dispatch leaves out `vendor/qemu/roms/*` and
