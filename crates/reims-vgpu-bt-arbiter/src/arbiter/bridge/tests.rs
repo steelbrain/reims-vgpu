@@ -4,12 +4,14 @@ use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci;
 use crate::records::{LinkKey, Records};
 use crate::rig::{
-    Rig, about, answer_r, claimed, command, connection_complete, connection_request, disconnected,
-    event, key_reply, key_request, naming, negative, r_answered, replied,
+    Rig, about, answer_r, claimed, command, connection_complete, connection_request,
+    create_connection, disconnected, event, key_reply, key_request, naming, negative, r_answered,
+    replied, status,
 };
 #[cfg(unix)]
 use crate::runner::feed_random;
 use crate::virt::Caps;
+use reims_vgpu_wireless::bluetooth::sharing;
 
 /// The guest's identity: a static random address.
 const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
@@ -235,6 +237,23 @@ fn host_asked(a: &mut Arbiter, peer: [u8; 6], handle: u16) {
     host_link(a, peer, handle);
     a.input(End::Real, &key_request(peer));
     assert_eq!(drain(a, End::Host), vec![key_request(peer)]);
+}
+
+/// The guest's VM stops: its view resets, and no guest is attached.
+fn vm_off(a: &mut Arbiter) {
+    a.detach_guest();
+    answer_r(a);
+    assert!(a.guest_may_attach());
+}
+
+/// The VM starts again, its model naming the same identity, and its guest turns page scan on:
+/// it hears nothing but its own command's answer.
+fn vm_on(a: &mut Arbiter) {
+    a.attach_guest();
+    a.input(End::Guest, &sharing::hello(GUEST));
+    a.input(End::Guest, &command(0x0c1a, &[0x02]));
+    answer_r(a);
+    assert_eq!(drain(a, End::Guest), vec![r_answered(0x0c1a)]);
 }
 
 /// Only the guest's own create makes the bridge: on a link it accepted, its Negative Reply
@@ -849,4 +868,83 @@ fn a_gone_guests_peer_connects_to_the_host_that_paired_it_first() {
     link_ends(&mut a, 0x0043);
     a.input(End::Real, &request);
     assert_eq!(drain(&mut a, End::Host), vec![request]);
+}
+
+/// A device both sides paired, which went to the host while the VM was off, stays the host's as
+/// the VM starts again: the guest hears of no link to it, and its create toward it is answered
+/// ACL Connection Already Exists while the host has it. Once the host's link ended, the guest
+/// connects to it with the key it kept, with no new pairing and no new key; the device's next
+/// request then goes to the guest.
+#[test]
+fn a_device_of_both_that_the_host_took_connects_from_the_vm_again() {
+    let mut a = under_mgmt();
+    guest_keyed(&mut a, HEADSET, Some(HOST_KEY), 0x04);
+    vm_off(&mut a);
+    let request = connection_request(HEADSET);
+    a.input(End::Real, &request);
+    a.input(End::Host, &key_reply(HEADSET, HOST_KEY));
+    assert_eq!(drain(&mut a, End::Host).last(), Some(&request));
+    a.input(End::Host, &naming(0x0409, HEADSET, &[0x01]));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    host_asked(&mut a, HEADSET, 0x0043);
+    a.input(End::Host, &key_reply(HEADSET, HOST_KEY));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    a.input(End::Real, &authentication_complete(0, 0x0043));
+    drain(&mut a, End::Host);
+    vm_on(&mut a);
+    assert_eq!(a.owners.given(0x0043), Some(Stack::Host));
+    assert!(drain(&mut a, End::Host).is_empty(), "the host's link stays");
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    assert!(a.next_packet(End::Real).is_none());
+    let exists = status(0x0405, hci::ACL_EXISTS);
+    assert_eq!(drain(&mut a, End::Guest), vec![exists]);
+    link_ends(&mut a, 0x0043);
+    guest_link(&mut a, HEADSET, 0x0044);
+    authenticate(&mut a, 0x0044);
+    key_asked(&mut a, HEADSET, Some(GUEST_KEY));
+    a.input(End::Guest, &key_reply(HEADSET, GUEST_KEY));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    drain(&mut a, End::Guest);
+    let done = authentication_complete(0, 0x0044);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Guest), vec![done], "no new key");
+    link_ends(&mut a, 0x0044);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Guest), vec![request]);
+    assert!(drain(&mut a, End::Host).is_empty());
+}
+
+/// Where the host paired the VM's device anew while the VM was off, the key the guest kept is
+/// refused by the device once, which the guest hears, and the arbiter asks for nothing more.
+/// The guest then says it has no key, as a stack that pairs again does, and connects by the
+/// host's new pairing, hearing a stand-in for its key.
+#[test]
+fn a_device_the_host_paired_anew_connects_from_the_vm_after_one_refusal() {
+    let mut a = under_mgmt();
+    guest_keyed(&mut a, HEADSET, None, 0x04);
+    vm_off(&mut a);
+    host_link(&mut a, HEADSET, 0x0043);
+    a.input(End::Real, &key_notification(HEADSET, NEW_HOST_KEY, 0x05));
+    link_ends(&mut a, 0x0043);
+    vm_on(&mut a);
+    guest_link(&mut a, HEADSET, 0x0044);
+    authenticate(&mut a, 0x0044);
+    key_asked(&mut a, HEADSET, Some(NEW_HOST_KEY));
+    a.input(End::Guest, &key_reply(HEADSET, GUEST_KEY));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    drain(&mut a, End::Guest);
+    let refused = authentication_complete(0x06, 0x0044);
+    a.input(End::Real, &refused);
+    assert_eq!(drain(&mut a, End::Guest), vec![refused]);
+    assert!(a.next_packet(End::Real).is_none(), "nothing goes again");
+    authenticate(&mut a, 0x0044);
+    key_asked(&mut a, HEADSET, Some(NEW_HOST_KEY));
+    a.input(End::Guest, &negative(HEADSET));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, NEW_HOST_KEY)]);
+    drain(&mut a, End::Guest);
+    let done = authentication_complete(0, 0x0044);
+    a.input(End::Real, &done);
+    let given = key_notification(HEADSET, STAND_IN, 0x05);
+    assert_eq!(drain(&mut a, End::Guest), vec![given, done]);
 }
