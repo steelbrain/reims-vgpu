@@ -18482,6 +18482,45 @@ fn a_quiesce_whose_surface_copy_is_refused_is_refused() {
     device.unquiesce();
 }
 
+/// A quiesce whose copy of a cached surface the GPU does not end is refused 5 s after it was asked,
+/// with an error line, and leaves the device running: the host's main loop waits in it, so a copy
+/// waited for without a bound would hold the VM's window, its QMP socket and its end. The next
+/// quiesce, once the GPU goes on, copies it
+#[test]
+fn a_quiesce_whose_surface_copy_does_not_end_is_refused() {
+    let (device, platform, _ram) = written_cached_surface();
+    let world = platform.world();
+    let ends = world.auto_complete();
+    world.set_auto_complete(None);
+    let mark = platform.call_log().mark();
+    let (refused, lines) = with_error_lines(|| {
+        std::thread::scope(|scope| {
+            let quiesce = scope.spawn(|| kind(device.quiesce()));
+            let asked = eventually(|| copies_into_pages(&platform, mark) == 1);
+            std::thread::sleep(Duration::from_millis(50));
+            let waited = !quiesce.is_finished();
+            world.clock.advance(GPU_IDLE_WITHIN);
+            // Ends a quiesce with no bound, which the lines then tell.
+            let ended = eventually(|| quiesce.is_finished());
+            world.complete_all(CompleteOn::Caller);
+            let refused = quiesce.join().expect("the quiesce");
+            assert!(asked && waited && ended, "{asked} {waited} {ended}");
+            refused
+        })
+    });
+    assert_eq!(refused, Err(Error::HostResources));
+    assert!(!device.device.is_quiesced());
+    let said = "snapshot refused: the last GPU writes of 1 IOSurface(s) were not copied";
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with(said)).count(),
+        1,
+        "{lines:?}"
+    );
+    world.set_auto_complete(ends);
+    assert_eq!(device.quiesce(), Ok(()));
+    device.unquiesce();
+}
+
 /// A quiesce while the GPU's work does not end is refused before it asks for any copy of a cached
 /// surface, whose end it would wait for behind that work with no bound; the write is copied by
 /// the next quiesce, once the work has ended

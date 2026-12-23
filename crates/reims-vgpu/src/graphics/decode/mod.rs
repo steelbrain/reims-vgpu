@@ -169,7 +169,7 @@ use reims_vgpu_vulkan::core::platform::device::{
     GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator,
 };
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent};
-use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
+use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::{
     Buffer, ComputePipeline, ConstantLane, FunctionConstant, Heap, Library, RenderFunction,
     RenderPipeline, SamplerState, Texture as _,
@@ -4095,7 +4095,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Downloads every live device-cached IOSurface into the guest's memory, each ended before the
-    /// next. How many the platform refused: their pages may lack what the GPU wrote last.
+    /// next. How many the platform refused, or the GPU had not ended
+    /// [`super::GPU_IDLE_WITHIN`] after it was asked, past which no more are asked: their pages may
+    /// lack what the GPU wrote last. The host's main loop waits meanwhile, so a GPU that hangs in
+    /// one refuses the save.
     pub(crate) fn flush_all_surface_caches(&self, device: &P::Device) -> usize {
         use std::sync::atomic::AtomicUsize;
 
@@ -4103,7 +4106,8 @@ impl<P: Platform> GraphicsDecoder<P> {
 
         let blocks = self.surface_caches.attached_live_blocks();
         let refused = Arc::new(AtomicUsize::new(0));
-        for block in blocks {
+        let clock = self.shared.platform.clock();
+        for (at, &block) in blocks.iter().enumerate() {
             let pair = Arc::new((Mutex::new(false), Condvar::new()));
             let failed = Arc::clone(&refused);
             let p_done = Arc::clone(&pair);
@@ -4121,9 +4125,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                     p_fail.1.notify_all();
                 }),
             );
+            let until = clock.now_mono().saturating_add(super::GPU_IDLE_WITHIN);
             let mut done = pair.0.lock();
             while !*done {
-                pair.1.wait(&mut done);
+                let ended = clock.wait_until(&pair.1, &mut done, Deadline::Mono(until));
+                if ended.timed_out() && !*done {
+                    return refused.load(Ordering::Relaxed) + (blocks.len() - at);
+                }
             }
         }
         refused.load(Ordering::Relaxed)
