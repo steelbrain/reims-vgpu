@@ -3598,10 +3598,10 @@ struct Uploads {
 	} copy, app;
 	QueueTestUploadDevice *device = [QueueTestUploadDevice new];
 	RgfxTexture *texture = nil;
-	std::vector<uint8_t> texels = std::vector<uint8_t>(4 * 4 * 4, 0); // the host's texture
+	std::vector<uint8_t> texels; // the host's texture, 4 texels wide
 	std::map<uint64_t, uint64_t> buffers;                             // region offsets by id
 
-	Uploads()
+	explicit Uploads(NSUInteger height = 4) : texels(4 * 4 * height, 0)
 	{
 		control.setConsumerIdle(1);
 		for (Ring *r : {&copy, &app}) {
@@ -3626,7 +3626,7 @@ struct Uploads {
 		MTLTextureDescriptor *d =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
 		                                                       width:4
-		                                                      height:4
+		                                                      height:height
 		                                                   mipmapped:NO];
 		d.storageMode = MTLStorageModeShared;
 		texture = [RgfxTexture textureWithDescriptor:d
@@ -3651,6 +3651,7 @@ struct Uploads {
 		uint64_t seqno = 0, cb = 0;
 		bool order = false;
 		std::vector<std::pair<uint64_t, uint64_t>> named;
+		uint64_t rowsRead = 0; // by its copies out of the texture
 	};
 	Taken take(Ring &ring)
 	{
@@ -3699,10 +3700,16 @@ struct Uploads {
 			} else if (op.tag == RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER) {
 				RgfxBlitOpCopyTextureToBuffer c = {};
 				std::memcpy(&c, body, sizeof(c));
+				const uint64_t row = c.source_size_width * 4;
 				CHECK(buffers.count(c.destination_buffer_obj_id) == 1 &&
-				      c.destination_bytes_per_row == 16);
-				std::memcpy(mem.data() + buffers[c.destination_buffer_obj_id] + c.destination_offset,
-				            texels.data(), texels.size());
+				      c.destination_bytes_per_row == row);
+				CHECK((c.source_origin_y + c.source_size_height) * 16 <= texels.size());
+				for (uint64_t r = 0; r < c.source_size_height; r++)
+					std::memcpy(mem.data() + buffers[c.destination_buffer_obj_id] +
+					                c.destination_offset + r * row,
+					            texels.data() + (c.source_origin_y + r) * 16 + c.source_origin_x * 4,
+					            row);
+				out.rowsRead += c.source_size_height;
 			}
 			at += op.len;
 		}
@@ -3843,6 +3850,205 @@ void test_uploads_a_call_waits_for()
 	}
 }
 
+// A process that reads a texture of 256 rows back, whose host takes the copy queue's buffers on a
+// thread of its own as they come: how many rows each copy read.
+struct Reads : Uploads {
+	std::vector<uint64_t> copies;
+
+	Reads() : Uploads(256) { paint(1); }
+
+	// The GPU's bytes of the texture, told apart by `by`.
+	void paint(uint8_t by)
+	{
+		for (size_t i = 0; i < texels.size(); i++)
+			texels[i] = static_cast<uint8_t>(i / 16 * by + i % 16 + by);
+	}
+	// getBytes: of `width` texels of `rows` rows from (`x`, `y`): that it gives the GPU's bytes, and
+	// how many copies it made.
+	size_t read(uint64_t y, uint64_t rows = 1, uint64_t x = 0, uint64_t width = 4)
+	{
+		std::vector<uint8_t> out(rows * 20, 0xee);
+		std::atomic<bool> returned{false};
+		const size_t before = copies.size();
+		std::thread host([&] {
+			while (!returned.load()) {
+				if (copy.submit.consumed >= copy.submit.producer()) {
+					std::this_thread::yield();
+					continue;
+				}
+				const Taken t = take(copy);
+				copies.push_back(t.rowsRead);
+				complete(copy, t);
+			}
+		});
+		[texture getBytes:out.data()
+		      bytesPerRow:20
+		       fromRegion:MTLRegionMake2D(x, y, width, rows)
+		      mipmapLevel:0];
+		returned.store(true);
+		host.join();
+		for (uint64_t r = 0; r < rows; r++) {
+			CHECK(std::memcmp(out.data() + r * 20, texels.data() + (y + r) * 16 + x * 4,
+			                  width * 4) == 0);
+			for (uint64_t i = width * 4; i < 20; i++)
+				CHECK(out[r * 20 + i] == 0xee);
+		}
+		return copies.size() - before;
+	}
+	void finish(const Taken &t)
+	{
+		complete(app, t);
+		[app.queue replyReader]->pump();
+	}
+};
+
+// A picture read back a row at a time, as WebKit's readPixels reads one, takes a copy for the first
+// row and one for each run of rows read ahead, 16, 32, 64 and 128, down the picture and up it, with
+// the bytes of each row its own. Metal reads memory there: a copy a row stood a page for 100 ms and
+// more.
+void test_rows_read_in_turn_are_read_ahead()
+{
+	@autoreleasepool {
+		Reads down;
+		for (uint64_t y = 0; y < 256; y++)
+			down.read(y);
+		CHECK((down.copies == std::vector<uint64_t>{1, 16, 32, 64, 128, 15}));
+
+		Reads up;
+		for (uint64_t y = 256; y-- > 0;)
+			up.read(y);
+		CHECK((up.copies == std::vector<uint64_t>{1, 16, 32, 64, 128, 15}));
+
+		// In bands of several rows, the last a shorter one.
+		Reads bands;
+		for (uint64_t y = 0; y < 256; y += 6)
+			bands.read(y, std::min<uint64_t>(6, 256 - y));
+		CHECK((bands.copies == std::vector<uint64_t>{6, 96, 154}));
+	}
+}
+
+// A read that does not go on from the last one reads what it was asked: a pixel here and there, a
+// row again, the next row of other columns, and rows further on.
+void test_a_read_elsewhere_reads_what_it_is_asked()
+{
+	Reads r;
+	@autoreleasepool {
+		for (uint64_t y : {40, 7, 200, 9, 9, 100})
+			CHECK(r.read(y, 1, y % 4, 1) == 1);
+		CHECK(r.read(101, 1, 1, 1) == 1); // the next row, another column than 100's
+		CHECK(r.read(102) == 1);          // the next row, all its columns
+		CHECK(r.read(110, 2) == 1);       // further on
+		CHECK((r.copies == std::vector<uint64_t>{1, 1, 1, 1, 1, 1, 1, 1, 2}));
+	}
+}
+
+// The rows kept are the texture's as of each call. None outlive a commit of the process, whose
+// buffer may write the texture, though it is not done and the app has heard nothing; none are kept
+// while one runs, as the GPU's writes may be seen before its end, by a shared event's value or a
+// word in a Shared buffer; nor past a replaceRegion:. A run goes on from there as from its start.
+void test_rows_read_ahead_are_never_older_than_the_call()
+{
+	Reads r;
+	@autoreleasepool {
+		CHECK(r.read(0) == 1 && r.read(1) == 1 && r.read(2) == 0);
+		CHECK(r.copies.back() == 16);
+
+		// Committed, and what it writes seen before its end.
+		const Uploads::Taken running = r.commit();
+		r.paint(3);
+		CHECK(r.read(3) == 1 && r.copies.back() == 1);
+		r.paint(5);
+		CHECK(r.read(4) == 1 && r.copies.back() == 1);
+		r.paint(7);
+		CHECK(r.read(5) == 1 && r.copies.back() == 1);
+		// Done: the next reads ahead again.
+		r.finish(running);
+		CHECK(r.read(6) == 1 && r.copies.back() == 16);
+		CHECK(r.read(7) == 0);
+
+		// Committed and done between two reads.
+		const Uploads::Taken between = r.commit();
+		r.paint(9);
+		r.finish(between);
+		CHECK(r.read(8) == 1 && r.copies.back() == 1);
+		CHECK(r.read(9) == 1 && r.copies.back() == 16);
+
+		// The CPU's write, a copy of its own on the copy queue.
+		const std::vector<uint8_t> row = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+		std::thread host([&] {
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			while (!r.copy.submit.next(&h, &bytes))
+				std::this_thread::yield();
+			RgfxCommandBuffer head = {};
+			std::memcpy(&head, bytes.data(), sizeof(head));
+			Uploads::Taken t;
+			t.seqno = h.seqno;
+			t.cb = head.cb_obj_id;
+			std::copy(row.begin(), row.end(), r.texels.begin() + 10 * 16);
+			r.complete(r.copy, t);
+		});
+		[r.texture replaceRegion:MTLRegionMake2D(0, 10, 4, 1)
+		             mipmapLevel:0
+		               withBytes:row.data()
+		             bytesPerRow:16];
+		host.join();
+		[r.copy.queue replyReader]->pump();
+		CHECK(r.read(10) == 1 && r.copies.back() == 1);
+	}
+}
+
+// What the texture's reads ahead rest on, in turns no thread's timing decides: a write told of
+// (a Managed texture's replaceRegion:, which commits nothing) lets the rows go, a read the device
+// fails keeps none, and a call while another thread's reads is told to read for itself.
+void test_the_read_ahead_s_own_rules()
+{
+	RgfxReadAhead ahead;
+	uint8_t gpu = 1;
+	int reads = 0;
+	bool works = true;
+	auto read = [&](const RgfxReadAhead::Rows &rows, uint8_t *to) {
+		reads++;
+		std::memset(to, gpu, rows.rows * rows.rowBytes);
+		return works;
+	};
+	auto row = [](uint64_t y) { return RgfxReadAhead::Rows{7, 0, 0, 0, 0, 4, y, 1}; };
+	uint8_t out[4] = {};
+	auto take = [&](uint64_t y) { return ahead.take(row(y), 1000, out, 4, read); };
+	CHECK(!take(0) && take(1) && take(2) && reads == 1 && out[3] == 1);
+	gpu = 2;
+	ahead.wrote();
+	CHECK(!take(3) && take(4) && reads == 2 && out[0] == 2);
+
+	works = false;
+	ahead.wrote();
+	CHECK(!take(5) && !take(6) && reads == 3);
+	works = true;
+	CHECK(take(7) && reads == 4);
+
+	auto held = [&](const RgfxReadAhead::Rows &rows, uint8_t *to) {
+		std::thread([&] { CHECK(!take(9)); }).join();
+		return read(rows, to);
+	};
+	ahead.wrote();
+	CHECK(!take(8));
+	CHECK(ahead.take(row(9), 1000, out, 4, held) && reads == 5);
+
+	// No more than kMostBytes at once, and none where the call asks as much itself.
+	const uint64_t wide = RgfxReadAhead::kMostBytes / 20;
+	uint64_t most = 0;
+	auto measure = [&](const RgfxReadAhead::Rows &rows, uint8_t *) {
+		most = std::max(most, rows.rows * rows.rowBytes);
+		return true;
+	};
+	std::vector<uint8_t> image(RgfxReadAhead::kMostBytes);
+	for (uint64_t y = 0; y < 100; y++)
+		(void)ahead.take({8, 0, 0, 0, 0, wide, y, 1}, 100, image.data(), wide, measure);
+	CHECK(most > 0 && most <= RgfxReadAhead::kMostBytes);
+	for (uint64_t y = 0; y < 100; y += 20)
+		CHECK(!ahead.take({9, 0, 0, 0, 0, wide, y, 20}, 100, image.data(), wide, measure));
+}
+
 } // namespace
 
 void rgfxQueueTests(const char *self)
@@ -3851,6 +4057,10 @@ void rgfxQueueTests(const char *self)
 	test_an_upload_is_waited_for_by_the_buffers_after_it();
 	test_get_bytes_after_an_upload_reads_it();
 	test_uploads_a_call_waits_for();
+	test_rows_read_in_turn_are_read_ahead();
+	test_a_read_elsewhere_reads_what_it_is_asked();
+	test_rows_read_ahead_are_never_older_than_the_call();
+	test_the_read_ahead_s_own_rules();
 	test_an_apps_locks_hold_nothing_of_the_bundle();
 	test_encoder_keeps_its_buffer_until_it_ends();
 	test_encoder_spi_members();

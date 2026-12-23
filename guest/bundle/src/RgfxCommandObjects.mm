@@ -892,6 +892,10 @@ constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 - (uint32_t)rgfxHeldBuffers;
 - (void)rgfxNoteHeld;
 - (void)rgfxNoteHeldGone;
+/// A buffer of the queue that may write a texture is committed, and is done, which the rows the
+/// device's getBytes: calls read ahead are told of (RgfxReadAhead.hpp).
+- (void)rgfxNoteCommitted;
+- (void)rgfxNoteDone;
 /// Where the queue's buffers whose writes do not retire at the take write their copies back and
 /// retire, one at a time in the ring's order (rgfxHostDone:): a serial queue of the queue's own,
 /// made with its first such buffer, which runs no handler.
@@ -1225,6 +1229,18 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_heldBuffers.fetch_sub(1, std::memory_order_acq_rel);
 	if (_textureUploads != nullptr)
 		_textureUploads->heldGone();
+}
+
+- (void)rgfxNoteCommitted
+{
+	if (_textureUploads != nullptr)
+		_textureUploads->readAhead().committed();
+}
+
+- (void)rgfxNoteDone
+{
+	if (_textureUploads != nullptr)
+		_textureUploads->readAhead().done();
 }
 
 - (dispatch_queue_t)rgfxWriteBackQueue
@@ -2237,6 +2253,8 @@ enum RgfxStage : unsigned {
 	bool _uploadsFailed;
 	// It is an upload into a texture that no call waits for (rgfxCommitUpload:).
 	bool _isUpload;
+	// It is a getBytes:'s copy (rgfxNoteCpuRead).
+	bool _isCpuRead;
 	// It failed here, on no ring (rgfxFailUnposted:): the host ran none of it.
 	bool _failedUnposted;
 	// Its message had no region block, or lay behind an object or a write the kext never took, so
@@ -2558,6 +2576,11 @@ enum RgfxStage : unsigned {
 		uploads.posted([_queue rgfxObjId], _seqno);
 }
 
+- (void)rgfxNoteCpuRead
+{
+	_isCpuRead = true;
+}
+
 - (void)commitAndHold
 {
 	[self commit];
@@ -2592,6 +2615,11 @@ enum RgfxStage : unsigned {
 			                         @"commit command buffer with uncommitted encoder");
 		_committed = YES;
 	}
+	// The rows a getBytes: read ahead are no longer the texture's, as this buffer may write it
+	// (RgfxReadAhead.hpp): told once, before the host can see the buffer, and again at its end
+	// (rgfxHostDone:).
+	if (!_isCpuRead)
+		[_queue rgfxNoteCommitted];
 	// Not enqueued before, it is now, behind every buffer enqueued before it.
 	[_queue rgfxEnqueue:self];
 	_kernelStart.store(rgfxHostTime());
@@ -3224,6 +3252,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// Failed at the device's stop (RgfxReplyReader::stop), or taken as it stopped.
 	if (_reader != nullptr && _reader->stopped())
 		[self rgfxLetRegionWorkGo];
+	if (!_isCpuRead)
+		[_queue rgfxNoteDone];
 	[self rgfxNoteStage:kRgfxStageCompletionInterrupt];
 	[self rgfxNoteStage:kRgfxStageKernelComplete];
 	[self rgfxReachSubmitted];

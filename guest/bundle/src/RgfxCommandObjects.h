@@ -238,6 +238,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)rgfxCommitUpload:(RgfxTextureUploads &)uploads;
 #endif
 
+/// Says, before the commit, that the buffer is the copy a getBytes: makes, which writes no
+/// texture: the rows read ahead outlive it (RgfxReadAhead.hpp).
+- (void)rgfxNoteCpuRead;
+
 /// The error options the buffer's descriptor asked for (errorOptions answers them).
 - (void)rgfxSetErrorOptions:(MTLCommandBufferErrorOption)options;
 

@@ -303,10 +303,13 @@ std::shared_ptr<RgfxTextureUploads> rgfxTextureUploads(id<MTLDevice> device)
 	return [(id<RgfxTextureUploading>)device textureUploads];
 }
 
-// Commits `cb`, a copy on `device`'s copy queue, and waits for it: whether the device made it.
-bool rgfxMakeCopy(id<MTLDevice> device, id<MTLCommandBuffer> cb)
+// Commits `cb`, a copy on `device`'s copy queue, out of a texture where `reads`, else into one, and
+// waits for it: whether the device made it.
+bool rgfxMakeCopy(id<MTLDevice> device, id<MTLCommandBuffer> cb, bool reads)
 {
 	if (std::shared_ptr<RgfxTextureUploads> uploads = rgfxTextureUploads(device)) {
+		if (reads)
+			[(RgfxCmdBuffer *)cb rgfxNoteCpuRead];
 		std::lock_guard<std::mutex> hold(uploads->commits());
 		[cb commit];
 	} else {
@@ -2440,6 +2443,9 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	                             bytes:pixelBytes
 	                       bytesPerRow:bytesPerRow
 	                     bytesPerImage:bytesPerImage]) {
+		// The rows a getBytes: read ahead are older than these (RgfxReadAhead.hpp).
+		if (std::shared_ptr<RgfxTextureUploads> uploads = rgfxTextureUploads(self.device))
+			uploads->readAhead().wrote();
 		return;
 	}
 	switch (self.storageMode) {
@@ -2568,7 +2574,8 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 // Private and Memoryless textures give the CPU no access. One made over a buffer is copied in
 // the buffer's bytes, where its rows lie; any other (a Shared texture, or a Managed one with no
 // CPU copy) is copied through a staging buffer of the region's rows, by a blit. A read waits for
-// it, so the bytes are the GPU's; a write's is waited for by the command buffers after it
+// it, so the bytes are the GPU's, and one that goes on where the last ended reads the rows after
+// it too, for the calls that ask them next (RgfxReadAhead.hpp); a write's is waited for by the command buffers after it
 // (rgfxUploadRegion:), so the GPU's later work sees what was written.
 //
 // The bytes of a texture over a buffer past the buffer's length are copied so too: the host's
@@ -2687,7 +2694,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 						      destinationOrigin:piece.origin];
 					}
 					[blit endEncoding];
-					if (!rgfxMakeCopy((id<MTLDevice>)device, cb))
+					if (!rgfxMakeCopy((id<MTLDevice>)device, cb, toBytes))
 						return kBlitFailed;
 					if (toBytes) {
 						for (uint64_t r = 0; r < n; r++)
@@ -2855,7 +2862,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		      destinationOrigin:region.origin];
 	}
 	[blit endEncoding];
-	if (!rgfxMakeCopy(device, cb)) {
+	if (!rgfxMakeCopy(device, cb, toBytes)) {
 		static std::atomic<bool> logged{false};
 		rgfxNoteCopyRefused(logged, @"the device failed a CPU copy's blit", self);
 		return NO;
@@ -2864,6 +2871,46 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		rgfxCopyRows(shape, caller, bytesPerRow, imageBytes, staged, shape.rowBytes, stageImage);
 	}
 	return YES;
+}
+
+// Reads `region` (of shape `shape`) of `level`, `height` rows high, and `slice` into the caller's
+// `caller`, rows `bytesPerRow` apart, from the rows an earlier call read ahead, or with those after
+// it where it goes on from the last read (RgfxReadAhead.hpp). NO, with nothing copied, where the
+// call reads what it was asked alone. Not a texture over a buffer or in a heap: the CPU may write
+// their bytes through another resource, with no call that says so. Nor a region of several images,
+// nor a format whose blocks are several rows high.
+- (BOOL)rgfxTakeRows:(MTLRegion)region
+         mipmapLevel:(NSUInteger)level
+               slice:(NSUInteger)slice
+               shape:(RgfxCopyShape)shape
+               bytes:(uint8_t *)caller
+         bytesPerRow:(uint64_t)bytesPerRow
+              height:(uint64_t)height
+{
+	if (_buffer != nil || self.heap != nil || shape.images != 1 || shape.rows != region.size.height)
+		return NO;
+	std::shared_ptr<RgfxTextureUploads> uploads = rgfxTextureUploads(self.device);
+	if (uploads == nullptr)
+		return NO;
+	const RgfxReadAhead::Rows asked = {[self rgfxObjId], level,          slice,
+	                                   region.origin.z,  region.origin.x, shape.rowBytes,
+	                                   region.origin.y,  shape.rows};
+	auto read = [&](const RgfxReadAhead::Rows &more, uint8_t *to) -> bool {
+		MTLRegion rows = region;
+		rows.origin.y = more.y;
+		rows.size.height = more.rows;
+		RgfxCopyShape all = shape;
+		all.rows = more.rows;
+		return [self rgfxCopyRegionByBlit:rows
+		                      mipmapLevel:level
+		                            slice:slice
+		                            shape:all
+		                            bytes:to
+		                      bytesPerRow:all.rowBytes
+		                       imageBytes:all.rowBytes * all.rows
+		                          toBytes:YES];
+	};
+	return uploads->readAhead().take(asked, height, caller, bytesPerRow, read);
 }
 
 // Copies `region` of `level` and `slice` between the texture and the caller's `bytes`, rows
@@ -3013,6 +3060,14 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		return;
 	}
 
+	if (toBytes && [self rgfxTakeRows:region
+	                      mipmapLevel:level
+	                            slice:slice
+	                            shape:shape
+	                            bytes:caller
+	                      bytesPerRow:bytesPerRow
+	                           height:height])
+		return;
 	(void)[self rgfxCopyRegionByBlit:region
 	                     mipmapLevel:level
 	                           slice:slice

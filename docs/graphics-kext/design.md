@@ -6314,6 +6314,19 @@ a texture's a Shared buffer of the slabs where the device takes
   and not at each use, and a GPU write is copied back only where a synchronize
   asks. Its `getBytes:` reads the GPU's copy on the device, and its
   `virtualAddress` answers NULL, as a mipmapped one's do.
+  - Such a read is a blit the call waits for, 0.4 to 1.1 ms on an integrated
+    GPU's host, and WebKit's `readPixels` reads a picture a row a call. So a
+    `getBytes:` of the rows next to the last call's, up or down, of the same
+    texture and columns, reads 16 times as many, then 32, 64 and so on up to
+    1 MiB, and the calls after it are answered from those: 256 rows take 6
+    round trips. The rows kept are never older than what Metal would read. They
+    are kept only from a read at which none of the process's command buffers was
+    committed and unfinished, and go at the next commit and at a
+    `replaceRegion:`, so no GPU write can come between that the app may learn of
+    without the bundle, by a shared event's value or a word in a Shared buffer.
+    A texture over a buffer or in a heap, whose bytes another resource may
+    share, is read as asked, as is every read elsewhere, one pixel's among them
+    (`RgfxReadAhead.hpp`).
   - The guest predicts nothing. The first `getBytes:` or `virtualAddress` of a
     texture that could lie over its copy (a one-level 2D array among them, which
     is two copies) posts what its control

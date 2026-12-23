@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <mutex>
 
+#include "RgfxReadAhead.hpp"
 #include "reims_graphics_wire.h"
 
 class RgfxTextureUploads {
@@ -91,6 +92,9 @@ public:
 	void held() { m_held.fetch_add(1, std::memory_order_seq_cst); }
 	void heldGone() { m_held.fetch_sub(1, std::memory_order_seq_cst); }
 
+	// The rows getBytes: reads ahead of the calls after it, which every queue tells of its commits.
+	RgfxReadAhead &readAhead() { return m_readAhead; }
+
 private:
 	std::mutex m_commits;
 	std::atomic<uint64_t> m_queue{0};
@@ -98,6 +102,7 @@ private:
 	std::atomic<uint64_t> m_bytes{0};
 	std::atomic<uint32_t> m_inFlight{0};
 	std::atomic<uint32_t> m_held{0};
+	RgfxReadAhead m_readAhead;
 };
 
 #endif // RGFX_TEXTURE_UPLOADS_HPP_
