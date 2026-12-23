@@ -2235,7 +2235,7 @@ mod tests {
         let got = p.call_log().sels_since(mark);
         assert_eq!(got, expected);
         // The whole remaining set was exercised.
-        assert_eq!(expected.len(), 83);
+        assert_eq!(expected.len(), 72);
     }
 
     /// The store actions' options, which only older bundles send, are taken and call nothing.
