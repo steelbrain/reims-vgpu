@@ -230,14 +230,21 @@ fn zenity(program: &OsStr, window: u64) -> Option<Answer> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     // The question ends with this process, killed or crashed: left up, it would keep the VM's
-    // systemd scope, which the next start waits on and then takes for a QEMU that still runs. The
-    // signal comes as this thread ends, which waits for the question below.
-    // SAFETY: the closure runs in the child between its fork and its exec, and calls only prctl,
-    // which is async-signal-safe; its error allocates nothing.
+    // systemd scope, which the next start waits on and then takes for a QEMU that still runs.
+    // Linux sends the signal as the thread that started zenity ends, not the process: that is this
+    // one, which reaps zenity below before it returns, so only the process's end comes first.
+    let parent = libc::pid_t::try_from(std::process::id()).unwrap_or(0);
+    let signal = libc::c_ulong::from(libc::SIGTERM.unsigned_abs());
+    // SAFETY: the closure runs in the child between its fork and its exec, and calls only prctl
+    // and getppid, which are async-signal-safe; its errors allocate nothing.
     unsafe {
-        question.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+        question.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, signal) != 0 {
                 return Err(std::io::Error::last_os_error());
+            }
+            // The process ended before the signal was asked for, so it never comes.
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
             }
             Ok(())
         });
@@ -529,6 +536,34 @@ mod tests {
         );
         assert_eq!(answer, None, "zenity ended by a signal");
         assert!(DIALOGS.lock().done(9), "the display ended it");
+    }
+
+    /// zenity's question stays up until it is answered once the thread that opened it is gone: it
+    /// ends with the question thread, which waits for it, and no other. The stand-in for zenity
+    /// waits to be let answer until well after that thread's end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_question_outlives_the_thread_that_opened_it() {
+        use std::time::Duration;
+
+        let _serial = SERIAL.lock();
+        let patient = FakeZenity::new(
+            "patient",
+            "while [ ! -e \"${0%/*}/answer\" ]; do sleep 0.05; done; echo 'Turn Off'",
+        );
+        let program = patient.program();
+        DIALOGS.lock().opened(12);
+        let opener = std::thread::spawn(move || {
+            let asked = std::thread::spawn(move || zenity(program.as_os_str(), 12));
+            shown_end(12);
+            asked
+        });
+        let asked = opener.join().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!asked.is_finished(), "the question stays");
+        std::fs::write(patient.dir.join("answer"), "").unwrap();
+        assert_eq!(asked.join().unwrap(), Some(Answer::TurnOff));
+        assert!(!DIALOGS.lock().done(12));
     }
 
     /// zenity's question ends with the process that asked it, killed with the question up. That

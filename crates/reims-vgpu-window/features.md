@@ -1503,6 +1503,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::sdl::an_answer_is_turn_off_only_by_its_button`,
   `test: native::sdl_thread::dialog::the_display_s_end_ends_its_question_s_zenity`,
   `test: native::sdl_thread::dialog::a_question_ends_with_the_process_that_asked_it`,
+  `test: native::sdl_thread::dialog::a_question_outlives_the_thread_that_opened_it`,
   `test: native::sdl_thread::dialog::the_display_s_end_ends_its_dialog_shown_or_not`,
   `test: native::sdl_thread::dialog::zenity_asks_with_sdl_s_arguments_and_its_stdout_answers`,
   `test: native::sdl_thread::dialog::zenity_s_answer_is_turn_off_only_by_its_button`,
