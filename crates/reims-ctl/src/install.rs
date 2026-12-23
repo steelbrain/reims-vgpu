@@ -1635,7 +1635,10 @@ mod tests {
         let functions =
             ["shown", "letters_fit", "checkout_refused"].map(|n| script_function(&text, n));
         let builds = text.find("\nBUILDS=\"$CACHE\"\n").unwrap();
-        let builds = &text[builds..text.find("\nif [[ $SKIP_QEMU == 0 ]]; then\n  say").unwrap()];
+        let builds = &text[builds
+            ..text
+                .find("\nif [[ $SKIP_QEMU == 0 ]]; then\n  say")
+                .unwrap()];
         // PowerShell's answer for the code page 1252.
         let page = "powershell.exe() { [[ $FOLDER != *Ł* && $FOLDER != *太* ]]; }";
         let run = |windows: &str, user: &str| {
@@ -1667,8 +1670,13 @@ mod tests {
         }
         // A space moves QEMU's build alone, as before.
         let user = "First Last";
-        assert_eq!(run("1", user), format!("refused\n{}|{target}\n", cache(user)));
-        let used = text.matches("CARGO_TARGET_DIR=\"$BUILDS/ctl-target\" cargo install").count();
+        assert_eq!(
+            run("1", user),
+            format!("refused\n{}|{target}\n", cache(user))
+        );
+        let used = text
+            .matches("CARGO_TARGET_DIR=\"$BUILDS/ctl-target\" cargo install")
+            .count();
         assert_eq!(used, 2, "reims-ctl and reims-restore");
         assert!(text.contains("|| export CARGO_TARGET_DIR=\"$(cygpath -w \"$BUILDS\")\"\n"));
     }
