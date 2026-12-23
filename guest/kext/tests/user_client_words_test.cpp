@@ -330,6 +330,7 @@ static void features()
 		kRgfxKextFeatureSharedEventTokens,
 		uint64_t(1) << 27, // not used
 		kRgfxKextFeatureManagedPlace,
+		kRgfxKextFeaturePipelineAwait,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
 		CHECK(bits[i] == uint64_t(1) << i);

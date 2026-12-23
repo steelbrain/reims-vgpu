@@ -5409,9 +5409,8 @@ with the guest's processes.
 
 An open await holds no thread on either side, however many an app has. The
 bundle posts it with Submit's `kRgfxSubmitDeferred` flag, and the kext keeps a
-slot for its answer as for a known create's (below), none of the 32 create
-waiters the whole guest shares, so one app's awaits hold up no other process's
-creates. The process keeps at most 16 open, and the rest go in their order as
+slot for its answer as for a known create's (below), none of the waiters the
+whole guest shares, so one app's awaits hold up no other process's creates. The process keeps at most 16 open, and the rest go in their order as
 answers come. While any is open, one thread of the process sleeps in the kext
 until any of its deferred posts is answered (`TakeAnswers` with
 `kRgfxTakeAnyAnswer`), whichever thread then takes the answer
