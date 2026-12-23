@@ -231,7 +231,7 @@ bool ReimsGraphics::startMobile()
 	mobileSwapInfoKept.head = 0;
 	mobileSwapInfoKept.tail = 0;
 	mobileCursor = RgfxMobileCursor();
-	mobileListChanged = false;
+	mobileChange.reset();
 	mobileHotPlugged = false;
 	mobileTimingId = 0;
 	// The ICC pairs, held from nothing at each start, with the release's numbering of the blocks
@@ -286,7 +286,8 @@ bool ReimsGraphics::startMobile()
 void ReimsGraphics::stopMobile()
 {
 	// No change of the display's is taken from here: one under way ends first, and one the
-	// device's work loop asks for until quiesce finds the framebuffer stopped (mobileDisplayChanged).
+	// device's work loop asked for meanwhile finds the framebuffer stopped (mobileDisplayChanged).
+	mobileChange.stopped();
 	if (mobileChangeCall)
 		thread_call_cancel_wait(mobileChangeCall);
 	removeProperty("CursorPlane");

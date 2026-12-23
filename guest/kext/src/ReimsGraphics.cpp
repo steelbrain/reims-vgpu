@@ -1276,14 +1276,12 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// On arm64 a list that changed the modes is republished, off this work loop, and the
 		// processes told (republishMobileDisplay): display 0's, and each head's while it is in the
 		// table, which its stop takes it out of before it waits for its call (stopHead).
-		if (__atomic_exchange_n(&mobileListChanged, false, __ATOMIC_RELAXED) && mobileChangeCall &&
-		    hasStarted())
+		if (mobileChange.refreshed() && mobileChangeCall)
 			thread_call_enter(mobileChangeCall);
 		IOSimpleLockLock(interruptLock);
 		for (UInt32 i = 1; i < RGFX_DISPLAYS_MAX; i++) {
 			ReimsGraphics *head = heads[i];
-			if (head && __atomic_exchange_n(&head->mobileListChanged, false, __ATOMIC_RELAXED) &&
-			    head->mobileChangeCall && head->hasStarted())
+			if (head && head->mobileChange.refreshed() && head->mobileChangeCall)
 				thread_call_enter(head->mobileChangeCall);
 		}
 		IOSimpleLockUnlock(interruptLock);
@@ -1797,7 +1795,7 @@ void ReimsGraphics::takeListing(const RgfxListedDisplay *listed, UInt32 n,
 	if (changed)
 		modeConfig.listChanged();
 #if defined(__arm64e__)
-	mobileListChanged = changed;
+	mobileChange.listed(changed);
 #endif
 }
 
@@ -2504,6 +2502,11 @@ bool ReimsGraphics::start(IOService *provider)
 	// can register the framebuffer and WindowServer open it before it returns.
 	__atomic_store_n(&started, true, __ATOMIC_RELEASE);
 	if (super::start(provider)) {
+#if defined(__arm64e__)
+		// A change of the modes since startMobile published them.
+		if (mobileChange.started())
+			thread_call_enter(mobileChangeCall);
+#endif
 		// The other displays' framebuffers, registered after this one.
 		startHeads();
 #if defined(__arm64e__)
@@ -2951,8 +2954,14 @@ bool ReimsGraphics::startHead(IOService *provider)
 	}
 #endif
 	__atomic_store_n(&started, true, __ATOMIC_RELEASE);
-	if (super::start(provider))
+	if (super::start(provider)) {
+#if defined(__arm64e__)
+		// As display 0's start.
+		if (mobileChange.started())
+			thread_call_enter(mobileChangeCall);
+#endif
 		return true;
+	}
 	__atomic_store_n(&started, false, __ATOMIC_RELEASE);
 #if defined(__arm64e__)
 	stopMobile();

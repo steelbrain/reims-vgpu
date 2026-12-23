@@ -54,6 +54,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxLegacySwapLayout.hpp"
 #include "RgfxMobileCursor.hpp"
 #include "RgfxMobileICC.hpp"
+#include "RgfxModesChange.hpp"
 #include "RgfxRegisterHold.hpp"
 #include "RgfxSwapRate.hpp"
 #endif
@@ -1059,9 +1060,9 @@ private:
 	void postMobileCursorColor();
 	RgfxMobileCursor mobileCursor;
 	// A change of the device's modes for the display (parseDisplays), taken to the processes as
-	// the paravirtual display takes its host's (mobileDisplayChanged): set where the last list
-	// taken changed them, read and cleared at a refresh's answer, the device's work loop's alone.
-	bool mobileListChanged;
+	// the paravirtual display takes its host's (mobileDisplayChanged): owed from the list that
+	// brought it until a refresh's answer, or the end of the class's start, takes it.
+	RgfxModesChange mobileChange;
 	// The thread call that republishes the display and tells the processes, off the device's work
 	// loop, whose answers its mode set waits for: made in startMobile, waited for in stopMobile,
 	// and let go once the work loop can ask for it no more (freeMobileChanges).
