@@ -1608,9 +1608,13 @@ fn private_dir(d: &Path) -> Result<()> {
 /// new image's with what the kexts left in the guest; warnings are returned, for a start that
 /// still runs. A renewal refused where it would lose the old image
 /// ([`crate::opencore::KeepsImage`]) is warned of with what to move, and no word of
-/// update-opencore, which makes the image new keeping no old one.
+/// update-opencore, which makes the image new keeping no old one. Nothing is done to a VM another
+/// command holds ([`crate::hold`]), which a start's own hold ([`hold_to_start`]) says first.
 pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let mut w = Vec::new();
+    let Ok(_held) = crate::hold::of(vm, STARTING) else {
+        return w;
+    };
     // A reims-ctl updated since it started would make the image again with its own build's
     // kexts, which don't match the installed QEMU: it leaves the VM as it is, and the start
     // after this refuses (start). So does a restore cut off part way, which changes nothing more
@@ -2214,6 +2218,18 @@ impl StartExtras {
     }
 }
 
+/// What a start is doing to a VM it holds ([`crate::hold`]).
+const STARTING: &str = "starting it";
+
+/// Holds `vm` for its start ([`crate::hold`]), refused at once where another command holds it. A
+/// start of an arm64 VM whose first boot is left waits for it instead ([`crate::hold::waiting`]).
+pub fn hold_to_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<crate::hold::Hold> {
+    if crate::first_boot::left(vm) {
+        return Ok(crate::hold::waiting(vm, STARTING, progress));
+    }
+    crate::hold::of(vm, STARTING)
+}
+
 /// Starts the VM, and returns QEMU's pid once QMP answers; headless, with no window, where
 /// `headless` ([`Ctx::headless`]). A start Windows refused the VM's RAM runs once more after a
 /// wait ([`retry_after`]), telling `progress`. An arm64 VM whose first boot is left is finished
@@ -2230,7 +2246,8 @@ pub fn start(
 }
 
 /// [`start`], whose finish of an arm64 VM's first boot tells `go` how it went; an error of `go`
-/// ends the start there, before QEMU runs.
+/// ends the start there, before QEMU runs. The VM is held ([`hold_to_start`]) until its QEMU
+/// answers, or a suspended one's state is loaded, and is free before the wait for its window.
 pub fn start_after(
     vm: &Vm,
     host: Host,
@@ -2239,8 +2256,9 @@ pub fn start_after(
     go: &mut crate::first_boot::Go,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
+    let held = hold_to_start(vm, progress)?;
     if crate::suspend::saved(vm) {
-        return bring_back(vm, host, headless, extras, progress);
+        return bring_back(vm, host, headless, extras, held, progress);
     }
     let ready = ready_to_run(vm, host, extras, go, progress)?;
     let (vm, left_copy) = (&ready.vm, ready.left_copy);
@@ -2256,6 +2274,7 @@ pub fn start_after(
     }
     let inv = qemu::invocation(vm, &ctx)?;
     let (pid, note) = run_qemu(vm, host, &ctx, &inv, left_copy, progress)?;
+    drop(held);
     Ok(Started {
         pid,
         note,
@@ -2267,12 +2286,13 @@ pub fn start_after(
 /// [`start_after`] of a suspended VM ([`crate::suspend`]): its QEMU runs again on the command it ran
 /// on, loads the VM's state and lets the guest run on. A state that does not load is kept, and the
 /// QEMU, which never ran the guest, is ended. `headless` and `extras`, which are for a boot, are
-/// not taken: the VM comes back as it ran.
+/// not taken: the VM comes back as it ran. `held` is let go of once the state is loaded.
 fn bring_back(
     vm: &Vm,
     host: Host,
     headless: bool,
     extras: &StartExtras,
+    held: crate::hold::Hold,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
     let name = vm.name();
@@ -2304,6 +2324,7 @@ fn bring_back(
         let _ = power_off(vm, pid, &mut |_: &str| {});
         bail!("{}", crate::suspend::kept(vm, &e));
     }
+    drop(held);
     Ok(Started {
         pid,
         note,
@@ -2434,7 +2455,6 @@ fn ready_to_run(
     // An interface left open across an update would give the VM its own build's kexts and ROM,
     // and start the update's QEMU.
     crate::update::refuse_replaced()?;
-    let starting = starting(vm)?;
     if let Some(p) = pid(vm) {
         if crate::first_boot::left(vm) {
             bail!("{}", first_boot_runs(vm, p));
@@ -2464,17 +2484,14 @@ fn ready_to_run(
     Ok(Ready {
         vm: found,
         left_copy,
-        _starting: starting,
     })
 }
 
-/// What [`ready_to_run`] gives a start: the VM as it starts; whether the space its disk's image
-/// no longer used was given back by a copy ([`crate::compact::at_start`]); and the lock of an
-/// arm64 VM whose first boot is left ([`starting`]), held until the start ends.
+/// What [`ready_to_run`] gives a start: the VM as it starts, and whether it found a compacted copy
+/// of its disk that an earlier start left ([`crate::compact::at_start`]).
 struct Ready {
     vm: Vm,
     left_copy: bool,
-    _starting: Option<std::fs::File>,
 }
 
 /// What a script of `reims-ctl command` runs before its QEMU, through `reims-ctl
@@ -2485,7 +2502,7 @@ struct Ready {
 /// it, with `command`, the script's QEMU command and its environment ([`begin_script_log`]). The
 /// script then runs QEMU in its own process, its output going to that log: so QEMU runs in no
 /// systemd user scope of its own, which a start gives it ([`launch`]), and nothing waits on an
-/// arm64 VM's first boot.
+/// arm64 VM's first boot. The VM is held ([`hold_to_start`]) until this returns.
 pub fn prepare_start(
     vm: &Vm,
     host: Host,
@@ -2499,6 +2516,7 @@ pub fn prepare_start(
     let vm = &ready.vm;
     let ctx = Ctx {
         headless,
+    let _held = hold_to_start(vm, progress)?;
         ..context(vm, host)?
     };
     script_is_current(vm, &qemu::invocation(vm, &ctx)?, written_from, headless)?;
@@ -2652,30 +2670,6 @@ fn start_line(vm: &Vm) -> String {
         now_stamp("%Y-%m-%d %H:%M:%S %z")
     )
 }
-
-/// The lock a start of an arm64 VM whose first boot is left holds from before it reads the VM's
-/// state until its QEMU runs or the start ends, in [`STARTING`] in the VM's directory: a second
-/// start, as a user's beside the start a waiting command runs after the guest reset the VM
-/// ([`crate::first_boot::wait`]), waits for it and then finds QEMU running, so no boot's end is
-/// finished twice, which would count a try twice. `None` for another VM, and where the VM's file
-/// system takes no lock.
-fn starting(vm: &Vm) -> Result<Option<std::fs::File>> {
-    if !crate::first_boot::left(vm) {
-        return Ok(None);
-    }
-    let path = vm.dir.join(STARTING);
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("open {}", path.display()))?;
-    Ok(f.lock().is_ok().then_some(f))
-}
-
-/// The file [`starting`] locks.
-const STARTING: &str = ".reims-ctl-starting";
 
 /// What a start of an arm64 VM whose first boot is left says where QEMU `p` runs it: a QEMU of
 /// this reims-ctl's ends as that boot does, and the start that waits on it, or the next, finishes

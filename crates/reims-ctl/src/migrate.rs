@@ -384,13 +384,19 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         let waited = state.deferred.iter().any(|d| same_dir(d, &vm.dir));
         let first = if waited { 1 } else { state.done + 1 };
         // A VM whose restore was cut off part way waits too, as one that runs: its files change
-        // only as that restore, run again, finishes.
-        let running = runtime::running(&vm)
+        // only as that restore, run again, finishes. So does one another command holds, which may
+        // be starting it.
+        let held = crate::hold::of(&vm, "updating it");
+        let running = held.is_err()
+            || runtime::running(&vm)
             || crate::snapshot::cut_off(&vm).is_some()
             || crate::suspend::saved(&vm);
         let mut defer = false;
         for n in first..=CURRENT {
-            let p = plan_of(n, &vm, running);
+            let p = match plan_of(n, &vm, running) {
+                p if p != Plan::Skip && held.is_err() => Plan::Defer,
+                p => p,
+            };
             defer = p == Plan::Defer;
             if let Some(line) = carry_out(&mut vm, p, n) {
                 say(&line);

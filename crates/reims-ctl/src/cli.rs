@@ -1157,7 +1157,7 @@ pub fn main(cli: Cli) -> Result<i32> {
                 }
                 crate::suspend::discard(&vm)?;
             }
-            prepare_and_warn(&mut vm, host);
+            prepare_and_warn(&mut vm, host)?;
             start_and_wait(&vm, host, headless, &extras)?;
         }
         Cmd::Suspend { name } => {
@@ -1431,7 +1431,7 @@ fn prepare_start(
     host: Host,
 ) -> Result<()> {
     let mut vm = Registry::load()?.open(name)?;
-    prepare_and_warn(&mut vm, host);
+    prepare_and_warn(&mut vm, host)?;
     let mut p = |s: &str| println!("{name}: {s}");
     runtime::prepare_start(&vm, host, headless, extras, written_from, command, &mut p)
 }
@@ -1463,9 +1463,11 @@ fn script_command(
 }
 
 /// What a start from the command line does first ([`runtime::prepare`]), its notes printed, and
-/// the warnings the VM gets then, which it prints to stderr.
-fn prepare_and_warn(vm: &mut Vm, host: Host) {
+/// the warnings the VM gets then, which it prints to stderr. Refused where another command holds
+/// the VM ([`runtime::hold_to_start`]).
+fn prepare_and_warn(vm: &mut Vm, host: Host) -> Result<()> {
     let name = vm.name().to_string();
+    let _held = runtime::hold_to_start(vm, &mut |p| println!("{name}: {p}"))?;
     let first = runtime::prepare(vm, &mut |p| println!("{name}: {p}"));
     for w in first
         .into_iter()
@@ -1474,6 +1476,7 @@ fn prepare_and_warn(vm: &mut Vm, host: Host) {
     {
         eprintln!("warning: {w}");
     }
+    Ok(())
 }
 
 pub fn script_comment(vm: &Vm, headless: bool) -> String {
@@ -1826,6 +1829,7 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
         .find(name)
         .cloned()
         .with_context(|| format!("no VM named {name}"))?;
+    let held = crate::hold::of_dir(name, &entry.dir, "deleting it")?;
     // From its pid file alone: a VM whose vm.toml does not read (a typo, or a downgrade's) may
     // still run.
     if let Some(p) = runtime::pid_at(&vm::pidfile_in(&entry.dir)) {
@@ -1851,8 +1855,15 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
         ));
     }
     if entry.dir.join(vm::CONFIG_FILE).is_file() {
-        std::fs::remove_dir_all(&entry.dir)
-            .with_context(|| format!("remove {}", entry.dir.display()))?;
+        let gone =
+            |r: std::io::Result<()>| r.with_context(|| format!("remove {}", entry.dir.display()));
+        // Held until all but the locked file is gone, which Windows may not remove while it is
+        // open. Where the directory is a link, the link goes alone.
+        if !entry.dir.is_symlink() {
+            gone(create::empty(&entry.dir, Some(crate::hold::LOCK.as_ref())))?;
+        }
+        drop(held);
+        gone(std::fs::remove_dir_all(&entry.dir))?;
         Ok(format!("{name} deleted, with {}", paths::tilde(&entry.dir)))
     } else {
         Ok(format!(
@@ -2165,6 +2176,11 @@ pub fn set_installer(
     path: Option<PathBuf>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    let doing = match path {
+        Some(_) => "putting an installer in it",
+        None => "taking its installer out",
+    };
+    let _held = crate::hold::of(vm, doing)?;
     // Before a DMG's copy replaces the installer it is suspended with.
     crate::suspend::refuse_saved(vm, "its settings can't change")?;
     let running = runtime::running(vm);

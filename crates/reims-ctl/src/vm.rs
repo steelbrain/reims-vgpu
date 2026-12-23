@@ -1529,8 +1529,10 @@ impl Vm {
     /// keys an older build wrote that this one retired ([`RETIRED`]) go
     /// ([`crate::record::text_over`]). Refused, with the file left as it is, where this build
     /// can't read it, or can't keep what it holds through the save ([`crate::record::Refused`]);
-    /// and while the VM is suspended ([`crate::suspend`]), as it comes back with those it had.
+    /// and while the VM is suspended ([`crate::suspend`]), as it comes back with those it had, or
+    /// held by another command ([`crate::hold`]), as a start is by one that saves them too.
     pub fn save(&self) -> Result<()> {
+        let _held = crate::hold::of(self, "saving its settings")?;
         crate::suspend::refuse_saved(self, "its settings can't change")?;
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);

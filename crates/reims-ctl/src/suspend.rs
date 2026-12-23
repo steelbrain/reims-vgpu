@@ -290,6 +290,7 @@ pub fn discard(vm: &Vm) -> Result<bool> {
     if !saved(vm) {
         return Ok(false);
     }
+    let _held = crate::hold::of(vm, "discarding its suspended state")?;
     if let Some(p) = runtime::pid(vm) {
         bail!("{} runs (pid {p}): nothing was discarded", vm.name());
     }
@@ -460,6 +461,7 @@ pub fn suspend(
     refuse_command(name, &args)?;
     refuse_usb_storage(vm, &crate::usb::host_devices())?;
     room(vm, reims_restore::pipeline::free_space(&vm.dir)?)?;
+    let _held = crate::hold::of(vm, "suspending it")?;
     let _under_way = Lock::new(vm)?;
 
     let mut q = Qmp::connect(&vm.qmp_socket(), QMP_WAIT)?;

@@ -17,6 +17,7 @@ mod downloads;
 mod first_boot;
 mod form;
 mod gpu;
+mod hold;
 mod host;
 mod install;
 mod ipsw;

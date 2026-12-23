@@ -1610,7 +1610,9 @@ impl App {
             // What the start did to its settings first, and why, follows the start's line.
             let mut vm = vm;
             let mut said = Vec::new();
+            let held = runtime::hold_to_start(&vm, p)?;
             let warned = runtime::prepare(&mut vm, &mut |s| said.push(s.to_string()));
+            drop(held);
             // A start that fails still tells what was done to the VM first, as the move of its
             // disk to NVMe, which stays.
             let started =

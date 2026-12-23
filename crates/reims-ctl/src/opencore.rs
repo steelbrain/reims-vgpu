@@ -321,6 +321,7 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
     if from == u64::from(value) {
         return Ok(ProcessorTypeChange::Kept);
     }
+    let _held = crate::hold::of(vm, "writing its OpenCore image")?;
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
     }
@@ -716,6 +717,7 @@ fn renewal(
     keep: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    let _held = crate::hold::of(vm, "making its OpenCore image")?;
     let name = vm.name().to_string();
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
@@ -4289,6 +4291,7 @@ pub(crate) mod tests {
             let mut names: Vec<_> = std::fs::read_dir(d)
                 .unwrap()
                 .map(|e| e.unwrap().file_name())
+                .filter(|n| n != crate::hold::LOCK)
                 .collect();
             names.sort();
             names

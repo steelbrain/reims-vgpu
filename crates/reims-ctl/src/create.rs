@@ -1155,7 +1155,7 @@ fn gib(bytes: u64) -> String {
 
 /// Removes everything in `dir` but the entry named `keep`: each entry it can, then the first
 /// error, if any.
-fn empty(dir: &Path, keep: Option<&std::ffi::OsStr>) -> std::io::Result<()> {
+pub fn empty(dir: &Path, keep: Option<&std::ffi::OsStr>) -> std::io::Result<()> {
     let mut first = Ok(());
     for e in std::fs::read_dir(dir)? {
         let removed = e.and_then(|e| {
