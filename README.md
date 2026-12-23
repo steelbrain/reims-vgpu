@@ -271,8 +271,8 @@ the window grabs the whole keyboard (SDL3's window, on Wayland or X11), so the c
 shortcuts, Super and Alt+Tab among them, reach the guest; on Windows the Windows key, Alt+Tab and
 Alt+F4 do too. Keys reach the guest by position, so the guest's own layout applies, and the Super
 key (the Windows key on Windows) is the guest's ⌘. There's nothing to click first, and the mouse
-is never held: it moves in and out of the window freely, the window resizes as any other does,
-and a click on another window or the taskbar takes you out. **Ctrl+Alt+Super** together
+moves in and out of the window freely, unless a game holds it (below). The window resizes as any
+other does, and a click on another window or the taskbar takes you out. **Ctrl+Alt+Super** together
 (**Ctrl+Alt+Win** on Windows) gives the host its shortcuts back until you next switch to the
 window; the title names those keys while the window holds the keyboard.
 

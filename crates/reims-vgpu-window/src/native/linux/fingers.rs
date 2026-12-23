@@ -201,7 +201,7 @@ unsafe fn listener<'a>(data: *mut c_void) -> &'a mut Listener {
     unsafe { &mut *data.cast::<Listener>() }
 }
 
-/// A global listed: the first seat is bound.
+/// A global listed: a seat is bound, and the first to have a pointer is the one listened to.
 unsafe extern "C" fn global(
     data: *mut c_void,
     registry: *mut c_void,

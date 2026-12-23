@@ -3,7 +3,9 @@
 //! A macOS key code names a physical key, not the character its layout gives it, so a key
 //! reaches the guest by position and the guest's own layout decides what it types. The usages
 //! are the ones QEMU's key tables (keycodemapdb's OS-X and USB columns) give each `kVK_*` code
-//! of HIToolbox, so each maps back to its key through QEMU's `qemu_input_map_usb_to_linux`.
+//! of HIToolbox, so each maps back to its key through QEMU's `qemu_input_map_usb_to_linux`, and
+//! its usb-kbd gives the guest the same usage again (`hid_usage_keys`, but for the few usages
+//! whose key another has).
 //! The table covers every key a Mac keyboard has, and a PC keyboard's extra keys where macOS
 //! gives them a code: letters, digits, punctuation, F1 to F20, the arrows, the navigation
 //! block, the keypad, both sides' modifiers, Caps Lock, the volume keys, the menu key, JIS's

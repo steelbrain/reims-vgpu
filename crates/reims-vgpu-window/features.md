@@ -1322,7 +1322,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu-graphics::device::tests::motion::a_crossing_s_hide_is_not_a_game_s`,
   `manual` (as on macOS, on a Linux host's guest boot)
 - Keys by position, as evdev reports them, so the guest's layout applies and
-  ISO keys arrive as on a real ISO keyboard; media keys are dropped.
+  ISO keys arrive as on a real ISO keyboard. The volume and mute keys are the
+  guest's; the other media keys (play, brightness) are dropped.
   `test: native::sdl_thread::keymap::scancodes_are_usb_usages`,
   `test: native::sdl_thread::keymap::keys_off_the_keyboard_page_are_dropped`
 - Caps Lock follows the host's, as on macOS (Keyboard).
@@ -1393,9 +1394,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   kept for the installed app's entry, and Super+Escape gives GNOME its
   shortcuts until the window is focused again)
 - Scrolling: the wheel's notches, or, where the host takes smooth
-  scrolling, its lines at 10 points each, in no gesture (SDL gives no
-  phases); the guest gets the device's own direction. An x86-64 guest's own
-  devices get more ("Scrolling").
+  scrolling, its lines at 10 points each, in no gesture; the guest gets the
+  device's own direction. An x86-64 guest's own devices get more, a touchpad's
+  gesture under Wayland among it ("Scrolling").
   `test: native::sdl_thread::input::the_wheel_sends_the_devices_own_direction`
 - Cursor: over the image the guest's glyph at the image's scale, the size
   the guest draws it: on Wayland with an image at the screen's own scale
@@ -1503,8 +1504,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `manual` (a boot whose rt device is lost: a UHD 630 under Windows)
 
 Not on Linux: a menu bar, Dock icon or ⌘Tab entry (the compositor's task
-bar shows the window, as `reims-vgpu`), the camera-housing fit, and trackpad
-gesture phases and momentum.
+bar shows the window, as `reims-vgpu`), the camera-housing fit, and, on X11,
+a touchpad's gesture phases ("Scrolling").
 
 ## On macOS through SDL3
 
