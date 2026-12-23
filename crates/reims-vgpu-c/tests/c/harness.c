@@ -223,6 +223,8 @@ static void check_graphics(void) {
     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 1);
     /* A guest that took no STOP_REQUEST (FEATURES_EXT bit 5) is not asked to shut down. */
     CHECK(rvg_graphics_device_request_stop(d) == 0);
+    /* Nor is one that took no RESUMED (FEATURES_EXT) told that the host slept. */
+    rvg_graphics_device_resumed(d);
     /* The display read back: a NULL buffer asks its size, 1920 x 1080 with no window, and with
      * no scanout it shows black, B, G, R, A. */
     uint32_t width = 0, height = 0;
