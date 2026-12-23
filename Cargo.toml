@@ -27,8 +27,8 @@ reims-vgpu = { path = "crates/reims-vgpu" }
 reims-vgpu-vulkan = { path = "crates/reims-vgpu-vulkan" }
 # The reims-graphics device: its wire format and host side.
 reims-vgpu-graphics = { path = "crates/reims-vgpu-graphics" }
-# The Wi-Fi chip model for a VM's own Wi-Fi driver, which binds it but does not yet start it: its
-# registers, RAM, download and rings.
+# The host side of the guest's Wi-Fi and Bluetooth: the reims-wlan device's station, and the
+# controller of the USB Bluetooth adapter.
 reims-vgpu-wireless = { path = "crates/reims-vgpu-wireless" }
 # The reims-graphics device's video on the host: its runtime and memory (`crate::video` of
 # `reims-vgpu`), and, on Linux, VA-API through libva and NVDEC through CUDA, their libraries

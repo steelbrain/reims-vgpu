@@ -23,7 +23,8 @@ reims-vgpu-graphics.workspace = true
 reims-vgpu-vulkan.workspace = true
 # A refusal of a memory map's files.
 log.workspace = true
-# The Wi-Fi chip model behind `rvg_wireless_device_*`.
+# The Bluetooth controller model behind `rvg_bluetooth_device_*`, and the Wi-Fi station behind
+# `rvg_station_*`.
 reims-vgpu-wireless.workspace = true
 
 # On Linux and macOS, `fstat` and the host's page size, for the files behind a memory map's

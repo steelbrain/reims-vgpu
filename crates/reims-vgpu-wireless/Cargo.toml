@@ -1,6 +1,6 @@
 [package]
 name = "reims-vgpu-wireless"
-description = "The Wi-Fi chip model for a VM's own Wi-Fi driver, which binds it but does not yet start it (its registers, its memory, the firmware download and the firmware side of its message rings), and the controller of the USB Bluetooth adapter its own Bluetooth stack drives"
+description = "The host side of the guest's Wi-Fi and Bluetooth: the station behind the reims-wlan device, whose guest driver is this repository's, and the controller of the USB Bluetooth adapter the guest's own Bluetooth stack drives"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-# The chip's state behind the device's one lock.
+# Each device's state behind its one lock.
 parking_lot.workspace = true
-# The chip's lines: the download's sizes, firmware up, and the requests by name and count.
+# The devices' lines: the Bluetooth commands by opcode and count, and what the station met.
 log.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

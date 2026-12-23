@@ -4,7 +4,7 @@
  * It drives the API end to end on the library's platform, as a C host does: a graphics device
  * with no window, its registers, region, doorbell, control ring, cursor and display read, its
  * refusals, the files behind its memory map's ranges, and its state's save and load; and the
- * Wi-Fi chip model's and the Bluetooth controller model's devices.
+ * Bluetooth controller model's device and the Wi-Fi station.
  *
  * Every rvg_ function the header declares is called at least once (tests/c_harness.rs checks
  * that). The device checks need a GPU the Vulkan platform runs on (over KosmicKrisp on a Mac).
@@ -568,41 +568,6 @@ static void check_memory_files(void) {
     rvg_graphics_device_release(d);
 }
 
-/* The Wi-Fi chip model: refused without its DMA, made with it; its chip number read through its
- * registers, a config write, a RAM write, its reset and counts, and its release. */
-static bool on_wireless_read(void *ctx, uint64_t address, uint8_t *buf, size_t len) {
-    (void)ctx;
-    (void)address;
-    memset(buf, 0, len);
-    return true;
-}
-
-static bool on_wireless_write(void *ctx, uint64_t address, const uint8_t *data, size_t len) {
-    (void)ctx;
-    (void)address;
-    (void)data;
-    (void)len;
-    return true;
-}
-
-static void check_wireless(void) {
-    RvgWirelessCallbacks cb = {sizeof cb, NULL, on_wireless_read, NULL, NULL};
-    RvgWirelessDeviceConfig c = {sizeof c, &cb, {2, 0, 0, 0, 0, 1}, 0x1234, 0, 0, 0x5678, 4};
-    RvgWirelessDevice *d = NULL;
-    CHECK_STATUS(rvg_wireless_device_create(NULL, &d), RVG_ERR_INVALID_ARGUMENT);
-    CHECK_STATUS(rvg_wireless_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
-    cb.dma_write = on_wireless_write;
-    CHECK_STATUS(rvg_wireless_device_create(&c, &d), RVG_OK);
-    CHECK((rvg_wireless_device_mmio_read(d, RVG_WIRELESS_PCI_BAR_REGISTERS, 0, 4) & 0xffff) ==
-          0x5678);
-    rvg_wireless_device_config_write(d, RVG_WIRELESS_CONFIG_WINDOW_A, 0x18000000u, 4);
-    rvg_wireless_device_mmio_write(d, RVG_WIRELESS_PCI_BAR_MEMORY, 0x160000, 1, 4);
-    rvg_wireless_device_reset(d);
-    rvg_wireless_device_write_counts(d);
-    rvg_wireless_device_release(d);
-    rvg_wireless_device_release(NULL);
-}
-
 /* The Bluetooth controller model: refused without a config, with an all-zero address or with an
  * identity that is not a static random address; made with an address and an identity, and without
  * bytes_waiting, so that it answers alone; HCI Reset sent to it answers its Command Complete, which
@@ -707,7 +672,6 @@ int main(int argc, char **argv) {
     check_memory_files();
     check_displays();
     check_snapshot();
-    check_wireless();
     check_bluetooth();
     check_station();
     /* As QEMU does when reims-ctl's report asks for them while the guest runs: the degradation

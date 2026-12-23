@@ -1,7 +1,6 @@
-//! The request log: every request the driver makes of the device, by NAME and COUNT only, with the
-//! bytes it carried where it carried any. No payload is kept: a name is what the driver asked for
-//! (`iovar set event_msgs`, `ioctl 98`, `message 0x0b`, `tx frame type 0x888e`), never what it
-//! sent with it.
+//! The counts of what the guest asked of the Bluetooth controller, by NAME and COUNT only, with the
+//! bytes it carried where it carried any. No payload is kept: a name is what was asked for
+//! (`command 0x0c03`), never what was sent with it.
 //!
 //! The first request of each name is logged at info (a new kind), and the counts on the host's
 //! ask ([`Requests::summary`]), so no line fires per request. Names are bounded: past
@@ -10,10 +9,10 @@
 use std::collections::BTreeMap;
 
 /// How many names the log tells apart.
-pub const MAX_NAMES: usize = 1024;
+const MAX_NAMES: usize = 1024;
 
 /// The name the requests past [`MAX_NAMES`] are counted under.
-pub const OTHERS: &str = "(other names)";
+const OTHERS: &str = "(other names)";
 
 /// The longest name kept; a longer one is cut.
 const MAX_NAME_LEN: usize = 64;
@@ -28,35 +27,14 @@ pub struct Count {
 }
 
 /// The counts by name.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Requests {
     counts: BTreeMap<String, Count>,
     /// Whether a request came since the last summary.
     changed: bool,
-    /// The level of the line that logs a name's first request.
-    first: log::Level,
-}
-
-impl Default for Requests {
-    fn default() -> Requests {
-        Requests {
-            counts: BTreeMap::new(),
-            changed: false,
-            first: log::Level::Info,
-        }
-    }
 }
 
 impl Requests {
-    /// A log whose names' first requests are logged at debug: the register accesses, which a
-    /// bring-up makes by the hundred.
-    pub fn quiet() -> Requests {
-        Requests {
-            first: log::Level::Debug,
-            ..Requests::default()
-        }
-    }
-
     /// Counts one request of `name` that carried `bytes`; logs the first of its name.
     pub fn note(&mut self, name: &str, bytes: usize) {
         let mut name = name.to_owned();
@@ -66,25 +44,13 @@ impl Requests {
         }
         let entry = self.counts.entry(name.clone()).or_default();
         if entry.count == 0 {
-            log::log!(target: "reims_vgpu_wireless", self.first, "wireless: first request: {name}");
+            log::info!(target: "reims_vgpu_wireless", "wireless: first request: {name}");
         }
         entry.count = entry.count.saturating_add(1);
         entry.bytes = entry
             .bytes
             .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
         self.changed = true;
-    }
-
-    /// Whether a request of `name` counts under its own name: it has one, or the log has room
-    /// for one more.
-    pub fn tells_apart(&self, name: &str) -> bool {
-        let name = name.get(..MAX_NAME_LEN).unwrap_or(name);
-        self.counts.contains_key(name) || self.counts.len() < MAX_NAMES
-    }
-
-    /// The count of `name`.
-    pub fn count(&self, name: &str) -> Count {
-        self.counts.get(name).copied().unwrap_or_default()
     }
 
     /// Every name and its count, sorted by name.
@@ -112,35 +78,28 @@ impl Requests {
     }
 }
 
-/// A name from the guest's bytes: printable ASCII up to the first NUL, every other byte `?`.
-pub fn printable(raw: &[u8]) -> String {
-    raw.iter()
-        .take_while(|&&b| b != 0)
-        .take(MAX_NAME_LEN)
-        .map(|&b| {
-            if b.is_ascii_graphic() {
-                char::from(b)
-            } else {
-                '?'
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The count of `name`, none where it has none.
+    fn count(r: &Requests, name: &str) -> Count {
+        r.all()
+            .find(|(n, _)| *n == name)
+            .map(|(_, c)| c)
+            .unwrap_or_default()
+    }
 
     /// Counts and bytes add up by name; the summary lists each once, then is quiet until a new
     /// request comes
     #[test]
     fn counts_by_name_and_summarises_on_change() {
         let mut r = Requests::default();
-        r.note("iovar set clmload", 1400);
-        r.note("iovar set clmload", 600);
-        r.note("ioctl 98", 0);
+        r.note("answer dropped", 1400);
+        r.note("answer dropped", 600);
+        r.note("command 0x0c03", 0);
         assert_eq!(
-            r.count("iovar set clmload"),
+            count(&r, "answer dropped"),
             Count {
                 count: 2,
                 bytes: 2000
@@ -148,10 +107,10 @@ mod tests {
         );
         assert_eq!(
             r.summary("requests").as_deref(),
-            Some("wireless: requests: ioctl 98 x1, iovar set clmload x2 (2000 bytes)")
+            Some("wireless: requests: answer dropped x2 (2000 bytes), command 0x0c03 x1")
         );
         assert_eq!(r.summary("requests"), None);
-        r.note("ioctl 98", 0);
+        r.note("command 0x0c03", 0);
         assert!(r.summary("requests").is_some());
     }
 
@@ -164,15 +123,8 @@ mod tests {
         }
         r.note("one more", 0);
         r.note("n0", 0);
-        assert_eq!(r.count(OTHERS).count, 1);
-        assert_eq!(r.count("n0").count, 2);
-        assert_eq!(r.count("one more").count, 0);
-    }
-
-    /// A name stops at its NUL, and bytes that are not printable read as '?'
-    #[test]
-    fn names_from_guest_bytes_are_printable() {
-        assert_eq!(printable(b"ver\0junk"), "ver");
-        assert_eq!(printable(b"a\x01b c"), "a?b?c");
+        assert_eq!(count(&r, OTHERS).count, 1);
+        assert_eq!(count(&r, "n0").count, 2);
+        assert_eq!(count(&r, "one more").count, 0);
     }
 }
