@@ -6,25 +6,10 @@ and [AGENTS.md](../AGENTS.md) has the rules for changing it.
 
 ## Repo layout
 
+[AGENTS.md](../AGENTS.md), "Where things are", lists the crates, the guest's side, the firmware and
+QEMU. What is left:
+
 ```text
-AGENTS.md                   the rules for working on the repository
-Cargo.toml                  the Cargo workspace, with Cargo.lock,
-                            rust-toolchain.toml, clippy.toml and
-                            .cargo/config.toml
-crates/                     its nine crates (below), and reims-ctl, a
-                            workspace of its own that links none of them
-xtask/                      cargo xtask (below)
-firmware/                   the reims-graphics device's option ROM: its UEFI
-                            driver, in C, and the prebuilt ROM reims-ctl
-                            carries; in firmware/ambrosia, the device's
-                            driver module for Ambrosia, arm64 guests'
-                            firmware
-guest/                      the guest's kexts, loader and Metal bundle, and
-                            the prebuilt kext set reims-ctl carries
-tests/
-  shaders/                  the tests' metallibs and their sources
-  suite/fixtures/shaders    a link to tests/shaders, which guest/bundle's
-                            build and tools name
 scripts/                    what a person installing reims-ctl runs
   install-ctl.sh            builds and installs reims-ctl and its QEMU (and
                             reims-util, on Linux and Windows); on Windows,
@@ -64,8 +49,6 @@ docs/
                             oracle and the benchmark
   video/                    the device's host video: what it answers, its
                             arms, the video crate and the open bugs
-vendor/qemu/                QEMU with the reims-graphics device on
-                            reims-vgpu (submodule)
 assets/readme/              the README's screenshots
 LICENSE                     the license, and LICENSES/ its texts (README.md, License)
 ```

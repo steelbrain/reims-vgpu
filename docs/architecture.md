@@ -109,35 +109,11 @@ D26, D28, D40 and D48.
 
 ### 2.1 Layout
 
-```
-Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml .cargo/config.toml
-crates/
-  reims-vgpu-vulkan/    core (src/core.rs, src/core/), what the platform and the device share,
-                        generic over P: Platform; RtPlatform over metal2vulkan-runtime, the
-                        library's only one: on Linux and Windows, and on KosmicKrisp on
-                        macOS; its OS services; the library's shaders
-  reims-vgpu-window/    the device's own window: AppKit or SDL3, input, the host's screens,
-                        and features.md, the register of what the window does
-  reims-vgpu-graphics/  the device's wire, its rings and control, and the C header the guest
-                        compiles (include/reims_graphics_wire.h)
-  reims-vgpu/           the Rust API: the graphics device over the platform, and its window
-  reims-vgpu-c/         the C API (cdylib, staticlib, rlib) and include/reims_vgpu.h
-  reims-vgpu-video-*/   the host's video decoders and encoders (docs/video)
-  reims-ctl/            the VM manager, a workspace of its own
-xtask/                  paths, testkit, header, dist, metallibs, check
-firmware/               the device's option ROM: its UEFI driver, in C, and the prebuilt ROM (11.4);
-                        firmware/ambrosia, its driver module for Ambrosia, the arm64 guests' firmware (11.5)
-guest/                  the guest's kexts, loader and Metal bundle, and the prebuilt kext set
-tests/shaders/          the tests' metallibs and their sources
-scripts/                install-ctl.sh: installs reims-ctl and its QEMU; install.ps1: what Windows
-                        lacks for it (MSYS2, Git, the hypervisor platform), then install-ctl.sh
-scripts/internal/       the developer's scripts (development.md)
-vendor/qemu             QEMU, whose reims-graphics-pci is C on the C API
-```
-
-`cargo xtask dist` writes `target/dist-vulkan` (11.3, D47): the static library and the shared library,
-the header and `reims-vgpu.pc`. The library compiles its own shaders (D24), and reads no
-preferences domain and no entitlement: the device's options are its config's fields.
+[AGENTS.md](../AGENTS.md), "Where things are", says where each part of the repository is, and
+[development.md](development.md), "Crates", what each crate does. `cargo xtask dist` writes
+`target/dist-vulkan` (11.3, D47): the static library and the shared library, the header and
+`reims-vgpu.pc`. The library compiles its own shaders (D24), and reads no preferences domain and no
+entitlement: the device's options are its config's fields.
 
 ### 2.2 Crate graph
 

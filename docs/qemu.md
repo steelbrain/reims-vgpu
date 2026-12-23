@@ -10,9 +10,8 @@ Windows under WHPX ("Windows hosts", below), and users run them with
 platform. This file says how QEMU is built and uses the library, and the
 measured facts QEMU's side and the guests rely on.
 
-`make qemu` builds no `qemu-system-aarch64`. QEMU's `vmapple` machine,
-without the Apple paravirtualized GPU it once had, builds again in an
-`aarch64-softmmu` build, under HVF, KVM or TCG, for Ambrosia, our own arm64
+`make qemu` builds no `qemu-system-aarch64`. QEMU's `vmapple` machine
+builds in an `aarch64-softmmu` build, for Ambrosia, our own arm64
 firmware ("arm64 guests", below). `reims-ctl` makes an arm64 VM by
 restoring macOS from an IPSW onto its disk (`crates/reims-restore`), and
 starts it on `vmapple`: under HVF on an arm64 Mac, under KVM on arm64
@@ -424,9 +423,8 @@ is its transport:
   lone ask there is the commit's fixed part: the three flat views' renders
   and, under KVM, the two slot ioctls. For scale, the runtime's own 16 MiB
   Shared block costs 1,495 us to allocate, map and first touch on a
-  780M (RADV, m3-max-48804) and 719 us on the M3 Max (MoltenVK 1.4.2,
-  m3-max-48803), the median of 20, and 1,160 us on a UHD 630 under Windows
-  (m3-max-48865), the median of the 7 of 20 that its driver did not hand
+  780M (RADV, m3-max-48804), the median of 20, and 1,160 us on a UHD 630
+  under Windows (m3-max-48865), the median of the 7 of 20 that its driver did not hand
   back from a block freed just before.
 - A piece the runtime holds for reuse keeps its region in the guest's
   range, and the region goes only at the runtime's real free of the
@@ -2755,9 +2753,7 @@ Give an x86-64 macOS guest no ACPI S3:
 on input through the window, and a wake (QMP `system_wakeup`, or an RTC
 alarm, which macOS schedules before it sleeps) resets every device
 (`pc_machine_wakeup`, `RESET_TYPE_WAKEUP`), the GPU among them. Whether our
-kexts bring the display back after that reset is **unknown**. A guest of
-Apple's paravirtualized GPU driver, which the tree had before, never did:
-its window stayed black and WindowServer waited on the GPU for good.
+kexts bring the display back after that reset is **unknown**.
 
 With S3 disabled, the DSDT has no `\_S3`. `pmset sleepnow` stops at a dark
 wake (`sleepASAP 1`): the display turns off (`IODisplayWrangler` power state
@@ -4229,14 +4225,10 @@ shared memory.
 
 ## arm64 guests
 
-arm64 macOS guests ran on QEMU's `vmapple` machine on an Apple silicon Mac,
-and the machine's display was Apple's paravirtualized GPU. That device is
-gone from the library and from QEMU, and `make qemu` builds no
-`qemu-system-aarch64`. `vmapple` builds again, without the device, in an
-`aarch64-softmmu` build, and runs under HVF, KVM or TCG on Ambrosia, our
-own arm64 firmware, which enters macOS's kernel itself.
+arm64 macOS guests run on QEMU's `vmapple` machine, under HVF, KVM or TCG,
+on Ambrosia, our own arm64 firmware, which enters macOS's kernel itself.
 Virtualization.framework's firmware, AVPBooter, does not boot on the
-machine's layout now. The branch's commits for it ("What vendor/qemu
+machine's layout. The branch's commits for it ("What vendor/qemu
 carries", above) say what each one changes and why.
 
 `reims-ctl start` runs an arm64 VM on that machine as `check-boot.sh` boots

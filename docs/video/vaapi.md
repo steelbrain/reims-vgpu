@@ -1869,49 +1869,6 @@ with `VA_STATUS_ERROR_INVALID_PARAMETER`, then crashed the process in
 - One slice a picture; no intra refresh, ROI or multipass, though the
   driver lists the first two.
 
-## API
-
-The decoders, as a caller drives them:
-
-```rust
-let display = Display::open("/dev/dri/renderD128", runtime)?; // Display: Send + Sync
-let caps: Capabilities = display.capabilities()?;         // every profile/entrypoint pair
-display.supports(Profile::H264_HIGH, Entrypoint::VLD);    // a quick check
-
-let mut decoder = H264Decoder::new(&display, avcc)?;      // avcC record; Send
-// or H264Decoder::new_annex_b(&display)
-decoder.set_output_order(OutputOrder::Display);           // crate root or h264::; default Decode
-let frames: Vec<Frame> = decoder.decode(sample, id)?;     // one access unit, any id
-let rest: Vec<Frame> = decoder.flush()?;                  // emits what waits; references kept
-decoder.profile();                                        // the VA profile in use
-
-frame.id(); frame.poc(); frame.width(); frame.height();   // cropped size
-frame.coded_size(); frame.is_idr(); frame.is_reference();
-frame.is_full_range();                                    // the SPS's video_full_range_flag
-frame.sync()?;                                            // wait for the decode
-frame.copy_nv12_to(y, y_stride, uv, uv_stride)?;          // waits, then copies; Frame: Send + Sync
-
-let mut decoder = HevcDecoder::new(&display, hvcc)?;      // hvcC record; or new_annex_b
-frame.bit_depth();                                        // 8 (NV12) or 10 (P010)
-frame.copy_p010_to(y, y_stride, uv, uv_stride)?;          // 2 bytes a sample; the other refuses
-```
-
-`HevcDecoder` has H.264's methods. Its errors are
-`Error::HevcBitstream(hevc::Error)`, and the portable layer is public as
-`hevc::Decoder`, `hevc::check_supported(&Sps)` and the parsers.
-
-- `decode` returns frames in decode order, each with its POC: one per
-  picture, at once. In display order it returns the frames the DPB bumps.
-- `Frame::poc` is `PicOrderCnt()` after operation 5's subtraction.
-- `Frame::read_back` and `ReadBack`'s copies are the two steps of the copy
-  back ("The copy back"); `Frame::write_to_guest` is zero copy's write.
-- `Error` is `Load(LoadError)`, `Open(io::Error)`, `NoDisplay`,
-  `Va { call, status, message }`, `Bitstream(h264::Error)`,
-  `HevcBitstream`, `Unsupported(String)`, `OutOfSurfaces`,
-  `PlaneTooSmall(&'static str)`, or `Stalled(String)`.
-- The portable layer is public too: `h264::Decoder` over any
-  `Accelerator`, `h264::check_supported(&Sps)`, and the parsers.
-
 ## Testing
 
 ### On any host
