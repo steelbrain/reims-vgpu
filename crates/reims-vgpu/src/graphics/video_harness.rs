@@ -641,24 +641,37 @@ impl<'a> Guest<'a> {
         (self.rig.host).deliver_lending(&bytes, surfaces, Some(Arc::clone(&self.link)))
     }
 
+    /// The host's next message, waited for one [`SLICE`] where none is there. The wait is a sleep,
+    /// not the channel's own timed wait, which Windows ends only at its timer's next tick, up to
+    /// 15.6 ms later: a run that steps its clock hundreds of times took a minute there.
+    fn take(&self) -> Result<(MonoTime, Vec<u8>), mpsc::TryRecvError> {
+        match self.sent.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                std::thread::sleep(SLICE);
+                self.sent.try_recv()
+            }
+            taken => taken,
+        }
+    }
+
     /// The host's next message within [`MESSAGE_BOUND`] of real time, recorded, the rig's clock
     /// stepped while none comes.
     fn next(&mut self) -> Option<(MonoTime, Vec<u8>)> {
         let real = StdRuntime;
         let started = real.now();
         loop {
-            match self.sent.recv_timeout(SLICE) {
+            match self.take() {
                 Ok((at, bytes)) => {
                     self.record.entries.push(entry_of(at, Way::ToGuest, &bytes));
                     return Some((at, bytes));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(mpsc::TryRecvError::Empty) => {
                     if self.past_bounds(started) {
                         return None;
                     }
                     (self.rig.idle)(None);
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => return None,
             }
         }
     }
@@ -888,7 +901,7 @@ impl<'a> Guest<'a> {
         let real = StdRuntime;
         let started = real.now();
         while self.rig.runtime.now() < until && !self.past_bounds(started) {
-            if let Ok((at, bytes)) = self.sent.recv_timeout(SLICE) {
+            if let Ok((at, bytes)) = self.take() {
                 self.record.entries.push(entry_of(at, Way::ToGuest, &bytes));
                 let mut none = FrameOutcome {
                     frame: -1,
