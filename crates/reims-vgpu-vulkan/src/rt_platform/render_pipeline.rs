@@ -1240,10 +1240,11 @@ mod tests {
         assert_eq!(counted(gap), before + 1);
     }
 
-    /// Each field of a whole mesh descriptor is rt's, 0 and a size of zeros leaving Metal's own;
+    /// Each field of a whole mesh descriptor, of a function a device on the GPU the test holds
+    /// made, is rt's, 0 and a size of zeros leaving Metal's own;
     /// a value rt has none of is named.
     #[test]
-    fn mesh_descriptor_values_are_rt_s() {
+    fn mesh_descriptor_values_are_rt_s_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let library = device.new_library(MESH).expect("never a raise");
