@@ -312,6 +312,20 @@ mod tests {
         assert_eq!(q.execute("next", None).unwrap()["to"], "next");
     }
 
+    /// A socket that nothing listens on any more refuses a client, and the error says what that
+    /// means of QEMU: it took nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_connection_says_qemu_takes_none() {
+        let dir = crate::testenv::SocketDir::new("qmp-refused");
+        let sock = dir.0.join("qmp.sock");
+        drop(crate::os::UnixListener::bind(&sock).unwrap());
+        let e = Qmp::connect(&sock, Duration::from_secs(2)).err().unwrap();
+        assert!(untaken(&e), "{e:#}");
+        let says = format!("QEMU takes no connection on {}: ", sock.display());
+        assert!(format!("{e:#}").starts_with(&says), "{e:#}");
+    }
+
     /// Every client of a QEMU that stands still, and so accepts none, ends at its timeout, however
     /// many gave up before it: QEMU's socket has room for two on Linux, where a third's connect
     /// waits for room; macOS refuses one there is no room for at once.
