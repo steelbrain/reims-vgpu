@@ -867,10 +867,12 @@ loaded from it:
 | 2026-12-22 | RTX 2080, 620.85.02 | empty | 386 | 9.50 s | 3.17 s | 6.3 MB | 110383 |
 | 2026-12-22 | the same | warm | 394 | 0.11 s | 0.03 s | 29.0 MB | 110383 |
 
-Whether the driver still has the limit is not known. No log counts the bytes a
-process loads from a cache, and probably none of these boots loaded 29 MB: boots
-from an empty cache left 6.3 to 12.5 MB, which is all that a repeat of them can
-load, and the larger caches hold the pipelines of several builds.
+The slowest render pipeline in any log kept of an NVIDIA card took 3.8 s, in a
+boot from an empty cache that ran a GPU benchmark too (job 105488). Whether the
+driver still has the limit is not known. No log counts the bytes a process loads
+from a cache, and probably none of these boots loaded 29 MB: boots from an empty
+cache left 6.3 to 12.5 MB, which is all that a repeat of them can load, and the
+larger caches probably hold the pipelines of several builds.
 
 ### Linux hosts: a first boot's pipeline makes
 
