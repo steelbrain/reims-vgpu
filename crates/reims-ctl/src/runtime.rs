@@ -4623,7 +4623,7 @@ mod tests {
             var("VK_ICD_FILENAMES", "/icd/radeon.json"),
         ]);
         let every = every_driver_after(log, Some(own), &limited).unwrap();
-        assert_eq!(every.env, [pick.clone()]);
+        assert_eq!(every.env, std::slice::from_ref(&pick));
         assert_eq!(
             (&every.program, &every.args),
             (&limited.program, &limited.args)
