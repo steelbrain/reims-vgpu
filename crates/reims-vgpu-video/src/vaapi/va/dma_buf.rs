@@ -1,4 +1,5 @@
-//! Where a surface's planes lie in the driver's memory, by its export as dma-bufs: the layout the
+//! A surface made over a dma-buf ([`Import`]), and where a surface's planes lie in the driver's own
+//! memory, by its export as dma-bufs ([`exported_planes`]): the layout the
 //! driver gives an encoder's input surface, which an import of a frame another device writes is
 //! laid out as (`super::encoder`). It is `vaExportSurfaceHandle`, each plane a layer of its own.
 //!
@@ -10,10 +11,86 @@
 //! - iHD 26.3.5 on an Iris Xe: one object, modifier `0x100000000000002` (Y tiling), rows of the
 //!   frame's bytes.
 
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 use super::display::{Display, Error, check};
 use super::ffi;
+
+/// A surface over one dma-buf, linear or tiled as its modifier says: one layer, its planes at their offsets
+/// and pitches.
+pub(super) struct Import<'a> {
+    pub(super) fourcc: u32,
+    pub(super) rt_format: core::ffi::c_uint,
+    pub(super) drm_format: u32,
+    pub(super) size: (u32, u32),
+    pub(super) fd: RawFd,
+    /// The dma-buf's size in bytes.
+    pub(super) bytes: u32,
+    /// The dma-buf's DRM format modifier.
+    pub(super) modifier: u64,
+    /// Each plane's first byte and pitch, 4 at most.
+    pub(super) planes: &'a [(u32, u32)],
+}
+
+impl Import<'_> {
+    /// Asks the driver for the surface on `display`: the call's status, for the caller to check,
+    /// and the surface; `Err` where the call was not made. The driver holds the memory it imports
+    /// until it destroys the surface.
+    pub(super) fn create(
+        &self,
+        display: &Display,
+    ) -> Result<(ffi::VAStatus, ffi::VASurfaceID), Error> {
+        let (width, height) = self.size;
+        let mut layer = ffi::VADRMPRIMESurfaceLayer {
+            drm_format: self.drm_format,
+            num_planes: u32::try_from(self.planes.len()).unwrap_or(u32::MAX),
+            ..Default::default()
+        };
+        for (n, &(offset, pitch)) in self.planes.iter().enumerate() {
+            (layer.offset[n], layer.pitch[n]) = (offset, pitch);
+        }
+        let mut descriptor = ffi::VADRMPRIMESurfaceDescriptor {
+            fourcc: self.fourcc,
+            width,
+            height,
+            num_objects: 1,
+            num_layers: 1,
+            ..Default::default()
+        };
+        descriptor.objects[0] = ffi::VADRMPRIMESurfaceObject {
+            fd: self.fd,
+            size: self.bytes,
+            drm_format_modifier: self.modifier,
+        };
+        descriptor.layers[0] = layer;
+        let mut attributes = [ffi::VASurfaceAttrib::zeroed(); 2];
+        attributes[0].type_ = ffi::VASurfaceAttribMemoryType;
+        attributes[0].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
+        attributes[0].value.type_ = ffi::VAGenericValueTypeInteger;
+        attributes[0].value.value.i =
+            i32::from_ne_bytes(ffi::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2.to_ne_bytes());
+        attributes[1].type_ = ffi::VASurfaceAttribExternalBufferDescriptor;
+        attributes[1].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
+        attributes[1].value.type_ = ffi::VAGenericValueTypePointer;
+        attributes[1].value.value.p = (&raw mut descriptor).cast();
+        let mut surface = ffi::VA_INVALID_SURFACE;
+        // SAFETY: one surface out; the attributes and the descriptor they point at live for the
+        // call, and the driver holds the dma-buf it imports for the surface's life.
+        let status = display.call(|raw| unsafe {
+            ffi::vaCreateSurfaces(
+                raw,
+                self.rt_format,
+                width,
+                height,
+                &raw mut surface,
+                1,
+                attributes.as_mut_ptr(),
+                2,
+            )
+        })?;
+        Ok((status, surface))
+    }
+}
 
 /// One plane of an exported surface: where it lies in its dma-buf, and how.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -552,7 +552,7 @@ fn driver_layout(
     let pool = surfaces::Pool::new(display, format, width, height, 1).ok()?;
     let id = *pool.ids().first()?;
     let planes = shape.format.planes();
-    let [luma, chroma] = super::export::exported_planes(display, id, planes).ok()?;
+    let [luma, chroma] = super::dma_buf::exported_planes(display, id, planes).ok()?;
     drop(pool);
     let pitch = luma.pitch;
     if planes == 1 {

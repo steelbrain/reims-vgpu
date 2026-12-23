@@ -23,9 +23,9 @@ mod d3d12;
 #[cfg(windows)]
 mod decode_queue;
 mod display;
-mod encoder;
 #[cfg(unix)]
-mod export;
+mod dma_buf;
+mod encoder;
 #[cfg(unix)]
 mod fence;
 mod ffi;

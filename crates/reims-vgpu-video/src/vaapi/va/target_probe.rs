@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher as _};
 
 use super::display::{Display, Error, check};
+use super::dma_buf::Import;
 use super::ffi;
 use super::frame::{Frame, PlaneRows};
 use super::host_memory::HostMemory;
@@ -75,54 +76,20 @@ fn import(
     // (a CPU mapping of the import past its end faults).
     let len = (chroma_at + pitch * (h.div_ceil(2) + 64) + 16 * PAGE).next_multiple_of(PAGE);
     let memory = HostMemory::new(len)?;
-    let mut descriptor = ffi::VADRMPRIMESurfaceDescriptor {
+    let import = Import {
         fourcc: format.fourcc(),
-        width,
-        height,
-        num_objects: 1,
-        num_layers: 1,
-        ..Default::default()
-    };
-    descriptor.objects[0] = ffi::VADRMPRIMESurfaceObject {
-        fd: memory.dma_buf(),
-        size: len as u32,
-        drm_format_modifier: ffi::DRM_FORMAT_MOD_LINEAR,
-    };
-    descriptor.layers[0] = ffi::VADRMPRIMESurfaceLayer {
+        rt_format: format.rt_format(),
         drm_format,
-        num_planes: 2,
-        object_index: [0, 0, 0, 0],
-        offset: [laid.luma_at as u32, chroma_at as u32, 0, 0],
-        pitch: [pitch as u32, pitch as u32, 0, 0],
+        size: (width, height),
+        fd: memory.dma_buf(),
+        bytes: len as u32,
+        modifier: ffi::DRM_FORMAT_MOD_LINEAR,
+        planes: &[
+            (laid.luma_at as u32, pitch as u32),
+            (chroma_at as u32, pitch as u32),
+        ],
     };
-    let mut attributes = [
-        ffi::VASurfaceAttrib::zeroed(),
-        ffi::VASurfaceAttrib::zeroed(),
-    ];
-    attributes[0].type_ = ffi::VASurfaceAttribMemoryType;
-    attributes[0].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
-    attributes[0].value.type_ = ffi::VAGenericValueTypeInteger;
-    attributes[0].value.value.i =
-        i32::from_ne_bytes(ffi::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2.to_ne_bytes());
-    attributes[1].type_ = ffi::VASurfaceAttribExternalBufferDescriptor;
-    attributes[1].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
-    attributes[1].value.type_ = ffi::VAGenericValueTypePointer;
-    attributes[1].value.value.p = (&raw mut descriptor).cast();
-    let mut surface = ffi::VA_INVALID_SURFACE;
-    // SAFETY: one surface out; the attributes and the descriptor they point at live for the call,
-    // and the memory's dma-buf for the surface's life (the target keeps it).
-    let status = display.call(|raw| unsafe {
-        ffi::vaCreateSurfaces(
-            raw,
-            format.rt_format(),
-            width,
-            height,
-            &mut surface,
-            1,
-            attributes.as_mut_ptr(),
-            2,
-        )
-    })?;
+    let (status, surface) = import.create(display)?;
     check("vaCreateSurfaces (a probe's target)", status)?;
     let target = Target {
         memory,

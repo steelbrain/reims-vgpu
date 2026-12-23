@@ -119,6 +119,8 @@ use crate::video_delay::{self, Delay, Point};
 
 use super::caps::{Config, Context, Entrypoint, Profile};
 use super::display::{Display, Error, check};
+#[cfg(unix)]
+use super::dma_buf::Import;
 use super::ffi;
 use super::frame::Frame;
 use super::import_check::ImportWrite;
@@ -1188,59 +1190,22 @@ impl Strip {
         };
         let pitch = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX);
         let chroma_pitch = chroma.map_or(0, |chroma| pitch(chroma.bytes_per_row));
-        let mut descriptor = ffi::VADRMPRIMESurfaceDescriptor {
-            fourcc: format.fourcc(),
-            width,
-            height: rows,
-            num_objects: 1,
-            num_layers: 1,
-            ..Default::default()
-        };
-        descriptor.objects[0] = ffi::VADRMPRIMESurfaceObject {
-            fd: dma_buf.fd.as_raw_fd(),
-            size: u32::try_from(dma_buf.size).map_err(|_| past())?,
-            drm_format_modifier: ffi::DRM_FORMAT_MOD_LINEAR,
-        };
-        descriptor.layers[0] = ffi::VADRMPRIMESurfaceLayer {
-            drm_format,
-            num_planes: u32::try_from(planes).unwrap_or(2),
-            object_index: [0, 0, 0, 0],
-            offset: [luma_at, chroma_at, 0, 0],
-            pitch: [pitch(luma.bytes_per_row), chroma_pitch, 0, 0],
-        };
-        let mut attributes = [
-            ffi::VASurfaceAttrib::zeroed(),
-            ffi::VASurfaceAttrib::zeroed(),
+        let laid = [
+            (luma_at, pitch(luma.bytes_per_row)),
+            (chroma_at, chroma_pitch),
         ];
-        attributes[0].type_ = ffi::VASurfaceAttribMemoryType;
-        attributes[0].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
-        attributes[0].value.type_ = ffi::VAGenericValueTypeInteger;
-        attributes[0].value.value.i =
-            i32::from_ne_bytes(ffi::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2.to_ne_bytes());
-        attributes[1].type_ = ffi::VASurfaceAttribExternalBufferDescriptor;
-        attributes[1].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
-        attributes[1].value.type_ = ffi::VAGenericValueTypePointer;
-        attributes[1].value.value.p = (&raw mut descriptor).cast();
-        let mut surface = ffi::VA_INVALID_SURFACE;
-        let created = display
-            .call(|raw| {
-                // SAFETY: one surface out; the attributes and the
-                // descriptor they point at live for the call, and the
-                // dma-bufs for the surface's life (the driver holds what it
-                // imports).
-                unsafe {
-                    ffi::vaCreateSurfaces(
-                        raw,
-                        format.rt_format(),
-                        width,
-                        rows,
-                        &mut surface,
-                        1,
-                        attributes.as_mut_ptr(),
-                        2,
-                    )
-                }
-            })
+        let import = Import {
+            fourcc: format.fourcc(),
+            rt_format: format.rt_format(),
+            drm_format,
+            size: (width, rows),
+            fd: dma_buf.fd.as_raw_fd(),
+            bytes: u32::try_from(dma_buf.size).map_err(|_| past())?,
+            modifier: ffi::DRM_FORMAT_MOD_LINEAR,
+            planes: &laid[..planes],
+        };
+        let (created, surface) = import
+            .create(display)
             .map_err(|error| format!("no import of the buffer: {error}"))?;
         check("vaCreateSurfaces (a guest buffer)", created)
             .map_err(|error| format!("the driver refused the buffer: {error}"))?;

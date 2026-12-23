@@ -52,6 +52,8 @@ use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 
 use super::display::{Display, Error, check};
+#[cfg(unix)]
+use super::dma_buf::Import;
 use super::ffi;
 use super::surface::SurfaceFormat;
 use crate::codec::PictureRole;
@@ -467,64 +469,30 @@ fn create(
     laid: Laid,
     keep: Box<dyn Send + Sync>,
 ) -> Result<Target, Error> {
-    let width = shape.coded.0;
     let format = shape.format.surface();
-    let mut descriptor = ffi::VADRMPRIMESurfaceDescriptor {
+    let planes = [
+        (laid.offsets[0], laid.pitches[0]),
+        (laid.offsets[1], laid.pitches[1]),
+    ];
+    let import = Import {
         fourcc: format.fourcc(),
-        width,
-        height: laid.rows,
-        num_objects: 1,
-        num_layers: 1,
-        ..Default::default()
-    };
-    descriptor.objects[0] = ffi::VADRMPRIMESurfaceObject {
-        fd: dma_buf.as_raw_fd(),
-        size: laid.object_size,
-        drm_format_modifier: laid.modifier,
-    };
-    descriptor.layers[0] = ffi::VADRMPRIMESurfaceLayer {
+        rt_format: format.rt_format(),
         drm_format: match shape.format {
             TargetFormat::Nv12 => ffi::DRM_FORMAT_NV12,
             TargetFormat::P010 => ffi::DRM_FORMAT_P010,
             TargetFormat::Y210 => ffi::DRM_FORMAT_Y210,
         },
-        num_planes: u32::try_from(shape.format.planes()).unwrap_or(2),
-        object_index: [0, 0, 0, 0],
-        offset: [laid.offsets[0], laid.offsets[1], 0, 0],
-        pitch: [laid.pitches[0], laid.pitches[1], 0, 0],
+        size: (shape.coded.0, laid.rows),
+        fd: dma_buf.as_raw_fd(),
+        bytes: laid.object_size,
+        modifier: laid.modifier,
+        planes: &planes[..shape.format.planes()],
     };
-    let mut attributes = [
-        ffi::VASurfaceAttrib::zeroed(),
-        ffi::VASurfaceAttrib::zeroed(),
-    ];
-    attributes[0].type_ = ffi::VASurfaceAttribMemoryType;
-    attributes[0].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
-    attributes[0].value.type_ = ffi::VAGenericValueTypeInteger;
-    attributes[0].value.value.i =
-        i32::from_ne_bytes(ffi::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2.to_ne_bytes());
-    attributes[1].type_ = ffi::VASurfaceAttribExternalBufferDescriptor;
-    attributes[1].flags = ffi::VA_SURFACE_ATTRIB_SETTABLE;
-    attributes[1].value.type_ = ffi::VAGenericValueTypePointer;
-    attributes[1].value.value.p = (&raw mut descriptor).cast();
     // The surface's own descriptor, which it holds while it lives.
     let dma_buf = dma_buf
         .try_clone_to_owned()
         .map_err(|e| Error::Unsupported(format!("a target's dma-buf not duplicated: {e}")))?;
-    let mut id = ffi::VA_INVALID_SURFACE;
-    // SAFETY: one surface out; the attributes and the descriptor they point at live for the
-    // call, and the dma-buf for the surface's life (the target holds it).
-    let status = display.call(|raw| unsafe {
-        ffi::vaCreateSurfaces(
-            raw,
-            format.rt_format(),
-            width,
-            laid.rows,
-            &raw mut id,
-            1,
-            attributes.as_mut_ptr(),
-            2,
-        )
-    })?;
+    let (status, id) = import.create(display)?;
     check(
         "vaCreateSurfaces (a target over the caller's memory)",
         status,
