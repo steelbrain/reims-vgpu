@@ -23,6 +23,7 @@ KERNEL   = $(SDK)/System/Library/Frameworks/Kernel.framework/Headers
 BUILD   ?= build
 KEXT     = $(BUILD)/$(NAME).kext
 BINARY   = $(KEXT)/Contents/MacOS/$(NAME)
+NOTICE   = $(KEXT)/Contents/Resources/NOTICE
 
 ARCH = -arch x86_64 -isysroot $(SDK) -mmacosx-version-min=11.0
 GRAFT_SDK ?= ../graft/sdk
@@ -42,7 +43,7 @@ HEADERS = $(wildcard src/*.hpp src/abi/*.h) $(WIRE)/reims_wlan_wire.h
 OBJECTS = $(BUILD)/obj/ReimsWlan.o $(BUILD)/obj/ReimsWlanInterface.o \
 	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o
 
-all: $(BINARY)
+all: $(BINARY) $(NOTICE)
 
 $(BUILD)/obj/%.o: src/%.cpp $(HEADERS) Makefile
 	@mkdir -p $(@D)
@@ -54,6 +55,11 @@ $(BUILD)/obj/%.o: src/%.c Makefile
 
 # Graft owns the two-pass link and dormant staging of this consumer.
 include $(GRAFT_SDK)/consumer.mk
+
+# The declarations' notices go with the kext, whose staging replaces the bundle.
+$(NOTICE): src/abi/NOTICE $(BINARY)
+	@mkdir -p $(@D)
+	cp src/abi/NOTICE $@
 
 # The native tests, in a file of their own, which nothing the kext is built from belongs in.
 include tests.mk

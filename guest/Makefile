@@ -5,8 +5,11 @@
 # Graft (graft/, vendored from Graft's repository with its record),
 # ReimsGraphics (kext/), injected dormant for Graft to bind against the
 # System kernel collection's libraries, and RgfxGate (rgfxgate/), a Graft
-# client that carries the Metal bundle (bundle/). Builds on a Mac with Xcode
-# alone: no KDK and nothing fetched.
+# client that carries the Metal bundle (bundle/). The x86-64 set holds
+# ReimsWlan (wlan/) too, the driver of QEMU's Wi-Fi device reims-wlan, dormant
+# as well and for macOS 26 alone; reims-ctl leaves it out of the image of a VM
+# without that device. Builds on a Mac with Xcode alone: no KDK and nothing
+# fetched.
 #
 #   make set [OUT=build/set]
 #       build each part in build/set-work/ and write OUT: the set's bundles
@@ -42,10 +45,11 @@
 #       `make prebuilt` and `make prebuilt-arm64e`, run it against the oldest
 #       release of each set (x86-64 11.7.11, arm64 14.6.1) and the newest:
 #       the SDK's headers are the newest release's, and an import an older
-#       release lacks keeps the set off it (Ambrosia refuses the boot). The
+#       release lacks keeps the set off it (Ambrosia refuses the boot); a kext
+#       is checked from its own MinKernel on. The
 #       collections are the guests' own, copied out of a guest, kept local
 #       and never committed (docs/development.md, Testing)
-#   make test   the parts' own tests: kext/, rgfxgate/ and bundle/, and on an
+#   make test   the parts' own tests: kext/, rgfxgate/, wlan/ and bundle/, and on an
 #               Apple-silicon Mac bundle/'s again for arm64, natively, in a
 #               build of their own (bundle/build/arm64): the arm64 guest's
 #               bundle, with its 16 KiB pages and its own answers; then the
@@ -80,6 +84,7 @@ set:
 	$(MAKE) -C kext BUILD=$(WORK)/kext
 	$(MAKE) -C bundle BUILD=$(WORK)/bundle package
 	$(MAKE) -C rgfxgate BUILD=$(WORK)/rgfxgate BUNDLE_DIR=$(BUNDLE)
+	$(MAKE) -C wlan BUILD=$(WORK)/wlan
 	ditto graft/Graft.kext $(WORK)/Graft.kext
 	python3 -I -B tools/prebuilt.py stage $(OUT) $(WORK)
 
@@ -119,6 +124,7 @@ APPLE_SILICON := $(filter arm64,$(shell uname -m))
 test:
 	$(MAKE) -C kext test
 	$(MAKE) -C rgfxgate test
+	$(MAKE) -C wlan test
 	$(MAKE) -C bundle test
 	$(if $(APPLE_SILICON),$(MAKE) -C bundle ARCH=arm64 BUILD=build/arm64 test)
 	$(MAKE) -C bundle ARCH=arm64e BUILD=build/arm64e autorelease-check

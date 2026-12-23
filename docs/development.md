@@ -112,7 +112,8 @@ commands, and `REIMS_CTL_QEMU` names that one the same way.
   API ([qemu.md](qemu.md), "Booting a guest to check a change").
 - **The guest's kext sets against old releases**: a rebuild of `guest/prebuilt` or
   `guest/prebuilt-arm64e` runs `make -C guest kc-check KC=<Boot KC> KC64=<kernelcache>` on a Mac
-  against the oldest release of each set, x86-64 11.7.11 and arm64 14.6.1, and the newest. It
+  against the oldest release of each set, x86-64 11.7.11 and arm64 14.6.1, and the newest (a kext
+  with a later `MinKernel` of its own, as the Wi-Fi kext has, is checked from that on). It
   fails where a kext imports a name that release's kernel collection does not define, which the
   newest SDK's headers make easy and a boot of only the newest releases does not see
   ([lessons.md](lessons.md)). 11.7.11 stands for 12 here: 12.7.6's IOHIDDevice defines every name
