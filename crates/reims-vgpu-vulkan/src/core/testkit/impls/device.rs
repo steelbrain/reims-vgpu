@@ -41,18 +41,9 @@ fn queue_of(most: u32) -> Model {
     Model::Queue(QueueRoom::new(most))
 }
 
-/// The name the fake logs and scripts [`GpuDevice::new_command_queue_unshared`] under: no selector
-/// of Metal's names it.
-pub const UNSHARED_QUEUE: &str = "newCommandQueue (unshared)";
-
 /// The selector the fake logs and scripts
 /// [`GpuDevice::new_command_queue_with_max_command_buffer_count`] under, with its count.
 pub const COUNTED_QUEUE: &str = "newCommandQueueWithMaxCommandBufferCount:";
-
-/// The name the fake logs and scripts
-/// [`GpuDevice::new_command_queue_unshared_with_max_command_buffer_count`] under, with its count:
-/// no selector of Metal's names it.
-pub const UNSHARED_QUEUE_WITH_COUNT: &str = "newCommandQueueWithMaxCommandBufferCount: (unshared)";
 
 /// The name the fake logs and scripts `GpuDevice::new_exportable_buffer_of_length` under for
 /// `SurfaceHandle::DmaBuf`: no selector of Metal's names it.
@@ -438,14 +429,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         }))
     }
 
-    /// Logged and scripted under [`UNSHARED_QUEUE`], as no selector of Metal's names it; its
-    /// queue is `newCommandQueue`'s.
-    fn new_command_queue_unshared(&self) -> Option<<FakePlatform as Platform>::CommandQueue> {
-        fatal(self.make(Policy::Fatal, UNSHARED_QUEUE, vec![], |w| {
-            Some(w.new_obj::<kind::CommandQueue>(queue_of(METAL_MAX_COMMAND_BUFFER_COUNT)))
-        }))
-    }
-
     /// Logged and scripted under [`COUNTED_QUEUE`], with its count, as `NSUInteger`, which its
     /// queue holds at most.
     fn new_command_queue_with_max_command_buffer_count(
@@ -456,20 +439,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         fatal(self.make(Policy::Fatal, COUNTED_QUEUE, args, |w| {
             Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
         }))
-    }
-
-    /// Logged and scripted under [`UNSHARED_QUEUE_WITH_COUNT`], with its count, as `NSUInteger`,
-    /// which its queue holds at most.
-    fn new_command_queue_unshared_with_max_command_buffer_count(
-        &self,
-        max_command_buffer_count: u32,
-    ) -> Option<<FakePlatform as Platform>::CommandQueue> {
-        let args = vec![Arg::U64(u64::from(max_command_buffer_count))];
-        fatal(
-            self.make(Policy::Fatal, UNSHARED_QUEUE_WITH_COUNT, args, |w| {
-                Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
-            }),
-        )
     }
 
     /// Unlogged, as the property the platform answers it from: [`World::copy_guest_ram`].

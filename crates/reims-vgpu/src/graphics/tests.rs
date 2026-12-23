@@ -9,7 +9,6 @@ use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::testkit::faults::Fault;
 use reims_vgpu_vulkan::core::testkit::impls::device::{
     COUNTED_QUEUE, FAKE_LINEAR_ROW_ALIGNMENT, FAKE_MEMORY_HEAPS, FAKE_OWN_MEMORY,
-    UNSHARED_QUEUE_WITH_COUNT,
 };
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, HeldCall};
@@ -3038,9 +3037,9 @@ fn the_window_draws_the_cursor_the_guest_moves_on_its_own() {
     );
 }
 
-/// The window's sink makes its queue unshared and imports nothing at its making, then only the
-/// host pages under the scanout it draws (to `stride × height` bytes on), again only when the
-/// scanout moves or changes size, and kept to the region
+/// The window's sink imports nothing at its making, then only the host pages under the scanout it
+/// draws (to `stride × height` bytes on), again only when the scanout moves or changes size, and
+/// kept to the region
 #[test]
 fn the_sink_imports_only_the_scanout_s_pages() {
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -3052,12 +3051,6 @@ fn the_sink_imports_only_the_scanout_s_pages() {
     let presented = Arc::new(Presented::<FakePlatform>::default());
     let draw = sink::ScanoutDraw::new(Arc::clone(&platform), &region, &shown, &presented).unwrap();
     assert_eq!(platform.call_log().count(IMPORT), 0);
-    // Its queue is unshared: each draw is on a present's path.
-    {
-        use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
-        assert_eq!(platform.call_log().count(UNSHARED_QUEUE), 1);
-        assert_eq!(platform.call_log().count("newCommandQueue"), 0);
-    }
 
     let page = {
         use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
@@ -4578,33 +4571,23 @@ fn create_queue_flagged(
     answered(device, guest, create)
 }
 
-/// The platform's queue creators' calls for the guest's queues, each made with its count, newest
-/// last, once `count` of them were made ([`PATIENCE`] polls at most): each queue's handle is made
-/// on its service thread, after its create is answered.
-fn queue_calls(platform: &FakePlatform, count: usize) -> Vec<&'static str> {
-    let made = || -> Vec<&'static str> {
-        let calls = platform.call_log().calls();
-        let creators = calls.iter().map(|c| c.sel);
-        creators
-            .filter(|&sel| sel == COUNTED_QUEUE || sel == UNSHARED_QUEUE_WITH_COUNT)
-            .collect()
-    };
-    eventually(|| made().len() >= count);
-    made()
-}
-
 /// Where the kext took `UNSHARED_QUEUES`, a `QUEUE_CREATE` flagged `RGFX_QUEUE_UNSHARED` is made
-/// on the platform's unshared queue, and one with no flag on its plain one, each with its count.
-/// Where it did not take the feature, a flagged create is refused and the platform makes no queue
-/// for it.
+/// as one with no flag is. Where it did not take the feature, a flagged create is refused and the
+/// platform makes no queue for it.
 #[test]
-fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
+fn a_queue_the_kext_asks_unshared_is_made_as_any_other() {
     const RING_DATA: u32 = 0x1_0000;
     let rings = |n: u64| {
         let at = RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * 0x4_0000;
         (at, at + 0x2_0000)
     };
     let raised = Arc::new(AtomicU32::new(0));
+    // Whether the platform made `count` of the guest's queues, and no more: each queue's handle is
+    // made on its service thread, after its create is answered.
+    let made_queues = |platform: &FakePlatform, count: usize| {
+        let made = || platform.call_log().count(COUNTED_QUEUE);
+        eventually(|| made() >= count) && made() == count
+    };
 
     let (device, platform) = headless_on(&raised);
     let unshared = RGFX_FEATURE_UNSHARED_QUEUES;
@@ -4619,13 +4602,12 @@ fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
         create_queue_flagged(&device, guest, (1, n), rings(n), RING_DATA, flags)
     };
     assert_eq!(flagged(&mut guest, 1, RGFX_QUEUE_UNSHARED), RGFX_STATUS_OK);
-    let (apart, plain) = (UNSHARED_QUEUE_WITH_COUNT, COUNTED_QUEUE);
-    assert_eq!(queue_calls(&platform, 1), [apart]);
+    assert!(made_queues(&platform, 1));
     let made = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
     assert_eq!(made, RGFX_STATUS_OK);
-    assert_eq!(queue_calls(&platform, 2), [apart, plain]);
+    assert!(made_queues(&platform, 2));
     assert_eq!(flagged(&mut guest, 3, 0), RGFX_STATUS_OK);
-    assert_eq!(queue_calls(&platform, 3), [apart, plain, plain]);
+    assert!(made_queues(&platform, 3));
 
     // A kext that did not take the feature.
     let (device, platform) = headless_on(&raised);
@@ -4642,7 +4624,7 @@ fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
     assert_eq!(refused, RGFX_STATUS_INVALID_ARGUMENT);
     let made = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
     assert_eq!(made, RGFX_STATUS_OK);
-    assert_eq!(queue_calls(&platform, 1), [COUNTED_QUEUE]);
+    assert!(made_queues(&platform, 1));
 }
 
 /// Ring 0 is carried out while a command buffer's walk is in flight on a queue: a sampler create
@@ -12545,8 +12527,8 @@ fn a_release_the_platform_dies_at_is_refused() {
 /// no map; without one it never does.
 /// Every device answers a command buffer's ask for its submission (`CB_SUBMITTED`), orders command
 /// buffers over the IOSurfaces they share (`SURFACE_ORDER`), makes indirect command buffers
-/// (`INDIRECT_COMMAND_BUFFERS`), makes the queues the kext asks unshared on the platform's
-/// unshared queue (`UNSHARED_QUEUES`), tells a producer waiting for room on a full submission
+/// (`INDIRECT_COMMAND_BUFFERS`), takes the kext's ask for unshared queues
+/// (`UNSHARED_QUEUES`), tells a producer waiting for room on a full submission
 /// ring of the device's takes (`SUBMIT_ROOM`), reads indirect command buffers' CPU encodes from
 /// slots in the region (`ICB_SLOTS`), lets the guest read the clock its VBLANKs are stamped on
 /// (`HOST_TIME`), shows the display pipe's colour (`DISPLAY_COLOR`), posts a waited-for buffer's

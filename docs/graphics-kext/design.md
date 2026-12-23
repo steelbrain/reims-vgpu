@@ -63,8 +63,8 @@ It was built in stages, which the sections are named after:
    - Every queue's work, WindowServer's among them, goes to the runtime's one
      GPU queue in submission order, and no queue priority reaches Vulkan: the
      bundle sends 0 for every queue ("Rings", below), and a queue the kext asks
-     unshared is the runtime's plain queue ("WindowServer's queues are
-     unshared", below).
+     unshared is made as any other ("WindowServer's queues are flagged",
+     below).
    - Completion records (seqno, status, Metal's error and the failing
      encoders' info, GPU times) go in the queue's completion ring.
    - An interrupt fires only when the guest armed one, on several MSI-X
@@ -2139,78 +2139,148 @@ only where no negotiation can carry it.
   not the bundle's, one of the map before it (whose `Features` was 0x10f)
   among them, and a sandbox that refuses the call, leave the process with no
   Metal device, logged: the bundle works by no guess at the words.
-- **Each bit's rule is told once**, in its constant's doc in `wire.rs`
-  (`RGFX_FEATURE_*`, and `RGFX_FEATURE_EXT_*` for bits 64 up): the messages,
-  flags and ops it carries, what it means nothing without, which hosts offer
-  it, and what a guest that did not take it gets. A message's fields and
-  answers are its command's and struct's docs there, and an op's are in
-  `ops.rs`. The list below gives each bit's name, and only what those docs do
-  not say: which section here describes it, what the kext and the bundle do
-  with it, and what was measured. The kext takes every bit but those said
-  otherwise.
-- Bits 3-8 are `QUIET_SCHEDULED`, `CONSUMED_DOORBELL`, `QUEUE_BARRIER`,
-  `CB_PARTS`, `PAGES_BUFFERS` and `QUEUE_VECTORS`. No host offers bits 4, 6
-  and 8 yet, the kext takes none of them, and the host carries out none of
-  their queue flags: each lands with its feature.
-  - `QUIET_SCHEDULED` (`ring.rs`'s module doc): both kexts grant its queue
-    flag. The bundle asks it for each queue where the word also holds
-    `SCHEDULED_ASK`, writes `RGFX_OP_SCHEDULED_WANTED` before a buffer's ask
-    for its submission where the buffer has a scheduled handler or waiter at
-    its commit (a present's handler among them), posts `SCHEDULED_ASK` for
-    every thread that waits for a quiet buffer's scheduling, and reads a
-    committed buffer's status as Scheduled where its record is on the ring not
-    yet taken (`RgfxCommandQueue`'s `quiet`).
-  - `QUEUE_BARRIER`: in a pass skipped whole the op is dropped with the pass.
-    Where the word holds the bit the bundle writes the op at each call, a
-    parallel pass's own after its begin and a sub-encoder's in its segment,
-    and its queues make no barrier fences. A word without it (a host before
-    it) keeps the fences: each queue's eight, which every encoder waits for
-    and updates in turn, and a barrier waits for the seven others. A snapshot
-    whose guest took a feature the loading device does not offer, as one built
-    before it, is refused at the load, the device as it was.
-  - `PAGES_BUFFERS`: a process's no-copy buffers lie over its own pages, wired
-    by the kext in a pages block (selector 4, "The accelerator's user client").
-- Bit 9, `IMPORT_ADDRESSES_LATER`: "Import addresses", below.
-- Bit 10 is reserved for a pipeline's warm-up.
-- Bit 11, `SURFACE_ORDER`: "Surface order", below.
-- Bit 12, `INDIRECT_COMMAND_BUFFERS`, and bit 17, `ICB_SLOTS`.
-- Bit 13, `UNSHARED_QUEUES`: "WindowServer's queues are unshared", below. Its
-  queue flag is `1 << 3`; `1 << 2` is reserved.
-- Bit 14, `MANAGED_AT_OFFSET`: the slabs, below.
-- Bit 15, `HEAP_OVER_PAGES`: the heap is made over the host's mapping of the
-  guest's RAM rather than the block's view, so the buffers placed in it cost
-  what those of a heap over host memory do.
-- Bit 16, `SUBMIT_ROOM`: the waiting producer looks again one interrupt after
-  the host's take, not at a sleep's end. A display's state whose poster may
-  not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in the display class's
-  gate, and each `MOVE_CURSOR`) waits so without a thread: the kext keeps the
-  newest one of each display that found ring 0 full, and its work loop posts it
-  at the record (`RgfxKeptPosts.hpp`).
-- Bit 18, `COMMIT_ORDER`: "Commit order", below.
-- Bit 19, `SURFACE_DEFERRED`: Decided 14, *Deferred pages*.
-- Bit 20, `HOST_TIME`: "Refresh times", below. The kext measures the two
-  clocks' offset rather than infer it from the `VBLANK`s' delivery.
-- Bits 21 and 22, `MANAGED_TEXTURE_SLABS` and `MANAGED_BUFFER_SLABS`: "Managed
-  storage", below.
-- Bit 23, `SMALL_ID_CHUNKS`: "Texture resource ids", below.
-- Bit 24, `DISPLAY_COLOR`: "The display's colour", below.
-- Bit 25, `MESH_PIPELINES`: no mesh pipeline supports indirect command buffers.
-  The bundle ends the process at one that asks, as the x86 Macs' Metal does
-  (dgpu-oracle.md, Q22), so no indirect command carries a mesh draw.
-- Bit 26, `SHARED_EVENT_NAMES`: "Shared events across processes", below.
-- Bit 27, `OPENCL_MODE`: Metal links the kernel behind three buffers of its own
-  (the global offsets and dimension count at 0, then 1 and 2) with its
-  arguments at their indices plus three. The bundle makes a kernel's function
-  of OpenCL mode (`newFunctionWithPluginData:bitcodeType:2`) only where the
-  kext carries the bit. The Metal platform makes such pipelines where Metal's
-  compute pipeline descriptors answer `setOpenCLModeEnabled:` (the M3 Max on
-  macOS 27, the AMD 5300M and Intel 630 on macOS 26.7.1), and the Vulkan
-  platform always does, its runtime linking the kernel as Metal does.
-- Bit 28, `PRIVATE_RENDER_STATE`: the bundle reads the record's properties by
-  key from every render pipeline descriptor where the kext took the bit. The
-  renderer does alpha test, two-sided colour and the point sprite origin in its
-  shaders, not in this state. The Vulkan platform always takes the state,
-  filling metal2vulkan's `PrivateRenderState`.
+- Bits 3-8 are named (`QUIET_SCHEDULED`, `CONSUMED_DOORBELL`, `QUEUE_BARRIER`,
+  `CB_PARTS`, `PAGES_BUFFERS`, `QUEUE_VECTORS`; `wire.rs`). Of them every host
+  offers bit 5, `QUEUE_BARRIER`: it carries out `RGFX_OP_QUEUE_BARRIER`, the
+  guest's `barrierAfterQueueStages:beforeStages:`, on the open render, compute
+  or blit encoder at the op's place, a parallel pass's own and its
+  sub-encoders' on its one render encoder. The op with none of the three open
+  faults the buffer, and in a pass skipped whole it is dropped with the pass.
+  Both kexts take it, and where the word holds it the bundle writes the op at
+  each call, a parallel pass's own after its begin and a sub-encoder's in its
+  segment, and its queues make no barrier fences. A word without it (a host
+  before it) keeps the fences: each queue's eight, which every encoder waits
+  for and updates in turn, and a barrier waits for the seven others. A
+  snapshot whose guest took a feature the loading device does not offer, as
+  one built before it, is refused at the load, the device as it was. The host
+  offers bit 7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
+  takes it: a process's no-copy buffers lie over its own pages, wired by the
+  kext in a pages block (selector 4, "The accelerator's user client";
+  `BUFFER_OVER_PAGES`). Every host offers bit 3, `QUIET_SCHEDULED`, and
+  carries out its queue flag, `RGFX_QUEUE_QUIET_SCHEDULED`, where the driver
+  took it: on such a queue a `CB_SCHEDULED` raises the queue's vector only
+  where its buffer holds `RGFX_OP_SCHEDULED_WANTED`, a `SCHEDULED_ASK` names
+  the buffer (one that comes once the record is posted raises the vector then,
+  posting nothing), or the ring's `raise_all` is nonzero; any other is posted
+  with `armed` left as it was, so the next record that raises wakes the
+  process for both (`ring.rs`'s module doc). Both kexts take it and grant the
+  flag; the bundle asks it for each queue where the word also holds
+  `SCHEDULED_ASK`, writes `RGFX_OP_SCHEDULED_WANTED` before a buffer's ask for
+  its submission where the buffer has a scheduled handler or waiter at its
+  commit (a present's handler among them), posts `SCHEDULED_ASK` for every
+  thread that waits for a quiet buffer's scheduling, and reads a committed
+  buffer's status as Scheduled where its record is on the ring not yet taken
+  (`RgfxCommandQueue`'s `quiet`). No host offers the others yet,
+  the kext takes none of them, and the host carries out none of their queue
+  flags: each lands with its feature, which says what it changes.
+- Bit 9 is `IMPORT_ADDRESSES_LATER`: a pages block's `SURFACE_PAGES` is
+  answered before the host gives the block's view its address, and the host
+  places the buffers over the block ("Import addresses", below). A host offers
+  it where a view's address is an import of the block's pages, on
+  metal2vulkan-runtime's device, but not on Windows, and on no other platform.
+- Bit 10 is reserved for a pipeline's warm-up, bit 11 is `SURFACE_ORDER`: a
+  command buffer that uses IOSurfaces runs after the buffers of other queues
+  it names (`RGFX_OP_SURFACE_ORDER`; "Surface order", below), and bit 12 is
+  `INDIRECT_COMMAND_BUFFERS`.
+- Bit 13, `UNSHARED_QUEUES`, every host offers and the kext takes: the queue
+  flag `RGFX_QUEUE_UNSHARED` (`1 << 3`; `1 << 2` is reserved), which the kext
+  sets on WindowServer's queues, and which changes nothing today
+  ("WindowServer's queues are flagged", below).
+- Bit 14 is `MANAGED_AT_OFFSET`: ring 0 carries `BUFFER_MANAGED_AT_OFFSET`, a
+  Managed buffer whose CPU copy the host places in a heap over host memory of
+  the sender's, so no buffer imports host memory of its own (the slabs,
+  below). A host offers it where a Managed buffer is two copies, a GPU that does
+  not share the CPU's memory.
+- Bit 15 is `HEAP_OVER_PAGES`: ring 0 carries `HEAP_OVER_PAGES`, a heap over
+  the one run of guest RAM a pages block of the sender's holds, made over the
+  host's mapping of the guest's RAM rather than the block's view, so the
+  buffers placed in it cost what those of a heap over host memory do. A host
+  offers it with `PAGES_BUFFERS`.
+- Bit 16 is `SUBMIT_ROOM`: a guest producer that finds a submission ring full
+  stores 1 in the ring's `producer_waiting`, fences, and looks once more before
+  it waits. After each take that moves the ring's `consumer`, the host fences
+  and reads the flag, and where it reads 1 it stores 0 and posts a header-only
+  `RGFX_EVT_SUBMIT_ROOM` (0x408) on the ring's completion ring, ring 0's or the
+  queue's. The waiting producer looks again at that record: one interrupt after
+  the host's take, not at a sleep's end. Every host offers it. A display's
+  state whose poster may not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in
+  the display class's gate, and each `MOVE_CURSOR`) waits so without a thread:
+  the kext keeps the newest one of each display that found ring 0 full, and its
+  work loop posts it at the record (`RgfxKeptPosts.hpp`).
+- Bit 18 is `COMMIT_ORDER`: a command buffer is committed after the buffers of
+  its process's other queues it names (`RGFX_OP_COMMIT_ORDER`; "Commit order",
+  below).
+- Bit 19 is `SURFACE_DEFERRED`, which means nothing without `SURFACE_CACHE`:
+  a fresh cached surface only the GPU touches gets no guest pages until a CPU
+  lock needs them (`RGFX_SURFACE_PAGES_DEFERRED` and `_ATTACH`; `wire.rs`). A
+  host offers it where it offers `SURFACE_CACHE`, with its budget in
+  `DEFERRED_BUDGET_LO` and `_HI`.
+- Bit 20 is `HOST_TIME`: `HOST_TIME_LO` and `_HI` read the host's monotonic
+  clock, the one `VBLANK`s are stamped on, at the rate the guest's clock runs
+  ("Refresh times"), so the kext measures the two
+  clocks' offset rather than infer it from the `VBLANK`s' delivery ("Refresh
+  times", below). Every host offers it, and the kext takes it.
+- Bit 21 is `MANAGED_TEXTURE_SLABS`: a `MANAGED_TEXTURE_CREATE` may name any
+  Shared buffer over the sender's memory as its CPU copy, and the host reads
+  and writes the copy where the buffer's contents lie, so the bundle takes a
+  Managed texture's CPU copy from its slabs ("Managed storage", below). Every
+  host offers it, and the kext takes it.
+- Bit 22 is `MANAGED_BUFFER_SLABS`: ring 0 carries `MANAGED_BUFFER_CREATE`, a
+  Managed buffer whose CPU copy is the first bytes of any Shared buffer over
+  the sender's memory, read and written where that buffer's contents lie, so
+  the bundle takes a Managed buffer's CPU copy from its Shared slabs, its own
+  pages among them, on every host ("Managed storage", below). Every host
+  offers it, and the kext takes it.
+- Bit 23 is `SMALL_ID_CHUNKS`: ring 0 carries `RESOURCE_ID_SMALL_CHUNK`, a grant
+  of 16 texture resource ids, so the kext hands each process its ids 16 at a
+  time from the same pool ("Texture resource ids", below). Every host offers it,
+  and the kext takes it.
+- Bit 24 is `DISPLAY_COLOR`: the guest sends the display pipe's gamma tables
+  and colour matrix as `DISPLAY_COLOR` parts, which the next `PRESENT_SURFACE`
+  shows, and a present may keep the surface shown and change only the colour
+  (`RGFX_PRESENT_KEEP`; "The display's colour", below). Every host offers it;
+  one with no window answers its presents at once.
+- Bit 25 is `MESH_PIPELINES`: ring 0 carries `MESH_RENDER_PIPELINE_CREATE`
+  (0x22e), answered by a `PIPELINE_REFLECTION` of kind `MESH` (2) whose
+  made answer carries the state's object and mesh limits after its 80 bytes
+  (`RgfxMeshPipelineReflection`, 104 bytes in all), and command buffers carry
+  the object and mesh stages' bindings and the mesh draws (render ops
+  0x1051-0x105e). A host offers it where its GPU has mesh shaders
+  (`VK_EXT_mesh_shader` with its task and mesh stages), and the kext takes it.
+  No mesh pipeline supports indirect command buffers: the bundle ends the
+  process at one that asks, as the x86 Macs' Metal does (dgpu-oracle.md, Q22),
+  so no indirect command carries a mesh draw.
+- Bit 26 is `SHARED_EVENT_NAMES`: ring 0 carries `SHARED_EVENT_NAME`,
+  `SHARED_EVENT_IMPORT` and `SHARED_EVENT_UNNAME`, which the kext posts for the
+  shared events one process hands another, and the host posts the values one
+  holder gives the event to the others' listen queues ("Shared events across
+  processes", below). Every host offers it, and the kext takes it.
+- Bit 27 is `OPENCL_MODE`: a `COMPUTE_PIPELINE_CREATE` may carry
+  `RGFX_COMPUTE_PIPELINE_OPENCL_MODE`, and the host makes that pipeline of
+  OpenCL mode: Metal links the kernel behind three buffers of its own (the
+  global offsets and dimension count at 0, then 1 and 2) with its arguments at
+  their indices plus three. The bundle makes a kernel's function of OpenCL mode
+  (`newFunctionWithPluginData:bitcodeType:2`) only where the kext carries the
+  bit. A host offers it where its platform makes such pipelines: the Metal
+  platform where Metal's compute pipeline descriptors answer
+  `setOpenCLModeEnabled:` (the M3 Max on macOS 27, the AMD 5300M and Intel 630
+  on macOS 26.7.1), and the Vulkan platform always, its runtime linking the
+  kernel as Metal does.
+- Bit 28 is `PRIVATE_RENDER_STATE`: a `RENDER_PIPELINE_CREATE` may carry
+  `RGFX_RENDER_PIPELINE_PRIVATE_STATE` (flag bit 6), and then an
+  `RgfxRenderPipelinePrivateState` (24 bytes) follows its head, ahead of the
+  tail. It holds the descriptor's private state that Apple's OpenGL renderer
+  sets: `openGLModeEnabled`, `sampleMask`, `sampleCoverage`,
+  `sampleCoverageInvert`, `logicOperationEnabled`, `logicOperation` and
+  `depthStencilWriteDisabled`, each the guest's raw value. The bundle reads
+  them by key from every render pipeline descriptor where the kext took the
+  bit. Measured on the Intel 630 (macOS 26.7.1), the renderer sets
+  `openGLModeEnabled`, a sample mask and copy (2) on every pipeline. It sets
+  a GL logic operation, sample mask or sample coverage as their properties.
+  It sets `depthStencilWriteDisabled` on a pipeline that writes no depth or
+  stencil. It does alpha test, two-sided colour and the point sprite origin
+  in its shaders. A host offers it where its platform takes that state. The
+  Vulkan platform always does, filling metal2vulkan's `PrivateRenderState`.
 
   The guest's renderer sets the same properties on our device. This was
   measured over gl_cases' 48 cases in arm64 macOS 27.0.1 (the M3 Max under
@@ -3011,24 +3081,19 @@ signing identifier and its platform-binary status (`cs_identity_get`,
 outside Apple's namespace cannot link. Resolving them at run time through the
 loader is not worth its risk.
 
-**WindowServer's queues are unshared.** A runtime that lets command queues
-share a GPU queue, which raises the rate of small command buffers on a GPU
-whose switches between queues idle it, can then hold another process's long
-command buffer ahead of the compositor's frame. So the accelerator flags
-every queue WindowServer's process creates `RGFX_QUEUE_UNSHARED` in its
-`QUEUE_CREATE`'s tail, where the host offered `UNSHARED_QUEUES` and the
-framebuffer took it (`rgfxQueueFlagsSent`, `RgfxFeatures.hpp`). It decides
-from its own test of the client's task at the open (above), never from what
-the process asks: `QueueCreate`'s seventh input never grants the flag. The
-host makes such a queue with the platform's `new_command_queue_unshared`
-(`GpuDevice`). On the Vulkan platform that is the platform's plain
-`new_command_queue`: the runtime submits every command queue's work to its
-one GPU queue, a `VkQueue` it makes at priority 1.0 as it makes its queue for
-presents, with no global priority. So an unshared queue's buffers wait
-behind every buffer submitted before them, as any queue's do ("A command
-buffer in parts"), and no queue priority reaches Vulkan (dgpu-oracle.md,
-Q50). The host logs each unshared queue at debug level, on its own target
-(`reims_vgpu::graphics::queues`). Nothing the guest's processes see changes.
+**WindowServer's queues are flagged.** The accelerator flags every queue
+WindowServer's process creates `RGFX_QUEUE_UNSHARED` in its `QUEUE_CREATE`'s
+tail, where the host offered `UNSHARED_QUEUES` and the framebuffer took it
+(`rgfxQueueFlagsSent`, `RgfxFeatures.hpp`). It decides from its own test of
+the client's task at the open (above), never from what the process asks:
+`QueueCreate`'s seventh input never grants the flag. The flag asks for a GPU
+queue no other command queue shares, and the host has none to give: the
+runtime submits every command queue's work to its one GPU queue, a `VkQueue`
+it makes at priority 1.0, with no global priority. So the host takes the flag
+and makes such a queue as any other. Its buffers wait behind every buffer
+submitted before them, as any queue's do ("A command buffer in parts"), and
+no queue priority reaches Vulkan (dgpu-oracle.md, Q50). A host with a GPU
+queue to spare for the compositor's would find WindowServer's by the flag.
 
 **Reset.** A reset leaves the device as one just made, as a device's function
 reset does: `STATUS` 0, which the framebuffer writes at its start, and QEMU's

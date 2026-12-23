@@ -5180,13 +5180,13 @@ mod tests {
     /// On rt, a buffer whose memory is made at its first use (`new_deferred_buffer_of_length`, an
     /// IOSurface device cache's in the per-shape form) is in the stream as the
     /// `newBufferWithLength:options:` of its length and options it stands for, and a host copy
-    /// out of it on an unshared queue into a shape's image, as a fill of the cache's shapes is,
+    /// out of it into a shape's image, as a fill of the cache's shapes is,
     /// names its stream id; every other buffer the host makes of its own is in the stream from
     /// its make too ([`host_buffers`]), and no object goes unnamed.
     #[test]
-    fn on_vulkan_an_rt_deferred_buffer_is_named_by_a_host_copy_on_the_unshared_queue() {
+    fn on_vulkan_an_rt_deferred_buffer_is_named_by_a_host_copy() {
         in_recording_child(
-            "recorder::tests::on_vulkan_an_rt_deferred_buffer_is_named_by_a_host_copy_on_the_unshared_queue",
+            "recorder::tests::on_vulkan_an_rt_deferred_buffer_is_named_by_a_host_copy",
             |streams| {
                 use crate::core::platform::Platform as _;
                 use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -5225,8 +5225,8 @@ mod tests {
                     .new_texture_for_views(&desc)
                     .expect("a shape's image");
                 let queue = device
-                    .new_command_queue_unshared()
-                    .expect("an unshared queue");
+                    .new_command_queue()
+                    .expect("a queue");
                 let made = queue.command_buffer(on).expect("never a raise");
                 let made = made.expect("a command buffer");
                 let encoder = made.blit_encoder(on).expect("never a raise");

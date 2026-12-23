@@ -51,10 +51,8 @@
 //! surface, which each draw asks for again.
 //!
 //! **What it touches.** Nothing the guest or the window sees. Its draws go on a queue of their
-//! own, which the platform may share with other command queues ([`ScanoutDraw::for_reads`]),
-//! made at the first read over the scanout and the presents the window draws, and answer no
-//! present; the mode the guest is told is the screen's, which a read only
-//! asks. A read, a frame's among them, holds the presented surface's block while its draw reads it, as a window's draw
+//! own, made at the first read over the scanout and the presents the window draws, and answer no
+//! present; the mode the guest is told is the screen's, which a read only asks. A read, a frame's among them, holds the presented surface's block while its draw reads it, as a window's draw
 //! does, so a release of the block is answered once that GPU copy has finished. Reads run one
 //! at a time, and keep their texture for the next read of the same size.
 
@@ -477,7 +475,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
         }
         self.draw
             .get_or_init(|| {
-                ScanoutDraw::for_reads(
+                ScanoutDraw::new(
                     Arc::clone(&self.platform),
                     &self.region,
                     &self.shown,

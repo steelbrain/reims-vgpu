@@ -1034,7 +1034,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // (`SCHEDULED_ASK`), orders command buffers of different queues
             // over the IOSurfaces they share where the guest names the order, commits a process's
             // command buffers across its queues in the order it names, makes a queue the
-            // kext asks unshared (WindowServer's) on the platform's unshared queue, and tells a
+            // kext asks unshared (WindowServer's) as any other, and tells a
             // guest producer waiting for room on a submission ring that the device took from it
             // (the device carries SUBMIT_ROOM out). The platform makes indirect command buffers on
             // every host, so every host decodes their messages, slots included. Every host reads a
@@ -3529,7 +3529,7 @@ impl<P: Platform> Presented<P> {
         }
         let ticket = self.copy_tickets.fetch_add(1, Ordering::Relaxed) + 1;
         if (self.copies)
-            .get_or_init(|| device.new_command_queue_unshared())
+            .get_or_init(|| device.new_command_queue())
             .is_none()
         {
             return ticket;
@@ -4120,7 +4120,7 @@ impl<P: Platform> DrawnPresents<P> {
     /// where it reads none. The guest writes a surface again only once an answer the draw held
     /// has freed it (`present`'s module doc), so the write is committed after the draw's
     /// scheduling, and runs after the draw on the GPU, by the rule of the platform's queue: rt
-    /// submits every command queue's work, the sink's unshared queue's ([`sink::ScanoutDraw`]'s
+    /// submits every command queue's work, the sink's queue's ([`sink::ScanoutDraw`]'s
     /// `queue`) as the guest's and the caches' transfer queue's, to its device's one `VkQueue`
     /// in commit order, from one thread, each command buffer's segments ending with a global
     /// memory barrier that runs every later command after its own (metal2vulkan-runtime's

@@ -3331,10 +3331,8 @@ const NO_MOST: u32 = u32::MAX;
 /// The host's transfer queue, on which every copy runs, and the event its fills signal. Each
 /// queue holds any number of command buffers ([`NO_MOST`]).
 struct Transfer<P: Platform> {
-    /// Unshared ([`new_command_queue_unshared`]): a present of a surface waits for its fill, and
-    /// a frame drawn from a cache for the fill before it ([`FillWait`]).
-    ///
-    /// [`new_command_queue_unshared`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_command_queue_unshared
+    /// A present of a surface waits for its fill, and a frame drawn from a cache for the fill
+    /// before it ([`FillWait`]).
     queue: P::CommandQueue,
     /// The early copies behind writers that hold no video encoder
     /// ([`SurfaceCaches::early_copies`]), apart from the fills, so neither waits behind the
@@ -3342,9 +3340,8 @@ struct Transfer<P: Platform> {
     /// where the platform makes no queue: those writers take no early copy.
     read_back: Option<P::CommandQueue>,
     event: P::Event,
-    /// The later rounds of the copies out that circulate their pieces ([`Rounds`]), unshared,
-    /// so no other queue's work holds them back; `None` where the platform makes none: such
-    /// copies take a piece for each piece's length.
+    /// The later rounds of the copies out that circulate their pieces ([`Rounds`]); `None` where
+    /// the platform makes none: such copies take a piece for each piece's length.
     rounds: Option<P::CommandQueue>,
     /// The last value a copy signals.
     signalled: u64,
@@ -3356,8 +3353,8 @@ impl<P: Platform> Transfer<P> {
     /// A transfer queue and its event, its fills telling `hook`; `None` where the platform makes
     /// either not.
     fn new(device: &P::Device, hook: &Arc<OnceLock<FillHook>>) -> RaiseResult<Option<Self>> {
-        let unshared = || device.new_command_queue_unshared_with_max_command_buffer_count(NO_MOST);
-        let Some(queue) = unshared() else {
+        let made = || device.new_command_queue_with_max_command_buffer_count(NO_MOST);
+        let Some(queue) = made() else {
             return Ok(None);
         };
         let Some(event) = device.new_event(ON)? else {
@@ -3365,9 +3362,9 @@ impl<P: Platform> Transfer<P> {
         };
         Ok(Some(Transfer {
             queue,
-            read_back: device.new_command_queue_with_max_command_buffer_count(NO_MOST),
+            read_back: made(),
             event,
-            rounds: unshared(),
+            rounds: made(),
             signalled: 0,
             fills: Arc::new(Fills {
                 done: AtomicU64::new(0),
@@ -18585,30 +18582,24 @@ pub(super) mod tests {
         }]
     }
 
-    /// The transfer queue is made with the first command queue, once, and unshared: a present of
-    /// a surface waits for its fill. The read-back queue is made with it, plain, and the queue of
-    /// the long copies' later rounds, unshared, each of a count no make reaches ([`NO_MOST`]),
-    /// where the guest's queues are made with theirs. The fills make no queue.
+    /// The transfer queue is made with the first command queue, once, and with it the read-back
+    /// queue and the queue of the long copies' later rounds, each of a count no make reaches
+    /// ([`NO_MOST`]), where the guest's queues are made with theirs. The fills make no queue.
     #[test]
-    fn the_transfer_queue_is_made_unshared_with_the_first_queue() {
-        use reims_vgpu_vulkan::core::testkit::impls::device::{
-            COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
-        };
+    fn the_transfer_queue_is_made_with_the_first_queue() {
+        use reims_vgpu_vulkan::core::testkit::impls::device::COUNTED_QUEUE;
         let mut r = cached();
-        let made = |r: &Rig| {
+        let made = |r: &Rig| -> Vec<bool> {
             let calls = r.p.call_log().since(0);
-            let of = |sel: &str| -> Vec<bool> {
-                (calls.iter().filter(|c| c.sel == sel))
-                    .map(|c| c.args[0].as_u64() == Some(u64::from(NO_MOST)))
-                    .collect()
-            };
-            (of(UNSHARED_QUEUE_WITH_COUNT), of(COUNTED_QUEUE))
+            (calls.iter().filter(|c| c.sel == COUNTED_QUEUE))
+                .map(|c| c.args[0].as_u64() == Some(u64::from(NO_MOST)))
+                .collect()
         };
         let queues = made(&r);
         assert_eq!(
             queues,
-            (vec![true, true], vec![true, false, false]),
-            "the transfer and the rounds' queues, and the read-back queue before queues 1 and 2"
+            [true, true, true, false, false],
+            "the transfer, the read-back and the rounds' queues before queues 1 and 2"
         );
         let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);

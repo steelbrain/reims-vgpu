@@ -3354,15 +3354,14 @@ mod tests {
     /// On the GPU the test holds, work committed on any command queue once a command buffer was
     /// scheduled runs after that command buffer, which is what reims-vgpu's present path rests on
     /// when a window's draw gives the guest its surfaces back at its scheduling
-    /// (`DrawnPresents::after`): rt submits every command queue's work, an unshared queue's as a
-    /// plain one's, to the device's one `VkQueue` from one thread in commit order, and ends each
-    /// segment with a global memory barrier (rt's README, "Queues, command buffers and events").
-    /// A command buffer of an unshared queue, the window sink's kind, copies a Shared buffer out
-    /// behind 2 GiB of copies within a Private one. Once its scheduled handler has run, the test's
-    /// thread commits fills of that Shared buffer on a plain queue and on another unshared one.
-    /// The copy reads none of them. The command buffer presents nothing, so it is scheduled as it
-    /// goes to the driver only while its queue has nothing in flight (that README section), as
-    /// here; a window's draw presents a drawable, and is never held.
+    /// (`DrawnPresents::after`): rt submits every command queue's work to the device's one
+    /// `VkQueue` from one thread in commit order, and ends each segment with a global memory
+    /// barrier (rt's README, "Queues, command buffers and events"). A command buffer of one queue,
+    /// as the window sink's, copies a Shared buffer out behind 2 GiB of copies within a Private
+    /// one. Once its scheduled handler has run, the test's thread commits fills of that Shared
+    /// buffer on two others. The copy reads none of them. The command buffer presents nothing, so
+    /// it is scheduled as it goes to the driver only while its queue has nothing in flight (that
+    /// README section), as here; a window's draw presents a drawable, and is never held.
     #[test]
     fn work_committed_after_a_scheduling_runs_after_it_on_vulkan() {
         use crate::core::num::ToUsize as _;
@@ -3415,8 +3414,8 @@ mod tests {
         unsafe { std::ptr::write_bytes(read.contents().as_ptr::<u8>(), 0x11, READ.to_usize()) };
 
         let sink = device
-            .new_command_queue_unshared()
-            .expect("an unshared queue");
+            .new_command_queue()
+            .expect("a queue");
         let reader = made(&sink);
         let mut cmds: Vec<_> = (0..32u64)
             .map(|n| copy((&slow, n % 2 * HALF), (&slow, (n + 1) % 2 * HALF), HALF))
@@ -3430,11 +3429,11 @@ mod tests {
         let patience = std::time::Duration::from_secs(10);
         signal.recv_timeout(patience).expect("the reader scheduled");
 
-        let plain = device.new_command_queue().expect("a queue");
-        let other = device
-            .new_command_queue_unshared()
-            .expect("an unshared queue");
-        let fills = [(&plain, 0, 0xee), (&other, READ / 2, 0xdd)].map(|(queue, at, value)| {
+        let second = device.new_command_queue().expect("a queue");
+        let third = device
+            .new_command_queue()
+            .expect("a queue");
+        let fills = [(&second, 0, 0xee), (&third, READ / 2, 0xdd)].map(|(queue, at, value)| {
             let fill = made(queue);
             let range = NsRange::new(at, READ / 2);
             encode(

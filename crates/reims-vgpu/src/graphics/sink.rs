@@ -300,12 +300,9 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     /// The device the queue and the buffer are on: the platform's default. The host's reads of
     /// the display (`read`), which make their texture on it, read it.
     pub(crate) device: P::Device,
-    /// The sink's command queue, unshared ([`new_command_queue_unshared`]): it puts the guest's
-    /// scanout and presented surfaces into the window, each draw on a present's path. The host's
-    /// reads of the display, which no present waits on, draw on a queue the platform may share
-    /// ([`ScanoutDraw::for_reads`]).
-    ///
-    /// [`new_command_queue_unshared`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_command_queue_unshared
+    /// The draw's command queue, of its own: the window's draws put the guest's scanout and
+    /// presented surfaces into the window on it, and the host's reads of the display draw on
+    /// another.
     pub(crate) queue: P::CommandQueue,
     /// The device's region.
     region: Arc<Region>,
@@ -883,35 +880,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         shown: &Arc<Shown>,
         presented: &Arc<Presented<P>>,
     ) -> Option<ScanoutDraw<P>> {
-        Self::on_queue(platform, region, shown, presented, |device| {
-            device.new_command_queue_unshared()
-        })
-    }
-
-    /// A draw as [`Self::new`]'s, for the host's reads of the display (`read`), on a queue the
-    /// platform may share with other command queues: no present waits on a read, so it holds no
-    /// GPU queue of its own for the device's life.
-    pub(crate) fn for_reads(
-        platform: Arc<P>,
-        region: &Arc<Region>,
-        shown: &Arc<Shown>,
-        presented: &Arc<Presented<P>>,
-    ) -> Option<ScanoutDraw<P>> {
-        Self::on_queue(platform, region, shown, presented, |device| {
-            device.new_command_queue()
-        })
-    }
-
-    /// [`Self::new`], on the queue `queue` makes on the device.
-    fn on_queue(
-        platform: Arc<P>,
-        region: &Arc<Region>,
-        shown: &Arc<Shown>,
-        presented: &Arc<Presented<P>>,
-        queue: impl FnOnce(&P::Device) -> Option<P::CommandQueue>,
-    ) -> Option<ScanoutDraw<P>> {
         let device = platform.metal_device(None)?;
-        let queue = queue(&device)?;
+        let queue = device.new_command_queue()?;
         Some(Self::made(
             platform, device, queue, region, shown, presented,
         ))

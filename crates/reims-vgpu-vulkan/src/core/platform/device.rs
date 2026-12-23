@@ -206,44 +206,16 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// sel: newCommandQueue
     /// Never nil-checked. No path reaches it under a handler: a raise inside it dies at the send.
     fn new_command_queue(&self) -> Option<P::CommandQueue>;
-    /// No Metal counterpart: a queue as [`new_command_queue`](GpuDevice::new_command_queue)'s,
-    /// which shares the GPU queue it submits to with no other command queue for its life, where the
-    /// platform would otherwise share one between command queues, lest another queue's long command
-    /// buffer hold theirs back. Made so: WindowServer's in the graphics lane
-    /// (`RGFX_QUEUE_UNSHARED`), so that no other process's work queues on the GPU ahead of its
-    /// frames; and the host's own: a graphics display's window sink's, whose draws are on a
-    /// present's path; the IOSurface device caches' transfer queue, whose fills
-    /// a present of a surface and a frame drawn from a cache wait for, and those caches' rounds'
-    /// queue, on which the later rounds of a copy out longer than the two pieces it circulates go,
-    /// each once the host has moved the round before it out of its piece, both with a count
-    /// ([`new_command_queue_unshared_with_max_command_buffer_count`](GpuDevice::new_command_queue_unshared_with_max_command_buffer_count));
-    /// and the decoder's release
-    /// queue, which signals a closed context's plain events, so that no command buffer of the
-    /// guest's, nor one waiting on another GPU queue, holds it up. A platform that shares no GPU
-    /// queue between command queues answers `new_command_queue`'s queue. Never nil-checked; a raise
-    /// inside it dies at the call, as one inside `newCommandQueue` does.
-    fn new_command_queue_unshared(&self) -> Option<P::CommandQueue>;
     /// sel: newCommandQueueWithMaxCommandBufferCount:
     /// A queue that holds `max_command_buffer_count` command buffers made and not completed, where
     /// [`new_command_queue`](GpuDevice::new_command_queue)'s holds
     /// [`METAL_MAX_COMMAND_BUFFER_COUNT`]: its `commandBuffer` waits while it holds that many. Nil
     /// where the platform refuses the count, as the Vulkan platform's runtime refuses 0. Made so:
     /// each of the guest's queues, which holds the count the guest's queue holds and room for the
-    /// host's own command buffers on it besides, and the IOSurface device caches' read-back queue,
-    /// of a count no make reaches, as it is made under their lock. Never nil-checked; a raise
+    /// host's own command buffers on it besides, and the IOSurface device caches' own queues, of a
+    /// count no make reaches, as they are made under the caches' lock. Never nil-checked; a raise
     /// inside it dies at the call, as one inside `newCommandQueue` does.
     fn new_command_queue_with_max_command_buffer_count(
-        &self,
-        max_command_buffer_count: u32,
-    ) -> Option<P::CommandQueue>;
-    /// No Metal counterpart: a queue as
-    /// [`new_command_queue_unshared`](GpuDevice::new_command_queue_unshared)'s, which holds
-    /// `max_command_buffer_count` command buffers as
-    /// [`new_command_queue_with_max_command_buffer_count`](GpuDevice::new_command_queue_with_max_command_buffer_count)'s
-    /// does. Made so: WindowServer's in the graphics lane (`RGFX_QUEUE_UNSHARED`), and the
-    /// IOSurface device caches' transfer and rounds' queues, of a count no make reaches. Never
-    /// nil-checked; a raise inside it dies at the call.
-    fn new_command_queue_unshared_with_max_command_buffer_count(
         &self,
         max_command_buffer_count: u32,
     ) -> Option<P::CommandQueue>;

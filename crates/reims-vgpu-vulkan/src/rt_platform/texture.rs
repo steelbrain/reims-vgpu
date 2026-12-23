@@ -2376,12 +2376,12 @@ mod tests {
             let (t, s) = own_pair(&platform, &device);
             assert!(t.is_none() && s.is_none(), "an index taken that work reads");
         };
-        // Two queues that share no GPU queue, so the second's work runs past the first's wait.
+        // Two queues, so the second's work runs past the first's wait.
         let first_queue = device
-            .new_command_queue_unshared()
+            .new_command_queue()
             .expect("a command queue");
         let other_queue = device
-            .new_command_queue_unshared()
+            .new_command_queue()
             .expect("a command queue");
 
         // Committed before the two go: the first, held by the wait, and a later one on the other

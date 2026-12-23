@@ -1304,9 +1304,8 @@ pub(crate) struct Shared<P: Platform> {
     /// ([`prepass::Closes`]).
     prepass_closes: prepass::Closes<P>,
     /// The decoder's own queue, which signals a gone context's plain events past every value
-    /// ([`GraphicsDecoder::release_events`]): made at the first such signal, unshared, so no
-    /// command buffer of the guest's, nor one waiting on another's GPU queue, holds it up; `None`
-    /// where the platform made none.
+    /// ([`GraphicsDecoder::release_events`]): made at the first such signal; `None` where the
+    /// platform made none.
     release_queue: OnceLock<Option<P::CommandQueue>>,
     /// The names of the shared events other processes made events of their own from, and their
     /// holders, which each holder's values go to ([`shares`]).
@@ -5094,7 +5093,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let mut read = true;
         let signalled = refusing(|| {
             let queue =
-                (self.shared.release_queue).get_or_init(|| device.new_command_queue_unshared());
+                (self.shared.release_queue).get_or_init(|| device.new_command_queue());
             let Some(cb) = (match queue {
                 Some(queue) => queue.command_buffer(OnFault::Return)?,
                 None => None,
@@ -5544,9 +5543,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Ok(Ok(()))
             }
             RGFX_CMD_QUEUE_CREATE => {
-                use reims_vgpu_graphics::wire::{
-                    RGFX_QUEUE_CREATE_FLAGS_OFFSET, RGFX_QUEUE_UNSHARED,
-                };
+                use reims_vgpu_graphics::wire::RGFX_QUEUE_CREATE_FLAGS_OFFSET;
                 let Some(m) = read::<RgfxQueueCreate>(message) else {
                     return Ok(Err(DecodeError::Malformed));
                 };
@@ -5554,29 +5551,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // sizes and the vector) is the device's; here the queue handle is made so later
                 // command buffers can name it. A queue whose tail holds `RGFX_QUEUE_UNSHARED`
                 // (the device took it only where the driver took its feature, and the kext asks it
-                // for WindowServer's queues) is the platform's queue that shares its GPU queue
-                // with no other command queue.
+                // for WindowServer's queues) is made as any other, as the platform submits every
+                // queue's work to one GPU queue.
                 let tail = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
                     .unwrap_or_default();
-                let unshared = tail.flags & RGFX_QUEUE_UNSHARED != 0;
                 let Some(count) = guest_queue_count(tail) else {
                     return Ok(Err(DecodeError::Malformed));
                 };
                 let held = host_queue_count(count);
-                let made = if unshared {
-                    device.new_command_queue_unshared_with_max_command_buffer_count(held)
-                } else {
-                    device.new_command_queue_with_max_command_buffer_count(held)
-                };
-                if unshared && made.is_some() {
-                    // A debug line of its own target, which a run that counts the guest's
-                    // unshared queues names (`reims_vgpu::graphics::queues=debug`).
-                    log::debug!(
-                        target: "reims_vgpu::graphics::queues",
-                        "queue {:#x}: made unshared (RGFX_QUEUE_UNSHARED)", m.obj_id
-                    );
-                }
-                match made {
+                match device.new_command_queue_with_max_command_buffer_count(held) {
                     Some(queue) => {
                         // Its surface timeline and its device caches' end event (and the caches'
                         // transfer queue, made with the first queue) are made here, on the queue's
@@ -10222,20 +10205,18 @@ mod tests {
         bytes
     }
 
-    /// A queue create whose tail holds `RGFX_QUEUE_UNSHARED` makes the platform's unshared queue,
-    /// and one without it (no tail, a tail of none, or of other flags) the plain one, each with a
-    /// count (`a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room`),
-    /// each stored under its id, and then its surface timeline and its device caches' end event,
-    /// the first queue's followed by the caches' transfer queue, unshared, and its event, their
-    /// read-back queue, plain, the queue of their long copies' later rounds, unshared, and the
-    /// read-back's end event, the caches' queues each of a count no make reaches. A queue the
-    /// platform makes nothing of, either way, is refused, and stores and makes nothing more.
+    /// A queue create makes a queue of the platform's with a count
+    /// (`a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room`), whatever
+    /// its tail's flags, `RGFX_QUEUE_UNSHARED` among them, stored under its id, and then its
+    /// surface timeline and its device caches' end event, the first queue's followed by the
+    /// caches' transfer queue and its event, their read-back queue, the queue of their long
+    /// copies' later rounds and the read-back's end event, the caches' queues each of a count no
+    /// make reaches. A queue the platform makes nothing of is refused, and stores and makes
+    /// nothing more.
     #[test]
-    fn an_unshared_queue_create_makes_the_platforms_unshared_queue() {
+    fn a_queue_create_makes_its_queue_and_its_events() {
         use reims_vgpu_graphics::wire::{RGFX_QUEUE_QUIET_SCHEDULED, RGFX_QUEUE_UNSHARED};
-        use reims_vgpu_vulkan::core::testkit::impls::device::{
-            COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
-        };
+        use reims_vgpu_vulkan::core::testkit::impls::device::COUNTED_QUEUE;
 
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
@@ -10256,31 +10237,28 @@ mod tests {
             (outcome, calls)
         };
         // A made queue's calls: the queue, its surface timeline and its end event, both shared.
-        let made = |queue: &'static str| vec![queue, "newSharedEvent", "newSharedEvent"];
-        let plain = made(COUNTED_QUEUE);
-
-        let unshared = Some(RGFX_QUEUE_UNSHARED);
-        let mut first = made(UNSHARED_QUEUE_WITH_COUNT);
+        let made = vec![COUNTED_QUEUE, "newSharedEvent", "newSharedEvent"];
+        let mut first = made.clone();
         first.extend([
-            UNSHARED_QUEUE_WITH_COUNT,
+            COUNTED_QUEUE,
             "newEvent",
             COUNTED_QUEUE,
-            UNSHARED_QUEUE_WITH_COUNT,
+            COUNTED_QUEUE,
             "newSharedEvent",
         ]);
-        assert_eq!(decode(&mut dec, &create(1, unshared)), (Ok(()), first));
-        let both = Some(RGFX_QUEUE_UNSHARED | RGFX_QUEUE_QUIET_SCHEDULED);
-        assert_eq!(
-            decode(&mut dec, &create(2, both)),
-            (Ok(()), made(UNSHARED_QUEUE_WITH_COUNT))
-        );
-        assert_eq!(decode(&mut dec, &create(3, None)), (Ok(()), plain.clone()));
-        assert_eq!(
-            decode(&mut dec, &create(4, Some(0))),
-            (Ok(()), plain.clone())
-        );
-        let quiet = Some(RGFX_QUEUE_QUIET_SCHEDULED);
-        assert_eq!(decode(&mut dec, &create(5, quiet)), (Ok(()), plain));
+        assert_eq!(decode(&mut dec, &create(1, None)), (Ok(()), first));
+        for (obj_id, flags) in [
+            (2, 0),
+            (3, RGFX_QUEUE_QUIET_SCHEDULED),
+            (4, RGFX_QUEUE_UNSHARED),
+            (5, RGFX_QUEUE_UNSHARED | RGFX_QUEUE_QUIET_SCHEDULED),
+        ] {
+            assert_eq!(
+                decode(&mut dec, &create(obj_id, Some(flags))),
+                (Ok(()), made.clone()),
+                "flags {flags:#x}"
+            );
+        }
         for obj_id in 1..=5 {
             assert!(
                 matches!(dec.named(obj_id), Some(ObjHandle::CommandQueue(_))),
@@ -10288,33 +10266,26 @@ mod tests {
             );
         }
 
-        // Each call's nil refuses its create, before any event is made.
-        p.script().push(UNSHARED_QUEUE_WITH_COUNT, Step::Nil);
-        assert_eq!(
-            decode(&mut dec, &create(6, unshared)),
-            (Err(DecodeError::Refused), vec![UNSHARED_QUEUE_WITH_COUNT])
-        );
+        // The call's nil refuses its create, before any event is made.
         p.script().push(COUNTED_QUEUE, Step::Nil);
         assert_eq!(
-            decode(&mut dec, &create(7, None)),
+            decode(&mut dec, &create(6, None)),
             (Err(DecodeError::Refused), vec![COUNTED_QUEUE])
         );
-        assert!(dec.named(6).is_none() && dec.named(7).is_none());
+        assert!(dec.named(6).is_none());
     }
 
     /// A queue create makes the host's queue of the count of command buffers the guest's queue
     /// holds and [`cmdbuf::TAKE_IN_FLIGHT_MAX`] more, for the parts the host cuts its buffers into
     /// (`host_queue_count`): 64 and 48 where its tail carries no count, no tail or one without
     /// `RGFX_QUEUE_COUNT`, as the guest's queue then holds Metal's default of 64; the count and 48
-    /// where it carries 8, 64 or 100, plain or unshared; the largest count of 32 bits where the two
-    /// pass it. A carried count of 0, which the device refuses before the host is handed it, is
-    /// malformed and makes nothing.
+    /// where it carries 8, 64 or 100, whatever its other flags; the largest count of 32 bits where
+    /// the two pass it. A carried count of 0, which the device refuses before the host is handed
+    /// it, is malformed and makes nothing.
     #[test]
     fn a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room() {
         use reims_vgpu_graphics::wire::RGFX_QUEUE_UNSHARED;
-        use reims_vgpu_vulkan::core::testkit::impls::device::{
-            COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
-        };
+        use reims_vgpu_vulkan::core::testkit::impls::device::COUNTED_QUEUE;
 
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
@@ -10326,21 +10297,20 @@ mod tests {
                 max_command_buffer_count,
             })
         }
-        let (plain, apart) = (COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT);
         let (counted, unshared) = (RGFX_QUEUE_COUNT, RGFX_QUEUE_UNSHARED);
         let largest = u64::from(u32::MAX);
         let cases = [
-            (None, (plain, 112)),
-            (tail(0, 0), (plain, 112)),
-            (tail(unshared, 100), (apart, 112)),
-            (tail(counted, 8), (plain, 56)),
-            (tail(counted, 64), (plain, 112)),
-            (tail(counted, 100), (plain, 148)),
-            (tail(counted | unshared, 8), (apart, 56)),
-            (tail(counted, u32::MAX - 47), (plain, largest)),
-            (tail(counted, u32::MAX), (plain, largest)),
+            (None, 112),
+            (tail(0, 0), 112),
+            (tail(unshared, 100), 112),
+            (tail(counted, 8), 56),
+            (tail(counted, 64), 112),
+            (tail(counted, 100), 148),
+            (tail(counted | unshared, 8), 56),
+            (tail(counted, u32::MAX - 47), largest),
+            (tail(counted, u32::MAX), largest),
         ];
-        for (obj_id, (carried, queue)) in (1..).zip(cases) {
+        for (obj_id, (carried, holds)) in (1..).zip(cases) {
             let mark = p.call_log().mark();
             assert_eq!(
                 dec.decode(&device, &queue_create(obj_id, carried)).unwrap(),
@@ -10349,9 +10319,9 @@ mod tests {
             );
             let calls = p.call_log().since(mark);
             let made = (calls.iter())
-                .map(|c| (c.sel, c.args.first().and_then(Arg::as_u64).unwrap_or(0)))
-                .find(|&(sel, _)| sel == plain || sel == apart);
-            assert_eq!(made, Some(queue), "{carried:?}");
+                .find(|c| c.sel == COUNTED_QUEUE)
+                .and_then(|c| c.args[0].as_u64());
+            assert_eq!(made, Some(holds), "{carried:?}");
             assert!(
                 matches!(dec.named(obj_id), Some(ObjHandle::CommandQueue(_))),
                 "queue {obj_id}"
@@ -10680,15 +10650,14 @@ mod tests {
     }
 
     /// A context's close sets each of its shared events past every value on the CPU, and signals
-    /// its plain events past every value with one command buffer of the decoder's own unshared
-    /// queue, made at the first close that has plain events and kept: nothing is left to set or
-    /// signal them, so a command buffer of the context's waiting on one finishes and lets go of
-    /// what it holds. A context with no event calls nothing, and so does a reset after the close;
-    /// a reset sets those of the contexts it drops.
+    /// its plain events past every value with one command buffer of the decoder's own queue, made
+    /// at the first close that has plain events and kept: nothing is left to set or signal them, so
+    /// a command buffer of the context's waiting on one finishes and lets go of what it holds. A
+    /// context with no event calls nothing, and so does a reset after the close; a reset sets those
+    /// of the contexts it drops.
     #[test]
     fn a_gone_context_s_events_are_set_past_every_value() {
         use reims_vgpu_vulkan::core::testkit::Call;
-        use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
 
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
@@ -10749,7 +10718,7 @@ mod tests {
         };
         let release = [
             "setSignaledValue:",
-            UNSHARED_QUEUE,
+            "newCommandQueue",
             "commandBuffer",
             "encodeSignalEvent:value:",
             "commit",
@@ -10795,7 +10764,7 @@ mod tests {
             releasing(&calls),
             [
                 "setSignaledValue:",
-                UNSHARED_QUEUE,
+                "newCommandQueue",
                 "commandBuffer",
                 "encodeSignalEvent:value:",
                 "encodeSignalEvent:value:",

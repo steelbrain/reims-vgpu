@@ -3588,34 +3588,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded_answer
     }
 
-    /// [`new_command_queue`](GpuDevice::new_command_queue)'s: rt submits every command queue's
-    /// work to its one GPU queue.
-    fn new_command_queue_unshared(&self) -> Option<RtObj<RtQueue>> {
-        let recorded_call = crate::recorder::rec_call!("m2v.newCommandQueueUnshared", self);
-        let recorded_answer =
-            crate::recorder::run(|| -> Option<RtObj<RtQueue>> { self.new_command_queue() });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
-    /// [`new_command_queue_with_max_command_buffer_count`](GpuDevice::new_command_queue_with_max_command_buffer_count)'s:
-    /// rt submits every command queue's work to its one GPU queue.
-    fn new_command_queue_unshared_with_max_command_buffer_count(
-        &self,
-        max_command_buffer_count: u32,
-    ) -> Option<RtObj<RtQueue>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "m2v.newCommandQueueUnsharedWithMaxCommandBufferCount:",
-            self,
-            max_command_buffer_count
-        );
-        let recorded_answer = crate::recorder::run(|| -> Option<RtObj<RtQueue>> {
-            self.new_command_queue_with_max_command_buffer_count(max_command_buffer_count)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
     /// No: rt copies no guest RAM by its host addresses.
     fn copies_guest_ram(&self) -> bool {
         false
@@ -6005,7 +5977,6 @@ mod tests {
         assert!(device.memory_heaps_total() >= device.own_memory_budget());
         assert!(device.linear_row_alignment() > 0);
         assert!(device.new_command_queue().is_some());
-        assert!(device.new_command_queue_unshared().is_some());
         assert!(matches!(device.new_event(OnFault::Return), Ok(Some(_))));
         assert!(matches!(device.new_fence(), Ok(Some(_))));
         let guests: Vec<u64> = (1..=16320).collect();
