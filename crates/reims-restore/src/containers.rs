@@ -19,7 +19,7 @@ use crate::image;
 use crate::img4;
 use crate::ipsw::Ipsw;
 use crate::pipeline::{Event, cancelled};
-use crate::plan::{self, Content, Data, Node, Role};
+use crate::plan::{self, Content, Data, Node};
 
 /// Where the writer reads what it writes.
 pub struct Sources<'a> {
@@ -187,23 +187,17 @@ fn system_volume<'a>(
     Ok((def, bytes))
 }
 
-/// A file's length and where its bytes come from.
-fn open_data(data: &Data, src: &Sources) -> Result<(u64, Bytes)> {
+/// Where a file's bytes come from, opened.
+fn open_data(data: &Data, src: &Sources) -> Result<Bytes> {
     Ok(match data {
-        Data::Bytes(b) => (b.len() as u64, Bytes::Held(b.clone())),
-        Data::Member(m) => {
-            let len = src.ipsw.member(m)?.size;
-            (
-                len,
-                Bytes::Stream {
-                    len,
-                    r: src.ipsw.reader(m)?,
-                },
-            )
-        }
+        Data::Bytes(b) => Bytes::Held(b.clone()),
+        Data::Member(m) => Bytes::Stream {
+            len: src.ipsw.member(m)?.size,
+            r: src.ipsw.reader(m)?,
+        },
         Data::Plain(m) => {
             let (len, r) = image::plain_stream(src.ipsw, m, src.keys)?;
-            (len, Bytes::Stream { len, r })
+            Bytes::Stream { len, r }
         }
         Data::Stitched {
             component,
@@ -212,7 +206,7 @@ fn open_data(data: &Data, src: &Sources) -> Result<(u64, Bytes)> {
         } => {
             let out = img4::personalize(component, &src.ipsw.read(member)?, manifest)
                 .with_context(|| format!("stitch {component} from {member}"))?;
-            (out.len() as u64, Bytes::Held(out.into()))
+            Bytes::Held(out.into())
         }
         Data::SealedRootHash { manifest } => {
             let seal = src
@@ -220,7 +214,7 @@ fn open_data(data: &Data, src: &Sources) -> Result<(u64, Bytes)> {
                 .as_ref()
                 .context("a boot directory's root hash before the system volume is sealed")?;
             let out = img4::stitch_img4(&seal.system_im4p(), manifest);
-            (out.len() as u64, Bytes::Held(out.into()))
+            Bytes::Held(out.into())
         }
     })
 }
@@ -238,9 +232,8 @@ fn entries_volume<'a>(
         let (kind, b) = match &e.node {
             Node::Dir => (fsbuild::Kind::Dir, None),
             Node::File(d) => {
-                let (len, b) =
-                    open_data(d, src).with_context(|| format!("{}/{}", v.name, e.path))?;
-                (fsbuild::Kind::File { len }, Some(b))
+                let b = open_data(d, src).with_context(|| format!("{}/{}", v.name, e.path))?;
+                (fsbuild::Kind::File { len: b.len() }, Some(b))
             }
             Node::Symlink(t) => (fsbuild::Kind::Symlink(t.as_bytes().to_vec()), None),
             Node::Clone(of) => (fsbuild::Kind::Clone(of.clone()), None),
@@ -264,8 +257,7 @@ fn entries_volume<'a>(
                 .context("a stream for an entry without bytes")
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut def = VolumeDef::of(v.name, *v.uuid.as_bytes(), v.role.apfs(), built);
-    def.system = v.role == Role::System;
+    let mut def = VolumeDef::of(v.name, *v.uuid.as_bytes(), v.role as u16, built);
     def.group = v.group.map_or([0; 16], |g| *g.as_bytes());
     Ok((def, streams))
 }

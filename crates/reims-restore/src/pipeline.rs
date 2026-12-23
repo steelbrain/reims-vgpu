@@ -484,18 +484,8 @@ fn check_dir(dir: &Path) -> Result<()> {
         "{} is not a directory: make the VM's directory first",
         dir.display()
     );
-    for f in [
-        DISK,
-        AUX,
-        AUX_TRIMMED,
-        CONFIG,
-        MACHINE_IDENTIFIER,
-        EACS_ISC,
-        EACS_AUX,
-        EACS_DISK,
-        EACS_TRIES,
-        EACS_AGAIN,
-    ] {
+    let made = MADE.iter().map(|(name, _)| *name);
+    for f in made.chain([EACS_TRIES, EACS_AGAIN]) {
         ensure!(
             !dir.join(f).exists(),
             "{} already holds {f}: restore into an empty VM directory",
@@ -504,6 +494,21 @@ fn check_dir(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// The files a restore leaves in the VM's directory, in the order it moves them into place, the
+/// machine identifier last, and whether [`Files::finish`] flushes each first: the others are
+/// flushed as they are written. The disk's clone is there only where the file system makes one
+/// ([`Files::keep_disk_for_eacs`]); the tests' own restores make none.
+const MADE: [(&str, bool); 8] = [
+    (DISK, true),
+    (AUX_TRIMMED, true),
+    (AUX, false),
+    (CONFIG, true),
+    (EACS_ISC, false),
+    (EACS_AUX, false),
+    (EACS_DISK, true),
+    (MACHINE_IDENTIFIER, true),
+];
 
 /// The restore's files in the VM's directory, under temporary names until it succeeds.
 struct Files {
@@ -576,34 +581,15 @@ impl Files {
         machine_identifier(ecid)
             .to_file_binary(&id)
             .with_context(|| format!("write {}", id.display()))?;
-        for name in [DISK, AUX_TRIMMED, EACS_DISK, CONFIG, MACHINE_IDENTIFIER] {
-            let p = self.part(name);
-            if name == EACS_DISK && !p.exists() {
-                continue;
-            }
-            OpenOptions::new()
-                .write(true)
-                .open(&p)
-                .and_then(|f| synced(&f))
-                .with_context(|| format!("flush {}", p.display()))?;
+        let made = || {
+            (MADE.into_iter()).filter(|(name, _)| *name != EACS_DISK || self.part(name).exists())
+        };
+        for (name, _) in made().filter(|(_, flushed_here)| *flushed_here) {
+            flush(&self.part(name))?;
         }
-        // The machine identifier goes last; a failed move takes back those made before it.
+        // A failed move takes back those made before it.
         let mut moved = Vec::new();
-        for name in [
-            DISK,
-            AUX_TRIMMED,
-            AUX,
-            CONFIG,
-            EACS_ISC,
-            EACS_AUX,
-            EACS_DISK,
-            MACHINE_IDENTIFIER,
-        ] {
-            // The disk's clone is kept only where the file system makes one
-            // (keep_disk_for_eacs); the tests' own restores make none.
-            if name == EACS_DISK && !self.part(name).exists() {
-                continue;
-            }
+        for (name, _) in made() {
             let to = self.dir.join(name);
             if let Err(e) = std::fs::rename(self.part(name), &to) {
                 for m in moved {
@@ -620,19 +606,25 @@ impl Files {
     }
 
     fn discard(&self) {
-        for name in [
-            DISK,
-            AUX_TRIMMED,
-            AUX,
-            CONFIG,
-            MACHINE_IDENTIFIER,
-            EACS_ISC,
-            EACS_AUX,
-            EACS_DISK,
-        ] {
+        for (name, _) in MADE {
             let _ = std::fs::remove_file(self.part(name));
         }
     }
+}
+
+/// Flushes the file `p` to the disk.
+fn flush(p: &Path) -> Result<()> {
+    (OpenOptions::new().write(true).open(p))
+        .and_then(|f| synced(&f))
+        .with_context(|| format!("flush {}", p.display()))
+}
+
+/// Removes the file `p`, where there is one.
+fn remove(p: &Path) -> Result<()> {
+    if p.exists() {
+        std::fs::remove_file(p).with_context(|| format!("remove {}", p.display()))?;
+    }
+    Ok(())
 }
 
 /// Makes `to`, a file that does not exist yet, a clone of `from` that shares its blocks
@@ -809,13 +801,14 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
             boots_left_it + 1
         )));
     }
-    for f in [&isc, &pre_aux] {
-        std::fs::remove_file(f).with_context(|| format!("remove {}", f.display()))?;
-    }
-    for f in [dir.join(EACS_DISK), dir.join(EACS_TRIES), again] {
-        if f.exists() {
-            std::fs::remove_file(&f).with_context(|| format!("remove {}", f.display()))?;
-        }
+    for f in [
+        &isc,
+        &pre_aux,
+        &dir.join(EACS_DISK),
+        &dir.join(EACS_TRIES),
+        &again,
+    ] {
+        remove(f)?;
     }
     Ok(Finish::Ready)
 }
@@ -1032,28 +1025,19 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
         .into());
     }
     let part = dir.join(format!("{DISK}.part"));
-    if part.exists() {
-        std::fs::remove_file(&part).with_context(|| format!("remove {}", part.display()))?;
-    }
+    remove(&part)?;
     if !clone_file(&pre, &part) {
         let f = File::open(&pre).with_context(|| format!("open {}", pre.display()))?;
         copy_sparse(&f, 0, f.metadata()?.len(), &part)?;
     }
-    OpenOptions::new()
-        .write(true)
-        .open(&part)
-        .and_then(|f| synced(&f))
-        .with_context(|| format!("flush {}", part.display()))?;
+    flush(&part)?;
     std::fs::rename(&part, dir.join(DISK)).context("move the restored disk back into place")?;
     let restored = std::fs::read(dir.join(EACS_AUX))
         .with_context(|| format!("read {}", dir.join(EACS_AUX).display()))?;
     put_aux(dir, &restored)?;
     // The disk is the restore's again, so no boot since has left EACS's request on it: the count
     // of those starts over.
-    let again = dir.join(EACS_AGAIN);
-    if again.exists() {
-        std::fs::remove_file(&again).with_context(|| format!("remove {}", again.display()))?;
-    }
+    remove(&dir.join(EACS_AGAIN))?;
     std::fs::write(&tries, format!("{failed}\n"))
         .with_context(|| format!("write {}", tries.display()))?;
     let next = failed + 1;
@@ -1080,7 +1064,7 @@ fn put_aux(dir: &Path, trimmed: &[u8]) -> Result<()> {
         let p = dir.join(name);
         let tmp = dir.join(format!("{name}.part"));
         std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-        synced(&OpenOptions::new().write(true).open(&tmp)?)?;
+        flush(&tmp)?;
         std::fs::rename(&tmp, &p).with_context(|| format!("move {} into place", p.display()))?;
     }
     Ok(())

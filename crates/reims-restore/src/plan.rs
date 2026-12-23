@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use plist::{Dictionary, Value};
+use reims_apfs::ondisk::apfs;
 use uuid::Uuid;
 
 use crate::img4::hash_name;
@@ -18,29 +19,16 @@ use crate::xml_plist;
 /// The recoveryOS container's volume group, the same on every Apple silicon Mac and VM **[vz]**.
 pub const RECOVERY_GROUP: Uuid = Uuid::from_u128(0x3d3287de_280d_4619_aaab_d97469ca9c71);
 
-/// A volume's role, as APFS records it.
+/// A volume's role, as APFS records it: the superblock's `apfs_role`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
 pub enum Role {
-    System,
-    Preboot,
-    Recovery,
-    Update,
-    Xart,
-    Hardware,
-}
-
-impl Role {
-    /// The superblock's `apfs_role`.
-    pub fn apfs(self) -> u16 {
-        match self {
-            Role::System => 0x1,
-            Role::Recovery => 0x4,
-            Role::Preboot => 0x10,
-            Role::Update => 0xc0,
-            Role::Xart => 0x100,
-            Role::Hardware => 0x140,
-        }
-    }
+    System = apfs::ROLE_SYSTEM,
+    Preboot = apfs::ROLE_PREBOOT,
+    Recovery = apfs::ROLE_RECOVERY,
+    Update = apfs::ROLE_UPDATE,
+    Xart = apfs::ROLE_XART,
+    Hardware = apfs::ROLE_HARDWARE,
 }
 
 /// Where a file's bytes come from.
