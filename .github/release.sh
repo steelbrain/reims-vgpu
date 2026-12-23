@@ -831,6 +831,8 @@ kexts and the device's option ROM that its reims-ctl carries, with their records
 - Windows binaries come with the MSYS2 libraries QEMU loads, which THIRD-PARTY.txt lists with
   their versions and licences. The source of each of those MSYS2 packages is MSYS2's own source
   package, at the version THIRD-PARTY.txt lists.
+  They are not signed, so Windows can warn before it runs one of them, or refuse to. See "Windows
+  can stop a prebuilt archive's programs" in docs/known-issues.md.
 - These are built on GitHub's runners, which don't boot them on a GPU.
 - reims-ctl update, run from an unpacked archive, puts the newest weekly release in its place, or
   with --channel nightly the newest nightly.

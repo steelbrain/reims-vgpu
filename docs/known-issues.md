@@ -284,6 +284,28 @@ macOS gets that 2 ms from its own driver for the VM's sound device, which report
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
 don't have yet. We don't know of a workaround.
 
+## Windows can stop a prebuilt archive's programs
+
+The programs in our Windows archive aren't signed, and Windows checks unsigned programs in two ways:
+
+- **SmartScreen** looks at files you downloaded with a browser, and can show "Windows protected your
+  PC" when you start one. If you trust the download, choose **Run anyway**. To avoid the question,
+  clear Windows' mark on the zip before you unpack it, in PowerShell:
+
+  ```powershell
+  Unblock-File .\reims-vgpu-<version>-windows-x86_64.zip
+  ```
+
+- **Smart App Control**, which is on in some installs of Windows 11, blocks an unsigned program that
+  Microsoft doesn't know, wherever it came from. It has no exception for a single program, so
+  the archive can't run there unless you turn Smart App Control off for the whole PC, in the Windows
+  Security app. That lowers your protection against other programs too.
+
+An administrator can also take "Run anyway" away on a work PC. This is what Microsoft says of
+[SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) and
+[Smart App Control](https://support.microsoft.com/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003);
+we haven't seen either one stop the archive ourselves. If one stops it for you, please tell us which.
+
 ## Restarting Windows turns a VM off as if its power were cut
 
 When you restart Windows, sign out or shut it down with a VM's window open, the VM holds Windows
