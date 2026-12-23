@@ -175,6 +175,7 @@ impl ApiPlatform for RtPlatform {
 
     /// The whole texture, through rt's `getBytes:` (`RtTexture::read_pixels`); `dst` is left as
     /// it was where rt refuses it, counted.
+    #[cfg(test)]
     fn read_pixels(
         &self,
         texture: &<Self as Platform>::Texture,

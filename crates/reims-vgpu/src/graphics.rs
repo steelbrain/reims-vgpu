@@ -1775,7 +1775,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// frame, which it does before it releases the process's last device. `has` is the count of the
     /// frame the host has ([`DisplayFrame::count`]), 0 for none: `None`, with no use of the GPU,
     /// where the display still shows that one. [`Error::InvalidArgument`] for a display at or past
-    /// the device's count; [`Error::Metal`] where the platform refuses the draw or its texture;
+    /// the device's count; [`Error::Metal`] where the platform refuses the draw, its texture or its
+    /// buffer;
     /// [`Error::Gpu`] where the draw ended with an error. Waits for the draw on the GPU, and for no
     /// lock a callback of the device's may wait on; the guest sees nothing of it.
     pub fn display_frame_at(

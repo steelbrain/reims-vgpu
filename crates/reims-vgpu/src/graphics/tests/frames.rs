@@ -251,43 +251,26 @@ fn a_frame_costs_one_wait_and_is_never_written_while_held() {
     assert_eq!(third.pixels().as_ptr(), at);
 }
 
-/// Where the platform refuses the frame's buffer, the CPU copies the frame into the host's memory,
-/// counted, and the next has a buffer again; where it refuses the copy, the frame fails as a
-/// refused draw does, with nothing committed, and the host's frame stays the one it has
+/// Where the platform refuses the frame's buffer or its copy, the frame fails as a refused draw
+/// does, with nothing committed, the host's frame stays the one it has, and the next is a frame
 #[test]
-fn a_frame_whose_buffer_is_refused_is_copied_and_one_whose_copy_is_refused_fails() {
+fn a_frame_whose_buffer_or_copy_is_refused_fails_and_the_next_is_made() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
     platform.world().set_auto_complete(Some(CompleteOn::Thread));
     let log = platform.call_log();
     let (mut guest, _ring) = surface_and_queue(&device);
-    let mut present = || {
-        let present = present_surface(0x77);
-        assert_eq!(answered(&device, &mut guest, present), RGFX_STATUS_OK);
-    };
-    present();
-    platform.script().push(SCRATCH_BUFFER, Step::Nil);
-    let copied = device.display_frame_at(0, 0).unwrap().unwrap();
-    assert!(copied.in_host_memory());
-    assert_eq!(copied.pixels().len(), LENGTH);
-    assert!(
-        device
-            .display_frame_at(0, copied.count())
-            .unwrap()
-            .is_none()
-    );
-
-    present();
-    platform.script().push(BLIT_ENCODER, Step::Nil);
-    let mark = log.mark();
-    assert_eq!(
-        device.display_frame_at(0, copied.count()).unwrap_err(),
-        Error::Metal
-    );
-    assert!(!log.sels_since(mark).contains(&"commit"));
-    let frame = device.display_frame_at(0, copied.count()).unwrap().unwrap();
+    let present = present_surface(0x77);
+    assert_eq!(answered(&device, &mut guest, present), RGFX_STATUS_OK);
+    for refused in [SCRATCH_BUFFER, BLIT_ENCODER] {
+        platform.script().push(refused, Step::Nil);
+        let mark = log.mark();
+        assert_eq!(device.display_frame_at(0, 0).unwrap_err(), Error::Metal);
+        assert!(!log.sels_since(mark).contains(&"commit"), "{refused}");
+    }
+    let frame = device.display_frame_at(0, 0).unwrap().unwrap();
     assert!(!frame.in_host_memory());
-    assert_eq!(frame.count(), copied.count() + 1);
+    assert_eq!((frame.count(), frame.pixels().len()), (1, LENGTH));
 }
 
 /// On the Vulkan platform, a frame the host holds keeps its bytes, in the GPU's buffer, while later

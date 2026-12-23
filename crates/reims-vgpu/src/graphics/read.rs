@@ -37,10 +37,10 @@
 //!   device's reset, the reads' end and the loss of the GPU device, until the host lets go of it.
 //!   The runtime's device lives as long, so the host lets go of its frames before it releases the
 //!   process's last device.
-//! - *Where the buffer cannot be had* (the platform refuses its memory), the frame is of the
-//!   host's memory, and the CPU reads the texture into it, counted
-//!   ([`FRAME_COPIED_CODE`]) and logged once. A frame of a display that shows nothing is black, in
-//!   the host's memory, with no use of the GPU.
+//! - *Where the buffer cannot be had* (the platform refuses its memory), the read fails, as where
+//!   the texture is refused, and the host shows the frame it has.
+//! - *Black.* A frame of a display that shows nothing is in the host's memory, with no use of the
+//!   GPU.
 //!
 //! **Which frame.** Each frame has a count, from 1, and a host names the one it has: where the
 //! display still shows that one, the answer is none, with no use of the GPU. What moves the count
@@ -91,10 +91,6 @@ const READ_USAGE: u64 = 0x1 | 0x4;
 const READ_RESOURCE_OPTIONS: u64 = 0;
 /// A pixel the display shows where it shows nothing: opaque black, B, G, R, A.
 const BLACK: [u8; 4] = [0, 0, 0, 0xff];
-
-/// The code of a frame whose buffer the platform refused, or gave no bytes of, whose pixels the CPU
-/// copied out of the read's texture instead (the module doc, "A frame"), counted per frame.
-pub(crate) const FRAME_COPIED_CODE: &str = "display-frame-copied";
 
 /// A read's texture, with its size and the device's recoveries when it was made
 /// (`GpuDevice::recoveries`): a texture made before a recovery is made again, as the draws' kept
@@ -147,7 +143,7 @@ enum FrameMemory<P: ApiPlatform> {
         /// The reads' spare, gone with them.
         spare: Weak<Spare<P>>,
     },
-    /// The host's memory.
+    /// The host's memory: a black frame.
     Host(Vec<u8>),
 }
 
@@ -167,7 +163,7 @@ impl<P: ApiPlatform> std::fmt::Debug for DisplayFrame<P> {
         (f.debug_struct("DisplayFrame"))
             .field("size", &self.size)
             .field("count", &self.count)
-            .field("copied", &matches!(self.memory, FrameMemory::Host(_)))
+            .field("black", &matches!(self.memory, FrameMemory::Host(_)))
             .finish()
     }
 }
@@ -204,7 +200,7 @@ impl<P: ApiPlatform> DisplayFrame<P> {
         }
     }
 
-    /// Whether the CPU copied its pixels, or wrote them (the module doc, "A frame").
+    /// Whether the CPU wrote its pixels, black (the module doc, "A frame").
     #[cfg(test)]
     pub(crate) fn in_host_memory(&self) -> bool {
         matches!(self.memory, FrameMemory::Host(_))
@@ -299,32 +295,12 @@ impl<P: ApiPlatform> DisplayRead<P> {
         )
     }
 
-    /// The draw at `size` and its read back, by the CPU, into `dst`, the frame's bytes; false
-    /// where the display shows nothing, and `dst` is black.
-    fn read_through(
-        &self,
-        kept: &mut Kept<P>,
-        draw: &ScanoutDraw<P>,
-        size: (u32, u32),
-        row: usize,
-        dst: &mut [u8],
-    ) -> Result<bool, Error> {
-        let texture = self.kept_texture(kept, draw, size)?;
-        let drawn = self.drawn(draw, texture, size, None)?;
-        if drawn {
-            self.platform.read_pixels(texture, dst, row);
-        } else {
-            paint_black(dst);
-        }
-        Ok(drawn)
-    }
-
     /// What the display shows now, as a frame (the module doc, "A frame"), and black while the
     /// device `awaits` its load; `None`, with no use of the GPU, where that is the frame of count
     /// `has`, the one the host has (0 for none). [`Error::Metal`] where the platform refuses the
-    /// texture or the draw, a pass or a command of it among them (the module doc), and [`Error::Gpu`]
-    /// where the draw ended with an error, the host's frame and the count then as they were. Waits
-    /// for the draw on the GPU.
+    /// texture, the buffer or the draw, a pass or a command of it among them (the module doc), and
+    /// [`Error::Gpu`] where the draw ended with an error, the host's frame and the count then as
+    /// they were. Waits for the draw on the GPU.
     pub(crate) fn frame(&self, has: u64, awaits: bool) -> Result<Option<DisplayFrame<P>>, Error> {
         let mode = offered_in(self.screen.mode(), self.room);
         let size = (mode.width, mode.height);
@@ -370,33 +346,22 @@ impl<P: ApiPlatform> DisplayRead<P> {
             }
     }
 
-    /// The pixels of what the display shows at `size`: drawn and copied into a buffer by one
-    /// command buffer, or read into the host's memory where the platform gives no buffer (the
-    /// module doc, "A frame"); black, in the host's memory, where the display shows nothing, and
-    /// false.
+    /// The pixels of what the display shows at `size`, drawn and copied into a buffer by one
+    /// command buffer; black, in the host's memory, where the display shows nothing, and false.
     fn frame_memory(
         &self,
         kept: &mut Kept<P>,
         size: (u32, u32),
     ) -> Result<(FrameMemory<P>, bool), Error> {
-        let (row, length) = bytes_of(size)?;
+        let length = bytes_of(size)?;
         let draw = self.draw_for(size)?;
         let made_for = (
             length.try_into().map_err(|_| Error::Metal)?,
             draw.device.recoveries(),
         );
-        let Some(buffer) = self.buffer_of(draw, made_for) else {
-            reims_vgpu_vulkan::counted_warn!(
-                FRAME_COPIED_CODE, target: "reims_vgpu::graphics",
-                "the platform refused the {length} bytes a frame of the display is copied into for \
-                 the host: the CPU copies it instead"
-            );
-            let mut pixels = vec![0; length];
-            let drawn = self.read_through(kept, draw, size, row, &mut pixels)?;
-            return Ok((FrameMemory::Host(pixels), drawn));
-        };
+        let buffer = self.buffer_of(draw, made_for).ok_or(Error::Metal)?;
         let texture = self.kept_texture(kept, draw, size)?;
-        let copied = self.drawn(draw, texture, size, Some(&buffer));
+        let copied = self.drawn(draw, texture, size, &buffer);
         if copied == Ok(true) {
             let memory = FrameMemory::Shared {
                 buffer: Some(buffer),
@@ -469,15 +434,14 @@ impl<P: ApiPlatform> DisplayRead<P> {
     }
 
     /// Draws what the display shows into `texture`, of `size`, copies it into `into` in the same
-    /// command buffer where one is given, and waits for both on the GPU; false, with nothing drawn,
-    /// where the display shows nothing (no scanout, no surface, or one the display's view of was
-    /// refused).
+    /// command buffer, and waits for both on the GPU; false, with nothing drawn, where the display
+    /// shows nothing (no scanout, no surface, or one the display's view of was refused).
     fn drawn(
         &self,
         draw: &ScanoutDraw<P>,
         texture: &P::Texture,
         (width, height): (u32, u32),
-        into: Option<&P::Buffer>,
+        into: &P::Buffer,
     ) -> Result<bool, Error> {
         let whole = PixelRect {
             x: 0,
@@ -498,9 +462,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
                 let Some((command_buffer, hold)) = shown else {
                     return Some(None);
                 };
-                if let Some(into) = into
-                    && !copy_out::<P>(&command_buffer, texture, whole, into)
-                {
+                if !copy_out::<P>(&command_buffer, texture, whole, into) {
                     return None;
                 }
                 no_catch(command_buffer.commit(OnFault::Die));
@@ -541,18 +503,12 @@ impl<P: ApiPlatform> DisplayRead<P> {
     }
 }
 
-/// The bytes of a row of a read of `width` × `height` pixels, and of all its rows;
-/// [`Error::InvalidArgument`] past what the host addresses.
-fn bytes_of((width, height): (u32, u32)) -> Result<(usize, usize), Error> {
-    let row = (usize::try_from(width).ok()).and_then(|width| width.checked_mul(4));
-    let row = row.ok_or(Error::InvalidArgument)?;
-    let length = (usize::try_from(height).ok()).and_then(|height| height.checked_mul(row));
-    Ok((row, length.ok_or(Error::InvalidArgument)?))
-}
-
-/// Every pixel of `dst` is black ([`BLACK`]).
-fn paint_black(dst: &mut [u8]) {
-    dst.as_chunks_mut::<4>().0.fill(BLACK);
+/// The bytes of a read of `width` × `height` pixels; [`Error::InvalidArgument`] past what the host
+/// addresses.
+fn bytes_of((width, height): (u32, u32)) -> Result<usize, Error> {
+    let length = (u64::from(width) * u64::from(height)).checked_mul(4);
+    let length = length.and_then(|length| usize::try_from(length).ok());
+    length.ok_or(Error::InvalidArgument)
 }
 
 /// The bytes of a black frame of `size`; [`Error::Metal`] for a size no frame has.
@@ -560,9 +516,7 @@ fn black_of(size: (u32, u32)) -> Result<Vec<u8>, Error> {
     if size.0 > MAX_READ_SIZE || size.1 > MAX_READ_SIZE {
         return Err(Error::Metal);
     }
-    let mut pixels = vec![0; bytes_of(size)?.1];
-    paint_black(&mut pixels);
-    Ok(pixels)
+    Ok(BLACK.repeat(bytes_of(size)? / BLACK.len()))
 }
 
 /// Copies `whole`, all of `texture`, into `into`, its rows packed, in `command_buffer`, after its

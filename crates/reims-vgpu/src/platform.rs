@@ -181,7 +181,8 @@ pub trait ApiPlatform: Platform {
     }
 
     /// Copies the whole of `texture` into `dst`: `height` rows of `width * 4` bytes, each
-    /// `bytes_per_row` after the last. The caller has checked that `dst` holds them.
+    /// `bytes_per_row` after the last, for the tests. The caller has checked that `dst` holds them.
+    #[cfg(test)]
     fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
 
     /// The layout of the dma-buf `texture`'s pixels lie in, every memory plane of it, where the
@@ -555,6 +556,7 @@ mod fake {
             HOST_MEMORY_LIMITS.with(|told| told.borrow_mut().push((bytes, asked)));
         }
 
+        #[cfg(test)]
         fn read_pixels(
             &self,
             _texture: &<Self as Platform>::Texture,
