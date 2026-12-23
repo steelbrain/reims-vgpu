@@ -37,20 +37,21 @@
 //! its panel), the buffers are the GPU's own tiled images, and nothing crosses.
 //! docs/graphics-kext/design.md (Decided, 14) has the walks.
 //!
-//! **Pacing, on the render thread.** Each draw takes the next image with a fence, and waits for the
-//! fence, up to [`WAIT_NS`]: that is the render thread's wait for the compositor, as `nextDrawable`
-//! is on a Metal window. Where the presentation engine has no image to give (every one
-//! queued or shown, as a FIFO-only surface's are when frames come faster than the screen shows
-//! them), the take waits for one in the window system, in calls of [`TAKE_NS`] each, for up to
-//! [`WAIT_NS`] in all, read on the monotonic clock ([`take_image`]): the draw goes on as the engine
-//! gives one back, at the screen's own pace, rather than after the window's fixed retry (8 ms,
-//! longer than a refresh at 144 Hz and above, by when the frames queued before the draw may all
-//! have been shown, and the screen shows one twice). Where none comes in that time, the draw is
-//! tried again. The frame's command buffer waits on no semaphore of the compositor's, so a frame
-//! the display counts as in flight completes when the GPU does, never when the compositor gives an
-//! image back: a window the compositor stops showing (a closed lid, a minimized window) slows its
-//! own render thread, never the guest's presents. A fence wait that runs out gives
-//! [`Acquired::Retry`]: the image stays taken, and the next draw waits for it again.
+//! **Pacing, on the render thread.** Each draw takes the next image with a fence, and before it
+//! commits its frame waits for the fence, up to [`WAIT_NS`]: that is the render thread's wait for
+//! the compositor, as `nextDrawable` is on a Metal window. Where the presentation engine has no
+//! image to give (every one queued or shown, as a FIFO-only surface's are when frames come faster
+//! than the screen shows them), the take waits for one in the window system, in calls of
+//! [`TAKE_NS`] each, for up to [`WAIT_NS`] in all, read on the monotonic clock ([`take_image`]):
+//! the draw goes on as the engine gives one back, at the screen's own pace, rather than after the
+//! window's fixed retry (8 ms, longer than a refresh at 144 Hz and above, by when the frames queued
+//! before the draw may all have been shown, and the screen shows one twice). Where none comes in
+//! that time, the draw is tried again. The frame's command buffer waits on no semaphore of the
+//! compositor's, so a frame the display counts as in flight completes when the GPU does, never when
+//! the compositor gives an image back: a window the compositor stops showing (a closed lid, a
+//! minimized window) slows its own render thread, never the guest's presents. A fence wait that
+//! runs out gives [`Acquired::Retry`]: the image stays taken, and the next draw waits for it again,
+//! before it encodes its frame.
 //!
 //! **Size.** The swapchain is made at the size the window asks for, in pixels: Wayland gives a
 //! surface no size of its own and reports no out-of-date swapchain when the window's pixels
@@ -119,7 +120,7 @@ pub const WAIT_NS: u64 = 33_000_000;
 /// output, and about 3.9 ms on KWin whose only output was off (measured on an RTX 5080 Laptop
 /// GPU, NVIDIA 615.71.09, Wayland, FIFO, 2026-10-22). So the take counts its wait on the
 /// monotonic clock as well as in calls.
-const TAKE_NS: u64 = 1_000_000;
+pub(crate) const TAKE_NS: u64 = 1_000_000;
 
 /// How long a swapchain's end waits for an image the compositor has yet to give, in
 /// nanoseconds, before it leaves the fence behind rather than destroy it in use; and how long it
@@ -153,11 +154,11 @@ pub(crate) const USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
 /// The lock every call into the window system runs under (the module doc).
 pub(crate) static WSI: Mutex<()> = Mutex::new(());
 
-/// What a draw takes.
+/// What a draw takes: a [`Frame`], or an [`Early`] one, its image's fence not waited for.
 #[derive(Debug)]
-pub enum Acquired {
-    /// An image to draw into, ready.
-    Image(Frame),
+pub enum Acquired<T = Frame> {
+    /// An image to draw into.
+    Image(T),
     /// No image yet: the compositor has not given one back in time, or the swapchain was made
     /// again. The draw is tried again.
     Retry,
@@ -199,6 +200,36 @@ impl Frame {
 
     /// Its image's index in the swapchain.
     pub(crate) fn index(self) -> u32 {
+        self.index
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl Frame {
+    /// A frame of no swapchain's image, for the tests of what asks for one as the proof that its
+    /// image is there.
+    pub fn for_tests() -> Frame {
+        Frame { index: 0 }
+    }
+}
+
+/// An image a draw took and whose fence it may not have waited for: commands may be recorded into
+/// its texture, and none that uses it committed, before its [`Frame`] is made of it
+/// (`crate::rt_platform::swapchain`'s module doc, "Recording before the image is there").
+#[derive(Debug)]
+pub struct Early {
+    /// Its image's index in the swapchain.
+    index: u32,
+}
+
+impl Early {
+    /// The early frame of image `index`.
+    pub(crate) fn at(index: u32) -> Early {
+        Early { index }
+    }
+
+    /// Its image's index in the swapchain.
+    pub(crate) fn index(&self) -> u32 {
         self.index
     }
 }
