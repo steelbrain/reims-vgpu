@@ -22,8 +22,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
 use reims_vgpu_vulkan::core::sync::Mutex;
+
+use super::super::every::every;
 
 /// The log target of the lines, at debug, which the filter names to start them ([`start`]).
 pub(crate) const TARGET: &str = "reims_vgpu::work";
@@ -88,33 +89,12 @@ fn counts() -> &'static Counts {
 pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        if !(reims_vgpu_vulkan::core::logging::names(TARGET, log::Level::Debug)
-            && log::log_enabled!(target: TARGET, log::Level::Debug))
-        {
-            return;
-        }
-        let platform = Arc::clone(platform);
-        #[expect(
-            clippy::disallowed_types,
-            reason = "no driver runs on it: it logs counters"
-        )]
-        let made = std::thread::Builder::new()
-            .name("reims-vgpu-gfx-work".into())
-            .spawn(move || {
-                // Off the guest's wake path, maybe started from a thread on it.
-                reims_vgpu_vulkan::os::keep_kernel_slice();
-                let clock = platform.clock();
-                let mut since = clock.now_mono();
-                loop {
-                    clock.sleep_until(Deadline::Mono(since.saturating_add(PERIOD)));
-                    let now = clock.now_mono();
-                    if let Some(line) = counts().take_line(now.saturating_duration_since(since)) {
-                        log::debug!(target: TARGET, "{line}");
-                    }
-                    since = now;
-                }
-            });
-        if made.is_ok() {
+        let made = every(TARGET, "reims-vgpu-gfx-work", PERIOD, platform, move |_, over| {
+            if let Some(line) = counts().take_line(over) {
+                log::debug!(target: TARGET, "{line}");
+            }
+        });
+        if made {
             ON.store(true, Ordering::Relaxed);
         }
     });

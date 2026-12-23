@@ -52,9 +52,11 @@ use std::time::Duration;
 
 use reims_vgpu_vulkan::core::long_waits::{self, Waits};
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime, WallTime};
+use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime, WallTime};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::{self, window_times};
+
+use super::every::every;
 
 pub(crate) mod kept;
 pub(crate) mod managed;
@@ -187,54 +189,33 @@ pub(crate) fn take_presents() -> Vec<[Duration; 3]> {
 pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        if !(reims_vgpu_vulkan::core::logging::names(TARGET, log::Level::Debug)
-            && log::log_enabled!(target: TARGET, log::Level::Debug))
-        {
-            return;
-        }
-        let platform = Arc::clone(platform);
-        #[expect(
-            clippy::disallowed_types,
-            reason = "no driver runs on it: it logs counters"
-        )]
-        let made = std::thread::Builder::new()
-            .name("reims-vgpu-summary".into())
-            .spawn(move || {
-                reims_vgpu_vulkan::pacing::name_this_thread();
-                let clock = platform.clock();
-                let mut rt = reims_vgpu_vulkan::rt_platform::summary::Part::default();
-                let mut since = clock.now_mono();
-                loop {
-                    clock.sleep_until(Deadline::Mono(since.saturating_add(PERIOD)));
-                    let now = clock.now_mono();
-                    let over = now.saturating_duration_since(since);
-                    since = now;
-                    let stamp = stamp(clock.now_wall(), reims_vgpu_vulkan::core::trace::now());
-                    let mut presents = std::mem::take(&mut *PRESENTS.lock());
-                    let mut draws = std::mem::take(&mut *DRAWS.lock());
-                    let rt_live = rt_platform::summary::live_textures_and_buffers();
-                    let [kept_part, largest_part] = kept::take(rt_live);
-                    let parts = [
-                        Some(presents_part(over, &mut presents)),
-                        Some(draws_part(&mut draws)),
-                        Some(window_times::line(&window_times::take())),
-                        rt.take(),
-                        Some(rt.copied()),
-                        Some(managed::line(&managed::take())),
-                        Some(waits_part(&long_waits::take())),
-                        kept_part,
-                        largest_part,
-                    ];
-                    for part in parts.into_iter().flatten() {
-                        log::debug!(
-                            target: TARGET,
-                            "{stamp} over {:.1} s: {part}",
-                            over.as_secs_f64()
-                        );
-                    }
-                }
-            });
-        if made.is_ok() {
+        let mut rt = rt_platform::summary::Part::default();
+        let made = every(TARGET, "reims-vgpu-summary", PERIOD, platform, move |clock, over| {
+            let stamp = stamp(clock.now_wall(), reims_vgpu_vulkan::core::trace::now());
+            let mut presents = std::mem::take(&mut *PRESENTS.lock());
+            let mut draws = std::mem::take(&mut *DRAWS.lock());
+            let rt_live = rt_platform::summary::live_textures_and_buffers();
+            let [kept_part, largest_part] = kept::take(rt_live);
+            let parts = [
+                Some(presents_part(over, &mut presents)),
+                Some(draws_part(&mut draws)),
+                Some(window_times::line(&window_times::take())),
+                rt.take(),
+                Some(rt.copied()),
+                Some(managed::line(&managed::take())),
+                Some(waits_part(&long_waits::take())),
+                kept_part,
+                largest_part,
+            ];
+            for part in parts.into_iter().flatten() {
+                log::debug!(
+                    target: TARGET,
+                    "{stamp} over {:.1} s: {part}",
+                    over.as_secs_f64()
+                );
+            }
+        });
+        if made {
             long_waits::count();
             window_times::count();
             managed::count();

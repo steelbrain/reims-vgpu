@@ -146,6 +146,12 @@ pub fn names(target: &str, level: Level) -> bool {
         .is_some_and(|filter| filter.names(target, level))
 }
 
+/// Whether a diagnostic of `target` is asked for: `REIMS_VGPU_LOG` names it at debug ([`names`])
+/// and its lines are written.
+pub fn asked(target: &str) -> bool {
+    names(target, Level::Debug) && log::log_enabled!(target: target, Level::Debug)
+}
+
 /// Whether the filter's `prefix` covers `target`: it is `target`, or `target`'s path above a `::`.
 fn covers(prefix: &str, target: &str) -> bool {
     target

@@ -39,9 +39,11 @@ use std::time::Duration;
 
 use reims_vgpu_graphics::trip;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
+use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
 use reims_vgpu_vulkan::core::trip::CardRecord;
 use reims_vgpu_vulkan::rt_platform::window_times;
+
+use super::every::every;
 
 /// The log target of the lines, at debug, which the filter names to start them ([`start`]).
 pub(crate) const TARGET: &str = "reims_vgpu::trip";
@@ -55,54 +57,32 @@ pub(crate) const PERIOD: Duration = Duration::from_secs(1);
 pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        if !(reims_vgpu_vulkan::core::logging::names(TARGET, log::Level::Debug)
-            && log::log_enabled!(target: TARGET, log::Level::Debug))
-        {
-            return;
-        }
-        let platform = Arc::clone(platform);
-        #[expect(
-            clippy::disallowed_types,
-            reason = "no driver runs on it: it logs counters"
-        )]
-        let made = std::thread::Builder::new()
-            .name("reims-vgpu-trip".into())
-            .spawn(move || {
-                // Off the guest's wake path, maybe started from a thread on it.
-                reims_vgpu_vulkan::os::keep_kernel_slice();
-                let clock = platform.clock();
-                let mut rt = reims_vgpu_vulkan::rt_platform::trip::Stages::default();
-                let mut since = clock.now_mono();
-                loop {
-                    clock.sleep_until(Deadline::Mono(since.saturating_add(PERIOD)));
-                    let now = clock.now_mono();
-                    let over = now.saturating_duration_since(since);
-                    since = now;
-                    let ms = clock.now_wall().as_nanos() / 1_000_000;
-                    let ours = trip::take();
-                    let part = rt.take();
-                    let window = window_times::line(&window_times::take_trip());
-                    let imports = reims_vgpu_vulkan::rt_platform::buffer::live_imports();
-                    let blocks = reims_vgpu_vulkan::rt_platform::device::live_blocks_now();
-                    let live = (imports, blocks);
-                    if let Some(line) = line(ms, over, &ours, part.as_deref(), &window, live) {
-                        log::debug!(target: TARGET, "{line}");
-                        if let Some(metrics) = rt.metrics() {
-                            log::debug!(
-                                target: TARGET,
-                                "rt metrics at {}.{:03}: {metrics}",
-                                ms / 1_000,
-                                ms % 1_000
-                            );
-                        }
-                    }
-                    let cards = reims_vgpu_vulkan::core::trip::take_cards();
-                    for line in card_lines(ms, trip::now_ns(), &cards) {
-                        log::debug!(target: TARGET, "{line}");
-                    }
+        let mut rt = reims_vgpu_vulkan::rt_platform::trip::Stages::default();
+        let made = every(TARGET, "reims-vgpu-trip", PERIOD, platform, move |clock, over| {
+            let ms = clock.now_wall().as_nanos() / 1_000_000;
+            let ours = trip::take();
+            let part = rt.take();
+            let window = window_times::line(&window_times::take_trip());
+            let imports = reims_vgpu_vulkan::rt_platform::buffer::live_imports();
+            let blocks = reims_vgpu_vulkan::rt_platform::device::live_blocks_now();
+            let live = (imports, blocks);
+            if let Some(line) = line(ms, over, &ours, part.as_deref(), &window, live) {
+                log::debug!(target: TARGET, "{line}");
+                if let Some(metrics) = rt.metrics() {
+                    log::debug!(
+                        target: TARGET,
+                        "rt metrics at {}.{:03}: {metrics}",
+                        ms / 1_000,
+                        ms % 1_000
+                    );
                 }
-            });
-        if made.is_ok() {
+            }
+            let cards = reims_vgpu_vulkan::core::trip::take_cards();
+            for line in card_lines(ms, trip::now_ns(), &cards) {
+                log::debug!(target: TARGET, "{line}");
+            }
+        });
+        if made {
             reims_vgpu_vulkan::core::trip::set_clock(trip::now_ns);
             trip::turn_on();
             window_times::count_trip();

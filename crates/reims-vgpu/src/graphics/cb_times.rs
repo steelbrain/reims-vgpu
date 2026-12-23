@@ -45,9 +45,7 @@ static CLOCK: OnceLock<Box<dyn Fn() -> u64 + Send + Sync>> = OnceLock::new();
 pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        if !(reims_vgpu_vulkan::core::logging::names(TARGET, log::Level::Debug)
-            && log::log_enabled!(target: TARGET, log::Level::Debug))
-        {
+        if !reims_vgpu_vulkan::core::logging::asked(TARGET) {
             return;
         }
         let platform = Arc::clone(platform);
