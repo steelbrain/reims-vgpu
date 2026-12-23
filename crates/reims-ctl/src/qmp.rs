@@ -6,10 +6,12 @@
 //! chardev accepts no other (`tcp_chr_new_client` in QEMU's `chardev/char-socket.c` takes the
 //! listener's handler away until that client leaves), so a second client's connection waits in
 //! the socket's queue and hears nothing, not even QEMU's greeting, and its read ends at its
-//! timeout. Read from QEMU's code.
+//! timeout. Read from QEMU's code. That queue holds two on Linux, a client that gave up among them,
+//! and Linux has the next connect wait for room: a QEMU that stands still accepts none, so a
+//! connect ends at its timeout too ([`crate::os::connect_within`]).
 
 use crate::os::UnixStream;
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -22,12 +24,50 @@ pub struct Qmp {
     timeout: Duration,
 }
 
+/// QEMU did not answer on its socket within a client's timeout: another client holds it (the
+/// module's doc), or QEMU itself stands still.
+#[derive(Debug)]
+pub struct Unanswered {
+    socket: PathBuf,
+    timeout: Duration,
+}
+
+impl std::error::Error for Unanswered {}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "QEMU did not answer on {} in {} s: QEMU answers one QMP client at a time, and no \
+             other while a program stays connected to that socket",
+            self.socket.display(),
+            self.timeout.as_secs_f64()
+        )
+    }
+}
+
+impl Unanswered {
+    /// `e`, an error of a client's on `socket`, where it is that of the client's `timeout`: EAGAIN
+    /// on Linux and macOS, WSAETIMEDOUT on Windows.
+    fn of(e: &std::io::Error, socket: &Path, timeout: Duration) -> Option<Unanswered> {
+        matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut).then(|| Unanswered {
+            socket: socket.to_path_buf(),
+            timeout,
+        })
+    }
+}
+
 impl Qmp {
     pub fn connect(socket: &Path, timeout: Duration) -> Result<Qmp> {
-        let s = UnixStream::connect(socket);
+        let s = crate::os::connect_within(socket, timeout);
         #[cfg(test)]
         trace::note(socket, || trace::connected(&s));
-        let s = s.with_context(|| format!("connect to {}", socket.display()))?;
+        let s = s.map_err(|e| {
+            Unanswered::of(&e, socket, timeout).map_or_else(
+                || anyhow::Error::new(e).context(format!("connect to {}", socket.display())),
+                anyhow::Error::new,
+            )
+        })?;
         s.set_read_timeout(Some(timeout))?;
         s.set_write_timeout(Some(timeout))?;
         let mut q = Qmp {
@@ -56,19 +96,13 @@ impl Qmp {
         }
     }
 
-    /// What `e`, an error reading or writing the socket, says: where the socket's timeout ended
-    /// the read or write (EAGAIN on Linux and macOS, WSAETIMEDOUT on Windows), that QEMU did not
-    /// answer, with why that can be (the module's doc); otherwise `e`, on the socket.
+    /// What `e`, an error reading or writing the socket, says: that QEMU did not answer
+    /// ([`Unanswered`]), where the socket's timeout ended it; otherwise `e`, on the socket.
     fn failed(&self, e: std::io::Error) -> anyhow::Error {
-        let socket = self.socket.display();
-        match e.kind() {
-            ErrorKind::WouldBlock | ErrorKind::TimedOut => anyhow!(
-                "QEMU did not answer on {socket} in {} s: QEMU answers one QMP client at a time, \
-                 and no other while a program stays connected to that socket",
-                self.timeout.as_secs_f64()
-            ),
-            _ => anyhow::Error::new(e).context(format!("QMP on {socket}")),
-        }
+        Unanswered::of(&e, &self.socket, self.timeout).map_or_else(
+            || anyhow::Error::new(e).context(format!("QMP on {}", self.socket.display())),
+            anyhow::Error::new,
+        )
     }
 
     /// Reads QEMU's events, with no timeout, until its SHUTDOWN: that event's reason, QAPI's
@@ -229,6 +263,32 @@ mod tests {
         );
         answered.unwrap();
         after.unwrap();
+    }
+
+    /// Every client of a QEMU that stands still, and so accepts none, ends at its timeout, however
+    /// many gave up before it: QEMU's socket has room for two on Linux, where a third's connect
+    /// waits for room.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_client_of_a_qemu_that_stands_still_ends_at_its_timeout() {
+        use std::os::fd::AsRawFd;
+        let dir = crate::testenv::SocketDir::new("qmp-stands");
+        let sock = dir.0.join("qmp.sock");
+        let qemu = crate::os::UnixListener::bind(&sock).unwrap();
+        // SAFETY: the socket is open; QEMU's own backlog, 1 (chardev/char-socket.c).
+        assert_eq!(unsafe { libc::listen(qemu.as_raw_fd(), 1) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                let _ = tx.send(Qmp::connect(&sock, Duration::from_millis(200)).err());
+            }
+        });
+        for n in 1..=4 {
+            let e = rx.recv_timeout(Duration::from_secs(10));
+            let e = e.unwrap_or_else(|_| panic!("client {n} still waits after 10 s"));
+            let e = e.expect("nothing answers");
+            assert!(e.is::<Unanswered>(), "client {n}: {e:#}");
+        }
     }
 
     /// A program started while a client is connected does not keep that client's connection

@@ -13,6 +13,16 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// A connection to the Unix socket at `path`. macOS refuses one past the queue of who listens there
+/// at once, so nothing waits as on Linux, whose own takes a timeout; Windows' is not measured.
+#[cfg(not(target_os = "linux"))]
+pub fn connect_within(
+    path: &std::path::Path,
+    _timeout: std::time::Duration,
+) -> std::io::Result<UnixStream> {
+    UnixStream::connect(path)
+}
+
 /// Writes `line` to stdout, where that still goes somewhere: a line for a terminal that closed is
 /// lost, where `println!` would end the process.
 pub fn say(line: &str) {

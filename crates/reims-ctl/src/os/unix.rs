@@ -9,6 +9,43 @@ pub use std::os::unix::fs::FileExt;
 pub use std::os::unix::net::UnixListener;
 pub use std::os::unix::net::UnixStream;
 
+/// A connection to the Unix socket at `path`, made within `timeout`, which its writes keep as well:
+/// where the queue of who listens there is full, Linux has a connect wait for room, for good but
+/// for the socket's own timeout for sending, and then says EAGAIN.
+#[cfg(target_os = "linux")]
+pub fn connect_within(path: &Path, timeout: std::time::Duration) -> io::Result<UnixStream> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: a sockaddr_un is integers alone, which may all be 0.
+    let mut to: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    to.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let name = path.as_os_str().as_bytes();
+    if name.len() >= to.sun_path.len() {
+        let why = "the path is too long for a Unix socket's";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
+    for (to, from) in to.sun_path.iter_mut().zip(name) {
+        *to = *from as libc::c_char;
+    }
+    // SAFETY: socket gives a descriptor of its own, which `s` then owns, or -1.
+    let s = unsafe {
+        match libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) {
+            -1 => return Err(io::Error::last_os_error()),
+            s => UnixStream::from(OwnedFd::from_raw_fd(s)),
+        }
+    };
+    s.set_write_timeout(Some(timeout))?;
+    // SAFETY: `to` is a sockaddr_un of the size given, its path ended by a 0, alive for the call.
+    let made = unsafe {
+        let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        libc::connect(s.as_raw_fd(), (&raw const to).cast(), size)
+    };
+    match made {
+        0 => Ok(s),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// What a write to a closed pipe fails with: EPIPE.
 pub const CLOSED_PIPE: i32 = libc::EPIPE;
 
