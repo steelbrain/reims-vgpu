@@ -118,11 +118,15 @@
 //! its size, so the region's other pages stay the guest's alone: an import pins what it covers
 //! (the Vulkan platform's does, on every driver), and the region's untouched pages then cost the
 //! host nothing (`Region`). A refused import is logged once for its pages, and the window shows
-//! nothing of that scanout. A draw that samples the scanout ("Sizes"), every draw of it but the
-//! colour's twin, reads it through a texture over the import's bytes, kept with the import while
-//! the scanout keeps its shape and made again after a recovery of the device. The texture reads
-//! the bytes in place where the platform holds it so: on the Vulkan platform, on unified memory;
-//! on a discrete card the runtime copies them into an image of its own at the head of each
+//! nothing of that scanout. Where an import may write bytes of its pages back as it found them
+//! (`ApiPlatform::imports_write_pages`, a Windows host's), the pages are imported as a block the
+//! platform knows before `SET_SCANOUT` is answered, so before the guest draws into them
+//! ([`KnownScanout`]), and the buffer is a range of that block, with no import of its own, and so
+//! is the one of the host's reads. A draw that samples the scanout ("Sizes"), every draw of it but
+//! the colour's twin, reads it through a texture over the import's bytes, kept with the import
+//! while the scanout keeps its shape and made again after a recovery of the device. The texture
+//! reads the bytes in place where the platform holds it so: on the Vulkan platform, on unified
+//! memory; on a discrete card the runtime copies them into an image of its own at the head of each
 //! submission that reads it, a copy into the runtime's image, not the drawable. The buffer's
 //! deallocator holds the region, which keeps the region mapped while a command buffer still reads
 //! it: Metal (or the runtime) runs it once the buffer has gone, after the sink, a later import
@@ -193,7 +197,7 @@ use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{
     ClearColor, CommandBufferStatus, MtlOrigin, MtlRegion, MtlSize,
 };
-use reims_vgpu_vulkan::core::platform::values::{ColorAttachmentSet, TextureDesc};
+use reims_vgpu_vulkan::core::platform::values::{ColorAttachmentSet, PagesAccess, TextureDesc};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -210,7 +214,7 @@ use super::decode::unkept::Kind;
 use super::fault_walk::{HostObject, name_role};
 use super::{DisplayHold, Drawable, DrawnPresents, Presented, Shown};
 use crate::entry::no_catch;
-use crate::platform::ApiPlatform;
+use crate::platform::{ApiPlatform, ViewImports};
 use reims_vgpu_graphics::wire::{
     RGFX_COLOR_MATRIX, RGFX_COLOR_PLANE_GAMMA, RGFX_COLOR_POST_GAMMA, RGFX_COLOR_PRE_GAMMA,
 };
@@ -653,6 +657,110 @@ fn row_classes(row: &[u8]) -> String {
     out
 }
 
+/// The pages of `region` that hold `scanout`'s pixels, kept to the region: the first's offset and
+/// their length, each a multiple of `page`, the host's page size (the module doc, "The import").
+fn scanout_pages(region: &Region, page: u64, scanout: &Scanout) -> (u64, u64) {
+    let size = region.size();
+    let end = scanout
+        .offset
+        .saturating_add(u64::from(scanout.stride) * u64::from(scanout.height));
+    let start = scanout.offset.min(size) & !(page - 1);
+    let length = end
+        .checked_next_multiple_of(page)
+        .unwrap_or(u64::MAX)
+        .min(size)
+        .saturating_sub(start);
+    (start, length)
+}
+
+/// A display's scanout imported as a block the platform knows, on a platform whose imports may
+/// write bytes of their pages back as they found them ([`ApiPlatform::imports_write_pages`]): the
+/// device's screen imports it at `SET_SCANOUT`, before the answer the guest waits for ahead of
+/// drawing into the scanout, so no such write takes one of the guest's back. Every no-copy buffer
+/// over the pages after that (the window's draw's, the host's reads', the guest's own) is a range
+/// of the block. It is kept until a scanout it does not cover, or the device's end. A scanout
+/// that grows imports the pages of the one before it again, while the guest may still draw into
+/// that one; it draws the whole of the new one after the answer.
+pub(crate) struct KnownScanout<P: Platform> {
+    platform: Arc<P>,
+    region: Arc<Region>,
+    /// What imports the pages.
+    imports: ViewImports<P>,
+    /// The pages imported last.
+    held: Mutex<Option<KnownPages>>,
+}
+
+/// The pages a [`KnownScanout`] holds imported, which the platform forgets as this goes.
+struct KnownPages {
+    /// The first page's offset in the region.
+    start: u64,
+    /// Their length.
+    length: u64,
+    /// What forgets the block.
+    forget: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl KnownPages {
+    /// Whether they hold the `length` bytes at `start` in the region.
+    fn cover(&self, start: u64, length: u64) -> bool {
+        self.start <= start && start + length <= self.start + self.length
+    }
+}
+
+impl Drop for KnownPages {
+    fn drop(&mut self) {
+        if let Some(forget) = self.forget.take() {
+            forget();
+        }
+    }
+}
+
+impl<P: ApiPlatform> KnownScanout<P> {
+    /// What imports a display's scanouts in `region`; `None` on a platform whose imports write
+    /// nothing, or that knows no import as a block.
+    pub(crate) fn new(platform: &Arc<P>, region: &Arc<Region>) -> Option<KnownScanout<P>> {
+        if !platform.imports_write_pages() {
+            return None;
+        }
+        Some(KnownScanout {
+            platform: Arc::clone(platform),
+            region: Arc::clone(region),
+            imports: platform.view_imports()?,
+            held: Mutex::new(None),
+        })
+    }
+
+    /// Imports `scanout`'s pages where the pages held do not cover them, and lets go of those
+    /// then. Pages the platform refuses are left to the draw, which asks for them itself and says
+    /// so.
+    pub(crate) fn import(&self, scanout: &Scanout) {
+        let (start, length) = scanout_pages(&self.region, OsVm::new().page_size(), scanout);
+        let mut held = self.held.lock();
+        let covered = held.as_ref().is_some_and(|h| h.cover(start, length));
+        if length == 0 || covered {
+            return;
+        }
+        let Some(device) = self.platform.metal_device(None) else {
+            return;
+        };
+        let keep = Arc::clone(&self.region);
+        // SAFETY: the pages lie inside the region (`scanout_pages`), which is mapped from its
+        // making until its last reference goes, and the import holds one until it is freed.
+        let first = HostPtr::from_ptr(unsafe { self.region.base().add(start as usize) });
+        let then = Box::new(move || drop(keep));
+        let known = Kind::Scanout.making(|| {
+            (self.imports)(&device, first, length, PagesAccess::Writable, then)
+        });
+        if let Some((_, forget, _)) = known {
+            *held = Some(KnownPages {
+                start,
+                length,
+                forget: Some(forget),
+            });
+        }
+    }
+}
+
 impl<P: ApiPlatform> ScanoutDraw<P> {
     /// The draw over `region` on `platform`'s default device, sharing `shown` with the window's
     /// screen; `None` where the platform has no device, or refuses a queue. It imports nothing
@@ -796,17 +904,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// the last import covers other pages (the module doc); `None` where the platform refuses
     /// them.
     pub(crate) fn scanout_buffer(&self, scanout: &Scanout) -> Option<(P::Buffer, u64)> {
-        let size = self.region.size();
-        let first = scanout.offset.min(size);
-        let end = scanout
-            .offset
-            .saturating_add(u64::from(scanout.stride) * u64::from(scanout.height));
-        let start = first & !(self.page - 1);
-        let length = end
-            .checked_next_multiple_of(self.page)
-            .unwrap_or(u64::MAX)
-            .min(size)
-            .saturating_sub(start);
+        let (start, length) = scanout_pages(&self.region, self.page, scanout);
+        let first = scanout.offset.min(self.region.size());
         let mut import = self.import.lock();
         if !import
             .as_ref()
@@ -885,7 +984,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return None;
         }
         let keep = Arc::clone(&self.region);
-        // SAFETY: the pages lie inside the region (`scanout_buffer` keeps them to it), which is
+        // SAFETY: the pages lie inside the region (`scanout_pages` keeps them to it), which is
         // mapped from its making until its last reference goes, and the deallocator holds one
         // until the platform runs it, once the buffer has gone.
         let bytes = unsafe {

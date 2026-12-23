@@ -338,7 +338,8 @@ pub trait ApiPlatform: Platform {
     /// Whether an import of host memory ([`Self::view_imports`]) may write bytes of its pages back
     /// as it found them while it is made, so that a write of the guest's meanwhile is lost: a
     /// graphics device on such a platform answers a pages block's `SURFACE_PAGES` once its view's
-    /// import is made, not before (it offers no `IMPORT_ADDRESSES_LATER`). False by default.
+    /// import is made, not before (it offers no `IMPORT_ADDRESSES_LATER`), and a `SET_SCANOUT`
+    /// once the scanout's pages are imported (`graphics::sink`, "The import"). False by default.
     fn imports_write_pages(&self) -> bool {
         false
     }

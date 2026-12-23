@@ -1700,9 +1700,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 if window_config.is_some() {
                     first_shown.get_or_insert(Arc::clone(&shown));
                 }
+                let known = sink::KnownScanout::new(&platform, &region);
                 screens.push(Box::new(SharedScreen {
                     screen: Arc::clone(&slot) as Arc<dyn Screen>,
                     cursor: Arc::clone(&cursors[display]),
+                    import: known.map(|known| -> ImportScanout {
+                        Box::new(move |scanout: &Scanout| known.import(scanout))
+                    }),
                 }));
                 prepared.push(window_config);
                 slots.push(DisplaySlot { slot, shown });
@@ -8227,7 +8231,13 @@ struct SharedScreen {
     screen: Arc<dyn Screen>,
     /// The cursor as the host is told it.
     cursor: Arc<HostCursor>,
+    /// What imports a scanout's pages before the guest is told it shows, where the platform's
+    /// imports may write them ([`sink::KnownScanout`]).
+    import: Option<ImportScanout>,
 }
+
+/// What imports a scanout's pages ([`sink::KnownScanout::import`]).
+type ImportScanout = Box<dyn Fn(&Scanout) + Send + Sync>;
 
 impl Screen for SharedScreen {
     fn mode(&self) -> Mode {
@@ -8258,6 +8268,9 @@ impl Screen for SharedScreen {
         let (offset, span) = scanout.map(|s| (s.offset, s.span())).unzip();
         let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
         trail::record(trail::Kind::Scanout { span }, at);
+        if let (Some(import), Some(scanout)) = (&self.import, &scanout) {
+            import(scanout);
+        }
         self.screen.scanout(scanout);
     }
 

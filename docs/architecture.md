@@ -604,6 +604,8 @@ code:
   platform and draws the scanout from it into each drawable by a render pass, on the GPU, with no
   copy on the CPU and none into the drawable (`sink.rs`); the buffer's deallocator holds the
   region, so it stays mapped until the GPU has let the buffer go, after the device and the window.
+  On a Windows host, whose imports write bytes of their pages back as they found them, the pages
+  are imported before `SET_SCANOUT` is answered, and the buffer is a range of that import.
 
 ---
 

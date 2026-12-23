@@ -15614,6 +15614,43 @@ fn a_pages_block_is_answered_after_an_import_that_may_write_its_pages() {
     assert_eq!(counted() - was, 1, "its wait counted");
 }
 
+/// Where an import may write bytes of its pages back as it found them (a Windows host's), a
+/// `SET_SCANOUT` is answered only once the scanout's pages are imported, so before the guest draws
+/// into them; a scanout those pages cover, the same again, a smaller one or one after the display
+/// was blanked, imports nothing, and a larger one is imported before its answer too. On a platform
+/// whose imports write nothing, a `SET_SCANOUT` imports nothing
+#[test]
+fn a_scanout_is_imported_before_its_answer_where_an_import_may_write_its_pages() {
+    let (imports, importing) = HeldImports::held();
+    let (device, _platform, _ram, _page) = surface_device_importing(8, 0, Some(importing));
+    let mut guest = Guest::new(&device);
+    let sent = answered(&device, &mut guest, set_scanout(64, 32, 256));
+    assert_eq!((sent, imports.begun()), (RGFX_STATUS_OK, 0));
+
+    crate::platform::fake_imports_write_pages();
+    let (imports, importing) = HeldImports::held();
+    let (device, _platform, _ram, _page) = surface_device_importing(8, 0, Some(importing));
+    let mut guest = Guest::new(&device);
+    guest.send(&device, set_scanout(1280, 720, 1280 * 4));
+    assert!(eventually(|| imports.begun() == 1), "the import began");
+    assert!(guest.quiet_for(50), "no answer before the import is made");
+    imports.open();
+    let answer = RgfxComplete::read_from_bytes(&guest.event().unwrap()).unwrap();
+    assert_eq!(answer.status, RGFX_STATUS_OK);
+    for (width, height, begun) in [
+        (1280, 720, 1),
+        (64, 32, 1),
+        (0, 0, 1),
+        (1280, 720, 1),
+        (1920, 1080, 2),
+        (1280, 720, 2),
+    ] {
+        let sent = answered(&device, &mut guest, set_scanout(width, height, width * 4));
+        let is = (sent, imports.begun());
+        assert_eq!(is, (RGFX_STATUS_OK, begun), "{width} x {height}");
+    }
+}
+
 /// A device on a platform that imports pages blocks' views through `imports`, started by a
 /// driver that took `IMPORT_ADDRESSES_LATER` beside `IMPORT_ADDRESSES`, with 16 pages of guest
 /// RAM and `blocks` of [`SURFACE_BLOCK_SIZE`] bytes from [`SURFACE_BLOCK`] granted to context 1.
