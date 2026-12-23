@@ -258,21 +258,40 @@ fn turning_wifi_off_ends_the_guest_s_own_scan_and_join() {
     assert_eq!(
         p.events(),
         [
-            Seen::ScanDone { id: 3, status: RWL_SCAN_FAILED, count: 0 },
-            Seen::JoinFailed { id: 4, reason: RWL_JOIN_FAILED_REPLACED },
+            Seen::ScanDone {
+                id: 3,
+                status: RWL_SCAN_FAILED,
+                count: 0
+            },
+            Seen::JoinFailed {
+                id: 4,
+                reason: RWL_JOIN_FAILED_REPLACED
+            },
         ]
     );
     assert_eq!(
         p.asked(),
-        [Asked::Scan(false), Asked::Join(0), Asked::StopScan, Asked::Leave]
+        [
+            Asked::Scan(false),
+            Asked::Join(0),
+            Asked::StopScan,
+            Asked::Leave
+        ]
     );
     p.station.request(&scan(5, ""));
     p.station.request(&open(6, "cafe"));
     assert_eq!(
         p.events(),
         [
-            Seen::ScanDone { id: 5, status: RWL_SCAN_FAILED, count: 0 },
-            Seen::JoinFailed { id: 6, reason: RWL_JOIN_FAILED_OTHER },
+            Seen::ScanDone {
+                id: 5,
+                status: RWL_SCAN_FAILED,
+                count: 0
+            },
+            Seen::JoinFailed {
+                id: 6,
+                reason: RWL_JOIN_FAILED_OTHER
+            },
         ],
         "with Wi-Fi off nothing reaches the radio"
     );
@@ -290,7 +309,11 @@ fn a_scan_is_answered_by_its_networks_and_its_end() {
         [
             Seen::Network { id: 7, channel: 36 },
             Seen::Network { id: 7, channel: 6 },
-            Seen::ScanDone { id: 7, status: RWL_SCAN_OK, count: 2 },
+            Seen::ScanDone {
+                id: 7,
+                status: RWL_SCAN_OK,
+                count: 2
+            },
         ]
     );
     p.report(air());
@@ -301,7 +324,11 @@ fn a_scan_is_answered_by_its_networks_and_its_end() {
         p.events(),
         [
             Seen::Network { id: 8, channel: 6 },
-            Seen::ScanDone { id: 8, status: RWL_SCAN_OK, count: 1 },
+            Seen::ScanDone {
+                id: 8,
+                status: RWL_SCAN_OK,
+                count: 1
+            },
         ]
     );
     p.station.request(&scan(9, ""));
@@ -311,7 +338,11 @@ fn a_scan_is_answered_by_its_networks_and_its_end() {
     p.report(air());
     assert_eq!(
         p.events(),
-        [Seen::ScanDone { id: 9, status: RWL_SCAN_FAILED, count: 0 }]
+        [Seen::ScanDone {
+            id: 9,
+            status: RWL_SCAN_FAILED,
+            count: 0
+        }]
     );
     assert_eq!(
         p.asked(),
@@ -338,7 +369,10 @@ fn a_join_is_answered_by_its_link_or_its_failure() {
         [
             Seen::Up { id: 1, channel: 6 },
             Seen::Down(RWL_DOWN_HOST),
-            Seen::JoinFailed { id: 2, reason: RWL_JOIN_FAILED_KEY },
+            Seen::JoinFailed {
+                id: 2,
+                reason: RWL_JOIN_FAILED_KEY
+            },
         ]
     );
     p.report(Report::JoinFailed(JoinFailure::Key));
@@ -372,8 +406,14 @@ fn a_newer_join_or_the_host_itself_replaces_a_join() {
     assert_eq!(
         p.events(),
         [
-            Seen::JoinFailed { id: 1, reason: RWL_JOIN_FAILED_REPLACED },
-            Seen::JoinFailed { id: 2, reason: RWL_JOIN_FAILED_REPLACED },
+            Seen::JoinFailed {
+                id: 1,
+                reason: RWL_JOIN_FAILED_REPLACED
+            },
+            Seen::JoinFailed {
+                id: 2,
+                reason: RWL_JOIN_FAILED_REPLACED
+            },
             Seen::Up { id: 0, channel: 40 },
         ]
     );
@@ -440,9 +480,15 @@ fn a_join_s_security_and_key_go_together() {
         (RWL_SECURITY_WPA2, RWL_KEY_PASSWORD, 63),
         (RWL_SECURITY_WPA3, RWL_KEY_PASSWORD, 1),
     ] {
-        assert_eq!(ask(security, kind, length), (vec![Asked::Join(length)], vec![]));
+        assert_eq!(
+            ask(security, kind, length),
+            (vec![Asked::Join(length)], vec![])
+        );
     }
-    let refused = Seen::JoinFailed { id: 1, reason: RWL_JOIN_FAILED_SECURITY };
+    let refused = Seen::JoinFailed {
+        id: 1,
+        reason: RWL_JOIN_FAILED_SECURITY,
+    };
     for (security, kind, length) in [
         (RWL_SECURITY_OPEN, RWL_KEY_PASSWORD, 8),
         (RWL_SECURITY_WPA2, RWL_KEY_NONE, 0),
@@ -482,7 +528,7 @@ fn a_malformed_request_is_dropped() {
             }
         }
     }
-    let mut patched = |mut request: Vec<u8>, at: usize, byte: u8| {
+    let patched = |mut request: Vec<u8>, at: usize, byte: u8| {
         request[at] = byte;
         p.station.request(&request);
     };
@@ -508,7 +554,10 @@ fn the_host_is_woken_for_the_first_event_that_waits() {
     p.report(connection("home", 36));
     p.report(Report::Quality(quality(-60)));
     assert_eq!(wakes(), 1);
-    assert!(p.station.next_event(100).is_none(), "one longer than the room stays");
+    assert!(
+        p.station.next_event(100).is_none(),
+        "one longer than the room stays"
+    );
     assert_eq!(p.events().len(), 2);
     p.report(Report::Quality(quality(-60)));
     assert_eq!(wakes(), 1);
@@ -518,7 +567,11 @@ fn the_host_is_woken_for_the_first_event_that_waits() {
     let (reports, wakes) = (p.reports.clone(), p.wakes.clone());
     drop(p);
     reports(Report::Connection(None));
-    assert_eq!(wakes.load(Ordering::SeqCst), 0, "a dropped station wakes no one");
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        0,
+        "a dropped station wakes no one"
+    );
 }
 
 /// A guest that takes no events costs the host a bounded queue.
@@ -533,7 +586,11 @@ fn events_the_guest_does_not_take_are_bounded() {
     let events = p.events();
     assert!(events.len() <= EVENTS_MAX + 1, "{} events", events.len());
     p.station.request(&scan(9, ""));
-    assert_eq!(p.asked().last(), Some(&Asked::Scan(false)), "it goes on from there");
+    assert_eq!(
+        p.asked().last(),
+        Some(&Asked::Scan(false)),
+        "it goes on from there"
+    );
 }
 
 /// The elements of `network`, by their numbers.
@@ -618,7 +675,10 @@ impl Aired {
     }
 
     /// The next event, which the radio's thread makes within a moment.
-    #[allow(clippy::disallowed_methods, reason = "a bound on another thread's work")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a bound on another thread's work"
+    )]
     fn event(&self) -> Seen {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
@@ -640,20 +700,36 @@ fn the_made_up_radio_scans_joins_and_leaves() {
     a.station.request(&scan(1, ""));
     assert_eq!(a.event(), Seen::Network { id: 1, channel: 6 });
     assert_eq!(a.event(), Seen::Network { id: 1, channel: 36 });
-    assert_eq!(a.event(), Seen::ScanDone { id: 1, status: RWL_SCAN_OK, count: 2 });
+    assert_eq!(
+        a.event(),
+        Seen::ScanDone {
+            id: 1,
+            status: RWL_SCAN_OK,
+            count: 2
+        }
+    );
     a.station.request(&open(2, "made up"));
     assert_eq!(a.event(), Seen::Up { id: 2, channel: 6 });
     a.station.request(&leave());
     assert_eq!(a.event(), Seen::Down(RWL_DOWN_LEFT));
     let home = |id, key: &[u8]| join(id, "home", RWL_SECURITY_WPA2, RWL_KEY_PMK, key);
     a.station.request(&home(3, &[1; 32]));
-    assert_eq!(a.event(), Seen::JoinFailed { id: 3, reason: RWL_JOIN_FAILED_KEY });
+    assert_eq!(
+        a.event(),
+        Seen::JoinFailed {
+            id: 3,
+            reason: RWL_JOIN_FAILED_KEY
+        }
+    );
     a.station.request(&home(4, &[0x5a; 32]));
     assert_eq!(a.event(), Seen::Up { id: 4, channel: 36 });
     a.station.request(&open(5, "nowhere"));
     assert_eq!(
         a.event(),
-        Seen::JoinFailed { id: 5, reason: RWL_JOIN_FAILED_NOT_FOUND }
+        Seen::JoinFailed {
+            id: 5,
+            reason: RWL_JOIN_FAILED_NOT_FOUND
+        }
     );
 }
 
@@ -669,7 +745,10 @@ fn the_made_up_host_connects_by_itself() {
     a.station.request(&sae(1, b"long one"));
     assert_eq!(
         a.event(),
-        Seen::JoinFailed { id: 1, reason: RWL_JOIN_FAILED_TIMEOUT }
+        Seen::JoinFailed {
+            id: 1,
+            reason: RWL_JOIN_FAILED_TIMEOUT
+        }
     );
     a.made_up.command("fail reason=none; anykey on=1").unwrap();
     a.station.request(&sae(2, b"wrong"));
@@ -698,5 +777,12 @@ fn a_command_that_is_none_changes_nothing() {
         assert_eq!(a.made_up.command(&all), Err(wrong.to_owned()));
     }
     a.station.request(&scan(1, ""));
-    assert_eq!(a.event(), Seen::ScanDone { id: 1, status: RWL_SCAN_OK, count: 0 });
+    assert_eq!(
+        a.event(),
+        Seen::ScanDone {
+            id: 1,
+            status: RWL_SCAN_OK,
+            count: 0
+        }
+    );
 }

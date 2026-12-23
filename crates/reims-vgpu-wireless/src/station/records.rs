@@ -84,7 +84,12 @@ pub(super) fn read(record: &[u8]) -> Option<Request> {
         RWL_REQUEST_SCAN_STOP => Some(Request::StopScan),
         RWL_REQUEST_JOIN if id != 0 => {
             let [length] = at(record, offset_of!(RwlJoin, ssid_length))?;
-            let name = field(record, offset_of!(RwlJoin, ssid), length.into(), RWL_SSID_MAX)?;
+            let name = field(
+                record,
+                offset_of!(RwlJoin, ssid),
+                length.into(),
+                RWL_SSID_MAX,
+            )?;
             let name = Name::new(name).filter(|name| !name.bytes().is_empty())?;
             let bssid = at::<6>(record, offset_of!(RwlJoin, bssid))?;
             let [security] = at(record, offset_of!(RwlJoin, security))?;
@@ -114,9 +119,7 @@ pub(super) fn read(record: &[u8]) -> Option<Request> {
 fn proof(security: u8, kind: u8, key: &[u8]) -> Option<(Security, Key)> {
     match (security, kind, key.len()) {
         (RWL_SECURITY_OPEN, RWL_KEY_NONE, 0) => Some((Security::Open, Key::None)),
-        (RWL_SECURITY_WPA2, RWL_KEY_PMK, 32) => {
-            Some((Security::Wpa2, Key::Pmk(Secret::new(key))))
-        }
+        (RWL_SECURITY_WPA2, RWL_KEY_PMK, 32) => Some((Security::Wpa2, Key::Pmk(Secret::new(key)))),
         (RWL_SECURITY_WPA2, RWL_KEY_PASSWORD, 8..=63) => {
             Some((Security::Wpa2, Key::Password(Secret::new(key))))
         }
@@ -151,11 +154,25 @@ impl Event {
         self.put(
             base + offset_of!(RwlNetwork, ssid_length),
             // A name is at most 32 bytes.
-            [name.len() as u8, band(network.band), network.channel, network.center],
+            [
+                name.len() as u8,
+                band(network.band),
+                network.channel,
+                network.center,
+            ],
         );
-        self.put(base + offset_of!(RwlNetwork, width), network.width.to_le_bytes());
-        self.put(base + offset_of!(RwlNetwork, signal), network.signal.to_le_bytes());
-        self.put(base + offset_of!(RwlNetwork, noise), network.noise.to_le_bytes());
+        self.put(
+            base + offset_of!(RwlNetwork, width),
+            network.width.to_le_bytes(),
+        );
+        self.put(
+            base + offset_of!(RwlNetwork, signal),
+            network.signal.to_le_bytes(),
+        );
+        self.put(
+            base + offset_of!(RwlNetwork, noise),
+            network.noise.to_le_bytes(),
+        );
         self.put(
             base + offset_of!(RwlNetwork, beacon_interval),
             network.beacon_interval.to_le_bytes(),
@@ -174,9 +191,18 @@ impl Event {
 
     fn put_quality(&mut self, base: usize, quality: &Quality) {
         let q = quality;
-        self.put(base + offset_of!(RwlQuality, transmit_kbps), q.transmit_kbps.to_le_bytes());
-        self.put(base + offset_of!(RwlQuality, receive_kbps), q.receive_kbps.to_le_bytes());
-        self.put(base + offset_of!(RwlQuality, signal), q.signal.to_le_bytes());
+        self.put(
+            base + offset_of!(RwlQuality, transmit_kbps),
+            q.transmit_kbps.to_le_bytes(),
+        );
+        self.put(
+            base + offset_of!(RwlQuality, receive_kbps),
+            q.receive_kbps.to_le_bytes(),
+        );
+        self.put(
+            base + offset_of!(RwlQuality, signal),
+            q.signal.to_le_bytes(),
+        );
         self.put(base + offset_of!(RwlQuality, noise), q.noise.to_le_bytes());
         self.put(base + offset_of!(RwlQuality, width), q.width.to_le_bytes());
         self.put(

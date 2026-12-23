@@ -229,7 +229,8 @@ impl Air {
             .ok_or(JoinFailure::NotFound)?;
         let secured = made.network.security != Security::Open;
         let opens = |key: &Secret, lock: &Option<Secret>| {
-            lock.as_ref().is_some_and(|lock| lock.bytes() == key.bytes())
+            lock.as_ref()
+                .is_some_and(|lock| lock.bytes() == key.bytes())
         };
         let right = match &join.key {
             Key::None => !secured,
@@ -414,11 +415,11 @@ fn number<T: std::str::FromStr>(text: &[u8]) -> Option<T> {
 fn hex(text: &str) -> Option<Vec<u8>> {
     let digits: Option<Vec<u32>> = text.chars().map(|c| c.to_digit(16)).collect();
     let digits = digits?;
-    let pairs = digits.chunks_exact(2);
-    pairs
-        .remainder()
-        .is_empty()
-        .then(|| pairs.map(|pair| (pair[0] * 16 + pair[1]) as u8).collect())
+    let (pairs, odd) = digits.as_chunks::<2>();
+    odd.is_empty().then(|| {
+        let byte = |&[high, low]: &[u32; 2]| (high * 16 + low) as u8;
+        pairs.iter().map(byte).collect()
+    })
 }
 
 /// A value's bytes, `%xx` taken for the byte it names.
