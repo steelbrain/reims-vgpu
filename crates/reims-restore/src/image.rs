@@ -3,11 +3,13 @@
 
 use std::io::{self, Read};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 
 use crate::aea::{self, Aea, KeyService};
 use crate::ipsw::Ipsw;
+use crate::pipeline::cancelled;
 use crate::source::{Cursor, ReadAt, SubRange};
 use crate::udif::Udif;
 
@@ -46,6 +48,46 @@ pub fn open_plain(ipsw: &Ipsw, name: &str, keys: &dyn KeyService) -> Result<(Sou
     } else {
         Ok((Arc::new(range), Layers::default()))
     }
+}
+
+/// The bytes [`check_stored`] reads at a time.
+const PIECE: usize = 8 << 20;
+
+/// Reads member `name` whole, front to back, and checks its CRC-32, where nothing else checks its
+/// bytes as they are read in place: a stored image that is no Apple Encrypted Archive, as 14's
+/// IPSWs keep their system image. An archive's segments are each checked as they are decrypted,
+/// and a deflated member as it is streamed, so neither is read here. `progress` is told how far
+/// it is of how much, and `cancel` is asked before each 8 MiB.
+///
+/// # Errors
+///
+/// The member's bytes are not those its CRC-32 is of, it can't be read, or the restore is
+/// cancelled.
+pub fn check_stored(
+    ipsw: &Ipsw,
+    name: &str,
+    progress: &mut dyn FnMut(u64, u64),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let Some(range) = ipsw.checked_range(name)? else {
+        return Ok(());
+    };
+    let len = range.len();
+    let mut buf = vec![0u8; PIECE];
+    let mut done = 0u64;
+    while done < len {
+        cancelled(cancel)?;
+        let n = (len - done).min(PIECE as u64) as usize;
+        range
+            .read_exact_at(done, &mut buf[..n])
+            .with_context(|| format!("read {name}"))?;
+        if done == 0 && aea::is_aea(&buf[..n]) {
+            return Ok(());
+        }
+        done += n as u64;
+        progress(done, len);
+    }
+    Ok(())
 }
 
 /// Member `name`'s plaintext as a stream, front to back, and its length: an Apple Encrypted
@@ -197,6 +239,46 @@ mod tests {
             assert!(got == big, "{name}");
         }
         assert_eq!(read_all(&ipsw, "tiny").unwrap(), (2, b"ab".to_vec()));
+    }
+
+    /// A stored image read in place is checked whole against its CRC-32 first: one flipped bit in
+    /// a file's bytes, which nothing in the image tells, is refused. An archive, whose segments
+    /// carry checks of their own, and a deflated member are not read for it.
+    #[test]
+    fn a_stored_image_with_a_flipped_bit_is_refused() {
+        let img: Vec<u8> = (0..5_000_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        let archive = [&b"AEA1"[..], &img].concat();
+        let p = zip_with(&[
+            ("os.dmg", &img, false),
+            ("os.dmg.aea", &archive, false),
+            ("deflated.dmg", &img, true),
+        ]);
+        let run = |name: &str, cancel: bool| {
+            let ipsw = Ipsw::open(&p.0).unwrap();
+            let mut last = None;
+            check_stored(
+                &ipsw,
+                name,
+                &mut |done, total| last = Some((done, total)),
+                &AtomicBool::new(cancel),
+            )?;
+            anyhow::Ok(last)
+        };
+        let len = img.len() as u64;
+        assert_eq!(run("os.dmg", false).unwrap(), Some((len, len)));
+        assert_eq!(run("os.dmg.aea", false).unwrap(), None);
+        assert_eq!(run("deflated.dmg", false).unwrap(), None);
+        assert!(run("os.dmg", true).is_err());
+        let start = Ipsw::open(&p.0)
+            .unwrap()
+            .member("os.dmg")
+            .unwrap()
+            .data_start;
+        let mut bytes = std::fs::read(&p.0).unwrap();
+        bytes[start as usize + 12_345_678] ^= 1;
+        std::fs::write(&p.0, &bytes).unwrap();
+        let e = run("os.dmg", false).unwrap_err();
+        assert!(format!("{e:#}").contains("CRC-32"), "{e:#}");
     }
 
     #[test]

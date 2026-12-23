@@ -442,8 +442,8 @@ and where the file system makes clones `disk.pre-eacs`, which `finish_eacs` cons
 ## Reading the IPSW
 
 The IPSW is never unpacked to disk:
-- A stored zip member is read in place, at any offset.
-- A deflated member is streamed. Every member's CRC-32 is checked as it streams.
+- A stored zip member is read in place, at any offset, or streamed; a deflated one is streamed.
+  Every member's CRC-32 is checked as it streams ("Failure handling" has what is read in place).
 - An Apple Encrypted Archive (`*.dmg.aea`, from 15.x on) is decrypted segment by segment
   (`aea.rs`). Its key comes from Apple's key service:
   1. The archive's auth data names `com.apple.wkms.fcs-key-url`. This is checked to be
@@ -480,10 +480,11 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
   system volume and whose copies write every file: the seal's read asks before each file and
   each 8 MiB of one, and each copy before each MiB, so the cancel ends the write within one of
   them. A second signal ends the process at once.
-- A member that fails its CRC, an image that fails its manifest digest, or an archive segment
-  that fails its HMAC or checksum stops the restore with what failed. A stored member read in
-  place, such as the system image, has its CRC-32 checked as it is read front to back: the read
-  that reaches its end fails if it is wrong.
+- A member that fails its CRC-32, or an archive segment that fails its HMAC or checksum, stops the
+  restore with what failed. A system image that is no archive (14.x's) is read in place out of
+  order, so it is read once whole for its CRC-32 before the disk is made. The CRC-32 is the
+  IPSW's own, so this finds damage, not an IPSW someone altered. The manifest's digests go into
+  the requests for the tickets, and no image is checked against them.
 - These also stop it with clear errors: TSS refusing (build not signed), the key service
   refusing, network errors after retries, a full disk, and an IPSW without a virtual Mac identity.
 

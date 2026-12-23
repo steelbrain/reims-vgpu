@@ -293,6 +293,20 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
     })?;
     cancelled(cancel)?;
 
+    // Its bytes go into the VM as they are, under a seal of the restore's own.
+    image::check_stored(
+        &ipsw,
+        &os,
+        &mut |done, total| {
+            events(Event::Progress {
+                what: "Checking the system image".to_owned(),
+                done,
+                total,
+            });
+        },
+        cancel,
+    )?;
+
     let aux = aux::trimmed(&secrets.nvram, &sfr_manifest)?;
     step(events, "Making the VM's disks");
     let files = Files::new(&r.dir);
