@@ -107,8 +107,10 @@ pub fn beside(place: &Path) -> PathBuf {
 /// Writes `bytes` over `file` through a file of its own beside it ([`beside`]), renamed over
 /// `file` once written and synced, so `file` holds either what it held or all of `bytes`, after a
 /// power cut too: a file system may put a rename on the disk before the data of the file renamed.
-/// The file beside it is removed where the write or the rename fails.
+/// The file beside it is removed where the write or the rename fails. Where `file` is a link, as
+/// to a person's own repository of settings, it stays one, and the file it leads to is written.
 pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let file = &crate::paths::real(file);
     let tmp = beside(file);
     let written = std::fs::File::create(&tmp)
         .and_then(|mut f| {
@@ -395,6 +397,27 @@ mod tests {
 
     fn record(text: &str) -> Record {
         toml::from_str(text).unwrap()
+    }
+
+    /// A record's file that is a link stays one, and the file it leads to has the new text, with
+    /// nothing left beside either.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_that_is_a_link_is_written_where_it_leads() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("kept")).unwrap();
+        let (link, kept) = (d.join("vms.toml"), d.join("kept/vms.toml"));
+        std::fs::write(&kept, b"old").unwrap();
+        std::os::unix::fs::symlink("kept/vms.toml", &link).unwrap();
+        replace(&link, b"new").unwrap();
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            Path::new("kept/vms.toml")
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), b"new");
+        assert!(left_beside(&link).is_empty() && left_beside(&kept).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// The file the tests' records are written over.
