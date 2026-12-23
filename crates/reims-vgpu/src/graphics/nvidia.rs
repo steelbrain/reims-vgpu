@@ -138,7 +138,7 @@ use super::video_host::{
     HostDecoder, HostEncodeSession, HostPicture, HostVideoSession, Landing, OutputPlane,
     SourcePlane, once_a_device, picture_error, vp9_entry,
 };
-use super::video_pass::Pipeline;
+use super::video_pass::{Pipeline, STORAGE_PRIVATE, exportable};
 use super::vt::surface_view;
 
 mod encode;
@@ -151,9 +151,6 @@ const NAME: &str = "NVDEC";
 
 /// What the log calls its encode.
 const ENCODE_NAME: &str = "NVENC";
-
-/// `MTLResourceStorageModePrivate`, in `MTLResourceOptions`: a device cache's storage.
-const STORAGE_PRIVATE: u64 = 2 << 4;
 
 /// The bytes of the buffer the open makes exportable and imports, to learn whether caches can
 /// be so: a 4K NV12 picture's, 3840 by 2160 luma samples and half as many chroma.
@@ -450,19 +447,11 @@ fn imports_caches<P: Platform>(
         None
     };
     let start = runtime.now();
-    let made = device.new_exportable_buffer_of_length(
-        OnFault::Return,
-        PROBE_BYTES,
-        STORAGE_PRIVATE,
-        None,
-        SurfaceHandle::Opaque,
-        false,
-    );
+    let made = exportable::<P>(device, PROBE_BYTES, None, SurfaceHandle::Opaque);
     let make = runtime.elapsed_since(start);
     let buffer = match made {
-        Ok(Some(buffer)) => buffer,
-        Ok(None) => return declined("the device makes no exportable buffer"),
-        Err(raise) => return declined(&format!("an exportable buffer's make: {raise}")),
+        Ok(buffer) => buffer,
+        Err(why) => return declined(&why),
     };
     let start = runtime.now();
     let plain = device.new_buffer_of_length(OnFault::Return, PROBE_BYTES, STORAGE_PRIVATE);
@@ -1224,19 +1213,8 @@ impl<P: Platform> Gathers<P> {
         let length = (pitch.checked_mul(rows))
             .and_then(|plane| plane.checked_mul(3))
             .ok_or("a scratch past 2^64 bytes")?;
-        let made = self.gatherer.device().new_exportable_buffer_of_length(
-            OnFault::Return,
-            length,
-            STORAGE_PRIVATE,
-            None,
-            SurfaceHandle::Opaque,
-            false,
-        );
-        let buffer = match made {
-            Ok(Some(buffer)) => buffer,
-            Ok(None) => return Err("the device makes no exportable scratch".to_owned()),
-            Err(raise) => return Err(format!("an exportable scratch's make: {raise}")),
-        };
+        let device = self.gatherer.device();
+        let buffer = exportable::<P>(device, length, None, SurfaceHandle::Opaque)?;
         match self.gatherer.zero(&buffer, length) {
             Ok(()) => {}
             Err(Unblitted::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),

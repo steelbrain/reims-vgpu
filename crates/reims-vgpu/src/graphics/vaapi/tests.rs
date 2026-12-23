@@ -947,6 +947,8 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
     use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
     use reims_vgpu_vulkan::core::raise::OnFault;
 
+    use crate::graphics::video_pass::STORAGE_PRIVATE;
+
     const PAGE: u64 = 4096;
     let streams = va_streams();
     let platform = crate::rt_test_end::platform();
@@ -1138,6 +1140,7 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
     use reims_vgpu_vulkan::core::raise::OnFault;
 
     use crate::graphics::decode::video_cache_length;
+    use crate::graphics::video_pass::STORAGE_PRIVATE;
 
     // The tile's first column.
     const COLUMN: u64 = 512;

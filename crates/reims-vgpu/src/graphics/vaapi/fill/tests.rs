@@ -1,5 +1,6 @@
 use reims_vgpu_video::vaapi::TargetFormat;
 use reims_vgpu_vulkan::core::platform::command::CommandQueue as _;
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 

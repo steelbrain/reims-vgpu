@@ -48,16 +48,15 @@ use reims_vgpu_video::nvidia::{Gpu, ImportedBuffer};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
-use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::super::super::video_blit::{Unblitted, blits};
 use super::super::super::video_host::{
     BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, plane_texel_bytes, queue_in,
 };
-use super::super::{ENCODE_NAME, STORAGE_PRIVATE};
+use super::super::super::video_pass::exportable;
+use super::super::ENCODE_NAME;
 
 /// The alignment of the input's rows where the source's pitch is not taken: 256 bytes.
 const PITCH_ALIGNMENT: u64 = 256;
@@ -277,19 +276,7 @@ impl<P: Platform> Filler<P> {
         let length = (rows + rows.div_ceil(2))
             .checked_mul(pitch)
             .ok_or_else(|| format!("an input of {rows} rows at {pitch}"))?;
-        let made = (self.device).new_exportable_buffer_of_length(
-            OnFault::Return,
-            length,
-            STORAGE_PRIVATE,
-            None,
-            SurfaceHandle::Opaque,
-            false,
-        );
-        let buffer = match made {
-            Ok(Some(buffer)) => buffer,
-            Ok(None) => return Err("the device makes no exportable buffer".to_owned()),
-            Err(raise) => return Err(format!("an exportable buffer's make: {raise}")),
-        };
+        let buffer = exportable::<P>(&self.device, length, None, SurfaceHandle::Opaque)?;
         let exported = buffer.export_memory()?;
         let import = super::super::import_exported(exported, &self.gpu)?;
         let import = Arc::new(import.holding(Box::new(buffer.clone_ref())));
@@ -420,6 +407,8 @@ impl<P: Platform> Drop for Filler<P> {
 
 #[cfg(test)]
 mod tests {
+    use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+    use reims_vgpu_vulkan::core::raise::OnFault;
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform};
 
     use super::*;

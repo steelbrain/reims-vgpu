@@ -75,14 +75,12 @@ use std::sync::Arc;
 
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::vaapi::{
-    InputLayout, TARGET_ALIGNMENT, Target, TargetFormat, TargetPlane, TargetShape, TargetTiling,
-    VideoEncoder,
+    InputLayout, Target, TargetFormat, TargetPlane, TargetShape, TargetTiling, VideoEncoder,
 };
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::MtlSize;
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
@@ -93,7 +91,7 @@ use super::super::video_host::{
 };
 use super::super::video_pass::{Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode};
 use super::gpu_copy::ScratchCopier;
-use super::{Filled, GpuCopier, GpuCopies, GpuFiller, NAME, STORAGE_PRIVATE};
+use super::{Filled, GpuCopier, GpuCopies, GpuFiller, NAME, dma_buf_buffer};
 
 /// The platform library's kernel that writes a plane of the encoder's input (`shaders.metal`).
 const FILL_KERNEL: &str = "videoEncodeFill";
@@ -788,26 +786,7 @@ impl<P: Platform> DeviceFiller<P> {
             chroma_at,
             length,
         } = layout;
-        let made = self.pipeline.device.new_exportable_buffer_of_length(
-            OnFault::Return,
-            length,
-            STORAGE_PRIVATE,
-            Some(0),
-            SurfaceHandle::DmaBuf,
-            false,
-        );
-        let buffer = match made {
-            Ok(Some(buffer)) => buffer,
-            Ok(None) => return Err("the device makes no buffer of a dma-buf".to_owned()),
-            Err(raise) => return Err(format!("a buffer of a dma-buf's make: {raise}")),
-        };
-        let exported = buffer.export_dma_buf()?;
-        if exported.offset % TARGET_ALIGNMENT != 0 {
-            return Err(format!(
-                "an input at byte {} of its dma-buf, not on {TARGET_ALIGNMENT}",
-                exported.offset
-            ));
-        }
+        let (buffer, exported) = dma_buf_buffer::<P>(&self.pipeline.device, length)?;
         let planes = [
             TargetPlane {
                 offset: exported.offset,

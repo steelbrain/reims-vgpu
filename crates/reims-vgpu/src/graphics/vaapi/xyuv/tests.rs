@@ -8,7 +8,8 @@ use reims_vgpu_vulkan::core::testkit::impls::device::DMA_BUF_BUFFER;
 use reims_vgpu_vulkan::core::testkit::{FakePlatform, Step};
 
 use super::super::super::gather::gather_pipeline;
-use super::super::{CacheMemory, CacheOf, STORAGE_PRIVATE};
+use super::super::super::video_pass::STORAGE_PRIVATE;
+use super::super::{CacheMemory, CacheOf};
 use super::*;
 
 /// iHD's answer of NV12 (docs/video/bugs.md U26): rows of whole alignments of 64 bytes alone.
@@ -112,11 +113,11 @@ fn a_scratch_the_device_refuses_ends_the_route() {
     platform.script().push(DMA_BUF_BUFFER, Step::Nil);
     let mut gathers = route_on(&platform, Ok(WHOLE_ROWS)).expect("a route");
     let why = gathers.scratch_for((640, 360)).expect_err("no scratch");
-    assert_eq!(why, "the device makes no scratch of a dma-buf");
+    assert_eq!(why, "the device makes no exportable buffer");
     assert!(gathers.scratch.is_none());
     assert_eq!(
         gathers.end(why),
-        Gathered::Ended("the device makes no scratch of a dma-buf".to_owned())
+        Gathered::Ended("the device makes no exportable buffer".to_owned())
     );
     assert!(!gathers.takes_pictures());
 }

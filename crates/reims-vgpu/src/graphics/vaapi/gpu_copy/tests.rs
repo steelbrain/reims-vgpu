@@ -10,9 +10,9 @@ use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
-use super::super::super::video_pass::ARGUMENTS_APART;
+use super::super::super::video_pass::{ARGUMENTS_APART, STORAGE_PRIVATE};
 use super::super::fill::fill_pipeline;
-use super::super::{CacheMemory, CacheOf, STORAGE_PRIVATE};
+use super::super::{CacheMemory, CacheOf};
 use super::*;
 
 /// A plane of `height` rows of `row_bytes`, `bytes_per_row` apart from `offset`, in a buffer of

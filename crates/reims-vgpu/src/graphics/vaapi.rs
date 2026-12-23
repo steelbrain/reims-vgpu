@@ -176,13 +176,9 @@ use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 #[cfg(unix)]
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-#[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::resource::{
     Buffer as _, ExportedMemory, SurfaceHandle, SurfaceMemory,
 };
-#[cfg(unix)]
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::av1::{GuestAv1, HOST_VIDEO_CODEC_AV1};
@@ -204,7 +200,7 @@ use super::video_host::{
     PassedPicture, once_a_device, picture_error, vp9_entry,
 };
 #[cfg(unix)]
-use super::video_pass::Pipeline;
+use super::video_pass::{Pipeline, exportable};
 
 mod encode;
 #[cfg(unix)]
@@ -1064,10 +1060,6 @@ pub(crate) fn layout(codec: &RgfxVideoCodecCaps, writes: &ImportWrites) -> RgfxV
 #[cfg(unix)]
 const PROBE_BYTES: u64 = 3840 * 2160 * 3 / 2;
 
-/// `MTLStorageModePrivate`, a device cache's storage.
-#[cfg(unix)]
-const STORAGE_PRIVATE: u64 = 2 << 4;
-
 /// The most device caches whose memory is kept exported at once: a few decoders' output pools.
 #[cfg(unix)]
 const MOST_CACHES: usize = 64;
@@ -1190,18 +1182,9 @@ impl<P: Platform> CacheTargets<P> {
             );
             None
         };
-        let made = device.new_exportable_buffer_of_length(
-            OnFault::Return,
-            PROBE_BYTES,
-            STORAGE_PRIVATE,
-            None,
-            SurfaceHandle::DmaBuf,
-            false,
-        );
-        let probe = match made {
-            Ok(Some(buffer)) => buffer,
-            Ok(None) => return declined("the platform makes no cache of a dma-buf"),
-            Err(raise) => return declined(&format!("a cache of a dma-buf's make: {raise}")),
+        let probe = match exportable::<P>(device, PROBE_BYTES, None, SurfaceHandle::DmaBuf) {
+            Ok(buffer) => buffer,
+            Err(why) => return declined(&why),
         };
         if let Err(why) = probe.export_dma_buf() {
             return declined(&format!("a cache's dma-buf: {why}"));
@@ -1399,6 +1382,24 @@ struct CacheBytes<P: Platform> {
     identity: MemoryIdentity,
 }
 
+/// A new Private buffer of `length` bytes on `device` in a dma-buf, and that dma-buf, in which
+/// the buffer begins where the driver takes a picture ([`TARGET_ALIGNMENT`]); `Err` says why not.
+#[cfg(unix)]
+fn dma_buf_buffer<P: Platform>(
+    device: &P::Device,
+    length: u64,
+) -> Result<(P::Buffer, ExportedMemory), String> {
+    let buffer = exportable::<P>(device, length, Some(0), SurfaceHandle::DmaBuf)?;
+    let exported = buffer.export_dma_buf()?;
+    if exported.offset % TARGET_ALIGNMENT != 0 {
+        return Err(format!(
+            "a buffer at byte {} of its dma-buf, not on {TARGET_ALIGNMENT}",
+            exported.offset
+        ));
+    }
+    Ok((buffer, exported))
+}
+
 /// A new scratch for a picture the driver's video processing writes: a Private buffer of `length`
 /// bytes in a dma-buf on `device`, `zero` having filled it with zeros, its memory as the driver
 /// writes it, and the life of that memory's identity. The inner `Err` says why the platform refused
@@ -1410,26 +1411,7 @@ fn dma_buf_scratch<P: Platform>(
     length: u64,
     zero: impl FnOnce(&P::Buffer) -> Result<(), Unblitted>,
 ) -> Result<Result<(P::Buffer, CacheBytes<P>, MemoryLife), String>, String> {
-    let made = device.new_exportable_buffer_of_length(
-        OnFault::Return,
-        length,
-        STORAGE_PRIVATE,
-        Some(0),
-        SurfaceHandle::DmaBuf,
-        false,
-    );
-    let buffer = match made {
-        Ok(Some(buffer)) => buffer,
-        Ok(None) => return Err("the device makes no scratch of a dma-buf".to_owned()),
-        Err(raise) => return Err(format!("a scratch of a dma-buf's make: {raise}")),
-    };
-    let exported = buffer.export_dma_buf()?;
-    if exported.offset % TARGET_ALIGNMENT != 0 {
-        return Err(format!(
-            "a scratch at byte {} of its dma-buf, not on {TARGET_ALIGNMENT}",
-            exported.offset
-        ));
-    }
+    let (buffer, exported) = dma_buf_buffer::<P>(device, length)?;
     match zero(&buffer) {
         Ok(()) => {}
         Err(Unblitted::Refused(why)) => return Ok(Err(format!("the scratch's {why}"))),

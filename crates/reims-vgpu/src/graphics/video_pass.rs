@@ -3,7 +3,8 @@
 //! VA-API's encode fills and the copies of its decodes' pictures (`super::vaapi`'s `fill` and
 //! `gpu_copy`). Here are what they share: a kernel's pipeline, made at its first use
 //! ([`Pipeline`]); the buffer of the kernel's arguments ([`arguments_in`]); the pass's encoding, a
-//! dispatch each of its arguments ([`encode`]).
+//! dispatch each of its arguments ([`encode`]). And the memory an arm shares with its video API
+//! (`exportable`).
 
 use std::sync::OnceLock;
 
@@ -12,9 +13,15 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+#[cfg(any(target_os = "linux", windows))]
+use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
 use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
+
+/// `MTLResourceStorageModePrivate`: the storage of the arms' own memory on the GPU.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const STORAGE_PRIVATE: u64 = 2 << 4;
 
 /// The threads of a dispatch's threadgroup, along a row.
 pub(crate) const GROUP_WIDTH: u64 = 64;
@@ -176,4 +183,31 @@ pub(crate) fn encode<P: Platform>(
         }
     }
     one(ComputeCmd::EndEncoding, "its compute end")
+}
+
+/// A new Private buffer of `length` bytes on `device`, in memory of its own that another API
+/// imports through `handle`, with the byte `aligned` on a multiple of 256 of that memory where
+/// given ([`GpuDevice::new_exportable_buffer_of_length`]); `Err` says why the device makes none.
+///
+/// [`GpuDevice::new_exportable_buffer_of_length`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_exportable_buffer_of_length
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn exportable<P: Platform>(
+    device: &P::Device,
+    length: u64,
+    aligned: Option<u64>,
+    handle: SurfaceHandle,
+) -> Result<P::Buffer, String> {
+    let made = device.new_exportable_buffer_of_length(
+        OnFault::Return,
+        length,
+        STORAGE_PRIVATE,
+        aligned,
+        handle,
+        false,
+    );
+    match made {
+        Ok(Some(buffer)) => Ok(buffer),
+        Ok(None) => Err("the device makes no exportable buffer".to_owned()),
+        Err(raise) => Err(format!("an exportable buffer's make: {raise}")),
+    }
 }
