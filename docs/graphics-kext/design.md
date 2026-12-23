@@ -8377,12 +8377,12 @@ Map 1:
 | number | name | kext feature bit | what |
 |---|---|---|---|
 | 0 | `Doorbell` | | writes a ring's id to `DOORBELL` |
-| 1 | `Consumed` | 1 << 3 `ConsumedDoorbell` | reserved: a completion ring's room doorbell (`CONSUMED`) |
+| 1 | | 1 << 3 | given to none: kept for a call no kext ever answered |
 | 2 | | | given to none: the IOGPU base's device-info call on its own client type, so a trace names one call per number |
 | 3 | `Features` | | the device's feature word, the kext's and the selector map; at 3 in every map |
 | 4 | `PagesBlock` | 1 << 0 `PagesBlock`, 1 << 18 `ImportAddresses` (its third output, the GPU address the device gave the block's view, 0 for none), 1 << 19 `UnchangingPages` (its third input's `kRgfxPagesUnchanging`, `kRgfxPagesCopyOnWrite` and why), 1 << 20 `SoleHolderPages` (its third input's `kRgfxPagesSoleHolder`) | a block of the runs of a process's own pages, wired, for its no-copy buffers; three inputs, the address, the length and how the memory is (`kRgfxPagesWritable` 1 << 0, `kRgfxPagesUnchanging` 1 << 1, `kRgfxPagesCopyOnWrite` 1 << 2, `kRgfxPagesSoleHolder` 1 << 3, and for read-only memory not unchanging why not in bits 8 to 11, `kRgfxPagesWhyShift`; none for read-only memory); two outputs, or three with its view's GPU address ("Import addresses") |
 | 5 | `SubmitBatch` | 1 << 1 `SubmitBatch`, 1 << 11 `QueuePublish` (three inputs and a second output: a queue's publish after them) | a process's destroys, and its creates and writes no one waits for that name no block, onto ring 0 in one call ("Destroys and creates no one waits for go together"), and with three inputs a command buffer's publish on its queue's ring after them ("A commit behind held messages is one call") |
-| 6 | `WakeCompletions` | 1 << 2 `WakeCompletions` | reserved: wakes the client's completion waiters |
+| 6 | | 1 << 2 | given to none: kept for a call no kext ever answered |
 | 7 | `TakeAnswers` | 1 << 4 `DeferredAnswers` | hands a process its held pipeline-create answers ("Known pipeline creates") |
 | 8 | `SurfaceBlockRelease` | | lets go of a shared block |
 | 9 | `SurfaceRetire` | | a queue's writes up to a seqno retire |

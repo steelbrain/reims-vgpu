@@ -157,8 +157,8 @@ static const Selector kSelectors[] = {
 	{"kRgfxAccelMethodSharedEventTokenImport", kRgfxAccelMethodSharedEventTokenImport},
 };
 static const unsigned kSelectorCount = sizeof(kSelectors) / sizeof(kSelectors[0]);
-// The numbers kept: Consumed's and WakeCompletions', not yet carried out, and 10, 11 and 15, of
-// calls that are gone.
+// The numbers given to none: 1 and 6, of calls no kext ever answered, and 10, 11 and 15, of calls
+// that are gone.
 static const unsigned kKept[] = {1, 6, 10, 11, 15};
 
 // The external-method numbers every WebKit web-content sandbox lets its process call on an
@@ -303,8 +303,8 @@ static void features()
 	const uint64_t bits[] = {
 		kRgfxKextFeaturePagesBlock,
 		kRgfxKextFeatureSubmitBatch,
-		kRgfxKextFeatureWakeCompletions,
-		kRgfxKextFeatureConsumedDoorbell,
+		uint64_t(1) << 2, // of a call no kext ever answered
+		uint64_t(1) << 3, // of another
 		kRgfxKextFeatureDeferredAnswers,
 		kRgfxKextFeatureContextSpan,
 		uint64_t(1) << 6, // of calls that are gone
@@ -334,8 +334,8 @@ static void features()
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
 		CHECK(bits[i] == uint64_t(1) << i);
 	// SubmitBatch at the number design.md's registry kept for it, its struct in an inline one;
-	// TakeAnswers past it and the number WakeCompletions keeps, and Submit's flags: a shared
-	// create's key takes four scalars after them.
+	// TakeAnswers past it and 6, and Submit's flags: a shared create's key takes four scalars
+	// after them.
 	CHECK(kRgfxAccelMethodSubmitBatch == 5);
 	CHECK(kRgfxSubmitBatchBytes == 4096);
 	CHECK(kRgfxAccelMethodTakeAnswers == 7);

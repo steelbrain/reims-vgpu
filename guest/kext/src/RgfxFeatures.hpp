@@ -306,8 +306,6 @@ inline uint32_t rgfxQueueFlagsGranted(uint32_t wanted, uint64_t word)
 	uint32_t allowed = 0;
 	if (word & RGFX_FEATURE_QUIET_SCHEDULED)
 		allowed |= RGFX_QUEUE_QUIET_SCHEDULED;
-	if (word & RGFX_FEATURE_CONSUMED_DOORBELL)
-		allowed |= RGFX_QUEUE_CONSUMED_DOORBELL;
 	return wanted & allowed;
 }
 

@@ -12,7 +12,6 @@
 // The wire's layout as the kext reads it (design.md; wire.rs asserts the same).
 static_assert(RGFX_REG_DRIVER_FEATURES_LO == 0x024, "DRIVER_FEATURES_LO");
 static_assert(RGFX_REG_DRIVER_FEATURES_HI == 0x028, "DRIVER_FEATURES_HI");
-static_assert(RGFX_REG_CONSUMED == 0x02c, "CONSUMED");
 static_assert(RGFX_REG_DEFERRED_BUDGET_LO == 0x030, "DEFERRED_BUDGET_LO");
 static_assert(RGFX_REG_DEFERRED_BUDGET_HI == 0x034, "DEFERRED_BUDGET_HI");
 static_assert(RGFX_SURFACE_PAGES_DEFERRED == (1u << 2), "SURFACE_PAGES_DEFERRED");
@@ -37,7 +36,6 @@ static_assert(RGFX_FEATURE_READ_ONLY_PAGES == (1ull << 45), "READ_ONLY_PAGES is 
 static_assert(RGFX_FEATURE_DOORBELL_PAGES == (1ull << 46), "DOORBELL_PAGES is bit 46");
 static_assert(RGFX_DOORBELL_ASKS == 1, "an asking doorbell sets bit 0 of the ring's id");
 static_assert(sizeof(RgfxDisplayScale) == 8, "the display's scale record");
-static_assert(RGFX_STATUS_CACHE == 7, "STATUS_CACHE");
 static_assert(RGFX_SURFACE_PAGES_LAYOUT_OFFSET ==
                   RGFX_SURFACE_PAGES_CACHE_OFFSET + sizeof(RgfxSurfacePagesCache),
               "the layout follows the cache's part");
@@ -49,7 +47,6 @@ static_assert(sizeof(RgfxQueueCreate) + sizeof(RgfxQueueCreateFlags) == 64, "a c
 static_assert(RGFX_FEATURE_UNSHARED_QUEUES == (1u << 13), "UNSHARED_QUEUES is bit 13");
 static_assert(RGFX_QUEUE_UNSHARED == (1u << 3), "RGFX_QUEUE_UNSHARED is flag 3");
 static_assert(sizeof(RgfxBufferOverPages) == 72, "BUFFER_OVER_PAGES");
-static_assert(sizeof(RgfxCommandBufferPart) == 56, "COMMAND_BUFFER_PART");
 static_assert(offsetof(RgfxDeviceInfo, sampler_reduction_support) == 0x452,
               "sampler_reduction_support");
 
@@ -120,16 +117,12 @@ constexpr uint64_t kCacheEvery = RGFX_FEATURE_SURFACE_CACHE_EVERY;
 // MANAGED_AT_COPY, which both kexts carry, their bundles making each Managed buffer at its CPU
 // copy's address.
 constexpr uint64_t kManagedAtCopy = RGFX_FEATURE_MANAGED_AT_COPY;
-// Bits the wire does not name: FEATURES_LO bit 10, which it keeps reserved, and bit 47, which
-// hosts once offered.
-constexpr uint64_t kUnnamed = 1ull << 10 | 1ull << 47;
+// Bits the wire does not name: FEATURES_LO bit 10, which it keeps reserved, and those it gives no
+// meaning again, 4, 6, 8, 29 and 30, and bit 47, which hosts once offered.
+constexpr uint64_t kUnnamed = 1ull << 4 | 1ull << 6 | 1ull << 8 | 1ull << 10 | 1ull << 29 |
+                              1ull << 30 | 1ull << 47;
 // Every bit the wire names from bit 3 that the kext does not carry out yet.
-constexpr uint64_t kNotCarried = RGFX_FEATURE_CONSUMED_DOORBELL |
-                                 RGFX_FEATURE_CB_PARTS |
-                                 RGFX_FEATURE_QUEUE_VECTORS |
-                                 RGFX_FEATURE_SURFACE_CACHE_REFUSED |
-                                 RGFX_FEATURE_SURFACE_DEFERRED_ASK |
-                                 (k16K & ~k16KCarried) |
+constexpr uint64_t kNotCarried = (k16K & ~k16KCarried) |
                                  (kDisplayPower & ~kDisplayPowerCarried) |
                                  (kMultiDisplay & ~kMultiDisplayCarried) |
                                  (kPointerOver & ~kPointerOverCarried) |
@@ -639,20 +632,13 @@ int main()
 	check(rgfxFeatureWord(0, kRgfxOfferedFeatures) == 0,
 	      "bits 0 to 2 come from the offer, not the read-back");
 
-	// Queue flags: granted only where the word holds their feature, so QUIET_SCHEDULED alone: the
-	// kext takes it and not CONSUMED_DOORBELL.
-	const uint32_t both = RGFX_QUEUE_QUIET_SCHEDULED | RGFX_QUEUE_CONSUMED_DOORBELL;
-	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures | kNew, kNew)) ==
+	// Queue flags: QUIET_SCHEDULED alone, and only where the word holds its feature.
+	const uint32_t asked = RGFX_QUEUE_QUIET_SCHEDULED | (1u << 1) | (1u << 5);
+	check(rgfxQueueFlagsGranted(asked, rgfxFeatureWord(kRgfxOfferedFeatures | kNew, kNew)) ==
 	          RGFX_QUEUE_QUIET_SCHEDULED,
-	      "QUIET_SCHEDULED alone is granted: the kext takes no other queue feature");
-	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures, 0)) == 0,
-	      "nothing on a host that offers neither");
-	check(rgfxQueueFlagsGranted(both, RGFX_FEATURE_QUIET_SCHEDULED) == RGFX_QUEUE_QUIET_SCHEDULED,
-	      "QUIET_SCHEDULED with its feature");
-	check(rgfxQueueFlagsGranted(both, RGFX_FEATURE_CONSUMED_DOORBELL) ==
-	          RGFX_QUEUE_CONSUMED_DOORBELL,
-	      "CONSUMED_DOORBELL with its feature");
-	check(rgfxQueueFlagsGranted(both | (1u << 5), kNew) == both, "an unknown flag is not granted");
+	      "QUIET_SCHEDULED alone is granted, and no flag of no meaning");
+	check(rgfxQueueFlagsGranted(asked, rgfxFeatureWord(kRgfxOfferedFeatures, 0)) == 0,
+	      "nothing on a host that does not offer it");
 	check(rgfxQueueFlagsGranted(0, kNew) == 0, "nothing wanted, nothing granted");
 
 	// RGFX_QUEUE_UNSHARED is the kext's own: a process that asks for it is not granted it, with or

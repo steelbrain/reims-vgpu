@@ -747,7 +747,6 @@ static_assert(sizeof(RgfxOpHeader) + sizeof(RgfxOpQueueBarrier) == 24, "QUEUE_BA
 static_assert(RGFX_SAMPLER_CREATE_EXT_OFFSET == sizeof(RgfxSamplerCreate) &&
                   sizeof(RgfxSamplerCreateExt) == 8,
               "SAMPLER_CREATE's tail");
-static_assert(sizeof(RgfxCommandBufferPart) == 56, "COMMAND_BUFFER_PART");
 static_assert(sizeof(RgfxBufferOverPages) == 72, "BUFFER_OVER_PAGES");
 static_assert(offsetof(RgfxDeviceInfo, features_lo) == 0x451 &&
                   offsetof(RgfxDeviceInfo, sampler_reduction_support) == 0x452 &&
@@ -763,7 +762,7 @@ void test_caps_features()
 {
 	RgfxCaps caps;
 	CHECK(caps.features() == 0 && caps.kextFeatures() == 0); // nothing before the call
-	const uint64_t word = RGFX_FEATURE_CB_SUBMITTED | RGFX_FEATURE_CB_PARTS | (1ull << 40);
+	const uint64_t word = RGFX_FEATURE_CB_SUBMITTED | RGFX_FEATURE_PAGES_BUFFERS | (1ull << 40);
 	const uint64_t ours[3] = {word, 1ull << 4, kRgfxSelectorMap};
 	CHECK(caps.takeFeatures(KERN_SUCCESS, 3, ours));
 	CHECK(caps.features() == word && caps.kextFeatures() == 1ull << 4);

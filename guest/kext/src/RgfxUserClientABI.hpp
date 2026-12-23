@@ -38,9 +38,9 @@ enum {
 	// Ring a ring's doorbell: scalarInput[0] is the ring id, written to
 	// RGFX_REG_DOORBELL. No output.
 	kRgfxAccelMethodDoorbell = 0,
-	// 1 is kept for Consumed, the completion ring's room doorbell (kRgfxKextFeatureConsumedDoorbell).
-	// 2 is given to no selector of ours: it is the IOGPU base's device-info call on its own client
-	// type (RgfxIOGPUReplies.hpp), so a trace names one call per number.
+	// 1 and 6 were kept for calls no kext ever answered, and are given to none. Nor is 2: it is
+	// the IOGPU base's device-info call on its own client type (RgfxIOGPUReplies.hpp), so a trace
+	// names one call per number.
 	// The features: no input; out: the device's feature word (the kext's RgfxFeatures.hpp), the
 	// RGFX_FEATURE_* bits 0 to 2 as the host offers them and from bit 3 the ones the framebuffer
 	// took for the kext and its bundle; then the kext's own word (kRgfxKextFeature*, below); then
@@ -106,7 +106,6 @@ enum {
 	// says whether it did (0 where any message was not posted, or the queue is not one whose ring
 	// header the kext keeps: the bundle then publishes the buffer itself, or fails it).
 	kRgfxAccelMethodSubmitBatch = 5,
-	// 6 is kept for WakeCompletions (kRgfxKextFeatureWakeCompletions).
 	// The answers to the client's deferred pipeline creates (Submit's kRgfxSubmitDeferred) the
 	// device has given (kRgfxKextFeatureDeferredAnswers): in the seqno of one to wait for first
 	// (0: none), until it is answered, the device stops or the thread is aborted; struct out, the
@@ -479,10 +478,8 @@ enum {
 	kRgfxKextFeaturePagesBlock = 1 << 0,
 	// SubmitBatch, 5.
 	kRgfxKextFeatureSubmitBatch = 1 << 1,
-	// WakeCompletions, 6.
-	kRgfxKextFeatureWakeCompletions = 1 << 2,
-	// The doorbell table's method 1, Consumed.
-	kRgfxKextFeatureConsumedDoorbell = 1 << 3,
+	// 1 << 2 and 1 << 3 were kept for the calls at 6 and 1, which no kext ever answered, and are
+	// never given another meaning.
 	// Submit's (0x105) deferred-answer flag, and TakeAnswers, 7.
 	kRgfxKextFeatureDeferredAnswers = 1 << 4,
 	// OpenContext's (0x100) sixth output, the span of the context's GPU addresses.
