@@ -37,10 +37,10 @@ The key, for each cell:
 - **Q*n***: not studied.
 
 Each offered cell says how it was shown:
-- **a number** is the potluck job, m3-max-*n*, of a run in which the guest decoded or encoded the
-  format on that card. Where a column holds two cards, the card is named.
+- **a number** is the number of the job in which the guest decoded or encoded the format on that
+  card. Where a column holds two cards, the card is named.
 - **listed, not run**: it rests on the driver's listing and the unit tests alone.
-- **card test *n***: the card's own decoder test on the host, in job m3-max-*n*, with no guest run.
+- **card test *n***: the card's own decoder test on the host, in job *n*, with no guest run.
 - **no run on file**: no doc or commit names a job of a run that showed it.
 
 ## x86-64 guests
