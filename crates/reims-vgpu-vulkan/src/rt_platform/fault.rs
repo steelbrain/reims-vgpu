@@ -158,7 +158,7 @@
 //! its command buffer's lock; and for each buffer bound or object declared, and in a command
 //! buffer of the host's own for each operand, under the encoder's lock, which each command takes
 //! already, a load of its id and its role and, where the list's last name is another, a look
-//! through the at most [`IDS_KEPT`] names it keeps; a run of draws from one buffer names it once.
+//! through the at most [`IDS_KEPT`] names it keeps.
 //!
 //! **What is kept before the loss.** The tables are walked at the loss, with no record of them
 //! kept before it beside the history of their objects' releases. The rest is kept as it changes,

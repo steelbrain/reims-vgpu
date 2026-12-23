@@ -1403,13 +1403,13 @@ impl RtObj<RtRenderEncoder> {
         let mut last = None;
         let mut buffer = None;
         for (i, draw) in draws.iter().enumerate() {
+            if let Some(bound) = draw.buffer {
+                names.bound_buffers.add_named(bound.named());
+            }
             let key = draw.buffer.map(std::ptr::from_ref);
             if key != last {
                 last = key;
                 buffer = draw.buffer.map(|b| b.rt());
-                if let Some(bound) = draw.buffer {
-                    names.bound_buffers.add_named(bound.named());
-                }
             }
             let bound = small(draw.index).and_then(|index| {
                 encoder
