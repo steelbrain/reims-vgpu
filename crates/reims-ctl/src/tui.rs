@@ -87,9 +87,9 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// Stops the restores of arm64 VMs, and the copies and conversions of x86-64 VMs' disks, still
-/// running as the interface ends, and waits while each removes its VM's files, so none is left half
-/// made.
+/// Stops the restores of arm64 VMs, and the copies and conversions of x86-64 VMs' disks and
+/// installers, still running as the interface ends, and waits while each removes its VM's files, so
+/// none is left half made.
 fn stop_restores() {
     if crate::restore::RUNNING.now() == 0 {
         return;

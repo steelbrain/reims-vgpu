@@ -246,7 +246,8 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// The creates running in this process that stop at [`cancel`]: arm64 VMs', each from its restore's
 /// start to its directory's removal where it fails; x86-64 VMs' whose disk is copied or converted,
-/// each from taking its directory to that; and a DMG installer's conversion.
+/// or whose installer is a DMG, which is converted, each from taking its directory to that; and
+/// the conversion of a DMG installer given to a VM that is there.
 pub static RUNNING: Count = Count::new();
 
 /// The flag a restore watches.
