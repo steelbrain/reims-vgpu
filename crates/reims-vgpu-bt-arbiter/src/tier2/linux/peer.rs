@@ -40,7 +40,10 @@ fn setup(token: Token) -> Vec<(u16, Vec<u8>)> {
         (0x0c1a, vec![3]),
         // The LE side: its address, then its advertising, every 30 ms, connectable.
         (0x2005, token.address().to_vec()),
-        (0x2006, vec![0x30, 0, 0x30, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0]),
+        (
+            0x2006,
+            vec![0x30, 0, 0x30, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0],
+        ),
         (0x2008, data),
         (0x200a, vec![1]),
     ]
@@ -157,11 +160,15 @@ impl Devices {
         let (handle, reason) = (hci::handle_at(&e.params, 1), u8_at(&e.params, 3));
         if self.le == Some(handle) {
             self.le = None;
-            say(format!("the host's device's link ended, reason {reason:#04x}"));
+            say(format!(
+                "the host's device's link ended, reason {reason:#04x}"
+            ));
             s.command(0x200a, &[1])?;
         } else if self.classic == Some(handle) {
             self.classic = None;
-            say(format!("the guest's device's link ended, reason {reason:#04x}"));
+            say(format!(
+                "the guest's device's link ended, reason {reason:#04x}"
+            ));
         }
         Ok(())
     }

@@ -696,12 +696,7 @@ fn is_report(event: &Hci) -> bool {
 
 /// Links to `found`, authenticates, by a new pairing where `new` and else by the key, and
 /// encrypts: the link.
-fn connect(
-    s: &mut Stream,
-    key: &mut Option<Key>,
-    found: &Found,
-    new: bool,
-) -> Result<u16, String> {
+fn connect(s: &mut Stream, key: &mut Option<Key>, found: &Found, new: bool) -> Result<u16, String> {
     let began = sys::now();
     s.command(0x0405, &found.create())?;
     let (event, _) = until(s, key, 30_000, "the connection", |e| {

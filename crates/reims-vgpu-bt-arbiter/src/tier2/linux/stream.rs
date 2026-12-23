@@ -36,8 +36,12 @@ impl Packet {
 
     /// The link and the frame of the ACL data it is, where it is that.
     pub fn data(&self) -> Option<(u16, &[u8])> {
-        (self.kind == hci::ACL)
-            .then(|| (hci::handle_at(&self.bytes, 0), self.bytes.get(4..).unwrap_or(&[])))
+        (self.kind == hci::ACL).then(|| {
+            (
+                hci::handle_at(&self.bytes, 0),
+                self.bytes.get(4..).unwrap_or(&[]),
+            )
+        })
     }
 }
 

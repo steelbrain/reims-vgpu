@@ -317,7 +317,10 @@ mod tests {
         assert_eq!(said(&voice, None, true), Some((0x040a, vec![0x0d], true)));
         let mut given = key.to_vec();
         given.push(4);
-        assert_eq!(new_key(&event(hci::LINK_KEY_NOTIFICATION, &given)), Some(key));
+        assert_eq!(
+            new_key(&event(hci::LINK_KEY_NOTIFICATION, &given)),
+            Some(key)
+        );
         assert_eq!(new_key(&ask), None);
         assert_eq!(said(&event(hci::ENCRYPTION_CHANGE, &[]), None, true), None);
     }
