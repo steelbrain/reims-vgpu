@@ -1,4 +1,4 @@
-//! Each context's objects (docs/graphics-kext/design.md, "The host's decoder"): the table of a
+//! Each context's objects (docs/graphics-kext/design.md, "Where the decoder lives"): the table of a
 //! process's objects, by id, with what each lies over, and the views through which a message
 //! names them. No lock of the device's is held while a message of one context is carried out, so
 //! a command buffer's walk and commit never hold up another context's, nor ring 0.

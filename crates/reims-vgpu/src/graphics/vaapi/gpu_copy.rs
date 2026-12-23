@@ -3,7 +3,7 @@
 //! picture lands, in `super`'s module doc), where the driver's video processing declined to
 //! write the picture into its cache in place: radeonsi imports no plane off a multiple of 256
 //! bytes of its memory, as CoreVideo lays its planes 32 bytes into their surface, and the RX 550's
-//! imports no rows narrower than its own pitch (`docs/video/devices.md`, "Output layouts"). And
+//! imports no rows narrower than its own pitch (`docs/video/devices.md`, "The caps"). And
 //! a VideoToolbox decoder's 4:2:0 pictures copied so into the surface an arm64 guest lent
 //! ([`GpuCopier::copy_into_lent`], `VaGuestDecoder`), where the driver declined to write the
 //! surface in place: iHD writes no rows that are not whole 64 bytes, a 1366-wide picture's

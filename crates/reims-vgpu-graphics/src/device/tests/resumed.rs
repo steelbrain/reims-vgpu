@@ -1,5 +1,5 @@
-//! What a load tells the guest of its suspend (`RESUMED`, docs/graphics-kext/design.md, "A VM that
-//! came back"): one post to a guest that took it, and none to one that did not.
+//! What a load tells the guest of its suspend (`RESUMED`, docs/graphics-kext/design.md, "The
+//! resume"): one post to a guest that took it, and none to one that did not.
 
 use zerocopy::FromBytes;
 

@@ -24,7 +24,7 @@ fn plane(length: u64, offset: u64, bytes_per_row: u64, row_bytes: u64, height: u
 }
 
 /// CoreVideo's 1080p NV12 output, as the guest's video driver hands it (`docs/video/devices.md`,
-/// "Output layouts"): rows of 1,920 bytes, the luma plane 32 bytes into its surface and the
+/// "The caps"): rows of 1,920 bytes, the luma plane 32 bytes into its surface and the
 /// chroma plane 1,088 rows after it.
 fn core_video_1080p() -> [Source; 2] {
     let chroma_at = 32 + 1920 * 1088;
