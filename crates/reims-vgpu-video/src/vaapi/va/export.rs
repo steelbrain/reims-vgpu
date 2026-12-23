@@ -1,14 +1,6 @@
-//! A surface's memory as dma-bufs, for another device to reach its planes: a decode surface's,
-//! read only, for the device to read ([`super::Frame::export`]), and an encoder's input
-//! surface's, write only, for the device to write the frame into
-//! ([`super::VideoEncoder::input_surface`]). Either is `vaExportSurfaceHandle`, each plane a layer
-//! of its own, so each plane is one image of its own format (R8 and RG8 for NV12, R16 and RG16 for
-//! P010) in its object, at its offset and pitch, laid out as the object's DRM format modifier
-//! says. A 4:2:2 encoder's input, Y210, is one plane, one layer.
-//!
-//! A pool exports each of its surfaces once, at its first frame asked so, and keeps the export
-//! with the surface until the pool goes: the surfaces are lent again frame after frame, and the
-//! other device then imports each once.
+//! Where a surface's planes lie in the driver's memory, by its export as dma-bufs: the layout the
+//! driver gives an encoder's input surface, which an import of a frame another device writes is
+//! laid out as (`super::encoder`). It is `vaExportSurfaceHandle`, each plane a layer of its own.
 //!
 //! What the drivers export (**measured** with a libva and Vulkan program written from scratch,
 //! surfaces made as the pools make theirs, 2026-11-08):
@@ -17,116 +9,35 @@
 //!   of 4096 at 8,847,360, P010 with rows of 7680; 1920x1080 NV12 rows of 2048, P010 4096;
 //! - iHD 26.3.5 on an Iris Xe: one object, modifier `0x100000000000002` (Y tiling), rows of the
 //!   frame's bytes.
-//!
-//! Vulkan's driver of the same GPU (RADV, ANV) imported each plane as an image of that modifier
-//! and copied it byte for byte.
 
-#[cfg(unix)]
-use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
-use std::sync::{Arc, Weak};
+use std::os::fd::{FromRawFd, OwnedFd};
 
-#[cfg(unix)]
-use super::display::check;
-use super::display::{Display, Error};
+use super::display::{Display, Error, check};
 use super::ffi;
 
-/// One plane of a [`SurfaceExport`]: where it lies in its dma-buf, and how.
+/// One plane of an exported surface: where it lies in its dma-buf, and how.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExportedPlane {
+pub(super) struct ExportedPlane {
     /// The dma-buf it lies in: an index of the export's objects.
-    pub object: usize,
+    pub(super) object: usize,
     /// That dma-buf's size in bytes.
-    pub object_size: u64,
+    pub(super) object_size: u64,
     /// The dma-buf's DRM format modifier: how the plane's texels are laid out in it.
-    pub modifier: u64,
+    pub(super) modifier: u64,
     /// The plane's first byte in the dma-buf.
-    pub offset: u64,
+    pub(super) offset: u64,
     /// Bytes from one of its rows to the next, as the modifier counts them.
-    pub pitch: u64,
+    pub(super) pitch: u64,
 }
 
-/// A surface's memory as dma-bufs (module docs), kept while its pool lives.
-#[derive(Debug)]
-pub struct SurfaceExport {
-    #[cfg(unix)]
-    objects: Vec<OwnedFd>,
-    /// Its planes; a surface of one plane holds it twice.
-    planes: [ExportedPlane; 2],
-    /// How many planes the surface has: 2, or 1 for Y210.
-    count: usize,
-    size: (u32, u32),
-    /// Its life, which another device's imports of it are let go by ([`SurfaceExport::alive`]).
-    life: Arc<()>,
-}
-
-impl SurfaceExport {
-    /// The luma plane (0) or the interleaved chroma plane (1); a surface of one plane's plane
-    /// for either.
-    pub fn plane(&self, plane: usize) -> ExportedPlane {
-        self.planes[plane.min(self.count - 1)]
-    }
-
-    /// How many planes the surface has: 2, or 1 for a 4:2:2 encoder's input.
-    pub fn planes(&self) -> usize {
-        self.count
-    }
-
-    /// The dma-buf `plane` lies in, owned by the export.
-    #[cfg(unix)]
-    pub fn fd(&self, plane: usize) -> BorrowedFd<'_> {
-        self.objects[self.plane(plane).object].as_fd()
-    }
-
-    /// The surface's width and height in luma samples: the decoded (coded) picture's, or the
-    /// encoder's coded size.
-    pub fn size(&self) -> (u32, u32) {
-        self.size
-    }
-
-    /// A reference that lives as long as the export: an import of its dma-bufs is let go once it
-    /// no longer upgrades.
-    pub fn alive(&self) -> Weak<()> {
-        Arc::downgrade(&self.life)
-    }
-}
-
-/// Exports `surface`, of `size` and two planes, on `display`, for another device to read (module
-/// docs); `Err` where the driver exports none, or not as one plane a layer.
-pub(crate) fn export(
+/// The planes of `surface`, of `planes` planes (1, given twice, or 2), on `display`, as the driver
+/// exports it for writing; `Err` where it exports none, or not as one plane a layer. The export's
+/// dma-bufs are closed.
+pub(super) fn exported_planes(
     display: &Display,
     surface: ffi::VASurfaceID,
-    size: (u32, u32),
-) -> Result<SurfaceExport, Error> {
-    export_as(display, surface, size, 2, ffi::VA_EXPORT_SURFACE_READ_ONLY)
-}
-
-/// Exports `surface`, of `size` and `planes` planes (1 or 2), on `display`, for another device to
-/// write (module docs); `Err` where the driver exports none, or not as one plane a layer.
-pub(crate) fn export_for_write(
-    display: &Display,
-    surface: ffi::VASurfaceID,
-    size: (u32, u32),
     planes: usize,
-) -> Result<SurfaceExport, Error> {
-    export_as(
-        display,
-        surface,
-        size,
-        planes,
-        ffi::VA_EXPORT_SURFACE_WRITE_ONLY,
-    )
-}
-
-/// Exports `surface`, of `size` and `planes` planes, on `display`, with `access`, a
-/// `VA_EXPORT_SURFACE_*_ONLY` flag.
-#[cfg(unix)]
-fn export_as(
-    display: &Display,
-    surface: ffi::VASurfaceID,
-    size: (u32, u32),
-    planes: usize,
-    access: u32,
-) -> Result<SurfaceExport, Error> {
+) -> Result<[ExportedPlane; 2], Error> {
     let mut descriptor = ffi::VADRMPRIMESurfaceDescriptor::default();
     check(
         "vaExportSurfaceHandle",
@@ -136,43 +47,21 @@ fn export_as(
                 raw,
                 surface,
                 ffi::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                access | ffi::VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                ffi::VA_EXPORT_SURFACE_WRITE_ONLY | ffi::VA_EXPORT_SURFACE_SEPARATE_LAYERS,
                 (&raw mut descriptor).cast(),
             )
         })?,
     )?;
     let count = usize::try_from(descriptor.num_objects).unwrap_or(0).min(4);
-    // SAFETY: the export's descriptors, owned from here, each closed once as its `OwnedFd` drops.
-    let objects: Vec<OwnedFd> = (descriptor.objects[..count].iter())
-        .map(|object| unsafe { OwnedFd::from_raw_fd(object.fd) })
-        .collect();
-    planes_of(&descriptor, planes).map(|found| SurfaceExport {
-        objects,
-        planes: found,
-        count: planes,
-        size,
-        life: Arc::new(()),
-    })
-}
-
-/// Refused on Windows, which makes no dma-buf: a surface's planes reach another device there by
-/// no export of the driver's.
-#[cfg(windows)]
-fn export_as(
-    _display: &Display,
-    _surface: ffi::VASurfaceID,
-    _size: (u32, u32),
-    _planes: usize,
-    _access: u32,
-) -> Result<SurfaceExport, Error> {
-    Err(Error::Unsupported(
-        "a surface exported as dma-bufs: this host makes none".to_owned(),
-    ))
+    for object in &descriptor.objects[..count] {
+        // SAFETY: a descriptor of the export's, owned from here and closed once, as this drops.
+        drop(unsafe { OwnedFd::from_raw_fd(object.fd) });
+    }
+    planes_of(&descriptor, planes)
 }
 
 /// The `planes` planes (1 or 2) of an export of separate layers: each layer one plane in an object
 /// the export holds, a surface of one plane's twice; `Err` with the export's shape otherwise.
-#[cfg(unix)]
 fn planes_of(
     descriptor: &ffi::VADRMPRIMESurfaceDescriptor,
     planes: usize,
@@ -215,7 +104,6 @@ fn planes_of(
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
 

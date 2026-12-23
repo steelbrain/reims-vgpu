@@ -65,7 +65,6 @@ pub use surfaces::UploadMethod;
 
 use super::caps::{Entrypoint, Profile};
 use super::display::{Display, Error};
-use super::export::SurfaceExport;
 use super::ffi::{self, encode as enc};
 #[cfg(unix)]
 use super::target::TargetPlane;
@@ -390,28 +389,6 @@ impl VideoEncoder {
         self.inner.accelerator_mut().force_upload_method(method);
     }
 
-    /// A free input surface of the coded size, for another device to write the next frame into
-    /// through its memory as dma-bufs ([`InputSurface::export`]), then encoded by
-    /// [`Self::encode_surface`]. It goes back to its pool where it is dropped instead.
-    pub fn input_surface(&mut self) -> Result<InputSurface, Error> {
-        let (lent, export) = self.inner.accelerator_mut().lend_input()?;
-        Ok(InputSurface { lent, export })
-    }
-
-    /// [`Self::encode`] of the frame written into `surface`, whose whole coded size holds it:
-    /// the picture's rows and columns, and the margin to the coded size filled as an upload
-    /// fills it, its last column and row repeated. `frame`'s times, key-frame demand and tag are
-    /// taken, and its planes are not read.
-    pub fn encode_surface(
-        &mut self,
-        surface: InputSurface,
-        frame: &InputFrame<'_>,
-    ) -> Result<Vec<Coded<Error>>, Error> {
-        wait::by(&Deadline::default(), || {
-            self.inner.encode_input(Input::Lent(surface.lent), frame)
-        })
-    }
-
     /// The shape of the encoder's input: its format, NV12, P010 or Y210 (of a P210 stream's), and
     /// its coded size, which an imported input holds (`import_input`, on Unix).
     pub fn input_shape(&self) -> TargetShape {
@@ -575,9 +552,7 @@ fn driver_layout(
     let pool = surfaces::Pool::new(display, format, width, height, 1).ok()?;
     let id = *pool.ids().first()?;
     let planes = shape.format.planes();
-    let export = super::export::export_for_write(display, id, shape.coded, planes).ok()?;
-    let (luma, chroma) = (export.plane(0), export.plane(1));
-    drop(export);
+    let [luma, chroma] = super::export::exported_planes(display, id, planes).ok()?;
     drop(pool);
     let pitch = luma.pitch;
     if planes == 1 {
@@ -612,21 +587,6 @@ fn driver_layout(
         chroma_at: chroma.offset,
         length: luma.object_size,
     })
-}
-
-/// An input surface of an encoder's, lent for another device to write a frame into
-/// ([`VideoEncoder::input_surface`]).
-pub struct InputSurface {
-    lent: surfaces::Lent,
-    export: Arc<SurfaceExport>,
-}
-
-impl InputSurface {
-    /// The surface's memory as dma-bufs, exported for writing: the encoder's coded size, its
-    /// planes where the export says, kept while the encoder's pool lives.
-    pub fn export(&self) -> &Arc<SurfaceExport> {
-        &self.export
-    }
 }
 
 #[cfg(test)]

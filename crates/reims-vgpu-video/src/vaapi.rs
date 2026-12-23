@@ -14,11 +14,11 @@ pub use va::DecoderCache;
 pub use va::{AV1_PROFILE0, Av1Decoder, av1_decodes_ten_bit, av1_limits};
 
 pub use va::{
-    Capabilities, ConfigCapabilities, Display, Entrypoint, Error, ExportedPlane, Fourcc, Frame,
-    FrameHold, GuestWrites, H264_MAX_MACROBLOCKS, H264Decoder, HevcDecoder, ImportWrite,
-    ImportWrites, LoadError, PackedTarget, PlaneRows, Profile, ReadBack, ReadbackTimes,
-    ReadbackWay, SurfaceCapabilities, SurfaceExport, proc_filter_name, range_extensions_decoders,
-    read_back_by, rt_format_names,
+    Capabilities, ConfigCapabilities, Display, Entrypoint, Error, Fourcc, Frame, FrameHold,
+    GuestWrites, H264_MAX_MACROBLOCKS, H264Decoder, HevcDecoder, ImportWrite, ImportWrites,
+    LoadError, PackedTarget, PlaneRows, Profile, ReadBack, ReadbackTimes, ReadbackWay,
+    SurfaceCapabilities, proc_filter_name, range_extensions_decoders, read_back_by,
+    rt_format_names,
 };
 
 /// What the paravirtual route checks a stream's start against: the profiles a decoder of it
@@ -57,5 +57,5 @@ pub(crate) use va::gated;
 
 pub use va::{
     EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,
-    InputSurface, QualityLevel, UploadMethod, VideoEncoder, encoder_support,
+    QualityLevel, UploadMethod, VideoEncoder, encoder_support,
 };

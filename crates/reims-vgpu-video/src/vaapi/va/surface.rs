@@ -40,7 +40,6 @@ use super::caps::{Config, Context, Entrypoint, Profile};
 #[cfg(windows)]
 use super::d3d12::{CopyError, SharedTexture};
 use super::display::{Display, Error, Teardown, check};
-use super::export::{self, SurfaceExport};
 use super::ffi;
 use super::image::{self, Image};
 use super::readback::{self, Mappings, ReadbackTimes, ReadbackWay, Staging, copy_rect, copy_row};
@@ -228,9 +227,6 @@ struct PoolInner {
     stalled: OnceLock<String>,
     /// Set once the GPU was found done with the stalled pool's work.
     late_work_done: AtomicBool,
-    /// Each surface's export as dma-bufs, made at its first frame asked
-    /// so ([`Surface::export`]) and kept while the pool lives.
-    exports: Mutex<Vec<(ffi::VASurfaceID, Arc<SurfaceExport>)>>,
     /// On Windows, the shared texture each surface is, where the pool made
     /// it of one ([`shared_surfaces`]), kept while the pool lives and let
     /// go behind its surfaces' destruction.
@@ -339,7 +335,6 @@ impl SurfacePool {
             processing: Mutex::new(None),
             stalled: OnceLock::new(),
             late_work_done: AtomicBool::new(false),
-            exports: Mutex::new(Vec::new()),
             #[cfg(windows)]
             textures: Mutex::new(Vec::new()),
         });
@@ -940,19 +935,6 @@ impl Surface {
         &self.pool.display
     }
 
-    /// The surface as dma-bufs, for another device to read its planes (`super::export`):
-    /// exported at its first ask and kept with its pool; none from a stalled pool.
-    pub(crate) fn export(&self) -> Result<Arc<SurfaceExport>, Error> {
-        self.pool.stalled()?;
-        let mut exports = self.pool.exports.lock();
-        if let Some((_, kept)) = exports.iter().find(|(id, _)| *id == self.id) {
-            return Ok(Arc::clone(kept));
-        }
-        let made = Arc::new(export::export(self.display(), self.id, self.size())?);
-        exports.push((self.id, Arc::clone(&made)));
-        Ok(made)
-    }
-
     /// Waits for the surface's decode to finish, until the deadline of the
     /// frame in hand (module docs).
     pub(crate) fn sync(&self) -> Result<(), Error> {
@@ -1162,7 +1144,7 @@ impl Unfinished for Kept {
     /// the driver's memory on Linux and of Direct3D 12 textures of ours on Windows,
     /// `shared_surfaces`) and its staged copy back's surface, which the work keeps with the
     /// pools, a stalled pool lending none again. Another device reads a surface only once its
-    /// decode's sync returned (`Frame::export`, `Frame::texture`), which a stall's did not. What
+    /// decode's sync returned (`Frame::texture`), which a stall's did not. What
     /// may write memory a caller lent is kept apart by the thread whose wait answered the stall,
     /// answering `true`: a decode into a target over the caller's memory
     /// ([`keep_stalled_target`]), and the video-processing runs into a guest buffer's or a device

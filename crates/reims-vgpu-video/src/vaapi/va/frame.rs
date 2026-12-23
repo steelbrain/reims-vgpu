@@ -12,7 +12,6 @@ use crate::core::runtime::MonoTime;
 use crate::core::surfaces::crop_within;
 
 use super::display::{Display, Error};
-use super::export::SurfaceExport;
 use super::readback::{ReadbackTimes, plane_extents};
 use super::surface::{Rect, Surface, SurfaceFormat, SurfaceReadBack};
 use super::wait::{self, Deadline};
@@ -102,13 +101,6 @@ impl Frame {
             height,
         };
         Ok(())
-    }
-
-    /// The frame's surface as dma-bufs, for another device to read its planes
-    /// (`super::export`): its pool's export of the surface, made at the surface's first ask.
-    /// It reads the decode only once [`Frame::sync`] returned.
-    pub fn export(&self) -> Result<Arc<SurfaceExport>, Error> {
-        self.surface.export()
     }
 
     /// The frame's surface as the Direct3D 12 texture it is, on Windows, for the plane draws to

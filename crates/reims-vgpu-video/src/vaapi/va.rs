@@ -24,6 +24,7 @@ mod d3d12;
 mod decode_queue;
 mod display;
 mod encoder;
+#[cfg(unix)]
 mod export;
 #[cfg(unix)]
 mod fence;
@@ -78,9 +79,8 @@ pub use display::DecoderCache;
 pub use display::{Display, Error};
 pub use encoder::{
     EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,
-    InputSurface, QualityLevel, UploadMethod, VideoEncoder, encoder_support,
+    QualityLevel, UploadMethod, VideoEncoder, encoder_support,
 };
-pub use export::{ExportedPlane, SurfaceExport};
 pub use frame::{Frame, FrameHold, GuestWrites, PlaneRows, ReadBack};
 pub use h264::{H264_MAX_MACROBLOCKS, H264Decoder, decoder_profiles as h264_decoder_profiles};
 pub use hevc::{HevcDecoder, main_decoder as hevc_main_decoder, range_extensions_decoders};
