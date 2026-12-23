@@ -668,8 +668,8 @@ Update and Automatic Updates, and turn all of them off.
 To move to a newer macOS, make a new VM of that release with `reims-ctl create`, and copy your files
 over from the old one: into your host, and from there into the new VM (see "A VM has no shared
 folder, and your network can't see it"). Keep the old VM until you have everything you need.
-Our display driver shows a picture only on releases it knows, macOS 14 to 27.3, so `reims-ctl
-create` refuses a newer one: run `reims-ctl update` first.
+Our display driver shows a picture only on releases it knows, so `reims-ctl create` refuses the
+others and names one to install instead. For a macOS newer than 27.3, run `reims-ctl update` first.
 
 If you want to try an update anyway, shut the VM down and take a snapshot first, with
 `reims-ctl snapshot take NAME`. `reims-ctl snapshot restore NAME SNAPSHOT` then brings the VM back

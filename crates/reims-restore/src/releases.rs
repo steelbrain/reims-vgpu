@@ -11,30 +11,124 @@
 //! restore's tickets and layout were checked against. One the catalog still lists is offered once
 //! ([`crate::catalog::offered`]).
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 
 use crate::catalog::{self, Entry};
 
-/// The newest macOS, its version's first two numbers, whose display the guest's display driver
-/// knows: the last row of guest/kext/src/RgfxLegacySwapLayout.hpp. macOS's display class changes
-/// between releases, and the driver shows nothing on one whose class it doesn't know, so a new
-/// release goes in here once its class is checked, with a row of its own there where it changed.
-const NEWEST_DISPLAY: [u32; 2] = [27, 3];
+/// The size of the kernel's display class, `IOMobileFramebufferLegacy`, in each arm64 macOS whose
+/// IPSW Apple serves, oldest first, as its metaclass gives it (read from each IPSW's kernelcache).
+/// The class changes between releases, and the guest's display driver shows nothing on one of a
+/// size it has no row for. macOS 14.0 is Darwin 23.0, the first the driver loads on.
+const DISPLAY_CLASSES: &[(&str, u32)] = &[
+    ("14.0", 0x1880),
+    ("14.1", 0x1880),
+    ("14.1.1", 0x1880),
+    ("14.1.2", 0x1880),
+    ("14.2", 0x1880),
+    ("14.2.1", 0x1880),
+    ("14.3", 0x1888),
+    ("14.3.1", 0x1888),
+    ("14.4", 0x1888),
+    ("14.4.1", 0x1888),
+    ("14.5", 0x18a0),
+    ("14.6", 0x18a0),
+    ("14.6.1", 0x18a0),
+    ("15.0", 0x1958),
+    ("15.0.1", 0x1958),
+    ("15.1", 0x1958),
+    ("15.1.1", 0x1958),
+    ("15.2", 0x1980),
+    ("15.3", 0x1980),
+    ("15.3.1", 0x1980),
+    ("15.3.2", 0x1980),
+    ("15.4", 0x1980),
+    ("15.4.1", 0x1980),
+    ("15.5", 0x1980),
+    ("15.6", 0x19c0),
+    ("15.6.1", 0x19c0),
+    ("26.0", 0x1a78),
+    ("26.0.1", 0x1a78),
+    ("26.1", 0x1aa8),
+    ("26.2", 0x1aa8),
+    ("26.3", 0x1af8),
+    ("26.3.1", 0x1af8),
+    ("26.4", 0x1af8),
+    ("26.4.1", 0x1af8),
+    ("26.5", 0x1af8),
+    ("26.5.1", 0x1af8),
+    ("26.5.2", 0x1af8),
+    ("26.6", 0x1af8),
+    ("26.6.1", 0x1af8),
+    ("26.6.2", 0x1af8),
+    ("27.0", 0x1dd8),
+    ("27.0.1", 0x1dd8),
+    ("27.2", 0x1de0),
+    ("27.2.1", 0x1de0),
+    ("27.3", 0x23a0),
+    ("27.3.1", 0x23a0),
+];
 
-/// Refuses macOS `version` where it is newer than the newest the guest's display driver knows:
-/// before a download, which would be for nothing, and before a restore.
-pub fn check_display(version: &str) -> Result<()> {
-    let [major, minor] = NEWEST_DISPLAY;
-    let mut asked = version.split('.').map(|n| n.parse().unwrap_or(0));
-    let asked = [asked.next().unwrap_or(0), asked.next().unwrap_or(0)];
+/// The sizes the driver has a row for: guest/kext/src/RgfxLegacySwapLayout.hpp's, in its order.
+const DRIVEN: &[u32] = &[0x18a0, 0x19c0, 0x1af8, 0x1dd8, 0x1de0, 0x23a0];
+
+/// The newest macOS, its version's first two numbers, whose display class was looked at: the last
+/// of [`DISPLAY_CLASSES`]. A new release goes in there once its class is read, with a row of the
+/// driver's where it changed.
+fn newest_display() -> [u32; 2] {
+    let [major, minor, _] = numbers(DISPLAY_CLASSES[DISPLAY_CLASSES.len() - 1].0);
+    [major, minor]
+}
+
+/// A version's three numbers, 0 for each it leaves out.
+fn numbers(version: &str) -> [u32; 3] {
+    let mut n = version.split('.').map(|n| n.parse().unwrap_or(0));
+    [(); 3].map(|()| n.next().unwrap_or(0))
+}
+
+/// Refuses macOS `version` where the guest's display driver shows nothing on it, naming one to take
+/// instead: before a download, which would be for nothing, and before a restore. That is one newer
+/// than any the driver was held against, or one whose display class it has no row for. One nobody
+/// looked at goes on, with what to tell the user first.
+pub fn check_display(version: &str) -> Result<Option<String>> {
+    let asked = numbers(version);
+    let [major, minor] = newest_display();
     ensure!(
-        asked <= NEWEST_DISPLAY,
+        [asked[0], asked[1]] <= [major, minor],
         "macOS {version} is newer than this version of reims-vgpu knows: its display driver has \
          been checked up to macOS {major}.{minor}, and the VM's window could stay black. Update \
          reims-vgpu, or install one of {}",
         catalog::entry_names(&entries())
     );
-    Ok(())
+    let class = DISPLAY_CLASSES.iter().find(|(v, _)| numbers(v) == asked);
+    match class {
+        Some((_, size)) if DRIVEN.contains(size) => Ok(None),
+        Some(_) => bail!(
+            "macOS {version} isn't supported yet: reims-vgpu's display driver doesn't know its \
+             display, and the VM's window would stay black. {}",
+            instead(asked[0])
+        ),
+        None => Ok(Some(format!(
+            "nobody has tried macOS {version} with reims-vgpu's display driver, and the VM's \
+             window could stay black. {}",
+            instead(asked[0])
+        ))),
+    }
+}
+
+/// What to install in place of a macOS `major` that shows no picture: the table's of that major,
+/// else all of them.
+fn instead(major: u32) -> String {
+    let same = RELEASES.iter().find(|r| numbers(r.version)[0] == major);
+    match same {
+        Some(r) => format!(
+            "Install macOS {} instead: --ipsw {0} downloads it",
+            r.version
+        ),
+        None => format!(
+            "Install one of {} instead",
+            catalog::entry_names(&entries())
+        ),
+    }
 }
 
 /// A release in the table.
@@ -134,28 +228,61 @@ mod tests {
     }
 
     /// A release newer than the display driver knows is refused, and the message names what can be
-    /// installed; every release it knows is taken, the table's among them. The newest one is the
-    /// last the driver lists.
+    /// installed; the table's releases are taken, with nothing to tell.
     #[test]
     fn a_release_newer_than_the_display_driver_knows_is_refused() {
         for r in RELEASES {
-            check_display(r.version).unwrap();
+            assert_eq!(check_display(r.version).unwrap(), None, "{}", r.version);
         }
-        for known in ["14.0", "27", "27.0.1", "27.3", "27.3.9"] {
-            check_display(known).unwrap();
-        }
+        assert_eq!(check_display("27").unwrap(), None);
         for newer in ["27.4", "27.10.1", "28", "28.0"] {
             let e = check_display(newer).unwrap_err().to_string();
             assert!(e.contains(&format!("macOS {newer} is newer")), "{e}");
             assert!(e.contains("27.3.1 (26C91)"), "{e}");
         }
-        let layouts = include_str!("../../../guest/kext/src/RgfxLegacySwapLayout.hpp");
-        let last = layouts
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("{\"")?.split('"').next())
-            .next_back()
-            .unwrap();
-        assert_eq!(last, NEWEST_DISPLAY.map(|n| n.to_string()).join("."));
+    }
+
+    /// A release whose display class the driver has no row for is refused by name, with the one to
+    /// take instead; one nobody looked at goes on, and the user is told.
+    #[test]
+    fn a_release_whose_display_the_driver_does_not_know_is_refused_by_name() {
+        for (version, size) in DISPLAY_CLASSES {
+            let said = check_display(version).map_err(|e| e.to_string());
+            if DRIVEN.contains(size) {
+                assert_eq!(said, Ok(None), "{version}");
+                continue;
+            }
+            let e = said.unwrap_err();
+            assert!(
+                e.starts_with(&format!("macOS {version} isn't supported")),
+                "{e}"
+            );
+            let major = numbers(version)[0];
+            let other = RELEASES.iter().find(|r| numbers(r.version)[0] == major);
+            let other = other.unwrap().version;
+            assert!(e.ends_with(&format!("--ipsw {other} downloads it")), "{e}");
+        }
+        for unread in ["14.9", "15.7.1", "13.6", "27.3.9"] {
+            let told = check_display(unread).unwrap().expect("a warning");
+            assert!(told.contains(&format!("macOS {unread} with")), "{told}");
+            assert!(told.contains("nstall"), "{told}");
+        }
+    }
+
+    /// The sizes held as driven are the driver's own rows, and each is some release's.
+    #[test]
+    fn the_driven_display_classes_are_the_drivers_rows() {
+        let rows = include_str!("../../../guest/kext/src/RgfxLegacySwapLayout.hpp");
+        let rows: Vec<u32> = (rows.lines())
+            .filter_map(|l| l.trim().strip_prefix("{\"")?.split(", 0x").nth(1))
+            .map(|size| u32::from_str_radix(size, 16).unwrap())
+            .collect();
+        assert_eq!(rows, DRIVEN);
+        for size in DRIVEN {
+            assert!(DISPLAY_CLASSES.iter().any(|(_, s)| s == size), "{size:#x}");
+        }
+        let sorted = DISPLAY_CLASSES.is_sorted_by(|a, b| numbers(a.0) < numbers(b.0));
+        assert!(sorted, "oldest first, each release once");
     }
 
     /// README.md names the table's releases, for a user who reads it before the tool.

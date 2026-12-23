@@ -543,11 +543,14 @@ HVF with Ambrosia 0.1.4]**.
 As a new release replaces the current one in Apple's catalog, the one replaced is offered no more
 unless the table has it.
 
-A release newer than the guest's display driver knows is refused before its download, and a restore
-of its IPSW before anything is written (`releases::check_display`): macOS's display class changes
-between releases (on 27.2 and 27.3 both), and the driver shows nothing on one whose class it doesn't
-know. The newest release it knows is the last one `guest/kext/src/RgfxLegacySwapLayout.hpp` lists,
-which a test holds the check to.
+A release the guest's display driver shows nothing on is refused before its download, and a restore
+of its IPSW before anything is written, with one to install instead (`releases::check_display`):
+macOS's display class changes between releases, and the driver takes only the sizes
+`guest/kext/src/RgfxLegacySwapLayout.hpp` lists. `releases::DISPLAY_CLASSES` holds the class's size
+in each arm64 macOS whose IPSW Apple serves, read from its kernelcache **[measured]**, and
+`releases::DRIVEN` the driver's sizes, which a test holds to that header. A release newer than the
+last one read is refused too. One in neither goes on, and the user is told first that nobody tried
+it.
 
 `catalog::offered` puts the catalog's releases and the table's together, one in both once, and
 `catalog::pick` chooses by name among them and the IPSWs on disk. `latest` is never the table's:
