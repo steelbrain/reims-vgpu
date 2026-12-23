@@ -2825,99 +2825,18 @@ host, where no run has used the option.
 ### x86-64 macOS guests: compacting the disk
 
 At each start, before QEMU opens it, reims-ctl looks at the VM's qcow2
-system disk and compacts it where that gives back at least what it writes
-(`crates/reims-ctl/src/compact.rs`, run from `runtime::start`):
-`qemu-img convert` writes the disk to a copy beside it,
-`disk.qcow2.<pid>.compacting`, with the image's own format options as
-`qemu-img info` gives them (its version among them, so a version 2 image
-stays version 2), the copy is synced, and it is renamed over the disk,
-where the disk is still the file that was copied.
+system disk, and compacts it where what the image holds beyond what the
+guest uses is at least what it uses: `qemu-img convert` writes a copy beside
+it, which is synced and renamed over it. There is no setting.
+`crates/reims-ctl/src/compact.rs` says how it decides, which disks it leaves
+as they are, and what happens to a copy that fails, is stopped or is left by
+a crash.
 
-The rule reads three numbers at each start, with no setting and no
-threshold of its own:
-- what the image needs: `qemu-img measure`'s `required`, the metadata of
-  the whole disk and each cluster that does not read as zeros
-  (`qcow2_measure` skips zero ranges);
-- what its file holds on the host: its bytes no other file shares, where
-  the file system tells them (FIEMAP's unshared extents on Linux, APFS's
-  private size on macOS), at most its allocated bytes; else its allocated
-  bytes;
-- the space free in the VM's directory.
-
-The look runs cheapest first: `qemu-img info`, `qemu-img measure`, then
-one stat of the file's allocated bytes. The file's unshared bytes, which on
-Linux take a walk of all its extents, are read only where its allocated
-bytes alone pass the rule, as what the file holds is at most those. A file
-is never taken to hold more than its allocated bytes: on a two-device
-bcachefs mounted degraded, FIEMAP's unshared extents of the golden below
-summed 113,792,774,144 B, twice its 56,896,417,792 allocated bytes
-(measured; why is inferred: an extent counted once for each device it has
-a copy on).
-
-The disk is compacted where what it holds beyond what it needs is at least
-what it needs, and where its directory has room for the copy twice over:
-the copy takes at most what the image needs, so at least as much stays free
-while it is written, and a start never fills the drive. A disk the rule
-doesn't pick is left as it is and nothing is said. One it picks is left as
-it is where the copy would not be the same disk or the disk is not the VM's
-own, and the start says why: snapshots, which the copy would drop
-(reims-ctl's snapshots of a qcow2 disk are internal ones), a backing file,
-encryption, an external data file, persistent bitmaps, a mark of
-corruption, a disk used in place outside the VM's directory or a link, a
-file on ReFS, where reims-ctl can't tell what the file shares with a block
-clone, or less room than twice the copy, naming what it needs.
-
-What an image holds beyond what it needs is clusters it freed that its file
-keeps. QEMU punches a TRIMmed or freed cluster's range out of the file, so
-the rule finds little to give back, but where the host's file system has no
-sparse files (exFAT), and in a Windows host's image that a QEMU without the
-fork's `block/file-win32.c` freed them in. A TRIM the drive drops leaves the
-image as it was: the disk on NVMe takes no `discard=unmap` for a version 2
-image (the NVMe section above), so the clusters macOS frees there keep their
-data, which `required` counts.
-
-A copy that fails is removed, and the start goes on with the disk as it
-was; the start says why. The VM waits for the copy, which takes minutes for a
-large disk, so a Ctrl-C gives it up: it is removed, and the start goes on
-with the disk as it was, as each line that tells how far the copy is says.
-The next start makes the copy again. A second Ctrl-C while the first is
-carried out, SIGTERM (Ctrl+Break on Windows) or the interface quitting
-removes it and ends the start. On a Windows host a Ctrl-C ends the freeing of
-a plain copy's holes in the same way (above). A copy a crash left behind is
-removed at the next start, which says so. qemu-img writes a convert's target without flushing it
-(`cache=unsafe` for the target, `qemu-img.c`), so reims-ctl syncs the copy
-before the rename, and the directory after it on Linux and macOS. On Linux
-qemu-img ends with reims-ctl, however reims-ctl ends (its parent-death
-signal, `PR_SET_PDEATHSIG`), so none left running goes on writing a copy no
-start takes; on macOS and Windows one left after reims-ctl was killed runs
-until its copy is written. Where a start finds such a copy and its QEMU then
-cannot lock the disk (`Failed to get "write" lock`), the start says that a
-compaction an earlier start left running may hold the lock, and that its
-qemu-img lets go of the disk once it ends.
-
-**Measured** on 2026-12-13, the look at a 57.9 GB golden of macOS 26.7.2
-(137,438,953,472 B virtual, a 57,893,978,112 B file) on a lab node, root on
-iSCSI, 1 GbE shared (job m3-max-99260), three times back to back, the first
-with none of the image in the page cache (fincore), before the look took
-its order above:
-
-| step | first, page cache cold | then, warm |
-|---|---|---|
-| `qemu-img info` | 14 ms | 7-9 ms |
-| `qemu-img measure` | 654 ms | 30-32 ms |
-| FIEMAP walk, 586,649 extents | 889 ms | 826-861 ms |
-
-The first `measure` brought 23.2 MiB of the image into the page cache, its
-L2 tables and their readahead. QEMU reads L2 tables as the guest boots, so
-most of that cost moves into the look rather than adds to the start
-(inferred: which of them a boot reads was not measured). In the look's
-order, that golden's start costs `info` and `measure` alone: its 56.9 GB
-of allocated bytes fail the rule against its required 57.9 GB, so its
-extents are not walked.
+The look costs a start about 0.7 s for a 57.9 GB image on a network disk
+with none of it in the page cache, and 0.04 s with it there (measured).
 
 **Measured** on 2026-12-15, a compaction of a disk that took 113.9 GB and
-needed 54.0 GB, on a lab node (job m3-max-103233): 11 min
-16 s, about 80 MB written a second. That start took 681 s and the next 3 s.
+needed 54.0 GB: 11 min 16 s, about 80 MB written a second.
 
 **Unknown**: what the look costs cold on a local disk. No Windows host has
 run a compaction.
