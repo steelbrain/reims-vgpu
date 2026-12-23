@@ -795,7 +795,14 @@ impl RtSwapchain {
                 }
             }
         };
+        let untold = self.turn.untold();
         let came = (self.turn).wait(self.presents.made, self.refresh, now, shows);
+        if self.turn.untold() && !untold {
+            log::warn!(
+                target: TARGET,
+                "the driver tells of no present shown: the window's draws no longer wait for one"
+            );
+        }
         long.end("window-turn");
         self.blocked = self.blocked.saturating_add(now().saturating_sub(began));
         if let Some(e) = failed {

@@ -58,7 +58,9 @@
 //! A window that is not shown is told of no present. Its wait ends after [`WAIT_NS`], and where two
 //! frames wait by then the draw presents nothing and is tried again, as where no image came: a
 //! present more could find the queue full, and be held in `vkQueuePresentKHR` for as long as the
-//! window is not shown, with every submission of the guest's behind it.
+//! window is not shown, with every submission of the guest's behind it. A driver that has never told
+//! of a present shown may tell of none: after [`TOLD_WITHIN`] of such draws they present all the
+//! same and wait for nothing, until it does tell of one. The log says so once.
 //!
 //! KosmicKrisp's surface makes three images whatever the number asked for, waits up to a second in
 //! `vkAcquireNextImageKHR` where the layer has no drawable free, whatever the timeout asked, and
@@ -540,6 +542,10 @@ const STEADY_FOR: u64 = 16_000_000_000;
 /// The longest such time.
 const STEADY_FOR_AT_MOST: u64 = 16 * STEADY_FOR;
 
+/// How long the draws of a window present nothing, in nanoseconds, where the driver has told of no
+/// present shown yet ([`Turn`]).
+const TOLD_WITHIN: u64 = 1_000_000_000;
+
 /// When a draw of a window that presents with FIFO may take its image: once the frame before the
 /// last presented shows, or where the screen has shown the window's frames in step for long
 /// enough, the last (the module doc, "The queue in FIFO"). The presents are those [`Presents`]
@@ -559,12 +565,23 @@ pub(crate) struct Turn {
     /// The shortest time between two frames shown in a row since two wait: a refresh of the
     /// screen, whatever the refresh told, as FIFO then shows one each.
     apart: Option<u64>,
+    /// A present was told shown, on any of the window's swapchains.
+    tells: bool,
+    /// When the draws that present nothing began, where the last was one.
+    held: Option<u64>,
+    /// None was told shown for [`TOLD_WITHIN`]: no draw waits until one is.
+    untold: bool,
 }
 
 impl Turn {
     /// The swapchain was made after present number `made`: its presents are the later ones.
     pub(crate) fn begin(&mut self, made: u64) {
-        (self.shown, self.seen, self.late) = (made, None, false);
+        (self.shown, self.seen, self.late, self.held) = (made, None, false, None);
+    }
+
+    /// Whether the draws wait for nothing, as the driver tells of no present shown.
+    pub(crate) fn untold(&self) -> bool {
+        self.untold
     }
 
     /// The newest present known shown, or not waited for any more.
@@ -583,7 +600,7 @@ impl Turn {
     /// time, and `shows` waits up to the nanoseconds it is given for a present to show: whether it
     /// does. An error of its ends the wait, and that present is waited for no more. A frame shown
     /// late ends it too, the first time. Whether the draw may present: not where [`WAIT_NS`] have
-    /// passed and two frames wait still.
+    /// passed and two frames wait still, unless the driver tells of none shown.
     pub(crate) fn wait(
         &mut self,
         made: u64,
@@ -604,6 +621,12 @@ impl Turn {
             let at = now();
             let before = self.seen.filter(|&(seen, _)| seen + 1 == number);
             let since = before.map_or(0, |(_, seen)| at.saturating_sub(seen));
+            if shown == Ok(true) {
+                (self.tells, self.untold) = (true, false);
+            }
+            if shown == Ok(false) && self.untold {
+                return true;
+            }
             if shown == Ok(false) && at.saturating_sub(began) < WAIT_NS {
                 waited = true;
                 let refresh = refresh.max(self.apart.unwrap_or(0));
@@ -617,7 +640,12 @@ impl Turn {
             }
             if shown == Ok(false) {
                 self.seen = None;
-                return made.saturating_sub(1) <= self.shown;
+                if made.saturating_sub(1) <= self.shown {
+                    return true;
+                }
+                let held = *self.held.get_or_insert(began);
+                self.untold = !self.tells && at.saturating_sub(held) >= TOLD_WITHIN;
+                return self.untold;
             }
             if waited && shown == Ok(true) && since > 0 {
                 if two {
@@ -625,6 +653,7 @@ impl Turn {
                 }
                 self.showed(since, refresh.max(self.apart.unwrap_or(0)));
             }
+            self.held = None;
             self.shown = number;
             self.seen = (waited && shown == Ok(true)).then_some((number, at));
             return true;
@@ -1141,7 +1170,38 @@ mod tests {
             clock.set(clock.get() + timeout);
             Ok(false)
         };
-        assert!(!turn.wait(8, 0, || clock.get(), shows));
+        // However long: the driver told of one shown before.
+        for _ in 0..2 * TOLD_WITHIN / WAIT_NS {
+            assert!(!turn.wait(8, 0, || clock.get(), shows));
+        }
+        assert!(!turn.untold());
+    }
+
+    /// A driver that has told of no present shown leaves a window still for a second at most: its
+    /// draws then present and wait for nothing, a remake's too, until it tells of one shown
+    #[test]
+    fn a_fifo_window_goes_on_where_the_driver_tells_of_no_present_shown() {
+        let mut turn = Turn::default();
+        let clock = std::cell::Cell::new(5);
+        let wait = |turn: &mut Turn, made, answer| {
+            let shows = |_, timeout: u64| {
+                clock.set(clock.get() + timeout);
+                Ok(answer)
+            };
+            turn.wait(made, REFRESH, || clock.get(), shows)
+        };
+        assert!(wait(&mut turn, 1, false), "none before the last");
+        while !wait(&mut turn, 2, false) {
+            assert!(!turn.untold() && clock.get() < 5 + TOLD_WITHIN);
+        }
+        let at = clock.get();
+        assert!(turn.untold() && at < 5 + TOLD_WITHIN + WAIT_NS, "{at}");
+        assert!(wait(&mut turn, 3, false));
+        turn.begin(3);
+        assert!(wait(&mut turn, 5, false));
+        assert_eq!(clock.get(), at, "no wait");
+        assert!(wait(&mut turn, 6, true) && !turn.untold());
+        assert!(!wait(&mut turn, 7, false), "it tells");
     }
 
     /// Limits the wrong way round give the smallest the surface allows, not a panic
