@@ -704,7 +704,8 @@ each in the decoder, 9.400 ms at most; no buffer without its picture handed the 
 An encoder session's (`paravirt::encoder`'s module doc) says its frames emitted with a sample,
 dropped by the encoder, failed by the encoder or at the stream's format description, refused at
 their take, answered with no encoder, lost at a flush, replaced while waiting, and held by the
-encoder at its end; its emits the guest did not answer, a start and property sets it refused, and
+encoder at its end; its emits the guest did not answer, frames too long for the guest (their
+sample past 64 MiB, emitted with an error), a start and property sets it refused, and
 the time the arm's encodes took. How each source frame reached the encoder (the GPU's copy or the
 CPU's) is counted per boot, not per session (`video-vt-frames-gpu-copied` and
 `video-vt-frames-cpu-copied` on a Mac host).

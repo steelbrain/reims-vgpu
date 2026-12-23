@@ -861,16 +861,19 @@ void AppleVideoToolboxParavirtualizationUserClient::deliver(const uint8_t *messa
 	if (!gone) {
 		const bool queued = kept->getCount() == 0 &&
 		                    queue->enqueue(const_cast<uint8_t *>(message), length);
-		if (!queued && kept->getCount() < kRgfxVtPendingMax) {
+		bool held = queued;
+		if (!held && kept->getCount() < kRgfxVtPendingMax) {
 			if (OSData *copy = OSData::withBytes(message, length)) {
-				kept->setObject(copy);
+				held = kept->setObject(copy);
 				copy->release();
 			}
-		} else if (!queued) {
+		}
+		if (!held) {
 			static char full;
 			if (rgfxFirstCalls(&full, 0, 1))
-				IOLog("RgfxVtService: a client keeps %u host messages already: one dropped\n",
-				      kRgfxVtPendingMax);
+				IOLog("RgfxVtService: a client keeps %u host messages (%u at most) and no room "
+				      "for one more: dropped\n",
+				      kept->getCount(), kRgfxVtPendingMax);
 		}
 	}
 	IOLockUnlock(lock);

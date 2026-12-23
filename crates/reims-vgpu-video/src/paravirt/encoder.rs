@@ -41,7 +41,9 @@
 //!   the guest to make the description (`Efds`, waited for [`FORMAT_REPLY_WAIT`]), which the
 //!   samples carry as the guest made it. A sample buffer past the guest's
 //!   [`HOST_MESSAGE_MAX`]-byte buffer goes in fragments: each but the last flagged
-//!   `MORE_FRAGMENTS` with reply identifier 0, the last waited for. A frame the encoder dropped
+//!   `MORE_FRAGMENTS` with reply identifier 0, the last waited for. A sample buffer past
+//!   [`ENCODED_FRAME_MAX`], more than the guest's kext keeps of one frame, is not sent: its
+//!   frame goes with `kVTVideoEncoderMalfunctionErr` and no sample. A frame the encoder dropped
 //!   goes with `kVTEncodeInfo_FrameDropped` and no sample, one that failed with its status and
 //!   no sample.
 //! - **`ecfr`** emits every frame the encoder holds, then each frame it took and gave nothing
@@ -58,6 +60,7 @@
 //! was sent a frame: totals, statuses and causes alone. Of the frames it took (`efrm`s carried
 //! out): emitted with a sample, dropped by the encoder (`kVTEncodeInfo_FrameDropped`), failed by
 //! the encoder, failed at the stream's format description (an `Efds` refused or unanswered),
+//! too long for the guest ([`ENCODED_FRAME_MAX`]),
 //! refused at their take (the `efrm` answered the backend's status), answered with no encoder,
 //! lost in the encoder at an `ecfr`, replaced while waiting by a frame of their number, and held
 //! by the encoder at the session's end; each failure with its statuses. It also counts its
@@ -103,6 +106,12 @@ pub const EMIT_REPLY_WAIT: Duration = Duration::from_secs(10);
 /// The longest message the guest's VideoToolbox takes from its host: the 16 KiB it reads each
 /// one into.
 pub const HOST_MESSAGE_MAX: usize = 16 << 10;
+
+/// The longest serialized sample buffer sent to a guest, in fragments: what its kext keeps for a
+/// client that has read none of them yet (`kRgfxVtPendingMax`, guest/kext/src/RgfxVtRoutes.hpp),
+/// past which it drops them. 64 MiB is more than a 7680x4320 4:2:0 picture's samples at 10 bits,
+/// uncompressed: 62.2 MB.
+pub const ENCODED_FRAME_MAX: usize = 64 << 20;
 
 /// Ticks a second of the times a backend is given: ours, the 90 kHz clock of MPEG streams.
 pub const TICKS_PER_SECOND: u32 = 90_000;
@@ -284,6 +293,8 @@ struct Counts {
     failed: Statuses,
     /// Frames emitted with the status of the stream's format description, by status.
     format_failed: Statuses,
+    /// Frames emitted with an error, their sample past [`ENCODED_FRAME_MAX`].
+    too_long: u64,
     /// Frames whose `efrm` was answered the backend's status, not taken, by status.
     refused: Statuses,
     /// Frames answered `kVTInvalidSessionErr`, with no encoder.
@@ -327,11 +338,15 @@ impl Counts {
             0 => String::new(),
             n => format!("; {n} messages it could not read"),
         };
+        let too_long = match self.too_long {
+            0 => String::new(),
+            n => format!("; {n} too long for the guest"),
+        };
         Some(format!(
             "hardware video: a VideoToolbox encoder session of {} ended after {} frames: {} \
              emitted with a sample; {} dropped by the encoder; {}; {}; {}; {} answered with no \
              encoder; {} lost in the encoder; {} replaced while waiting; {} held by the encoder \
-             at the end; {} emits the guest did not answer{start}{properties}{unread}{}",
+             at the end; {} emits the guest did not answer{too_long}{start}{properties}{unread}{}",
             codec.name(),
             self.frames,
             self.sampled,
@@ -783,6 +798,20 @@ impl Worker {
         let serialization = self.sample_buffer(&sample).map(|buffer| buffer.serialize());
         let (uuid, taken) = self.frame_emitted(frame);
         match serialization {
+            Ok(bytes) if bytes.len() > ENCODED_FRAME_MAX => {
+                self.counts.too_long += 1;
+                log::warn!(
+                    "hardware video: frame {frame}'s sample, {} bytes, is past the \
+                     {ENCODED_FRAME_MAX} the guest keeps: emitted with an error",
+                    bytes.len()
+                );
+                // The stream's description goes with the next sample, where this one had it.
+                if let Some(format) = &mut self.format {
+                    format.written = false;
+                }
+                let status = status::VIDEO_ENCODER_MALFUNCTION;
+                self.emit_encoded_frame(frame, status, 0, uuid, None);
+            }
             Ok(bytes) => {
                 self.counts.sampled += 1;
                 self.emit_encoded_frame(frame, status::NO_ERROR, 0, uuid, Some(&bytes));

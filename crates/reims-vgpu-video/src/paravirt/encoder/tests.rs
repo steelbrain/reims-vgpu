@@ -565,13 +565,14 @@ fn a_sessions_frames_are_counted_by_what_they_came_to() {
         .properties_refused
         .note(status::PROPERTY_NOT_SUPPORTED);
     counts.unread = 2;
+    counts.too_long = 1;
     counts.encodes.note(Duration::from_millis(4));
     let line = counts.line(Codec::Hevc).expect("its end line");
     assert!(
         line.ends_with(
-            "1 emits the guest did not answer; its start refused (-19354); 1 property sets \
-             refused (-12900); 2 messages it could not read; 4.000 ms each in the encoder, 4.000 \
-             ms at most"
+            "1 emits the guest did not answer; 1 too long for the guest; its start refused \
+             (-19354); 1 property sets refused (-12900); 2 messages it could not read; 4.000 ms \
+             each in the encoder, 4.000 ms at most"
         ),
         "{line}"
     );
@@ -868,6 +869,51 @@ fn a_long_sample_goes_in_fragments_that_read_back_whole() {
     assert_eq!(&data[..6], &SLICE);
     guest.next_of(b"efrm");
     assert_eq!(guest.next_release(), vec![7]);
+}
+
+/// The guest's kext keeps every fragment of the longest sample sent, and 200 messages beside it,
+/// where the app has read none: past what it keeps it drops them, and the sample would reach the
+/// app with a hole.
+#[test]
+fn the_guests_kext_keeps_every_fragment_of_the_longest_sample() {
+    let routes = include_str!("../../../../../guest/kext/src/RgfxVtRoutes.hpp");
+    let kept: usize = (routes.split_once("constexpr uint32_t kRgfxVtPendingMax = "))
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .and_then(|(number, _)| number.parse().ok())
+        .expect("the kext's constant");
+    let mut writer = MessageWriter::new(
+        names::EMIT_ENCODED_FRAME,
+        MessageFlags::HOST_EXPECTS_REPLY,
+        Some(GuestUuid([0; 16])),
+        1,
+    );
+    let sample = [0; HOST_MESSAGE_MAX];
+    let rest = writer.sample_buffer_with_limit(names::SAMPLE_BUFFER, HOST_MESSAGE_MAX, &sample);
+    let fragments = ENCODED_FRAME_MAX.div_ceil(sample.len() - rest.len());
+    // The first carries the frame's number and status too, so one more.
+    assert!(fragments + 1 + 200 <= kept, "{fragments} fragments, {kept} kept");
+}
+
+/// A sample past what the guest's kext keeps is not sent: its frame is emitted with
+/// `kVTVideoEncoderMalfunctionErr`, which the app is told, and no sample. The next frame's goes,
+/// with the stream's format description, which the first did not deliver.
+#[test]
+fn a_sample_too_long_for_the_guest_is_emitted_as_an_error() {
+    let guest = Guest::new(Mode::AtOnce(ENCODED_FRAME_MAX), Ok(()));
+    guest.started(64, 48);
+    guest.frame(0, 7, None);
+    guest.describe();
+    let (emitted, sample) = guest.emitted();
+    assert_eq!(status_of(&emitted), Some(status::VIDEO_ENCODER_MALFUNCTION));
+    assert_eq!(sample, None);
+    guest.next_of(b"efrm");
+    guest.script.lock().extend([Step::Sample]);
+    guest.frame(1, 8, None);
+    let (emitted, sample) = guest.emitted();
+    assert_eq!(status_of(&emitted), Some(0));
+    let sample = sample.expect("a sample");
+    assert_eq!(sample.data.as_deref(), Some(&SLICE[..]));
+    assert!(sample.format_description.is_some());
 }
 
 #[test]
