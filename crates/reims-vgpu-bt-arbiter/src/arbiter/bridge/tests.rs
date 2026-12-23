@@ -895,7 +895,7 @@ fn a_device_of_both_that_the_host_took_connects_from_the_vm_again() {
     a.input(End::Real, &authentication_complete(0, 0x0043));
     drain(&mut a, End::Host);
     vm_on(&mut a);
-    assert_eq!(a.owners.given(0x0043), Some(Stack::Host));
+    assert_eq!(a.peer_owner(HEADSET), Some(Stack::Host));
     assert!(drain(&mut a, End::Host).is_empty(), "the host's link stays");
     a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
     assert!(a.next_packet(End::Real).is_none());
