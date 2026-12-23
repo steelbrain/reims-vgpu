@@ -771,7 +771,8 @@ private:
 	static constexpr size_t kHeadroom = 64 * (RGFX_OP_BODY_OFFSET + sizeof(RgfxOpSurfaceUse));
 	/// The size a message grows past before it is built a piece at a time. Chosen between two that
 	/// were timed with encode_probe on an Iris Xe host: pieces gained nothing at 336 KB, where the
-	/// calls cost about what the commit saved, and 79 us of 631 at 1.68 MB.
+	/// calls cost about what the commit saved, and 79 us of 631 at 1.68 MB. Timed on both sides
+	/// since (docs/graphics-kext/design.md, "A command buffer too large").
 	static constexpr size_t kPiecesFrom = 512 * 1024;
 	/// The bytes of a message in a block that are built at a time, before they are copied there:
 	/// half of the smallest first-level data cache of the hosts' CPUs, 32 KiB.

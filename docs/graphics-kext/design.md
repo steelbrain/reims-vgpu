@@ -7562,6 +7562,15 @@ from its queue's pool, and the ring carries a `COMMAND_BUFFER_IN_REGION`
   last, an op cost 2 to 8 ns more. A whole message built on the heap and
   copied at the commit took 1.1 ms for the 2.4 MB of a WebGL page's 30,000
   draws (`RgfxEncoder.hpp`).
+- Measured with the message copied whole at any size against pieces past
+  512 KiB, four boots of each on a 780M and on an Iris Xe host: the page made
+  25.9 and 27.6 frames a second on the first, 18.4 and 19.2 on the second. A
+  buffer of encode_probe's mixed draws, its calls, end and commit together,
+  took as long within the noise on the 780M host at 100, 400, 3,200 and
+  10,000 draws (17 KB to 1.7 MB); on the Iris Xe host it took 12.5 % less at
+  10,000 and as long at the others. At 10,000 draws there, a call cost 52 ns
+  in pieces against 49, and the commit 19 us against 129. Not measured on a
+  Windows host, nor on a discrete GPU.
 - Where the region has no block to give, the message is built on the heap and
   copied into one at the commit; where there is none then either, the buffer
   fails with `MTLCommandBufferErrorOutOfMemory`.
