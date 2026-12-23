@@ -3787,13 +3787,11 @@ of 2026-11-15: several displays on this device, each in a window of its own,
 on x86-64 macOS 11 to 26 and arm64 macOS from 14). The wire's definitions are
 in `wire.rs` (`RGFX_FEATURE_MULTI_DISPLAY`, `RGFX_DISPLAYS_MAX`,
 `RGFX_SCANOUT_ROOM_ALIGN`, `RGFX_SCANOUT_STRIDE_ALIGN`); a host of two
-displays or more offers the feature (lane mmhost), the x86-64 kext takes it
-(lane mmx86), and the arm64e kext takes it where the firmware placed a node
-for each display (lane mma64), which our configuration asks of Ambrosia 0.1.3
-or later (A1); reims-ctl sets the count (lane mmctl). The pointer crossing and
-a drag across displays from Linux's windows are built on x86-64
-(lanes ptrcross and dragcross: `POINTER_OVER` and `DISPLAY_BOUNDS`, below) and
-on arm64 (lane a64ptr, A3).
+displays or more offers the feature, the x86-64 kext takes it, and the arm64e
+kext takes it where the firmware placed a node for each display, which our
+configuration asks of Ambrosia 0.1.3 or later (A1); reims-ctl sets the count.
+The pointer crossing and a drag across displays from Linux's windows are built
+on x86-64 (`POINTER_OVER` and `DISPLAY_BOUNDS`, below) and on arm64 (A3).
 
 **A device of one display is what it was.** A device has 1 to
 `RGFX_DISPLAYS_MAX` (4) displays, 1 by default, fixed when it is made. With
@@ -4506,228 +4504,55 @@ hidden on VMware SVGA, which has one display; `create` and `set` take
 `--displays N`; a VM's summary says how many windows it opens. The terminal
 viewer shows display 0, the head its screendumps name.
 
-**Unknowns.** None is guessed: each lane measures its own before it builds on
-it.
-- X1, the pointer. Where macOS 11 to 26 puts the USB tablet's position with
-  two displays. Measured on x86-64 26.7.2 with two displays, display 1 at
-  (1920, 0) of the guest's arrangement (lane mmx86's potluck jobs m3-max-33937
-  and m3-max-33972, on an RX 7900 XTX: QMP's `input-send-event`
-  of the tablet, then a tool of our own reading CoreGraphics' displays and
-  cursor): the tablet's 0 to 32767 is scaled over the display the guest's
-  cursor is on, neither the box around the displays nor the main display
-  alone.
-  - With the cursor on display 0, x 3276, 16384 and 32700 (y 16384) put it at
-    192, 960 and 1916, y 540, of display 0, and no position reached display 1.
-  - With the cursor moved onto display 1 first (`CGWarpMouseCursorPosition`
-    to 2880, 540), x 16384, 8192 (y 8192) and 32700 put it at 2880, 2400
-    (y 270) and 3836, all on display 1.
-
-  So the tablet reaches display i once the cursor is on it, and never carries
-  it across: the pointer needs a crossing that moves the guest's cursor onto
-  display i when window i takes the pointer, after which window i's positions,
-  sent as the tablet's over display i's pixels, land on display i. The host
-  knows which display the cursor is on: the one whose `MOVE_CURSOR` shows it. A
-  relative mouse beside the tablet, pushed over a shared edge, was declined:
-  it depends on the guest's arrangement and its pointer acceleration. The
-  crossing is a lane of its own, after mmx86 ("pointer crossing" below): an
-  event under `MULTI_DISPLAY`, added to the wire before a kext that takes the
-  bit ships, says the pointer is over display i at x, y, and the kext moves
-  the cursor there. mmx86's boot matrix repeated both sweeps on 11.7.11,
-  12.7.6, 13.7.8, 14.8.9 and 15.8.2, with the same reading on each as on
-  26.7.2.
-  - Which move WindowServer follows, measured by lane ptrcross on x86-64
-    11.7.11, 15.8.2 and 26.7.2 with two displays (potluck jobs m3-max-34584,
-    34585 and 34583; a scratch kext that never landed, our CoreGraphics tool
-    reading the cursor): from the kernel, `IOHIDSystem::extPostEvent` of a
-    mouse-moved at (2880, 540) with `kIOHIDSetCursorPosition` puts the cursor
-    at (2880, 540) on display 1, and the tablet's next position (8192, 8192)
-    lands at (2400, 270) on display 1. `IOHIDSystem::extSetMouseLocation` to
-    the same point answers success and leaves the cursor on display 0, and so
-    does the tablet after it. From a process, `IOHIDSetMouseLocation` and
-    `IOHIDPostEvent` are refused (`kIOReturnNotPermitted`, the HID control
-    check) and `CGEventPost` is dropped; `CGWarpMouseCursorPosition` moves the
-    cursor. At 1x each framebuffer's `getBoundingRect` rectangle equals its
-    display's `CGDisplayBounds` (0, 0 to 1920, 1080 and 1920, 0 to 3840,
-    1080). The kexts read the second rectangle, the one IOHIDSystem keeps
-    as the display's desktop rectangle (`RgfxDisplayBounds.hpp`), which is
-    in points on a HiDPI display too: on x86-64 26.7.2 with display 0 HiDPI
-    (2176 × 1638 pixels, 1088 × 819 points at 0, 0) and display 1 at 1x
-    (2176 × 1638 at 1088, 0), the host's pointer over display 0's pixel
-    (2125, 819) moved the cursor to (1062, 409) of the desktop and over
-    display 1's (544, 819) to (1632, 819), and the cursor was on the
-    display under the host's pointer at each of six reads, two rounds
-    across and back; 15.8.2 moved it to the same points, and 11.7.11 to
-    the points under its own reads, (2130, 620) of display 0 to (1065,
-    310), six reads of six on each (**measured** 2026-12-02 on a Radeon
-    780M, KWin at a scale of 2.1, potluck jobs m3-max-77828, m3-max-77845
-    and m3-max-77851).
-    IOHIDSystem's class lives in IOHIDFamily on those releases: a kext naming
-    `com.apple.iokit.IOHIDSystem` as a library is not injected
-    (m3-max-34528), one naming `com.apple.iokit.IOHIDFamily` is.
-- X2, the second display's connection. Whether macOS 11 to 26 runs two
-  displays that both say they are built in (`kIOConnectionBuiltIn`, which
-  display 0 says so that its HiDPI start follows its density): booted with
-  displays 1 and up built in, then external, reading CoreDisplay's choice of
-  default mode and System Settings' names. External would start display 1 at
-  1x below 3800 pixels wide ("The display's density", above). Measured on
-  x86-64 26.7.2 with two displays, each 1920 × 1080 with no window (potluck
-  jobs m3-max-34242, displays 1 and up built in, and m3-max-34261, external;
-  diagnosis builds of the kext): both run the desktop on both displays, each
-  at 1920 × 1080 at 1x and named "Reims Display". With display 1 external,
-  CoreGraphics says it is not built in and `system_profiler` gives it no
-  connection type, where built in it says "Internal". So the arms differ only
-  in the density rule, which built in keeps on every display: the kext says
-  every display is built in. With two displays, both built in, x86-64
-  11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 each ran the desktop on
-  both displays (lane mmx86's boot matrix, m3-max-34283 to m3-max-34294, on an
-  RX 7900 XTX and an RTX 3090).
-- X3, the pipe's index. Which index IOPresentment associates display 1's pipe
-  client with (today's kext takes 0 and 0xffffffff), read from the kext's log
-  of each associate on the first boot with two displays. Measured on x86-64
-  26.7.2 with two displays (potluck job m3-max-34242, a diagnosis build of the
-  kext logging each associate): WindowServer opens two pipe clients per
-  display, display 0's associating index 0 and display 1's index 1, the
-  framebuffer's index in the device control's 0x980 list. With one display,
-  the same two clients associate index 0 (m3-max-34138). Before 0x980 listed
-  display 1, display 1 had no pipe client at all (m3-max-34102).
-- X4, `DisplayPortCount`. What on x86-64 reads the accelerator's
-  `DisplayPortCount`; on arm64 IOMobileFramebuffer.framework reads it only of an
-  AppleParavirtGPU (`ReimsGraphicsMobile.cpp`). Measured on x86-64 26.7.2 with
-  two displays (m3-max-34242, a build logging each property a process reads of
-  the accelerator by its key): no process read it. The trace does not see a
-  read of every property at once, nor the kernel's. A Mac's GPU has none: the
-  Radeon Pro 5300M's accelerator on a MacBook Pro 2019 (macOS 26.7.1) has no
-  `DisplayPortCount` (measured). The kext states the count all the same, as
-  arm64 needs it.
-- X5, WindowServer's reserve. WindowServer's peak blocks at four displays of
-  3840 × 2160 against the reserve's 160 MiB and 4096 entries, from the kext's
-  log of its peak ("WindowServer's reserve", above). Measured on x86-64 26.6.1
-  with four displays, each a window on an RTX 5080 Laptop host's screen at
-  1.9x and run at 3840 × 2160 HiDPI at 120 Hz (potluck job m3-max-34342, a
-  diagnosis build of the kext keeping its log): at login WindowServer's blocks
-  came to 20360 KiB at most, in 30 blocks; with five apps opened they stayed at
-  that most and came to 460 blocks, the table holding 535 entries. With one
-  display of 1920 × 1080 (26.7.2, m3-max-34242) they came to 18284 KiB at most.
-  The reserve holds four displays with room to spare, so it stays as it is.
-- A1, the arm64 display nodes. Ambrosia adds one node, `Graphics` >
-  `DisplayNode` (a string; Ambrosia's docs/configuration.md), and a
-  process waits up to 30 seconds for a service for each node it counted, so
-  the nodes must number the device's displays. Ambrosia needs a change, its
-  owner's to make: its graphics driver interface's next revision lets the
-  module say how many displays the device has (it reads `DISPLAYS` having taken
-  `MULTI_DISPLAY`), and Ambrosia adds that many nodes from a list in the
-  configuration; or `DisplayNode` takes a list, and each configuration bundle
-  is made for one count. The first leaves no bundle that disagrees with its
-  device. Answered by the first: Ambrosia's interface revision 2 (Ambrosia
-  0.1.3) turns the framebuffer's reserved word into `Displays`, and
-  `DisplayNode` takes a list of names, display 0's first, of which Ambrosia
-  adds a node for each display the module reports, as far as the names go.
-  The module takes `MULTI_DISPLAY` only under revision 2 and reports the count
-  (architecture.md 11.5). A single name still makes display 0's node alone,
-  which every Ambrosia from 0.1.1 takes; a list is refused before 0.1.3. Our
-  configuration gives the list (`reims-display0` to `reims-display3`, one
-  bundle for every count), so it needs Ambrosia 0.1.3 or later.
-- A2, the arm64 services. How IOMobileFramebuffer.framework pairs the displays
-  it counted with services, and what a second service of one kext needs for
-  WindowServer to drive it (its index, its UUID, its swaps and cursor), on
-  macOS 14.6.1 and 27.0.1, beside how AppleParavirtGPU publishes a display
-  per port, checked by a boot of arm64 14
-  with two displays under TCG. On 27.0.1:
-  - The framework pairs by count alone. It counts the children of `/arm-io`
-    whose `device_type` is `display-subsystem` or `ext-display-subsystem`,
-    with an AppleParavirtGPU's `DisplayPortCount` where a child's
-    `compatible` names Apple's paravirtual GPU, and never compares a node's
-    name with a service. It then asks for the IOMobileFramebuffer services
-    by a first-match notification and takes those registered already; where
-    it has fewer than it counted, it runs its run loop once, for at most 30
-    seconds and returning after one source is handled, takes what that one
-    batch of notifications brought, and goes on with what it has. Each
-    service it takes is an entry of its display list (at most 16), named
-    `external-N` for an external display, numbered in the order taken. So a
-    service registered after that one batch is never driven by the process,
-    and the kext registers every display's service together.
-  - AppleParavirtGPU starts every display of its ports first (for each, an
-    AppleParavirtDisplay made, attached to the GPU and started) and registers
-    the GPU's service after them. IOMobileFramebufferLegacy's start takes the
-    display a framebuffer ID and an index of its own, from counts every
-    instance shares (at most 16), fails unless `start_hardware` answers true,
-    and registers the service as its last step, a virtual `registerService`
-    call, which a subclass can hold.
-  - A second service of one kext is a second instance of the class: its own
-    index, its UUID from its own display's serial, its own swap queue and
-    clients (the class's, per instance) and its own cursor plane, layer 1.
-  On 14.6.1, IOMobileFramebufferLegacy's start ends with the same virtual
-  `registerService(0)`, and WindowServer
-  logs the same steps of the framework's wait: a populate thread that waits
-  for as many framebuffers as it counted (`pthread_dependency_wait_np expect:
-  1`) and runs its run loop "for 30 seconds" (a boot of arm64 14.6.1 at two
-  displays with display 0's node alone, potluck job m3-max-34581). What the
-  framework does beyond that log is established on 27.0.1 alone.
-- A3, the pointer on arm64: X1's question on an arm64 guest, found on mma64's
-  first boot of arm64 14 with two displays, as X1 is. Measured on arm64 14.6.1
-  under TCG with two displays, display 1 at (1920, 0) of the guest's
-  arrangement (potluck job m3-max-34656, on a Radeon 780M:
-  QMP's `input-send-event` to `usb-vmapple-tablet`, the pointing device
-  Virtualization.framework gives a macOS guest, on `qemu-xhci`, then the same
-  tool of ours reading CoreGraphics' displays and cursor): it reads as X1 does.
-  - With the cursor on display 0, x 3276, 16384 and 32700 (y 16384) put it at
-    192, 960 and 1916, y 540, of display 0, and no position reached display 1.
-  - With the cursor moved onto display 1 first (`CGWarpMouseCursorPosition`
-    to 2880, 540), x 16384, 8192 (y 8192) and 32700 put it at 2880, 2400
-    (y 270) and 3836, all on display 1.
-
-  So the arm64 pointer needs the same crossing as x86-64's, built by lane
-  a64ptr ("The arm64e kext", in "The pointer across displays"). Measured on
-  arm64 27.0.1 under HVF with two displays, display 1 placed in turn right
-  of, left of and below display 0 (`CGConfigureDisplayOrigin`), with a test
-  kext of ours posting IOHIDSystem's moves from a kernel thread call
-  (potluck job m3-max-35345), and on 14.6.1 under TCG with one (job
-  m3-max-35287):
-  - IOHIDSystem's own post, `extPostEvent` with `kIOHIDSetCursorPosition`,
-    answers success in 15 to 23 us. WindowServer puts its cursor at the
-    point posted: 2880,540, -960,540 and 960,1620 put it on display 1 at
-    its 960,540 in the three arrangements, and display 1's swap showed it
-    there (its `MOVE_CURSOR`). A drag (`NX_LMOUSEDRAGGED`) moves it as a
-    move does, and the tablet's next position scales over the display the
-    cursor went to. A point past every display is held at the edge of the
-    display the cursor is on (2880,540 with one 1920-wide display; 5755,600
-    with the cursor on display 0, held at its right edge, job m3-max-35450).
-    A cursor near display 0's right edge shows on display 1 too, the part of
-    its image over the edge (the same job: display 1's `MOVE_CURSOR` came
-    first, its hot spot at x -5; at x 0 for a post at 1915,650, job
-    m3-max-35515).
-  - Under TCG (14.6.1 at two displays, job m3-max-35541) the guest showed
-    a crossing's landing 18 to 153 ms after the `POINTER_OVER` (the
-    device's debug log), past 100 ms more than once, so on a host that
-    holds its positions for 100 ms alone the tablet's positions reach the
-    guest before the landing and move the cursor on the display it is on.
-  - WindowServer tells the kernel nothing of where it placed each display:
-    it registers none with IOHIDSystem (its screen count stayed 0, and its
-    work bounds 0,0 to 1920,1080 in every arrangement), an
-    IOMobileFramebuffer has no bounds, and IOHIDSystem's `DisplayState`
-    property is compiled out of IOHIDFamily (read from its source). So the
-    kext learns each display's place from its own posts' landings.
-
-**The lanes**, in the order they land:
-
-| lane | owns | waits for | checks |
-|---|---|---|---|
-| mmhost | the device crate (each display's state, rooms, mode sizing, events by the bit, the offer), `reims-vgpu` (each display's screen, window, presents, colour, read-back and cursor), the C API, its header and docs/api.md, `vendor/qemu` (`displays`, a console and window per display), features.md's new entries, docs/qemu.md, and the pointer's host side once X1 is settled | this design | `cargo xtask check` (the Mac's and Linux's); QEMU built, realized paused (`-S`) at `displays` 1 and 4, refused at 0 and 5; boots of x86-64 26.7 at `displays` 1 (the feature words unchanged) and 2 with today's kexts (display 0 as before, display 1's window black); features.md's entries for several windows walked on a Linux host |
-| mmx86 | `guest/kext`: the owner's code per display shared by both architectures (the display table, events by display, the cursor slot's lock), the x86-64 framebuffers per display, X1 to X5 and the guest side of the pointer; both prebuilt sets | mmhost, for its boots | `make -C guest test`; `make -C guest prebuilt` and `prebuilt-arm64e` committed; boots of x86-64 11.7, 12.7, 13.7, 14.8, 15.8 and 26.7 at `displays` 2 and 1 |
-| mma64 | the arm64e framebuffers per display (`ReimsGraphicsMobile.cpp`), `firmware/ambrosia`'s nodes, A1 to A3 | mmhost; mmx86's shared code; Ambrosia's nodes (A1) | `make -C guest test`; `make -C guest prebuilt` and `prebuilt-arm64e` committed (each set's record lists every kext source); `make -C firmware/ambrosia bundle` and `config-bundle`; boots of arm64 14, 15 and 26 under TCG and 27 under HVF on the M3 at `displays` 2 and 1 |
-| pointer crossing | the event that says the pointer is over display i at x, y (`wire.rs`, the host's side in the window and the library, with the ROM's and both sets' records), and the x86-64 kext's move of the cursor onto display i (X1) | mmx86 | as mmhost's and mmx86's, for what it touches; boots at `displays` 2 where a pointer over each window moves the guest's cursor on that window's display |
-| mmctl | `crates/reims-ctl`: the setting, the QEMU command, the terminal UI and the command line | mmhost's `displays` landed, and the pointer reaching display 1 (X1) | `cargo test`, `cargo fmt --check` and `cargo clippy --all-targets` in it; an install and a boot at `displays` 2 on a Linux host |
-| a64ptr | the arm64e kext's crossing and its displays' places (A3: `ReimsGraphicsPointer.cpp` on arm64, `RgfxDisplayPlaces.hpp`), and both sets | mma64; the pointer crossing and dragcross | `make -C guest test`; `make -C guest prebuilt` and `prebuilt-arm64e` committed; boots of arm64 27 under HVF on the M3 and 14, 15 and 26 under TCG at `displays` 2, each with crossings and a captured drag onto display 1 and back with display 1 right and left of display 0, and at `displays` 1 with the feature words of a boot before it; a boot of x86-64 26.7 at `displays` 2 |
-
-mmhost, mmctl and the reading for X2 to X5, A1 and A2 start at once; mmx86
-builds and unit-tests its framebuffers at once and boots them on mmhost's
-branch; mma64 builds once mmx86's shared code has landed. A boot at `displays`
-2 passes where `system_profiler SPDisplaysDataType` lists both displays at
-their windows' modes, a `screendump` of each head shows the desktop, both
-displays get `VBLANK`s, the cursor shows on the display it is on, no
-`reims-vgpu: fatal` line is logged, and the boot's usual checks pass; one at
-`displays` 1 passes the usual checks with the feature words of a boot before
-the change.
+**What the guests do**, each **measured** before it was built on. The code and
+docs cite these by their labels:
+- **X1, the pointer.** With two displays macOS scales the USB tablet's range over
+  the display the cursor is on, neither the box around the displays nor the main
+  display alone, on x86-64 11.7.11 to 26.7.2. So the tablet reaches display i
+  once the cursor is there and never carries it across: the kext moves it, on
+  `POINTER_OVER`.
+  - From the kernel `IOHIDSystem::extPostEvent` of a mouse-moved with
+    `kIOHIDSetCursorPosition` moves the cursor and the tablet follows it.
+    `extSetMouseLocation` answers success and moves nothing, and a process's
+    `IOHIDSetMouseLocation` and `IOHIDPostEvent` are refused.
+  - The point is in the desktop's points, a HiDPI display's too, from the
+    rectangle IOHIDSystem keeps for each display (`RgfxDisplayBounds.hpp`).
+  - IOHIDSystem's class lives in IOHIDFamily on those releases: a kext naming
+    `com.apple.iokit.IOHIDSystem` as a library is not injected, one naming
+    `com.apple.iokit.IOHIDFamily` is.
+- **X2, the second display's connection.** macOS 11 to 26 runs two displays that
+  both say they are built in (`kIOConnectionBuiltIn`), and 26.7.2 one that says it
+  is external too. The two differ only in the density rule ("The display's density",
+  above), which built in keeps, so the kext says every display is built in.
+- **X3, the pipe's index.** WindowServer opens two pipe clients a display, which
+  associate the display's index, the framebuffer's in the device control's 0x980
+  list. A display that list leaves out gets no pipe client.
+- **X4, `DisplayPortCount`.** No process of x86-64 26.7.2 read it of the
+  accelerator, and a Mac's GPU has none. The kext states the count all the same,
+  as arm64 needs it.
+- **X5, WindowServer's reserve.** With four displays of 3840 × 2160 HiDPI its
+  blocks peaked at 20360 KiB and 460 blocks, against the reserve's 160 MiB and
+  4096 entries.
+- **A1, the arm64 display nodes.** WindowServer waits up to 30 seconds for a
+  service for each node it counts, so the nodes number the device's displays.
+  Under Ambrosia's interface revision 2 (0.1.3 on) the module reports the count,
+  and Ambrosia adds a node for each display it reports, as far as `Graphics` >
+  `DisplayNode`'s list of names goes ([architecture.md](../architecture.md)
+  11.5). Our configuration names four, one bundle for every count.
+- **A2, the arm64 services.** IOMobileFramebuffer.framework (27.0.1) pairs
+  displays with services by count alone. It takes the services registered
+  already, and where it counted more, runs its run loop once, for at most 30
+  seconds, and takes what that one batch of notifications brings: a service
+  registered after it is never driven, so the kext registers every display's
+  service together. IOMobileFramebufferLegacy's start registers the service last,
+  by a virtual `registerService` a subclass can hold. 14.6.1's start does too,
+  and its WindowServer logs the same steps; more of 14.6.1 is not established.
+- **A3, the pointer on arm64.** It reads as X1 does (14.6.1 and 27.0.1), and
+  `extPostEvent` moves the cursor there too, in 15 to 23 us, a drag as a move. A
+  point past every display is held at the edge of the cursor's own. Under TCG a
+  crossing's landing showed 18 to 153 ms after its `POINTER_OVER`. WindowServer
+  tells the kernel nothing of where it placed each display, so the kext learns
+  each one's place from its own posts' landings.
 
 ## A pointer for games
 
@@ -8072,34 +7897,20 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
     stop a CPU there. Graft installs before BSD starts; the gap is not closed,
     and no boot has shown it. No branch inside the function lands in those
     bytes on 26.7.2 (read from the 26.7.2 kernelcache).
-  - *Free-page order and the clump size.* The route with the wire's own fault
-    order, and a `clump_size=16` boot-arg, were measured each on its own; the
-    measurements added the boot-arg to the boot's own OpenCore copy. Every
-    OpenCore image reims-ctl makes now boots with it, where an image made
-    before keeps its boot-args until it is made again. The route and fault order alone, at the
-    stock clump: in the timed walk on 26.7.2 an app's no-copy buffers went from
-    0.81 to 0.51 runs a page, and the walk's peak mappings from 192,471 to
-    162,224, 16% fewer (m3-max-99057 before, m3-max-99191 after). The views of
-    the ranges the kext wires, booted to the desktop before (top-down faults, no
-    route) and after, went from 1.00 to 0.26 runs a page on 11.7.11
-    (m3-max-99149, m3-max-99151) and from 0.98 to 0.32 and 0.44 on 14.8.9
-    (m3-max-99153; m3-max-99157 and m3-max-99289, one build booted twice), and
-    read 0.70 and 0.71 on 15.8.2 (m3-max-99174, m3-max-99160). `clump_size=16`
-    on top of them: in the timed walk on 26.7.2 the OpenCL pass took 6.0% and
-    7.6% less time, the host's syncs of copied writable imports 17% and 22%
-    less, and the peak mappings were 41% and 39% fewer (m3-max-99204 against
-    m3-max-99191, m3-max-99230 against m3-max-99238). Booted to the desktop, all
-    views together took 34% fewer runs on 11.7.11 (m3-max-99254 against
-    m3-max-99151), 4.1% more on 14.8.9 than a boot of the same build at the
-    stock clump (m3-max-99256 against m3-max-99274, where two boots of one build
-    at one clump read 27% apart, m3-max-99157 and m3-max-99289), and 23% fewer
-    on 15.8.2 (m3-max-99270 against m3-max-99160). The two are independent: the
-    route sets the order in which a CPU's list hands out the pages it took, and
-    the clump size sets how the pages are grouped on the colour queues those
-    lists are filled from (16 colours of 4-page clumps at the stock size, 4
-    colours of 16-page clumps at 16, with a refill of 256 pages at both:
-    m3-max-99135, m3-max-99138). These figures are measured at boot to the
-    desktop on 11.7.11, 14.8.9, 15.8.2 and in the timed walk on 26.7.2 only.
+  - *Free-page order and the clump size.* Every OpenCore image reims-ctl makes
+    boots with `clump_size=16`; an image made before keeps its boot-args until
+    it is made again. The two are independent: the route sets the order in which
+    a CPU's list hands out the pages it took, and the clump size how the pages
+    are grouped on the colour queues those lists are filled from (16 colours of
+    4-page clumps at the stock size, 4 colours of 16-page clumps at 16).
+    **Measured**, the runs a page of the views of the ranges the kext wires at
+    the desktop, without the route and with it: 1.00 and 0.26 on 11.7.11, 0.98
+    and 0.32 to 0.44 on 14.8.9; and 0.70 with it on 15.8.2. In a timed walk on
+    26.7.2 the route took 16% off the peak mappings, and `clump_size=16` on top
+    of it 39 to 41% more, 6 to 8% off an OpenCL pass and 17 to 22% off the
+    host's syncs of copied writable imports. All views together took 34% fewer
+    runs with it on 11.7.11, 23% fewer on 15.8.2 and as many on 14.8.9, within
+    two boots' spread.
 - **Bundle updates.** The marker beside the executable (below, "Registration
   waits for the bundle") carries the kext's wire version, and the bundle is the
   kext's own payload, so a newer kext whose executable or wire version differs
