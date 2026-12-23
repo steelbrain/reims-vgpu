@@ -3067,7 +3067,12 @@ fn ready_to_run(
     refuse_shared_files(vm)?;
     preflight(vm, host)?;
     // What a suspend cut off, or one it came back from, left.
-    crate::suspend::tidy(vm);
+    if crate::suspend::tidy(vm) {
+        progress(
+            "its last suspend was cut off before its state was whole, so macOS boots: what was \
+             unsaved in its open apps is lost",
+        );
+    }
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer
     // uses, where that frees at least what the copy writes.
     let left_copy = crate::compact::at_start(vm, progress)?;
@@ -7916,6 +7921,34 @@ mod tests {
         for f in [EACS_ISC, EACS_AUX, EACS_DISK] {
             assert!(!vm.dir.join(f).exists(), "{f}");
         }
+    }
+
+    /// A start of a VM whose suspend was cut off for good, as by the host's shutdown, says why macOS
+    /// boots in place of going on, once. An arm64 VM stands in for the x86-64 one, as its start ends
+    /// at Ambrosia's image, which the tests do not download.
+    #[test]
+    fn a_start_after_a_suspend_that_was_cut_off_says_so() {
+        use reims_restore::pipeline::testkit;
+        let env = crate::testenv::Env::new("start-suspend-cut-off");
+        let (vm, t, n) = restored_vm(&env);
+        testkit::boot_by_eacs(&vm.dir, &t, &n);
+        let said_by_a_start = || {
+            let mut said = Vec::new();
+            start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
+                said.push(s.to_string())
+            })
+            .unwrap_err();
+            said
+        };
+        let part = crate::suspend::tests::leave_part(&vm);
+        let said = said_by_a_start();
+        assert_eq!(
+            said[0],
+            "its last suspend was cut off before its state was whole, so macOS boots: what was \
+             unsaved in its open apps is lost"
+        );
+        assert!(!part.exists());
+        assert_eq!(said_by_a_start(), [""; 0]);
     }
 
     /// The guest's writes of an arm64 VM's first boot cut short after EACS deleted the restore's

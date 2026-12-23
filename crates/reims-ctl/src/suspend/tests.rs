@@ -782,7 +782,7 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
     s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
     assert!(!vm.state_socket().exists());
     assert!(!saved(&vm));
-    tidy(&vm);
+    assert!(!tidy(&vm), "no suspend was cut off");
     for left in [PART, USED, QEMU] {
         assert!(!vm.dir.join(left).exists(), "{left}");
     }

@@ -337,14 +337,17 @@ pub(crate) fn suspended_on(dir: &Path, files: &[PathBuf]) {
 }
 
 /// Removes what a suspend that was cut off, or a VM that was brought back and has ended, left in
-/// `vm`'s directory. Nothing for a VM that is suspended or runs, on what it names.
-pub fn tidy(vm: &Vm) {
+/// `vm`'s directory: whether a suspend was cut off, and its guest never ran on. Nothing for a VM
+/// that is suspended or runs, on what it names.
+pub fn tidy(vm: &Vm) -> bool {
     if saved(vm) || runtime::running(vm) {
-        return;
+        return false;
     }
+    let cut_off = vm.dir.join(PART).exists();
     for left in [PART, USED, QEMU] {
         let _ = std::fs::remove_dir_all(vm.dir.join(left));
     }
+    cut_off
 }
 
 /// Gives up `vm`'s suspended state, so that its next start boots it: whether it had one.
