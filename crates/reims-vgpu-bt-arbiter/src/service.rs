@@ -15,8 +15,10 @@
 //!   [`IDLE_MS`] after the last one left, so that the host has its own controller back
 //!   ([`crate::runner`]).
 //! - **No R.** Where there is no adapter to share, the guests that wait are taken and let go
-//!   ([`refuse`]), each going on without one, and the service ends well. A guest left waiting in
-//!   the socket would have systemd start the service again at once, until it gives up on it.
+//!   ([`refuse`]), each going on without one, and the service ends well. So are they where the
+//!   service fails, before it served anyone or later ([`let_go_where_failed`]), and it then ends
+//!   as failed. A guest left waiting in the socket would have systemd start the service again
+//!   at once, for as long as it fails.
 //! - **Stop.** systemd ends the service with SIGTERM, a user at a terminal with SIGINT.
 //!   [`stop_signals`] turns both into a descriptor that is readable once one came, the runner's
 //!   stop end, so that A ends its links before it goes ([`crate::runner`]).
@@ -29,6 +31,8 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixDatagram, UnixListener};
 use std::path::Path;
+
+use crate::runner::Death;
 
 /// The first descriptor systemd passes (SD_LISTEN_FDS_START).
 pub const FIRST_FD: RawFd = 3;
@@ -127,6 +131,19 @@ pub fn refuse(guests: &UnixListener) -> io::Result<usize> {
         }
         refused = refused.saturating_add(1);
     }
+}
+
+/// `death`, how the service ended, as it is; where that is a failure, the guests that wait on
+/// `guests` are let go first ([`refuse`]).
+pub fn let_go_where_failed(guests: &UnixListener, death: io::Result<Death>) -> io::Result<Death> {
+    let well = matches!(death, Ok(Death::Stopped | Death::Idle | Death::SwitchedOff));
+    if !well {
+        match refuse(guests) {
+            Ok(n) => log::info!("the service fails: {n} waiting guests let go, to go on without it"),
+            Err(e) => log::error!("the service fails, and the guests that wait are not let go: {e}"),
+        }
+    }
+    death
 }
 
 /// Tells systemd the service is ready: [`READY`] to the socket `socket` names, NOTIFY_SOCKET's

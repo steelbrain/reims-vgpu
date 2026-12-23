@@ -137,9 +137,20 @@ mod linux {
         })
     }
 
-    /// Opens the ends and runs A until it dies; its counts are then logged.
+    /// Takes the guests' socket and shares R with the guests that connect to it, until A dies. As
+    /// the service, a failure lets the guests go that wait on the socket systemd keeps.
     fn serve(args: &Args) -> io::Result<Death> {
         let (listener, bound) = guests(&args.guests)?;
+        if bound.is_some() {
+            return share(args, listener, bound);
+        }
+        let waiting = listener.try_clone()?;
+        service::let_go_where_failed(&waiting, share(args, listener, bound))
+    }
+
+    /// Opens the ends and runs A until it dies; its counts are then logged. `bound` is the
+    /// guests' socket's path where `listener` was bound here, None as the service.
+    fn share(args: &Args, listener: UnixListener, bound: Option<&Path>) -> io::Result<Death> {
         let notify = std::env::var_os("NOTIFY_SOCKET");
         let ready = || {
             if let Err(e) = service::notify_ready(notify.as_deref()) {

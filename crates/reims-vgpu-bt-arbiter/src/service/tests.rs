@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::{
-    BAD_COUNT, Listen, NAMES_UNLIKE, NO_GUESTS, READY, notify_ready, passed, refuse, take_guests,
+    BAD_COUNT, Listen, NAMES_UNLIKE, NO_GUESTS, READY, let_go_where_failed, notify_ready, passed,
+    refuse, take_guests,
 };
+use crate::runner::Death;
 
 /// The process the tests' variables are for.
 const PID: u32 = 4242;
@@ -133,6 +135,34 @@ fn the_guests_that_wait_are_let_go_where_there_is_no_adapter() {
         assert_eq!(guest.read(&mut [0u8; 1]).unwrap(), 0);
     }
     assert_eq!(refuse(&listener).unwrap(), 0);
+}
+
+/// However the service fails, before it had its ends or later, no guest is left waiting in the
+/// socket, which would start it again at once, and the failure stays one. An end that is no
+/// failure leaves a guest that came meanwhile in the socket, which starts the service for it.
+#[test]
+fn a_failure_lets_the_waiting_guests_go() {
+    let failed = || Err(std::io::Error::other("no /dev/vhci"));
+    for death in [failed(), Ok(Death::RealGone), Ok(Death::Refused("why"))] {
+        let at = Socket::new();
+        let guests = UnixListener::bind(&at.0).unwrap();
+        let mut waiting: Vec<UnixStream> =
+            (0..2).map(|_| UnixStream::connect(&at.0).unwrap()).collect();
+        let was = format!("{death:?}");
+        assert_eq!(format!("{:?}", let_go_where_failed(&guests, death)), was);
+        for guest in &mut waiting {
+            guest.set_read_timeout(Some(PATIENCE)).unwrap();
+            assert_eq!(guest.read(&mut [0u8; 1]).unwrap(), 0, "{was}: let go");
+        }
+    }
+    for death in [Death::Stopped, Death::Idle, Death::SwitchedOff] {
+        let at = Socket::new();
+        let guests = UnixListener::bind(&at.0).unwrap();
+        let _waiting = UnixStream::connect(&at.0).unwrap();
+        assert_eq!(let_go_where_failed(&guests, Ok(death)).unwrap(), death);
+        guests.set_nonblocking(true).unwrap();
+        assert!(guests.accept().is_ok(), "{death:?}: the guest still waits");
+    }
 }
 
 /// The ready datagram reaches the socket NOTIFY_SOCKET names by its path, and without
