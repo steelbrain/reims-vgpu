@@ -13,8 +13,7 @@ use reims_vgpu_graphics::ops::compute::{
     RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetThreadgroupMemoryLength,
 };
 use reims_vgpu_graphics::ops::{
-    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
-    RGFX_PASS_FLAG_RT_SIZE, RgfxComputePassDesc, RgfxOpHeader, RgfxRenderPassDesc,
+    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc, RgfxOpHeader,
 };
 use reims_vgpu_vulkan::core::testkit::impls::resource::PREPARE;
 use reims_vgpu_vulkan::core::testkit::{Prepared, PreparedGrid, Step};
@@ -666,46 +665,6 @@ fn the_walk_makes_the_shapes_no_thread_took_at_its_first_dispatch() {
     device.control.pool.release();
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(made(&platform), expected, "a make ahead ran after its walk");
-}
-
-/// A command buffer of render passes and a dispatch, long enough to be dealt to two threads
-/// (`decode::split`, "Two threads at once"), is walked on one while its dispatch's pipeline is not
-/// made, whose make or stage's fill the walk may wait for; and dealt once it is made
-#[test]
-fn a_buffer_is_dealt_to_two_threads_only_where_its_dispatches_are_made() {
-    let (device, platform, _guest, mut ring) = with_states(&[11]);
-    let world = platform.world();
-    world.split_command_buffers();
-    world.key_dispatches(|_| Some(7));
-    let decoder = device.control.decoder();
-    decoder.set_deal_min_bytes(Some(0));
-    decoder.set_deal_chunk_bytes(Some(0));
-    decoder.set_cut_behind_work(true);
-    let pass = RgfxRenderPassDesc {
-        flags: RGFX_PASS_FLAG_RT_SIZE,
-        render_target_width: 64,
-        render_target_height: 64,
-        ..RgfxRenderPassDesc::default()
-    };
-    let pass = [op(RGFX_OP_ENCODER_BEGIN_RENDER, pass.as_bytes()), end()].concat();
-    let mut ops = vec![pass; 8];
-    ops.extend([
-        begin(),
-        set_state(11),
-        threads([64, 1, 1], [32, 1, 1]),
-        end(),
-    ]);
-    for (cb_obj_id, made) in [(100, false), (101, true)] {
-        if made {
-            world.variants_made([7]);
-        }
-        let mark = platform.call_log().mark();
-        ring.send(&device, command_buffer_of(cb_obj_id, &ops));
-        assert_eq!(completed(&platform, &mut ring, cb_obj_id), RGFX_CB_OK);
-        let sels = platform.call_log().sels_since(mark);
-        let chunks = sels.iter().filter(|s| **s == "part").count();
-        assert_eq!(chunks, if made { 8 } else { 0 }, "made: {made}");
-    }
 }
 
 /// A command buffer whose makes ahead wait for a compile thread and whose walk ends before its

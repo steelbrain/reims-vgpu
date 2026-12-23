@@ -209,8 +209,6 @@ mod completions;
 mod composite_cost;
 mod compute;
 mod creator;
-#[cfg(test)]
-mod dealt_kinds;
 mod describe;
 #[cfg(test)]
 mod dispatch_cost;
