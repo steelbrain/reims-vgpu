@@ -2663,7 +2663,11 @@ pub fn device_lines() -> Result<Vec<String>, rt::Error> {
             let name = (properties.device_name_as_c_str())
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            device_line(properties.device_type, &name, physical.check().err().as_ref())
+            device_line(
+                properties.device_type,
+                &name,
+                physical.check().err().as_ref(),
+            )
         })
         .collect();
     lines.push(LISTED.to_owned());
@@ -2695,7 +2699,9 @@ fn device_line(
         vk::PhysicalDeviceType::CPU => "cpu",
         _ => "gpu",
     };
-    let lacks = below.map(|below| below.missing.as_slice()).unwrap_or_default();
+    let lacks = below
+        .map(|below| below.missing.as_slice())
+        .unwrap_or_default();
     let lacked = |item: &rt::floor::Missing| match item {
         rt::floor::Missing::Version(has) => format!(
             "Vulkan 1.3; it has {}.{}.{}",
@@ -4484,7 +4490,11 @@ mod tests {
             ],
         };
         assert_eq!(
-            device_line(vk::PhysicalDeviceType::DISCRETE_GPU, "Old\tcard", Some(&below)),
+            device_line(
+                vk::PhysicalDeviceType::DISCRETE_GPU,
+                "Old\tcard",
+                Some(&below)
+            ),
             "gpu\tOld card\tVulkan 1.3; it has 1.1.7\tVK_EXT_robustness2"
         );
         assert_eq!(

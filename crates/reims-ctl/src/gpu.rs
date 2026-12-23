@@ -462,6 +462,8 @@ pub fn no_gpu_note(name: &str, devices: &[Checked]) -> Option<String> {
             if let Some(first) = why.get_mut(..1) {
                 first.make_ascii_uppercase();
             }
+            // llvmpipe's name goes on with its version, in parentheses of its own.
+            let cpu = cpu.split(" (").next().unwrap_or(cpu);
             format!(
                 "{name} will be very slow on this computer as it is: no GPU can be used, so the \
                  CPU draws its picture ({cpu}). {why}"
@@ -772,7 +774,10 @@ mod tests {
              1.3; it has 1.1.7). A newer driver may have it"
         );
         let many = note("gpu\tCard\ta\tb\tc\td\te\nlisted\n").unwrap();
-        assert!(many.contains("Card lacks what VMs need (a, b, c and 2 more). "), "{many}");
+        assert!(
+            many.contains("Card lacks what VMs need (a, b, c and 2 more). "),
+            "{many}"
+        );
         assert_eq!(
             note("listed\n").unwrap(),
             "mac won't start on this computer as it is: no GPU with a Vulkan driver was found. \
@@ -784,9 +789,15 @@ mod tests {
              its picture (llvmpipe). Old card lacks what VMs need (Vulkan 1.3; it has 1.1.7). A \
              newer driver may have it"
         );
-        let alone = note("cpu\tllvmpipe\nlisted\n").unwrap();
-        assert!(alone.contains("(llvmpipe). No GPU with a Vulkan driver was found. "), "{alone}");
-        assert_eq!(note(&format!("{old}cpu\tllvmpipe\ngpu\tNew\nlisted\n")), None);
+        let alone = note("cpu\tllvmpipe (LLVM 23.1.7, 256 bits)\nlisted\n").unwrap();
+        assert!(
+            alone.contains("(llvmpipe). No GPU with a Vulkan driver was found. "),
+            "{alone}"
+        );
+        assert_eq!(
+            note(&format!("{old}cpu\tllvmpipe\ngpu\tNew\nlisted\n")),
+            None
+        );
         for not_whole in ["", old, "gpu\nlisted\n", "gpu\tCard listed\n"] {
             assert_eq!(checked_in(not_whole), None, "{not_whole:?}");
         }
@@ -805,12 +816,20 @@ mod tests {
             checked(&qemu)
         };
         let lists = "#!/bin/sh\n[ \"$1\" = devices ] && printf 'gpu\\tCard\\nlisted\\n\\n'\n";
-        let card = Checked { name: "Card".into(), cpu: false, lacks: Vec::new() };
+        let card = Checked {
+            name: "Card".into(),
+            cpu: false,
+            lacks: Vec::new(),
+        };
         assert_eq!(answers(lists), Some(vec![card]));
         assert_eq!(answers("#!/bin/sh\nexit 3\n"), None);
         let from = std::time::Instant::now();
         assert_eq!(answers("#!/bin/sh\nexec sleep 60\n"), None);
-        assert!(from.elapsed() < CHECK_WAIT * 4, "it took {:?}", from.elapsed());
+        assert!(
+            from.elapsed() < CHECK_WAIT * 4,
+            "it took {:?}",
+            from.elapsed()
+        );
     }
 
     /// A probe's answer is taken as soon as it is written: its process, which then lets go of its

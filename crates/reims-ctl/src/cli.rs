@@ -3206,14 +3206,16 @@ fn vulkan_line(
         );
     }
     match why {
-        Some(why) => (false, format!("{labels}: no VM can run on a GPU here, as {why}")),
+        Some(why) => (
+            false,
+            format!("{labels}: no VM can run on a GPU here, as {why}"),
+        ),
         None => (true, labels),
     }
 }
 
 /// What doctor says to do on Linux where no GPU is found.
-const NO_LINUX_GPU: &str =
-    "install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1";
+const NO_LINUX_GPU: &str = "install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1";
 
 /// Whether this user can open /dev/kvm, and what doctor says of it.
 fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {

@@ -5134,13 +5134,19 @@ mod tests {
         let said = exited_message(vm, log, None, false);
         assert!(
             said.starts_with(&format!("QEMU exited:\n{log}\n"))
-                && said.contains(&format!("\n{} can't run on this computer as it is: ", vm.name())),
+                && said.contains(&format!(
+                    "\n{} can't run on this computer as it is: ",
+                    vm.name()
+                )),
             "{said}"
         );
         let none = "metal2vulkan-runtime refused it (vkCreateInstance failed: Unable to find a \
                     Vulkan driver); refused (rt-refused-vulkan), the first of its kind";
         let said = exited_message(vm, none, None, false);
-        assert!(said.contains(" can't run on this computer as it is: "), "{said}");
+        assert!(
+            said.contains(" can't run on this computer as it is: "),
+            "{said}"
+        );
         let other = exited_message(vm, "qemu-system-x86_64: no disk", None, false);
         assert_eq!(other, "QEMU exited:\nqemu-system-x86_64: no disk");
     }
