@@ -59,39 +59,33 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install packages
+      - &install-packages
+        name: Install packages
         run: |
           set -euo pipefail
           . .github/retry.sh
           read -ra packages <<< "$LIBRARY_APT"
-          # apt-get update reads Ubuntu's own source file alone: this step installs only from
-          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
-          # failure of Ubuntu's archive still fails the step.
-          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          # A try is the update and the install, so a failed try reads the archive's lists again.
-          apt_install() {
-            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-              -o APT::Get::List-Cleanup=0 &&
-              sudo apt-get install -y --no-install-recommends "$@"
-          }
           retry apt_install "${packages[@]}"
-      - name: Install Rust
-        run: &install-rust |
+      - &install-rust
+        name: Install Rust
+        run: |
           . .github/retry.sh
           retry rustup toolchain install
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - &nextest
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - &rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # The crates the workspace's build takes, fetched before it with the retry, after the cache's
       # restore, which holds cargo's registry and git directories: on a hit the fetch finds them
       # there. Without --locked: the committed Cargo.lock leaves out metal2vulkan's git source
       # lines, which cargo's first resolve writes back, here as in the build.
-      - name: Fetch crates
-        run: &fetch-crates |
+      - &fetch-crates
+        name: Fetch crates
+        run: |
           . .github/retry.sh
           retry cargo fetch
       - name: Install cbindgen
@@ -105,9 +99,11 @@ jobs:
         run: |
           ulimit -c 0
           cargo xtask check
-      - name: Bound the cache
+      - &bound
+        name: Bound the cache
         if: ${{ !cancelled() }}
-        run: &bound |
+        shell: bash
+        run: |
           kib=$({ du -sk target crates/*/target 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}')
           echo "target directories: $((kib / 1024)) MiB, bound ${CACHE_TARGET_MAX_GIB} GiB"
           if [ "$GITHUB_REF" = refs/heads/master ] && [ "$kib" -gt $((CACHE_TARGET_MAX_GIB * 1024 * 1024)) ]; then
@@ -132,21 +128,10 @@ jobs:
         run: |
           set -euo pipefail
           . .github/retry.sh
-          # apt-get update reads Ubuntu's own source file alone: this step installs only from
-          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
-          # failure of Ubuntu's archive still fails the step.
-          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          # A try is the update and the install, so a failed try reads the archive's lists again.
-          apt_install() {
-            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-              -o APT::Get::List-Cleanup=0 &&
-              sudo apt-get install -y --no-install-recommends "$@"
-          }
           retry apt_install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang qemu-utils
-      - name: Install Rust
-        run: *install-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *install-rust
+      - &rust-cache-ctl
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             crates/reims-ctl -> target
@@ -154,8 +139,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # The crates of reims-ctl's two workspaces, fetched with the retry, as the root's are, and
       # --locked, as scripts/install-ctl.sh builds them.
-      - name: Fetch crates
-        run: &fetch-ctl-crates |
+      - &fetch-ctl-crates
+        name: Fetch crates
+        run: |
           . .github/retry.sh
           retry cargo fetch --locked --manifest-path crates/reims-ctl/Cargo.toml
           retry cargo fetch --locked --manifest-path crates/reims-restore/Cargo.toml
@@ -169,9 +155,7 @@ jobs:
         run: |
           python3 -I os/check-boot-test.py
           python3 -I firmware/ambrosia/check-boot-test.py
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
+      - *bound
 
   linux-doc:
     name: Linux, rustdoc
@@ -183,13 +167,9 @@ jobs:
       DOC_FEATURES: reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu-window/sdl-no-link
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust
-        run: *install-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-crates
+      - *install-rust
+      - *rust-cache
+      - *fetch-crates
       # The workspace's docs with its private items, warnings denied, for Linux and for Windows.
       - name: rustdoc for Linux
         run: cargo doc --workspace --no-deps --document-private-items --keep-going --features "$DOC_FEATURES"
@@ -199,9 +179,7 @@ jobs:
           . .github/retry.sh
           retry rustup target add x86_64-pc-windows-gnullvm
           cargo doc --workspace --no-deps --document-private-items --keep-going --target x86_64-pc-windows-gnullvm --features "$DOC_FEATURES"
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
+      - *bound
 
   linux-qemu:
     name: Linux, QEMU and its unit tests
@@ -232,17 +210,6 @@ jobs:
           set -euo pipefail
           . .github/retry.sh
           read -ra packages <<< "$LIBRARY_APT"
-          # apt-get update reads Ubuntu's own source file alone: this step installs only from
-          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
-          # failure of Ubuntu's archive still fails the step.
-          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          # A try is the update and the install, so a failed try reads the archive's lists again.
-          apt_install() {
-            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-              -o APT::Get::List-Cleanup=0 &&
-              sudo apt-get install -y --no-install-recommends "$@"
-          }
           retry apt_install "${packages[@]}" \
             build-essential pkg-config python3 python3-venv ninja-build flex bison bzip2 binutils \
             libglib2.0-dev libpixman-1-dev libslirp-dev zlib1g-dev libfdt-dev libpipewire-0.3-dev \
@@ -307,13 +274,9 @@ jobs:
         with:
           path: *qemu-subprojects
           key: ${{ steps.gitlink.outputs.key }}
-      - name: Install Rust
-        run: *install-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-crates
+      - *install-rust
+      - *rust-cache
+      - *fetch-crates
       # The library's dist tree, then qemu-system-x86_64 with reims-graphics-pci linked on it.
       - name: make qemu
         run: make qemu
@@ -366,9 +329,7 @@ jobs:
             echo "::error::failed: ${failed[*]}"
             exit 1
           fi
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
+      - *bound
 
   # The device tests, the ones the `ci` profile leaves out, on Mesa's lavapipe in metal2vulkan's
   # lavapipe image at the commit Cargo.toml pins (its scripts/lavapipe-image: Arch Linux's packages
@@ -385,33 +346,11 @@ jobs:
       LAVAPIPE_EXTRAS: gcc git
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install packages
-        run: |
-          set -euo pipefail
-          . .github/retry.sh
-          read -ra packages <<< "$LIBRARY_APT"
-          # apt-get update reads Ubuntu's own source file alone: this step installs only from
-          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
-          # failure of Ubuntu's archive still fails the step.
-          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          # A try is the update and the install, so a failed try reads the archive's lists again.
-          apt_install() {
-            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-              -o APT::Get::List-Cleanup=0 &&
-              sudo apt-get install -y --no-install-recommends "$@"
-          }
-          retry apt_install "${packages[@]}"
-      - name: Install Rust
-        run: *install-rust
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-crates
+      - *install-packages
+      - *install-rust
+      - *nextest
+      - *rust-cache
+      - *fetch-crates
       # metal2vulkan's checkout at the pinned commit, as cargo fetched it.
       - name: Find metal2vulkan's lavapipe image
         id: image
@@ -487,9 +426,7 @@ jobs:
             --read "$RUNNER_TEMP/tests.tar.zst" --env LP_NUM_THREADS=1 -- \
             bash "$GITHUB_WORKSPACE/.github/lavapipe-tests.sh" "$RUNNER_TEMP/tests.tar.zst" \
             "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/.github/lavapipe-expected-failures"
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
+      - *bound
 
   # What a Mac alone can say beside the tests: clippy and rustdoc of the code built for macOS. The
   # check's other lints read the same on Linux, where they run, clippy for Linux and Windows on
@@ -502,21 +439,15 @@ jobs:
       RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust
-        run: *install-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-crates
+      - *install-rust
+      - *rust-cache
+      - *fetch-crates
       - name: clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: rustdoc
         if: ${{ !cancelled() }}
         run: cargo doc --workspace --no-deps --all-features --document-private-items
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
+      - *bound
 
   # The check's tests alone: the check's lints are on Linux, and macOS' own in the job above.
   macos-test:
@@ -527,29 +458,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The image's Xcode carries its Metal toolchain, which compiles the Vulkan crate's metallibs
       # where a change of their sources came without them; nothing of Apple's is fetched here.
-      - name: Xcode's Metal compiler
+      - &metal-compiler
+        name: Xcode's Metal compiler
         run: xcrun -sdk macosx metal --version
       # The threads a process and a user may have here: the tests start a few thousand at once.
       - name: Thread limits
         run: |
           sysctl kern.num_taskthreads kern.maxprocperuid hw.ncpu hw.memsize
           ulimit -u
-      - name: Install Rust
-        run: *install-rust
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-crates
+      - *install-rust
+      - *nextest
+      - *rust-cache
+      - *fetch-crates
       # The lab's tests on a Mac.
       - name: cargo xtask check --tests
         run: cargo xtask check --tests
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
+      - *bound
 
   macos-ctl:
     name: macOS, make check-ctl
@@ -566,21 +490,12 @@ jobs:
         run: |
           . .github/retry.sh
           retry brew install mingw-w64 qemu
-      - name: Install Rust
-        run: *install-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            crates/reims-ctl -> target
-            crates/reims-restore -> target
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-ctl-crates
+      - *install-rust
+      - *rust-cache-ctl
+      - *fetch-ctl-crates
       - name: make check-ctl
         run: make check-ctl
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
+      - *bound
 
   # The guest's kexts, loader and Metal bundle: their own tests, with Xcode and its Metal
   # compiler, which the image carries. The bundle builds against the macOS 27 SDK (it names its
@@ -594,8 +509,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Xcode's Metal compiler
-        run: xcrun -sdk macosx metal --version
+      - *metal-compiler
       # The builds at once, one for each core; the checks run one after another whatever -j says.
       - name: make -C guest test
         run: make -j"$(sysctl -n hw.ncpu)" -C guest test
@@ -606,7 +520,7 @@ jobs:
     name: Windows, clippy and tests
     runs-on: windows-2025
     timeout-minutes: 120
-    defaults:
+    defaults: &clang64
       run:
         shell: msys2 {0}
     env:
@@ -626,20 +540,16 @@ jobs:
           install: >-
             make diffutils mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld
             mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
-      - name: Install Rust
-        run: &install-rust-windows |
+      - &install-rust-windows
+        name: Install Rust
+        run: |
           . .github/retry.sh
           channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
           echo "RUSTUP_TOOLCHAIN=$channel-x86_64-pc-windows-gnullvm" >> "$GITHUB_ENV"
           retry rustup toolchain install --profile minimal --component clippy,rustfmt "$channel-x86_64-pc-windows-gnullvm"
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-crates
+      - *nextest
+      - *rust-cache
+      - *fetch-crates
       # The clippy run of `cargo xtask check` on a Windows host.
       - name: clippy, every feature
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -651,18 +561,13 @@ jobs:
           cargo nextest run --target x86_64-pc-windows-gnullvm --no-fail-fast \
             -p reims-vgpu-graphics -p reims-vgpu-vulkan -p reims-vgpu-window -p reims-vgpu -p reims-vgpu-c \
             -p reims-vgpu-video
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: *bound
+      - *bound
 
   windows-ctl:
     name: Windows, make check-ctl
     runs-on: windows-2025
     timeout-minutes: 120
-    defaults:
-      run:
-        shell: msys2 {0}
+    defaults: *clang64
     env:
       CC: clang
       CXX: clang++
@@ -681,16 +586,9 @@ jobs:
           path-type: inherit
           install: >-
             make diffutils mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld
-      - name: Install Rust
-        run: *install-rust-windows
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            crates/reims-ctl -> target
-            crates/reims-restore -> target
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-ctl-crates
+      - *install-rust-windows
+      - *rust-cache-ctl
+      - *fetch-ctl-crates
       # The tests' qemu-img, as in linux-ctl: a release's, which is what reims-ctl runs on Windows.
       # A start keeps other programs from writing a disk's file while qemu-img reads it, and
       # upstream's, as MSYS2 builds it, opens no file held so. The archive is 375 MB, so qemu-img
@@ -734,7 +632,4 @@ jobs:
         env:
           REIMS_CTL_TEST_QEMU_IMG: ${{ runner.temp }}\qemu-img\qemu-img.exe
         run: make check-ctl
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: *bound
+      - *bound

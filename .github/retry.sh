@@ -22,3 +22,15 @@ retry() {
     sleep 30
   done
 }
+
+# apt_install PACKAGE...: Ubuntu's packages on a runner, for `retry`: a try is the update and the
+# install, so a failed one reads the archive's lists again. The update reads Ubuntu's own source
+# file alone, so another source the runner image lists cannot fail it, and a failure of Ubuntu's
+# archive still does.
+apt_install() {
+  local ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+  test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; return 1; }
+  sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+    -o APT::Get::List-Cleanup=0 &&
+    sudo apt-get install -y --no-install-recommends "$@"
+}
