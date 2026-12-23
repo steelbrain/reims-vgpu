@@ -296,7 +296,7 @@ fn forks_swapped(mut image: Sparse, a: &str, b: &str) -> Sparse {
             continue;
         }
         let before = moved;
-        for at in 0..page.len() - 24 {
+        for at in 0..=page.len() - 24 {
             if let Some((_, new)) = moves.iter().find(|(old, _)| page[at..at + 24] == old[..]) {
                 page[at..at + 24].copy_from_slice(new);
                 moved += 1;
