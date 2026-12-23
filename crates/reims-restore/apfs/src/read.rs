@@ -499,21 +499,6 @@ impl<'c> Volume<'c> {
         self.root_hash.as_deref()
     }
 
-    /// The shape of every node of the file-system tree, parents before children, in key order:
-    /// for studying how a sealed volume's hashed tree is packed, so a writer can reproduce it.
-    ///
-    /// # Errors
-    ///
-    /// The tree fails its checks.
-    pub fn fs_tree_shape(&self) -> Result<Vec<NodeShape>> {
-        let mut out = Vec::new();
-        self.fs_tree()?.walk_nodes(&mut |s| {
-            out.push(s.clone());
-            Ok(())
-        })?;
-        Ok(out)
-    }
-
     /// Every leaf record of the file-system tree, in key order, as (key, value): what a seal is
     /// built from (`canon`, `seal`). It holds them all in memory, about 300 MB for a 27.2.1
     /// system volume's 1.76 million records.
@@ -524,44 +509,6 @@ impl<'c> Volume<'c> {
             Ok(true)
         })?;
         Ok(out)
-    }
-
-    /// Read-only facts about a sealed volume's seal, for showing a written volume reproduces it:
-    /// the root hash, how many of each file-system record type the hashed tree holds (type `t`
-    /// is [`crate::ondisk::rec::name`]`(t)`), and the physical file-extent tree that carries the
-    /// block addresses the seal does not cover.
-    ///
-    /// # Errors
-    ///
-    /// A tree fails its checks.
-    pub fn seal_facts(&self) -> Result<SealFacts> {
-        let mut fs_record_types: std::collections::BTreeMap<u8, u64> =
-            std::collections::BTreeMap::new();
-        self.fs_tree()?.scan(&[0u8; 8], &mut |k, _| {
-            *fs_record_types.entry(fs::key_header(k).1).or_default() += 1;
-            Ok(true)
-        })?;
-        let mut facts = SealFacts {
-            root_hash: self.root_hash.clone(),
-            fs_record_types,
-            fext_records: 0,
-            fext_root_paddr: 0,
-            fext_root_has_object_header: false,
-        };
-        if let Some(t) = self.fext_tree()? {
-            t.scan(&[0u8; 16], &mut |_, _| {
-                facts.fext_records += 1;
-                Ok(true)
-            })?;
-            let paddr = t.root_block()?;
-            let b = self.c.read_block(paddr)?;
-            facts.fext_root_paddr = paddr;
-            // A tree outside the seal carries an ordinary object header, Fletcher-checked; a
-            // hashed (sealed) tree's nodes are headerless, their first 32 bytes zero.
-            facts.fext_root_has_object_header =
-                b[..32].iter().any(|x| *x != 0) && fletcher::verify(&b);
-        }
-        Ok(facts)
     }
 
     fn addressing(&self, tree_type: u32) -> Result<Addressing<'_>> {
@@ -603,44 +550,6 @@ impl<'c> Volume<'c> {
             root_hash: None,
         }))
     }
-}
-
-/// What a sealed volume's seal covers and what it does not ([`Volume::seal_facts`]).
-#[derive(Clone, Debug, Default)]
-pub struct SealFacts {
-    /// The signed root hash: SHA-256 of the file-system tree's root node.
-    pub root_hash: Option<Vec<u8>>,
-    /// How many of each file-system record type the hashed tree holds. A sealed volume's holds
-    /// no file-extent records (type [`crate::ondisk::rec::FILE_EXTENT`]); its files' extents are
-    /// in the file-extent tree instead.
-    pub fs_record_types: std::collections::BTreeMap<u8, u64>,
-    /// How many physical extents the file-extent tree holds.
-    pub fext_records: u64,
-    /// The block address of the file-extent tree's root.
-    pub fext_root_paddr: u64,
-    /// Whether that root is an ordinary object (an object header, Fletcher-checked), which means
-    /// the file-extent tree is outside the seal and its block addresses may be rewritten.
-    pub fext_root_has_object_header: bool,
-}
-
-/// One node's shape, for studying how a tree is packed ([`Volume::fs_tree_shape`]).
-#[derive(Clone, Debug)]
-pub struct NodeShape {
-    /// The node's level: 0 for a leaf, higher toward the root.
-    pub level: u16,
-    /// How many entries the node holds.
-    pub nkeys: u32,
-    /// Whether this is the root node (its value area ends 40 bytes early, holding the tree info).
-    pub is_root: bool,
-    /// The node's unused bytes (`btn_free_space.len`).
-    pub free_space: u16,
-    /// The node's first key.
-    pub first_key: Vec<u8>,
-    /// The node's second key, for telling whether an index node repeats its first child's key as
-    /// a low fence.
-    pub second_key: Vec<u8>,
-    /// The node's last key.
-    pub last_key: Vec<u8>,
 }
 
 /// A B-tree, searched from its root.
@@ -730,48 +639,6 @@ impl Tree<'_> {
             }
             n = self.child(&n, &r, i)?;
         }
-    }
-
-    /// The block address of the tree's root node.
-    pub(crate) fn root_block(&self) -> Result<u64> {
-        Ok(self.root()?.node.block)
-    }
-
-    /// Visit every node of the tree, parents before children, in key order, reporting each
-    /// node's shape for studying how it is packed.
-    pub(crate) fn walk_nodes(&self, cb: &mut dyn FnMut(&NodeShape) -> Result<()>) -> Result<()> {
-        let r = self.root()?;
-        self.walk_nodes_at(&r.node, &r, cb)
-    }
-
-    fn walk_nodes_at(
-        &self,
-        n: &Node,
-        r: &Root,
-        cb: &mut dyn FnMut(&NodeShape) -> Result<()>,
-    ) -> Result<()> {
-        let keys = self.keys(n)?;
-        let first = keys.first().map(|k| k.to_vec()).unwrap_or_default();
-        let second = keys.get(1).map(|k| k.to_vec()).unwrap_or_default();
-        let last = keys.last().map(|k| k.to_vec()).unwrap_or_default();
-        cb(&NodeShape {
-            level: n.level,
-            nkeys: n.nkeys,
-            is_root: n.is_root(),
-            // btn_free_space is an nloc_t (off at FREE_SPACE, len two bytes after it); the
-            // unused byte count is the len.
-            free_space: u16_at(&n.bytes, btree::FREE_SPACE + 2),
-            first_key: first,
-            second_key: second,
-            last_key: last,
-        })?;
-        if !n.is_leaf() {
-            for i in 0..keys.len() {
-                let child = self.child(n, r, i)?;
-                self.walk_nodes_at(&child, r, cb)?;
-            }
-        }
-        Ok(())
     }
 
     fn root(&self) -> Result<Root> {

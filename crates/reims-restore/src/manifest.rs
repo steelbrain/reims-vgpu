@@ -169,14 +169,6 @@ impl<'a> Component<'a> {
         self.dict.get("Info")?.as_dictionary()
     }
 
-    /// A boolean of its `Info`, false where absent.
-    pub fn info_bool(&self, key: &str) -> bool {
-        self.info()
-            .and_then(|i| i.get(key))
-            .and_then(Value::as_boolean)
-            .unwrap_or(false)
-    }
-
     /// Its digest.
     pub fn digest(&self) -> Option<&'a [u8]> {
         self.dict.get("Digest")?.as_data()

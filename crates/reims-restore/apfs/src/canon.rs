@@ -255,22 +255,15 @@ pub struct SealedSet {
     pub shared_streams: u64,
 }
 
+/// The most [`sealed_set_until`] reads of a file's content before it asks again whether to stop.
+const PIECE: usize = 8 << 20;
+
 /// Read `vol`, an unsealed system volume, into the set its seal covers at mtree time `t`
 /// (nanoseconds): every record canonicalised ([`canonicalize`]), each regular file's content
 /// hashed into its `file_info` records ([`file_stream`], [`file_infos`]), and its data streams
 /// gathered from the file extents the seal leaves out.
 ///
-/// # Errors
-///
-/// The volume's records or a file's content fail their checks.
-pub fn sealed_set(vol: &crate::Volume, t: u64) -> crate::Result<SealedSet> {
-    sealed_set_until(vol, t, &|| false)
-}
-
-/// The most [`sealed_set_until`] reads of a file's content before it asks again whether to stop.
-const PIECE: usize = 8 << 20;
-
-/// [`sealed_set`], asking `stop` before each file's content is read and between the pieces of at
+/// It asks `stop` before each file's content is read and between the pieces of at
 /// most 8 MiB (`PIECE`) each read is made in: once it answers yes, nothing more is read, and the
 /// read fails as interrupted ([`std::io::ErrorKind::Interrupted`]). A restore stops its seal this
 /// way at Ctrl-C or SIGTERM. The files' contents are decoded and hashed on one thread fewer than
@@ -278,7 +271,7 @@ const PIECE: usize = 8 << 20;
 ///
 /// # Errors
 ///
-/// As [`sealed_set`]'s, and the stop.
+/// The volume's records or a file's content fail their checks, and the stop.
 pub fn sealed_set_until(
     vol: &crate::Volume,
     t: u64,

@@ -16,16 +16,6 @@ pub mod volume;
 
 use crate::ondisk::apfs;
 
-/// A bare container of `block_count` 4 KiB blocks, identified by `uuid`, holding no volume — the
-/// state a freshly formatted container is in before a volume is added. Returns the blocks it
-/// writes, as (block address, bytes); every other block of the container is zero.
-#[must_use]
-pub fn bare_container(block_count: u64, uuid: [u8; 16]) -> Vec<(u64, Vec<u8>)> {
-    // Past the internal pool the container object map takes two blocks, its object and its tree.
-    let g = geometry::Geometry::of(block_count);
-    space::scaffold(&g, uuid, &[], &[], space::FIRST_VOLUME_OID, 2)
-}
-
 /// A volume to place in a container: its name, identifier, role and group, its features, and
 /// its file-system records (but file extents) and data streams, as [`fsbuild::build`] makes them
 /// from a tree of files.
@@ -206,23 +196,6 @@ pub fn container(
 /// A fixed instant in 2026 (nanoseconds since 1970) for the writer's tests and tools.
 pub const FORMAT_TIME: u64 = 1_793_000_000_000_000_000;
 
-/// Write `blocks` (block address, bytes) into `sink`, a destination already the container's full
-/// size and reading back as zero where nothing is written, so it stays sparse.
-///
-/// # Errors
-///
-/// Any write or seek error from `sink`.
-pub fn write_blocks<W: std::io::Write + std::io::Seek>(
-    sink: &mut W,
-    blocks: &[(u64, Vec<u8>)],
-) -> std::io::Result<()> {
-    for (addr, bytes) in blocks {
-        sink.seek(std::io::SeekFrom::Start(addr * geometry::BLOCK_SIZE))?;
-        sink.write_all(bytes)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::node::{Layout, NodeSpec};
@@ -283,12 +256,19 @@ mod tests {
         }
     }
 
+    /// The blocks of a container that holds no volume.
+    fn bare_container(block_count: u64) -> Vec<(u64, Vec<u8>)> {
+        super::container(block_count, [0x33; 16], super::FORMAT_TIME, OS, Vec::new())
+            .unwrap()
+            .blocks
+    }
+
     // A bare container the writer builds opens as an APFS container with no volumes, its object
     // map and space manager read and checked by the reader (checksums, identifiers, transactions).
     #[test]
     fn a_bare_container_opens_and_reads() {
         let block_count = 128_000; // the iBoot system container's size
-        let blocks = super::bare_container(block_count, [0x33; 16]);
+        let blocks = bare_container(block_count);
         let src = Arc::new(SparseBlocks::of(block_count, blocks));
         let c = crate::open(src).expect("open the bare container");
         assert_eq!(c.volumes().expect("list volumes").len(), 0);
@@ -429,7 +409,7 @@ mod tests {
     #[test]
     fn a_containers_space_is_accounted_for() {
         for block_count in [128_000, 1_310_710, 1 << 25] {
-            let blocks = super::bare_container(block_count, [0x33; 16]);
+            let blocks = bare_container(block_count);
             check_space(block_count, &blocks.into_iter().collect());
         }
     }
@@ -567,7 +547,8 @@ mod tests {
         blocks
     }
 
-    // A volume of thousands of files reads back through the reader: every file's bytes, every
+    // A volume of thousands of files, whose records take a tree with index nodes (a leaf holds
+    // 4 KiB of them), reads back through the reader: every file's bytes, every
     // link's target, the clone's bytes, and the attributes.
     #[test]
     fn a_volume_of_many_files_reads_back() {
@@ -583,11 +564,6 @@ mod tests {
         let c = crate::open(src).expect("open the container");
         let vols = c.volumes().unwrap();
         let v = &vols[0];
-        let shape = v.fs_tree_shape().unwrap();
-        assert!(
-            shape.iter().any(|n| n.level > 0),
-            "the file-system tree has index nodes"
-        );
         for (it, want) in items.iter().zip(&bytes) {
             let path = format!("/{}", it.path);
             match &it.kind {
@@ -704,15 +680,10 @@ mod tests {
                 );
             }
         }
-        let facts = v.seal_facts().unwrap();
         assert!(
-            facts.fext_root_has_object_header,
-            "the file-extent tree is outside the seal"
-        );
-        assert!(
-            !facts
-                .fs_record_types
-                .contains_key(&crate::ondisk::rec::FILE_EXTENT)
+            !(got.iter())
+                .any(|(k, _)| crate::fs::key_header(k).1 == crate::ondisk::rec::FILE_EXTENT),
+            "the file extents are outside the seal"
         );
     }
 

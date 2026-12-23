@@ -34,7 +34,7 @@ mod btree;
 mod le;
 
 pub use file::{Entry, Extent, open};
-pub use read::{Container, NodeShape, SealFacts, Volume};
+pub use read::{Container, Volume};
 
 /// What goes wrong reading a disk.
 #[derive(Debug, thiserror::Error)]

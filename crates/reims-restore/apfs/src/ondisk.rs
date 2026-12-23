@@ -401,29 +401,6 @@ impl ApfsSuperblock {
     pub fn case_insensitive(&self) -> bool {
         self.incompat & apfs::INCOMPAT_CASE_INSENSITIVE != 0
     }
-
-    /// The `apfs_modified_by` entries that are set: who, when, and the last transaction.
-    #[must_use]
-    pub fn modified_by(&self) -> Vec<(String, u64, u64)> {
-        let mut v = Vec::new();
-        let one = |off: usize| {
-            let id = &self.raw[off..off + 32];
-            let end = id.iter().position(|c| *c == 0).unwrap_or(32);
-            (
-                String::from_utf8_lossy(&id[..end]).into_owned(),
-                u64_at(&self.raw, off + 32),
-                u64_at(&self.raw, off + 40),
-            )
-        };
-        v.push(one(apfs::FORMATTED_BY));
-        for i in 0..8 {
-            let e = one(apfs::MODIFIED_BY + i * apfs::MODIFIED_BY_SIZE);
-            if !e.0.is_empty() {
-                v.push(e);
-            }
-        }
-        v
-    }
 }
 
 /// Object map field offsets and flags.
