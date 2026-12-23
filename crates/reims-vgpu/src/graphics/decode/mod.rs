@@ -2899,7 +2899,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let clock = self.platform.clock();
         let start = clock.now_mono();
         let private = flags & RGFX_SURFACE_PAGES_PRIVATE != 0;
-        let views = &self.shared.surface_views;
         let status = if flags & (RGFX_SURFACE_PAGES_DEFERRED | RGFX_SURFACE_PAGES_ATTACH) != 0 {
             self.deferred_surface_pages(device, pages, runs, flags, layout.as_ref(), settle)?
         } else {

@@ -32,9 +32,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::os::{Clock as _, Deadline, MonoTime as CoreTime};
 #[cfg(doc)]
 use reims_vgpu_vulkan::core::platform::os::{Clock, Threads};
-#[cfg(doc)]
-use reims_vgpu_vulkan::core::rt::DRIVER_STACK;
-use reims_vgpu_vulkan::core::rt::enter_ours;
+use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, enter_ours};
 
 /// `P` as a video crate's runtime (module doc).
 pub(crate) struct PlatformRuntime<P: Platform>(Arc<P>);
