@@ -8824,7 +8824,7 @@ void test_pipeline_reflection_from_air()
 		NSArray *members = [ask(voidMembers, @"bufferStructType") members];
 		CHECK(members.count == 3 && number(voidMembers, @"bufferDataSize") == 24);
 		if (members.count == 3)
-			CHECK([members[0] dataType] == MTLDataTypePointer && [members[0] pointerType].alignment == 0 &&
+			CHECK(number(members[0], @"dataType") == MTLDataTypePointer && [members[0] pointerType].alignment == 0 &&
 			      [members[1] pointerType].alignment == 4 && [members[1] pointerType].dataSize == 0);
 		// Its command buffer and pipeline states, each a plain binding of its own type
 		// (c_ab_render_commands, c_ab_compute_commands).
@@ -8836,9 +8836,9 @@ void test_pipeline_reflection_from_air()
 			if (held.count != 3)
 				continue;
 			const bool render = [kernel isEqualToString:@"k_ab_render_commands"];
-			CHECK([held[0] dataType] == MTLDataTypeIndirectCommandBuffer &&
-			      [held[1] dataType] == (render ? MTLDataTypeRenderPipeline : MTLDataTypeComputePipeline) &&
-			      [held[2] dataType] == MTLDataTypePointer);
+			CHECK(number(held[0], @"dataType") == MTLDataTypeIndirectCommandBuffer &&
+			      number(held[1], @"dataType") == (render ? MTLDataTypeRenderPipeline : MTLDataTypeComputePipeline) &&
+			      number(held[2], @"dataType") == MTLDataTypePointer);
 			CHECK(number(ask(held[0], @"indirectArgumentType"), @"type") == 21 &&
 			      number(ask(held[1], @"indirectArgumentType"), @"type") == (render ? 19u : 20u) &&
 			      number(ask(held[1], @"indirectArgumentType"), @"index") == 1);
@@ -11162,7 +11162,7 @@ void test_depth_stencil_member_reflected()
 	CHECK(held.count == 2);
 	if (held.count != 2)
 		return;
-	CHECK([held[0] dataType] == MTLDataTypeDepthStencilState && [held[1] dataType] == MTLDataTypePointer);
+	CHECK(number(held[0], @"dataType") == MTLDataTypeDepthStencilState && number(held[1], @"dataType") == MTLDataTypePointer);
 	id state = ask(held[0], @"indirectArgumentType");
 	CHECK(number(state, @"type") == 36 && number(state, @"index") == 0);
 }
