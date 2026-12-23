@@ -47,10 +47,9 @@ pub mod obj {
     pub const MEDIA_KEYBAG: u32 = 0x7965_6b6d;
 }
 
-/// An object header.
+/// An object header, but for its checksum, which [`crate::fletcher`] checks over the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObjHeader {
-    pub cksum: u64,
     pub oid: u64,
     pub xid: u64,
     pub type_and_flags: u32,
@@ -61,7 +60,6 @@ impl ObjHeader {
     #[must_use]
     pub fn parse(b: &[u8]) -> Self {
         Self {
-            cksum: u64_at(b, 0),
             oid: u64_at(b, 8),
             xid: u64_at(b, 16),
             type_and_flags: u32_at(b, 24),
@@ -139,35 +137,14 @@ pub struct NxSuperblock {
     pub hdr: ObjHeader,
     pub block_size: u32,
     pub block_count: u64,
-    pub features: u64,
-    pub ro_compat: u64,
     pub incompat: u64,
-    pub uuid: [u8; 16],
-    pub next_oid: u64,
-    pub next_xid: u64,
     pub xp_desc_blocks: u32,
-    pub xp_data_blocks: u32,
     pub xp_desc_base: u64,
-    pub xp_data_base: u64,
-    pub xp_desc_next: u32,
-    pub xp_data_next: u32,
     pub xp_desc_index: u32,
     pub xp_desc_len: u32,
-    pub xp_data_index: u32,
-    pub xp_data_len: u32,
-    pub spaceman_oid: u64,
     pub omap_oid: u64,
-    pub reaper_oid: u64,
     pub max_file_systems: u32,
     pub fs_oid: Vec<u64>,
-    pub flags: u64,
-    pub efi_jumpstart: u64,
-    pub keylocker: (u64, u64),
-    pub mkb_locker: (u64, u64),
-    pub ephemeral_info: [u64; 4],
-    pub newest_mounted_version: u64,
-    pub blocked_out: (u64, u64),
-    pub evict_mapping_tree_oid: u64,
 }
 
 impl NxSuperblock {
@@ -177,37 +154,16 @@ impl NxSuperblock {
             hdr: ObjHeader::parse(b),
             block_size: u32_at(b, nx::BLOCK_SIZE),
             block_count: u64_at(b, nx::BLOCK_COUNT),
-            features: u64_at(b, nx::FEATURES),
-            ro_compat: u64_at(b, nx::RO_COMPAT),
             incompat: u64_at(b, nx::INCOMPAT),
-            uuid: uuid_at(b, nx::UUID),
-            next_oid: u64_at(b, nx::NEXT_OID),
-            next_xid: u64_at(b, nx::NEXT_XID),
             xp_desc_blocks: u32_at(b, nx::XP_DESC_BLOCKS),
-            xp_data_blocks: u32_at(b, nx::XP_DATA_BLOCKS),
             xp_desc_base: u64_at(b, nx::XP_DESC_BASE),
-            xp_data_base: u64_at(b, nx::XP_DATA_BASE),
-            xp_desc_next: u32_at(b, nx::XP_DESC_NEXT),
-            xp_data_next: u32_at(b, nx::XP_DATA_NEXT),
             xp_desc_index: u32_at(b, nx::XP_DESC_INDEX),
             xp_desc_len: u32_at(b, nx::XP_DESC_LEN),
-            xp_data_index: u32_at(b, nx::XP_DATA_INDEX),
-            xp_data_len: u32_at(b, nx::XP_DATA_LEN),
-            spaceman_oid: u64_at(b, nx::SPACEMAN_OID),
             omap_oid: u64_at(b, nx::OMAP_OID),
-            reaper_oid: u64_at(b, nx::REAPER_OID),
             max_file_systems: u32_at(b, nx::MAX_FILE_SYSTEMS),
             fs_oid: (0..NX_MAX_FILE_SYSTEMS)
                 .map(|i| u64_at(b, nx::FS_OID + 8 * i))
                 .collect(),
-            flags: u64_at(b, nx::FLAGS),
-            efi_jumpstart: u64_at(b, nx::EFI_JUMPSTART),
-            keylocker: (u64_at(b, nx::KEYLOCKER), u64_at(b, nx::KEYLOCKER + 8)),
-            mkb_locker: (u64_at(b, nx::MKB_LOCKER), u64_at(b, nx::MKB_LOCKER + 8)),
-            ephemeral_info: std::array::from_fn(|i| u64_at(b, nx::EPHEMERAL_INFO + 8 * i)),
-            newest_mounted_version: u64_at(b, nx::NEWEST_MOUNTED_VERSION),
-            blocked_out: (u64_at(b, nx::BLOCKED_OUT), u64_at(b, nx::BLOCKED_OUT + 8)),
-            evict_mapping_tree_oid: u64_at(b, nx::EVICT_MAPPING_TREE_OID),
         }
     }
 }
@@ -297,46 +253,23 @@ pub mod apfs {
     pub const ROLE_PRELOGIN: u16 = 0x2c0;
 }
 
-/// A volume superblock, as the fields this crate uses. The raw block is kept so a rewrite keeps
-/// every field this crate does not name.
+/// A volume superblock, as the fields this crate uses.
 #[derive(Clone, Debug)]
 pub struct ApfsSuperblock {
-    pub hdr: ObjHeader,
-    pub raw: Vec<u8>,
-    pub fs_index: u32,
-    pub features: u64,
-    pub ro_compat: u64,
     pub incompat: u64,
-    pub reserve_block_count: u64,
-    pub quota_block_count: u64,
     pub alloc_count: u64,
     pub root_tree_type: u32,
-    pub extentref_tree_type: u32,
-    pub snap_meta_tree_type: u32,
     pub omap_oid: u64,
     pub root_tree_oid: u64,
-    pub extentref_tree_oid: u64,
-    pub snap_meta_tree_oid: u64,
-    pub revert_to_xid: u64,
     pub next_obj_id: u64,
     pub num_files: u64,
     pub num_directories: u64,
     pub num_symlinks: u64,
     pub num_other_fsobjects: u64,
-    pub num_snapshots: u64,
-    pub total_blocks_alloced: u64,
-    pub total_blocks_freed: u64,
-    pub uuid: [u8; 16],
-    pub last_mod_time: u64,
     pub fs_flags: u64,
     pub name: String,
     pub next_doc_id: u32,
     pub role: u16,
-    pub root_to_xid: u64,
-    pub er_state_oid: u64,
-    pub cloneinfo_id_epoch: u64,
-    pub cloneinfo_xid: u64,
-    pub snap_meta_ext_oid: u64,
     pub volume_group_id: [u8; 16],
     pub integrity_meta_oid: u64,
     pub fext_tree_oid: u64,
@@ -349,42 +282,20 @@ impl ApfsSuperblock {
         let name_bytes = &b[apfs::VOLNAME..apfs::VOLNAME + 256];
         let end = name_bytes.iter().position(|c| *c == 0).unwrap_or(256);
         Self {
-            hdr: ObjHeader::parse(b),
-            raw: b.to_vec(),
-            fs_index: u32_at(b, apfs::FS_INDEX),
-            features: u64_at(b, apfs::FEATURES),
-            ro_compat: u64_at(b, apfs::RO_COMPAT),
             incompat: u64_at(b, apfs::INCOMPAT),
-            reserve_block_count: u64_at(b, apfs::RESERVE_BLOCK_COUNT),
-            quota_block_count: u64_at(b, apfs::QUOTA_BLOCK_COUNT),
             alloc_count: u64_at(b, apfs::ALLOC_COUNT),
             root_tree_type: u32_at(b, apfs::ROOT_TREE_TYPE),
-            extentref_tree_type: u32_at(b, apfs::EXTENTREF_TREE_TYPE),
-            snap_meta_tree_type: u32_at(b, apfs::SNAP_META_TREE_TYPE),
             omap_oid: u64_at(b, apfs::OMAP_OID),
             root_tree_oid: u64_at(b, apfs::ROOT_TREE_OID),
-            extentref_tree_oid: u64_at(b, apfs::EXTENTREF_TREE_OID),
-            snap_meta_tree_oid: u64_at(b, apfs::SNAP_META_TREE_OID),
-            revert_to_xid: u64_at(b, apfs::REVERT_TO_XID),
             next_obj_id: u64_at(b, apfs::NEXT_OBJ_ID),
             num_files: u64_at(b, apfs::NUM_FILES),
             num_directories: u64_at(b, apfs::NUM_DIRECTORIES),
             num_symlinks: u64_at(b, apfs::NUM_SYMLINKS),
             num_other_fsobjects: u64_at(b, apfs::NUM_OTHER_FSOBJECTS),
-            num_snapshots: u64_at(b, apfs::NUM_SNAPSHOTS),
-            total_blocks_alloced: u64_at(b, apfs::TOTAL_BLOCKS_ALLOCED),
-            total_blocks_freed: u64_at(b, apfs::TOTAL_BLOCKS_FREED),
-            uuid: uuid_at(b, apfs::VOL_UUID),
-            last_mod_time: u64_at(b, apfs::LAST_MOD_TIME),
             fs_flags: u64_at(b, apfs::FS_FLAGS),
             name: String::from_utf8_lossy(&name_bytes[..end]).into_owned(),
             next_doc_id: u32_at(b, apfs::NEXT_DOC_ID),
             role: u16_at(b, apfs::ROLE),
-            root_to_xid: u64_at(b, apfs::ROOT_TO_XID),
-            er_state_oid: u64_at(b, apfs::ER_STATE_OID),
-            cloneinfo_id_epoch: u64_at(b, apfs::CLONEINFO_ID_EPOCH),
-            cloneinfo_xid: u64_at(b, apfs::CLONEINFO_XID),
-            snap_meta_ext_oid: u64_at(b, apfs::SNAP_META_EXT_OID),
             volume_group_id: uuid_at(b, apfs::VOLUME_GROUP_ID),
             integrity_meta_oid: u64_at(b, apfs::INTEGRITY_META_OID),
             fext_tree_oid: u64_at(b, apfs::FEXT_TREE_OID),
@@ -424,31 +335,19 @@ pub mod omap {
     pub const VAL_NOHEADER: u32 = 0x8;
 }
 
-/// An object map header.
+/// An object map header, as the fields this crate uses.
 #[derive(Clone, Copy, Debug)]
 pub struct OmapPhys {
-    pub hdr: ObjHeader,
-    pub flags: u32,
-    pub snap_count: u32,
     pub tree_type: u32,
-    pub snapshot_tree_type: u32,
     pub tree_oid: u64,
-    pub snapshot_tree_oid: u64,
-    pub most_recent_snap: u64,
 }
 
 impl OmapPhys {
     #[must_use]
     pub fn parse(b: &[u8]) -> Self {
         Self {
-            hdr: ObjHeader::parse(b),
-            flags: u32_at(b, omap::FLAGS),
-            snap_count: u32_at(b, omap::SNAP_COUNT),
             tree_type: u32_at(b, omap::TREE_TYPE),
-            snapshot_tree_type: u32_at(b, omap::SNAPSHOT_TREE_TYPE),
             tree_oid: u64_at(b, omap::TREE_OID),
-            snapshot_tree_oid: u64_at(b, omap::SNAPSHOT_TREE_OID),
-            most_recent_snap: u64_at(b, omap::MOST_RECENT_SNAP),
         }
     }
 }
@@ -553,26 +452,6 @@ pub mod rec {
 
     pub const OBJ_ID_MASK: u64 = 0x0fff_ffff_ffff_ffff;
     pub const TYPE_SHIFT: u32 = 60;
-
-    #[must_use]
-    pub const fn name(t: u8) -> &'static str {
-        match t {
-            SNAP_METADATA => "snap_metadata",
-            EXTENT => "phys_extent",
-            INODE => "inode",
-            XATTR => "xattr",
-            SIBLING_LINK => "sibling_link",
-            DSTREAM_ID => "dstream_id",
-            CRYPTO_STATE => "crypto_state",
-            FILE_EXTENT => "file_extent",
-            DIR_REC => "dir_rec",
-            DIR_STATS => "dir_stats",
-            SNAP_NAME => "snap_name",
-            SIBLING_MAP => "sibling_map",
-            FILE_INFO => "file_info",
-            _ => "unknown",
-        }
-    }
 }
 
 /// Well-known inode numbers.
