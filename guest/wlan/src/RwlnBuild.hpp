@@ -15,6 +15,7 @@
 // A kernel joins the list once a guest has run on it, which also shows what no declaration says:
 // the order in which the family takes an adapter's messages, and where it panics.
 static constexpr const char *kRwlnKernels[] = {
+    "xnu-12377.161.13~4",        // macOS 26.6.1 (25G76)
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)
 };
 
