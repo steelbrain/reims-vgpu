@@ -10,11 +10,12 @@
 use std::sync::Arc;
 
 use super::buffer::{Buffer, render_decode};
-use super::caps::{Context, Entrypoint, Profile};
+use super::caps::{Entrypoint, Profile};
 use super::display::{Display, Error};
 use super::ffi::{self, BitField, av1 as va};
 use super::frame::Frame;
-use super::surface::{Rect, Surface, SurfaceFormat, SurfacePool, end_context};
+use super::session::{Largest, Session, renew};
+use super::surface::{Rect, Surface, SurfaceFormat};
 use super::wait::{self, Deadline};
 use crate::codec::av1::frame::{FrameHeader, FrameType};
 use crate::codec::av1::sequence::SequenceHeader;
@@ -34,9 +35,6 @@ pub struct Av1Decoder {
 }
 
 impl Av1Decoder {
-    /// The frames a caller is to hold at once, beyond those the decoder holds itself.
-    pub const SPARE_FRAMES: usize = 2;
-
     /// Has the driver apply grain of the parameters `alter` makes of each frame's (the codec
     /// decoder's `alter_film_grain`), for the card tests.
     #[cfg(all(test, target_os = "linux"))]
@@ -141,21 +139,6 @@ struct VaAv1 {
     session: Option<Session>,
 }
 
-/// What one sequence header's frames are decoded with.
-struct Session {
-    /// Destroyed first, before the surfaces it renders into: it holds its config.
-    context: Option<Context>,
-    pool: SurfacePool,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // The context goes first. The pool may outlive it: frames the caller holds keep their
-        // surfaces.
-        end_context(self.context.take(), [&self.pool]);
-    }
-}
-
 impl VaAv1 {
     fn new(display: &Display) -> Self {
         Self {
@@ -184,35 +167,9 @@ fn format_for(sequence: &SequenceHeader) -> SurfaceFormat {
 /// Checks that the driver decodes `sequence`'s stream at its largest frame.
 fn select_profile(display: &Display, sequence: &SequenceHeader) -> Result<(), Error> {
     let format = format_for(sequence);
-    if !display.supports(AV1_PROFILE0, Entrypoint::VLD) {
-        return Err(Error::Unsupported(
-            "AV1Profile0: the driver has no decoder".into(),
-        ));
-    }
-    let limits = display.config_attributes(
-        AV1_PROFILE0,
-        Entrypoint::VLD,
-        &[
-            ffi::VAConfigAttribRTFormat,
-            ffi::VAConfigAttribMaxPictureWidth,
-            ffi::VAConfigAttribMaxPictureHeight,
-        ],
-    )?;
-    if limits[0].is_some_and(|f| f & format.rt_format() == 0) {
-        return Err(Error::Unsupported(format!(
-            "AV1Profile0: no {} render targets",
-            format.name()
-        )));
-    }
-    let (width, height) = (sequence.max_frame_width, sequence.max_frame_height);
-    if limits[1].is_some_and(|max| width > max) || limits[2].is_some_and(|max| height > max) {
-        return Err(Error::Unsupported(format!(
-            "AV1Profile0 at {width}x{height}: the driver's maximum is {}x{}",
-            limits[1].unwrap_or(0),
-            limits[2].unwrap_or(0)
-        )));
-    }
-    Ok(())
+    let name = "AV1Profile0";
+    Largest::of(display, AV1_PROFILE0, name, format)?
+        .takes(name, (sequence.max_frame_width, sequence.max_frame_height))
 }
 
 impl Accelerator for VaAv1 {
@@ -223,28 +180,19 @@ impl Accelerator for VaAv1 {
         self.session = None;
         select_profile(&self.display, sequence)?;
         let format = format_for(sequence);
-        let mut attribs = [ffi::VAConfigAttrib {
-            type_: ffi::VAConfigAttribRTFormat,
-            value: format.rt_format(),
-        }];
         // Eight reference slots.
-        let (context, pool) = Context::new_decoder(
+        self.session = Some(Session::new(
             &self.display,
             AV1_PROFILE0,
-            &mut attribs,
             (format, format.bit_depth()),
             (sequence.max_frame_width, sequence.max_frame_height),
             8,
-        )?;
-        self.session = Some(Session {
-            context: Some(context),
-            pool,
-        });
+        )?);
         Ok(())
     }
 
     fn renew(&mut self) -> bool {
-        self.session.take_if(|s| s.pool.late_work_done()).is_some()
+        renew(&mut self.session)
     }
 
     fn new_picture(&mut self, header: &FrameHeader) -> Result<Picture, Error> {
@@ -265,10 +213,7 @@ impl Accelerator for VaAv1 {
         tile_groups: &[TileGroup<'_>],
     ) -> Result<(), Error> {
         let session = self.session()?;
-        let decoding = session
-            .context
-            .as_ref()
-            .ok_or_else(|| Error::Unsupported("decoding without a context".into()))?;
+        let decoding = session.context()?;
         let context = decoding.id;
         let display = &self.display;
         let parameters = picture_parameters(picture, params);

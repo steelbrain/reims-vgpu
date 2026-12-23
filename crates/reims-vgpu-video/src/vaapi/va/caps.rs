@@ -726,14 +726,13 @@ pub(crate) struct Context {
 }
 
 /// What a decoder's context is made of and for, which decides whether a context kept on
-/// Windows is taken back for it ([`Context::new_decoder`]): its config's profile and its
-/// attributes' types and values, in the order given, the format and size of its pool's
-/// surfaces, and the references its decoder is sized by.
+/// Windows is taken back for it ([`Context::new_decoder`]): its config's profile, the format of
+/// its pool's surfaces, which its config's render targets are of too, their depth and size, and
+/// the references its decoder is sized by.
 #[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ContextShape {
     profile: Profile,
-    attribs: Vec<(ffi::VAConfigAttribType, u32)>,
     format: SurfaceFormat,
     bits: u8,
     width: u32,
@@ -819,16 +818,15 @@ impl Context {
         })
     }
 
-    /// A decoder's context, on a config of `profile`, the entrypoint `VLD` and `attribs`, and
-    /// the pool of surfaces of `format`, holding samples of `bits` (`SurfacePool::new_of_depth`),
-    /// `width` by `height`, that its decoder decodes into. The
+    /// A decoder's context, on a config of `profile`, the entrypoint `VLD` and `format`'s
+    /// render targets, and the pool of surfaces of `format`, holding samples of `bits`
+    /// (`SurfacePool::new_of_depth`), `width` by `height`, that its decoder decodes into. The
     /// pool makes no surface until a picture needs one (`SurfacePool::get`), so the context has
     /// no render targets, and a decoder whose every picture is decoded into a target over the
     /// caller's memory makes no surface at all. On Windows the context is kept on drop, with its
     /// config and its pool, while another context lives or a decoder cache's idle epoch holds it
     /// (`Display::cache_decoders`), and taken back, with them, by a decoder of its shape
-    /// (`ContextShape`): the same profile and attributes, the
-    /// same format, depth and size, and the same `references`, the count the picture parameters carry
+    /// (`ContextShape`): the same profile, format, depth and size, and the same `references`, the count the picture parameters carry
     /// that the driver sizes its decoder by (H.264's `num_ref_frames`, HEVC's
     /// `sps_max_dec_pic_buffering_minus1`). So beside a live context a decoder of a shape kept
     /// makes no config, pool or context, and one let go destroys none
@@ -850,7 +848,6 @@ impl Context {
     pub(crate) fn new_decoder(
         display: &Display,
         profile: Profile,
-        attribs: &mut [ffi::VAConfigAttrib],
         (format, bits): (SurfaceFormat, u8),
         (width, height): (u32, u32),
         references: u32,
@@ -858,7 +855,6 @@ impl Context {
         #[cfg(windows)]
         let shape = ContextShape {
             profile,
-            attribs: attribs.iter().map(|a| (a.type_, a.value)).collect(),
             format,
             bits,
             width,
@@ -879,7 +875,11 @@ impl Context {
         }
         #[cfg(unix)]
         let _ = references;
-        let config = Config::new(display, profile, Entrypoint::VLD, attribs)?;
+        let mut attribs = [ffi::VAConfigAttrib {
+            type_: ffi::VAConfigAttribRTFormat,
+            value: format.rt_format(),
+        }];
+        let config = Config::new(display, profile, Entrypoint::VLD, &mut attribs)?;
         let pool =
             SurfacePool::new_of_depth(display, format, bits, width, height, made_with_context())?;
         let mut targets = pool.ids();

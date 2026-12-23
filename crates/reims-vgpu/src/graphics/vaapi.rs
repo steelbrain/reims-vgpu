@@ -162,8 +162,8 @@ use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::vaapi::{AV1_PROFILE0, Av1Decoder, av1_decodes_ten_bit, av1_limits};
 use reims_vgpu_video::vaapi::{
     Capabilities, ConfigCapabilities, Display, EncoderSupport, Entrypoint, Frame, GuestWrites,
-    H264_MAX_MACROBLOCKS, H264Decoder, HevcDecoder, ImportWrites, PlaneRows, Profile, Target,
-    TargetCodec, TargetFor, VideoEncoder, Vp9Decoder, encoder_support,
+    H264_MAX_MACROBLOCKS, H264Decoder, HevcDecoder, ImportWrites, PlaneRows, Profile, SPARE_FRAMES,
+    Target, TargetCodec, TargetFor, VideoEncoder, Vp9Decoder, encoder_support,
 };
 use reims_vgpu_video::vaapi::{
     Fourcc, SurfaceCapabilities, range_extensions_decoders, rt_format_names, vp9_decoder,
@@ -1712,12 +1712,7 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
     /// A picture holds its decode surface until it lands, and the decoder's pool keeps its spare
     /// surfaces for the frames its caller holds.
     fn most_unlanded(&self) -> usize {
-        match self.codec {
-            Codec::H264(_) => H264Decoder::SPARE_FRAMES,
-            Codec::Hevc(_) => HevcDecoder::SPARE_FRAMES,
-            Codec::Av1(_) => Av1Decoder::SPARE_FRAMES,
-            Codec::Vp9(_) => Vp9Decoder::SPARE_FRAMES,
-        }
+        SPARE_FRAMES
     }
 
     fn last_picture(&self) -> Option<PictureStart> {

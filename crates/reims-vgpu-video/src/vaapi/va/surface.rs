@@ -446,27 +446,23 @@ impl SurfacePool {
     }
 }
 
-/// Destroys `context`, which the surfaces of `pools` are decoded on, as its
-/// decoder lets it go: now, or where one of the pools is stalled, once the
-/// GPU is done with each of their surfaces (module docs).
-pub(crate) fn end_context<'a>(
-    context: Option<Context>,
-    pools: impl IntoIterator<Item = &'a SurfacePool>,
-) {
+/// Destroys `context`, which the surfaces of `pool` are decoded on, as its
+/// decoder lets it go: now, or where the pool is stalled, once the GPU is
+/// done with each of its surfaces (module docs).
+pub(crate) fn end_context(context: Option<Context>, pool: &SurfacePool) {
     let Some(context) = context else {
         return;
     };
-    let pools: Vec<Arc<PoolInner>> = pools.into_iter().map(|p| Arc::clone(&p.inner)).collect();
-    let Some(stalled) = pools.iter().find(|pool| pool.stalled.get().is_some()) else {
+    let pool = &pool.inner;
+    if pool.stalled.get().is_none() {
         return drop(context);
-    };
-    let display = stalled.display.clone_ref();
+    }
     let kept = Kept {
         _context: Some(context),
-        pools,
+        pools: vec![Arc::clone(pool)],
         delay: Delay::none(),
     };
-    wait::keep_work(&display, "a stalled decoder's context", Box::new(kept));
+    wait::keep_work(&pool.display, "a stalled decoder's context", Box::new(kept));
 }
 
 /// What makes a surface the probe's way, for tests: one surface of a format and size.

@@ -45,6 +45,7 @@ mod lifecycle;
 mod readback;
 #[cfg(windows)]
 mod removed;
+mod session;
 #[cfg(test)]
 #[cfg(unix)]
 mod spin;
@@ -88,6 +89,7 @@ pub use libva::LoadError;
 pub use readback::{ReadbackTimes, ReadbackWay, read_back_by};
 #[cfg(windows)]
 pub use removed::removed_reasons;
+pub use session::SPARE_FRAMES;
 pub use target::{Target, TargetFor, TargetFormat, TargetPlane, TargetShape, TargetTiling};
 pub use target_check::{ALIGNMENT as TARGET_ALIGNMENT, TargetChecks, TargetCodec};
 pub use vp9::{Vp9Decoder, vp9_decoder};

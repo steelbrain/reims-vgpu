@@ -14,23 +14,21 @@
 //! each slice's parameter buffer, as ffmpeg sends them for those profiles.
 
 use super::buffer::{Buffer, render_decode};
-use super::caps::{Context, Entrypoint, Fourcc, Profile};
+use super::caps::{Entrypoint, Fourcc, Profile};
 use super::display::{Display, Error};
 use super::ffi;
-use super::frame::Frame;
-use super::surface::{Rect, Surface, SurfaceFormat, SurfacePool, end_context};
+use super::session::{Largest, Session, reordering_decoder, renew};
+use super::surface::{Surface, SurfaceFormat};
 use super::target::TargetFor;
-use super::wait::{self, Deadline};
+use crate::codec::PictureRole;
 use crate::codec::hevc::{
-    self, Accelerator, Decoder, NalFormat, Output, OutputOrder, PictureParams, RpsMembership,
-    SliceParams,
+    self, Accelerator, Decoder, NalFormat, PictureParams, RpsMembership, SliceParams,
     hvcc::DecoderConfiguration,
     nal::{NalUnit, is_idr, is_irap, nal_type},
     pps::Pps,
     slice::SliceType,
     sps::Sps,
 };
-use crate::codec::{PictureRole, PictureStart};
 
 /// An entry of `RefPicList[][]` that names no picture (va_dec_hevc.h).
 const NO_REFERENCE: u8 = 0xff;
@@ -56,12 +54,6 @@ pub struct HevcDecoder {
 }
 
 impl HevcDecoder {
-    /// The frames a caller is to hold at once, beyond those the decoder holds itself. The
-    /// decoder's pool makes a surface for a picture as it needs one, whether the DPB, the
-    /// caller or the picture being decoded holds it, up to a bound past which a decode finds no
-    /// free surface (`Error::OutOfSurfaces`).
-    pub const SPARE_FRAMES: usize = 2;
-
     /// A decoder for samples described by an `hvcC` record (ISO/IEC
     /// 14496-15, 8.3.3.1), whose parameter sets it takes. The record's
     /// first SPS is checked against what the decoder and the driver take,
@@ -93,77 +85,15 @@ impl HevcDecoder {
 
     /// Has a range extensions stream decoded ([`range_extensions_decoders`]),
     /// whose packed frames the caller reads back with
-    /// [`super::ReadBack::copy_packed_into`] ([`Frame::is_packed`]), and the
+    /// [`super::ReadBack::copy_packed_into`] ([`super::Frame::is_packed`]), and the
     /// rest with [`super::ReadBack::copy_into`]; without it, a range
     /// extensions stream is refused when its SPS is taken.
     pub fn lands_range_extensions(&mut self) {
         self.inner.accelerator_mut().range_extensions = true;
     }
-
-    /// Chooses decode order (the default) or display order.
-    pub fn set_output_order(&mut self, order: OutputOrder) {
-        self.inner.set_output_order(order);
-    }
-
-    /// Decodes one access unit, tagged `id`, and returns the frames that
-    /// come out (see [`crate::codec::hevc::Decoder::decode`]). The decode may
-    /// still be running on the GPU: a frame's readback waits for it.
-    pub fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Frame>, Error> {
-        self.decode_into(sample, id, None)
-    }
-
-    /// [`Self::decode`], the access unit's picture decoded into the target `target_for` gives
-    /// where it gives one of the picture's shape (`super::target`): that picture's frame is then
-    /// in the target ([`Frame::is_in_target`]). A frame of another access unit, or one whose
-    /// target was not given or not taken, is in a surface of the decoder's own.
-    pub fn decode_into(
-        &mut self,
-        sample: &[u8],
-        id: u64,
-        target_for: Option<TargetFor>,
-    ) -> Result<Vec<Frame>, Error> {
-        // One deadline for the call's driver calls and its frames' read
-        // backs (`super::wait`).
-        let deadline = Deadline::default();
-        self.inner.accelerator_mut().target_for = target_for;
-        let outputs = wait::by(&deadline, || self.inner.decode(sample, id));
-        // A target not asked for (an access unit of no picture) is let go of here.
-        self.inner.accelerator_mut().target_for = None;
-        Ok(outputs?
-            .into_iter()
-            .map(|output| frame_from_output(output, &deadline))
-            .collect())
-    }
-
-    /// The picture the last access unit started, whether it decoded or not
-    /// (see [`crate::codec::hevc::Decoder::last_picture`]).
-    pub fn last_picture(&self) -> Option<PictureStart> {
-        self.inner.last_picture()
-    }
-
-    /// Emits the frames still waiting for display order. References are
-    /// kept, so decoding can go on.
-    pub fn flush(&mut self) -> Result<Vec<Frame>, Error> {
-        let deadline = Deadline::default();
-        let outputs = wait::by(&deadline, || self.inner.flush());
-        Ok(outputs
-            .into_iter()
-            .map(|output| frame_from_output(output, &deadline))
-            .collect())
-    }
-
-    /// The VA profile the decoder runs, once it has started a picture.
-    pub fn profile(&self) -> Option<Profile> {
-        self.inner.accelerator().session.as_ref().map(|s| s.profile)
-    }
-
-    /// How many surfaces of its own the decoder's session made, once it has started a picture.
-    #[cfg(test)]
-    pub(super) fn surfaces_made(&self) -> Option<usize> {
-        let session = self.inner.accelerator().session.as_ref()?;
-        Some(session.pool.made())
-    }
 }
+
+reordering_decoder!(HevcDecoder, hevc);
 
 // Decoders move between threads: libva is thread-safe (va.h,
 // "Multithreading Guide"), and each decoder is used by one thread at a
@@ -172,27 +102,6 @@ const _: fn() = || {
     fn send<T: Send>() {}
     send::<HevcDecoder>();
 };
-
-/// The frame VA-API decoded for one of the decoder's outputs.
-fn frame_from_output(output: Output<Surface>, deadline: &Deadline) -> Frame {
-    let (x, y, width, height) = output.crop;
-    Frame {
-        surface: output.picture,
-        id: output.id,
-        poc: output.poc,
-        idr: output.idr,
-        reference: output.reference,
-        rect: Rect {
-            x,
-            y,
-            width,
-            height,
-        },
-        coded_size: output.coded_size,
-        full_range: output.full_range,
-        deadline: deadline.clone(),
-    }
-}
 
 /// The VA-API half of the decoder.
 struct VaHevc {
@@ -203,23 +112,6 @@ struct VaHevc {
     /// Whether the caller lands the range extensions' pictures
     /// ([`HevcDecoder::lands_range_extensions`]).
     range_extensions: bool,
-}
-
-/// What one SPS's pictures are decoded with.
-struct Session {
-    profile: Profile,
-    /// Destroyed first, before the surfaces it renders into: it holds
-    /// its config.
-    context: Option<Context>,
-    pool: SurfacePool,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // The context goes first. The pool may outlive it: frames the
-        // caller holds keep their surfaces.
-        end_context(self.context.take(), [&self.pool]);
-    }
 }
 
 impl VaHevc {
@@ -374,37 +266,12 @@ fn select_profile(
         _ => formats.iter().copied().find(listed).unwrap_or(formats[0]),
     };
     let name = profile.name().unwrap_or("HEVC");
-    if !display.supports(profile, Entrypoint::VLD) {
-        return Err(Error::Unsupported(format!(
-            "{name}: the driver has no decoder"
-        )));
-    }
-    let limits = display.config_attributes(
-        profile,
-        Entrypoint::VLD,
-        &[
-            ffi::VAConfigAttribRTFormat,
-            ffi::VAConfigAttribMaxPictureWidth,
-            ffi::VAConfigAttribMaxPictureHeight,
-        ],
-    )?;
-    if limits[0].is_some_and(|f| f & format.rt_format() == 0) {
-        return Err(Error::Unsupported(format!(
-            "{name}: no {} render targets",
-            format.name()
-        )));
-    }
-    let (width, height) = (
+    let largest = Largest::of(display, profile, name, format)?;
+    let size = (
         sps.pic_width_in_luma_samples,
         sps.pic_height_in_luma_samples,
     );
-    if limits[1].is_some_and(|max| width > max) || limits[2].is_some_and(|max| height > max) {
-        return Err(Error::Unsupported(format!(
-            "{name} at {width}x{height}: the driver's maximum is {}x{}",
-            limits[1].unwrap_or(0),
-            limits[2].unwrap_or(0)
-        )));
-    }
+    largest.takes(name, size)?;
     Ok((profile, format))
 }
 
@@ -420,45 +287,27 @@ impl Accelerator for VaHevc {
             sps.pic_width_in_luma_samples,
             sps.pic_height_in_luma_samples,
         );
-        let mut attribs = [ffi::VAConfigAttrib {
-            type_: ffi::VAConfigAttribRTFormat,
-            value: format.rt_format(),
-        }];
         // The DPB the driver sizes the decoder by: `sps_max_dec_pic_buffering_minus1`.
         let references = u32::from(sps.highest_ordering().max_dec_pic_buffering_minus1);
-        let (context, pool) = Context::new_decoder(
+        self.session = Some(Session::new(
             &self.display,
             profile,
-            &mut attribs,
             (format, bits),
             (width, height),
             references,
-        )?;
-        self.session = Some(Session {
-            profile,
-            context: Some(context),
-            pool,
-        });
+        )?);
         Ok(())
     }
 
     fn renew(&mut self) -> bool {
-        self.session.take_if(|s| s.pool.late_work_done()).is_some()
+        renew(&mut self.session)
     }
 
     /// The decode's target where it was handed one of the picture's shape for a picture of
     /// `role`, else a surface of the pool.
     fn new_picture(&mut self, role: PictureRole) -> Result<Surface, Error> {
         let target_for = self.target_for.take();
-        let pool = &self.session()?.pool;
-        let lent = target_for
-            .zip(pool.shape())
-            .and_then(|(target_for, shape)| target_for(shape, role))
-            .and_then(|target| pool.lend_target(target));
-        match lent {
-            Some(surface) => Ok(surface),
-            None => pool.get(),
-        }
+        self.session()?.picture(target_for, role)
     }
 
     fn decode_picture(
@@ -468,10 +317,7 @@ impl Accelerator for VaHevc {
         slices: &[SliceParams<'_>],
     ) -> Result<(), Error> {
         let session = self.session()?;
-        let decoding = session
-            .context
-            .as_ref()
-            .ok_or_else(|| Error::Unsupported("decoding without a context".into()))?;
+        let decoding = session.context()?;
         let context = decoding.id;
         let display = &self.display;
         // The range extensions' profiles take the extension structures

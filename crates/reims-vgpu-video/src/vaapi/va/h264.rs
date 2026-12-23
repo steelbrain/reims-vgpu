@@ -3,18 +3,18 @@
 //! and decodes into a pool of NV12 surfaces.
 
 use super::buffer::{Buffer, render_decode};
-use super::caps::{Context, Entrypoint, Profile};
+use super::caps::{Entrypoint, Profile};
 use super::display::{Display, Error};
 use super::ffi;
 use super::frame::Frame;
-use super::surface::{Rect, Surface, SurfaceFormat, SurfacePool, end_context};
+use super::session::{Largest, Session, reordering_decoder, renew};
+use super::surface::{Surface, SurfaceFormat};
 use super::target::TargetFor;
-use super::wait::{self, Deadline};
+use crate::codec::PictureRole;
 use crate::codec::h264::{
-    self, Accelerator, Decoder, NalFormat, Output, OutputOrder, PictureParams, ReferenceFrame,
-    SliceParams, slice::SliceType, sps::Sps,
+    self, Accelerator, Decoder, NalFormat, PictureParams, ReferenceFrame, SliceParams,
+    slice::SliceType, sps::Sps,
 };
-use crate::codec::{PictureRole, PictureStart};
 
 /// The most macroblocks of an H.264 picture the decoder takes: iHD and
 /// radeonsi answer 4096x4096 as their largest H.264 decode, yet decode
@@ -33,12 +33,6 @@ pub struct H264Decoder {
 }
 
 impl H264Decoder {
-    /// The frames a caller is to hold at once, beyond those the decoder holds itself. The
-    /// decoder's pool makes a surface for a picture as it needs one, whether the DPB, the
-    /// caller or the picture being decoded holds it, up to a bound past which a decode finds no
-    /// free surface (`Error::OutOfSurfaces`).
-    pub const SPARE_FRAMES: usize = 2;
-
     /// A decoder for samples described by an `avcC` record (ISO/IEC
     /// 14496-15, 5.3.3.1), whose parameter sets it takes. The record's
     /// first SPS is checked against what the decoder and the driver take,
@@ -61,77 +55,15 @@ impl H264Decoder {
         }
     }
 
-    /// Chooses decode order (the default) or display order.
-    pub fn set_output_order(&mut self, order: OutputOrder) {
-        self.inner.set_output_order(order);
-    }
-
-    /// Decodes one access unit, tagged `id`, and returns the frames that
-    /// come out (see [`crate::codec::h264::Decoder::decode`]). The decode may
-    /// still be running on the GPU: a frame's readback waits for it.
-    pub fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Frame>, Error> {
-        self.decode_into(sample, id, None)
-    }
-
-    /// [`Self::decode`], the access unit's picture decoded into the target `target_for` gives
-    /// where it gives one of the picture's shape (`super::target`): that picture's frame is then
-    /// in the target ([`Frame::is_in_target`]). A frame of another access unit, or one whose
-    /// target was not given or not taken, is in a surface of the decoder's own.
-    pub fn decode_into(
-        &mut self,
-        sample: &[u8],
-        id: u64,
-        target_for: Option<TargetFor>,
-    ) -> Result<Vec<Frame>, Error> {
-        // One deadline for the call's driver calls and its frames' read
-        // backs (`super::wait`).
-        let deadline = Deadline::default();
-        self.inner.accelerator_mut().target_for = target_for;
-        let outputs = wait::by(&deadline, || self.inner.decode(sample, id));
-        // A target not asked for (an access unit of no picture) is let go of here.
-        self.inner.accelerator_mut().target_for = None;
-        Ok(outputs?
-            .into_iter()
-            .map(|output| frame_from_output(output, &deadline))
-            .collect())
-    }
-
-    /// The picture the last access unit started, whether it decoded or not
-    /// (see [`crate::codec::h264::Decoder::last_picture`]).
-    pub fn last_picture(&self) -> Option<PictureStart> {
-        self.inner.last_picture()
-    }
-
-    /// Emits the frames still waiting for display order. References are
-    /// kept, so decoding can go on.
-    pub fn flush(&mut self) -> Result<Vec<Frame>, Error> {
-        let deadline = Deadline::default();
-        let outputs = wait::by(&deadline, || self.inner.flush());
-        Ok(outputs
-            .into_iter()
-            .map(|output| frame_from_output(output, &deadline))
-            .collect())
-    }
-
-    /// The VA profile the decoder runs, once it has started a picture.
-    pub fn profile(&self) -> Option<Profile> {
-        self.inner.accelerator().session.as_ref().map(|s| s.profile)
-    }
-
-    /// How many surfaces of its own the decoder's session made, once it has started a picture.
-    #[cfg(test)]
-    pub(super) fn surfaces_made(&self) -> Option<usize> {
-        let session = self.inner.accelerator().session.as_ref()?;
-        Some(session.pool.made())
-    }
-
     /// The VA context the decoder's session decodes on, once it has started a picture.
     #[cfg(test)]
     pub(super) fn context_id(&self) -> Option<ffi::VAContextID> {
         let session = self.inner.accelerator().session.as_ref()?;
-        session.context.as_ref().map(|context| context.id)
+        session.context().ok().map(|context| context.id)
     }
 }
+
+reordering_decoder!(H264Decoder, h264);
 
 #[cfg(test)]
 mod tests;
@@ -149,50 +81,12 @@ const _: fn() = || {
     sync::<Display>();
 };
 
-/// The frame VA-API decoded for one of the decoder's outputs.
-fn frame_from_output(output: Output<Surface>, deadline: &Deadline) -> Frame {
-    let (x, y, width, height) = output.crop;
-    Frame {
-        surface: output.picture,
-        id: output.id,
-        poc: output.poc,
-        idr: output.idr,
-        reference: output.reference,
-        rect: Rect {
-            x,
-            y,
-            width,
-            height,
-        },
-        coded_size: output.coded_size,
-        full_range: output.full_range,
-        deadline: deadline.clone(),
-    }
-}
-
 /// The VA-API half of the decoder.
 struct VaH264 {
     display: Display,
     session: Option<Session>,
     /// What gives the decode in hand its picture's target, taken as the picture is made.
     target_for: Option<TargetFor>,
-}
-
-/// What one SPS's frames are decoded with.
-struct Session {
-    profile: Profile,
-    /// Destroyed first, before the surfaces it renders into: it holds
-    /// its config.
-    context: Option<Context>,
-    pool: SurfacePool,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // The context goes first. The pool may outlive it: frames the
-        // caller holds keep their surfaces.
-        end_context(self.context.take(), [&self.pool]);
-    }
 }
 
 impl VaH264 {
@@ -255,14 +149,11 @@ fn select_profile(display: &Display, sps: &Sps) -> Result<Profile, Error> {
         if limits[0].is_some_and(|f| f & ffi::VA_RT_FORMAT_YUV420 == 0) {
             continue;
         }
-        if limits[1].is_some_and(|max| width > max) || limits[2].is_some_and(|max| height > max) {
-            return Err(Error::Unsupported(format!(
-                "H.264 at {width}x{height}: the driver's maximum is {}x{}",
-                limits[1].unwrap_or(0),
-                limits[2].unwrap_or(0)
-            )));
-        }
-        return Ok(profile);
+        let largest = Largest {
+            width: limits[1],
+            height: limits[2],
+        };
+        return largest.takes("H.264", (width, height)).map(|()| profile);
     }
     Err(Error::Unsupported(format!(
         "H.264 profile_idc {} (no VA profile of {:?})",
@@ -282,45 +173,27 @@ impl Accelerator for VaH264 {
         self.session = None;
         let profile = select_profile(&self.display, sps)?;
         let (width, height) = (sps.coded_width(), sps.coded_height());
-        let mut attribs = [ffi::VAConfigAttrib {
-            type_: ffi::VAConfigAttribRTFormat,
-            value: ffi::VA_RT_FORMAT_YUV420,
-        }];
         // The DPB the driver sizes the decoder by: the pictures' `num_ref_frames`.
         let references = u32::from(sps.max_num_ref_frames);
-        let (context, pool) = Context::new_decoder(
+        self.session = Some(Session::new(
             &self.display,
             profile,
-            &mut attribs,
             (SurfaceFormat::Nv12, 8),
             (width, height),
             references,
-        )?;
-        self.session = Some(Session {
-            profile,
-            context: Some(context),
-            pool,
-        });
+        )?);
         Ok(())
     }
 
     fn renew(&mut self) -> bool {
-        self.session.take_if(|s| s.pool.late_work_done()).is_some()
+        renew(&mut self.session)
     }
 
     /// The decode's target where it was handed one of the picture's shape for a picture of
     /// `role`, else a surface of the pool.
     fn new_picture(&mut self, role: PictureRole) -> Result<Surface, Error> {
         let target_for = self.target_for.take();
-        let pool = &self.session()?.pool;
-        let lent = target_for
-            .zip(pool.shape())
-            .and_then(|(target_for, shape)| target_for(shape, role))
-            .and_then(|target| pool.lend_target(target));
-        match lent {
-            Some(surface) => Ok(surface),
-            None => pool.get(),
-        }
+        self.session()?.picture(target_for, role)
     }
 
     /// A copy of `from` in a new surface of the pool: a stand-in for a
@@ -338,10 +211,7 @@ impl Accelerator for VaH264 {
         slices: &[SliceParams<'_, Surface>],
     ) -> Result<(), Error> {
         let session = self.session()?;
-        let decoding = session
-            .context
-            .as_ref()
-            .ok_or_else(|| Error::Unsupported("decoding without a context".into()))?;
+        let decoding = session.context()?;
         let context = decoding.id;
         let display = &self.display;
         let picture_buffer = Buffer::with_value(

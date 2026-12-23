@@ -57,7 +57,6 @@ mod tests {
         let (context, pool) = Context::new_decoder(
             &display,
             Profile::H264_HIGH,
-            &mut [],
             (SurfaceFormat::Nv12, 8),
             (128, 128),
             1,

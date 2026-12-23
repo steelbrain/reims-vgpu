@@ -40,7 +40,7 @@ pub use va::removed_reasons;
 #[cfg(windows)]
 pub use va::{DrawError, PlaneDraw, PlaneTargets, Waited, WaitedOn};
 
-pub use va::{Vp9Decoder, vp9_decoder};
+pub use va::{SPARE_FRAMES, Vp9Decoder, vp9_decoder};
 
 pub use va::{
     TARGET_ALIGNMENT, Target, TargetChecks, TargetCodec, TargetFor, TargetFormat, TargetPlane,
