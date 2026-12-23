@@ -23492,7 +23492,11 @@ pub(super) mod tests {
             complete_round(&r, cb);
             k += 1;
         }
-        assert_eq!(k, 4, "a command buffer a round, a round a KiB of the cache");
+        assert_eq!(
+            k as u64,
+            page / 1024,
+            "a command buffer a round, a round a KiB of the cache, which is a page of the host's"
+        );
         assert!(done.load(Ordering::SeqCst));
         let after = ram_bytes(&r, 1, page, None);
         for (at, (&now, &was)) in after.iter().zip(&before).enumerate() {
