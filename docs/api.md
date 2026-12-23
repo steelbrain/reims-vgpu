@@ -359,14 +359,16 @@ server, no window opens either, and the process writes
 there, its KMS/DRM driver, would open a window that stays empty. On Linux and Windows, where SDL's own
 start of its video fails, no window opens, and the process writes
 `reims-vgpu: no window: SDL's video did not start, so no window opens: <SDL's error>` once; no
-window's line follows that it has not opened. Where the GPU does not present to the compositor's window,
-each no-window line ends with `; the desktop is drawn on DRM node <major>:<minor>`, the GPU the
-compositor composites on as its dma-buf feedback names it, which can show a window there.
-Where the GPU presents to the compositor, SDL picks the window system as it does on its own
-(Wayland, or XWayland where the compositor has no fifo-v1); where it does not, the windows open
-through X11. These lines are written whatever `REIMS_VGPU_LOG` says. reims-ctl's start reads
-them from QEMU's log, and says a VM's window is open only after the first; while the VM runs on,
-its `show` and its pane say that the window stopped, and how to shut the VM down.
+window's line follows that it has not opened. On Linux, where the Wayland compositor ends under the
+windows, the VM runs on without them, and the process writes `reims-vgpu: no window: the desktop
+this VM's window was on has ended; ...` once. Where the GPU does not present to the compositor's
+window, each no-window line ends with `; the desktop is drawn on DRM node <major>:<minor>`, the GPU
+the compositor composites on as its dma-buf feedback names it, which can show a window there. Where
+the GPU presents to the compositor, SDL picks the window system as it does on its own (Wayland, or
+XWayland where the compositor has no fifo-v1); where it does not, the windows open through X11.
+These lines are written whatever `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's
+log, and says a VM's window is open only after the first; while the VM runs on, its `show` and its
+pane say that the window stopped, and how to shut the VM down.
 
 ### The guest drivers' lines
 

@@ -1514,6 +1514,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_lost_device_s_swapchain_makes_no_vulkan_call_but_its_end_s_destroys_on_vulkan`,
   `test: reims-vgpu::graphics::rt_window::on_vulkan_a_lost_device_s_sink_asks_for_no_surface`,
   `manual` (a boot whose rt device is lost: a UHD 630 under Windows)
+- A Wayland compositor that ends under the VM (a crash, or a logout that keeps
+  the VM) takes the window with it, and none comes back until the VM is
+  started again. The VM runs on, every key and button held goes up, the
+  library's UI thread waits at no cost, and QEMU's stderr gets one line,
+  `reims-vgpu: no window: the desktop this VM's window was on has ended`.
+  `test: native::sdl_thread::ui::once_the_desktop_ended_the_ui_thread_waits_for_work_not_in_sdl`,
+  `manual` (sway killed under a VM)
 
 Not on Linux: a menu bar, Dock icon or ⌘Tab entry (the compositor's task
 bar shows the window, as `reims-vgpu`), the camera-housing fit, and, on X11,

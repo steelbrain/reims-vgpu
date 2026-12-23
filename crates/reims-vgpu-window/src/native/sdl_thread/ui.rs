@@ -23,9 +23,19 @@
 //! asked during a handover, so no look waits for one behind the work posted. Otherwise a change
 //! is taken within a second, or before the next work posted (a window's opening among it).
 //! Nothing that ends the process or opens a window comes as an SDL event: SDL's signal handlers
-//! are off and its last window's close sends no quit (the settings below), the thread handles no
-//! quit event, a window opens through work posted, and the process ends through the host's exit,
-//! which this wait holds no step of (the exit gate, below).
+//! are off and its last window's close sends no quit (the settings below), a quit event says
+//! something else (below), a window opens through work posted, and the process ends through the
+//! host's exit, which this wait holds no step of (the exit gate, below).
+//!
+//! **The desktop's end.** Where the Wayland compositor ends under the windows (it crashed, or the
+//! person logged out with the VM kept), SDL sends one quit event, the only one it sends here on
+//! Linux, once it could not connect again (`Wayland_HandleDisplayDisconnected`). From then on its
+//! wait answers at once, as the connection's error reads as an event, and looks again until its
+//! time is up (`Wayland_WaitEventTimeout`, `SDL_WaitEventTimeoutNS`; all read from SDL 3.4.22's
+//! code), which took a whole core for the rest of the VM's life. So the thread waits in SDL no
+//! more, but for work posted, as with no window ([`desktop_ended`]): the VM runs on with no window,
+//! the input lets every key and button go, and the host is told (`crate::told`). An X server's end
+//! ends the process instead, inside Xlib.
 //!
 //! **SDL's settings**, before its video starts: no signal handlers of its own (the host's stay
 //! the host's), the screen saver allowed (the windows keep the host from sleeping no more than
@@ -192,6 +202,8 @@ static SCREENS_TAKEN: Condvar = Condvar::new();
 thread_local! {
     /// Whether this thread is the UI thread.
     static ON_UI: Cell<bool> = const { Cell::new(false) };
+    /// Whether the desktop the windows were on has ended, on the UI thread ([`desktop_ended`]).
+    static DESKTOP_ENDED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether the caller runs on the UI thread.
@@ -319,6 +331,11 @@ const PRESENTS_TO_NEITHER: &str = "this GPU cannot show a window on this desktop
 const NO_WINDOW_SYSTEM: &str = "there is no desktop here to show a window on: neither a Wayland \
                                 compositor nor an X server";
 
+/// What the host is told where the Wayland compositor ended under the windows.
+#[cfg(target_os = "linux")]
+const DESKTOP_GONE: &str =
+    "the desktop this VM's window was on has ended; the VM runs on with none";
+
 /// What the host is told where SDL's video does not start, before SDL's error.
 const NO_VIDEO: &str = "SDL's video did not start, so no window opens: ";
 
@@ -439,7 +456,7 @@ fn serve(started: bool) {
     QUEUE.lock().phase = Phase::Running;
     loop {
         run_jobs();
-        if has_window() {
+        if has_window() && !DESKTOP_ENDED.get() {
             wait_in_sdl();
         } else {
             wait_for_work();
@@ -605,6 +622,11 @@ fn dispatch(event: &SDL_Event) {
     if kind == WAKE.load(Ordering::Relaxed) {
         return;
     }
+    #[cfg(target_os = "linux")]
+    if kind == SDL_EVENT_QUIT.0 {
+        desktop_ended();
+        return;
+    }
     let display = SDL_EVENT_DISPLAY_FIRST.0..=SDL_EVENT_DISPLAY_LAST.0;
     if display.contains(&kind) {
         snapshot_screens();
@@ -612,6 +634,18 @@ fn dispatch(event: &SDL_Event) {
         return;
     }
     crate::sdl::shell::event(event);
+}
+
+/// SDL's quit event on Linux: the desktop the windows were on has ended (the module doc, "The
+/// desktop's end"). The host is told once.
+#[cfg(target_os = "linux")]
+fn desktop_ended() {
+    if DESKTOP_ENDED.replace(true) {
+        return;
+    }
+    log::warn!(target: "reims_vgpu_window", "{DESKTOP_GONE}");
+    crate::sdl::shell::keyboard_taken();
+    told::none(DESKTOP_GONE);
 }
 
 /// Takes a snapshot of the host's screens (the module doc).
@@ -1124,6 +1158,92 @@ mod tests {
             event < 100_000,
             "a display event taken {event} us after its push: {stderr}"
         );
+    }
+
+    /// Once the desktop ended under an open window, which SDL says by a quit event, the UI thread
+    /// waits in SDL no more, whose wait would spin on the dead connection: here, on the offscreen
+    /// driver, it looks for events every millisecond instead. The host is told once, the window's
+    /// keys go up, and work posted still runs. In a child, as SDL's video is the process's
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn once_the_desktop_ended_the_ui_thread_waits_for_work_not_in_sdl() {
+        use crate::handle::{Window, title};
+        use crate::sdl::shell;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            once_the_desktop_ended_the_ui_thread_waits_for_work_not_in_sdl";
+        const CHILD: &str = "RVG_UI_DESKTOP_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let config = crate::WindowConfig {
+                callbacks: crate::WindowCallbacks {
+                    key: Some(Arc::new(|usage, down| {
+                        say(&format!("key {usage:#x} {down}"))
+                    })),
+                    ..crate::WindowCallbacks::default()
+                },
+                ..crate::WindowConfig::default()
+            };
+            let window = Window::new(config, 0, title(0));
+            let opening = Arc::clone(&window);
+            let sdl_id = on_ui(move || {
+                // Made with no Vulkan surface: nothing is drawn.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                // SAFETY: the window SDL just made, on this thread.
+                let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
+                shell::keep(&opening, false, opened);
+                sdl_id
+            });
+            // SAFETY: all-zero events are valid ones to fill; SDL copies them into its queue, from
+            // any thread.
+            unsafe {
+                let mut event: SDL_Event = std::mem::zeroed();
+                event.window.r#type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+                event.window.windowID = sdl_id;
+                SDL_PushEvent(&mut event);
+                let mut event: SDL_Event = std::mem::zeroed();
+                event.key.r#type = SDL_EVENT_KEY_DOWN;
+                event.key.windowID = sdl_id;
+                event.key.scancode = SDL_SCANCODE_A;
+                event.key.down = true;
+                SDL_PushEvent(&mut event);
+            }
+            let waits = |what: &str| {
+                std::thread::sleep(Duration::from_millis(100));
+                let before = voluntary_switches(OFFSCREEN_UI);
+                std::thread::sleep(Duration::from_millis(500));
+                let waits = voluntary_switches(OFFSCREEN_UI) - before;
+                say(&format!("{what}, waits in 500 ms: {waits}"));
+            };
+            waits("a window");
+            for _ in 0..2 {
+                // SAFETY: as above.
+                unsafe {
+                    let mut event: SDL_Event = std::mem::zeroed();
+                    event.r#type = SDL_EVENT_QUIT.0;
+                    SDL_PushEvent(&mut event);
+                }
+            }
+            waits("the desktop ended");
+            on_ui(|| say("a job ran after it"));
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        let (before, after) = (
+            figure(&stderr, "a window, waits in 500 ms: "),
+            figure(&stderr, "the desktop ended, waits in 500 ms: "),
+        );
+        say(&format!("waits in 500 ms: {before}, then {after}"));
+        assert!(before > 100, "SDL's own wait: {stderr}");
+        assert!(after < 20, "{after} waits in 500 ms: {stderr}");
+        assert_eq!(stderr.matches(told::NONE).count(), 1, "{stderr}");
+        assert!(stderr.contains(DESKTOP_GONE), "{stderr}");
+        let line = |what: &str| stderr.lines().position(|l| l == what);
+        assert!(line("key 0x4 true").is_some(), "{stderr}");
+        assert!(line("key 0x4 false") > line("key 0x4 true"), "{stderr}");
+        assert!(line("a job ran after it").is_some(), "{stderr}");
     }
 
     /// With no window open, a look at the host's screens off the UI thread has the thread hand

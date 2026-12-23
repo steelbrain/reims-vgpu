@@ -12,7 +12,8 @@
 //!   opened;
 //! - [`NONE`], once a process, where no window opens at all because the GPU presents to no
 //!   window system of the host's session, or the session has none (`crate::winsys`), or SDL's
-//!   video did not start, with SDL's error (`crate::native`'s UI thread). No opening is under way
+//!   video did not start, with SDL's error, or, later, where the Wayland compositor ended under the
+//!   windows (`crate::native`'s UI thread). No opening is under way
 //!   then, so no window's line says later that its opening has not returned.
 //!
 //! - [`STOPPED`], once a window, where it showed frames and draws no more: its GPU's device was lost,
