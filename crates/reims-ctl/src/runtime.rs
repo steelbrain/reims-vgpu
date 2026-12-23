@@ -7196,6 +7196,20 @@ mod tests {
         fn commands(&self) -> Vec<String> {
             self.asked.lock().unwrap().clone()
         }
+
+        /// Sets QEMU's state to `status` once a stop has sent the guest its first keys: a stop
+        /// that found the guest running, however slow the host.
+        fn stands_once_asked(&self, status: &'static str) -> std::thread::JoinHandle<()> {
+            let (now, asked) = (self.status.clone(), self.asked.clone());
+            std::thread::spawn(move || {
+                let end = Instant::now() + Duration::from_secs(60);
+                while !asked.lock().unwrap().iter().any(|c| c == "send-key") {
+                    assert!(Instant::now() < end, "the stop sent no keys");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                *now.lock().unwrap() = status;
+            })
+        }
     }
 
     impl Drop for FakeQemu {
@@ -7797,11 +7811,7 @@ mod tests {
         assert!(pid(&f.vm).is_some(), "the VM is not powered off");
 
         let f = FakeQemu::new("pausesnolimit", "running", false);
-        let status = f.status.clone();
-        let pauses = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            *status.lock().unwrap() = "io-error";
-        });
+        let pauses = f.stands_once_asked("io-error");
         let paused = bounded(&f.vm);
         pauses.join().unwrap();
         assert_eq!(paused, Err(said(&f.vm)));
@@ -7834,11 +7844,7 @@ mod tests {
         drop(f);
 
         let f = FakeQemu::new("stillsnolimit", "running", false);
-        let now = f.status.clone();
-        let stands = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            *now.lock().unwrap() = "paused";
-        });
+        let stands = f.stands_once_asked("paused");
         let ended = bounded(&f.vm);
         stands.join().unwrap();
         assert_eq!(ended, Err(said(&f.vm)));
@@ -7869,11 +7875,7 @@ mod tests {
             assert_eq!(f.commands(), ["query-status", "quit"]);
         }
         let f = FakeQemu::new("stop-fails", "running", false);
-        let status = f.status.clone();
-        let fails = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            *status.lock().unwrap() = "internal-error";
-        });
+        let fails = f.stands_once_asked("internal-error");
         let mut steps = Vec::new();
         stop(&f.vm, false, None, |s| steps.push(s.to_string())).unwrap();
         fails.join().unwrap();
