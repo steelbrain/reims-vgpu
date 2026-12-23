@@ -317,7 +317,9 @@ pub struct BlockInfo {
     pub class: MemoryClass,
     /// Its length: at least the length asked.
     pub len: u64,
-    /// The GPU address of its first byte.
+    /// The GPU address of its first byte, the runtime's: a guest reads its carves' addresses from
+    /// it, and no source gives a block without one (`RtBlocks`' and `HostMemoryBlocks`' takes
+    /// refuse it; each source's test on Vulkan holds that its blocks' are not 0).
     pub gpu_address: u64,
     /// Its host mapping, for a Shared block; `None` for a Private one.
     pub contents: Option<NonNull<u8>>,
