@@ -169,7 +169,10 @@ impl Value {
                 array(&[&bytes, &seconds])
             }
             Self::Spacings(horizontal, vertical) => {
-                let across = (string("HorizontalSpacing")?, number(i32::from(*horizontal))?);
+                let across = (
+                    string("HorizontalSpacing")?,
+                    number(i32::from(*horizontal))?,
+                );
                 let down = (string("VerticalSpacing")?, number(i32::from(*vertical))?);
                 let pairs = [&across, &down].map(|(key, value)| (key.as_ptr(), value.as_ptr()));
                 dictionary(&pairs)
@@ -207,10 +210,7 @@ pub(crate) fn properties_of(config: &EncoderConfig) -> Vec<(Key, Value)> {
         }
     }
     if let Some((horizontal, vertical)) = s.sample_aspect_ratio {
-        properties.push((
-            Key::PixelAspectRatio,
-            Value::Spacings(horizontal, vertical),
-        ));
+        properties.push((Key::PixelAspectRatio, Value::Spacings(horizontal, vertical)));
     }
     properties.extend(rate_properties(config));
     properties.extend(timing_properties(config));

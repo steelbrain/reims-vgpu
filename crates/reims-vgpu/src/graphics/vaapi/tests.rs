@@ -1,5 +1,6 @@
 use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
+use reims_vgpu_graphics::wire::{RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2};
 use reims_vgpu_video::vaapi::{Fourcc, ImportWrite, SurfaceCapabilities, TargetFormat};
 use reims_vgpu_video_conformance::marks::{Ended, Marks};
 

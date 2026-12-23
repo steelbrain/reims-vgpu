@@ -1859,10 +1859,7 @@ fn a_rate_control_is_held_to_its_profiles_own_config() {
         s
     };
     let supports = [
-        with(
-            Profile::H264High,
-            Some(VA_RC_CQP | VA_RC_CBR | VA_RC_VBR),
-        ),
+        with(Profile::H264High, Some(VA_RC_CQP | VA_RC_CBR | VA_RC_VBR)),
         with(Profile::H264Main, Some(VA_RC_CQP)),
         with(Profile::H264ConstrainedBaseline, None),
     ];

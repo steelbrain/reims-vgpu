@@ -91,9 +91,7 @@ use super::super::video_host::{
     BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, begin, plane_texel_bytes,
     queue_in,
 };
-use super::super::video_pass::{
-    Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode, ended,
-};
+use super::super::video_pass::{Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode, ended};
 use super::gpu_copy::ScratchCopier;
 use super::{Filled, GpuCopier, GpuCopies, GpuFiller, NAME, STORAGE_PRIVATE};
 

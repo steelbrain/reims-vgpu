@@ -1332,7 +1332,7 @@ mod tests {
     #[test]
     fn statuses_are_named_by_value() {
         assert_eq!(
-            ffi::NVENCSTATUS_NAMES.get(usize::try_from(ffi::NV_ENC_ERR_NEED_MORE_INPUT).unwrap()),
+            ffi::NVENCSTATUS_NAMES.get(17),
             Some(&"NV_ENC_ERR_NEED_MORE_INPUT")
         );
         assert_eq!(

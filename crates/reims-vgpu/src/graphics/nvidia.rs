@@ -97,8 +97,8 @@
 //!   from the IOSurface its kext lent: copied by the GPU into memory NVENC reads, as an x86
 //!   guest's frame is, else read by the CPU.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
@@ -125,7 +125,6 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedMemory, SurfaceHandle};
 use reims_vgpu_vulkan::core::raise::OnFault;
-use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::av1::{GuestAv1, HOST_VIDEO_CODEC_AV1};
 use super::decode::{

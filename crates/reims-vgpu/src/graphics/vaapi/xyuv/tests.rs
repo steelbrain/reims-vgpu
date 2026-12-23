@@ -515,9 +515,5 @@ fn a_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again() 
         "{:?}",
         seen[3]
     );
-    assert!(
-        seen[3].scratch == scratch && seen[3].takes,
-        "{:?}",
-        seen[3]
-    );
+    assert!(seen[3].scratch == scratch && seen[3].takes, "{:?}", seen[3]);
 }

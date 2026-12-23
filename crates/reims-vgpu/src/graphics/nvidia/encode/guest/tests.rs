@@ -133,14 +133,8 @@ fn the_nvenc_settings_of_a_guests() {
             "{quality:?}"
         );
     }
-    assert_eq!(
-        params_of(&config(Profile::HevcMain, Some(0.0))).preset,
-        1
-    );
-    assert_eq!(
-        params_of(&config(Profile::HevcMain, Some(1.0))).preset,
-        7
-    );
+    assert_eq!(params_of(&config(Profile::HevcMain, Some(0.0))).preset, 1);
+    assert_eq!(params_of(&config(Profile::HevcMain, Some(1.0))).preset, 7);
 }
 
 /// An H.264 SPS's first bytes, of Main at `level_idc`: all the record reads of it.

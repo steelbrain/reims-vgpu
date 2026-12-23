@@ -749,7 +749,6 @@ fn nvenc_checks(checks: &mut Checks) {
             "NV_ENC_PIC_FLAG_OUTPUT_SPSPPS",
             enc::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS,
         ),
-        ("NV_ENC_PIC_FLAG_EOS", enc::NV_ENC_PIC_FLAG_EOS),
         (
             "NV_ENC_PIC_FLAG_DISABLE_ENC_STATE_ADVANCE",
             enc::NV_ENC_PIC_FLAG_DISABLE_ENC_STATE_ADVANCE,
@@ -760,10 +759,6 @@ fn nvenc_checks(checks: &mut Checks) {
     }
     for (name, value) in [
         ("NV_ENC_SUCCESS", enc::NV_ENC_SUCCESS),
-        (
-            "NV_ENC_ERR_NEED_MORE_INPUT",
-            enc::NV_ENC_ERR_NEED_MORE_INPUT,
-        ),
         ("NV_ENC_DEVICE_TYPE_CUDA", enc::NV_ENC_DEVICE_TYPE_CUDA),
         ("NV_ENC_BUFFER_FORMAT_NV12", enc::NV_ENC_BUFFER_FORMAT_NV12),
         (

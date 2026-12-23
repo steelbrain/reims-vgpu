@@ -521,8 +521,10 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             Some(buffer) => (self.imports.of(&self.device, &surface, length))
                 .map_err(Uncopied::Declined)
                 .and_then(|source| {
-                    let queue = queue_in::<P>(&mut self.queue, &self.device, QUEUE)
-                        .map_err(|why| Uncopied::Declined(format!("the pictures' copies: {why}")))?;
+                    let queue =
+                        queue_in::<P>(&mut self.queue, &self.device, QUEUE).map_err(|why| {
+                            Uncopied::Declined(format!("the pictures' copies: {why}"))
+                        })?;
                     gpu_copy::<P>(queue, &source, buffer, &copies)
                 }),
         };

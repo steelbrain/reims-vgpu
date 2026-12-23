@@ -302,7 +302,11 @@ impl<P: Platform> Gatherer<P> {
     ) -> Result<P::CommandBuffer, String> {
         let pipeline = self.pipeline.get()?;
         let arguments = arguments_in::<P>(&mut self.arguments, &self.pipeline.device)?;
-        let cb = begin::<P>(queue_in::<P>(&mut self.queue, &self.pipeline.device, QUEUE)?)?;
+        let cb = begin::<P>(queue_in::<P>(
+            &mut self.queue,
+            &self.pipeline.device,
+            QUEUE,
+        )?)?;
         let buffers = [(source, 0), (destination, 0)];
         let dispatches = planes.each_ref().map(|plane| Dispatch {
             what: "a plane's dispatch",

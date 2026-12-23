@@ -442,9 +442,7 @@ fn rates(rate_control: RateControl) -> Option<(u32, u32)> {
 /// asked whether its own rate control would keep the limit: VA-API has no
 /// way to, and radeonsi passes the HRD buffer it is given.
 fn picks_qp(settings: &EncoderSettings, limits: &DriverLimits) -> bool {
-    settings.hard_limit
-        && limits.constant_qp
-        && rates(settings.rate_control).is_some()
+    settings.hard_limit && limits.constant_qp && rates(settings.rate_control).is_some()
 }
 
 /// Our rate control for a stream of `settings` at `coded_size`, where it

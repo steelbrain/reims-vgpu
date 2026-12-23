@@ -1197,8 +1197,8 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
     let sent = Box::new(Arc::clone(&encoder));
-    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
-        .expect("a session");
+    let session =
+        HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent).expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),
@@ -1350,8 +1350,8 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
     let sent = Box::new(Arc::clone(&encoder));
-    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
-        .expect("a session");
+    let session =
+        HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent).expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),
@@ -1419,7 +1419,11 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
         units.push((n, au[..r.bitstream_size as usize].to_vec()));
     }
     let rate = (encoder.lock().made.get()).map(|e| e.params().rate_control);
-    assert_eq!(rate.ok(), Some(rate_of(&changed)), "the settings sent meanwhile");
+    assert_eq!(
+        rate.ok(),
+        Some(rate_of(&changed)),
+        "the settings sent meanwhile"
+    );
     drop(session);
     // NVENC's encoder goes before the filler, as in the session's own end.
     encoder.lock().made = MadeEncoder::default();
@@ -1642,8 +1646,8 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
     let sent = Box::new(Arc::clone(&encoder));
-    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
-        .expect("a session");
+    let session =
+        HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent).expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),
@@ -1756,8 +1760,8 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
     let sent = Box::new(Arc::clone(&encoder));
-    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
-        .expect("a session");
+    let session =
+        HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent).expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),

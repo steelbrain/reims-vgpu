@@ -1107,13 +1107,12 @@ fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams, bidirection
         h264.useBFramesAsRef = ffi::NV_ENC_BFRAME_REF_MODE_DISABLED;
         h264.outputBitDepth = depth;
         h264.inputBitDepth = depth;
-        h264.entropyCodingMode = if params.cabac.unwrap_or(true)
-            && params.profile != Profile::H264ConstrainedBaseline
-        {
-            ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CABAC
-        } else {
-            ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC
-        };
+        h264.entropyCodingMode =
+            if params.cabac.unwrap_or(true) && params.profile != Profile::H264ConstrainedBaseline {
+                ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CABAC
+            } else {
+                ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC
+            };
         vui(&mut h264.h264VUIParameters);
     }
 }

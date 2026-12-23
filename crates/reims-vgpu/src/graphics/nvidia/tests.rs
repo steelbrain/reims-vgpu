@@ -22,6 +22,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
@@ -313,9 +314,8 @@ fn lands_in_an_imported_device_cache<P: Platform>(
             }
             // SAFETY: the Shared buffer's `len` bytes, which the copy above finished
             // writing.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(read_back.contents().as_ptr::<u8>(), length)
-            };
+            let bytes =
+                unsafe { std::slice::from_raw_parts(read_back.contents().as_ptr::<u8>(), length) };
             assert!(
                 bytes[..luma_at].iter().all(|&b| b == UNTOUCHED),
                 "{codec:?} picture {n}: the bytes before the planes"

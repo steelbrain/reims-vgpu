@@ -102,7 +102,6 @@ pub(crate) const NV_ENC_RESTORE_ENCODER_STATE_PARAMS_VER: u32 = struct_version(2
 pub(crate) const NVENC_INFINITE_GOPLENGTH: u32 = 0xffff_ffff;
 
 pub(crate) const NV_ENC_SUCCESS: NVENCSTATUS = 0;
-pub(crate) const NV_ENC_ERR_NEED_MORE_INPUT: NVENCSTATUS = 17;
 
 /// `NVENCSTATUS`'s names, by value.
 pub(crate) const NVENCSTATUS_NAMES: [&str; 27] = [
@@ -165,7 +164,6 @@ pub(crate) const NV_ENC_PIC_TYPE_NONREF_P: NV_ENC_PIC_TYPE = 0x7;
 
 pub(crate) const NV_ENC_PIC_FLAG_FORCEIDR: u32 = 0x2;
 pub(crate) const NV_ENC_PIC_FLAG_OUTPUT_SPSPPS: u32 = 0x4;
-pub(crate) const NV_ENC_PIC_FLAG_EOS: u32 = 0x8;
 pub(crate) const NV_ENC_PIC_FLAG_DISABLE_ENC_STATE_ADVANCE: u32 = 0x10;
 
 /// `NV_ENC_STATE_RESTORE_TYPE`.

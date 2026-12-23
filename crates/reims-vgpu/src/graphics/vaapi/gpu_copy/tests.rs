@@ -431,7 +431,7 @@ fn a_copy_on_the_fake_platform_writes_the_kernels_bytes() {
     unsafe { std::ptr::write_bytes(output_at, KEPT, length as usize) };
     let from = scratch.buffer.clone_ref();
     copier.scratch = Some(scratch);
-    let written = copier.copy_from(&made, &from, [&output, &output], &fills);
+    let written = copier.write(&made, &from, [&output, &output], &fills);
     assert!(matches!(written, Ok(None)), "{written:?}");
     let mut expected = vec![KEPT; length as usize];
     for (at, from, rows) in [(32, 0, 8), (chroma_at, layout.chroma_at, 4)] {
@@ -611,7 +611,7 @@ impl Rig {
         let source = scratch.buffer.clone_ref();
         let destinations = [&self.output, &self.output];
         (self.copier)
-            .copy_from(&self.pipeline, &source, destinations, &self.fills)
+            .write(&self.pipeline, &source, destinations, &self.fills)
             .map_err(|error| error.to_string())
     }
 

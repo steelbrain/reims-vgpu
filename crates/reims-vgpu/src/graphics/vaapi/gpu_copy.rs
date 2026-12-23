@@ -437,8 +437,8 @@ impl<P: Platform> ScratchCopier<P> {
             Ok(plan) => plan,
             Err(why) => return declined(&why),
         };
-        if let Some(why) = self.declines() {
-            return declined(&why);
+        if let Some(why) = &self.refused {
+            return declined(why);
         }
         let surface = match surface() {
             Ok(surface) => surface,
