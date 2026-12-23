@@ -21,14 +21,14 @@ Intel runs were made on the Iris Xe of an i9-13900H on iHD. Paths are
 | HEVC syntax and the decoding process above the slice data: NAL units, `hvcC`, VPS/SPS/PPS, scaling lists, short- and long-term sets, slice segment headers, order counts, the DPB, lists and bumping. Plain Rust, behind its own `Accelerator` trait | `src/codec/hevc.rs`, `src/codec/hevc/` |
 | AV1 syntax and the decoding process above the tile data: OBUs, `av1C`, the sequence and frame headers, tile groups, the eight reference slots and the frames each temporal unit shows. Plain Rust, behind its own `Accelerator` trait | `src/codec/av1.rs`, `src/codec/av1/` |
 | The encoders' portable half: settings, GOP, parameter sets, slice headers, configuration records and rate control | `src/codec/encode.rs`, `src/codec/encode/` ("The encoders") |
-| libva's binding, written by hand for the subset used | `src/vaapi/va/ffi.rs`, checked by `src/vaapi/va/ffi_layout.c`; video processing's `src/vaapi/va/vpp_ffi.rs`, checked by `src/vaapi/va/vpp_ffi_layout.c` |
+| libva's binding, written by hand for the subset used | `src/vaapi/va/ffi.rs`, and video processing's `src/vaapi/va/vpp_ffi.rs`, each checked against the headers by its test (`src/c_layout.rs`) |
 | libva and libva-drm, loaded at run time, and a wrapper of each function the binding calls | `src/vaapi/va/libva.rs`, over `src/dl.rs` |
 | A display on a render node, its capabilities, configs and contexts | `src/vaapi/va/display.rs`, `src/vaapi/va/caps.rs` |
 | The display's call thread and gate ("The display's calls") | `src/vaapi/va/calls.rs` |
 | VA buffers and a picture's begin, render and end | `src/vaapi/va/buffer.rs` |
 | The H.264 accelerator and `H264Decoder` | `src/vaapi/va/h264.rs` |
 | The HEVC accelerator and `HevcDecoder` | `src/vaapi/va/hevc.rs` |
-| The AV1 accelerator and `Av1Decoder`, for VideoToolbox's decoders alone ([devices.md](devices.md), "AV1 on arm64 guests") | `src/vaapi/va/av1.rs`, its binding `src/vaapi/va/ffi/av1.rs`, checked by `src/vaapi/va/ffi/av1_layout.c` |
+| The AV1 accelerator and `Av1Decoder`, for VideoToolbox's decoders alone ([devices.md](devices.md), "AV1 on arm64 guests") | `src/vaapi/va/av1.rs`, its binding `src/vaapi/va/ffi/av1.rs` |
 | NV12 and P010 surface pools, a frame on one, and the ways back into caller planes | `src/vaapi/va/surface.rs`, `src/vaapi/va/frame.rs`, `src/vaapi/va/readback.rs`, `src/vaapi/va/host_memory.rs` |
 | What the driver's video processing writes into an imported surface, tried at each display's open ("The import check") | `src/vaapi/va/import_check.rs` |
 | A frame written in place into a caller's pages ("Zero copy"), and the wait for a run's writes outside the driver's lock | `src/vaapi/va/zero_copy.rs`, `src/vaapi/va/fence.rs` |
@@ -1494,7 +1494,7 @@ is the `vaapi` module's.
 | The configuration record of the parameter sets the hardware writes, and samples without them (NVENC's guest encoders' too) | `src/codec/encode/record.rs` |
 | Our rate control under a hard limit (below) | `src/codec/encode/limit_rate.rs` |
 | The core over an `Accelerator` trait, as `h264::Decoder` is | `src/codec/encode/encoder.rs` |
-| libva's encode binding, checked against the headers | `src/vaapi/va/ffi/encode.rs`, `src/vaapi/va/ffi/encode_layout.c` |
+| libva's encode binding, checked against the headers | `src/vaapi/va/ffi/encode.rs` |
 | The driver's encoder attributes | `src/vaapi/va/encoder/caps.rs` |
 | The VA accelerator: config, context, surfaces, buffers, coded buffer | `src/vaapi/va/encoder/accelerator.rs`, `params.rs`, `surfaces.rs` |
 | `VideoEncoder` | `src/vaapi/va/encoder.rs` |

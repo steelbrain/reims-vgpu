@@ -14,6 +14,8 @@
 //! - [`video_delay`] is the test-only delays at named points of the arms and the sessions, which
 //!   tests and the `testkit` feature build, and no other build.
 
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod c_layout;
 pub mod codec;
 pub mod core;
 #[cfg(any(target_os = "linux", windows))]

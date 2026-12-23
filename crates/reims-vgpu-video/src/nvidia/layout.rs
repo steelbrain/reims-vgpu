@@ -19,10 +19,9 @@
 //! exactly. 13.0.19.0's `NV_ENC_*_VER` macros are 13.1.15.0's, line for line.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::mem::{offset_of, size_of};
-use std::process::{Command, Stdio};
 
+use crate::c_layout::check_program;
 use crate::nvidia::cuda::ffi as cu;
 use crate::nvidia::dl::Signature;
 use crate::nvidia::nvdec::ffi as dec;
@@ -1007,46 +1006,7 @@ fn the_program_asks_the_struct_versions_at_the_binding_s_minor_version() {
 #[ignore = "needs ffnvcodec's headers and a C compiler: run on the NVIDIA host"]
 fn layouts_match_nvidia_headers() -> Result<(), Box<dyn std::error::Error>> {
     let checks = all_checks();
-    let dir = std::env::temp_dir().join(format!("rvgv-nvidia-layout-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let binary = dir.join("layout");
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-    let mut compile = Command::new(cc)
-        .args(["-Wno-overflow", "-x", "c", "-", "-o"])
-        .arg(&binary)
-        .stdin(Stdio::piped())
-        .spawn()?;
-    compile
-        .stdin
-        .take()
-        .ok_or("no stdin")?
-        .write_all(program(&checks).as_bytes())?;
-    let compiled = compile.wait()?.success();
-    let output = if compiled {
-        Some(Command::new(&binary).output()?)
-    } else {
-        None
-    };
-    std::fs::remove_dir_all(&dir)?;
-    let output = output.ok_or("the C compiler failed")?;
-    let c_lines: Vec<String> = String::from_utf8(output.stdout)?
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    let rust_lines: Vec<String> = checks.0.into_iter().map(|check| check.expected).collect();
-    let differences: Vec<String> = rust_lines
-        .iter()
-        .zip(&c_lines)
-        .filter(|(rust, c)| rust != c)
-        .map(|(rust, c)| format!("rust: {rust}\n   c: {c}"))
-        .collect();
-    assert!(
-        differences.is_empty() && rust_lines.len() == c_lines.len(),
-        "{} of {} lines differ ({} printed):\n{}",
-        differences.len(),
-        rust_lines.len(),
-        c_lines.len(),
-        differences.join("\n")
-    );
-    Ok(())
+    let program = program(&checks);
+    let rust: Vec<String> = checks.0.into_iter().map(|check| check.expected).collect();
+    check_program("nvidia-layout", &program, &rust)
 }

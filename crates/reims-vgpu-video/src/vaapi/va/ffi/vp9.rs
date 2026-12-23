@@ -111,54 +111,26 @@ pub(crate) struct VASliceParameterBufferVP9 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vaapi::va::ffi::layout_check::check_layout;
-    use core::mem::{offset_of, size_of};
-
-    /// What the C side prints, line for line.
-    const LAYOUT_C: &str = include_str!("vp9_layout.c");
-
-    macro_rules! layout {
-        ($out:ident, $ty:ty, $c:literal, { $($field:ident => $cfield:literal),* $(,)? }) => {
-            $out.push(format!("{} size {}", $c, size_of::<$ty>()));
-            $( $out.push(format!("{}.{} {}", $c, $cfield, offset_of!($ty, $field))); )*
-        };
-    }
-
-    fn fields(out: &mut Vec<String>, union: &str, list: &[(&str, BitField)]) {
-        for (name, field) in list {
-            out.push(format!("{union}.{name} {:#x}", field.put(u32::MAX)));
-        }
-    }
+    use crate::c_layout::{check_layout, constants, fields, layout};
 
     fn rust_layout() -> Vec<String> {
         let mut out = Vec::new();
-        layout!(out, VADecPictureParameterBufferVP9, "VADecPictureParameterBufferVP9", {
-            frame_width => "frame_width", frame_height => "frame_height",
-            reference_frames => "reference_frames", pic_fields => "pic_fields",
-            filter_level => "filter_level", sharpness_level => "sharpness_level",
-            log2_tile_rows => "log2_tile_rows", log2_tile_columns => "log2_tile_columns",
-            frame_header_length_in_bytes => "frame_header_length_in_bytes",
-            first_partition_size => "first_partition_size",
-            mb_segment_tree_probs => "mb_segment_tree_probs",
-            segment_pred_probs => "segment_pred_probs", profile => "profile",
-            bit_depth => "bit_depth", va_reserved => "va_reserved",
+        layout!(out, VADecPictureParameterBufferVP9 {
+            frame_width, frame_height, reference_frames, pic_fields, filter_level, sharpness_level,
+            log2_tile_rows, log2_tile_columns, frame_header_length_in_bytes, first_partition_size,
+            mb_segment_tree_probs, segment_pred_probs, profile, bit_depth, va_reserved,
         });
-        layout!(out, VASegmentParameterVP9, "VASegmentParameterVP9", {
-            segment_flags => "segment_flags", filter_level => "filter_level",
-            luma_ac_quant_scale => "luma_ac_quant_scale",
-            luma_dc_quant_scale => "luma_dc_quant_scale",
-            chroma_ac_quant_scale => "chroma_ac_quant_scale",
-            chroma_dc_quant_scale => "chroma_dc_quant_scale", va_reserved => "va_reserved",
+        layout!(out, VASegmentParameterVP9 {
+            segment_flags, filter_level, luma_ac_quant_scale, luma_dc_quant_scale,
+            chroma_ac_quant_scale, chroma_dc_quant_scale, va_reserved,
         });
-        layout!(out, VASliceParameterBufferVP9, "VASliceParameterBufferVP9", {
-            slice_data_size => "slice_data_size", slice_data_offset => "slice_data_offset",
-            slice_data_flag => "slice_data_flag", seg_param => "seg_param",
-            va_reserved => "va_reserved",
+        layout!(out, VASliceParameterBufferVP9 {
+            slice_data_size, slice_data_offset, slice_data_flag, seg_param, va_reserved,
         });
         use vp9_pic_fields as pf;
         fields(
             &mut out,
-            "vp9.pic_fields",
+            "VADecPictureParameterBufferVP9.pic_fields.bits",
             &[
                 ("subsampling_x", pf::SUBSAMPLING_X),
                 ("subsampling_y", pf::SUBSAMPLING_Y),
@@ -193,26 +165,32 @@ mod tests {
         use vp9_segment_flags as sf;
         fields(
             &mut out,
-            "vp9.segment_flags",
+            "VASegmentParameterVP9.segment_flags.fields",
             &[
                 ("segment_reference_enabled", sf::SEGMENT_REFERENCE_ENABLED),
                 ("segment_reference", sf::SEGMENT_REFERENCE),
                 ("segment_reference_skipped", sf::SEGMENT_REFERENCE_SKIPPED),
             ],
         );
-        out.push(format!("VAProfileVP9Profile0 {VAProfileVP9Profile0}"));
-        out.push(format!("VAProfileVP9Profile1 {VAProfileVP9Profile1}"));
-        out.push(format!("VAProfileVP9Profile2 {VAProfileVP9Profile2}"));
-        out.push(format!("VAProfileVP9Profile3 {VAProfileVP9Profile3}"));
+        constants!(
+            out,
+            VAProfileVP9Profile0,
+            VAProfileVP9Profile1,
+            VAProfileVP9Profile2,
+            VAProfileVP9Profile3
+        );
         out
     }
 
-    /// Compiles `vp9_layout.c` against the installed libva headers and
-    /// compares its output with this module's layout. `CC` picks the
-    /// compiler (`cc` by default).
+    /// This module's layouts, bit-fields and constants are the installed libva headers'
+    /// ([`check_layout`]).
     #[test]
     #[ignore = "needs libva's headers and a C compiler: run on the test host"]
     fn vp9_layouts_match_libva_headers() -> Result<(), Box<dyn std::error::Error>> {
-        check_layout("va-vp9-layout", LAYOUT_C, &rust_layout())
+        check_layout(
+            "va-vp9-layout",
+            &["va/va.h", "va/va_dec_vp9.h"],
+            &rust_layout(),
+        )
     }
 }
