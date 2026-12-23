@@ -401,7 +401,8 @@ With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth
 
 - It works on Linux hosts and for Intel Mac guests only, for now.
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
-  computer moves to it too.
+  computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
+  network your computer joined stays when the guest leaves it.
 - While the guest is on a Wi-Fi network, its wired network shows as unplugged. It comes back about
   5 seconds after the guest leaves Wi-Fi.
 - When your computer moves between access points of one network, the guest's Wi-Fi drops for a moment

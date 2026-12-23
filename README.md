@@ -275,12 +275,19 @@ goes on using both:
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
 ```
 
-macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio. This goes
-through NetworkManager, so there's one connection for both: when the VM joins another network, your
-computer does too. While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it
-comes back about 5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either. Start
-the VM from your computer's own desktop: over SSH, the system doesn't let it change networks. If
-NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you start it again.
+macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio, through
+NetworkManager. There's one connection for both, so what you do in the VM can change your computer's:
+
+- If your computer is on a Wi-Fi network, the VM shows that one.
+- If you join another network in the VM, your computer moves to it too.
+- If you disconnect in the VM from a network you joined there, your computer disconnects too. A
+  network your computer joined stays: only the VM leaves it.
+- If you turn Wi-Fi off in the VM, your computer stays connected.
+
+While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it comes back about
+5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either. Start the VM from your
+computer's own desktop: over SSH, the system doesn't let it change networks. If NetworkManager isn't
+running when the VM starts, the VM has no Wi-Fi until you start it again.
 
 The first start after you turn wireless on makes the VM a new OpenCore image, which adds the Wi-Fi
 driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own, what
