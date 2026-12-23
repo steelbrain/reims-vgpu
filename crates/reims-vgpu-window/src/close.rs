@@ -586,7 +586,11 @@ mod tests {
         assert_eq!(gpu_lost(true), Step::Nothing, "the save goes on");
         vm_saving(false);
         assert!(title_note().is_ascii() && title_note().contains("GPU has stopped"));
-        assert_eq!(window_note(false, true), LOST_NOTE, "the whole VM's comes first");
+        assert_eq!(
+            window_note(false, true),
+            LOST_NOTE,
+            "the whole VM's comes first"
+        );
         assert!(still());
         assert_eq!(gpu_lost(false), Step::Nothing);
         assert_eq!(topic(), Topic::GpuLost);

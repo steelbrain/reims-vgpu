@@ -68,6 +68,11 @@ pub use compile_helper::{GuestRamHeld, hold_guest_ram};
 pub use host_os::RegionMemory;
 #[cfg(test)]
 pub(crate) use host_os::allocate_aliasable;
+/// The calling thread, one on the guest's wake path, asks for the user-initiated QoS class, the
+/// walk threads' own, on macOS, which takes no request for a thread's CPU slice
+/// (`os/macos/hints.rs`, "The wake path").
+#[cfg(target_os = "macos")]
+pub use host_os::ask_wake_slice;
 /// The calling thread keeps its whole name for the pacing line, which Linux cuts at 15 bytes
 /// (`os/linux/thread_times.rs`).
 #[cfg(target_os = "linux")]
@@ -84,11 +89,6 @@ pub(crate) use host_os::own_slice;
 /// it grants, on Linux (`os/linux/hints.rs`, "The wake slice"); and the slice it asks.
 #[cfg(target_os = "linux")]
 pub use host_os::{WAKE_SLICE_NS, ask_wake_slice};
-/// The calling thread, one on the guest's wake path, asks for the user-initiated QoS class, the
-/// walk threads' own, on macOS, which takes no request for a thread's CPU slice
-/// (`os/macos/hints.rs`, "The wake path").
-#[cfg(target_os = "macos")]
-pub use host_os::ask_wake_slice;
 /// The calling thread, one on the guest's wake path, keeps its scheduling: Windows takes no
 /// request for a thread's CPU slice.
 #[cfg(windows)]
