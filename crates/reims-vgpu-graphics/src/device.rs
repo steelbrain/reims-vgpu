@@ -4271,15 +4271,21 @@ impl Shared {
                 let mut queues = self.queues.lock();
                 queues.by_obj.insert(q.obj_id, Arc::clone(&queue));
                 queues.by_ring.insert(q.submit_offset, Arc::clone(&queue));
+                queues.serving.push(Arc::clone(&queue));
             }
             let service = Arc::clone(&queue);
-            std::thread::Builder::new()
+            let started = std::thread::Builder::new()
                 .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
                 .spawn(move || {
                     crate::threads::started();
-                    me.queue_service_restored(&service);
-                })
-                .map_err(|_| "failed to spawn restored queue thread")?;
+                    me.queue_served(&service, &me.queue_poster(&service));
+                });
+            if started.is_err() {
+                let mut queues = self.queues.lock();
+                queues.remove(&queue);
+                queues.serving.retain(|q| !Arc::ptr_eq(q, &queue));
+                return Err("failed to spawn restored queue thread");
+            }
             self.route(&queue);
             self.host.queue_made(&self.queue_poster(&queue));
         }
@@ -6619,23 +6625,6 @@ impl Shared {
         }
     }
 
-    fn queue_service_restored(&self, queue: &Arc<QueueShared>) {
-        let poster = self.queue_poster(queue);
-        self.queue_loop(queue, &poster);
-        self.close_handed(queue);
-        if !self.ending() && self.epoch.load(Ordering::Acquire) == queue.epoch {
-            let destroy = RgfxObjectDestroy {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_OBJECT_DESTROY,
-                    size: size_of::<RgfxObjectDestroy>() as u32,
-                    seqno: 0,
-                },
-                obj_id: queue.obj_id,
-            };
-            self.host.stage3_message(&poster, destroy.as_bytes());
-        }
-    }
-
     /// A queue's service thread (the module doc): it takes the queue's submission ring with the
     /// control thread's `consumer_idle` handshake, hands each message to the host, and sleeps on
     /// the queue's own wake, woken by its doorbell or its end.
@@ -6659,7 +6648,13 @@ impl Shared {
             let bells = queue.bells_before_route.load(Ordering::Relaxed);
             self.host.queue_routed(routed, bells);
         }
-        self.queue_loop(queue, &poster);
+        self.queue_served(queue, &poster);
+    }
+
+    /// A queue's service from its host's handle on, made at its create or by a load: its loop,
+    /// then its end.
+    fn queue_served(&self, queue: &Arc<QueueShared>, poster: &CompletionPoster) {
+        self.queue_loop(queue, poster);
         // Nothing is posted onto its ring any more: what follows the records handed over is run.
         self.close_handed(queue);
         // A closed queue's handle goes with it (a process's other objects go at its context's
@@ -6681,7 +6676,7 @@ impl Shared {
                     },
                     obj_id: queue.obj_id,
                 };
-                self.host.stage3_message(&poster, destroy.as_bytes());
+                self.host.stage3_message(poster, destroy.as_bytes());
             }
         }
         self.queues

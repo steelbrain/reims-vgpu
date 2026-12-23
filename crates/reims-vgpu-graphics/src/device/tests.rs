@@ -2863,12 +2863,64 @@ fn a_closed_context_s_queue_hands_no_destroy_after_the_close() {
     );
     let mut rig = Rig::with_host(Box::new(host));
     rig.start();
-    const QUEUE: u64 = (7 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
-    let seqno = send_queue_create(&mut rig, QUEUE);
+    let seqno = send_queue_create(&mut rig, CLOSED_QUEUE);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
-    wait_queue_idle(&rig);
+    hands_no_destroy_after_the_close(&mut rig, &log, &gate, &in_buffer);
+}
+
+/// A queue a load made again ends as one the guest created here does: destroyed while its thread
+/// is held in a command buffer, and its process closed, it hands no destroy after the close
+#[test]
+fn a_closed_context_s_loaded_queue_hands_no_destroy_after_the_close() {
+    let mut saver = Rig::new();
+    saver.start();
+    let seqno = send_queue_create(&mut saver, CLOSED_QUEUE);
+    assert_eq!(saver.complete(), (seqno, RGFX_STATUS_OK));
+    wait_queue_idle(&saver);
+    saver.device.quiesce().unwrap();
+    let snap = saver.device.export_snapshot();
+
+    let host = CloseOrderHost::default();
+    let (log, gate, in_buffer) = (
+        Arc::clone(&host.log),
+        Arc::clone(&host.gate),
+        Arc::clone(&host.in_buffer),
+    );
+    let mut rig = Rig::with_host(Box::new(host));
+    load_guest(&saver, &mut rig);
+    assert_eq!(rig.device.import_snapshot(&snap), Ok(()));
+    rig.device.unquiesce();
+    assert_eq!(rig.device.queues_serving(), 1, "the loaded queue's thread");
+    hands_no_destroy_after_the_close(&mut rig, &log, &gate, &in_buffer);
+}
+
+/// `to`'s guest is `from`'s, as the host's load of the VM leaves it before the device's: the
+/// control rings' bytes, and where the guest stands in them.
+fn load_guest(from: &Rig, to: &mut Rig) {
+    for ring in [RGFX_CONTROL_SUBMIT_OFFSET, RGFX_CONTROL_COMPLETE_OFFSET] {
+        let span = (RGFX_RING_HEADER_SIZE + RGFX_CONTROL_RING_DATA_SIZE) as usize;
+        let bytes = from.region().read(ring, span).unwrap();
+        assert!(to.region().write(ring, &bytes));
+    }
+    (to.produced, to.consumed, to.seqno) = (from.produced, from.consumed, from.seqno);
+}
+
+/// The queue the tests of a closed context's queue make, in context 7.
+const CLOSED_QUEUE: u64 = (7 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+
+/// The guest of `rig`, whose host is a [`CloseOrderHost`] of `log`, `gate` and `in_buffer`,
+/// destroys [`CLOSED_QUEUE`] and closes its context while the queue's thread is in a command
+/// buffer: no destroy follows the close, and the thread ends.
+fn hands_no_destroy_after_the_close(
+    rig: &mut Rig,
+    log: &Mutex<Vec<(u32, u64)>>,
+    gate: &AtomicBool,
+    in_buffer: &AtomicBool,
+) {
+    const QUEUE: u64 = CLOSED_QUEUE;
+    wait_queue_idle(rig);
     // Its thread in a command buffer the host holds.
-    publish_command_buffer(&rig, QUEUE, 100, 55, true);
+    publish_command_buffer(rig, QUEUE, 100, 55, true);
     assert!(
         eventually(|| in_buffer.load(Ordering::SeqCst)),
         "the buffer never reached the host"
