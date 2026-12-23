@@ -67,9 +67,7 @@ streams it would list; its encoders are those its hardware encodes a profile of.
   `cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^vaapi::/)'` (a VA-API
   host) and `cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^nvidia::/)'`
   (an NVIDIA host) run them: the bindings' layouts against the installed headers, and the
-  hardware's own answers. The probes, which print what they measure over inputs a checkout
-  does not hold and check nothing else, are ignored tests outside both sets (`src/probes.rs`),
-  run by hand.
+  hardware's own answers.
 - **AV1's streams are committed.** `src/codec/av1/tests/streams` holds eleven small streams of
   ours (128 KiB with their references: aomenc 3.15.3, SVT-AV1 4.2.0 and rav1e 0.8.1 from ffmpeg's synthetic sources;
   tiles in several tile groups, film grain, superres, screen content, an odd size with frame ids,

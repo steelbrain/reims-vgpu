@@ -31,9 +31,9 @@
 //! decoder's `cuvidCreateDecoder` took 14 ms for 1080p H.264 and 20-26 ms
 //! for 4K H.264 and HEVC, 41-50 ms beside two running decoders or a busy
 //! loop on each of 16 CPUs, and a session's first decode on a kept decoder
-//! 0.05-0.26 ms, 2.0 ms at most beside them (**measured**, 2026-11-14, the
-//! session-start probe, `crate::probes`). The capabilities are asked once
-//! per GPU, codec, chroma format and bit depth, and kept
+//! 0.05-0.26 ms, 2.0 ms at most beside them (**measured**, 2026-11-14).
+//! The capabilities are asked once per GPU, codec, chroma format and bit
+//! depth, and kept
 //! (`super::decode_capabilities`). A kept decoder keeps its
 //! handle, its surfaces, its stream and its GPU's context, and nothing of
 //! its pictures:

@@ -176,8 +176,7 @@ static CAPABILITIES: Mutex<Vec<(String, DecodeCapabilities)>> = Mutex::new(Vec::
 /// (`decoder::Decoder::new`), so the kept answer spares that session the
 /// query: `cuvidGetDecoderCaps` took 6-9 ms on an RTX 3090 (driver
 /// 620.70.06, CachyOS), and 15-19 ms beside two running decoders or a busy
-/// loop on each of 16 CPUs (**measured**, 2026-11-14, the session-start
-/// probe, `crate::probes`).
+/// loop on each of 16 CPUs (**measured**, 2026-11-14).
 pub fn decode_capabilities(
     gpu: &Gpu,
     codec: NvdecCodec,
@@ -238,8 +237,7 @@ fn ask_capabilities(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{ChromaFormat, NvdecCodec, decode_capabilities};
-    use crate::nvidia::cuda::{Gpu, GpuSelector};
-    use crate::probes::timeline;
+    use crate::nvidia::cuda::{CALLS, Gpu, GpuSelector};
 
     /// A GPU's capabilities are asked of NVDEC once a codec, chroma format and bit depth: the
     /// second ask answers as the first did, and makes no `cuvidGetDecoderCaps`.
@@ -249,9 +247,10 @@ mod tests {
         let gpu = Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU");
         let ask = || decode_capabilities(&gpu, NvdecCodec::Hevc, ChromaFormat::Yuv420, 10);
         let first = ask().expect("NVDEC's answer");
-        let (second, span) = timeline::record(ask);
+        CALLS.set(Some(Vec::new()));
+        let second = ask();
+        let calls = CALLS.take().expect("the list set above");
         assert_eq!(second.expect("the kept answer"), first);
-        let calls: Vec<&str> = span.steps.iter().map(|(call, _)| *call).collect();
         assert!(
             !calls.contains(&"cuvidGetDecoderCaps"),
             "asked again: {calls:?}"

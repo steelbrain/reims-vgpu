@@ -137,9 +137,6 @@ impl From<crate::codec::av1::Error> for Error {
 
 /// `Ok` for `VA_STATUS_SUCCESS`, else the error with libva's text.
 pub(crate) fn check(call: &'static str, status: ffi::VAStatus) -> Result<(), Error> {
-    // The session-start probe's timeline of the calls (`crate::probes::timeline`).
-    #[cfg(all(test, target_os = "linux"))]
-    crate::probes::timeline::stamp(call);
     if status == ffi::VA_STATUS_SUCCESS {
         return Ok(());
     }

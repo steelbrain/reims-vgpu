@@ -47,10 +47,6 @@ pub use va::{
     TargetShape, TargetTiling,
 };
 
-/// The probe of decodes into targets over memory of ours, which `crate::probes` runs by hand.
-#[cfg(all(test, unix))]
-pub(crate) use va::target_probe;
-
 /// The tests' runtime with an exit gate, which the NVIDIA arm's tests run on too.
 #[cfg(test)]
 pub(crate) use va::gated;

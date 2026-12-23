@@ -26,6 +26,14 @@ use ffi::{
     CUcontext, CUdevice, CUresult, CudaExternalMemory, CudaFunctions, CudaLuid, CudaRegistration,
 };
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// The calls answered on this thread ([`Cuda::check`]) since a test set a list here, for a
+    /// test that checks a call is not made.
+    pub(crate) static CALLS: std::cell::RefCell<Option<Vec<&'static str>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// libcuda, loaded and initialised once per process.
 pub(crate) struct Cuda {
     pub(crate) f: CudaFunctions,
@@ -89,9 +97,12 @@ impl Cuda {
     /// `Ok` for `CUDA_SUCCESS`, else the error with the driver's name and
     /// text for the code.
     pub(crate) fn check(&self, call: &'static str, result: CUresult) -> Result<(), Error> {
-        // The session-start probe's timeline of the calls (`crate::probes::timeline`).
         #[cfg(all(test, target_os = "linux"))]
-        crate::probes::timeline::stamp(call);
+        CALLS.with_borrow_mut(|calls| {
+            if let Some(calls) = calls {
+                calls.push(call);
+            }
+        });
         if result == ffi::CUDA_SUCCESS {
             return Ok(());
         }

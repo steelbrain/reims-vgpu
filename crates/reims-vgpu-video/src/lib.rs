@@ -21,8 +21,6 @@ mod dl;
 #[cfg(any(target_os = "linux", windows))]
 pub mod nvidia;
 pub mod paravirt;
-#[cfg(all(test, target_os = "linux"))]
-mod probes;
 #[cfg(any(target_os = "linux", windows))]
 pub mod vaapi;
 pub mod video_delay;

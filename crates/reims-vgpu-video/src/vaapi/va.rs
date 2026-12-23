@@ -54,9 +54,6 @@ mod surface;
 mod target;
 mod target_check;
 #[cfg(test)]
-#[cfg(unix)]
-pub(crate) mod target_probe;
-#[cfg(test)]
 mod teardown;
 mod vp9;
 mod vpp_ffi;
