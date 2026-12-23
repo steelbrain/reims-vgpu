@@ -36,11 +36,35 @@
 //! the display shows, and again what it shows anew, and commits the last of these once the image is
 //! there (`sink`'s module doc, "A frame encoded ahead").
 //!
-//! Encoding before every wait instead lost frames on an RTX 5080 Laptop GPU in FIFO, where a wait
-//! begun at the take ends 10.1 ms after it nearly always, and one begun 0.15 to 0.25 ms after it
-//! at once for one frame in five: of a guest's 120 presents a second a 60 Hz screen showed 58.2 a
-//! second rather than 60.0, 85% of the frames were encoded twice, and 72 gaps between presents in
-//! ten seconds were over 25 ms rather than 2 (**measured** 2026-12-22, job m3-max-111358).
+//! **Measured** 2026-12-22 on an Iris Xe (job m3-max-111618), over a MAILBOX swapchain with a
+//! phone's screen simulated in a test: 120 Hz, three images, each fence 8 ms after the latch, 1 ms
+//! of encode and 4 ms of GPU work added to each frame, and a guest that presents once a refresh.
+//! The wait first and the encode in the wait are medians of 4 runs, the encode before every wait is
+//! 1 run, in this order:
+//! - The guest presents 3.7 ms before the fence: 117.1, 119.5 and 119.4 frames a second, with 29, 5
+//!   and 6 gaps over a refresh in ten seconds. The frames shown are 20.8, 20.4 and 28.8 ms old.
+//! - It presents 0.6 ms before the fence: 116.7, 117.2 and 119.6 frames a second, 17.8, 17.7 and
+//!   25.7 ms old. The encode in the wait changes nothing beyond the runs' spread there: the newest
+//!   frame comes too late to be encoded in the wait, and only an older one would be in time.
+//!
+//! A Radeon 780M answers alike (job m3-max-111657). The simulation shows the kind of loss a phone's
+//! window has, not its size on any one phone.
+//!
+//! Keeping every frame has a cost where the guest presents as often as the screen shows: the window
+//! stays at one place in the guest's period, which can be the far one. On the 780M in FIFO at
+//! 120 Hz, each image held back for 7.6 ms after its take, 119.7 frames of 120 a second were shown
+//! rather than 115.9, and a guest's present waited 7.2 ms for the window's rather than 5.0, as each
+//! frame lost before had moved the window on (job m3-max-111739, medians of 4 runs). A guest that
+//! presents twice a refresh has nearly every frame encoded twice there: 806 us of the render
+//! thread's CPU time each 60th of a second rather than 634.
+//!
+//! An encode before every wait, committed as it is, shows older frames on desktop screens too: in
+//! FIFO at 60 Hz, with 120 presents a second, 79% of an RTX 5080 Laptop GPU's frames missed a
+//! present made during the wait (job m3-max-111310). Encoded again after the wait where there was
+//! one, 85% were encoded twice and 58.2 presents a second were shown rather than 60.0: a wait begun
+//! at the take nearly always ends 10.1 ms after it there, and one begun 0.15 to 0.25 ms later ends
+//! at once for one frame in five (job m3-max-111358). The encode in the wait has not been measured
+//! on that GPU.
 //!
 //! **A frame's GPU time** is counted for the host's summary where it counts the window's times
 //! (`reims_vgpu_vulkan::rt_platform::window_times`): a completed handler of the frame's command
