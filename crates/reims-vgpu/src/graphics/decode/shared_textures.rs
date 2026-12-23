@@ -764,7 +764,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (refused.status, refused.desc),
-            (RGFX_STATUS_NOT_FOUND, Default::default())
+            (RGFX_STATUS_NOT_FOUND, zerocopy::FromZeros::new_zeroed())
         );
         assert!(dec.named(obj(2, 21)).is_none());
         dec.set_context(None);
