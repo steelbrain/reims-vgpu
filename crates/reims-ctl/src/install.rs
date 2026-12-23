@@ -534,6 +534,7 @@ pub fn qemu_version(qemu: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::{bash, between, repo_file, script_function};
 
     /// A reims-ctl unpacked from a release archive finds the archive's QEMU, `qemu/bin` beside its
     /// `bin`.
@@ -667,29 +668,6 @@ mod tests {
             let rules = udev_rules(&source);
             assert!(rules.contains(crate::usb::UDEV_RULE_FILE), "{rules}");
         }
-    }
-
-    /// The shell function `name` of scripts/install-ctl.sh, as the script defines it.
-    fn script_function(script: &str, name: &str) -> String {
-        let start = script.find(&format!("\n{name}() {{")).expect(name) + 1;
-        let len = script[start..].find("\n}\n").expect(name) + 3;
-        script[start..start + len].to_string()
-    }
-
-    /// bash, as a shell finds it on PATH: on Windows MSYS2's, which the installer runs in. A
-    /// `Command::new("bash")` there looks in System32 before PATH, and takes WSL's launcher where
-    /// WSL is installed: it ran none of these tests on GitHub's Windows runners, which have WSL
-    /// and no distribution for it (2026-12-03).
-    fn bash() -> std::process::Command {
-        #[cfg(windows)]
-        let program = (std::env::var_os("PATH").iter())
-            .flat_map(std::env::split_paths)
-            .map(|dir| dir.join("bash.exe"))
-            .find(|exe| exe.is_file())
-            .unwrap_or_else(|| "bash".into());
-        #[cfg(not(windows))]
-        let program = "bash";
-        std::process::Command::new(program)
     }
 
     /// What the prune test runs as a QEMU: this test binary, copied into a build, idling here.
@@ -932,6 +910,64 @@ mod tests {
             "missing lost",
         ];
         assert_eq!(missing(none), all);
+    }
+
+    /// What .github/release.sh and Reims OS's package say of the installers and of reims-ctl is what
+    /// those say: a release's build stops, or Reims OS keeps an old line, where one side alone
+    /// changes. The one command the install runs with sudo is run here by the installer's own lines
+    /// and told to release.sh's own check.
+    #[test]
+    fn the_release_knows_the_installers_words() {
+        let env = crate::testenv::Env::new("release-words");
+        let release = repo_file(".github/release.sh");
+        let user_install = script_function(&release, "user_install");
+        let with = |words: &str| -> Vec<String> {
+            let lines = release.lines().filter(|l| l.contains(words));
+            lines.map(str::to_owned).collect()
+        };
+        let run = |script: String| {
+            let out = (bash().arg("-c"))
+                .arg(format!("set -euo pipefail\n{script}"))
+                .env("LOG", env.root.join("log"))
+                .env("ROOT", crate::testenv::repo())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{script}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let installer = repo_file("scripts/install-ctl.sh");
+        run(format!(
+            "die() {{ echo \"$*\"; exit 1; }}\nsay() {{ :; }}\nask() {{ :; }}\n\
+             sudo() {{ echo \"$*\"; }}\nlog=$LOG\nmissing=(git ninja-build)\n{}{} >\"$log\"\n{}{}",
+            script_function(&installer, "offer_missing"),
+            between(&installer, "    offer_missing \"sudo apt-get\"", "\n    ;;"),
+            script_function(&release, "sudo_only"),
+            between(&user_install, "  sudo_only ", "\n"),
+        ));
+        let log = std::fs::read_to_string(env.root.join("log")).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+
+        let revisions = with("util_rev=$(sed ");
+        assert!(!revisions.is_empty());
+        for line in revisions {
+            let read = run(format!("{line}\necho \"$util_rev\""));
+            assert_eq!(read.trim(), crate::reims_util::REV, "{line}");
+        }
+
+        let ps1 = repo_file("scripts/install.ps1");
+        let says = |words: &str| ps1.contains(words);
+        let wants = with("want='");
+        let wants: Vec<_> = wants.iter().filter_map(|l| l.split('\'').nth(1)).collect();
+        let [can, would] = wants[..] else {
+            panic!("{wants:?}")
+        };
+        assert!(says(&format!("Say \"{can} ")), "{can}");
+        let step = would.strip_prefix("would ").expect(would);
+        assert!(says("Say \"would $what\"") && says(&format!("Step \"{step}, ")));
+
+        let line = format!("'{}' \\\n", crate::runtime::MIN_TTL_TMPFILES);
+        assert!(repo_file("os/pkg/reims-vgpu/PKGBUILD").contains(&line));
     }
 
     /// The installer says how the distributions whose releases have no such kernel give one, in

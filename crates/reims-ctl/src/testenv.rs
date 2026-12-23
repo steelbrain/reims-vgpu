@@ -234,6 +234,49 @@ pub fn run_qemu_img(img: &Path, args: &[&OsStr]) {
     );
 }
 
+/// The checkout the tests are built from.
+pub fn repo() -> PathBuf {
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+    Path::new(&dir).join("../..")
+}
+
+/// What the file at `path` in the checkout holds.
+pub fn repo_file(path: &str) -> String {
+    let file = repo().join(path);
+    std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+}
+
+/// `text` from its first `start` to the first `end` after it, `end` left out.
+pub fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    let from = text.find(start).unwrap_or_else(|| panic!("no {start}"));
+    let len = (text[from..].find(end)).unwrap_or_else(|| panic!("no {end} after {start}"));
+    &text[from..from + len]
+}
+
+/// The shell function `name` of `script`, as the script defines it.
+pub fn script_function(script: &str, name: &str) -> String {
+    let start = script.find(&format!("\n{name}() {{")).expect(name) + 1;
+    let len = script[start..].find("\n}\n").expect(name) + 3;
+    script[start..start + len].to_string()
+}
+
+/// bash, as a shell finds it on PATH: on Windows MSYS2's, which the installer runs in. A
+/// `Command::new("bash")` there looks in System32 before PATH, and takes WSL's launcher where
+/// WSL is installed: it ran none of these tests on GitHub's Windows runners, which have WSL
+/// and no distribution for it (2026-12-03).
+pub fn bash() -> std::process::Command {
+    #[cfg(windows)]
+    let program = (std::env::var_os("PATH").iter())
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join("bash.exe"))
+        .find(|exe| exe.is_file())
+        .unwrap_or_else(|| "bash".into());
+    #[cfg(not(windows))]
+    let program = "bash";
+    std::process::Command::new(program)
+}
+
 /// A stand-in program at `path` that runs `script`, a POSIX shell script, and the path to run it
 /// by: `path` itself, made executable. On Windows, which runs no script by its `#!` line, `path`
 /// holds the script and `path.cmd` runs it in MSYS2's or Git's `sh`, the path returned.

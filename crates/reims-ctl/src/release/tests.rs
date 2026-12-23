@@ -1,7 +1,7 @@
 use super::archive::{Host, Tree, update};
 use super::system::{Waiting, waiting, waits_note};
 use super::*;
-use crate::testenv::Env;
+use crate::testenv::{Env, bash, between, repo, repo_file, script_function};
 use crate::update::Outcome;
 use reims_restore::test_server::{Reply, Seen, Server};
 use std::collections::BTreeMap;
@@ -93,12 +93,17 @@ fn feed(releases: &Releases) -> String {
     format!("<feed>\n  <title>Release notes from r</title>\n{entries}</feed>\n")
 }
 
-/// A release's files for one platform: its archive, made by tar as the release workflow makes
-/// it, and SHA256SUMS.
+/// A release's files for one platform, as [`packed`] gives them, of a tree that [`lay_out`] makes.
 fn files_of(dir: &Path, version: &str, committed: &str) -> BTreeMap<String, Vec<u8>> {
     let name = format!("reims-vgpu-{version}-linux-x86_64");
     let _ = std::fs::remove_dir_all(dir.join(&name));
     lay_out(&dir.join(&name), version, committed);
+    packed(dir, &name)
+}
+
+/// The archive of the tree `name` in `dir`, made by tar as the release workflow makes it, and
+/// SHA256SUMS; the tree goes.
+fn packed(dir: &Path, name: &str) -> BTreeMap<String, Vec<u8>> {
     let archive = dir.join(format!("{name}.tar.gz"));
     let tar = match std::env::var_os("SystemRoot") {
         Some(root) if cfg!(windows) => PathBuf::from(root).join(r"System32\tar.exe"),
@@ -110,12 +115,12 @@ fn files_of(dir: &Path, version: &str, committed: &str) -> BTreeMap<String, Vec<
         .arg(dir)
         .arg("-czf")
         .arg(&archive)
-        .arg(&name)
+        .arg(name)
         .status();
     assert!(made.unwrap().success());
     let bytes = std::fs::read(&archive).unwrap();
     let sum = sha256_of(&archive).unwrap();
-    std::fs::remove_dir_all(dir.join(&name)).unwrap();
+    std::fs::remove_dir_all(dir.join(name)).unwrap();
     std::fs::remove_file(&archive).unwrap();
     let sums = format!("{sum}  {name}.tar.gz\n");
     BTreeMap::from([
@@ -312,6 +317,69 @@ fn a_download_goes_on_where_it_stopped() {
     let site = Site::at(&server.url("/r"));
     assert!(site.fetch("t", "f", 10, &file, &mut |_| ()).is_err());
     assert_eq!(server.paths().len(), TRIES as usize);
+}
+
+/// An update asks for the archive by the name .github/release.sh gives it, on Windows too, and
+/// reads the VERSION it writes: the lines are release.sh's own, run here. Both releases are of
+/// this checkout's commit, so the update finds the new one no newer and stays, which it does only
+/// where it reads all of VERSION's words in both.
+#[test]
+fn an_update_reads_what_release_sh_writes() {
+    let release = repo_file(".github/release.sh");
+    let package = script_function(&release, "package");
+    for (platform, end) in [("linux-x86_64", ".tar.gz"), ("windows-x86_64", ".zip")] {
+        let env = Env::new("release-sh");
+        // The archive's name and its tree, but not packed.
+        let pack = |version: &str| {
+            let mut bash = bash();
+            for v in crate::update::GIT_REPOSITORY_ENV {
+                bash.env_remove(v);
+            }
+            let script = [
+                "set -euo pipefail\nversion=$1 platform=$2\n",
+                &script_function(&release, "unix"),
+                "out=$(unix \"$OUT\")\n",
+                between(&package, "  name=", "\n"),
+                "\nroot=$out/$name\nmkdir -p \"$root\"\n",
+                between(&package, "  {\n    echo \"reims-vgpu ", "\n  third_party "),
+                "\n",
+                between(&package, &format!("    f=$out/$name{end}"), "\n"),
+                "\necho \"${f##*/}\"\n",
+            ];
+            let out = (bash.arg("-c").arg(script.concat()))
+                .args(["pack", version, platform])
+                .env("ROOT", repo())
+                .env("OUT", &env.root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let archive = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+            let name = archive.strip_suffix(end).unwrap().to_owned();
+            let root = env.root.join(&name);
+            let written = std::fs::read(root.join("VERSION")).unwrap();
+            lay_out(&root, version, "");
+            std::fs::write(root.join("VERSION"), written).unwrap();
+            (archive, name)
+        };
+        let tree = tree_at(&env.root.join(pack(OLD).1), OLD);
+        assert_eq!(tree.platform, platform);
+        let committed = tree.committed.as_deref().unwrap();
+        assert!(committed.len() == 20 && committed.ends_with('Z'), "{committed}");
+
+        let (archive, name) = pack(NEW);
+        let linux = platform.starts_with("linux");
+        let files = if linux {
+            packed(&env.root, &name)
+        } else {
+            // Of a zip, which not every host's tar makes, what an update asks for is enough.
+            BTreeMap::from([("SHA256SUMS".into(), format!("{:064}  {archive}\n", 0).into_bytes())])
+        };
+        let pages = Pages::new(vec![(NEW.into(), files)]);
+        let updated = update(&tree, &pages.site(), None, &PLENTY);
+        let asked = pages.server.paths();
+        assert!(asked.last().unwrap().ends_with(&format!("/{NEW}/{archive}")));
+        assert_eq!(updated.ok(), linux.then_some(Outcome::Current));
+    }
 }
 
 /// An update puts the new release in place of the old one, in the same directory: its programs,
