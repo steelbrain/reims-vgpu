@@ -39,7 +39,8 @@
 //!   again: a stage refused while the host was short of memory compiles once it has room, with no
 //!   restart of the VM. After a breach, each later make or dispatch of the stage, in this run and as
 //!   long as rt keeps the breach, is rt's refusal at once (`Gap::StageSize`, counted under
-//!   `rt-refused-gap`), with no helper asked: a create fails, and a dispatch encodes nothing.
+//!   `rt-refused-gap`), with no helper asked: a create fails, and a dispatch encodes nothing and
+//!   fails its command buffer with `Internal` (1), as the first did (`super::compute`).
 //! - A cancel of the fill kills the helper.
 //!
 //! Where there is no helper to run, no fill starts, and the stage's fill ends

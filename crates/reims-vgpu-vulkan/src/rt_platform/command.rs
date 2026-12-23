@@ -94,9 +94,10 @@
 //!   (`CommandBuffer::fail_out_of_memory`, `super::buffer`'s "Deferred memory") ends with
 //!   `OutOfMemory` (8) where rt gave it no error of its own: its status, once rt's is completed,
 //!   is an error, and its error, then, that one. One a dispatch of which its stage's fill skipped
-//!   (`super::compute`, [`Kept::fail_internal`]), or that its caller failed for a command it added
-//!   for itself that rt refused (`CommandBuffer::fail_internal`), ends so with `Internal` (1). The
-//!   first set is the one it ends with.
+//!   or whose kernel does not compile (`super::compute`, [`Kept::fail_internal`]), or that its
+//!   caller failed for a command it added for itself that rt refused
+//!   (`CommandBuffer::fail_internal`), ends so with `Internal` (1). The first set is the one it
+//!   ends with.
 //! - **Encoders**: blit encoders ([`super::blit`]), compute encoders ([`super::compute`]), of
 //!   the serial dispatch type or the descriptor's (another value is Metal's refusal, nil), and
 //!   render encoders ([`super::render`]) of the pass the descriptor keeps
@@ -1111,9 +1112,9 @@ type KeptObjects = HashMap<ObjId, Box<dyn Send>, KeyBuild>;
 /// The code of Metal's error a command buffer was failed with, 0 for none, the first set kept: by
 /// its caller for a deferred buffer's memory rt refused (`CommandBuffer::fail_out_of_memory`) or
 /// for a command it added for itself that rt refused (`CommandBuffer::fail_internal`), by a
-/// dispatch of it that its stage's fill skipped ([`Kept::fail_internal`]), or by an encoder or a
-/// command of it rt refused for want of memory ([`Kept::refused`]) (the module's docs, "What a
-/// completed handler learns").
+/// dispatch of it that its stage's fill skipped or whose kernel does not compile
+/// ([`Kept::fail_internal`]), or by an encoder or a command of it rt refused for want of memory
+/// ([`Kept::refused`]) (the module's docs, "What a completed handler learns").
 #[derive(Clone, Default)]
 struct Failed(Arc<AtomicI64>);
 
@@ -1174,10 +1175,16 @@ impl Kept {
     }
 
     /// Fails the command buffer with `Internal` (1), unless it was failed already: a dispatch of
-    /// it that its stage's fill skipped (`super::compute`; the module's docs, "What a completed
-    /// handler learns").
+    /// it that its stage's fill skipped, or whose kernel does not compile (`super::compute`; the
+    /// module's docs, "What a completed handler learns").
     pub fn fail_internal(&self) {
         self.3.fail(ERROR_INTERNAL);
+    }
+
+    /// The code of Metal's error the command buffer was failed with; `None` where it was not.
+    #[cfg(test)]
+    pub(super) fn failed(&self) -> Option<i64> {
+        self.3.code()
     }
 
     /// Fails the command buffer with `OutOfMemory` (8), unless it was failed already, where rt
@@ -1315,8 +1322,8 @@ fn error_of(made: &rt::CommandBuffer, failure: &Failure, failed: &Failed) -> Opt
              was refused for want of memory"
         }
         _ => {
-            "a dispatch of the command buffer was skipped, its stage's fill having failed or \
-             breached, or a command its caller added for itself was refused"
+            "a dispatch of the command buffer was not made, its kernel's compile having failed, \
+             or a command its caller added for itself was refused"
         }
     };
     Some(NsErrorText {

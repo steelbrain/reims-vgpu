@@ -62,6 +62,12 @@
 //!   fill that failed or breached it is skipped, encoding nothing, counted under its end's code
 //!   (`super::stage::skipped`), and its command buffer fails with Metal's `Internal` (1)
 //!   ([`Kept::fail_internal`]); after a cancelled fill it is rt's refusal.
+//! - **A dispatch whose kernel does not compile fails its command buffer** the same way, with
+//!   `Internal` (1), beside rt's refusal, which counts it ([`uncompiled`]): one of a stage whose
+//!   breach rt keeps, which it refuses with no fill asked, one refused again after its stage's fill
+//!   filled the store, and one the driver failed a call of, its pipeline's compile among them.
+//!   Metal compiles any kernel it made a state of, so the guest expects such work done unless its
+//!   command buffer says otherwise.
 //!
 //! A command rt refuses encodes nothing, counted under the refusal's kind; in a list, the entries
 //! before the refused one are bound. The first line of each kind of rt's refusals of a dispatch,
@@ -76,8 +82,9 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
-use crate::core::platform::stage::{Refused, StageFills, held};
+use crate::core::platform::stage::{FillEnd, Refused, StageFills, held};
 use crate::core::platform::types::{MtlSize, NsRange};
+use crate::core::platform::values::NilCause;
 use crate::core::platform::{Encoded, Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
@@ -89,7 +96,7 @@ use super::copied::Used;
 use super::diag::{FunctionName, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::stage::{StageKey, skipped, unfilled_at_dispatch};
-use super::unbuilt::naming_functions;
+use super::unbuilt::{naming_functions, nil_cause};
 use super::{RtObj, RtPlatform};
 
 /// An index, a length or a size past rt's 32 bits.
@@ -119,6 +126,37 @@ pub(super) fn fold_dispatches() {
     let indirect = INDIRECT_DISPATCHES.swap(0, Ordering::Relaxed);
     crate::answer::count_measure_by(DISPATCHES_DIRECT_CODE, direct);
     crate::answer::count_measure_by(DISPATCHES_INDIRECT_CODE, indirect);
+}
+
+/// A dispatch at `sel` that [`held`] did not make, `refused`, of the command buffer `kept` is of:
+/// skipped where its stage's fill failed or breached ([`skipped`]), otherwise rt's refusal. Its
+/// command buffer fails with `Internal` (1) ([`Kept::fail_internal`]) where it is skipped, and
+/// where rt's refusal is of a kernel that does not compile ([`uncompiled`]).
+fn unmade(kept: &Kept, sel: &'static str, refused: Refused<rt::Error>) -> Stop {
+    if let Some(end) = refused.fill
+        && skipped(sel, end)
+    {
+        kept.fail_internal();
+        return Stop::Counted;
+    }
+    if uncompiled(&refused) {
+        kept.fail_internal();
+    }
+    Stop::Rt(refused.error)
+}
+
+/// Whether rt refused a dispatch, `refused`, for a kernel that does not compile, or the driver
+/// failed a call of it: a stage past rt's bound that rt keeps a breach of, or no helper can fill
+/// (`Gap::StageSize`); any refusal left after the stage's fill filled the store; or a Vulkan call
+/// that failed (`Error::Vulkan`). Not where memory ran out ([`nil_cause`]), which fails the
+/// command buffer with `OutOfMemory` (8) ([`Kept::refused`]).
+fn uncompiled(refused: &Refused<rt::Error>) -> bool {
+    nil_cause(&refused.error) != NilCause::Memory
+        && (refused.fill == Some(FillEnd::Filled)
+            || matches!(
+                refused.error,
+                rt::Error::Unsupported(rt::Gap::StageSize { .. }) | rt::Error::Vulkan { .. }
+            ))
 }
 
 /// `id<MTLComputeCommandEncoder>` on metal2vulkan-runtime.
@@ -175,19 +213,6 @@ impl RtComputeEncoder {
         }
     }
 
-    /// A dispatch at `sel` that [`held`] did not make, `refused`: skipped where its stage's fill
-    /// failed or breached ([`skipped`]), its command buffer failing with `Internal` (1)
-    /// ([`Kept::fail_internal`]); otherwise rt's refusal.
-    fn unmade(&self, sel: &'static str, refused: Refused<rt::Error>) -> Stop {
-        if let Some(end) = refused.fill
-            && skipped(sel, end)
-        {
-            self.kept.fail_internal();
-            return Stop::Counted;
-        }
-        Stop::Rt(refused.error)
-    }
-
     /// Encodes `cmd` but `endEncoding`, which the caller ends.
     fn command(&self, open: &mut Open, cmd: ComputeCmd<'_, RtPlatform>) -> Result<(), Stop> {
         let sel = cmd.selector();
@@ -210,7 +235,7 @@ impl RtComputeEncoder {
                 let threads = size(threads_per_threadgroup)?;
                 let dispatch = || e.dispatch_threadgroups(groups, threads);
                 held(&self.fills, dispatch, unfilled_at_dispatch)
-                    .map_err(|refused| self.unmade(sel, refused))?;
+                    .map_err(|refused| unmade(&self.kept, sel, refused))?;
                 DIRECT_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             }
             ComputeCmd::DispatchThreadgroupsIndirect {
@@ -225,7 +250,7 @@ impl RtComputeEncoder {
                 let dispatch =
                     || e.dispatch_threadgroups_with_indirect_buffer(buffer.rt(), offset, threads);
                 held(&self.fills, dispatch, unfilled_at_dispatch)
-                    .map_err(|refused| self.unmade(sel, refused))?;
+                    .map_err(|refused| unmade(&self.kept, sel, refused))?;
                 INDIRECT_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             }
             ComputeCmd::DispatchThreads {
@@ -237,7 +262,7 @@ impl RtComputeEncoder {
                 let threads = size(threads_per_threadgroup)?;
                 let dispatch = || e.dispatch_threads(grid, threads);
                 held(&self.fills, dispatch, unfilled_at_dispatch)
-                    .map_err(|refused| self.unmade(sel, refused))?;
+                    .map_err(|refused| unmade(&self.kept, sel, refused))?;
                 DIRECT_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             }
             ComputeCmd::EndEncoding => {}
@@ -636,6 +661,42 @@ mod tests {
     const IMAGEBLOCK: &[u8] =
         include_bytes!("../../../../tests/shaders/mutdec_imageblock.metallib");
     const NUMBERED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/numbered_samplers.metallib"));
+
+    /// A stage's breach that rt keeps fails the command buffer of every dispatch of the stage: the
+    /// one whose fill breached, skipped, and one of a later command buffer, which rt refuses with
+    /// no fill asked. So do a refusal left after a fill that filled the store and a compile the
+    /// driver failed; a cancelled fill's refusal, Metal's and one of memory do not fail it so.
+    #[test]
+    fn a_dispatch_whose_kernel_does_not_compile_fails_its_command_buffer() {
+        let sel = "dispatchThreads:threadsPerThreadgroup:";
+        let breach = || {
+            let cause = rt::StageGap::Breach(rt::StageBreach::Memory);
+            rt::Error::Unsupported(rt::Gap::StageSize { weight: 1, cause })
+        };
+        let vulkan = |result| rt::Error::Vulkan {
+            call: "vkCreateComputePipelines",
+            result,
+        };
+        let metal = || rt::Error::Refused(rt::Refusal::NoPipeline);
+        let unknown = ash::vk::Result::ERROR_UNKNOWN;
+        let memory = ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY;
+        let internal = Some(1);
+        for (error, fill, fails) in [
+            (breach(), Some(FillEnd::Breached), internal),
+            (breach(), None, internal),
+            (breach(), Some(FillEnd::Filled), internal),
+            (metal(), Some(FillEnd::Filled), internal),
+            (vulkan(unknown), None, internal),
+            (metal(), Some(FillEnd::Cancelled), None),
+            (metal(), None, None),
+            (vulkan(memory), None, None),
+        ] {
+            let kept = Kept::default();
+            let said = format!("{error:?} after {fill:?}");
+            unmade(&kept, sel, Refused { error, fill });
+            assert_eq!(kept.failed(), fails, "{said}");
+        }
+    }
 
     /// The first `n` words of the Shared `buffer`.
     fn words(buffer: &RtObj<RtBuffer>, n: usize) -> Vec<u32> {
