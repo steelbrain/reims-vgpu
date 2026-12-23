@@ -29,8 +29,6 @@ use windows_sys::Win32::System::Registry::{
 mod pnp;
 
 const LIBUSB_OPTION_USE_USBDK: c_int = 1;
-const CM_LOCATE_DEVNODE_NORMAL: u32 = 0;
-const CM_LOCATE_DEVNODE_PHANTOM: u32 = 1;
 
 #[repr(C)]
 struct LibusbDeviceDescriptor {
@@ -367,98 +365,6 @@ fn read_kinds(lib: &Libusb, dev: *mut c_void, vendor: u16, product: u16) -> Vec<
     kinds
 }
 
-/// A `DEVPROPKEY`, a device property's ID: its property set's GUID and its number in the set.
-#[repr(C)]
-struct DevPropKey {
-    fmtid: [u8; 16],
-    pid: u32,
-}
-
-/// `DEVPKEY_Device_BusReportedDeviceDesc` (`{540b947e-8b40-45bc-a8a2-6a0b894cbda2}`, 4): the
-/// USB product string cached by Windows PnP, readable without opening the device.
-const DEVPKEY_BUS_REPORTED_DESC: DevPropKey = DevPropKey {
-    fmtid: [
-        0x7e, 0x94, 0x0b, 0x54, 0x40, 0x8b, 0xbc, 0x45, 0xa8, 0xa2, 0x6a, 0x0b, 0x89, 0x4c, 0xbd,
-        0xa2,
-    ],
-    pid: 4,
-};
-
-type FnCmLocateDevNodeW = unsafe extern "system" fn(*mut u32, *const u16, u32) -> u32;
-type FnCmGetDevNodePropertyW =
-    unsafe extern "system" fn(u32, *const DevPropKey, *mut u32, *mut u8, *mut u32, u32) -> u32;
-
-/// The configuration manager's functions the naming calls, from System32's `cfgmgr32.dll`.
-struct CfgMgr32 {
-    locate: FnCmLocateDevNodeW,
-    get_prop: FnCmGetDevNodePropertyW,
-}
-
-// SAFETY: function pointers from `cfgmgr32.dll`, loaded for process lifetime.
-unsafe impl Send for CfgMgr32 {}
-unsafe impl Sync for CfgMgr32 {}
-
-fn cfgmgr32() -> Option<&'static CfgMgr32> {
-    static CM: OnceLock<Option<CfgMgr32>> = OnceLock::new();
-    CM.get_or_init(|| {
-        let w = wide_str("cfgmgr32.dll");
-        // SAFETY: `w` is NUL-terminated UTF-16. Windows' own copy, from System32 alone, never one
-        // of the same name on the search path.
-        let module = unsafe {
-            LoadLibraryExW(
-                w.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if module.is_null() {
-            return None;
-        }
-        // SAFETY: `module` is `cfgmgr32.dll` exporting these Win32 functions.
-        unsafe {
-            Some(CfgMgr32 {
-                locate: load_sym(module, b"CM_Locate_DevNodeW\0")?,
-                get_prop: load_sym(module, b"CM_Get_DevNode_PropertyW\0")?,
-            })
-        }
-    })
-    .as_ref()
-}
-
-/// The product string the device instance `dev_id` (`USB\VID_vvvv&PID_pppp\<instance>`)
-/// reported on its bus, as Windows keeps it, read without opening the device; with `flags`
-/// `CM_LOCATE_DEVNODE_PHANTOM`, also of an instance not plugged in.
-fn bus_reported_desc(dev_id: &str, flags: u32) -> Option<String> {
-    let cm = cfgmgr32()?;
-    let id_w = wide_str(dev_id);
-    let mut devinst = 0u32;
-    // SAFETY: `id_w` is NUL-terminated UTF-16 and `devinst` is a valid out-pointer.
-    if unsafe { (cm.locate)(&mut devinst, id_w.as_ptr(), flags) } != 0 {
-        return None;
-    }
-    let mut prop_type = 0u32;
-    let mut buf = [0u16; 256];
-    let mut bytes = (buf.len() * 2) as u32;
-    // SAFETY: `buf` is valid for `bytes` bytes; `DEVPKEY_BUS_REPORTED_DESC` is static.
-    let rc = unsafe {
-        (cm.get_prop)(
-            devinst,
-            &DEVPKEY_BUS_REPORTED_DESC,
-            &mut prop_type,
-            buf.as_mut_ptr().cast::<u8>(),
-            &mut bytes,
-            0,
-        )
-    };
-    if rc != 0 || bytes < 2 {
-        return None;
-    }
-    let units = ((bytes as usize) / 2).min(buf.len());
-    let len = buf[..units].iter().position(|&c| c == 0).unwrap_or(units);
-    let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
-    (!s.is_empty()).then_some(s)
-}
-
 /// An open registry key, closed when dropped.
 struct RegKey(HKEY);
 
@@ -592,13 +498,13 @@ fn device_name(vendor: u16, product: u16) -> String {
     ) {
         for inst in reg_subkeys(&dev_key) {
             let dev_id = format!(r"USB\{key_base}\{inst}");
-            if let Some(desc) = bus_reported_desc(&dev_id, CM_LOCATE_DEVNODE_NORMAL)
+            if let Some(desc) = pnp::product_string(&dev_id, true)
                 && !is_generic_usb_name(&desc)
             {
                 return desc;
             }
             if fallback_phantom.is_none() {
-                fallback_phantom = bus_reported_desc(&dev_id, CM_LOCATE_DEVNODE_PHANTOM)
+                fallback_phantom = pnp::product_string(&dev_id, false)
                     .filter(|s| !is_generic_usb_name(s));
             }
             if let Some(ik) = reg_open(dev_key.0, &inst) {

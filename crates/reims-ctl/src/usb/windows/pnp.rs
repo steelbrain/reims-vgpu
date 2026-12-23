@@ -31,8 +31,10 @@ use windows_sys::core::GUID;
 /// The configuration manager's answers (cfgmgr32.h): done, and a buffer too small for it.
 const CR_SUCCESS: u32 = 0;
 const CR_BUFFER_SMALL: u32 = 0x1a;
-/// A node as the tree has it now, and the interfaces of devices plugged in (cfgmgr32.h).
+/// A node as the tree has it now, or one not plugged in as well, and the interfaces of devices
+/// plugged in (cfgmgr32.h).
 const CM_LOCATE_DEVNODE_NORMAL: u32 = 0;
+const CM_LOCATE_DEVNODE_PHANTOM: u32 = 1;
 const CM_GET_DEVICE_INTERFACE_LIST_PRESENT: u32 = 0;
 /// The most UTF-16 units of a device instance ID, its NUL among them (cfgmgr32.h).
 const MAX_DEVICE_ID_LEN: usize = 200;
@@ -58,6 +60,8 @@ const LOCATION_INFO: DEVPROPKEY = key(DEVICE, 15);
 const ADDRESS: DEVPROPKEY = key(DEVICE, 30);
 const LOCATION_PATHS: DEVPROPKEY = key(DEVICE, 37);
 const INSTANCE_ID: DEVPROPKEY = key(0x78c34fc8_104a_4aca_9ea4_524d52996e57, 256);
+/// `DEVPKEY_Device_BusReportedDeviceDesc` (devpkey.h): a USB device's product string.
+const BUS_REPORTED_DESC: DEVPROPKEY = key(0x540b947e_8b40_45bc_a8a2_6a0b894cbda2, 4);
 
 type FnLocate = unsafe extern "system" fn(*mut u32, *const u16, u32) -> u32;
 type FnParent = unsafe extern "system" fn(*mut u32, u32, u32) -> u32;
@@ -75,7 +79,7 @@ type FnInterfaceProperty = unsafe extern "system" fn(
     u32,
 ) -> u32;
 
-/// The configuration manager's functions the guard's questions call.
+/// The configuration manager's functions the names and the guard's questions call.
 struct Cm {
     locate: FnLocate,
     parent: FnParent,
@@ -160,10 +164,15 @@ fn property(get: impl Fn(&mut u32, *mut u8, &mut u32) -> u32) -> Option<(u32, Ve
 
 /// The node of the device instance `instance`; None where the tree has none now.
 fn devinst(cm: &Cm, instance: &str) -> Option<u32> {
+    locate(cm, instance, CM_LOCATE_DEVNODE_NORMAL)
+}
+
+/// The node of the device instance `instance` among those `flags` ask for.
+fn locate(cm: &Cm, instance: &str, flags: u32) -> Option<u32> {
     let w = wide_str(instance);
     let mut node = 0u32;
     // SAFETY: `w` is NUL-terminated UTF-16; `node` receives the node.
-    let rc = unsafe { (cm.locate)(&mut node, w.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
+    let rc = unsafe { (cm.locate)(&mut node, w.as_ptr(), flags) };
     (rc == CR_SUCCESS).then_some(node)
 }
 
@@ -179,6 +188,20 @@ fn node_text(cm: &Cm, node: u32, key: &DEVPROPKEY) -> Option<String> {
         (DEVPROP_TYPE_STRING, b) => Some(string(&units(&b))).filter(|s| !s.is_empty()),
         _ => None,
     }
+}
+
+/// The product string the device instance `instance` (`USB\VID_vvvv&PID_pppp\<instance>`)
+/// reported on its bus, as Windows keeps it, read without opening the device; of one not plugged
+/// in too, where not only `plugged`.
+pub(super) fn product_string(instance: &str, plugged: bool) -> Option<String> {
+    let cm = cm()?;
+    let flags = if plugged {
+        CM_LOCATE_DEVNODE_NORMAL
+    } else {
+        CM_LOCATE_DEVNODE_PHANTOM
+    };
+    let name = node_text(cm, locate(cm, instance, flags)?, &BUS_REPORTED_DESC)?;
+    Some(name.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The string property `key` of the device interface `path`, NUL-terminated UTF-16.
