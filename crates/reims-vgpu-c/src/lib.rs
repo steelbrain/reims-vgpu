@@ -1,8 +1,8 @@
 //! The C API (docs/api.md section 2): a thin FFI layer over `reims-vgpu`'s Rust API, from which
 //! cbindgen writes `include/reims_vgpu.h`: the graphics device (`rvg_graphics_device_*`), its
-//! window and its cursor, and the Wi-Fi chip model and the Bluetooth controller model over
-//! `reims-vgpu-wireless` (`rvg_wireless_device_*`, `rvg_bluetooth_device_*`). It converts and
-//! forwards; it decides nothing. Every callback it builds calls the host's function
+//! window and its cursor, and the Wi-Fi chip model, the Bluetooth controller model and the Wi-Fi
+//! station over `reims-vgpu-wireless` (`rvg_wireless_device_*`, `rvg_bluetooth_device_*`,
+//! `rvg_station_*`). It converts and forwards; it decides nothing. Every callback it builds calls the host's function
 //! synchronously, on the thread the library calls it on, so the order and the threads of every
 //! call to the host are the library's.
 //!
@@ -32,6 +32,7 @@ pub mod window;
 
 pub mod bluetooth;
 pub mod graphics;
+pub mod station;
 pub mod wireless;
 
 #[cfg(test)]

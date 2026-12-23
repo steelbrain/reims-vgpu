@@ -634,6 +634,41 @@ static void check_bluetooth(void) {
     rvg_bluetooth_device_release(NULL);
 }
 
+/* The Wi-Fi station: refused without a wake and with a radio there is none of; made, it
+ * takes a request and wakes the host for an event, which waits for a buffer that holds it. */
+static _Atomic int station_wakes;
+
+static void on_station_wake(void *ctx) {
+    (void)ctx;
+    station_wakes++;
+}
+
+static void check_station(void) {
+    RvgStationCallbacks cb = {sizeof cb, NULL, NULL};
+    RvgStationConfig c = {sizeof c, RVG_STATION_RADIO_MADE_UP, &cb};
+    RvgStation *s = NULL;
+    static const uint8_t leave[16] = {4, 0, 0, 0, 16};
+    uint8_t buf[4096];
+    CHECK_STATUS(rvg_station_create(NULL, &s), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_station_create(&c, &s), RVG_ERR_INVALID_ARGUMENT);
+    cb.wake = on_station_wake;
+    c.radio = 0;
+    CHECK_STATUS(rvg_station_create(&c, &s), RVG_ERR_INVALID_ARGUMENT);
+    c.radio = RVG_STATION_RADIO_MADE_UP;
+    CHECK_STATUS(rvg_station_create(&c, &s), RVG_OK);
+    rvg_station_request(s, leave, sizeof leave);
+    CHECK(rvg_station_next_event(s, buf, sizeof buf) == 0);
+    CHECK_STATUS(rvg_station_command(s, "nothing"), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_station_command(s, "net name=x channel=1"), RVG_OK);
+    CHECK_STATUS(rvg_station_command(s, "ready"), RVG_OK);
+    CHECK(station_wakes == 1);
+    CHECK(rvg_station_next_event(s, buf, 8) == 0);
+    CHECK(rvg_station_next_event(s, buf, sizeof buf) == 16);
+    rvg_station_reset(s);
+    rvg_station_release(s);
+    rvg_station_release(NULL);
+}
+
 /* A create refused after the library opened the GPU device, for a memory map whose ranges overlap,
  * in a process that made no other: the host then exits, as QEMU does, with no device to release
  * and no quiesce. What the quiesce answers here says whether a GPU device is left live. */
@@ -674,6 +709,7 @@ int main(int argc, char **argv) {
     check_snapshot();
     check_wireless();
     check_bluetooth();
+    check_station();
     /* As QEMU does when reims-ctl's report asks for them while the guest runs: the degradation
      * counts on stderr now, where they changed since the library last wrote them. */
     rvg_write_counts();

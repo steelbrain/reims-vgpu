@@ -188,6 +188,10 @@
 // The most bytes a refusal's reason takes with its NUL ([`rvg_graphics_device_quiesce`]'s `why`).
 #define RVG_WHY_LENGTH 1024
 
+// A station's radio (RvgStationConfig): a made-up one, whose networks the host names
+// (rvg_station_command). There is no other yet.
+#define RVG_STATION_RADIO_MADE_UP 1
+
 // The PCI vendor ID the Wi-Fi device presents; the host gives its device ID
 // (RvgWirelessDeviceConfig).
 #define RVG_WIRELESS_PCI_VENDOR_ID 5348
@@ -244,6 +248,9 @@ typedef struct RvgDisplayFrame RvgDisplayFrame;
 
 // The graphics device.
 typedef struct RvgGraphicsDevice RvgGraphicsDevice;
+
+// The Wi-Fi station.
+typedef struct RvgStation RvgStation;
 
 // The Wi-Fi device.
 typedef struct RvgWirelessDevice RvgWirelessDevice;
@@ -870,6 +877,34 @@ typedef bool (*RvgSnapshotWriteFn)(void *ctx, const uint8_t *data, size_t length
 // QEMU, a coroutine that calls the load must not yield in it).
 typedef bool (*RvgSnapshotReadFn)(void *ctx, uint8_t *data, size_t length);
 
+// `wake(ctx)`: events for the guest wait, and none did before; rvg_station_next_event gives
+// them. On any thread, one call at a time: a thread of the library's, or the host's own inside
+// rvg_station_request or rvg_station_command. It calls no rvg_station_* function, and waits for
+// no lock the host holds while it calls one: rvg_station_release waits for a call under way.
+// QEMU's schedules a bottom half.
+typedef void (*RvgStationWakeFn)(void *ctx);
+
+// The station's callbacks.
+typedef struct {
+  // sizeof(RvgStationCallbacks) as the host was compiled.
+  uint32_t struct_size;
+  // The host's own pointer, which wake gets as its `ctx`: no call of it comes once the station's
+  // release has returned.
+  void *ctx;
+  // Tells the host that events wait (RvgStationWakeFn); required.
+  RvgStationWakeFn wake;
+} RvgStationCallbacks;
+
+// What a station is made with.
+typedef struct {
+  // sizeof(RvgStationConfig) as the host was compiled.
+  uint32_t struct_size;
+  // The radio: RVG_STATION_RADIO_MADE_UP.
+  uint32_t radio;
+  // The callbacks; required.
+  const RvgStationCallbacks *callbacks;
+} RvgStationConfig;
+
 // `dma_read(ctx, address, buf, len)`: read `len` bytes of guest memory at guest physical
 // `address` into `buf`, as the device's DMA (QEMU: pci_dma_read, which honours bus mastering).
 // Return false where the guest memory refused; the device then reads zeros there. Called on the
@@ -1480,6 +1515,54 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
                                             void *ctx,
                                             char *why,
                                             size_t why_length);
+
+// A new station, whose Wi-Fi the guest has not turned on yet. Refusals: RVG_ERR_INVALID_ARGUMENT
+// (no config or out-pointer, no wake, an unknown radio), RVG_ERR_HOST_RESOURCES (no thread for the
+// radio). Calls back: never.
+//
+// # Safety
+// `config` is NULL or a live config; `station` is NULL or writable.
+RvgStatus rvg_station_create(const RvgStationConfig *config, RvgStation **station);
+
+// Releases the station and its radio; a wake under way ends first, and none comes after. NULL does
+// nothing. Calls back: never.
+//
+// # Safety
+// `station` is NULL or a live station handle, not used again.
+void rvg_station_release(RvgStation *station);
+
+// The device's reset (the machine's, or the guest's driver stopping it): the guest's Wi-Fi is
+// off until it turns it on, its scan is ended, and the events that wait for it are dropped. The
+// host's own connection stays. On any thread. Calls back: never.
+//
+// # Safety
+// `station` is a live station handle.
+void rvg_station_reset(RvgStation *station);
+
+// Takes one record of the guest's request ring, `len` bytes at `record` as the guest wrote
+// them: the library checks every field, and drops a malformed one. The host passes on a copy
+// the guest cannot write to. On any thread. Calls back: wake.
+//
+// # Safety
+// `station` is a live station handle; `record` has `len` readable bytes, or `len` is 0.
+void rvg_station_request(RvgStation *station, const uint8_t *record, size_t len);
+
+// Moves the next event for the guest into `buf` and answers its length, a record for one slot
+// of the event ring; 0 where none waits, or where the next is longer than `cap`, which then
+// stays. A `cap` of RWL_EVENT_MAX takes every event. On any thread. Calls back: never.
+//
+// # Safety
+// `station` is a live station handle; `buf` has `cap` writable bytes, or `cap` is 0.
+size_t rvg_station_next_event(RvgStation *station, uint8_t *buf, size_t cap);
+
+// Moves the made-up radio, for a harness: `commands` are those
+// `crates/reims-vgpu-wireless/src/station/made_up.rs` lists, or the word `ready`, which has the
+// guest's driver tell macOS once more that the adapter is there. Text that is neither is
+// RVG_ERR_INVALID_ARGUMENT, and nothing of it is carried out. On any thread. Calls back: wake.
+//
+// # Safety
+// `station` is a live station handle; `commands` is NULL or a C string.
+RvgStatus rvg_station_command(RvgStation *station, const char *commands);
 
 // A new Wi-Fi device, as the chip comes out of reset. Refusals: RVG_ERR_INVALID_ARGUMENT (no
 // config or out-pointer, no dma_read or dma_write, a PCI device ID or chip number of 0, a chip
