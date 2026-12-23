@@ -35,8 +35,8 @@
 //! costs one per run. The views share a budget short of `vm.max_map_count` ([`super::budget`]): a
 //! remap or a range a view can be made of that would pass it is refused before anything is
 //! mapped, so the rest of the process keeps its mappings: it answers `KERN_NO_SPACE`, as Mach's
-//! calls answer when memory runs out, which core answers as Metal does then (`crate::answer::out_of_host_memory`,
-//! counted; in strict mode a death).
+//! calls answer when memory runs out, which core answers as Metal does then, counted
+//! (`crate::answer::out_of_host_memory`).
 //!
 //! A view of many runs is resolved in one pass of the backing table and recorded over its fresh
 //! reservation with no run to cut (`files::view_pieces`, `files::record_pieces`), so the kernel's
@@ -118,8 +118,8 @@
 //! mappings past the reserve), first folds the views no import holds back into dma-bufs and runs
 //! the call again, the first try having changed nothing ([`reclaiming`]); refused again, it
 //! answers `KERN_NO_SPACE`, as a refusal for want of memory does, counted as the host's memory
-//! running out and naming how many mappings the process has and the limit ([`no_space`]; in
-//! strict mode a death). One refused for want of memory or address space is `KERN_NO_SPACE`, as
+//! running out and naming how many mappings the process has and the limit ([`no_space`]). One
+//! refused for want of memory or address space is `KERN_NO_SPACE`, as
 //! Mach's is. A file the kernel gives none of for the library's memory ([`memfd`]) is refused as
 //! memory is, counted alike, naming the open-file limit.
 
@@ -395,8 +395,7 @@ fn refused(what: &str, unmapped_is_enomem: bool) -> KernReturn {
 /// the process's mappings and their limit (`vm.max_map_count`). One it refused for want of
 /// mappings, the process at the limit ([`at_the_limit`]), is tried again once the views are
 /// folded where it is [`reclaiming`]'s first try; past that, it is the host's memory running out
-/// (`crate::answer::out_of_host_memory`), counted, its line naming the numbers, and in strict mode
-/// it ends the process there (module docs).
+/// (`crate::answer::out_of_host_memory`), counted, its line naming the numbers (module docs).
 fn no_space(what: &str) -> KernReturn {
     let (mappings, limit) = map_census();
     #[cfg(test)]
@@ -655,7 +654,7 @@ thread_local! {
 
 /// `error`, the kernel's refusal at `call` of a file of `length` bytes ([`memfd`]), the host's
 /// memory running out (`crate::answer::out_of_host_memory`): counted, its line naming the error
-/// and the open-file limit, and in strict mode the process ends at `call`.
+/// and the open-file limit.
 fn no_file(call: &'static str, length: u64, error: std::io::Error) -> std::io::Error {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -1609,7 +1608,7 @@ pub(crate) mod tests {
 
     /// A map the kernel refuses at the process's limit of mappings folds the views no import
     /// holds and is made again, the first try having changed nothing; refused again, or outside
-    /// a call that can try again, it ends the process in strict mode
+    /// a call that can try again, it is the death of a strict test
     #[test]
     fn a_map_refused_at_the_limit_folds_the_views_and_tries_again() {
         use crate::core::testkit::capture::catch_death;
@@ -1657,9 +1656,9 @@ pub(crate) mod tests {
     }
 
     /// A map refused at the process's limit of mappings outside a call that can try again
-    /// answers `KERN_NO_SPACE` by default, counted, as Mach's does when memory runs out
+    /// answers `KERN_NO_SPACE`, counted, as Mach's does when memory runs out
     #[test]
-    fn a_map_refused_at_the_limit_answers_no_space_by_default() {
+    fn a_map_refused_at_the_limit_answers_no_space() {
         let before = crate::answer::out_of_host_memory_count();
         TEST_AT_LIMIT.with(|t| t.set(true));
         let answer = crate::answer::relaxed(|| no_space("a test's map"));
@@ -1669,8 +1668,8 @@ pub(crate) mod tests {
     }
 
     /// Where the kernel gives no file, a range a view can be made of answers `KERN_NO_SPACE`, as
-    /// Mach's calls do when memory runs out, counted; in strict mode the process ends at the call
-    /// that made no file
+    /// Mach's calls do when memory runs out, counted; a strict test dies at the call that made no
+    /// file
     #[test]
     fn no_file_answers_as_memory_runs_out() {
         use crate::core::testkit::capture::catch_death;

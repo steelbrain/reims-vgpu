@@ -2,8 +2,7 @@
 
 A ledger, not a journal: rows are edited in place. It lists where the Vulkan platform's answers
 can differ from Metal's. The platform (`RtPlatform`, over metal2vulkan-runtime) has no switch for
-its answers: no fast or exact form to choose, and no policy by device; `REIMS_VGPU_STRICT`, below,
-changes only where the process ends. What differs is of six kinds:
+its answers: no fast or exact form to choose, and no policy by device. What differs is of six kinds:
 - **the device's own answers**: values the host's GPU computes (its maths, sampling, conversions,
   blends and resolves), which the contract makes the device's own (AGENTS.md, "The contract"),
   each with its bound where one was measured;
@@ -18,9 +17,8 @@ changes only where the process ends. What differs is of six kinds:
 
 The process ends only where Metal ends it, or where the platform has no form for a raw value the
 guest sends (the Vulkan crate's `answer`, `metal_reads_near_null` and `unrepresentable`).
-`REIMS_VGPU_STRICT=1` ends it where the host runs out of memory, mappings, files or commit charge,
-where by default the platform answers as Metal's call answers when memory runs out; the Vulkan
-crate's tests run strict.
+Where the host runs out of memory, mappings, files or commit charge, the platform answers as Metal's
+call answers when memory runs out; only the Vulkan crate's tests die there.
 
 ## The device's own answers
 

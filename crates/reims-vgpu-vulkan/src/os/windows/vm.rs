@@ -188,7 +188,7 @@ fn last_error() -> std::io::Error {
 
 /// A Mach answer for the Windows error of a refused call, which `what` names: no memory or commit
 /// left is `KERN_NO_SPACE`, logged, as the host's memory running out
-/// (`crate::answer::out_of_host_memory`, counted; in strict mode a death).
+/// (`crate::answer::out_of_host_memory`, counted).
 fn refused(what: &'static str, error: &std::io::Error) -> KernReturn {
     match error.raw_os_error() {
         Some(NOT_ENOUGH_MEMORY | COMMITMENT_LIMIT) => {

@@ -313,7 +313,7 @@ or the call reaches a piece not built yet, the answer is Metal's where its call 
 logged (`rt_platform/unbuilt.rs`). Where Metal raises, the platform raises (`Raise::platform`) for
 the caller to catch. The answer layer (`answer.rs`) holds what the platform's pieces share: the
 counts by code that the two counts lines carry, the answers where the host runs out of
-memory (a death in strict mode, `REIMS_VGPU_STRICT=1`), and the deaths that name a selector, where
+memory (deaths in the crate's own tests), and the deaths that name a selector, where
 Metal ends the process or the platform has no form for a raw value the guest sends
 ([accuracy-ledger.md](accuracy-ledger.md)).
 

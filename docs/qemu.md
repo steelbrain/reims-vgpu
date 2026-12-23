@@ -760,8 +760,7 @@ mapping, which no kernel pin takes:
   a view is made of, answers `KERN_NO_SPACE` with nothing mapped, and the
   library's own memory none. Each is counted and
   logged at the first and at each power of two, those after the first at
-  debug (docs/conventions.md). With `REIMS_VGPU_STRICT=1` each ends the
-  process at the call, naming the numbers.
+  debug (docs/conventions.md).
 - **Where `/dev/udmabuf` is not the process's** (the device node is the `kvm`
   group's on Ubuntu), every view is mapped from its files, so views past the
   budget are refused as above. At the kernel's default that is about 192 MiB

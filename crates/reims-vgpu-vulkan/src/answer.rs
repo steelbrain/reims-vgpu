@@ -18,10 +18,8 @@
 //! - **Out of host memory** (`out_of_host_memory`, on Linux and Windows): a map, a file or
 //!   memory the host refused for want of mappings, files, memory or commit charge where Metal's
 //!   call needs none is answered as Metal's call answers when memory runs out, counted, and logged
-//!   at each power of two; in strict mode the process ends there.
-//! - **Strict mode** ([`strict`], `REIMS_VGPU_STRICT=1`, read once per process): out of host
-//!   memory is a death rather than an answer. This crate's tests run strict (the tests'
-//!   `relaxed` runs a call under the default).
+//!   at each power of two. This crate's tests run strict: there it is a death, but in a call that
+//!   the tests' `relaxed` runs.
 //! - **Deaths that name a selector** ([`metal_reads_near_null`], [`unrepresentable`]): where Metal
 //!   ends the process, or the platform has no form for a raw value the guest sends. Every death
 //!   here is a platform death (`DeathId::Platform`): it ends the process, or, inside a refusal
@@ -33,45 +31,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 
-/// Whether this process dies where it could answer as when memory runs out
-/// (`out_of_host_memory`, on Linux and Windows). `REIMS_VGPU_STRICT` set to `1`, read once per process, turns it on;
-/// by default the process answers and goes on. A test of this crate runs strict, but where the
-/// tests' `relaxed` runs it on its thread.
-pub fn strict() -> bool {
-    #[cfg(test)]
-    if let Some(strict) = TEST_STRICT.with(Cell::get) {
-        return strict;
-    }
-    strict_process()
-}
-
-/// [`strict`] as the process is set, whatever a test's thread runs under (the tests' `relaxed`).
-pub(crate) fn strict_process() -> bool {
-    static STRICT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        cfg!(test) || std::env::var_os("REIMS_VGPU_STRICT").is_some_and(|v| v == "1")
-    });
-    *STRICT
+/// Whether a test of this crate dies where the platform answers as when memory runs out
+/// (`out_of_host_memory`, on Linux and Windows): it does, but where [`relaxed`] runs it on its
+/// thread, so a refusal that no test asked for fails the test that met it.
+#[cfg(test)]
+pub(crate) fn strict() -> bool {
+    !RELAXED.with(Cell::get)
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The strictness a test runs its thread's calls under ([`relaxed`]), in place of the
-    /// process's.
-    static TEST_STRICT: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Whether a test runs its thread's calls as a VM's process does ([`relaxed`]).
+    static RELAXED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `call` with the calls and notices on this thread under the default, not strict: a test's
-/// of what the process does without `REIMS_VGPU_STRICT`.
+/// Runs `call` with the calls and notices on this thread as a VM's process has them, not strict.
 #[cfg(test)]
 pub(crate) fn relaxed<T>(call: impl FnOnce() -> T) -> T {
-    /// Puts back the outer strictness on drop, an unwinding call's included.
-    struct Restore(Option<bool>);
+    /// Puts back what the thread ran under on drop, an unwinding call's included.
+    struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            TEST_STRICT.with(|s| s.set(self.0));
+            RELAXED.with(|r| r.set(self.0));
         }
     }
-    let _restore = Restore(TEST_STRICT.with(|s| s.replace(Some(false))));
+    let _restore = Restore(RELAXED.with(|r| r.replace(true)));
     call()
 }
 
@@ -121,14 +105,14 @@ static OUT_OF_HOST_MEMORY: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 
 /// A map, a file or memory that this platform's host refused at `call` for want of mappings
 /// (Linux's `vm.max_map_count`), of open files, of memory or of commit charge (Windows's), where
-/// Metal's call needs none: in strict
-/// mode the process ends there, naming `detail`, as it did before; by default the caller answers
-/// as Metal's call does when memory runs out (`KERN_NO_SPACE`, no memory, a nil object), and the
-/// answer is counted ([`out_of_host_memory_count`], [`counts`]) and logged at the
-/// first, and at each power of two, at debug after the first (`core::logging`'s once per kind).
-/// `detail` is asked only for a line.
+/// Metal's call needs none: the caller answers as Metal's call does when memory runs out
+/// (`KERN_NO_SPACE`, no memory, a nil object), and the answer is counted
+/// ([`out_of_host_memory_count`], [`counts`]) and logged at the first, and at each power of two, at
+/// debug after the first (`core::logging`'s once per kind). In a strict test it is a death naming
+/// `detail`, which is asked only for a line.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn out_of_host_memory(call: &'static str, detail: impl FnOnce() -> String) {
+    #[cfg(test)]
     if strict() {
         fatal_with_detail(
             DeathId::Platform {
@@ -142,8 +126,7 @@ pub(crate) fn out_of_host_memory(call: &'static str, detail: impl FnOnce() -> St
     if count.is_power_of_two() {
         log::warn!(
             target: "reims_vgpu_vulkan::os",
-            "{count} calls answered as when memory runs out, the latest at {call}: {}; \
-             REIMS_VGPU_STRICT=1 makes each a death",
+            "{count} calls answered as when memory runs out, the latest at {call}: {}",
             detail()
         );
     }
@@ -988,8 +971,8 @@ mod tests {
         );
     }
 
-    /// A test of this crate runs strict; [`relaxed`] runs its call under the default, on its
-    /// thread alone, and puts strict mode back after, an unwinding call's included
+    /// A test of this crate runs strict; [`relaxed`] runs its call as a VM's process does, on its
+    /// thread alone, and the thread is strict again after, an unwinding call's included
     #[test]
     fn tests_run_strict_but_where_relaxed() {
         assert!(strict());

@@ -7,8 +7,8 @@
 //! the mappings the library holds past `vm.max_map_count - RESERVE` is refused before anything is mapped ([`admit`]), and the mappings
 //! the rest of the process makes are never refused for the views' sake. macOS has no such limit,
 //! so no answer of Metal's fits exactly: the call answers as it does on the Metal platform when
-//! memory runs out, a remap or a range `KERN_NO_SPACE`, counted and logged (`crate::answer::out_of_host_memory`), and in strict mode (`REIMS_VGPU_STRICT=1`) it
-//! ends the process, naming what it would have mapped, the mappings and the limit.
+//! memory runs out, a remap or a range `KERN_NO_SPACE`, counted and logged with what it would have
+//! mapped, the mappings and the limit (`crate::answer::out_of_host_memory`).
 //!
 //! The mappings the library holds are counted exactly where it makes them: the backing table's
 //! runs, each protect or unmap that cuts one included ([`crate::os::files::mappings`]). What it
@@ -227,9 +227,9 @@ pub(super) fn claim(adding: u64) -> Option<Claim> {
 /// them, at the limit read again, though the views no import holds were folded back into
 /// dma-bufs (`super::vm::fold_idle`) (module docs). A refusal is the host's memory running out
 /// (`crate::answer::out_of_host_memory`): counted, its line naming `what`, the mappings the
-/// views hold and the process holds, the limit, the reserve and the setting that gives room, and
-/// in strict mode the process ends there. Threads that weigh views at once may pass it by what
-/// they add between them, which the reserve covers.
+/// views hold and the process holds, the limit, the reserve and the setting that gives room.
+/// Threads that weigh views at once may pass it by what they add between them, which the reserve
+/// covers.
 #[must_use]
 pub(super) fn admit(adding: u64, what: &'static str) -> bool {
     if weigh(adding, 0).is_ok() {
@@ -364,11 +364,11 @@ mod tests {
         catch_death(f).is_err_and(|site| (site.kind, site.file) == (DeathKind::Abort, "mmap"))
     }
 
-    /// In strict mode, a view that would take the views past the budget ends the process before
+    /// In a strict test, a view that would take the views past the budget is refused before
     /// anything is mapped: its target keeps no file and reads its zeros; with room, the same view
     /// is made
     #[test]
-    fn a_view_past_the_budget_dies_before_anything_is_mapped() {
+    fn a_view_past_the_budget_is_refused_before_anything_is_mapped() {
         let v = LinuxVm::new();
         let src = vm::allocate_aliasable(64 * PAGE).unwrap();
         let at = v.allocate_anywhere(64 * PAGE).unwrap();
@@ -391,18 +391,18 @@ mod tests {
         assert!(v.deallocate(src, 64 * PAGE).is_success());
     }
 
-    /// In strict mode, a range a view can be made of ends the process past the budget too
+    /// In a strict test, a range a view can be made of is refused past the budget too
     #[test]
-    fn ranges_past_the_budget_die() {
+    fn ranges_past_the_budget_are_refused() {
         let _limit = Limit::room(0);
         assert!(dies_at_the_budget(|| vm::allocate_aliasable(PAGE)));
     }
 
-    /// By default, past the budget, a view of guest pages and a range a view can be made of
+    /// Past the budget, a view of guest pages and a range a view can be made of
     /// answer `KERN_NO_SPACE` with nothing mapped, each counted, as Mach's calls answer when memory
     /// runs out
     #[test]
-    fn past_the_budget_answers_as_memory_runs_out_by_default() {
+    fn past_the_budget_answers_as_memory_runs_out() {
         use crate::core::platform::os::vm::KernReturn;
         let v = LinuxVm::new();
         let src = vm::allocate_aliasable(64 * PAGE).unwrap();
