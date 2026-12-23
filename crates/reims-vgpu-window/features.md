@@ -1381,13 +1381,18 @@ runtime's own device. The switches above apply, and `resolution=` too.
   shortcuts back until the window next gains the keyboard, Alt+F4 then
   closing the window on Windows; the title names the chord while the grab
   holds the window's keyboard or a game's lock holds the pointer. The
-  window's end lets the grab go. Win+L and Ctrl+Alt+Del stay Windows' own.
+  window's end lets the grab go. A VM or a picture that stands (its GPU lost,
+  no room on the host's disk, a save) lets it go too, and a game's lock with
+  it, until it goes on: a full screen that answers nothing then leaves the
+  person the shell's shortcuts. Win+L and Ctrl+Alt+Del stay Windows' own.
   On GNOME, its own Super+Escape, the key its question names, also gives
   the shell its shortcuts back until the window next gains the keyboard;
   SDL passes over the inhibitor's `inactive` event, so the title keeps
   naming the release chord meanwhile.
   `test: grab::the_keyboard_grab_is_held_with_no_click_but_on_macos`,
   `test: grab::the_release_chord_gives_the_shell_its_keys_until_the_next_focus`,
+  `test: grab::a_vm_that_stands_leaves_the_shell_its_keys`,
+  `test: input::a_vm_that_stands_holds_no_pointer`,
   `test: native::sdl_thread::input::the_release_chord_gives_the_keyboard_back_until_the_window_next_gains_it`,
   `test: native::sdl_thread::sdl::alt_f4_closes_the_window_only_without_the_grab`,
   `test: native::sdl_thread::sdl::each_change_of_the_grab_says_whether_sdl_holds_it`,

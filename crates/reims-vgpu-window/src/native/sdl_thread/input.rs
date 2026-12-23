@@ -582,6 +582,13 @@ impl Input {
         }
     }
 
+    /// The VM or its picture stands (`stands`), or goes on: the window holds neither the keyboard
+    /// ([`Grab::stands`]) nor the host's pointer meanwhile ([`Guest::stands`]).
+    pub(crate) fn stands(&mut self, stands: bool) {
+        self.grab.stands(stands);
+        self.guest.stands(stands);
+    }
+
     /// The compositor took the keyboard for itself while the window keeps its focus (on X11 a
     /// grab of another client's, `FocusOut` in `NotifyGrab` mode, which SDL passes over): every
     /// key and button held is lifted at once, as their ups never reach the window. The keys

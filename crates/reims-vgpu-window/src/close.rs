@@ -42,6 +42,12 @@
 //! in the guest, as after a loss of the keyboard. A window holding the keyboard's grab (on Linux
 //! and Windows, `crate::grab`) keeps it, so after a cancel the input goes on as before.
 //!
+//! **While the VM or its picture stands** ([`still`]: the GPU lost, no room on the host's disk, a
+//! save), the windows hold neither the keyboard nor a game's pointer, whatever the person answers.
+//! A guest that answers nothing would keep the host's Alt+Tab and Super from the person, and in full
+//! screen, with no title and nothing else to click, the whole computer would seem to hang. Both are
+//! held again once the VM runs on.
+//!
 //! The question is asked and answered on the thread the windows run on (the main thread on macOS,
 //! the library's `reims-vgpu.ui` on Linux and Windows), which keeps the process's [`Asks`]. On
 //! Linux and Windows a dialog of the OS's own shows it on a thread of its own, so that thread runs
@@ -196,15 +202,15 @@ pub(crate) fn gpu_lost(host_hears: bool) -> Step {
 static NO_ROOM: AtomicBool = AtomicBool::new(false);
 
 /// The host stopped the VM as its disk is full (`full`), or the VM runs again: from any thread. The
-/// windows are told after it, each by [`crate::Window::disk_full_changed`].
+/// windows are told after it, each by [`crate::Window::standing_changed`].
 pub fn vm_disk_full(full: bool) {
     NO_ROOM.store(full, Ordering::Release);
 }
 
-/// The VM stopped for want of room on the host's disk, or runs again, on the windows' thread: what
-/// a window does, as for a close ([`gpu_lost`]): the person is told while the VM waits
-/// ([`Step::Ask`], of [`Topic::DiskFull`]).
-pub(crate) fn disk_full_changed(host_hears: bool) -> Step {
+/// Why the VM stands may have changed, on the windows' thread: what a window does, as for a close
+/// ([`gpu_lost`]): the person is told while the VM waits for room ([`Step::Ask`], of
+/// [`Topic::DiskFull`]).
+pub(crate) fn standing_changed(host_hears: bool) -> Step {
     if topic() != Topic::DiskFull {
         return Step::Nothing;
     }
@@ -212,6 +218,14 @@ pub(crate) fn disk_full_changed(host_hears: bool) -> Step {
         Step::Tell => Step::Nothing,
         step => step,
     }
+}
+
+/// Whether the VM stands, or its picture does, for all the host has told: the windows then hold
+/// neither the keyboard nor a game's pointer (the module doc).
+pub(crate) fn still() -> bool {
+    [&VM_SAVING, &LOST, &NO_ROOM]
+        .iter()
+        .any(|why| why.load(Ordering::Acquire))
 }
 
 /// What the title says after the window's own: nothing but once the GPU's device is lost, and
@@ -401,8 +415,11 @@ mod tests {
     fn a_failed_save_forgets_the_turn_off_chosen_before_it() {
         assert_eq!(request(true), Step::Ask);
         assert_eq!(answered(Answer::TurnOff), Step::Tell);
+        assert!(!still());
         vm_saving(true);
+        assert!(still());
         vm_saving(false);
+        assert!(!still());
         assert_eq!(request(true), Step::Ask);
     }
 
@@ -438,6 +455,7 @@ mod tests {
         assert_eq!(gpu_lost(true), Step::Nothing, "the save goes on");
         vm_saving(false);
         assert!(title_note().is_ascii() && title_note().contains("GPU has stopped"));
+        assert!(still());
         assert_eq!(gpu_lost(false), Step::Nothing);
         assert_eq!(topic(), Topic::GpuLost);
         assert_eq!((topic().keep(), topic().turns_off()), (KEEP_RUNNING, true));
@@ -457,30 +475,32 @@ mod tests {
     /// close says any of it
     #[test]
     fn a_vm_that_waits_for_room_is_told_with_resume_the_default() {
-        assert_eq!(disk_full_changed(true), Step::Nothing, "it runs");
+        assert_eq!(standing_changed(true), Step::Nothing, "it runs");
         vm_disk_full(true);
         assert!(title_note().is_ascii() && title_note().contains("disk is full"));
+        assert!(still());
         assert_eq!((topic().keep(), topic().turns_off()), (RESUME, true));
-        assert_eq!(disk_full_changed(false), Step::Nothing);
+        assert_eq!(standing_changed(false), Step::Nothing);
         for _ in 0..2 {
-            assert_eq!(disk_full_changed(true), Step::Ask);
-            assert_eq!(disk_full_changed(true), Step::Nothing, "a second window");
+            assert_eq!(standing_changed(true), Step::Ask);
+            assert_eq!(standing_changed(true), Step::Nothing, "a second window");
             assert_eq!(answered(Answer::Cancel), Step::Resume);
         }
         assert_eq!(request(true), Step::Ask, "a close");
         assert_eq!(answered(Answer::Unshown), Step::Nothing);
 
         vm_saving(true);
-        assert_eq!(disk_full_changed(true), Step::Nothing, "the save goes on");
+        assert_eq!(standing_changed(true), Step::Nothing, "the save goes on");
         vm_saving(false);
-        assert_eq!(disk_full_changed(true), Step::Ask);
+        assert_eq!(standing_changed(true), Step::Ask);
         vm_disk_full(false);
         assert_eq!(answered(Answer::Cancel), Step::Nothing, "it runs already");
         assert_eq!((topic(), title_note()), (Topic::TurnOff, ""));
+        assert!(!still());
 
         vm_disk_full(true);
         assert_eq!(request(true), Step::Ask);
         assert_eq!(answered(Answer::TurnOff), Step::Tell);
-        assert_eq!(disk_full_changed(true), Step::Nothing, "turned off already");
+        assert_eq!(standing_changed(true), Step::Nothing, "turned off already");
     }
 }

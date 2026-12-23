@@ -254,8 +254,8 @@ pub(crate) struct UiPosts {
     /// Posts that window `id` puts the host's pointer over the guest's pixel `at` of `mode`, where
     /// a drag gone past another window's image's edge ended over its display.
     pointer_dropped: fn(u64, (u16, u16), (u16, u16)),
-    /// Posts that the VM waits for room on the host's disk, or runs again, to window `id`.
-    disk_full_changed: fn(u64),
+    /// Posts that why the VM stands changed to window `id`.
+    standing_changed: fn(u64),
     /// Posts the close of window `id`.
     close: fn(u64),
 }
@@ -266,7 +266,7 @@ static NATIVE_POSTS: UiPosts = UiPosts {
     guest_mode_changed: native::guest_mode_changed,
     cursor_changed: native::cursor_changed,
     pointer_dropped: native::pointer_dropped,
-    disk_full_changed: native::disk_full_changed,
+    standing_changed: native::standing_changed,
     close: native::close,
 };
 
@@ -545,12 +545,13 @@ impl Window {
         }
     }
 
-    /// The VM waits for room on the host's disk, or runs again, as
-    /// [`vm_disk_full`](crate::vm_disk_full) was told: the window's title follows, and the person is
-    /// told while it waits. Posted to the UI thread; nothing while the window is not open.
-    pub fn disk_full_changed(&self) {
+    /// Why the VM stands changed, as [`vm_disk_full`](crate::vm_disk_full) or
+    /// [`vm_saving`](crate::vm_saving) was told: the window's title and its hold of the keyboard and
+    /// the pointer follow, and the person is told while the VM waits for room. Posted to the UI
+    /// thread; nothing while the window is not open.
+    pub fn standing_changed(&self) {
         if self.is_open() {
-            (self.posts.disk_full_changed)(self.id);
+            (self.posts.standing_changed)(self.id);
         }
     }
 
@@ -936,7 +937,7 @@ mod tests {
         guest_mode_changed: |id| post(Job::Mode(id)),
         cursor_changed: |id| post(Job::Cursor(id)),
         pointer_dropped: |id, at, mode| post(Job::Dropped(id, at, mode)),
-        disk_full_changed: |_| {},
+        standing_changed: |_| {},
         close: |_| {},
     };
 

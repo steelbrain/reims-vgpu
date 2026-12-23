@@ -1941,7 +1941,8 @@ mod tests {
     }
 
     /// A VM stopped for want of room on the host's disk is told in the window's title and in the
-    /// question drawn in it, whose default has the host run the VM again and whose Turn Off ends it;
+    /// question drawn in it, whose default has the host run the VM again and whose Turn Off ends it,
+    /// and leaves the host its keys until it runs again;
     /// it comes back each time the VM stops for it, and the title is the window's own once the VM
     /// runs. In a child, on SDL's offscreen driver, as SDL's video is the process's
     #[cfg(target_os = "linux")]
@@ -2004,25 +2005,32 @@ mod tests {
             };
             let stops = || {
                 crate::vm_disk_full(true);
-                super::super::disk_full_changed(id);
+                super::super::standing_changed(id);
             };
             assert!(!look().1);
-            // The window's own, the wait's, then the release chord while the keyboard is held.
+            // Asks for the keyboard grab, whether or not the driver has the window hold the keyboard.
+            let holds = move || {
+                on_ui(move || shell::with_shell(id, |s| s.input.holds_keyboard()).unwrap())
+            };
+            assert!(holds());
+            // The window's own and the wait's, with no release chord, as nothing is held.
             let waits = format!("{} - the disk is full, the VM waits", title(0));
             for times in 1..=2 {
                 stops();
                 until("the question is open", || look().1);
-                assert!(look().0.starts_with(&waits), "{}", look().0);
+                assert_eq!(look().0, waits);
+                assert!(!holds(), "the host's keys are its own");
                 press(SDL_SCANCODE_RETURN);
                 until("the host resumes", || told.lock().len() == times);
-                assert!(!look().1);
+                assert!(!look().1 && !holds());
             }
             crate::vm_disk_full(false);
-            super::super::disk_full_changed(id);
+            super::super::standing_changed(id);
             until("the title is its own", || {
                 !look().0.contains("disk is full")
             });
             assert!(!look().1, "a VM that runs asks nothing");
+            assert!(holds(), "the guest's again");
             stops();
             until("the question is open", || look().1);
             press(SDL_SCANCODE_TAB);

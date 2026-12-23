@@ -734,6 +734,13 @@ impl InputState {
         self.finish();
     }
 
+    /// The VM or its picture stands (`stands`), or goes on: the window holds no pointer meanwhile
+    /// ([`Guest::stands`]).
+    pub(crate) fn stands(&mut self, stands: bool) {
+        self.logic.guest.stands(stands);
+        self.finish();
+    }
+
     /// What the window's title ends with: ⌃⌥⌘ while a game's lock holds the pointer
     /// ([`grab::held_suffix`]), nothing otherwise.
     pub(crate) fn title_suffix(&self) -> &'static str {

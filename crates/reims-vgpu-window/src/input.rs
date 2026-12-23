@@ -124,6 +124,8 @@ pub(crate) struct Guest {
     stays_away: bool,
     /// What the window does with the host's pointer next, since [`Self::take_hold`] last took it.
     hold: Option<Hold>,
+    /// The VM or its picture stands: the host's pointer is not held ([`Self::stands`]).
+    stands: bool,
 }
 
 impl Guest {
@@ -308,6 +310,7 @@ impl Guest {
         let over = geometry::contains(at.image, point);
         if keyboard
             && over
+            && !self.stands
             && let Some(motion) = self.motion.clone()
             && let Some(hold) = self.game.begin(motion.as_ref(), point)
         {
@@ -315,6 +318,7 @@ impl Guest {
             return;
         }
         if self.buttons != 0
+            && !self.stands
             && let Some(beyond) = self.beyond.clone()
             && let Some(hold) = self.away.reached(
                 beyond.as_ref(),
@@ -442,6 +446,17 @@ impl Guest {
             self.hold = Some(hold);
         }
         self.let_go_away();
+    }
+
+    /// The VM or its picture stands (`stands`), or goes on (`crate::close`): as it begins, what is
+    /// held is let go as at the loss of the keyboard ([`Self::let_go`]), and meanwhile the pointer
+    /// neither drives the guest's mouse nor goes past the edge. A game under way has it again at the
+    /// moves after.
+    pub(crate) fn stands(&mut self, stands: bool) {
+        if stands && !self.stands {
+            self.let_go();
+        }
+        self.stands = stands;
     }
 
     /// The person pressed the release chord: every key held is lifted, and the pointer driving the
@@ -893,6 +908,40 @@ pub(crate) mod tests {
         assert_eq!(mouse.take(), vec![((3, 0), 0, 0)]);
         assert_eq!(input.take_hold(), Some(Hold::Unlock((30.0, 20.0))));
         assert!(!input.game.is_on());
+    }
+
+    /// A game's lock ends as the VM or its picture stands, a key held then lifted, the pointer let go
+    /// where it was held; neither the game nor a drag takes it meanwhile, and the game has it again
+    /// once the VM goes on
+    #[test]
+    fn a_vm_that_stands_holds_no_pointer() {
+        let mouse = Arc::new(Mouse::default());
+        let desktop = Arc::new(RightOfIt::default());
+        let mut input = Guest::with_links(
+            Some(Arc::clone(&desktop) as Arc<dyn PointerBeyond>),
+            Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>),
+        );
+        let into_the_game = |input: &mut Guest| {
+            mouse.hide_for(0);
+            input.moved(&at((30.0, 10.0)), true);
+            mouse.hide_for(SETTLE_NS);
+            input.moved(&at((31.0, 10.0)), true);
+            input.take_hold()
+        };
+        assert_eq!(into_the_game(&mut input), Some(Hold::Raw));
+        let down = input.keys.key_down(0x04, false);
+        assert!(down.is_some());
+        input.stands(true);
+        assert_eq!(input.take_hold(), Some(Hold::Unlock((31.0, 10.0))));
+        assert!(!input.is_locked() && !input.keys.is_held(0x04));
+        assert_eq!(into_the_game(&mut input), None);
+        input.button_down(BUTTON_LEFT, None, &at((90.0, 25.0)));
+        input.moved(&at((99.9, 25.0)), true);
+        assert_eq!(input.take_hold(), None);
+        input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
+        input.stands(true);
+        input.stands(false);
+        assert_eq!(into_the_game(&mut input), Some(Hold::Raw));
     }
 
     /// A button comes up by the route it went down by, held across either switch: one pressed on

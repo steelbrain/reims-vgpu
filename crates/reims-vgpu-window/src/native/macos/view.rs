@@ -58,7 +58,7 @@ use super::main_thread::{ns_text, shared_app};
 use super::render::{LayerRef, configure_layer};
 use super::{alert, shell};
 use crate::beyond;
-use crate::close::{self, Answer, Step};
+use crate::close::{self, Answer, Step, Topic};
 use crate::geometry::{self, Insets, Layout, Rect};
 use crate::handle::Window;
 use crate::input::At;
@@ -609,16 +609,29 @@ impl DisplayView {
         if close::gpu_lost(self.host_hears()) == Step::Ask {
             self.ask(vec![self.ivars().window.id()]);
         }
-        self.refresh_title();
+        self.stood();
     }
 
-    /// The VM waits for room on the host's disk, or runs again: the title follows, and the person is
-    /// told while it waits, as a close asks (`crate::close`), the input let go first.
-    pub(crate) fn disk_full_changed(&self) {
-        self.window_closing();
-        if close::disk_full_changed(self.host_hears()) == Step::Ask {
-            self.ask(vec![self.ivars().window.id()]);
+    /// Why the VM stands changed: the title and the hold of the pointer follow ([`Self::stood`]), and
+    /// while the VM waits for room on the host's disk the person is told as a close asks
+    /// (`crate::close`), the input let go first.
+    pub(crate) fn standing_changed(&self) {
+        if close::topic() == Topic::DiskFull {
+            self.window_closing();
+            if close::standing_changed(self.host_hears()) == Step::Ask {
+                self.ask(vec![self.ivars().window.id()]);
+            }
         }
+        self.stood();
+    }
+
+    /// Whether the VM or its picture stands may have changed: the window holds no pointer while one
+    /// does (`close::still`), and the title follows.
+    fn stood(&self) {
+        if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
+            input.stands(close::still());
+        }
+        self.apply_hold();
         self.refresh_title();
     }
 

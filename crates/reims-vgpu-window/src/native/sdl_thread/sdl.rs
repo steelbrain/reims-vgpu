@@ -198,6 +198,11 @@ impl Input {
         self.0.modal_loop_started();
     }
 
+    /// The VM or its picture stands, or goes on ([`input::Input::stands`]).
+    pub(crate) fn stands(&mut self, stands: bool) {
+        self.0.stands(stands);
+    }
+
     /// Whether the window asks for the keyboard grab ([`input::Input::holds_keyboard`]).
     pub(crate) fn holds_keyboard(&self) -> bool {
         self.0.holds_keyboard()

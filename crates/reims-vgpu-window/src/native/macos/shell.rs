@@ -1054,11 +1054,12 @@ pub(crate) fn gpu_lost(id: u64, mtm: MainThreadMarker) {
     }
 }
 
-/// The VM waits for room on the host's disk, or runs again: window `id`'s title follows, and a sheet
-/// says it while it waits ([`DisplayView::disk_full_changed`]).
-pub(crate) fn disk_full_changed(id: u64, mtm: MainThreadMarker) {
+/// Why the VM stands changed (`crate::close`): window `id`'s title and its hold of the pointer follow,
+/// and a sheet says it while the VM waits for room on the host's disk
+/// ([`DisplayView::standing_changed`]).
+pub(crate) fn standing_changed(id: u64, mtm: MainThreadMarker) {
     if let Some(view) = view_of(id, mtm) {
-        view.disk_full_changed();
+        view.standing_changed();
     }
 }
 

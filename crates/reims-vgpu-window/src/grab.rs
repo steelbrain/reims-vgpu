@@ -25,6 +25,10 @@
 //! gains the keyboard ([`Grab::release`]), and ends a game's pointer lock. The title names it
 //! while the grab or a lock holds ([`Grab::title_suffix`]).
 //!
+//! While the VM or its picture stands (`crate::close`), the window holds nothing: the shell has its
+//! keys, and a game's lock ends, until it goes on ([`Grab::stands`]). A person before a full screen
+//! that answers nothing gets to the rest of the computer so, with no chord to know.
+//!
 //! The full-screen chord, Ctrl+Alt+Enter ([`full_screen_chord`]), takes the window into full
 //! screen and out of it on Linux and Windows, where the grab hands the guest the shell's own keys
 //! for that. macOS has the green button and ⌃⌘F.
@@ -190,6 +194,8 @@ pub fn pointer_outside_image(dragging: bool) -> bool {
 pub struct Grab {
     /// The release chord gave the shell its keys, until the window next gains the keyboard.
     released: bool,
+    /// The VM or its picture stands ([`Grab::stands`]).
+    stands: bool,
 }
 
 impl Grab {
@@ -199,9 +205,16 @@ impl Grab {
     }
 
     /// Whether the window on `host` asks for the keyboard grab: where its OS takes one, until the
-    /// release chord (the module doc). The OS holds it only while the window has the keyboard.
+    /// release chord, and not while the VM or its picture stands (the module doc). The OS holds it
+    /// only while the window has the keyboard.
     pub fn holds_keyboard(&self, host: HostOs) -> bool {
-        host.grabs_the_keyboard() && !self.released
+        host.grabs_the_keyboard() && !self.released && !self.stands
+    }
+
+    /// The VM or its picture stands (`stands`), or goes on: the grab is let go meanwhile, and a
+    /// release by the chord stays one after it. Whether that changed.
+    pub fn stands(&mut self, stands: bool) -> bool {
+        std::mem::replace(&mut self.stands, stands) != stands
     }
 
     /// The window gained the keyboard: the grab is held again after a release. Whether it was
@@ -296,6 +309,32 @@ mod tests {
             assert!(grab.focus_gained());
             assert!(grab.holds_keyboard(host));
             assert!(!grab.focus_gained());
+        }
+    }
+
+    /// While the VM or its picture stands the window holds no keyboard, though it gains it
+    /// meanwhile, and the title names no chord; it holds it again as the VM goes on, but where the
+    /// release chord let it go before
+    #[test]
+    fn a_vm_that_stands_leaves_the_shell_its_keys() {
+        for host in [HostOs::Linux, HostOs::Windows] {
+            for released in [false, true] {
+                let mut grab = Grab::new();
+                if released {
+                    grab.release();
+                }
+                assert!(grab.stands(true) && !grab.stands(true));
+                assert!(!grab.holds_keyboard(host));
+                assert_eq!(grab.title_suffix(host, false), "");
+                assert!(!grab.release_chord(CHORD, host, false), "nothing to let go");
+                assert!(grab.stands(false));
+                assert_eq!(grab.holds_keyboard(host), !released);
+                grab.stands(true);
+                grab.focus_gained();
+                assert!(!grab.holds_keyboard(host), "{host:?}: gained while it stands");
+                grab.stands(false);
+                assert!(grab.holds_keyboard(host));
+            }
         }
     }
 

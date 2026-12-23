@@ -1607,9 +1607,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         };
         log::info!(target: "reims_vgpu::graphics", "{said}");
         reims_vgpu_window::vm_disk_full(full);
+        self.tell_windows();
+    }
+
+    /// Has the windows show why the VM stands ([`reims_vgpu_window::Window::standing_changed`]).
+    fn tell_windows(&self) {
         for window in self.windows.lock().iter().flatten() {
             if let Some(window) = window.weak().upgrade() {
-                window.disk_full_changed();
+                window.standing_changed();
             }
         }
     }
@@ -2086,15 +2091,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// after 5 s, or the guest still waits for an answer or a completion a second after that
     /// ([`Self::answers_given`]), leaving the device's quiesce as it found it.
     /// From here to [`Self::unquiesce`] the windows end no VM: a close says that it is being saved
-    /// ([`reims_vgpu_window::vm_saving`]).
+    /// ([`reims_vgpu_window::vm_saving`]), and they hold neither the keyboard nor the pointer.
     pub fn quiesce(&self) -> Result<(), Refused> {
         entry::run(|| {
             let was_quiesced = self.device.is_quiesced();
             reims_vgpu_window::vm_saving(true);
+            self.tell_windows();
             let quiesced = self.quiesce_device(self.ending.upgrade().as_deref());
             if quiesced.is_err() && !was_quiesced {
                 self.go_on();
                 reims_vgpu_window::vm_saving(false);
+                self.tell_windows();
             }
             quiesced
         })
@@ -2105,6 +2112,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|| {
             self.go_on();
             reims_vgpu_window::vm_saving(false);
+            self.tell_windows();
         });
     }
 

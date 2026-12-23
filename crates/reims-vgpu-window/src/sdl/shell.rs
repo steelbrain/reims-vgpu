@@ -65,7 +65,7 @@ use sdl3_sys::everything::*;
 use super::cursor::CursorCache;
 use super::os::{self, Input};
 use super::{c_string, sdl_error};
-use crate::close::{self, Answer, Step};
+use crate::close::{self, Answer, Step, Topic};
 use crate::geometry::{self, Layout, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
@@ -233,7 +233,7 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
             shell.window.is_on(Some(screen));
         }
         shell.relayout();
-        shell.held_changed();
+        shell.stood();
     });
     log::info!(
         target: "reims_vgpu_window",
@@ -586,8 +586,8 @@ impl Shell {
 
     /// The keyboard's grab or the window's focus changed: the OS asks for the grab or lets it go
     /// where the input's ask changed ([`os::grab_keyboard`]: as the window opens, at the release
-    /// chord, and as the window next gains the keyboard), the keys the OS's side acts on itself
-    /// follow ([`os::keys_follow`]), and the title follows.
+    /// chord, as the window next gains the keyboard, and as the VM stands and goes on), the keys
+    /// the OS's side acts on itself follow ([`os::keys_follow`]), and the title follows.
     pub(crate) fn held_changed(&mut self) {
         let wanted = self.input.holds_keyboard();
         if wanted != self.grab_asked {
@@ -596,6 +596,14 @@ impl Shell {
         }
         os::keys_follow(self);
         self.refresh_title();
+    }
+
+    /// Whether the VM or its picture stands may have changed: the window holds neither the keyboard
+    /// nor the host's pointer while one does (`crate::close::still`), and the title follows.
+    fn stood(&mut self) {
+        self.input.stands(close::still());
+        self.flush();
+        self.held_changed();
     }
 
     /// Sets the title: the window's, then that the GPU's device is lost or the disk full, where it is
@@ -859,23 +867,27 @@ fn let_go_for_close(c: &mut impl Closing) {
 }
 
 /// The GPU's device of window `id`, which showed frames, is lost and its picture stands still: the
-/// person is told as a close asks ([`close_asked`], `crate::close`), and the title says so.
+/// person is told as a close asks ([`close_asked`], `crate::close`), the title says so, and the
+/// window holds neither the keyboard nor the host's pointer from then on ([`Shell::stood`]).
 pub(crate) fn gpu_lost(id: u64) {
     with_shell(id, |shell| {
         if !shell.closed {
             close_asked(shell, close::gpu_lost);
-            shell.refresh_title();
+            shell.stood();
         }
     });
 }
 
-/// The VM waits for room on the host's disk, or runs again: window `id`'s title follows, and the
-/// person is told while it waits, as a close asks ([`close_asked`], `crate::close`).
-pub(crate) fn disk_full_changed(id: u64) {
+/// Why the VM stands changed: window `id`'s title and its hold of the keyboard and the host's
+/// pointer follow ([`Shell::stood`]), and while the VM waits for room on the host's disk the person
+/// is told as a close asks ([`close_asked`], `crate::close`).
+pub(crate) fn standing_changed(id: u64) {
     with_shell(id, |shell| {
         if !shell.closed {
-            close_asked(shell, close::disk_full_changed);
-            shell.refresh_title();
+            if close::topic() == Topic::DiskFull {
+                close_asked(shell, close::standing_changed);
+            }
+            shell.stood();
         }
     });
 }
@@ -982,7 +994,6 @@ pub(crate) fn keyboard_taken() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::close::Topic;
 
     /// Only the window the pointer is in sets SDL's cursor, which is the process's: another
     /// window's refresh leaves it as it is, whatever it shows
