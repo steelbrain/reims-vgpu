@@ -111,8 +111,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             if record.name_len == 0 {
                 out.preloaded.push(library);
             } else {
-                let name = str_tail(message, record.name_offset, record.name_len)
-                    .ok_or(DecodeError::Malformed)?;
+                let name = str_tail(message, record.name_offset, record.name_len)?;
                 out.loaded.push((name.to_owned(), library));
             }
         }

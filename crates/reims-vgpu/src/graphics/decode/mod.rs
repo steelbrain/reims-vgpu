@@ -185,7 +185,7 @@ use reims_vgpu_vulkan::core::platform::values::{
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 /// Metal's page on Apple silicon, to which a Shared heap's memory is rounded up: the guest's
 /// block holds it whole ([`RGFX_CMD_HEAP_OVER_HOST_MEMORY`]).
@@ -6724,18 +6724,17 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// [`Self::prepare_pipeline`], but for the pipeline's record.
     fn read_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
-        let library = |obj_id: u64| self.library_ref(obj_id);
         let header = read::<RgfxMsgHeader>(message).ok_or(DecodeError::Malformed)?;
         if header.r#type == RGFX_CMD_COMPUTE_PIPELINE_CREATE {
             let m = read::<RgfxComputePipelineCreate>(message).ok_or(DecodeError::Malformed)?;
-            if m.function_library_obj_id == 0 && m.name_len == 0 {
-                return Err(DecodeError::NoFunction);
-            }
-            let library = library(m.function_library_obj_id)?;
-            let name =
-                str_tail(message, m.name_offset, m.name_len).ok_or(DecodeError::Malformed)?;
-            let constants = constants_tail(message, m.constants_offset, m.constant_count)
-                .ok_or(DecodeError::Malformed)?;
+            let (kernel, key) = self
+                .stage(
+                    message,
+                    m.function_library_obj_id,
+                    (m.name_offset, m.name_len),
+                    (m.constants_offset, m.constant_count),
+                )?
+                .ok_or(DecodeError::NoFunction)?;
             let linked = self.linked_tail(message, m.linked_offset, m.linked_count)?;
             let libraries = self.pipeline_libraries(message, &m)?;
             let stage_input = stage_input(message, &m)?;
@@ -6751,7 +6750,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             let what = describe::compute(
                 &fields,
-                &self.function_key(m.function_library_obj_id, name, &constants),
+                &key,
                 linked.len(),
                 libraries
                     .preloaded
@@ -6766,9 +6765,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 what,
                 record: None,
                 shape: PipelineShape::Compute {
-                    library,
-                    name: name.to_owned(),
-                    constants,
+                    kernel,
                     linked,
                     libraries,
                     fields,
@@ -6779,41 +6776,23 @@ impl<P: Platform> GraphicsDecoder<P> {
             return self.prepare_mesh_pipeline(message);
         }
         let m = read::<RgfxRenderPipelineCreate>(message).ok_or(DecodeError::Malformed)?;
-        if m.vertex_library_obj_id == 0 && m.vertex_name_len == 0 {
-            return Err(DecodeError::NoFunction);
-        }
-        let vertex_library = library(m.vertex_library_obj_id)?;
-        let vertex_name = str_tail(message, m.vertex_name_offset, m.vertex_name_len)
-            .ok_or(DecodeError::Malformed)?;
-        let vertex_constants =
-            constants_tail(message, m.vertex_constants_offset, m.vertex_constant_count)
-                .ok_or(DecodeError::Malformed)?;
-        let fragment = if m.fragment_library_obj_id == 0 && m.fragment_name_len == 0 {
-            None
-        } else {
-            let name = str_tail(message, m.fragment_name_offset, m.fragment_name_len)
-                .ok_or(DecodeError::Malformed)?;
-            let constants = constants_tail(
+        let (vertex, vertex_key) = self
+            .stage(
                 message,
-                m.fragment_constants_offset,
-                m.fragment_constant_count,
-            )
-            .ok_or(DecodeError::Malformed)?;
-            Some((
-                library(m.fragment_library_obj_id)?,
-                name.to_owned(),
-                constants,
-            ))
-        };
-        let label = if m.label_len == 0 {
-            None
-        } else {
-            Some(
-                str_tail(message, m.label_offset, m.label_len)
-                    .ok_or(DecodeError::Malformed)?
-                    .to_owned(),
-            )
-        };
+                m.vertex_library_obj_id,
+                (m.vertex_name_offset, m.vertex_name_len),
+                (m.vertex_constants_offset, m.vertex_constant_count),
+            )?
+            .ok_or(DecodeError::NoFunction)?;
+        let (fragment, fragment_key) = self
+            .stage(
+                message,
+                m.fragment_library_obj_id,
+                (m.fragment_name_offset, m.fragment_name_len),
+                (m.fragment_constants_offset, m.fragment_constant_count),
+            )?
+            .unzip();
+        let label = set_str_tail(message, m.label_offset, m.label_len)?;
         let vertex_linked =
             self.linked_tail(message, m.vertex_linked_offset, m.vertex_linked_count)?;
         let fragment_linked =
@@ -6821,13 +6800,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         let fields = render_fields(message, &m)?;
         let what = describe::render(
             &fields,
-            &self.function_key(m.vertex_library_obj_id, vertex_name, &vertex_constants),
-            fragment
-                .as_ref()
-                .map(|(_, name, constants)| {
-                    self.function_key(m.fragment_library_obj_id, name, constants)
-                })
-                .as_deref(),
+            &vertex_key,
+            fragment_key.as_deref(),
             (vertex_linked.len(), fragment_linked.len()),
         );
         Ok(PipelineJob {
@@ -6838,9 +6812,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             what,
             record: None,
             shape: PipelineShape::Render {
-                vertex_library,
-                vertex_name: vertex_name.to_owned(),
-                vertex_constants,
+                vertex,
                 fragment,
                 label,
                 vertex_linked,
@@ -6848,6 +6820,29 @@ impl<P: Platform> GraphicsDecoder<P> {
                 fields,
             },
         })
+    }
+
+    /// The function a create names for a stage, with its key ([`Self::function_key`]): the one
+    /// of library `library` whose name is at the `(offset, length)` span of `message` and whose
+    /// constants are at the `(offset, count)` span. `None` where it names library 0 and no name,
+    /// the bundle's nil function; a span the message does not cover or a name that is not UTF-8
+    /// is [`DecodeError::Malformed`], and a library that names none
+    /// [`DecodeError::BadReference`].
+    fn stage(
+        &self,
+        message: &[u8],
+        library: u64,
+        (name_offset, name_len): (u32, u32),
+        (constants_offset, constant_count): (u32, u32),
+    ) -> Result<Option<(StageRef<P>, String)>, DecodeError> {
+        if library == 0 && name_len == 0 {
+            return Ok(None);
+        }
+        let name = str_tail(message, name_offset, name_len)?;
+        let constants = constants_tail(message, constants_offset, constant_count)?;
+        let stage = (self.library_ref(library)?, name.to_owned(), constants);
+        let key = self.function_key(library, name, &stage.2);
+        Ok(Some((stage, key)))
     }
 
     /// [`Self::prepare_pipeline`] of a `MESH_RENDER_PIPELINE_CREATE`: its object, mesh and
@@ -6858,138 +6853,86 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// the process at such a descriptor before posting it, as Metal does.
     fn prepare_mesh_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
         let m = read::<RgfxMeshRenderPipelineCreate>(message).ok_or(DecodeError::Malformed)?;
-        let stage = |library: u64, (name_offset, name_len): (u32, u32), (at, count): (u32, u32)| {
-            if library == 0 && name_len == 0 {
-                return Ok(None);
-            }
-            let name = str_tail(message, name_offset, name_len).ok_or(DecodeError::Malformed)?;
-            let constants = constants_tail(message, at, count).ok_or(DecodeError::Malformed)?;
-            Ok(Some((
-                self.library_ref(library)?,
-                name.to_owned(),
-                constants,
-            )))
-        };
-        let object = stage(
-            m.object_library_obj_id,
-            (m.object_name_offset, m.object_name_len),
-            (m.object_constants_offset, m.object_constant_count),
-        )?;
-        let mesh = stage(
-            m.mesh_library_obj_id,
-            (m.mesh_name_offset, m.mesh_name_len),
-            (m.mesh_constants_offset, m.mesh_constant_count),
-        )?
-        .ok_or(DecodeError::Malformed)?;
-        let fragment = stage(
-            m.fragment_library_obj_id,
-            (m.fragment_name_offset, m.fragment_name_len),
-            (m.fragment_constants_offset, m.fragment_constant_count),
-        )?;
-        let label = if m.label_len == 0 {
-            None
-        } else {
-            Some(
-                str_tail(message, m.label_offset, m.label_len)
-                    .ok_or(DecodeError::Malformed)?
-                    .to_owned(),
-            )
-        };
-        let in_use = usize::try_from(m.color_attachment_count)
-            .ok()
-            .filter(|&n| n <= m.colors.len())
+        let (object, object_key) = self
+            .stage(
+                message,
+                m.object_library_obj_id,
+                (m.object_name_offset, m.object_name_len),
+                (m.object_constants_offset, m.object_constant_count),
+            )?
+            .unzip();
+        let (mesh, mesh_key) = self
+            .stage(
+                message,
+                m.mesh_library_obj_id,
+                (m.mesh_name_offset, m.mesh_name_len),
+                (m.mesh_constants_offset, m.mesh_constant_count),
+            )?
             .ok_or(DecodeError::Malformed)?;
-        let colors = m.colors[..in_use]
-            .iter()
-            .zip(0u64..)
-            .map(|(c, index)| (index, color_attachment(c)))
-            .collect();
+        let (fragment, fragment_key) = self
+            .stage(
+                message,
+                m.fragment_library_obj_id,
+                (m.fragment_name_offset, m.fragment_name_len),
+                (m.fragment_constants_offset, m.fragment_constant_count),
+            )?
+            .unzip();
+        let label = set_str_tail(message, m.label_offset, m.label_len)?;
         let size = |[width, height, depth]: [u32; 3]| {
             MtlSize::new(width.into(), height.into(), depth.into())
         };
-        let key = |library: u64, stage: &Option<StageRef<P>>| {
-            stage
-                .as_ref()
-                .map(|(_, name, constants)| self.function_key(library, name, constants))
+        let fields = MeshFields {
+            colors: colors_in_use(&m.colors, m.color_attachment_count)?,
+            depth_pixel_format: m.depth_pixel_format.into(),
+            stencil_pixel_format: m.stencil_pixel_format.into(),
+            raster_sample_count: m.raster_sample_count.into(),
+            alpha_to_coverage: m.flags & RGFX_RENDER_PIPELINE_ALPHA_TO_COVERAGE != 0,
+            alpha_to_one: m.flags & RGFX_RENDER_PIPELINE_ALPHA_TO_ONE != 0,
+            rasterization_enabled: m.flags & RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED != 0,
+            max_total_threads_per_object_threadgroup: m
+                .max_total_threads_per_object_threadgroup
+                .into(),
+            max_total_threads_per_mesh_threadgroup: m.max_total_threads_per_mesh_threadgroup.into(),
+            max_total_threadgroups_per_mesh_grid: m.max_total_threadgroups_per_mesh_grid.into(),
+            object_threadgroup_size_is_multiple_of_execution_width: m.flags
+                & RGFX_MESH_PIPELINE_OBJECT_TG_MULTIPLE_OF_EXEC_WIDTH
+                != 0,
+            mesh_threadgroup_size_is_multiple_of_execution_width: m.flags
+                & RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH
+                != 0,
+            payload_memory_length: m.payload_memory_length.into(),
+            max_vertex_amplification_count: m.max_vertex_amplification_count.into(),
+            required_threads_per_object_threadgroup: size(
+                m.required_threads_per_object_threadgroup,
+            ),
+            required_threads_per_mesh_threadgroup: size(m.required_threads_per_mesh_threadgroup),
+            support_indirect_command_buffers: m.flags & RGFX_RENDER_PIPELINE_SUPPORT_ICB != 0,
         };
-        let (object_key, fragment_key) = (
-            key(m.object_library_obj_id, &object),
-            key(m.fragment_library_obj_id, &fragment),
+        let what = describe::mesh(
+            &fields,
+            object_key.as_deref(),
+            &mesh_key,
+            fragment_key.as_deref(),
         );
-        let mesh_key = self.function_key(m.mesh_library_obj_id, &mesh.1, &mesh.2);
-        let mut job = PipelineJob {
+        let linked = |offset, count| self.linked_tail(message, offset, count);
+        Ok(PipelineJob {
             obj_id: m.obj_id,
             seqno: m.header.seqno,
             seen_from: self.table_clock(m.obj_id),
             key: None,
-            what: String::new(),
+            what,
             record: None,
             shape: PipelineShape::Mesh(Box::new(MeshShape {
                 object,
                 mesh,
                 fragment,
                 label,
-                object_linked: self.linked_tail(
-                    message,
-                    m.object_linked_offset,
-                    m.object_linked_count,
-                )?,
-                mesh_linked: self.linked_tail(
-                    message,
-                    m.mesh_linked_offset,
-                    m.mesh_linked_count,
-                )?,
-                fragment_linked: self.linked_tail(
-                    message,
-                    m.fragment_linked_offset,
-                    m.fragment_linked_count,
-                )?,
-                fields: MeshFields {
-                    colors,
-                    depth_pixel_format: m.depth_pixel_format.into(),
-                    stencil_pixel_format: m.stencil_pixel_format.into(),
-                    raster_sample_count: m.raster_sample_count.into(),
-                    alpha_to_coverage: m.flags & RGFX_RENDER_PIPELINE_ALPHA_TO_COVERAGE != 0,
-                    alpha_to_one: m.flags & RGFX_RENDER_PIPELINE_ALPHA_TO_ONE != 0,
-                    rasterization_enabled: m.flags & RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED
-                        != 0,
-                    max_total_threads_per_object_threadgroup: m
-                        .max_total_threads_per_object_threadgroup
-                        .into(),
-                    max_total_threads_per_mesh_threadgroup: m
-                        .max_total_threads_per_mesh_threadgroup
-                        .into(),
-                    max_total_threadgroups_per_mesh_grid: m
-                        .max_total_threadgroups_per_mesh_grid
-                        .into(),
-                    object_threadgroup_size_is_multiple_of_execution_width: m.flags
-                        & RGFX_MESH_PIPELINE_OBJECT_TG_MULTIPLE_OF_EXEC_WIDTH
-                        != 0,
-                    mesh_threadgroup_size_is_multiple_of_execution_width: m.flags
-                        & RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH
-                        != 0,
-                    payload_memory_length: m.payload_memory_length.into(),
-                    max_vertex_amplification_count: m.max_vertex_amplification_count.into(),
-                    required_threads_per_object_threadgroup: size(
-                        m.required_threads_per_object_threadgroup,
-                    ),
-                    required_threads_per_mesh_threadgroup: size(
-                        m.required_threads_per_mesh_threadgroup,
-                    ),
-                    support_indirect_command_buffers: m.flags & RGFX_RENDER_PIPELINE_SUPPORT_ICB
-                        != 0,
-                },
+                object_linked: linked(m.object_linked_offset, m.object_linked_count)?,
+                mesh_linked: linked(m.mesh_linked_offset, m.mesh_linked_count)?,
+                fragment_linked: linked(m.fragment_linked_offset, m.fragment_linked_count)?,
+                fields,
             })),
-        };
-        if let PipelineShape::Mesh(shape) = &job.shape {
-            job.what = describe::mesh(
-                &shape.fields,
-                object_key.as_deref(),
-                &mesh_key,
-                fragment_key.as_deref(),
-            );
-        }
-        Ok(job)
+        })
     }
 
     /// The `count` linked functions at byte `offset` of `message`: each one's library resolved
@@ -7002,9 +6945,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         offset: u32,
         count: u32,
     ) -> Result<Vec<LinkedRef<P>>, DecodeError> {
-        let records = records_tail::<RgfxLinkedFunction>(message, offset, count)
-            .ok_or(DecodeError::Malformed)?;
-        records
+        records_tail::<RgfxLinkedFunction>(message, offset, count)?
             .iter()
             .map(|r| {
                 let list = match r.list {
@@ -7012,29 +6953,20 @@ impl<P: Platform> GraphicsDecoder<P> {
                     RGFX_LINKED_BINARY_FUNCTIONS => LinkedList::Binary,
                     RGFX_LINKED_PRIVATE_FUNCTIONS => LinkedList::Private,
                     RGFX_LINKED_GROUP => LinkedList::Group(
-                        str_tail(message, r.group_offset, r.group_len)
-                            .ok_or(DecodeError::Malformed)?
-                            .to_owned(),
+                        str_tail(message, r.group_offset, r.group_len)?.to_owned(),
                     ),
                     _ => return Err(DecodeError::Malformed),
                 };
                 Ok(LinkedRef {
                     library: self.library_ref(r.library_obj_id)?,
-                    name: str_tail(message, r.name_offset, r.name_len)
-                        .ok_or(DecodeError::Malformed)?
-                        .to_owned(),
-                    constants: constants_tail(message, r.constants_offset, r.constant_count)
-                        .ok_or(DecodeError::Malformed)?,
+                    name: str_tail(message, r.name_offset, r.name_len)?.to_owned(),
+                    constants: constants_tail(message, r.constants_offset, r.constant_count)?,
                     options: r.options.into(),
-                    specialized_name: if r.specialized_name_len == 0 {
-                        None
-                    } else {
-                        Some(
-                            str_tail(message, r.specialized_name_offset, r.specialized_name_len)
-                                .ok_or(DecodeError::Malformed)?
-                                .to_owned(),
-                        )
-                    },
+                    specialized_name: set_str_tail(
+                        message,
+                        r.specialized_name_offset,
+                        r.specialized_name_len,
+                    )?,
                     list,
                 })
             })
@@ -7111,9 +7043,7 @@ impl<P: Platform> PipelineJob<P> {
     /// create, whose make no stage's fill holds.
     pub(crate) fn again(&self) -> Option<PipelineJob<P>> {
         let PipelineShape::Compute {
-            library,
-            name,
-            constants,
+            kernel: (library, name, constants),
             linked,
             libraries,
             fields,
@@ -7129,9 +7059,7 @@ impl<P: Platform> PipelineJob<P> {
             what: self.what.clone(),
             record: self.record.clone(),
             shape: PipelineShape::Compute {
-                library: library.clone_ref(),
-                name: name.clone(),
-                constants: constants.clone(),
+                kernel: (library.clone_ref(), name.clone(), constants.clone()),
                 linked: linked.iter().map(LinkedRef::clone_ref).collect(),
                 libraries: DynamicLibrariesDesc {
                     preloaded: libraries.preloaded.iter().map(Handle::clone_ref).collect(),
@@ -7158,11 +7086,9 @@ impl<P: Platform> PipelineJob<P> {
 /// A prepared pipeline's functions and descriptor.
 enum PipelineShape<P: Platform> {
     Render {
-        vertex_library: LibraryRef<P>,
-        vertex_name: String,
-        vertex_constants: Vec<FunctionConstant>,
-        /// The fragment function's library, name and constants; `None` for none.
-        fragment: Option<(LibraryRef<P>, String, Vec<FunctionConstant>)>,
+        vertex: StageRef<P>,
+        /// The fragment function; `None` for none.
+        fragment: Option<StageRef<P>>,
         label: Option<String>,
         vertex_linked: Vec<LinkedRef<P>>,
         fragment_linked: Vec<LinkedRef<P>>,
@@ -7170,9 +7096,7 @@ enum PipelineShape<P: Platform> {
     },
     Mesh(Box<MeshShape<P>>),
     Compute {
-        library: LibraryRef<P>,
-        name: String,
-        constants: Vec<FunctionConstant>,
+        kernel: StageRef<P>,
         linked: Vec<LinkedRef<P>>,
         /// The dynamic libraries the kernel links.
         libraries: DynamicLibrariesDesc<P>,
@@ -7302,15 +7226,6 @@ fn render_fields(
     message: &[u8],
     m: &RgfxRenderPipelineCreate,
 ) -> Result<RenderFields, DecodeError> {
-    let in_use = usize::try_from(m.color_attachment_count)
-        .ok()
-        .filter(|&n| n <= m.colors.len())
-        .ok_or(DecodeError::Malformed)?;
-    let colors = m.colors[..in_use]
-        .iter()
-        .zip(0u64..)
-        .map(|(c, index)| (index, color_attachment(c)))
-        .collect();
     let (layouts, attributes) = layout_runs(
         message,
         (m.vertex_layouts_offset, m.vertex_layout_count),
@@ -7322,7 +7237,7 @@ fn render_fields(
     });
     Ok(RenderFields {
         vertex_descriptor,
-        colors,
+        colors: colors_in_use(&m.colors, m.color_attachment_count)?,
         depth_pixel_format: m.depth_pixel_format.into(),
         stencil_pixel_format: m.stencil_pixel_format.into(),
         raster_sample_count: m.raster_sample_count.into(),
@@ -7386,11 +7301,9 @@ fn layout_runs(
     (layouts_offset, layout_count): (u32, u32),
     (attributes_offset, attribute_count): (u32, u32),
 ) -> Result<(Vec<BufferLayoutDesc>, Vec<AttributeDesc>), DecodeError> {
-    let layouts = records_tail::<RgfxVertexBufferLayout>(message, layouts_offset, layout_count)
-        .ok_or(DecodeError::Malformed)?;
+    let layouts = records_tail::<RgfxVertexBufferLayout>(message, layouts_offset, layout_count)?;
     let attributes =
-        records_tail::<RgfxVertexAttribute>(message, attributes_offset, attribute_count)
-            .ok_or(DecodeError::Malformed)?;
+        records_tail::<RgfxVertexAttribute>(message, attributes_offset, attribute_count)?;
     let past_last = layouts.iter().any(|l| l.buffer_index > LAST_VERTEX_INDEX)
         || attributes
             .iter()
@@ -7469,6 +7382,16 @@ fn undescribed_attachment<P: Platform>(
         "its {at} is pixel format {raw}, which the device describes no format for (Metal asserts \
          there)"
     ))
+}
+
+/// The first `count` colour attachments of a create's `colors`, each with its index; more than
+/// the wire holds is [`DecodeError::Malformed`].
+fn colors_in_use(
+    colors: &[RgfxColorAttachmentDesc],
+    count: u32,
+) -> Result<Vec<(u64, ColorAttachmentDesc)>, DecodeError> {
+    let in_use = colors.get(..count as usize).ok_or(DecodeError::Malformed)?;
+    Ok((0u64..).zip(in_use.iter().map(color_attachment)).collect())
 }
 
 /// A colour attachment of the wire as the platform's value: each field its own.
@@ -7727,13 +7650,13 @@ impl<P: Platform> PipelineJob<P> {
         let mut out = Vec::new();
         match &self.shape {
             PipelineShape::Render {
-                vertex_constants,
+                vertex: (_, _, vertex),
                 fragment,
                 vertex_linked,
                 fragment_linked,
                 ..
             } => {
-                out.push(("vertex", vertex_constants.clone()));
+                out.push(("vertex", vertex.clone()));
                 if let Some((_, _, constants)) = fragment {
                     out.push(("fragment", constants.clone()));
                 }
@@ -7762,7 +7685,7 @@ impl<P: Platform> PipelineJob<P> {
                 out.extend(linked("fragment-linked", fragment_linked));
             }
             PipelineShape::Compute {
-                constants,
+                kernel: (_, _, constants),
                 linked: refs,
                 ..
             } => {
@@ -7807,9 +7730,7 @@ fn pipeline_made<P: Platform>(
     };
     match shape {
         PipelineShape::Render {
-            vertex_library,
-            vertex_name,
-            vertex_constants,
+            vertex,
             fragment,
             label,
             vertex_linked,
@@ -7825,7 +7746,7 @@ fn pipeline_made<P: Platform>(
             ) {
                 return Err(reason.into());
             }
-            let vertex = function("vertex", (vertex_library, vertex_name, vertex_constants))?;
+            let vertex = function("vertex", vertex)?;
             let fragment = fragment.map(|f| function("fragment", f)).transpose()?;
             let vertex_linked = linked_functions::<P>(vertex_linked)??;
             let fragment_linked = linked_functions::<P>(fragment_linked)??;
@@ -7924,14 +7845,12 @@ fn pipeline_made<P: Platform>(
             Ok(made)
         }
         PipelineShape::Compute {
-            library,
-            name,
-            constants,
+            kernel,
             linked,
             libraries,
             fields,
         } => {
-            let function = function("kernel", (library, name, constants))?;
+            let function = function("kernel", kernel)?;
             let linked = linked_functions::<P>(linked)??;
             let desc = FullComputePipelineDesc::<P> {
                 label: None,
@@ -7998,24 +7917,22 @@ fn reflection_header(seqno: u64) -> RgfxMsgHeader {
     )
 }
 
-/// The `count` [`RgfxFunctionConstant`]s at byte `offset` of `message`, or `None`
-/// where the message does not cover them.
-fn constants_tail(message: &[u8], offset: u32, count: u32) -> Option<Vec<FunctionConstant>> {
-    let size = size_of::<RgfxFunctionConstant>();
-    let start = offset as usize;
-    let end = start.checked_add((count as usize).checked_mul(size)?)?;
-    let bytes = message.get(start..end)?;
-    Some(
-        bytes
-            .chunks_exact(size)
-            .filter_map(|b| RgfxFunctionConstant::read_from_bytes(b).ok())
-            .map(|c| FunctionConstant {
-                index: c.index,
-                data_type: c.data_type,
-                value: c.value,
-            })
-            .collect(),
-    )
+/// The `count` [`RgfxFunctionConstant`]s at byte `offset` of `message`, which it is to cover
+/// ([`records_tail`]).
+fn constants_tail(
+    message: &[u8],
+    offset: u32,
+    count: u32,
+) -> Result<Vec<FunctionConstant>, DecodeError> {
+    let constants = records_tail::<RgfxFunctionConstant>(message, offset, count)?;
+    Ok(constants
+        .into_iter()
+        .map(|c| FunctionConstant {
+            index: c.index,
+            data_type: c.data_type,
+            value: c.value,
+        })
+        .collect())
 }
 
 /// A pipeline stage's function `name` of `library`, or one it links, made with its constant values
@@ -8091,29 +8008,42 @@ fn linked_functions<P: Platform>(
     Ok(Ok(out))
 }
 
-/// `count` wire records of `T` at `offset` from the message start: `None` where the message does
-/// not hold them all.
-fn records_tail<T: FromBytes + KnownLayout + Immutable>(
+/// The span of `message` of `count` records of `size` bytes at byte `offset`, or
+/// [`DecodeError::Malformed`] where it lies outside the message.
+fn tail(message: &[u8], offset: u32, count: u32, size: usize) -> Result<&[u8], DecodeError> {
+    let start = offset as usize;
+    (count as usize)
+        .checked_mul(size)
+        .and_then(|len| message.get(start..start.checked_add(len)?))
+        .ok_or(DecodeError::Malformed)
+}
+
+/// `count` wire records of `T` at `offset` from the message start: [`DecodeError::Malformed`]
+/// where the message does not hold them all.
+fn records_tail<T: FromBytes>(
     message: &[u8],
     offset: u32,
     count: u32,
-) -> Option<Vec<T>> {
+) -> Result<Vec<T>, DecodeError> {
     let size = size_of::<T>();
-    let start = offset as usize;
-    let end = start.checked_add((count as usize).checked_mul(size)?)?;
-    message
-        .get(start..end)?
+    tail(message, offset, count, size)?
         .chunks_exact(size)
-        .map(|b| T::read_from_bytes(b).ok())
+        .map(|b| T::read_from_bytes(b).map_err(|_| DecodeError::Malformed))
         .collect()
 }
 
-/// A UTF-8 string at `[offset, offset + len)` of `message`, or `None` when the
+/// A UTF-8 string at `[offset, offset + len)` of `message`: [`DecodeError::Malformed`] where the
 /// span lies outside the message or is not UTF-8.
-fn str_tail(message: &[u8], offset: u32, len: u32) -> Option<&str> {
-    let start = offset as usize;
-    let end = start.checked_add(len as usize)?;
-    std::str::from_utf8(message.get(start..end)?).ok()
+fn str_tail(message: &[u8], offset: u32, len: u32) -> Result<&str, DecodeError> {
+    std::str::from_utf8(tail(message, offset, len, 1)?).map_err(|_| DecodeError::Malformed)
+}
+
+/// [`str_tail`]'s string, owned, or `None` for one of no length, which the guest did not set.
+fn set_str_tail(message: &[u8], offset: u32, len: u32) -> Result<Option<String>, DecodeError> {
+    if len == 0 {
+        return Ok(None);
+    }
+    Ok(Some(str_tail(message, offset, len)?.to_owned()))
 }
 
 /// The reflection reply for a made render pipeline: the state's own queries (the
@@ -12464,7 +12394,7 @@ lacks {part}"
     }
 
     /// `message` with its fixed head of `T` edited by `f`.
-    pub(super) fn edit_head<T: FromBytes + IntoBytes + KnownLayout + Immutable>(
+    pub(super) fn edit_head<T: FromBytes + IntoBytes + Immutable>(
         message: &mut [u8],
         f: impl FnOnce(&mut T),
     ) {

@@ -28,9 +28,11 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::types::{ArgumentKind, ArgumentLayout};
 use reims_vgpu_vulkan::core::platform::values::ArgumentDesc;
 use reims_vgpu_vulkan::core::raise::RaiseResult;
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::IntoBytes;
 
-use super::{GraphicsDecoder, ObjHandle, constants_tail, read, specialised, str_tail};
+use super::{
+    GraphicsDecoder, ObjHandle, constants_tail, read, records_tail, specialised, str_tail,
+};
 
 /// The flattened answer: its layouts, then its members ([`flatten`]).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -121,28 +123,16 @@ fn kind(kind: ArgumentKind) -> u32 {
     }
 }
 
-/// The `count` descriptors at byte `offset` of `message`, or `None` where the message does not
-/// cover them.
-fn descriptors(message: &[u8], offset: u32, count: u32) -> Option<Vec<ArgumentDesc>> {
-    let size = size_of::<RgfxArgumentDescriptor>();
-    let start = offset as usize;
-    let end = start.checked_add((count as usize).checked_mul(size)?)?;
-    message
-        .get(start..end)?
-        .chunks_exact(size)
-        .map(|b| {
-            RgfxArgumentDescriptor::read_from_bytes(b)
-                .ok()
-                .map(|d| ArgumentDesc {
-                    data_type: d.data_type.into(),
-                    index: d.index.into(),
-                    array_length: d.array_length.into(),
-                    access: d.access.into(),
-                    texture_type: d.texture_type.into(),
-                    constant_block_alignment: d.constant_block_alignment.into(),
-                })
-        })
-        .collect()
+/// `d` as the platform's value: each field its own.
+fn argument(d: &RgfxArgumentDescriptor) -> ArgumentDesc {
+    ArgumentDesc {
+        data_type: d.data_type.into(),
+        index: d.index.into(),
+        array_length: d.array_length.into(),
+        access: d.access.into(),
+        texture_type: d.texture_type.into(),
+        constant_block_alignment: d.constant_block_alignment.into(),
+    }
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -169,13 +159,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let layout = match m.source {
             RGFX_ARGUMENT_SOURCE_DESCRIPTORS => {
-                let Some(arguments) = descriptors(message, m.descriptors_offset, m.count) else {
+                let Ok(arguments) = records_tail(message, m.descriptors_offset, m.count) else {
                     return Ok((seqno, RGFX_STATUS_INVALID_ARGUMENT));
                 };
+                let arguments: Vec<_> = arguments.iter().map(argument).collect();
                 device.argument_layout(&arguments)?
             }
             RGFX_ARGUMENT_SOURCE_FUNCTION => {
-                let (Some(name), Some(constants)) = (
+                let (Ok(name), Ok(constants)) = (
                     str_tail(message, m.name_offset, m.name_len),
                     constants_tail(message, m.constants_offset, m.constant_count),
                 ) else {
@@ -226,6 +217,7 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::blit::ResourceRef;
     use reims_vgpu_vulkan::core::platform::device::GpuDevice;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
+    use zerocopy::FromBytes;
 
     use super::super::{GraphicsDecoder, ObjHandle};
     use super::*;
