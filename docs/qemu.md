@@ -2386,15 +2386,10 @@ A VM that `reims-ctl create` (or the create form) gets no count for has
 as given.
 
 - **A host whose cores are of one kind**: one for each core, at least 2 and
-  at most 8. With SMT that is half the logical CPUs. On Linux the cores are
-  the pairs of `topology/physical_package_id` and `core_id` of the online
-  CPUs; on Windows, `GetLogicalProcessorInformationEx`'s cores, where all
-  have one efficiency class.
+  at most 8. With SMT that is half the logical CPUs.
 - **A Linux host whose kernel lists efficiency cores beside others**, a
-  hybrid Intel CPU (`/sys/devices/cpu_atom/cpus`): its performance cores
-  plus half its efficiency cores, at least 2 and at most 16. A performance
-  core's two threads count once; a core is an efficiency core where its CPUs
-  are in the `cpu_atom` list.
+  hybrid Intel CPU: its performance cores plus half its efficiency cores, at
+  least 2 and at most 16.
 - **Every other host**: half its logical CPUs, at least 2 and at most 8.
   That is a hybrid CPU under Windows, a Mac, an arm64 Linux host, and one
   whose cores do not read.
@@ -2403,20 +2398,8 @@ Whatever its count, a VM gets at most as many vCPUs as there are CPUs
 reims-ctl may run on (`vm_cpus` and `host_cpus`, `create.rs`): on Linux
 those of its affinity mask, fewer where its cgroup's CPU quota allows
 fewer; on Windows those of its process's affinity mask; on a Mac the online
-CPUs. A VM asking for more gets that count in its `-smp`, made into its
-topology (16 asked on a host of 7 gives `-smp 7,sockets=1,cores=7,threads=1`,
-and an arm64 VM `-smp 7`), and an x86-64 VM's About This Mac names the
-processor for it. The start prints one line, `mac: the VM asks for 16
-vCPUs; this host has 7, so it gets 7`; `show` gives `16 (this host has 7:
-the VM gets 7)`, and `reims-ctl command` and a bug report's `launch.sh` say
-the same in their comment. Its `vm.toml` keeps the count it asks for, and
-the VM starts.
-
-On the Core Ultra 9 275HX below, a VM `reims-ctl create` made with no
-count has `cpus = 16` in its `vm.toml`, and QEMU runs it with `-smp
-16,sockets=1,cores=16,threads=1` (measured 2026-12-14, m3-max-100966). Its
-About This Mac names the processor "16-Core Intel Xeon W" ("x86-64 macOS
-guests: About This Mac").
+CPUs. The start prints one line, `mac: the VM asks for 16 vCPUs; this host
+has 7, so it gets 7`, and the VM's `vm.toml` keeps the count it asks for.
 
 Measured 2026-12-23 on a Ryzen 9 7940HS (8 cores) under its Radeon 780M,
 macOS 26.7.2, three boots at each count, the first of them cold, with QEMU
@@ -2435,35 +2418,14 @@ over 25 ms during that scroll. Medians, and each boot's time to the Dock:
 | 6 | 6 | 1,533 | 1,412 | 18.8, 17.4, 17.9 | 7 |
 
 One CPU's work (262 to 276) and the scroll alone were the same at each count.
-A CPU of 4 or 6 cores has less cache and power than those cores of a larger
-one, and 8 cores without SMT are extrapolated.
 
 Measured 2026-12-14 on a Core Ultra 9 275HX (8 performance and 16
-efficiency cores, no SMT) under an RTX 5080 Laptop GPU, macOS 26.7.2, cold
-boots at 8, 12 and 16 vCPUs, two at each, in the order 8, 12, 16, 16, 12,
-8 after a discarded warm-up:
-- Geekbench 7.1.0's eight multi-core workloads ran 1.14 times as fast in
-  wall time at 16 vCPUs as at 8 (geometric mean, 1.139 and 1.144), and
-  1.10 times at 12, against 0.998 to 1.002 between the two 8s; its 16
-  single-core workloads stayed within 0.988 to 1.015. Ray Tracer gained
-  most (1.58 at 16), Clang 1.38 to 1.39.
-- Eight guest workers piping 3000 MiB each through `md5` ran 8,073 to
-  8,083 MiB/s at 16, 6,211 to 6,473 at 12 and 4,707 to 4,765 at 8.
-- Unigine Heaven's host present intervals over 120 s were p50 17 ms at
-  every count, p99 24 to 25 ms at 16 and 25 ms at 8.
-- The vCPUs ran 37% of their time on efficiency cores at 16 vCPUs, 25% at
-  12 and 3% at 8.
-
-What it costs, and what is extrapolated:
-- Two multi-core workloads ran slower at 16: Text Processing at 0.985 of
-  the 8s' speed, and Photo Editor at 0.963 to 0.980.
-- 12 vCPUs missed only on Heaven's p99 interval, 26 ms against 25, which
-  is the log stamps' 1 ms resolution.
-- The half weight of an efficiency core comes from that one host's shape.
-  Another hybrid shape's count is extrapolated: 6 performance and 8
-  efficiency cores give 10, and 2 and 8 give 6.
-- A host of one core kind above 8 cores keeps 8 vCPUs, unmeasured.
-
+efficiency cores, no SMT), macOS 26.7.2, two cold boots at each of 8, 12 and
+16 vCPUs: Geekbench 7.1.0's multi-core workloads ran 1.14 times as fast at
+16 as at 8 and 1.10 times at 12, its single-core ones the same, and eight
+workers piping to `md5` ran 8,080, 6,340 and 4,740 MiB/s at 16, 12 and 8.
+Unigine Heaven's present intervals were no worse at 16. What ran slower at
+16, and which counts are extrapolated, is in `default_cpus`'s comment.
 ### x86-64 macOS guests: About This Mac
 
 About This Mac, Settings' About and System Information take an x86-64
@@ -2472,39 +2434,32 @@ guest's processor family and memory from the SMBIOS tables OpenCore makes
 `Create`), not from CPUID's brand string.
 
 - **The processor's name** is macOS's own, made from two values: SMBIOS type
-  131, Apple's processor-type code, whose high byte is the family (0x09 Core
-  i3, 0x06 Core i5, 0x07 Core i7, 0x10 Core i9, 0x05 Xeon, 0x0F Xeon W), and
-  the core count `machdep.cpu.core_count` reads, which with QEMU's CPU and
-  `-smp N,sockets=1,cores=N,threads=1` is N rounded up to a power of two: 4
-  for 3 vCPUs, 8 for 5 to 8, 16 for 9 (measured below). Type 4's core count,
-  which QEMU writes from `-smp`'s cores, is N itself, and is what System
-  Information's "Total Number of Cores" shows. The name is the count before
-  the family, "Quad-Core Intel Core i7", where Apple's table of names
-  (AppleSystemInfo's `Processors.loctable`) has that pair, and "Unknown"
-  where it has not: i3 at 2 and 4 cores, i5 and i7 at 2, 4, 6 and 8, i9 at
-  6, 8 and 10, Xeon at 1, 2, 4 and 6, Xeon W at 8 to 28 (8, 10, 12, 14, 16,
-  18, 24, 28). Of those a guest reaches only the powers of two: i3 at 2 to 4
-  vCPUs, i5 and i7 at 2 to 8, i9 at 5 to 8, Xeon at 1 to 4 and Xeon W at 5
-  to 16. OpenCore always writes type 131 itself
-  (`CreateAppleProcessorType`), dropping any QEMU gives, from PlatformInfo's
-  `ProcessorType`. reims-util leaves that at 0, automatic: OcCpuLib picks it
-  from the brand string's "Core i3/i5/i7/i9" or "Xeon" and the CPU model,
-  and QEMU's Skylake-Client-noTSX-IBRS ("Intel Core Processor (Skylake,
-  IBRS, no TSX)", model 0x5E) gets 0x0905, Core i3, on every host:
-  "Quad-Core Intel Core i3" with 4 vCPUs, "Unknown" with 8. `reims-ctl`
-  writes `ProcessorType` for the host's CPU into the image at each start
-  where the image holds another (`crates/reims-ctl/src/processor.rs`): the
-  family its brand string states, Intel's i3 to i9 and Core (Ultra) 3 to 9,
-  Xeon, and AMD's Ryzen 3 to 9, Threadripper and EPYC by the same steps, as
-  0x0909, 0x0609, 0x0709, 0x1009, and 0x0501 (up to 4 vCPUs) or 0x0F01 (from
-  5) for a Xeon; 0 for a CPU that states none. A VM of 9 to 16 vCPUs, 16
-  cores to macOS, gets 0x0F01 on every host (`XEON_W_CPUS`): Xeon W is the
-  one family the table names at 16 cores, so its guest's name is "16-Core
-  Intel Xeon W" whatever the host's family, where its own would be
-  "Unknown"; above 16 the family is the host's again, and the name
-  "Unknown". The write goes into a copy
-  renamed over the image, the file's length kept. `reims-ctl` also gives the
-  guest's CPU the host's brand string, `-cpu ...,model-id=`, which
+  131, Apple's processor-type code, whose high byte is the family, and the
+  core count `machdep.cpu.core_count` reads, which with QEMU's CPU and
+  `-smp N,sockets=1,cores=N,threads=1` is N rounded up to a power of two.
+  The name is the count before the family, "Quad-Core Intel Core i7", where
+  Apple's table of names (AppleSystemInfo's `Processors.loctable`) has that
+  pair, and "Unknown" where it has not:
+
+  | family, type 131's high byte | cores Apple names | vCPUs of a guest with a name |
+  |---|---|---|
+  | Core i3, 0x09 | 2, 4 | 2 to 4 |
+  | Core i5, 0x06; Core i7, 0x07 | 2, 4, 6, 8 | 2 to 8 |
+  | Core i9, 0x10 | 6, 8, 10 | 5 to 8 |
+  | Xeon, 0x05 | 1, 2, 4, 6 | 1 to 4 |
+  | Xeon W, 0x0F | 8, 10, 12, 14, 16, 18, 24, 28 | 5 to 16 |
+
+  System Information's "Total Number of Cores" is N itself, from type 4,
+  which QEMU writes from `-smp`'s cores.
+
+  OpenCore always writes type 131 itself (`CreateAppleProcessorType`),
+  dropping any QEMU gives, from PlatformInfo's `ProcessorType`. reims-util
+  leaves that at 0, automatic, which with QEMU's
+  Skylake-Client-noTSX-IBRS comes out as 0x0905, Core i3, on every host.
+  So `reims-ctl` writes the host's own family into the image at each start,
+  and Xeon W for a VM of 9 to 16 vCPUs, the one family the table names at 16
+  cores (`crates/reims-ctl/src/processor.rs`). It also gives the guest's CPU
+  the host's brand string, `-cpu ...,model-id=`, which
   `machdep.cpu.brand_string` reads and nothing in these panes; the CPU's
   model and features stay QEMU's.
 - **The memory** shows its size, speed and kind from type 17. OpenCore
@@ -2512,106 +2467,34 @@ guest's processor family and memory from the SMBIOS tables OpenCore makes
   and QEMU writes 0 and 7 ("RAM") unless told otherwise. `reims-ctl` gives
   `-smbios type=17,speed=2666,memory_type=26`: 2666 MHz DDR4, the RAM of
   both Macs a VM presents, iMac20,1 and iMacPro1,1 (OpenCore's model
-  database). `memory_type` is vendor/qemu's option; `reims-ctl` passes it
-  only to a QEMU that takes it, asked once per binary with
-  `-smbios type=17,memory_type=26 -version`, and another QEMU's guest keeps
-  "RAM".
+  database).
 - **Whether the memory has ECC**, System Information's "ECC", is type 16's
   Memory Error Correction, which OpenCore copies from QEMU's, and QEMU
   writes 6, multi-bit ECC, unless told otherwise: "ECC: Enabled". `reims-ctl`
   gives `-smbios type=16,error_correction=` the presented Mac's: 3, none, for
-  an iMac20,1, whose RAM has no ECC, and 6 for an iMacPro1,1, whose RAM has
-  it (`crates/reims-ctl/src/reims_util.rs`, `model_memory_error_correction`).
-  It reads the model from the image's PlatformInfo at each start, and gives
-  nothing for a model it does not know. `error_correction` is vendor/qemu's
-  option, asked once per binary as `memory_type` is
-  (`-smbios type=16,error_correction=3 -version`). The memory's part number
-  stays OpenCore's "Unknown", which it shows for QEMU's empty one: a real
-  module's part number would be a false answer.
+  an iMac20,1, and 6 for an iMacPro1,1. The memory's part number stays
+  OpenCore's "Unknown", which it shows for QEMU's empty one: a real module's
+  part number would be a false answer.
 - **The memory slots**, System Information's list under "Memory Slots", are
   type 17's devices, which OpenCore copies from QEMU's. QEMU makes only the
-  devices RAM fills, one on current machines, so the guest lists a single
-  slot, "DIMM 0". `reims-ctl` gives `-smbios type=17,...,slots=4,form_factor=13`
-  for an iMac20,1, which has four SO-DIMM slots: the guest lists DIMM 0 with
-  the VM's RAM and DIMM 1 to 3 as "Empty"
-  (`crates/reims-ctl/src/reims_util.rs`, `model_memory_slots`). It gives
-  nothing for another model, an iMacPro1,1 among them, whose slots it does
-  not know, and the names stay QEMU's "DIMM n". `slots` and `form_factor`
-  are vendor/qemu's options, asked once per binary as `memory_type` is
-  (`-smbios type=17,slots=4,form_factor=13 -version`). Measured on a Ryzen 7
-  8745H host's 780M, 2026-12-02, with a macOS 26.7.2 guest (iMac20,1) and
-  8 GB of RAM, from `system_profiler SPMemoryDataType` and ioreg's `/memory`:
-  before, one slot, "DIMM 0" (m3-max-80826); with the installed `reims-ctl`'s
-  command, DIMM 0 with 8 GB of DDR4 at 2666 MHz and DIMM 1 to 3 "Empty",
-  `/memory`'s `slot-names` "DIMM 0" to "DIMM 3", and ECC still "Disabled"
-  (m3-max-80887).
+  devices RAM fills, one on current machines. `reims-ctl` gives `-smbios
+  type=17,...,slots=4,form_factor=13` for an iMac20,1, which has four
+  SO-DIMM slots: the guest lists DIMM 0 with the VM's RAM and DIMM 1 to 3 as
+  "Empty". It gives nothing for an iMacPro1,1, whose slots it does not know.
 
-**Measured** on a Ryzen 7 7840HS host with an x86-64 macOS 26.7.2 guest
-(iMac20,1), from `system_profiler SPHardwareDataType SPMemoryDataType`, the
-guest's SMBIOS (ioreg's `AppleSMBIOS`) and screendumps of the panes:
+`memory_type`, `error_correction`, `slots` and `form_factor` are
+vendor/qemu's options: `reims-ctl` asks each QEMU binary once whether it
+takes them (`-smbios type=17,memory_type=26 -version`), and another QEMU's
+guest keeps QEMU's values. It reads the model from the image's PlatformInfo
+at each start (`crates/reims-ctl/src/reims_util.rs`).
 
-| QEMU command, OpenCore | type 131 | type 17 | Processor | Memory |
-|---|---|---|---|---|
-| before this change | 0x0905 | 0 MHz, 7 | "3.8 GHz Unknown" (SPHardware "Unknown"; Settings shows "3.8 GHz") | "16 GB RAM"; SPMemory "Speed: 0 MHz", "Type: RAM" |
-| `model-id=` the host's brand, `speed=2667` | 0x0905 | 2667 MHz, 7 | "Unknown" | "16 GB 2667 MHz RAM" |
-| the same, `ProcessorType` 0x0709 | 0x0709 | 2667 MHz, 7 | "3.8 GHz 8-Core Intel Core i7" | "16 GB 2667 MHz RAM" |
-
-**Measured** on the same host, 2026-12-02, with the image's
-`ProcessorType` set by hand before each boot (m3-max-79231), from
-`system_profiler SPHardwareDataType`'s Processor Name and the guest's type
-131: 0x0905 at 8 vCPUs "Unknown" and at 4 "Quad-Core Intel Core i3" (the
-before, OpenCore's pick); 0x0709 at 4 "Quad-Core Intel Core i7"; 0x0909 at
-4 "Quad-Core Intel Core i3"; 0x0609 at 8 "8-Core Intel Core i5"; 0x1009 at
-8 "8-Core Intel Core i9"; 0x0F01 at 8 "8-Core Intel Xeon W".
-
-**Measured** 2026-12-02 on x86-64 macOS 26.7.2 guests, `reims-ctl` before
-this change (8a470a3874) and with it, from `system_profiler
-SPHardwareDataType`'s Processor Name and Total Number of Cores, `sysctl
-machdep.cpu.brand_string` and `machdep.cpu.core_count`, and the guest's
-types 131 and 4: m3-max-79299 on a Core i9-13900H host, m3-max-79300,
-79321 and 79342 on a Ryzen 7 7840HS host. "By hand" is a value written into
-the image before a start of the `reims-ctl` before the change, which keeps
-it.
-
-| host | vCPUs | ProcessorType | type 131 | Processor Name | `core_count` |
-|---|---|---|---|---|---|
-| i9-13900H | 8 | 0, before | 0x0905 | "Unknown" | 8 |
-| i9-13900H | 8 | 0x1009, with it | 0x1009 | "8-Core Intel Core i9" | 8 |
-| i9-13900H | 4 | 0x1009, with it | 0x1009 | "Unknown" | 4 |
-| Ryzen 7 7840HS | 8 | 0, before | 0x0905 | "Unknown" | 8 |
-| Ryzen 7 7840HS | 8 | 0x0709, with it | 0x0709 | "8-Core Intel Core i7" | 8 |
-| Ryzen 7 7840HS | 6 | 0x0709, with it | 0x0709 | "8-Core Intel Core i7" | 8 |
-| Ryzen 7 7840HS | 4 | 0x0709, with it | 0x0709 | "Quad-Core Intel Core i7" | 4 |
-| Ryzen 7 7840HS | 3 | 0x0709, by hand | 0x0709 | "Quad-Core Intel Core i7" | 4 |
-| Ryzen 7 7840HS | 7 | 0x0709, by hand | 0x0709 | "8-Core Intel Core i7" | 8 |
-| Ryzen 7 7840HS | 5 | 0, before | 0x0905 | "Unknown" | 8 |
-| Ryzen 7 7840HS | 9 | 0x1009, by hand | 0x1009 | "Unknown" | 16 |
-| Ryzen 7 7840HS | 4 | 0x0501, by hand | 0x0501 | "Quad-Core Intel Xeon" | 4 |
-| Ryzen 7 7840HS | 5 | 0x0F01, by hand | 0x0F01 | "8-Core Intel Xeon W" | 8 |
-
-Total Number of Cores and type 4's core count were the vCPUs in every row.
-With the change, the start said "its OpenCore image now names the processor
-Intel Core i9 (Intel Core i7), this host's family, in About This Mac",
-`machdep.cpu.brand_string` read the host's brand ("13th Gen Intel(R)
-Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics") where
-before it read QEMU's, and the `-cpu` argument differed from before only in
-its `model-id=`. Settings' About showed "3 GHz 8-Core Intel Core i9" and
-"3.8 GHz 8-Core Intel Core i7", the speed each host's guest showed before.
-No boot logged a `reims-vgpu: fatal` line.
-
-**Measured** 2026-12-14 on a Core Ultra 9 275HX host under its RTX 5080
-Laptop GPU, with a macOS 26.7.2 guest (iMac20,1) and `reims-ctl` at
-1764fbdbf2, from `system_profiler SPHardwareDataType` and `sysctl`
-(m3-max-100966): a VM `reims-ctl create` made with no `--cpus`, then the
-same VM set to 10. At 16 vCPUs the start said "its OpenCore image now
-names the processor Intel Xeon W in About This Mac, the one family Apple
-names at 16 vCPUs", and the guest showed "16-Core Intel Xeon W", Total
-Number of Cores 16, `machdep.cpu.core_count` 16 and `hw.ncpu` 16. At 10 it
-showed "16-Core Intel Xeon W", Total Number of Cores 10,
-`machdep.cpu.core_count` and `machdep.cpu.thread_count` 16, and `hw.ncpu`,
-`hw.physicalcpu` and `hw.logicalcpu` 10. `machdep.cpu.brand_string` read
-the host's own name, and no boot logged a `reims-vgpu: fatal` line.
-
+**Measured** 2026-12-02 and 12-14 with macOS 26.7.2 guests (iMac20,1) on a
+Ryzen 7 7840HS, a Core i9-13900H and a Core Ultra 9 275HX, from
+`system_profiler SPHardwareDataType SPMemoryDataType`, `sysctl` and the
+guest's SMBIOS: the names above at 3 to 10 and 16 vCPUs, "8-Core Intel Core
+i7" on the Ryzen 7, "8-Core Intel Core i9" on the Core i9 and "16-Core Intel
+Xeon W" at 10 and 16, and the memory as 2666 MHz DDR4 in four slots with ECC
+"Disabled".
 ### x86-64 macOS guests: the SMC
 
 An x86-64 guest's SMC is QEMU's `isa-applesmc`: `reims-ctl` gives every
