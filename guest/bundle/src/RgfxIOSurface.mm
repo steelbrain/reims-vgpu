@@ -649,9 +649,9 @@ struct RgfxSurfaceShadow {
 	RgfxRegion *region = nullptr; // where the block goes back at the copy's end
 	id<MTLBuffer> buffer = nil; // the Shared buffer over the view: the pages, or the block
 	std::mutex lock;            // one sync at a time in this process
-	// Held by the thread that makes the view, from its entry in the registry until its buffer,
-	// and a copy's first upload, are made: a thread that finds the view meanwhile waits for it
-	// (shadowFor), as its texture names the buffer.
+	// Held by the thread that makes the view, from its entry in the registry until its block, its
+	// buffer and a copy's first upload are made: a thread that finds the view meanwhile waits for
+	// it (shadowFor), as its texture names the buffer.
 	std::mutex making;
 	bool shared = false;        // the plane's shared block, else this process's own
 	bool inPlace = false;       // the GPU uses the surface's pages; the block holds no copy
@@ -1228,17 +1228,22 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 			shadow = it != r.shadows.end() ? it->second.lock() : nullptr;
 			if (shadow == nullptr || shadow == stale)
 				break;
-			// Its maker may be making its buffer still: once it lets go, the buffer is made,
-			// or never will be (the maker logged why), and no view is given.
+			// Its maker may be making its block and buffer still: once it lets go, the buffer
+			// is made, or never will be (the maker logged why), and no view is given. Where the
+			// maker got no block, this thread asks for one itself.
 			g.unlock();
+			bool blockless = false;
 			{
 				std::lock_guard<std::mutex> made(shadow->making);
-				if (shadow->buffer == nil)
+				blockless = !shadow->block.ok;
+				if (!blockless && shadow->buffer == nil)
 					return nullptr;
 			}
-			if (describes(*shadow, surface))
-				return shadow;
-			logStaleView(*shadow, surface, "found for its id");
+			if (!blockless) {
+				if (describes(*shadow, surface))
+					return shadow;
+				logStaleView(*shadow, surface, "found for its id");
+			}
 			stale = std::move(shadow);
 			g.lock();
 		}
@@ -1250,128 +1255,130 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 		shadow->madeAlloc = IOSurfaceGetAllocSize(surface);
 		shadow->madeFormat = IOSurfaceGetPixelFormat(surface);
 		shadow->madeNs = nowNs();
-		// The GPU uses the surface's own pages where the host's textures lie over its planes and
-		// the kext gives the surface's block in place; else it copies them, as every holder of
-		// the surface then does (the kext gives a surface's blocks in one mode).
-		RgfxRegion::SurfaceBlock sharedBlock = {};
-		std::string notInPlace; // why the view is a copy
-		if (!region->hasSurfacePages()) {
-			countCopy(kRgfxSurfaceCopiedUnsupported, surface);
-			notInPlace = "the device uses no surface in place";
-		} else if (!placeInPlace(surface, &own,
-		                         gCacheEvery.load(std::memory_order_relaxed)
-		                             ? kShapeCopyAlign
-		                             : region->surfacePagesAlignment(),
-		                         &notInPlace)) {
-			countCopy(kRgfxSurfaceCopiedAlignment, surface);
-		} else {
-			// The bundle asks a device cache for every surface, of any planes and format, as a
-			// GPU of its own memory keeps a copy of each surface it uses: a video frame the GPU
-			// writes stays in its memory as a window does (design.md, "The device cache"). The
-			// outputs of the bundle's own video decoder ask none where the host lands no picture
-			// in a cache (RgfxAskUncachedScope), its decode writing their pages.
-			// Its layout goes with the ask, by which a host whose GPU shares the CPU's memory
-			// keeps a device cache only of a surface its textures cannot use in place.
-			const bool cacheable = tAskUncached == 0;
-			RgfxSurfacePagesLayout layout = {};
-			const bool laidOut = pagesLayout(surface, own, &layout);
-			RgfxRegion::PagesAnswer answer = RgfxRegion::kPagesRefused;
-			sharedBlock = region->acquireSurfacePages(IOSurfaceGetBaseAddress(surface), ownLength,
-			                                          ownSize, surfaceId, cacheable,
-			                                          laidOut ? &layout : nullptr, &answer);
-			if (sharedBlock.block.ok) {
-				shadow->inPlace = true;
-				// Whoever made the block decided: a block another holder made cached is cached
-				// for this process too.
-				shadow->cached = sharedBlock.cached;
-				if (shadow->cached) {
-					gCachedLive.fetch_add(1, std::memory_order_relaxed);
-					gCached.fetch_add(1, std::memory_order_relaxed);
-				}
-				countView(gInPlace);
-			} else if (answer == RgfxRegion::kPagesUnsupported && !cacheable &&
-			           gCacheEvery.load(std::memory_order_relaxed)) {
-				// The kext makes every block in place cached or none (`uncacheable`).
-				countCopy(kRgfxSurfaceCopiedUncached, surface);
-				notInPlace = "it was asked with no device cache, where the device caches every "
-				             "surface";
-			} else if (answer == RgfxRegion::kPagesUnsupported &&
-			           gPagesTaken.load(std::memory_order_relaxed)) {
-				countCopy(kRgfxSurfaceCopiedHost, surface);
-				notInPlace = "the device refused its pages";
-			} else if (answer == RgfxRegion::kPagesUnsupported) {
-				countCopy(kRgfxSurfaceCopiedUnsupported, surface);
-				notInPlace = "the device uses no surface in place";
-			} else if (answer == RgfxRegion::kPagesNoRoom) {
-				countCopy(kRgfxSurfaceCopiedNoRoom, surface);
-				notInPlace = "the kext had no room for its block in place";
-			} else {
-				countCopy(kRgfxSurfaceCopiedRefused, surface);
-				notInPlace = "the kext gave no block in place";
-			}
-		}
-		uint64_t headerAt = 0, writersAt = ownWritersAt;
-		if (shadow->inPlace) {
-			shadow->planes = own;
-		} else {
-			shadow->planes = planes;
-			headerAt = alignUp(end, alignof(RgfxSurfaceHeader));
-			writersAt = headerAt + sizeof(RgfxSurfaceHeader);
-			uint64_t size =
-			    alignUp(writersAt + sizeof(RgfxSurfaceWriters), RgfxRegion::kDefaultBlockAlign);
-			// The kext finds the surface's shared block by plane 0's pages, which no other
-			// surface holds.
-			const PlaneShape &first = planes[0].shape;
-			sharedBlock =
-			    region->acquireSurface(planeBase(surface, 0), first.rowBytes * first.rows, size);
-			if (!sharedBlock.block.ok) {
-				shadow->block = region->allocate(size);
-			}
-			if (sharedBlock.block.ok)
-				gCopyShared.fetch_add(1, std::memory_order_relaxed);
-			else if (shadow->block.ok)
-				gCopyOwn.fetch_add(1, std::memory_order_relaxed);
-			if (!shadow->block.ok && !sharedBlock.block.ok) {
-				uint64_t free = 0;
-				std::string room = region->freeBytes(&free)
-				                       ? format("%llu bytes free", (unsigned long long)free)
-				                       : std::string("the kext keeps its free bytes");
-				logNoTexture(surface, "region",
-				             format("not in place (%s); the kext gave no shared copy block of "
-				                    "%llu bytes; and the region has no room for one of the "
-				                    "process's own (%s)",
-				                    notInPlace.c_str(), (unsigned long long)size, room.c_str()));
-			}
-		}
-		if (sharedBlock.block.ok) {
-			shadow->block = sharedBlock.block;
-			shadow->shared = true;
-			shadow->serial = sharedBlock.serial;
-			shadow->header = reinterpret_cast<RgfxSurfaceHeader *>(shadow->copy() + headerAt);
-		}
-		if (!shadow->block.ok) {
-			return nullptr;
-		}
-		// A block made for this ask holds an older one's bytes: its writers start empty, before
-		// any holder's texture names them.
-		shadow->writersAt = writersAt;
-		shadow->writers = reinterpret_cast<RgfxSurfaceWriters *>(shadow->copy() + writersAt);
-		// The readers follow the writers. Every holder asks the block's size from the writers'
-		// end alone, so a holder of a bundle without readers asks the same block, and the
-		// readers fit in it whatever the surface's shape: the header starts on kShadowRowAlign
-		// (a copy's planes start and end on it; in place, at the block's start), the header and
-		// both records fit in that much, and the block ends on a multiple of it.
-		static_assert(sizeof(RgfxSurfaceHeader) + 2 * sizeof(RgfxSurfaceWriters) <=
-		                  kShadowRowAlign,
-		              "the header, the writers and the readers fit in one row alignment");
-		static_assert(RgfxRegion::kDefaultBlockAlign % kShadowRowAlign == 0,
-		              "a block ends on a row alignment");
-		shadow->readers = shadow->writers + 1;
-		if (!shadow->shared || sharedBlock.fresh)
-			std::memset(static_cast<void *>(shadow->writers), 0, 2 * sizeof(RgfxSurfaceWriters));
 		making = std::unique_lock<std::mutex>(shadow->making);
 		r.shadows[surfaceId] = shadow;
 	}
+	// The registry's lock is let go: the kext's asks below wire a new surface's pages and wait for
+	// the host, some tens of ms for a large one, and hold up only the threads that want this view.
+	// The GPU uses the surface's own pages where the host's textures lie over its planes and
+	// the kext gives the surface's block in place; else it copies them, as every holder of
+	// the surface then does (the kext gives a surface's blocks in one mode).
+	RgfxRegion::SurfaceBlock sharedBlock = {};
+	std::string notInPlace; // why the view is a copy
+	if (!region->hasSurfacePages()) {
+		countCopy(kRgfxSurfaceCopiedUnsupported, surface);
+		notInPlace = "the device uses no surface in place";
+	} else if (!placeInPlace(surface, &own,
+	                         gCacheEvery.load(std::memory_order_relaxed)
+	                             ? kShapeCopyAlign
+	                             : region->surfacePagesAlignment(),
+	                         &notInPlace)) {
+		countCopy(kRgfxSurfaceCopiedAlignment, surface);
+	} else {
+		// The bundle asks a device cache for every surface, of any planes and format, as a
+		// GPU of its own memory keeps a copy of each surface it uses: a video frame the GPU
+		// writes stays in its memory as a window does (design.md, "The device cache"). The
+		// outputs of the bundle's own video decoder ask none where the host lands no picture
+		// in a cache (RgfxAskUncachedScope), its decode writing their pages.
+		// Its layout goes with the ask, by which a host whose GPU shares the CPU's memory
+		// keeps a device cache only of a surface its textures cannot use in place.
+		const bool cacheable = tAskUncached == 0;
+		RgfxSurfacePagesLayout layout = {};
+		const bool laidOut = pagesLayout(surface, own, &layout);
+		RgfxRegion::PagesAnswer answer = RgfxRegion::kPagesRefused;
+		sharedBlock = region->acquireSurfacePages(IOSurfaceGetBaseAddress(surface), ownLength,
+		                                          ownSize, surfaceId, cacheable,
+		                                          laidOut ? &layout : nullptr, &answer);
+		if (sharedBlock.block.ok) {
+			shadow->inPlace = true;
+			// Whoever made the block decided: a block another holder made cached is cached
+			// for this process too.
+			shadow->cached = sharedBlock.cached;
+			if (shadow->cached) {
+				gCachedLive.fetch_add(1, std::memory_order_relaxed);
+				gCached.fetch_add(1, std::memory_order_relaxed);
+			}
+			countView(gInPlace);
+		} else if (answer == RgfxRegion::kPagesUnsupported && !cacheable &&
+		           gCacheEvery.load(std::memory_order_relaxed)) {
+			// The kext makes every block in place cached or none (`uncacheable`).
+			countCopy(kRgfxSurfaceCopiedUncached, surface);
+			notInPlace = "it was asked with no device cache, where the device caches every "
+			             "surface";
+		} else if (answer == RgfxRegion::kPagesUnsupported &&
+		           gPagesTaken.load(std::memory_order_relaxed)) {
+			countCopy(kRgfxSurfaceCopiedHost, surface);
+			notInPlace = "the device refused its pages";
+		} else if (answer == RgfxRegion::kPagesUnsupported) {
+			countCopy(kRgfxSurfaceCopiedUnsupported, surface);
+			notInPlace = "the device uses no surface in place";
+		} else if (answer == RgfxRegion::kPagesNoRoom) {
+			countCopy(kRgfxSurfaceCopiedNoRoom, surface);
+			notInPlace = "the kext had no room for its block in place";
+		} else {
+			countCopy(kRgfxSurfaceCopiedRefused, surface);
+			notInPlace = "the kext gave no block in place";
+		}
+	}
+	uint64_t headerAt = 0, writersAt = ownWritersAt;
+	if (shadow->inPlace) {
+		shadow->planes = own;
+	} else {
+		shadow->planes = planes;
+		headerAt = alignUp(end, alignof(RgfxSurfaceHeader));
+		writersAt = headerAt + sizeof(RgfxSurfaceHeader);
+		uint64_t size =
+		    alignUp(writersAt + sizeof(RgfxSurfaceWriters), RgfxRegion::kDefaultBlockAlign);
+		// The kext finds the surface's shared block by plane 0's pages, which no other
+		// surface holds.
+		const PlaneShape &first = planes[0].shape;
+		sharedBlock =
+		    region->acquireSurface(planeBase(surface, 0), first.rowBytes * first.rows, size);
+		if (!sharedBlock.block.ok) {
+			shadow->block = region->allocate(size);
+		}
+		if (sharedBlock.block.ok)
+			gCopyShared.fetch_add(1, std::memory_order_relaxed);
+		else if (shadow->block.ok)
+			gCopyOwn.fetch_add(1, std::memory_order_relaxed);
+		if (!shadow->block.ok && !sharedBlock.block.ok) {
+			uint64_t free = 0;
+			std::string room = region->freeBytes(&free)
+			                       ? format("%llu bytes free", (unsigned long long)free)
+			                       : std::string("the kext keeps its free bytes");
+			logNoTexture(surface, "region",
+			             format("not in place (%s); the kext gave no shared copy block of "
+			                    "%llu bytes; and the region has no room for one of the "
+			                    "process's own (%s)",
+			                    notInPlace.c_str(), (unsigned long long)size, room.c_str()));
+		}
+	}
+	if (sharedBlock.block.ok) {
+		shadow->block = sharedBlock.block;
+		shadow->shared = true;
+		shadow->serial = sharedBlock.serial;
+		shadow->header = reinterpret_cast<RgfxSurfaceHeader *>(shadow->copy() + headerAt);
+	}
+	if (!shadow->block.ok) {
+		return nullptr;
+	}
+	// A block made for this ask holds an older one's bytes: its writers start empty, before
+	// any holder's texture names them.
+	shadow->writersAt = writersAt;
+	shadow->writers = reinterpret_cast<RgfxSurfaceWriters *>(shadow->copy() + writersAt);
+	// The readers follow the writers. Every holder asks the block's size from the writers'
+	// end alone, so a holder of a bundle without readers asks the same block, and the
+	// readers fit in it whatever the surface's shape: the header starts on kShadowRowAlign
+	// (a copy's planes start and end on it; in place, at the block's start), the header and
+	// both records fit in that much, and the block ends on a multiple of it.
+	static_assert(sizeof(RgfxSurfaceHeader) + 2 * sizeof(RgfxSurfaceWriters) <=
+	                  kShadowRowAlign,
+	              "the header, the writers and the readers fit in one row alignment");
+	static_assert(RgfxRegion::kDefaultBlockAlign % kShadowRowAlign == 0,
+	              "a block ends on a row alignment");
+	shadow->readers = shadow->writers + 1;
+	if (!shadow->shared || sharedBlock.fresh)
+		std::memset(static_cast<void *>(shadow->writers), 0, 2 * sizeof(RgfxSurfaceWriters));
 	uint64_t offset = shadow->block.offset;
 	bool shared = shadow->shared;
 	void (^letGo)(void) = ^{

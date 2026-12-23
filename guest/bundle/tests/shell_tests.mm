@@ -22273,6 +22273,82 @@ void test_iosurface_texture_waits_for_a_view_being_made()
 	CFRelease(surface);
 }
 
+// While the kext is asked for one surface's block, which wires its pages and waits for the host, a
+// texture over another surface, whose view stands, is made: the ask holds up only the threads that
+// want the view it is for.
+void test_iosurface_texture_made_during_another_view_s_ask()
+{
+	Fixture fx;
+	int calls = 0;
+	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	struct Source {
+		int acquired = 0;
+		std::function<void()> during; // run in the next ask
+		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
+		                    uint64_t *serial, bool *fresh)
+		{
+			Source *src = static_cast<Source *>(c);
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x10000 * static_cast<uint64_t>(++src->acquired);
+			*serial = 0;
+			*fresh = true;
+			if (src->during)
+				src->during();
+			return true;
+		}
+		static void release(void *, uint64_t) {}
+	} src;
+	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
+	NSDictionary *props = @{
+		(id)kIOSurfaceWidth : @16,
+		(id)kIOSurfaceHeight : @16,
+		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+	};
+	IOSurfaceRef standing = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	IOSurfaceRef asked = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	CHECK(standing != nullptr && asked != nullptr);
+	auto over = [&](IOSurfaceRef surface) {
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:16
+		                                                      height:16
+		                                                   mipmapped:NO];
+		return [RgfxIOSurfaceTexture textureWithDescriptor:td
+		                                        iosurface:surface
+		                                            plane:0
+		                                           region:&region
+		                                           device:nil
+		                                       serializer:&fx.ser];
+	};
+	@autoreleasepool {
+		RgfxIOSurfaceTexture *held = over(standing);
+		CHECK(held != nil && src.acquired == 1);
+		RgfxIOSurfaceTexture *beside = nil;
+		std::atomic<bool> besideMade{false};
+		std::thread other;
+		src.during = [&] {
+			other = std::thread([&] {
+				@autoreleasepool {
+					beside = over(standing);
+				}
+				besideMade = true;
+			});
+			for (int ms = 0; ms < 10000 && !besideMade; ms++)
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			CHECK(besideMade);
+		};
+		RgfxIOSurfaceTexture *made = over(asked);
+		other.join();
+		CHECK(made != nil && beside != nil && src.acquired == 2);
+		src.during = nullptr;
+	}
+	drainRing(fx.ring);
+	CFRelease(standing);
+	CFRelease(asked);
+}
+
 // The shared copy block a texture over a surface takes in these tests, at `offset` in the region.
 struct SurfaceBlockAt {
 	uint64_t offset;
@@ -26946,6 +27022,7 @@ int main(int argc, char **argv)
 		test_iosurface_planes();
 		test_iosurface_texture_over_a_view_not_of_its_surface();
 		test_iosurface_texture_waits_for_a_view_being_made();
+		test_iosurface_texture_made_during_another_view_s_ask();
 		test_iosurface_cpu_access_in_the_texture_s_format();
 		test_iosurface_block_compressed_textures_are_made();
 		test_iosurface_writers();
