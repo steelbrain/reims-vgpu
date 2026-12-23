@@ -1362,14 +1362,17 @@ void RgfxPipelineReflectionUseClassesForTests(NSDictionary<NSString *, id> *stan
 	gTestStandIns = [standIns copy];
 }
 
-std::vector<RgfxDescriptorBuffer> RgfxVertexDescriptorBuffers(MTLVertexDescriptor *descriptor)
+// The buffers the attributes of `descriptor`, a vertex or a stage input one, lie in, by their index,
+// each with the attributes there.
+template <typename Descriptor>
+static std::vector<RgfxDescriptorBuffer> descriptorBuffers(Descriptor *descriptor)
 {
 	std::vector<RgfxDescriptorBuffer> out;
 	if (descriptor == nil)
 		return out;
 	for (NSUInteger i = 0; i < kMaxAttributes; i++) {
-		MTLVertexAttributeDescriptor *a = descriptor.attributes[i];
-		if (a.format == MTLVertexFormatInvalid)
+		auto *a = descriptor.attributes[i];
+		if (a.format == 0) // MTLVertexFormatInvalid, MTLAttributeFormatInvalid
 			continue;
 		auto at = out.begin();
 		while (at != out.end() && at->index < a.bufferIndex)
@@ -1385,27 +1388,14 @@ std::vector<RgfxDescriptorBuffer> RgfxVertexDescriptorBuffers(MTLVertexDescripto
 	return out;
 }
 
+std::vector<RgfxDescriptorBuffer> RgfxVertexDescriptorBuffers(MTLVertexDescriptor *descriptor)
+{
+	return descriptorBuffers(descriptor);
+}
+
 std::vector<RgfxDescriptorBuffer> RgfxStageInputBuffers(MTLStageInputOutputDescriptor *descriptor)
 {
-	std::vector<RgfxDescriptorBuffer> out;
-	if (descriptor == nil)
-		return out;
-	for (NSUInteger i = 0; i < kMaxAttributes; i++) {
-		MTLAttributeDescriptor *a = descriptor.attributes[i];
-		if (a.format == MTLAttributeFormatInvalid)
-			continue;
-		auto at = out.begin();
-		while (at != out.end() && at->index < a.bufferIndex)
-			++at;
-		if (at == out.end() || at->index != a.bufferIndex) {
-			RgfxDescriptorBuffer b;
-			b.index = static_cast<uint32_t>(a.bufferIndex);
-			b.stride = descriptor.layouts[a.bufferIndex].stride;
-			at = out.insert(at, b);
-		}
-		at->attributes.push_back(static_cast<uint32_t>(i));
-	}
-	return out;
+	return descriptorBuffers(descriptor);
 }
 
 NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEntry &entry,
