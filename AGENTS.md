@@ -66,7 +66,7 @@ The Makefile's header lists every target. README.md lists the requirements.
 | the display's shaders | `crates/reims-vgpu-vulkan/src/gpu/shaders.metal` |
 | the Vulkan platform | `crates/reims-vgpu-vulkan`'s `RtPlatform` (`src/rt_platform.rs`, `src/rt_platform/`), over metal2vulkan's runtime, metal2vulkan-runtime, at the commit of its public repository `Cargo.toml` names; where its answers can differ from Metal's, and what it has not built or rt refuses, is [docs/accuracy-ledger.md](docs/accuracy-ledger.md) |
 | core: the platform traits, the runtime, raises and deaths, the guest's RAM, the testkit | `crates/reims-vgpu-vulkan/src/core.rs` and `core/`, the Vulkan crate's module `core`; the testkit is its `testkit` feature |
-| the Vulkan platform's metallibs, which a build off a Mac copies | `crates/reims-vgpu-vulkan/metallibs`, written on a Mac by `cargo xtask metallibs` (README.md, Building) |
+| the Vulkan platform's metallibs, which every build copies, but a Mac's where a shader's source changed since | `crates/reims-vgpu-vulkan/metallibs`, written on a Mac by `cargo xtask metallibs` (README.md, Building) |
 | a display's own window, and the register of what it does | `crates/reims-vgpu-window`, its `features.md` and its manual walk on macOS, `scripts/internal/walk_window_macos.sh`; the wiring is `crates/reims-vgpu/src/window.rs` |
 | the reims-graphics device's video on the host, on NVDEC or VA-API, and on a Mac on VideoToolbox | `crates/reims-vgpu-video`, in modules: `core` (what the arms share: their runtime, locks, a guest surface's memory and bounded waits), `codec` (the codecs above the hardware), and on Linux `vaapi` and `nvidia`, on Windows `vaapi` and on macOS `videotoolbox` (the hardware's); its subcrate `conformance` is the test streams' readers and writers; the arms are reims-vgpu's `crates/reims-vgpu/src/graphics/{nvidia,vaapi,videotoolbox,video_choice,video_host}.rs`, on the runtime in `crates/reims-vgpu/src/video/runtime.rs` |
 | the video docs | [docs/video](docs/video): `devices.md` is what the device answers and what a decode does, `backends.md` the arms, the crate and the conformance suite (`crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`), `core.md`, `vaapi.md` and `nvidia.md` its modules, `hand-overs.md` every point where one API writes a picture and another reads it, with its wait and test, `bugs.md` what is wrong or put off |
@@ -357,8 +357,9 @@ agents' and queues' included.
   - the metallibs of this repository's own `.metal` sources, which only
     Apple's compiler makes: the Vulkan platform's,
     `crates/reims-vgpu-vulkan/metallibs`, which `cargo xtask metallibs`
-    writes and a build off a Mac copies (a stale one fails the Mac's `cargo
-    xtask check` and the Linux build), and the tests', in `tests/shaders`;
+    writes and a build copies (a stale one fails the Mac's `cargo xtask
+    check` and the Linux build, and a Mac's build compiles its own in its
+    place), and the tests', in `tests/shaders`;
   - the device's option ROM, `firmware/prebuilt/ReimsGraphics.rom`, which
     reims-ctl embeds, with its record: `make -C firmware prebuilt` writes
     them, and `make -C firmware prebuilt-check`, which `cargo xtask check`

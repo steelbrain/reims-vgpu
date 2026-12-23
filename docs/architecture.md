@@ -333,8 +333,9 @@ Language: the display's present functions (`displayPresentVertex`, `displayPrese
 (`displayPipeColor*`, `displayPipeLut*`). What each computes is written beside it in the source.
 
 `cargo xtask metallibs` compiles it, and the Vulkan crate's other `.metal` sources, with Apple's
-tools on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build off a Mac copies
-(development.md); a build on a Mac compiles its own (`build.rs`). `gpu/shaders.rs` holds the
+tools on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build copies
+(development.md); one on a Mac compiles its own where a source changed since (`build.rs`).
+`gpu/shaders.rs` holds the
 metallib (`METALLIB`), which the platform's libraries (`rt_platform/library.rs`) read as the
 library core asks for with `newLibraryWithSource:options:error:`, once per device, and every
 later ask answers the same library.
