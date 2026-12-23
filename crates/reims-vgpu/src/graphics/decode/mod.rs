@@ -2751,6 +2751,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         views.imports_anew(&self.platform, pages, runs)
     }
 
+    /// The contexts whose GPU work may write `pages` through a pages block's import
+    /// ([`surface_pages::SurfaceViews::importers`]).
+    pub(crate) fn importers(&self, pages: &surface_pages::PagesOf) -> Vec<u32> {
+        self.shared.surface_views.lock().importers(Some(pages))
+    }
+
     /// Waits for the GPU work that may write `pages` through a surface's image in place, and holds
     /// it off until the hold drops ([`surface_cache::Caches::hold_writers`]).
     pub(crate) fn hold_surface_writers(

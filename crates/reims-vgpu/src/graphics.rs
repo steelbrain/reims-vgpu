@@ -173,13 +173,14 @@ pub(crate) use crate::graphics::compile::{
 use crate::graphics::completion::{cb_failed, cb_out_of_memory};
 use crate::graphics::decode::prepass::{Ahead, Prepass, WalkEnd};
 use crate::graphics::decode::shares::ListenSink;
+use crate::graphics::decode::surface_pages::PagesOf;
 use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
 use crate::graphics::decode::{
     AheadSinks, Begun, CompiledPipeline, CompletionSink, DecodeError, Decoders, DrainAnswer,
-    FinishedSink, GraphicsDecoder, LetGoAfter, LibraryJob, LibraryStart, MadeLibrary, PipelineJob,
-    PipelineKey, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks, SubmittedSink,
-    SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library, refused_reply,
-    refusing,
+    FinishedSink, GraphicsDecoder, IMPORT_WAIT, LetGoAfter, LibraryJob, LibraryStart, MadeLibrary,
+    PipelineJob, PipelineKey, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks,
+    SubmittedSink, SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library,
+    refused_reply, refusing,
 };
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
@@ -805,6 +806,10 @@ pub(crate) const RESET_SETTLE_BOUND: std::time::Duration = std::time::Duration::
 /// runs, its time cap (`reims-vgpu-vulkan`'s `os::compile_helper`).
 pub(crate) const RESET_SETTLE_MOST: std::time::Duration =
     reims_vgpu_vulkan::os::COMPILE_HELPER_TIME_MOST;
+
+/// How long an import of pages waits for the command buffers that may write them at a time, between
+/// its reads of the platform's clock ([`GraphicsControl::hold_importers`]).
+const IMPORT_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// How long the device's reset waits for VideoToolbox's paravirtual sessions at a time, between
 /// its reads of the platform's clock ([`GraphicsControl::sessions_ended`]).
@@ -3058,7 +3063,8 @@ struct GraphicsControl<P: ApiPlatform> {
     icbs: Arc<Unsettled>,
     /// The no-copy buffers and heaps whose `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` was handed to
     /// the surface worker and is not yet made ([`Self::start_over_pages`]): by their context
-    /// ([`pages_context`]), and by their pages block's offset.
+    /// ([`pages_context`]), and by their pages block's offset. The contexts whose GPU work may
+    /// write pages being imported too, until they are ([`Self::hold_importers`]).
     pages_buffers: Arc<Unsettled>,
     /// Whether an import of the guest's pages may write bytes of them back as it found them
     /// (`ApiPlatform::imports_write_pages`), read once as the device is made.
@@ -5001,7 +5007,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let held = (me.imports_write)
                 .then(|| me.decoder().imports_anew(&pages, &runs, flags))
                 .flatten()
-                .map(|over| me.decoder().hold_surface_writers(&over));
+                .map(|over| {
+                    let contexts = me.hold_importers(&over);
+                    (contexts, me.decoder().hold_surface_writers(&over))
+                });
             let wants_address = answer.wants_address();
             let (status, at, answer) = {
                 let _carried = me.reset_gate.read_recursive();
@@ -5053,6 +5062,44 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         entry::run(|_| {
             self.decoder().hand_off_surface_pages(block, job);
         });
+    }
+
+    /// Waits, on the surface worker, for every command buffer begun for a context whose GPU work
+    /// may write the pages `over` through a pages block's import, [`IMPORT_WAIT`] at most in all,
+    /// and holds the contexts' later messages back, as those behind a no-copy buffer being made
+    /// ([`Self::pages_buffers`]), until what it returns drops: for an import of the pages, which
+    /// would undo those writes (`decode::surface_pages`, "An import over pages imported already").
+    /// Past the bound (a buffer that waits for the guest, or for one of those messages) it goes on,
+    /// counted. Called outside the reset gate and with no lock held; the jobs of other blocks and
+    /// the messages of other contexts wait for none of it but ring 0's, behind a message of such
+    /// a context there.
+    fn hold_importers(&self, over: &PagesOf) -> Vec<Settle> {
+        let decoder = self.decoder();
+        let contexts = decoder.importers(over);
+        let begun = self.pool.now();
+        let held = (contexts.iter())
+            .map(|&context| (self.pages_buffers).begin(pages_context(context), 0, begun))
+            .collect();
+        let (ended, ends) = std::sync::mpsc::channel();
+        for &context in &contexts {
+            let ended = ended.clone();
+            let told = Box::new(move || {
+                let _ = ended.send(());
+            });
+            drop(decoder.drain_context(context, false, told));
+        }
+        let mut left = contexts.len();
+        while left > 0 {
+            match ends.recv_timeout(IMPORT_WAIT_SLICE) {
+                Ok(()) => left -= 1,
+                Err(_) if self.pool.now().saturating_duration_since(begun) < IMPORT_WAIT => {}
+                Err(_) => {
+                    decode::import_over_work("a command buffer of a process with a buffer there");
+                    break;
+                }
+            }
+        }
+        held
     }
 
     /// `SURFACE_DOWNLOAD` of the block at `block`: answered once the surface's pages hold its

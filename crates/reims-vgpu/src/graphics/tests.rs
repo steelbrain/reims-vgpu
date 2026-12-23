@@ -15766,6 +15766,104 @@ fn a_pages_block_is_answered_after_an_import_that_may_write_its_pages() {
     assert_eq!(counted() - was, 1, "its wait counted");
 }
 
+/// Where an import may write bytes of its pages back as it found them (a Windows host's), a pages
+/// block that shares a page with one another process has a buffer over is imported only once that
+/// process's command buffers begun before have finished, and its later ones wait for the import. A
+/// block that shares none is imported at once. Past the bound the wait ends with the work in
+/// flight, counted (`decode::surface_pages`, "An import over pages imported already"). A
+/// platform whose imports write nothing waits for none
+#[test]
+fn an_import_over_imported_pages_waits_for_their_writers() {
+    const SUBMIT: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    let counted = || {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(counted, _)| counted == "rt-pages-import-over-work")
+            .map_or(0, |(_, n)| n)
+    };
+    for writes in [false, true] {
+        if writes {
+            crate::platform::fake_imports_write_pages();
+        }
+        let (imports, importing) = HeldImports::held();
+        imports.open();
+        let features = RGFX_FEATURE_IMPORT_ADDRESSES | pages_16k_here();
+        let (device, platform, _ram, page) = surface_device_importing(8, features, Some(importing));
+        let mut guest = Guest::new(&device);
+        let block = |n: u64| SURFACE_BLOCK + n * SURFACE_BLOCK_SIZE;
+        for (context, n) in [(1, 0), (2, 1), (2, 2), (2, 3)] {
+            guest.send(&device, block_grant(context, block(n), SURFACE_BLOCK_SIZE));
+        }
+        assert_eq!(
+            create_queue(&device, &mut guest, 1, 1, (SUBMIT, COMPLETE), RING_DATA, 0),
+            RGFX_STATUS_OK
+        );
+        let mut ring = QueueRing::new(&device, SUBMIT, COMPLETE, u64::from(RING_DATA));
+        let (_, status, _) = pages_answered(&device, &mut guest, block(0), page, 1);
+        assert_eq!((status, imports.begun()), (RGFX_STATUS_OK, 1));
+        ring.send(&device, command_buffer(obj(1, 1), 100));
+        let first = committed(&platform, 1)[0];
+
+        // Context 2's pages block `n`, of two pages from page `at`; the first's are 1 and 2.
+        let name = |guest: &mut Guest, n: u64, at: u64| {
+            let mut pages = surface_pages_of(&device, 2, block(n), page, &[(at, 2)]);
+            pages.extend_from_slice(
+                RgfxSurfacePagesCache {
+                    flags: RGFX_SURFACE_PAGES_PRIVATE,
+                    reserved_04: 0,
+                }
+                .as_bytes(),
+            );
+            guest.send(&device, pages);
+        };
+        let status = |guest: &mut Guest| {
+            let answer = guest.event().expect("the SURFACE_PAGES' answer");
+            RgfxPagesAnswer::read_from_bytes(&answer).unwrap().status
+        };
+        name(&mut guest, 1, 5);
+        assert_eq!(status(&mut guest), RGFX_STATUS_OK, "no page shared");
+        assert_eq!(imports.begun(), 2);
+
+        name(&mut guest, 2, 2);
+        if !writes {
+            assert_eq!(status(&mut guest), RGFX_STATUS_OK, "at once");
+            assert_eq!(imports.begun(), 3);
+            continue;
+        }
+        assert!(quiet(&guest), "answered with the writer in flight");
+        ring.send(&device, command_buffer(obj(1, 1), 101));
+        assert!(quiet(&guest));
+        assert_eq!(imports.begun(), 2, "not imported");
+        let world = platform.world();
+        assert_eq!(world.committed(), [first], "the later buffer waits");
+        let was = counted();
+        assert!(world.complete(
+            first,
+            CommandBufferStatus::COMPLETED,
+            None,
+            CompleteOn::Caller
+        ));
+        assert_eq!(status(&mut guest), RGFX_STATUS_OK);
+        assert_eq!(imports.begun(), 3);
+        let later = committed(&platform, 1)[0];
+        assert_ne!(later, first, "committed after the import");
+        assert_eq!(counted(), was, "imported over no work");
+
+        name(&mut guest, 3, 2);
+        assert!(quiet(&guest), "answered with the writer in flight");
+        assert!(
+            eventually(|| {
+                world.clock.advance(IMPORT_WAIT / 4);
+                counted() > was
+            }),
+            "the wait ends at its bound"
+        );
+        assert_eq!(status(&mut guest), RGFX_STATUS_OK);
+        assert_eq!((imports.begun(), counted() - was), (4, 1));
+    }
+}
+
 /// Where an import may write bytes of its pages back as it found them (a Windows host's), a
 /// `SET_SCANOUT` is answered only once the scanout's pages are imported, so before the guest draws
 /// into them; a scanout those pages cover, the same again, a smaller one or one after the display

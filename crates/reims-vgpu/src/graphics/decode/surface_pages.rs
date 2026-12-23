@@ -233,9 +233,15 @@
 //! as it found it (`ApiPlatform::imports_write_pages`, a Windows host's), it undoes what the GPU
 //! wrote there through an earlier import while it was made. A writable pages block's `SURFACE_PAGES`
 //! whose view's import is a new one ([`SurfaceViews::imports_anew`]) waits first, on the surface
-//! worker, for the command buffers that may write its pages through a surface's image in place, and
-//! holds the begins that would until the import is made (`Caches::hold_writers`). The wait ends
-//! at [`IMPORT_WAIT`](super::IMPORT_WAIT), as a command buffer may wait for the guest, which waits
+//! worker, for the GPU work that may write its pages, and holds back what would until the import is
+//! made. Two pages blocks share a page where a process makes no-copy buffers over overlapping
+//! memory, or over neighbours that end and begin in one page, as the kext rounds each out to whole
+//! pages: every command buffer begun for a context that holds a writable import of one of the pages
+//! ([`SurfaceViews::importers`]) is waited for, whatever it names, as its shaders reach the buffer
+//! by its address, and the context's later messages wait
+//! (`GraphicsControl::hold_importers`). Then the command buffers that may write a surface's
+//! image in place over one of them (`Caches::hold_writers`). Each wait ends at
+//! [`IMPORT_WAIT`](super::IMPORT_WAIT), as a command buffer may wait for the guest, which waits
 //! for this answer: the pages are then imported over the work, counted
 //! ([`IMPORT_OVER_WORK`](super::IMPORT_OVER_WORK)), and a write to those bytes meanwhile may be
 //! lost.
