@@ -87,13 +87,7 @@ mod windows {
     /// Gives back what the file `disk` of `vm` holds for nothing where a plain copy filled its holes
     /// (the module's doc), with the qemu-img at `img`, telling `progress` how much. A failure is
     /// told, and the disk reads as before either way. `until` ends it at the range it is on.
-    pub fn free(
-        vm: &Vm,
-        img: &Path,
-        disk: &Path,
-        progress: &mut dyn FnMut(&str),
-        until: &Until,
-    ) {
+    pub fn free(vm: &Vm, img: &Path, disk: &Path, progress: &mut dyn FnMut(&str), until: &Until) {
         let own = crate::snapshot::own(vm, &vm.config.disk).is_some()
             && std::fs::symlink_metadata(disk).is_ok_and(|m| m.is_file());
         // The one look every start takes.
@@ -107,12 +101,7 @@ mod windows {
         }
     }
 
-    fn freed(
-        img: &Path,
-        disk: &Path,
-        progress: &mut dyn FnMut(&str),
-        until: &Until,
-    ) -> Result<()> {
+    fn freed(img: &Path, disk: &Path, progress: &mut dyn FnMut(&str), until: &Until) -> Result<()> {
         // Kept from before the map is read until the ranges it names are freed: a program that has
         // the disk open to write could put data in one meanwhile.
         let file = crate::copy::open_to_punch(disk)?;
