@@ -1304,25 +1304,30 @@ impl<P: Platform> Unmade<P> {
 }
 
 impl<P: Platform> Unmade<P> {
-    /// The view, mapped now, and a Shared buffer over the whole of it on `device`, which holds the
-    /// view and the runtime's import of its pages, made whatever [`Self::make`] would take: for
-    /// the images that lie in place over a surface's pages, its device cache's
-    /// (`surface_cache::shapes`, "In place"). The refusal where either is not made.
-    pub(crate) fn make_import(
-        &self,
-        device: &P::Device,
-    ) -> RaiseResult<Result<P::Buffer, PagesRefusal>> {
-        let view = match map_view(
+    /// The view, mapped now, made whatever [`Self::make`] would take: for the import of the images
+    /// that lie in place over a surface's pages, its device cache's (`surface_cache::shapes`, "In
+    /// place"), which [`Self::import`] makes. Mapping touches no byte of the pages. The refusal
+    /// where it is not made.
+    pub(crate) fn map(&self) -> Result<Arc<SurfaceView<P>>, PagesRefusal> {
+        map_view(
             &self.memory,
             Arc::clone(&self.lease),
             self.teardown.clone(),
             &self.key,
             self.length,
-        ) {
-            Ok(view) => view,
-            Err(why) => return Ok(Err(why)),
-        };
-        Ok(import_over(device, &view, self.held)?.ok_or(PagesRefusal::NoBuffer))
+        )
+    }
+
+    /// A Shared buffer over the whole of `view`, which [`Self::map`] made, on `device`: it holds
+    /// the view and the runtime's import of its pages. On rt over host memory, the driver may
+    /// write bytes of the pages back as it found them while it imports them, so the caller keeps
+    /// the guest's writes out meanwhile (`surface_cache::shapes`, "The hold").
+    pub(crate) fn import(
+        &self,
+        device: &P::Device,
+        view: &Arc<SurfaceView<P>>,
+    ) -> RaiseResult<Result<P::Buffer, PagesRefusal>> {
+        Ok(import_over(device, view, self.held)?.ok_or(PagesRefusal::NoBuffer))
     }
 }
 

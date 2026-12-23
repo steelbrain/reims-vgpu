@@ -755,8 +755,8 @@ const REFILL_RECORD_STATE: u64 = 0b11 << 32;
 /// this bit to the last.
 const REFILL_RECORD_GEN_SHIFT: u32 = 34;
 
-/// The generations a refill record tells apart (`kRgfxRefillGenMask` + 1): one less than half of
-/// them ahead of another is newer than it, as the kext and the bundle read them.
+/// The generations a refill record tells apart (`kRgfxRefillGenMask` + 1): one ahead of another by
+/// less than half of them is newer than it, as the kext and the bundle read them.
 const REFILL_RECORD_GENS: u64 = 1 << 30;
 
 /// Whether a guest's CPU may hold the surface whose cached block is at `block` locked for writing
@@ -953,6 +953,10 @@ struct InPlace<P: Platform> {
     /// first image in place and let go of once none of its shapes lies in place
     /// ([`SurfaceCaches::let_go_of_imports`]).
     import: Option<P::Buffer>,
+    /// The import was kept as the hold refused the image over it for a why that passes
+    /// ([`SurfaceCaches::keep_refused_import`]), and no image was made in place over it since: it
+    /// stays while the cache has a shape, for a move to take.
+    waits: bool,
     /// The CPU generation a use carrying `RGFX_SURFACE_USE_REFILL` named last: the guest saw
     /// the unlock of the read-write lock that moved the surface to it ([`SurfaceCaches::settle`]).
     settled: Option<u64>,
@@ -970,6 +974,7 @@ impl<P: Platform> Default for InPlace<P> {
         InPlace {
             unmade: None,
             import: None,
+            waits: false,
             settled: None,
             restores: false,
             hold_at: None,
@@ -5352,12 +5357,15 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Lets go of the imports of the pages of the caches none of whose shapes lies in place over
     /// them any more ([`InPlace::import`]), once the lock is let go of ([`Locked`]): an image
-    /// still in place over them, which the platform's texture holds, keeps its own.
+    /// still in place over them, which the platform's texture holds, keeps its own. One kept for a
+    /// shape's move ([`InPlace::waits`]) goes once the cache has no shape.
     fn let_go_of_imports(&mut self) {
         for cache in self.by_block.values_mut() {
-            if cache.shapes.any_in_place() {
+            let waits = cache.in_place.waits && cache.shapes.iter().next().is_some();
+            if waits || cache.shapes.any_in_place() {
                 continue;
             }
+            cache.in_place.waits = false;
             if let Some(import) = cache.in_place.import.take() {
                 self.let_go.push(import);
             }
@@ -6798,6 +6806,24 @@ impl<P: Platform> SurfaceCaches<P> {
         reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_MAKE_NS_MOST, rise);
     }
 
+    /// The pages' import for an image in place was made under the hold, raised for `ns`
+    /// nanoseconds, a CPU lock having waited on it where `waited` ([`HoldFence::after`]): counted,
+    /// with the longest.
+    fn count_held_import(&mut self, ns: u64, waited: bool) {
+        let counts = &mut self.counts.shapes;
+        counts.hold_imports += 1;
+        counts.hold_import_ns += ns;
+        let rise = ns.saturating_sub(counts.hold_import_most_ns);
+        counts.hold_import_most_ns += rise;
+        reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_IMPORTS);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_IMPORT_NS, ns);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_IMPORT_NS_MOST, rise);
+        if waited {
+            counts.hold_waited += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_WAITED);
+        }
+    }
+
     /// A make in place copied the pages' bytes out and back under the hold, its span `ns`
     /// nanoseconds long (the platform's, from the raise to the fence's `after`), the fence's own
     /// time in its two calls `fence_ns`, a CPU lock having waited on it where `waited`
@@ -6902,8 +6928,33 @@ impl<P: Platform> SurfaceCaches<P> {
     /// by its cache where it keeps none ([`InPlace::import`]); else let go of with the lock: the
     /// image holds its own, so one made meanwhile goes with it.
     fn keep_import(&mut self, block: u64, import: P::Buffer) {
+        if let Some(cache) = self.by_block.get_mut(&block) {
+            cache.in_place.waits = false;
+            if cache.in_place.import.is_none() {
+                cache.in_place.import = Some(import);
+                return;
+            }
+        }
+        self.let_go.push(import);
+    }
+
+    /// The import `import` of the pages of the block at `block`, over which the hold refused an
+    /// image in place for a why that passes ([`HOLD_PASSING`]), kept by its cache for the shape's
+    /// move at a later begin ([`InPlace::waits`]), which then imports nothing; let go of with the
+    /// lock where the cache keeps one already, or has other pages than `pages` made it of
+    /// ([`Self::same_pages`]).
+    fn keep_refused_import(
+        &mut self,
+        block: u64,
+        import: P::Buffer,
+        pages: Option<&Arc<Unmade<P>>>,
+    ) {
+        let same = self.same_pages(block, pages);
         match self.by_block.get_mut(&block) {
-            Some(cache) if cache.in_place.import.is_none() => cache.in_place.import = Some(import),
+            Some(cache) if same && cache.in_place.import.is_none() => {
+                cache.in_place.import = Some(import);
+                cache.in_place.waits = true;
+            }
             _ => self.let_go.push(import),
         }
     }
@@ -10417,7 +10468,8 @@ const HOLD_BEGIN_BOUND: std::time::Duration = std::time::Duration::from_millis(1
 
 /// The fence a make in place over the pages of the block at `block` runs around the span in
 /// which the platform copies the pages' bytes out and back ([`RestoreFence`]; [`shapes`]' "The
-/// hold"), on the make's own thread, the caches' lock not held.
+/// hold"), and around the import of the pages before it ([`Caches::import_under_hold`]), on the
+/// make's own thread, the caches' lock not held.
 struct HoldFence<'a, P: Platform> {
     caches: &'a Caches<P>,
     block: u64,
@@ -10439,6 +10491,8 @@ struct HoldFence<'a, P: Platform> {
     /// The span is open: [`RestoreFence::before`] returned `Ok` and [`RestoreFence::after`] has
     /// not been called. A fence dropped open closes it ([`Drop`]).
     open: bool,
+    /// The span is the pages' import, not a make's copies: counted apart.
+    imports: bool,
 }
 
 impl<P: Platform> HoldFence<'_, P> {
@@ -10523,14 +10577,19 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
 
     /// The pages hold their bytes again: the hold word lowered, a lock that waited on it woken,
     /// the block no longer marked; counted, with the span's time, the platform's from the raise
-    /// to this call, and the fence's own time in its two calls apart.
+    /// to this call, and the fence's own time in its two calls apart; an import's span on its own
+    /// ([`SurfaceCaches::count_held_import`]).
     fn after(&mut self) {
         self.open = false;
         let entered = self.now.as_ref().map(|now| now());
         let waited = (self.caches.hold_region.get()).is_some_and(|region| self.lower(region));
         let mut st = self.caches.lock();
         let own = self.before_ns + ns_between(entered, self.now.as_ref().map(|now| now()));
-        st.count_hold_span(ns_between(self.raised_at, entered), own, waited);
+        let span = ns_between(self.raised_at, entered);
+        match self.imports {
+            true => st.count_held_import(span, waited),
+            false => st.count_hold_span(span, own, waited),
+        }
         drop(st);
         self.unmark();
     }
@@ -11410,8 +11469,10 @@ impl<P: Platform> Caches<P> {
     /// the refusal kept where it holds for every buffer of its kind of memory
     /// ([`SurfaceCaches::keep_refusal`]). Where the cache holds no import, the platform is asked
     /// first whether it would refuse the image ([`InPlaceRefusedAhead`]), and the pages of one
-    /// it would are not imported, nor are those of one whose fence would refuse it as `busy`
-    /// now; the import of an image refused only once asked for is let go of. A make that copies
+    /// it would are not imported, nor are those of one the block's hold refuses, which the import
+    /// is made under ([`Self::import_under_hold`]). The import of an image refused only once asked
+    /// for is let go of, but kept for the shape's move where the hold refused it for a why that
+    /// passes ([`SurfaceCaches::keep_refused_import`]). A make that copies
     /// the pages' bytes out and back does so under the block's hold ([`HoldFence`]), the
     /// surface's CPU generation `generation` and the block's `pages` ([`InPlace::unmade`]) as the
     /// make was decided at, and is refused for the fence's why where it refuses.
@@ -11425,44 +11486,7 @@ impl<P: Platform> Caches<P> {
         key: &ShapeKey,
     ) -> Result<(P::Texture, P::Buffer), &'static str> {
         let rows = (key.offset, key.bytes_per_row);
-        let import = match source {
-            Ok(import) => import,
-            Err(unmade) => {
-                let refused = (self.refused_ahead.get())
-                    .and_then(|would_refuse| would_refuse(device, unmade.length(), desc, rows));
-                if let Some(refused) = refused {
-                    self.lock().keep_refusal(desc, refused);
-                    return Err(refused.why);
-                }
-                {
-                    let mut st = self.lock();
-                    if st.restores(block) && st.refuses_busy(block, pages) {
-                        return Err("busy");
-                    }
-                }
-                match unmade.make_import(device) {
-                    Ok(Ok(import)) => import,
-                    Ok(Err(why)) => {
-                        log::debug!(
-                            target: "reims_vgpu::graphics",
-                            "the IOSurface block at {block:#x}: no import of its pages for a \
-                             shape in place ({why:?})"
-                        );
-                        return Err("no-import");
-                    }
-                    Err(raise) => {
-                        log::warn!(
-                            target: "reims_vgpu::graphics", kind:% = raise;
-                            "the IOSurface block at {block:#x}: the platform raised at the \
-                             import of its pages for a shape in place ({raise:?})"
-                        );
-                        return Err("no-import");
-                    }
-                }
-            }
-        };
         let now = self.lock().shape_now.clone();
-        let start = now.as_ref().map(|now| now());
         let mut fence = HoldFence {
             caches: self,
             block,
@@ -11473,7 +11497,21 @@ impl<P: Platform> Caches<P> {
             raised_at: None,
             before_ns: 0,
             open: false,
+            imports: false,
         };
+        let import = match source {
+            Ok(import) => import,
+            Err(unmade) => {
+                let refused = (self.refused_ahead.get())
+                    .and_then(|would_refuse| would_refuse(device, unmade.length(), desc, rows));
+                if let Some(refused) = refused {
+                    self.lock().keep_refusal(desc, refused);
+                    return Err(refused.why);
+                }
+                self.import_under_hold(device, &unmade, &mut fence)?
+            }
+        };
+        let start = now.as_ref().map(|now| now());
         let made = maker(device, &import, desc, rows, &mut fence);
         let ns = match (now, start) {
             (Some(now), Some(start)) => now().saturating_duration_since(start).as_nanos(),
@@ -11485,8 +11523,60 @@ impl<P: Platform> Caches<P> {
             Ok(image) => Ok((image, import)),
             Err(refused) => {
                 st.keep_refusal(desc, refused);
-                st.let_go.push(import);
+                match HOLD_PASSING.contains(&refused.why) {
+                    true => st.keep_refused_import(block, import, pages),
+                    false => st.let_go.push(import),
+                }
                 Err(refused.why)
+            }
+        }
+    }
+
+    /// The import of the pages `unmade` names, for an image in place over them: their view mapped,
+    /// then, where a make over them copies their bytes out and back
+    /// ([`SurfaceCaches::restores`]), the import made under the block's hold, which `fence` raises
+    /// and lowers ([`shapes`]' "The hold"). `Err` with the hold's why where it refuses, with
+    /// nothing imported, or `no-import` where the pages are not mapped or imported, logged.
+    fn import_under_hold(
+        &self,
+        device: &P::Device,
+        unmade: &Unmade<P>,
+        fence: &mut HoldFence<'_, P>,
+    ) -> Result<P::Buffer, &'static str> {
+        let block = fence.block;
+        let made = match unmade.map() {
+            Ok(view) => {
+                let held = self.lock().restores(block);
+                fence.imports = true;
+                if held {
+                    fence.before()?;
+                }
+                let made = unmade.import(device, &view);
+                if held {
+                    fence.after();
+                }
+                fence.imports = false;
+                made
+            }
+            Err(why) => Ok(Err(why)),
+        };
+        match made {
+            Ok(Ok(import)) => Ok(import),
+            Ok(Err(why)) => {
+                log::debug!(
+                    target: "reims_vgpu::graphics",
+                    "the IOSurface block at {block:#x}: no import of its pages for a shape in \
+                     place ({why:?})"
+                );
+                Err("no-import")
+            }
+            Err(raise) => {
+                log::warn!(
+                    target: "reims_vgpu::graphics", kind:% = raise;
+                    "the IOSurface block at {block:#x}: the platform raised at the import of its \
+                     pages for a shape in place ({raise:?})"
+                );
+                Err("no-import")
             }
         }
     }
@@ -24270,6 +24360,7 @@ pub(super) mod tests {
                     raised_at: None,
                     before_ns: 0,
                     open: false,
+                    imports: false,
                 };
                 let start = std::time::Instant::now();
                 let verdict = fence.before();

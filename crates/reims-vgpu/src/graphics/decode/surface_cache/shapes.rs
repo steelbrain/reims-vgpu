@@ -274,16 +274,23 @@
 //! block whose pages have no import yet asks the platform, before it imports them, whether it
 //! would refuse the image (`ApiPlatform::shape_image_refused`): one it would is refused there,
 //! with no import made to be freed unused, and what is kept of the refusal is as above, the
-//! rest, which depends on the place or the block, asked at each make. A make whose hold would be
-//! refused as `busy` at that moment ("The hold") is refused so before the import too. The make's
-//! time is counted, a move's among them ([`IN_PLACE_MAKE_NS`]).
+//! rest, which depends on the place or the block, asked at each make. One not refused so has its
+//! pages imported under the hold ("The hold"), which refuses it before the import too; one the
+//! hold refuses past the import leaves the import to its shape's move, kept while the cache has a
+//! shape. The make's time is counted, a move's among them ([`IN_PLACE_MAKE_NS`]).
 //!
 //! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
 //! copies the bytes under its image out, moves the image home and copies them back, in a
 //! submission it waits for before it returns: a write to those pages inside that span is lost,
 //! one before it or after the return kept, as Metal touches no byte at a texture's make. The make
 //! runs the caches' fence around the span (`HoldFence`, rt's `RestoreFence`), which keeps the
-//! span's writers out:
+//! span's writers out. The caches run it around the import of the pages as well
+//! (`super::Caches::import_under_hold`), where they know before it that the make copies so: on
+//! Windows an import by the pages' pointer writes the first byte of a page back as it found it
+//! (**inferred**: a guest's writes under a lock lost that byte of several pages in a row, and no
+//! other, where nothing but the import ran beside them). The pages' view is mapped before that
+//! span, as the mapping touches no byte of them, and the import's span and the make's are two, a
+//! lock that waited going on between them. The writers it keeps out:
 //! - the guest's CPU, through the block's hold word (in the cached block's own part, which no
 //!   process maps, `RGFX_SURFACE_HOLD_ROOM` bytes before its runs: `Caches::note_hold_word`),
 //!   where its driver took `RGFX_FEATURE_EXT_SURFACE_HOLD`: the fence raises the word, then, after
@@ -299,7 +306,8 @@
 //!   its pages under that lock), in all and the longest,
 //!   those a lock waited on, and the refusals ([`HOLD_SPANS`], [`HOLD_SPAN_NS`],
 //!   [`HOLD_SPAN_NS_MOST`], [`HOLD_FENCE_NS`], [`HOLD_FENCE_NS_MOST`], [`HOLD_WAITED`],
-//!   [`HOLD_UNSETTLED`]);
+//!   [`HOLD_UNSETTLED`]); and apart, the imports' spans, their time in all and the longest
+//!   ([`HOLD_IMPORTS`], [`HOLD_IMPORT_NS`], [`HOLD_IMPORT_NS_MOST`]);
 //! - the device's own writers and readers of the pages: the fence refuses the make as `busy`
 //!   where a command buffer begun and not finished uses the cache, a committed one has not ended
 //!   on the GPU, a copy of the cache waits for command buffers, a copy into its pages or a fill
@@ -589,6 +597,15 @@ pub(crate) const HOLD_BUSY: &str = "rt-shape-hold-busy";
 pub(crate) const HOLD_BEGIN_WAITS: &str = "rt-shape-hold-begin-waits";
 pub(crate) const HOLD_BEGIN_WAIT_NS: &str = "rt-shape-hold-begin-wait-ns";
 pub(crate) const HOLD_BEGIN_WAITS_GAVE_UP: &str = "rt-shape-hold-begin-waits-gave-up";
+
+/// The counts' codes of the imports of a surface's pages made under the hold, for an image in place
+/// whose make copies the pages' bytes out and back (the module doc, "The hold"), their spans'
+/// nanoseconds in all, each from the raise to the import's return, and the longest: how long a CPU
+/// lock may wait for one.
+pub(crate) const HOLD_IMPORTS: &str = "rt-shape-hold-imports";
+pub(crate) const HOLD_IMPORT_NS: &str = "rt-shape-hold-import-ns";
+pub(crate) const HOLD_IMPORT_NS_MOST: &str = "rt-shape-hold-import-ns-most";
+
 /// The counts' code of the cached blocks named, where the guest's driver took the hold, with no
 /// room for a hold word before their runs (`Caches::note_hold_word`): their makes in place that
 /// would copy the pages' bytes out and back are declined (`no-lock-hold`). The kexts give every
@@ -1066,6 +1083,11 @@ pub(crate) struct ShapeCounts {
     pub(crate) hold_fence_ns: u64,
     pub(crate) hold_fence_most_ns: u64,
     pub(crate) hold_waited: u64,
+    /// The imports of pages made under the hold, their spans' nanoseconds in all and the longest
+    /// ([`HOLD_IMPORTS`]).
+    pub(crate) hold_imports: u64,
+    pub(crate) hold_import_ns: u64,
+    pub(crate) hold_import_most_ns: u64,
     pub(crate) hold_unsettled: u64,
     pub(crate) hold_busy: u64,
     pub(crate) hold_begin_waits: u64,

@@ -6777,6 +6777,18 @@ mod tests {
         ahead: impl Fn() + Send + Sync + 'static,
         window: impl Fn() + Send + Sync + 'static,
     ) -> InPlaceMade {
+        in_place_restoring_in(r, None, ahead, window)
+    }
+
+    /// [`in_place_restoring_with`]'s, every import of the pages lying in the `memory` kind of
+    /// memory (`ApiPlatform::pages_memory_kind`), where the caches know before the import that a
+    /// make over it copies the pages' bytes out and back.
+    fn in_place_restoring_in(
+        r: &Rig,
+        memory: Option<&'static str>,
+        ahead: impl Fn() + Send + Sync + 'static,
+        window: impl Fn() + Send + Sync + 'static,
+    ) -> InPlaceMade {
         use super::super::surface_pages::tests::RAM;
         use reims_vgpu_vulkan::core::num::ToUsize as _;
         let p = Arc::clone(&r.p);
@@ -6814,7 +6826,7 @@ mod tests {
                     Ok(image)
                 },
             ),
-            None,
+            memory,
         );
         made
     }
@@ -7367,6 +7379,98 @@ mod tests {
             "made under the hold, which the lock waited on"
         );
         assert_eq!(hold_word(&r), 0, "lowered");
+    }
+
+    /// A guest that locks a surface, writes it and unlocks it while the host imports the
+    /// surface's pages for a shape in place keeps its write whole, though the import writes the
+    /// first byte of a page back as it found it before the write: the import is made under the
+    /// hold, which the lock waits on, writing once it is made (`shapes`, "The hold")
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the import's write on its own thread
+    fn a_write_under_a_lock_inside_the_import_is_kept() {
+        use super::super::surface_pages::tests::RAM;
+        use reims_vgpu_vulkan::core::testkit::HeldCall;
+        let mut r = shaped_staged();
+        in_place_restoring_in(&r, Some("host-memory"), || {}, || {});
+        let (lock, locked) = lock_and_write(&r, 1, 0x5a);
+        let pages = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        let import = HeldCall::new();
+        r.p.script()
+            .push("newBufferWithDescriptor:", Step::Hold(import.clone()));
+        let driver = std::thread::spawn(move || {
+            let imported = import.reached(std::time::Duration::from_secs(10));
+            assert!(imported, "the pages are imported");
+            // SAFETY: a byte of the rig's RAM, which the guest's lock alone writes now.
+            let found = unsafe { std::ptr::read_volatile(pages as *const u8) };
+            lock();
+            // SAFETY: as above; the lock wrote by now, or waits on the hold.
+            unsafe { std::ptr::write_volatile(pages as *mut u8, found) };
+            import.open();
+        });
+        writable_at(&mut r, 25, 0);
+        driver.join().expect("the import's write");
+        join_lock(&locked);
+        let bytes = ram_bytes(&r, 1, 1024, None);
+        let kept = bytes.iter().filter(|&&b| b == 0x5a).count();
+        assert_eq!(kept, 1024, "the guest's write kept: {:x?}", &bytes[..8]);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.hold_imports, shapes.hold_unsettled, shapes.in_place),
+            (1, 1, 0),
+            "imported under the hold, the make refused as the lock moved the generation"
+        );
+        assert!(shapes.hold_waited > 0, "the lock waited on the import");
+    }
+
+    /// A read-write lock the guest took after the make was decided and before the pages' import
+    /// refuses the make as `unsettled` with no page imported, as the hold is raised, and the
+    /// generation read, ahead of the import (`shapes`, "The hold")
+    #[test]
+    fn a_lock_ahead_of_the_import_s_hold_imports_nothing() {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        let mut r = shaped_staged();
+        let made = in_place_of(&r, Some("host-memory"), |_, _| None);
+        let region = Arc::clone(&r.dec.region);
+        refused_ahead(&r, move |_, _| {
+            assert!(region.write(BLOCK + CPU_GEN_OFFSET, &1u64.to_le_bytes()));
+            None
+        });
+        let mark = r.p.call_log().mark();
+        writable_at(&mut r, 25, 0);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 0);
+        assert!(made.lock().is_empty(), "no image asked");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.hold_unsettled, shapes.hold_imports), (1, 0));
+        assert_eq!(hold_word(&r), 0, "lowered");
+    }
+
+    /// An import over which the hold refused the image, a lock having moved the generation since,
+    /// is kept by the cache: the shape's move at the begin that shows the unlock lies over it,
+    /// with no second import, and no import is freed that no work used (`shapes`, "In place")
+    #[test]
+    fn an_import_the_hold_refused_over_is_taken_by_the_shape_s_move() {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged();
+        let region = Arc::clone(&r.dec.region);
+        let lock = move || {
+            assert!(region.write(BLOCK + CPU_GEN_OFFSET, &1u64.to_le_bytes()));
+        };
+        let made = in_place_restoring_in(&r, Some("host-memory"), lock, || {});
+        let mark = r.p.call_log().mark();
+        writable_at(&mut r, 25, 0);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "at the make");
+        assert_eq!(made.lock().len(), 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.in_place, shapes.hold_unsettled), (0, 1));
+
+        let mark = r.p.call_log().mark();
+        use_flagged(&mut r, 1, 0x101, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 0, "at the move");
+        assert_eq!(made.lock().len(), 2);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_in_place, shapes.hold_imports), (1, 1));
     }
 
     /// A read-write lock the guest took after the make was decided and before the hold was

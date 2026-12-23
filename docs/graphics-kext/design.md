@@ -2639,7 +2639,10 @@ only where no negotiation can carry it.
     the generation reads settled: one held as the kext cached the block, which
     moved no generation, and one of two held at once, the other's unlock seen
     by a use's `RGFX_SURFACE_USE_REFILL`. The host reads the record as it
-    decides on such a make too, before it imports the pages for it. Once the
+    decides on such a make too, before it imports the pages for it. It holds the
+    word the same way while it makes that import, a span of its own, as an
+    import by pointer may write bytes of the pages back as it found them (a
+    Windows host's, inferred from the bytes a guest lost). Once the
     bytes are back it stores 0, and where a lock waited, posts
     `SURFACE_HOLD_LOWERED` (0x413, the block's offset) on ring 0's completion
     ring, whose vector wakes the lock. A read-write CPU lock (the device cache's

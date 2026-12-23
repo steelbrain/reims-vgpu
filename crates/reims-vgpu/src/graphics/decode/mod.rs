@@ -2959,10 +2959,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                     target: "reims_vgpu::graphics",
                     "IOSurface holds: {} cached blocks named with a hold word, {} with no room \
                      for one (rt-shape-hold-no-word, their makes that copy the pages out and \
-                     back declined no-lock-hold); {} spans, {} of them waited on by a CPU lock, \
-                     {} us at the longest; {} refused unsettled, {} busy",
-                    sh.hold_words, sh.hold_no_word, sh.hold_spans, sh.hold_waited,
-                    sh.hold_span_most_ns / 1_000, sh.hold_unsettled, sh.hold_busy
+                     back declined no-lock-hold); {} spans, {} us at the longest, and {} \
+                     imports of pages, {} us at the longest, {} of both waited on by a CPU \
+                     lock; {} refused unsettled, {} busy",
+                    sh.hold_words, sh.hold_no_word, sh.hold_spans, sh.hold_span_most_ns / 1_000,
+                    sh.hold_imports, sh.hold_import_most_ns / 1_000, sh.hold_waited,
+                    sh.hold_unsettled, sh.hold_busy
                 );
             }
             if sh.zero_taken + sh.zero_cleared + sh.video_zeroed > 0 {
