@@ -322,6 +322,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         write_rounding_modes: metal::WRITE_ROUNDING_MODES.map(Ok),
         heap_buffer_page_private: Ok(facts.heap_buffer_page_private),
         min_linear_alignment_bgra8: facts.linear_alignment_bgra8.ok_or_else(bgra8_refused),
+        written_line: facts.limits.non_coherent_atom_size,
     })
 }
 

@@ -86,6 +86,10 @@ pub struct DeviceCaps {
     pub heap_buffer_page_private: RaiseResult<SizeAndAlign>,
     /// `minimumLinearTextureAlignmentForPixelFormat:` of `MTLPixelFormatBGRA8Unorm` (80).
     pub min_linear_alignment_bgra8: RaiseResult<u64>,
+    /// The bytes of the line of memory the GPU writes back whole for a store to a part of it,
+    /// Vulkan's `nonCoherentAtomSize`: two textures in a buffer share no line where each starts at
+    /// a multiple of it.
+    pub written_line: u64,
 }
 
 /// Every `MTLGPUFamily` of the macOS 27 SDK, in its order: Apple1 to Apple11, Mac1 and Mac2,

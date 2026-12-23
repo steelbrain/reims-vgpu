@@ -362,9 +362,10 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// by the same answer (docs/graphics-kext/design.md, Decided 4).
 ///
 /// `minimumLinearTextureAlignmentForPixelFormat:` and the SPI `linearTextureAlignmentBytes` and
-/// `deviceLinearTextureAlignmentBytes` are the platform's too, as each Mac answers its own GPU's
-/// (256 bytes on an AMD Radeon Pro 5300M and an Intel UHD 630, 16 on an Apple M3 Max, macOS
-/// 26.7.1): the alignment of a texture's offset and rows in a buffer at which the host GPU's linear
+/// `deviceLinearTextureAlignmentBytes` are the platform's too, but for an x86-64 guest at least
+/// the line the host's GPU writes back ([`lane_linear_alignment`]), as each Mac answers its own
+/// GPU's (256 bytes on an AMD Radeon Pro 5300M and an Intel UHD 630, 16 on an Apple M3 Max, macOS
+/// 26.7.1). The platform's is the alignment of a texture's offset and rows in a buffer at which the host GPU's linear
 /// images hold it in place (`Device::minimum_linear_texture_alignment` of the runtime, which reads
 /// the rows of the driver's own linear images of the format, made to be read, rendered to and
 /// written by shaders: the smallest power of two, from the texel's bytes on, that rounds a row to
@@ -503,6 +504,23 @@ fn lane_max_buffer_length(platform: Option<u64>, working_set: Option<u64>) -> Op
     length.map(|length| length.min(BUFFER_LENGTH_CAP))
 }
 
+/// The device's answer to a linear texture alignment the platform answers as `platform`, for a
+/// guest of `guest`'s architecture: for an x86-64 guest no less than `line`, the bytes the host's
+/// GPU writes back whole for a store to a part of them ([`DeviceCaps::written_line`]). ANV rounds
+/// a row to its texel's bytes (1 to 16) where its GPUs write back 64: an app that laid two
+/// textures of a buffer out by that answer had both in one line, and a shader's store to the one
+/// put old bytes over what the CPU had written to the other. The x86 Macs answer 256, which
+/// would keep them apart as well, but more rows would be longer at 256 than the driver's own, and
+/// where the driver holds the memory at its own rows alone, a texture with longer ones is the
+/// runtime's shadow, copied in and out. For an arm64 guest the platform's, as an Apple silicon
+/// Mac's GPU answers 16.
+fn lane_linear_alignment(platform: u64, guest: GuestArch, line: u64) -> u64 {
+    match guest {
+        GuestArch::X86_64 => platform.max(line),
+        GuestArch::Arm64 => platform,
+    }
+}
+
 /// The device's `NSUInteger` SPI answers where the lane's differ from the platform's, for a guest
 /// of `guest`'s architecture: `maxComputeThreadgroupMemory`, for an x86-64 guest the device's
 /// `maxThreadgroupMemoryLength` where the platform answers more, as the AMD Radeon Pro 5300M and
@@ -512,7 +530,15 @@ fn lane_max_buffer_length(platform: Option<u64>, working_set: Option<u64>) -> Op
 /// framework that sized a kernel by the x86 Macs' rule, by either answer, would have its pipeline
 /// refused. For an arm64 guest the platform's, the M3 Max's 65536 against its 32768, the pair
 /// Apple's frameworks meet on that Mac, whose Metal refuses a kernel past 32768 too.
-fn lane_limits(mut limits: Limits, guest: GuestArch) -> Limits {
+///
+/// And the two linear texture alignments, each [`lane_linear_alignment`]'s over `line`.
+fn lane_limits(mut limits: Limits, guest: GuestArch, line: u64) -> Limits {
+    for alignment in [
+        &mut limits.linear_texture_alignment_bytes,
+        &mut limits.device_linear_texture_alignment_bytes,
+    ] {
+        *alignment = lane_linear_alignment(*alignment, guest, line);
+    }
     if guest == GuestArch::X86_64 {
         limits.max_compute_threadgroup_memory = limits
             .max_compute_threadgroup_memory
@@ -631,7 +657,7 @@ pub fn device_info(
     let t = caps.max_threads_per_threadgroup;
     info.max_threads_per_threadgroup = [t.width, t.height, t.depth];
 
-    let l = &lane_limits(caps.limits, guest);
+    let l = &lane_limits(caps.limits, guest, caps.written_line);
     // In the order of the guest's `RgfxCaps.hpp`, as the three arrays below: 0 for an answer no
     // guest reads.
     info.limits = [
@@ -767,7 +793,11 @@ pub fn device_info(
     info.counter_sampling = identity.counter_sampling.map(known);
     let mut format_count = 0;
     for (out, answers) in info.formats.iter_mut().zip(&identity.formats) {
-        *out = format_answers(answers);
+        let mut answers = *answers;
+        answers.linear_alignment = answers
+            .linear_alignment
+            .map(|a| lane_linear_alignment(a, guest, caps.written_line));
+        *out = format_answers(&answers);
         format_count += 1;
     }
     info.format_count = format_count;
@@ -1257,6 +1287,37 @@ mod tests {
         assert_eq!(at(130).linear_alignment, 0); // BC1_RGBA: no buffer backs it
         assert_eq!(info.limits[0], 1024);
         assert_eq!(info.limits[3], 1024);
+    }
+
+    /// An x86-64 guest's textures over a buffer start at lines of their own: where the GPU writes
+    /// back 64 bytes for a store and its driver rounds a row to the texel alone, the format's
+    /// answer and the SPI ones are 64, and the alignment the bundle takes surfaces in place by is
+    /// still the driver's. A driver that rounds to more keeps its answer, a format no buffer
+    /// backs answers none, and an arm64 guest reads the driver's
+    #[test]
+    fn an_x86_guests_linear_textures_share_no_written_line() {
+        let p = Arc::new(FakePlatform::new());
+        let mut caps = (*p.device().caps()).clone();
+        caps.written_line = 64;
+        let mut identity = p.device().identity_caps();
+        let mut set = |format: u64, alignment: u64| {
+            let answers = identity.formats.iter_mut().find(|f| f.format == format);
+            answers.unwrap().linear_alignment = Some(alignment);
+        };
+        set(10, 1); // R8Unorm
+        set(125, 256); // RGBA32Float
+        let answers = |guest| {
+            let info = device_info(&caps, identity.clone(), guest, None);
+            let at = |f: u32| info.formats.iter().find(|a| a.format == f).unwrap();
+            let formats = [10, 80, 125, 130].map(|f| at(f).linear_alignment);
+            let spi = [info.limits[0], info.limits[3]];
+            (formats, spi, info.min_linear_alignment_bgra8)
+        };
+        assert_eq!(
+            answers(GuestArch::X86_64),
+            ([64, 64, 256, 0], [64, 64], 16)
+        );
+        assert_eq!(answers(GuestArch::Arm64), ([1, 16, 256, 0], [16, 16], 16));
     }
 
     /// On a GPU that shares the CPU's memory the working set is three quarters of the guest's RAM

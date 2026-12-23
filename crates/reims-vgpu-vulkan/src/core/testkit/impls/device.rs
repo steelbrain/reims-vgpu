@@ -1100,6 +1100,7 @@ pub fn fake_caps() -> DeviceCaps {
             align: 0x4000,
         }),
         min_linear_alignment_bgra8: Ok(16),
+        written_line: 16,
     }
 }
 

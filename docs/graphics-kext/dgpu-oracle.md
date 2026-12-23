@@ -589,7 +589,9 @@ direct form (c795bf3d5): today's runtime lands an access 4 GiB or more past a bu
 address 4 GiB lower in it.
 `minimumLinearTextureAlignmentForPixelFormat:` and the SPI linear alignments describe the GPU,
 each Mac answering its own, so the device answers the host GPU's: the platform's, 256 on RADV
-and 128 on NVIDIA's driver (`device_info.rs`). Both x86 GPUs answer one value for every format;
+and 128 on NVIDIA's driver, and for an x86-64 guest no less than the line the GPU writes back for
+a store (Vulkan's `nonCoherentAtomSize`), 64 on ANV, whose rows are rounded to the texel alone
+(`device_info.rs`). Both x86 GPUs answer one value for every format;
 a host GPU that asks more of larger texels answers each format its own, and the SPI ones the
 largest (a Radeon RX 550: 256 bytes for texels of 1 to 4 bytes, 512 for 8, 1024 for 16). The
 lane answered 256 for every format from 4ee4bcaf0 and 4a329e614, as both x86 GPUs answer, while
