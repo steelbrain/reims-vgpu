@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn a_slow_answer_over_no_make_counts_only_its_first_use_waits() {
         let (over, waits) = (counted(OVER_MAKE_CODE), counted(FIRST_USE_WAITS_CODE));
-        let line = counted(RGFX_CMD_POOL_TAKE, 20 * MS, 50 * MS, &[], 2, None, "t");
+        let line = super::counted(RGFX_CMD_POOL_TAKE, 20 * MS, 50 * MS, &[], 2, None, "t");
         assert_eq!(line, None);
         assert_eq!(counted(OVER_MAKE_CODE), over);
         assert_eq!(counted(FIRST_USE_WAITS_CODE), waits + 2);
@@ -664,7 +664,7 @@ mod tests {
             make(96 * MS, 110 * MS, 16 << 20, rt::MemoryClass::Private),
             make(112 * MS, 115 * MS, 32 << 20, rt::MemoryClass::Shared),
         ];
-        let line = counted(
+        let line = super::counted(
             RGFX_CMD_BLOCK_RELEASE,
             20 * MS,
             120 * MS,
@@ -734,7 +734,7 @@ mod tests {
                 bytes: 16 << 20,
             },
         };
-        let line = counted(
+        let line = super::counted(
             RGFX_CMD_PRIVATE_GIVE,
             25 * MS,
             125 * MS,
@@ -874,9 +874,9 @@ mod tests {
         let before = counted(OVER_MAKE_MAX_NS_CODE);
         let end = base + 9_000;
         let made = [make(base, base, 16 << 20, rt::MemoryClass::Shared)];
-        let _ = counted(RGFX_CMD_POOL_GIVE, base + 3_000, end, &made, 0, None, "t");
+        let _ = super::counted(RGFX_CMD_POOL_GIVE, base + 3_000, end, &made, 0, None, "t");
         assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), before + 3_000);
-        let _ = counted(RGFX_CMD_POOL_GIVE, base + 1_000, end, &made, 0, None, "t");
+        let _ = super::counted(RGFX_CMD_POOL_GIVE, base + 1_000, end, &made, 0, None, "t");
         assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), before + 3_000);
     }
 

@@ -758,7 +758,6 @@ mod tests {
 
     use super::super::present::{Answer, LetGo, PresentAnswers};
     use super::*;
-    use crate::platform::counted;
 
     /// A refresh of 60 Hz, in nanoseconds.
     const R: u64 = 16_666_667;
@@ -860,7 +859,7 @@ mod tests {
     ) -> Run {
         let before: Vec<(String, u64)> = codes()
             .iter()
-            .map(|c| (c.to_string(), counted(c)))
+            .map(|c| (c.to_string(), crate::platform::counted(c)))
             .collect();
         let mut route = DirectRoute::new(stand_in.plane());
         let answers = PresentAnswers::<Recorded>::default();
@@ -966,7 +965,7 @@ mod tests {
         let counted = before
             .into_iter()
             .map(|(code, n)| {
-                let now = counted(&code);
+                let now = crate::platform::counted(&code);
                 (code, now - n)
             })
             .filter(|(_, n)| *n > 0)
