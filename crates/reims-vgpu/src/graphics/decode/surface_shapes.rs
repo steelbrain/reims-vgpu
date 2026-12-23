@@ -6001,6 +6001,73 @@ mod tests {
         );
     }
 
+    /// A new shape over bytes a download still brings to the pages takes the shape's write, not
+    /// the pages' older bytes, which the host's CPU reads while the download's copy is in flight:
+    /// its fill goes through the cache's buffer, which takes the pages, then on the GPU the shape
+    /// the download took, though its texture is gone and more unreferenced shapes than the bound
+    /// keeps came after it; so do the shapes of two downloads in flight (`surface_cache`'s module
+    /// doc, "Straight fills")
+    #[test]
+    fn a_shape_made_while_a_download_is_in_flight_takes_the_write_it_brings() {
+        for downloads in 1..=2 {
+            let mut r = shaped_staged();
+            let cache = cache_id(&r);
+            let one = writable_at(&mut r, 25, 0);
+            let two = writable_at(&mut r, 26, 2048);
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+            complete_staged(&r);
+            shader_writes(&mut r, 0x101, 25);
+            complete_staged(&r);
+            let mut done = vec![download(&r, BLOCK)];
+            if downloads == 2 {
+                shader_writes(&mut r, 0x102, 26);
+                done.push(download(&r, BLOCK));
+            }
+            destroy(&mut r, 25);
+            for (n, width) in (1..=6).enumerate() {
+                let obj_id = 50 + n as u64;
+                texture(&mut r, obj_id, 80, (width, 8));
+                destroy(&mut r, obj_id);
+            }
+            assert!(!done.iter().any(|d| d.load(Ordering::SeqCst)), "in flight");
+
+            let mark = r.p.call_log().mark();
+            let new = writable_pitched(&mut r, 27, 0, 256);
+            use_surfaces(&mut r, 1, 0x103, &[(BLOCK, 0, false)]);
+            let calls = r.p.call_log().since(mark);
+            let brought = [(one, cache, 0), (two, cache, 2048)];
+            assert_eq!(written_back(&calls), brought[..downloads], "{downloads}");
+            let filled = fills(&calls);
+            assert!(filled.contains(&(cache, 0, new)), "{filled:?}");
+            assert!(first(&calls, TO_BUFFER) < first(&calls, FILL));
+            complete_staged(&r);
+            assert!(done.iter().all(|d| d.load(Ordering::SeqCst)), "answered");
+        }
+    }
+
+    /// A new shape over bytes a shape in place over the pages holds takes the write of a command
+    /// buffer that has not ended through the cache's buffer too: the pages the host's CPU reads
+    /// lack the write until the GPU makes it (`shapes`, "In place")
+    #[test]
+    fn a_shape_made_while_a_writer_in_place_runs_takes_its_write() {
+        let mut r = shaped_staged();
+        in_place(&r, |offset| (offset != 0).then_some("pitch"));
+        let cache = cache_id(&r);
+        let image = writable_at(&mut r, 25, 0);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        shader_writes(&mut r, 0x101, 25);
+        let mark = r.p.call_log().mark();
+        let new = writable_at(&mut r, 27, 512);
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, cache, 0)]);
+        assert_eq!(fills(&calls), [(cache, 512, new)]);
+        assert!(first(&calls, TO_BUFFER) < first(&calls, FILL));
+        complete_staged(&r);
+    }
+
     /// A staged straight download's CPU copy takes a dirty shape's rows that lie at its pitch
     /// with no byte between them as one span, and the rows of a shape whose pitch leaves bytes
     /// between them each apart, those bytes as the pages hold them (`surface_cache`'s module doc,
