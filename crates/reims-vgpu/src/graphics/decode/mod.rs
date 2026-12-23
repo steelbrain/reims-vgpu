@@ -2564,7 +2564,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(crate) fn wait_copies_into(&self, block: u64, runs: &[RgfxPageRun]) {
         // A make in place over the block's pages as they were named ends first: the guest may
         // take them back once this is answered.
-        self.surface_caches.wait_unmade_block(block, PAGES_COPY_WAIT);
+        self.surface_caches
+            .wait_unmade_block(block, PAGES_COPY_WAIT);
         if runs.is_empty() {
             return;
         }
