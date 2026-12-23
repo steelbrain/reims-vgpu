@@ -9,8 +9,9 @@
  * and at once.
  *
  * macOS leaves by itself again as a user logs in, more than once, in the words and with the reason
- * of a person's own disconnect. So the first leaves of a link of the host's own soon after a login
- * end in the driver, which offers the link again; the next one is a person's.
+ * of a person's own disconnect, and as the machine wakes. So the first leaves of a link of the
+ * host's own soon after a login or a wake end in the driver, which offers the link again; the next
+ * one is a person's.
  */
 
 #pragma once
@@ -20,8 +21,9 @@
 struct RwlnLink {
 	// How often macOS is made to ask for one link.
 	static constexpr uint32_t kAsks = 8;
-	// How long after a login macOS may leave by itself, in ms, and how often: airportd looks at the
-	// link anew as the user's Wi-Fi agent starts and at up to two events of the sharing service.
+	// How long after a login or a wake macOS may leave by itself, in ms, and how often: at a login
+	// airportd looks at the link anew as the user's Wi-Fi agent starts and at up to two events of the
+	// sharing service.
 	static constexpr uint64_t kSettleMs = 30000;
 	static constexpr uint32_t kSpared = 3;
 
@@ -68,6 +70,12 @@ struct RwlnLink {
 		settles = id != 0 ? now + kSettleMs : 0;
 		spares = kSpared;
 		return true;
+	}
+	// The machine woke at `at`.
+	void woke(uint64_t at)
+	{
+		settles = at + kSettleMs;
+		spares = kSpared;
 	}
 
 	// macOS leaves, with or without a join under way. Whether that is anybody's wish, which the

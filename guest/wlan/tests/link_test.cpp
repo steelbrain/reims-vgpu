@@ -111,7 +111,7 @@ void a_persons_leave_goes_to_the_device()
 	check(joining.downs == 0, "which ends no link");
 }
 
-void macos_leaves_by_itself_at_a_login()
+void macos_leaves_by_itself_at_a_login_and_a_wake()
 {
 	Driver d;
 	d.takes = true;
@@ -161,7 +161,15 @@ void macos_leaves_by_itself_at_a_login()
 	comes(true);
 	leaves();
 	check(d.leaves == 5, "nor one of a link the guest joined");
-	check(d.link.spared == RwlnLink::kSpared + 3, "each one spared is counted");
+	comes(false);
+	d.now += 3600000;
+	d.link.woke(d.now);
+	leaves();
+	check(d.leaves == 5 && d.link.told, "one as the machine wakes is macOS's own");
+	d.now += RwlnLink::kSettleMs;
+	leaves();
+	check(d.leaves == 6 && !d.link.told, "one long after is not");
+	check(d.link.spared == RwlnLink::kSpared + 4, "each one spared is counted");
 }
 
 } // namespace
@@ -171,7 +179,7 @@ int main()
 	macos_is_made_to_ask_a_few_times();
 	the_familys_own_leave_ends_in_the_driver();
 	a_persons_leave_goes_to_the_device();
-	macos_leaves_by_itself_at_a_login();
+	macos_leaves_by_itself_at_a_login_and_a_wake();
 	std::printf("link_test: OK (%d checks)\n", checks);
 	return 0;
 }

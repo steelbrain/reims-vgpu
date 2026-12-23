@@ -194,6 +194,10 @@ private:
 		uint64_t at;
 	} times[kTimes];
 	uint32_t timesCount;
+	// When the machine last woke, in ms since the start: written past the gate, by the power
+	// management's thread, and taken by lookAtConsole().
+	IONotifier *wakeInterest;
+	uint64_t wokeAt, wokeSeen;
 	// The join macOS is to ask for, for a link it does not know of: takeLink() is to run, the family
 	// has the request, and macOS asked.
 	thread_call_t takeCall;

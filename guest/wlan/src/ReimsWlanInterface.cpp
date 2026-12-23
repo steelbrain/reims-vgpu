@@ -3,6 +3,7 @@
 #include "ReimsWlan.hpp"
 
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <libkern/OSKextLib.h>
 #include <net/ethernet.h>
 #include <net/if.h>
@@ -19,6 +20,10 @@ OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211InfraProtocol)
 extern "C" IOReturn rwlnRouteToFamily(IO80211SkywalkInterface *interface, uint32_t command,
                                       uint32_t type, void *data, unsigned long size)
     __asm("__ZN23IO80211SkywalkInterface15routeIoctlToWclEjjPvm") __attribute__((weak_import));
+
+// IOKit's, as IOKit/pwr_mgt/RootDomain.h declares it, which does not compile in the macOS 27.2 SDK.
+extern "C" IONotifier *registerPrioritySleepWakeInterest(IOServiceInterestHandler handler, void *self,
+                                                         void *ref);
 
 namespace {
 
@@ -194,6 +199,17 @@ bool ReimsWlanInterface::makeSources()
 	    this);
 	if (!takeCall)
 		return false;
+	// Before the processes hear of the wake, airportd among them.
+	wakeInterest = registerPrioritySleepWakeInterest(
+	    [](void *self, void *, UInt32 type, IOService *, void *, vm_size_t) -> IOReturn {
+		    if (type == kIOMessageSystemWillPowerOn || type == kIOMessageSystemHasPoweredOn)
+			    __atomic_store_n(&static_cast<ReimsWlanInterface *>(self)->wokeAt, uptimeMs(),
+			                     __ATOMIC_RELEASE);
+		    return kIOReturnSuccess;
+	    },
+	    this, nullptr);
+	if (!wakeInterest)
+		IOLog("ReimsWlan: no word of a wake: the host's network may go from the guest at one\n");
 	IOEventSource *all[] = {interrupt, passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
 	for (IOEventSource *source : all)
 		if (!source || queue->addEventSource(source) != kIOReturnSuccess)
@@ -296,6 +312,10 @@ void ReimsWlanInterface::unpublish()
 		sentCount = 0;
 		return kIOReturnSuccess;
 	});
+	if (wakeInterest) {
+		wakeInterest->remove(); // waits for a call under way
+		wakeInterest = nullptr;
+	}
 	// It waits for the gate at times, which is free here, and starts nothing once unpublished.
 	if (takeCall) {
 		thread_call_cancel_wait(takeCall);
@@ -888,13 +908,19 @@ void ReimsWlanInterface::withdraw()
 	reportSoon();
 }
 
-// Tells hostLink of the login session at the console. Looked at with each report and each word of
+// Tells hostLink of the login session at the console, and of a wake. Looked at with each report and each word of
 // the link's quality, so within seconds of a login, and as macOS leaves.
 void ReimsWlanInterface::lookAtConsole()
 {
 	const uint32_t id = consoleSession();
 	if (hostLink.consoleIs(id, uptimeMs()))
 		happened(id == 0 ? 'n' : id & 1 ? 'd' : 'c');
+	const uint64_t woke = __atomic_load_n(&wokeAt, __ATOMIC_ACQUIRE);
+	if (woke != wokeSeen) {
+		wokeSeen = woke;
+		hostLink.woke(woke);
+		happened('w');
+	}
 }
 
 void ReimsWlanInterface::happened(char what)
@@ -1128,7 +1154,7 @@ void ReimsWlanInterface::report()
 	         c.takeWaited, c.takesAsked, takeDue, taking, hostLink.spared);
 	setProperty("Host link", text);
 	// The last of them, oldest first, in ms since the start: the console without a session (n), with
-	// one (c), with its login done (d), and macOS's leaves, spared (s) or passed on (l).
+	// one (c), with its login done (d), a wake (w), and macOS's leaves, spared (s) or passed on (l).
 	size_t put = 0;
 	text[0] = 0;
 	for (uint32_t i = timesCount > kTimes ? timesCount - kTimes : 0; i < timesCount; i++)
