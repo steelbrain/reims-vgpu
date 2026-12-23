@@ -139,7 +139,7 @@ reims-vgpu-graphics, reims-vgpu-video  <-  reims-vgpu  <-  reims-vgpu-c  <-  QEM
 - **Core** (`reims_vgpu_vulkan::core`) uses `parking_lot`, `zerocopy` and `log`, and nothing else
   of the Vulkan crate: the crate's platform implements core's traits, and core is generic over
   them. The crate's `testkit` feature exposes `core::testkit` outside the crate's own unit tests;
-  only dev-dependencies enable it, and `cargo xtask testkit` checks that (D50).
+  only dev-dependencies enable it, and `cargo xtask check` checks that (D50).
 - **The window** (`reims-vgpu-window`) is the device's own window (D51), and knows nothing of
   devices. Its pure logic is unit-tested with no AppKit or SDL: `geometry` (the image's rectangle
   in the window, the pointer's position in the guest's mode, the buttons), `keymap` (key codes to
@@ -820,10 +820,10 @@ everything its predecessor passed. [testing.md](testing.md) says how the code is
 
 ### 13.1 `cargo xtask check`
 
-Before a branch merges: the paths' check (`cargo xtask paths`: every path `git ls-files` lists, the
-reims-ctl and reims-restore workspaces' among them, checks out on Windows, with no device name
-Windows keeps, such as `aux.rs`, no character it refuses, no name ending in a dot or a space and no
-two paths that differ only by case), the testkit manifest check (D50), `header --check` (11.2),
+Before a branch merges: the paths' check (every path `git ls-files` lists, the reims-ctl and
+reims-restore workspaces' among them, checks out on Windows, with no device name Windows keeps, such
+as `aux.rs`, no character it refuses, no name ending in a dot or a space and no two paths that
+differ only by case), the testkit manifest check (D50), `header --check` (11.2),
 the prebuilt records' checks (the option ROM's and the guest's kext set's), `cargo fmt --check`,
 `clippy -D warnings` over every target with every feature, and `cargo nextest run --workspace
 --no-fail-fast` (each test in its own process, in the order `.config/nextest.toml` sets), with the

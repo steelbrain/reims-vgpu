@@ -307,9 +307,9 @@ fn replace_if_changed(to: &Path, bytes: &[u8], mode: u32) -> Res<bool> {
     Ok(!same)
 }
 
-/// What the OSes' tests share.
+/// What the OSes' tests share, and tools.rs' with them.
 #[cfg(test)]
-mod testing {
+pub(crate) mod testing {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;

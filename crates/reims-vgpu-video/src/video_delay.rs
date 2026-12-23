@@ -12,7 +12,7 @@
 //!
 //! Only test builds and the `testkit` feature have them. Every other build gets [`at`] as an
 //! empty inline function whose [`Delay`] holds nothing: no lock, atomic or environment read. `cargo
-//! xtask testkit` holds the feature to dev-dependencies, so no product build has them.
+//! xtask check` holds the feature to dev-dependencies, so no product build has them.
 
 #[cfg(not(any(test, feature = "testkit")))]
 pub use off::{Delay, at};

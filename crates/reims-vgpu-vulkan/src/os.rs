@@ -189,7 +189,7 @@ pub fn cache_directory() -> Option<PathBuf> {
 const CACHE: &str = "reims-vgpu-vulkan";
 
 /// A test build's cache directory, the tests' own: this crate's unit tests', and every crate's
-/// tests', which turn on its `testkit` feature (only dev-dependencies do, `cargo xtask testkit`).
+/// tests', which turn on its `testkit` feature (only dev-dependencies do, `cargo xtask check`).
 /// The tests write nothing into the one the library's hosts share, nor read the device checks kept
 /// there.
 #[cfg(any(test, feature = "testkit"))]

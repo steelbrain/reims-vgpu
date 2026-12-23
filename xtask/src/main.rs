@@ -28,16 +28,6 @@ type Runner = fn(&[String]) -> Res<bool>;
 
 const COMMANDS: &[Command] = &[
     Command {
-        name: "paths",
-        about: "every path git tracks checks out on Windows: no device name Windows keeps (aux.rs), no character it refuses, no name ending in a dot or a space, no two paths that differ only by case",
-        run: cmd_paths,
-    },
-    Command {
-        name: "testkit",
-        about: "core's testkit module is gated, and only dev-dependencies turn a crate's testkit feature on (D50)",
-        run: cmd_testkit,
-    },
-    Command {
         name: "header",
         about: "regenerate include/reims_vgpu.h with cbindgen; --check fails when the committed header differs from cbindgen's output",
         run: header::cmd_header,
@@ -60,7 +50,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy and cargo nextest; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
+        about: "the paths a Windows checkout refuses, core's testkit turned on by dev-dependencies alone, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy and cargo nextest; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
         run: cmd_check,
     },
 ];
@@ -116,7 +106,7 @@ fn show(name: &str, rep: &lint::Report) -> bool {
 
 /// The paths git tracks in the whole tree, reims-ctl's and reims-restore's workspaces among them,
 /// checked for what a Windows checkout refuses ([`lint::windows_paths`]).
-fn cmd_paths(_args: &[String]) -> Res<bool> {
+fn check_paths() -> Res<bool> {
     let out = std::process::Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(repo_root())
@@ -136,7 +126,8 @@ fn cmd_paths(_args: &[String]) -> Res<bool> {
     Ok(show("paths", &lint::windows_paths(&paths)))
 }
 
-fn cmd_testkit(_args: &[String]) -> Res<bool> {
+/// The testkit manifest check ([`lint::testkit_manifests`]) over the crates' manifests.
+fn check_testkit() -> Res<bool> {
     let root = repo_root();
     let lib = read(&root.join("crates/reims-vgpu-vulkan/src/core.rs"))?;
     let mut manifests = Vec::new();
@@ -361,8 +352,8 @@ fn cmd_check(args: &[String]) -> Res<bool> {
     let (lints, tests) = check_halves(args)?;
     if lints {
         // First, as the cheapest: a path Windows refuses stops every checkout there.
-        ok &= cmd_paths(&[])?;
-        ok &= cmd_testkit(&[])?;
+        ok &= check_paths()?;
+        ok &= check_testkit()?;
         ok &= header::cmd_header(&["--check".to_owned()])?;
         // The option ROM and the guest's kexts reims-ctl carries are built from the tree's
         // sources: a change to what they are built from (the wire header among them) without

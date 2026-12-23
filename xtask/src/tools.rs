@@ -117,24 +117,7 @@ fn json_string(text: &str) -> Option<(String, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Records every call; `output` answers with `answer`.
-    #[derive(Default)]
-    struct Log {
-        calls: Vec<(String, Vec<String>)>,
-        answer: String,
-    }
-
-    impl Tools for Log {
-        fn run(&mut self, program: &str, args: &[String]) -> Res<()> {
-            self.calls.push((program.to_owned(), args.to_vec()));
-            Ok(())
-        }
-        fn output(&mut self, program: &str, args: &[String]) -> Res<String> {
-            self.calls.push((program.to_owned(), args.to_vec()));
-            Ok(self.answer.clone())
-        }
-    }
+    use crate::dist::testing::Log;
 
     #[test]
     fn profile_dir_maps_dev_to_debug() {
