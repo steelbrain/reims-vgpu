@@ -556,11 +556,11 @@ impl Profile {
     }
 
     /// Whether QEMU takes all of the guest's RAM from the host as it starts, so a host short of
-    /// memory ends a start: the x86-64 machine's memfd is allocated whole on Linux (`prealloc`,
-    /// [`crate::qemu`]'s module doc), and either machine's section committed whole on Windows.
-    /// The arm64 machine's memfd is allocated as the guest touches it.
+    /// memory ends a start: either machine's memfd is allocated whole on Linux (`prealloc`,
+    /// [`crate::qemu`]'s module doc), and its section committed whole on Windows. On a Mac the RAM
+    /// is allocated as the guest touches it.
     pub fn ram_whole_at_start(self, host: Host) -> bool {
-        self.section_ram(host) || (self == Profile::Q35X86_64 && self.memfd_ram(host))
+        self.section_ram(host) || self.memfd_ram(host)
     }
 
     /// Whether a Vulkan GPU can be chosen: the library runs on the host's Vulkan GPUs on Linux
@@ -855,7 +855,7 @@ pub(crate) mod tests {
         assert_eq!(arm.accel(linux), "tcg");
         assert_eq!(arm.accel_arg(linux), "tcg,thread=multi");
         assert!(arm.memfd_ram(linux) && arm.gpu_choice(linux));
-        assert!(!arm.ram_whole_at_start(linux));
+        assert!(arm.ram_whole_at_start(linux));
         assert!(arm.describe(linux).ends_with("emulated by TCG)"));
         for os in [Os::Mac, Os::Linux] {
             let host = Host {
@@ -881,10 +881,12 @@ pub(crate) mod tests {
         assert_eq!(arm.accel(mac), "hvf");
         assert_eq!(arm.accel_arg(mac), "hvf,kernel-irqchip=on");
         assert!(!arm.memfd_ram(mac) && !arm.gpu_choice(mac));
+        assert!(!arm.ram_whole_at_start(mac));
         assert!(arm.describe(mac).ends_with("HVF)"));
         assert_eq!(arm.accel(arm_linux), "kvm");
         assert_eq!(arm.accel_arg(arm_linux), "kvm");
         assert!(arm.memfd_ram(arm_linux) && arm.gpu_choice(arm_linux));
+        assert!(arm.ram_whole_at_start(arm_linux));
         assert!(arm.describe(arm_linux).ends_with("KVM)"));
         assert_eq!(
             arm.qemu_binary(),

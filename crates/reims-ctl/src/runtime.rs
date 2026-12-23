@@ -4526,10 +4526,10 @@ mod tests {
     }
 
     /// A start's QEMU ended for want of memory for the VM's RAM where it takes all of it as it
-    /// starts, the x86-64 machine's on Linux and Windows, and its log shows it: on Linux, QEMU
-    /// ended silently after the command or said its allocation failed; on Windows, QEMU said it
-    /// could not set up the RAM, as a 32 GiB VM's start a user met did. Another error, and the
-    /// arm64 machine, whose RAM is taken as the guest touches it, are not.
+    /// starts, on Linux and Windows, and its log shows it: on Linux, QEMU ended silently after the
+    /// command or said its allocation failed; on Windows, QEMU said it could not set up the RAM, as
+    /// a 32 GiB VM's start a user met did. Another error, and a VM on a Mac, whose RAM is taken as
+    /// the guest touches it, are not.
     #[test]
     fn a_start_that_ended_for_want_of_ram_is_told_from_qemus_log() {
         use crate::host::Arch;
@@ -4537,12 +4537,13 @@ mod tests {
             os,
             arch: Arch::X86_64,
         };
-        let (linux, windows) = (host(Os::Linux), host(Os::Windows));
+        let (linux, windows, mac) = (host(Os::Linux), host(Os::Windows), host(Os::Mac));
         let (q35, arm) = (Profile::Q35X86_64, Profile::VmappleArm64);
         let command = "export REIMS_VGPU_LOG=warn\nexec qemu-system-x86_64 \\\n  -object \
                        memory-backend-ram,id=ram,size=32768M,share=on\n----";
         assert_eq!(ram_refused(command, q35, linux), Some(RamRefused::Silent));
-        assert_eq!(ram_refused(command, arm, linux), None);
+        assert_eq!(ram_refused(command, arm, linux), Some(RamRefused::Silent));
+        assert_eq!(ram_refused(command, arm, mac), None);
         let prealloc = format!(
             "{command}\nqemu-system-x86_64: qemu_prealloc_mem: preallocating memory failed: \
              Cannot allocate memory"

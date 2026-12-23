@@ -948,6 +948,13 @@ starts, where before it overcommitted: the kernel kills QEMU during the
 allocation, and `reims-ctl start` says what the VM needs and what the host
 has available (seen with an 8 GiB VM in a 3 GiB memory cgroup).
 
+An arm64 VM's RAM is allocated the same way on a Linux host, under KVM and
+under TCG, as its first touches fault on its vCPUs' threads as an x86-64
+VM's do. QEMU collapses it into huge pages only over 4 KiB base pages: on a
+host of 16 KiB pages, as Asahi Linux's, it stays on the pages it was
+allocated on. **Not measured**: an arm64 VM's stalls without it, and its
+start with it, on an arm64 host.
+
 ### Linux hosts: `vm.max_map_count`
 
 On Linux the library's views of guest memory take kernel mappings, which
@@ -4159,9 +4166,10 @@ one ("arm64 guests: the boot check of our configuration", below), with:
 
 Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
 `kvm` on arm64 Linux, and `tcg,thread=multi` on x86-64 Linux and Windows.
-On Linux the guest's RAM is a shared memfd, and on Windows shared memory of
-QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU
-makes a pagefile-backed section, as an x86-64 VM's. Under HVF the machine
+On Linux the guest's RAM is a shared memfd, allocated whole as QEMU starts
+("Linux hosts: guest RAM resident from the start"), and on Windows shared
+memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which
+reims-vgpu's QEMU makes a pagefile-backed section, as an x86-64 VM's. Under HVF the machine
 asks for 40 bits of guest physical address, which macOS's kernel maps (its `TCR_EL1.IPS` is 40
 bits, read from xnu's source), or for the host's most where that is fewer; HVF's default is 36, and
 the guest reads the size as its `ID_AA64MMFR0_EL1.PARange`. Under KVM the

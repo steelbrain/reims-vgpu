@@ -114,9 +114,8 @@
 //! x86-64 VM's below by `-global` (the machine makes the controller itself), and its `uuid` is the
 //! VM's ECID, which the tickets of its macOS are bound to. It runs on HVF on a Mac, with the GIC in the kernel, on
 //! KVM on arm64 Linux, and on TCG, a thread for each vCPU, on x86-64 ([`Profile::accel_arg`]). On
-//! Linux its RAM is a shared memfd, as the library there needs, not allocated as QEMU starts,
-//! and on Windows a pagefile-backed section, as the x86-64 machine's, committed whole as QEMU
-//! starts.
+//! Linux its RAM is a shared memfd allocated whole as QEMU starts, and on Windows a
+//! pagefile-backed section committed whole then, both as the x86-64 machine's.
 //! On a Linux host it takes the host's USB devices as an x86-64 VM does, on that controller's
 //! bus (usb.rs); it takes no host disk and no VMware SVGA. With audio on, under KVM,
 //! it has the same two virtio sound devices as an x86-64 VM, after the GPU, where QEMU puts them,
@@ -413,6 +412,15 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
 /// errors.
 const LOGS_OFF: &str = "warn";
 
+/// A Linux VM's RAM of `mem`, QEMU's size: a shared memfd, resident from the start, made by as many
+/// threads as the host has CPUs (the module doc).
+fn memfd_backend(mem: &str, ctx: &Ctx) -> String {
+    format!(
+        "memory-backend-memfd,id=ram,size={mem},share=on,prealloc=on,prealloc-threads={}",
+        ctx.host_cpus
+    )
+}
+
 fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let c = &vm.config;
     let q = c.q35.as_ref().context("no [q35] settings")?;
@@ -432,12 +440,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     push(&["-machine", &machine]);
     if c.profile.memfd_ram(ctx.host) {
-        // Resident from the start, made by as many threads as the host has CPUs (the module doc).
-        let backend = format!(
-            "memory-backend-memfd,id=ram,size={mem},share=on,prealloc=on,prealloc-threads={}",
-            ctx.host_cpus
-        );
-        push(&["-object", &backend]);
+        push(&["-object", &memfd_backend(&mem, ctx)]);
     } else if c.profile.section_ram(ctx.host) {
         // A pagefile-backed section in reims-vgpu's QEMU on Windows (the profile's section_ram).
         push(&[
@@ -786,10 +789,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     push(&["-machine", &machine, "-m", &mem]);
     if c.profile.memfd_ram(ctx.host) {
-        push(&[
-            "-object",
-            &format!("memory-backend-memfd,id=ram,size={mem},share=on"),
-        ]);
+        push(&["-object", &memfd_backend(&mem, ctx)]);
     } else if c.profile.section_ram(ctx.host) {
         // A pagefile-backed section in reims-vgpu's QEMU on Windows (the profile's section_ram),
         // as q35's: the library maps its views of guest pages from it.
@@ -1426,7 +1426,7 @@ pub(crate) mod tests {
                 "-m",
                 "8192M",
                 "-object",
-                "memory-backend-memfd,id=ram,size=8192M,share=on",
+                "memory-backend-memfd,id=ram,size=8192M,share=on,prealloc=on,prealloc-threads=16",
             ],
             true,
         );
@@ -1513,7 +1513,7 @@ pub(crate) mod tests {
                 "-m",
                 "8192M",
                 "-object",
-                "memory-backend-memfd,id=ram,size=8192M,share=on",
+                "memory-backend-memfd,id=ram,size=8192M,share=on,prealloc=on,prealloc-threads=16",
             ],
             true,
         );
@@ -1908,8 +1908,9 @@ pub(crate) mod tests {
     }
 
     /// A Linux VM's RAM is preallocated by as many threads as the host has CPUs, whatever the
-    /// guest's vCPUs: the prealloc runs before any vCPU does, and QEMU takes at most the host's
-    /// online CPUs, 32, and one thread for each 64 MiB of the RAM (`util/oslib-posix.c`).
+    /// guest's vCPUs, on either machine and either architecture of the host: the prealloc runs
+    /// before any vCPU does, and QEMU takes at most the host's online CPUs, 32, and one thread for
+    /// each 64 MiB of the RAM (`util/oslib-posix.c`).
     #[test]
     fn a_linux_vms_ram_is_preallocated_on_the_hosts_cpus() {
         let vm = q35_vm();
@@ -1922,6 +1923,19 @@ pub(crate) mod tests {
             "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=20";
         assert!(has(&a, &["-object", backend]), "{a:?}");
         assert!(has(&a, &["-smp", "6,sockets=1,cores=6,threads=1"]), "{a:?}");
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let c = Ctx {
+                host_cpus: 20,
+                ..arm64_ctx(Host {
+                    os: Os::Linux,
+                    arch,
+                })
+            };
+            let a = invocation(&arm64_vm(), &c).unwrap().args;
+            let backend =
+                "memory-backend-memfd,id=ram,size=8192M,share=on,prealloc=on,prealloc-threads=20";
+            assert!(has(&a, &["-object", backend]), "{a:?}");
+        }
     }
 
     /// A VM asking for more vCPUs than the host's process may run on gets the host's count, its
