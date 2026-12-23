@@ -136,8 +136,8 @@ mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::wire::{
-        RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_VIEW,
-        RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RgfxMsgHeader, RgfxResourceIdChunk,
+        RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_VIEW,
+        RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RgfxMsgHeader,
         RgfxTextureCreate, RgfxTextureDescriptor,
     };
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform};
@@ -153,16 +153,7 @@ mod tests {
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(size as usize).unwrap());
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
         let device = p.device();
-        let chunk = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 0,
-            chunk: 1,
-        };
-        assert_eq!(dec.decode(&device, chunk.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(0, 1);
         let texture = RgfxTextureCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id: 1,

@@ -980,17 +980,10 @@ pub const RGFX_CONTEXT_VA_SPAN: u64 = 0x200_0000_0000;
 /// (measured on an M4 and an M3 Max; metal2vulkan refuses it, as it imitates that).
 pub const RGFX_RESOURCE_ID_LIMIT: u64 = 16381;
 /// The texture resource ids in one chunk. The kext hands the processes their ids in chunks, from
-/// one pool for the guest ([`RGFX_RESOURCE_ID_CHUNKS`]): chunk `k` holds ids `1 + k * 64` to
-/// `64 + k * 64`, so a chunk's free ids fit in one 64-bit mask in the bundle.
-pub const RGFX_RESOURCE_ID_CHUNK: u64 = 64;
-/// How many chunks of texture resource ids the pool holds: every whole chunk below
-/// [`RGFX_RESOURCE_ID_LIMIT`].
-pub const RGFX_RESOURCE_ID_CHUNKS: u32 = 255;
-/// The texture resource ids in one small chunk ([`RGFX_FEATURE_SMALL_ID_CHUNKS`]): small chunk
-/// `k` holds ids `1 + k * 16` to `16 + k * 16`, so chunk `k` of [`RGFX_RESOURCE_ID_CHUNK`] ids is
-/// small chunks `4k` to `4k + 3`.
+/// one pool for the guest ([`RGFX_RESOURCE_ID_SMALL_CHUNKS`]): chunk `k` holds ids `1 + k * 16` to
+/// `16 + k * 16`.
 pub const RGFX_RESOURCE_ID_SMALL_CHUNK: u64 = 16;
-/// How many small chunks the pool holds: the same ids as its [`RGFX_RESOURCE_ID_CHUNKS`] chunks.
+/// How many chunks of texture resource ids the pool holds, all below [`RGFX_RESOURCE_ID_LIMIT`].
 pub const RGFX_RESOURCE_ID_SMALL_CHUNKS: u32 = 1020;
 /// The control submission ring's id, which the guest writes to `DOORBELL`.
 pub const RGFX_CONTROL_RING_ID: u32 = 0;
@@ -1585,16 +1578,11 @@ pub const RGFX_CMD_MANAGED_TEXTURE_PLACE: u32 = 0x242;
 /// the kext destroyed its queues before it, and frees its blocks once it is answered, and only
 /// then.
 pub const RGFX_CMD_CONTEXT_CLOSE: u32 = 0x2f0;
-/// `RESOURCE_ID_CHUNK` ([`RgfxResourceIdChunk`]), on ring 0 from the accelerator kext: the kext
-/// gave context `context` chunk `chunk` of the texture resource ids ([`RGFX_RESOURCE_ID_CHUNK`]),
-/// which it holds until its `CONTEXT_CLOSE`. Posted before the process learns of the chunk, so it
-/// comes before every create naming one of its ids. Not answered. A texture create whose id lies
-/// in no chunk of its context is refused.
-pub const RGFX_CMD_RESOURCE_ID_CHUNK: u32 = 0x2f1;
-/// `RESOURCE_ID_SMALL_CHUNK` ([`RgfxResourceIdChunk`]), on ring 0 from the accelerator kext,
-/// where the guest took [`RGFX_FEATURE_SMALL_ID_CHUNKS`]: as `RESOURCE_ID_CHUNK`, of small chunk
-/// `chunk` ([`RGFX_RESOURCE_ID_SMALL_CHUNK`] ids, below [`RGFX_RESOURCE_ID_SMALL_CHUNKS`]). A host
-/// without the feature refuses the message as one it does not know.
+/// `RESOURCE_ID_SMALL_CHUNK` ([`RgfxResourceIdChunk`]), on ring 0 from the accelerator kext: the
+/// kext gave context `context` chunk `chunk` of the texture resource ids
+/// ([`RGFX_RESOURCE_ID_SMALL_CHUNK`]), which it holds until its `CONTEXT_CLOSE`. Posted before the
+/// process learns of the chunk, so it comes before every create naming one of its ids. Not
+/// answered. A texture create whose id lies in no chunk of its context is refused.
 pub const RGFX_CMD_RESOURCE_ID_SMALL_CHUNK: u32 = 0x2f8;
 // 0x2f9, of a message that hosts once took, is never given another meaning.
 /// `BLOCK_RELEASE` ([`RgfxBlockRelease`]), on ring 0 from the accelerator kext: context `context`
@@ -2686,20 +2674,10 @@ const _: () = {
     );
     assert!(size_of::<RgfxPresentSurface>() == RGFX_PRESENT_SURFACE_GEN_OFFSET as usize);
     assert!(offset_of!(RgfxBufferOverPages, options) == 64);
-    // Every chunk's ids lie below the limit (the last chunk's last id is CHUNKS * CHUNK), and
-    // no whole chunk more fits there.
-    assert!(RGFX_RESOURCE_ID_CHUNKS as u64 * RGFX_RESOURCE_ID_CHUNK < RGFX_RESOURCE_ID_LIMIT);
+    // Every chunk's ids lie below the limit: the last chunk's last id is CHUNKS * CHUNK.
     assert!(
-        1 + (RGFX_RESOURCE_ID_CHUNKS as u64 + 1) * RGFX_RESOURCE_ID_CHUNK > RGFX_RESOURCE_ID_LIMIT
+        RGFX_RESOURCE_ID_SMALL_CHUNKS as u64 * RGFX_RESOURCE_ID_SMALL_CHUNK < RGFX_RESOURCE_ID_LIMIT
     );
-    // The bundle keeps a chunk's free ids in one 64-bit mask.
-    assert!(RGFX_RESOURCE_ID_CHUNK == 64);
-    // The small chunks are the same pool, four to a chunk.
-    assert!(
-        RGFX_RESOURCE_ID_SMALL_CHUNKS as u64 * RGFX_RESOURCE_ID_SMALL_CHUNK
-            == RGFX_RESOURCE_ID_CHUNKS as u64 * RGFX_RESOURCE_ID_CHUNK
-    );
-    assert!(RGFX_RESOURCE_ID_CHUNK.is_multiple_of(RGFX_RESOURCE_ID_SMALL_CHUNK));
     // The units fill the guest's GPU addresses, which end at the Metal address space's end,
     // 2^47, and start at 2^46 or above, which the host's own ranges never reach
     // (RGFX_CONTEXT_VA_BASE).
@@ -3042,18 +3020,17 @@ pub struct RgfxScheduledAsk {
     pub cb_seqno: u64,
 }
 
-/// `RESOURCE_ID_CHUNK`: context `context` holds chunk `chunk` of the texture resource ids.
+/// `RESOURCE_ID_SMALL_CHUNK`: context `context` holds chunk `chunk` of the texture resource ids.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
 pub struct RgfxResourceIdChunk {
-    /// [`RGFX_CMD_RESOURCE_ID_CHUNK`].
+    /// [`RGFX_CMD_RESOURCE_ID_SMALL_CHUNK`].
     pub header: RgfxMsgHeader,
     /// The context.
     pub context: u32,
-    /// The chunk, below [`RGFX_RESOURCE_ID_CHUNKS`]: ids `1 + chunk * RGFX_RESOURCE_ID_CHUNK` and
-    /// up; of a `RESOURCE_ID_SMALL_CHUNK`, below [`RGFX_RESOURCE_ID_SMALL_CHUNKS`]: ids
+    /// The chunk, below [`RGFX_RESOURCE_ID_SMALL_CHUNKS`]: ids
     /// `1 + chunk * RGFX_RESOURCE_ID_SMALL_CHUNK` and up.
     pub chunk: u32,
 }

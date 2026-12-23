@@ -236,7 +236,6 @@ mod tests {
         let field = Some((0xdead_u64 << 32) | 9);
         for r#type in [
             RGFX_CMD_CONTEXT_CLOSE,
-            RGFX_CMD_RESOURCE_ID_CHUNK,
             RGFX_CMD_BLOCK_GRANT,
             RGFX_CMD_BLOCK_SHARE,
             RGFX_CMD_SURFACE_PAGES,

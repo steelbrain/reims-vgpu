@@ -291,7 +291,7 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
         Leaves::Elsewhere("nothing: the context's objects and blocks go"),
     ),
     (
-        &["RESOURCE_ID_CHUNK", "RESOURCE_ID_SMALL_CHUNK"],
+        &["RESOURCE_ID_SMALL_CHUNK"],
         Leaves::Elsewhere("the id chunks"),
     ),
     (

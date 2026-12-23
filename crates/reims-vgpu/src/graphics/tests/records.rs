@@ -990,7 +990,7 @@ fn a_rate_map_comes_back_as_its_last_reset_left_it() {
 fn a_texture_comes_back_with_its_contents() {
     let mut vm = Machine::booted();
     vm.send(resource_id_chunk(1, 7));
-    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let block = vm.block(1, 3);
     let [own, empty, heap, placed, view, buffer, over] =
         [10, 11, 12, 13, 14, 15, 16].map(|n| obj(1, n));
@@ -1036,7 +1036,7 @@ fn a_multisample_texture_s_contents_come_back_on_a_driver_s_stack() {
     let mut vm = Machine::booted();
     vm.send(resource_id_chunk(1, 7));
     let texture = obj(1, 10);
-    let message = texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_CHUNK);
+    let message = texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK);
     let (mut create, _) = RgfxTextureCreate::read_from_prefix(&message).unwrap();
     (create.desc.texture_type, create.desc.sample_count) = (4, 4);
     create.desc.options = 2 << 4;
@@ -1064,7 +1064,7 @@ fn a_shared_texture_is_one_storage_across_a_load() {
     for context in 1..4 {
         vm.send(resource_id_chunk(context, 6 + context));
     }
-    let resource = |context: u32| 1 + u64::from(6 + context) * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |context: u32| 1 + u64::from(6 + context) * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let [maker, importer, later] = [1, 2, 3].map(|context| obj(context, 20));
     let (texture, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
     let mut create = RgfxSharedTextureCreate::default();
@@ -1117,7 +1117,7 @@ fn a_shared_texture_is_one_storage_across_a_load() {
 fn a_view_of_a_destroyed_texture_refuses_the_save() {
     let mut vm = Machine::booted();
     vm.send(resource_id_chunk(1, 7));
-    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let [texture, view, of_view, other] = [10, 11, 12, 13].map(|n| obj(1, n));
     vm.send(texture_create(texture, resource(1)));
     vm.send(texture_view(view, resource(2), texture));
@@ -1139,7 +1139,7 @@ fn a_view_of_a_destroyed_texture_refuses_the_save() {
 #[test]
 fn an_app_s_block_taken_as_a_suspend_is_asked_refuses_nothing() {
     let (heap, buffer, texture) = (obj(1, 20), obj(1, 21), obj(1, 22));
-    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     // The check's answer and how many times it read the blocks, the app at work after the first.
     let asked = |vm: &mut Machine, quiesced: bool, gives_back: bool| {
         let control = Arc::clone(&vm.device.control);
@@ -1216,7 +1216,7 @@ pub(super) fn managed_buffer(obj_id: u64, cpu: u64, gpu_address: u64) -> Vec<u8>
 fn managed_objects_come_back_with_their_gpu_copies() {
     let mut vm = Machine::booted_on(false, 0);
     vm.send(resource_id_chunk(1, 7));
-    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let [cpu, managed, texture, over] = [10, 11, 12, 13].map(|n| obj(1, n));
     vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
     vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
@@ -1270,7 +1270,7 @@ fn managed_objects_come_back_with_their_gpu_copies() {
 fn a_managed_texture_of_two_copies_comes_back_with_its_gpu_copy() {
     let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE);
     vm.send(resource_id_chunk(1, 7));
-    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let [cpu, two, view, over] = [10, 11, 12, 13].map(|n| obj(1, n));
     vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
     vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
@@ -1313,7 +1313,7 @@ fn a_managed_texture_of_two_copies_comes_back_with_its_gpu_copy() {
 fn a_managed_texture_comes_back_as_the_host_picked_it() {
     let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE);
     vm.send(resource_id_chunk(1, 7));
-    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let [cpu, two, over, refused, later] = [10, 11, 12, 13, 14].map(|n| obj(1, n));
     vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
     vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
@@ -1509,7 +1509,7 @@ fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
     let mut vm = Machine::booted();
     let page = vm.page();
     vm.send(resource_id_chunk(1, 7));
-    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let [buffer, texture, view] = [10, 11, 12].map(|n| obj(1, n));
     let bytes: Vec<u8> = (0..2 * page).map(|at| (at % 253) as u8).collect();
     assert!(vm.ram.write(SURFACE_RAM + page, &bytes));
@@ -1607,7 +1607,7 @@ fn an_iosurface_a_texture_lies_over_is_kept_across_a_load() {
     vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     vm.surface(SURFACE_BLOCK, &[(1, 2)], RGFX_SURFACE_PAGES_CACHED);
     vm.send(buffer_over_surface_pages(buffer, 2 * page));
-    let resource = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let over = texture_from_iosurface(texture, resource, buffer, 9, 32, RGFX_SURFACE_NO_WRITERS);
     vm.send(over);
     let release = || block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE);
@@ -1633,7 +1633,7 @@ fn a_save_is_refused_while_a_texture_lies_over_the_surface_its_block_had_before(
     vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     vm.surface(SURFACE_BLOCK, &[(1, 2)], RGFX_SURFACE_PAGES_CACHED);
     vm.send(buffer_over_surface_pages(buffer, 2 * page));
-    let resource = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let resource = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let over = texture_from_iosurface(texture, resource, buffer, 9, 32, RGFX_SURFACE_NO_WRITERS);
     vm.send(over);
     vm.settled(1);
@@ -1839,7 +1839,7 @@ fn a_save_is_refused_while_one_object_would_not_come_back() {
     vm.send(event_create(obj(1, 9)));
     vm.send(resource_id_chunk(1, 7));
     let (texture, buffer) = (obj(1, 10), obj(1, 11));
-    vm.send(texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_CHUNK));
+    vm.send(texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK));
     vm.settled(1);
     let made = vm.device.control.decoder().texture_made_again(texture);
     made.unwrap().refuse_contents();
@@ -2006,7 +2006,7 @@ impl Churn {
 
     fn resource(&mut self) -> u64 {
         self.resources += 1;
-        self.resources + 7 * RGFX_RESOURCE_ID_CHUNK
+        self.resources + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK
     }
 
     /// Whether it holds the `n`th of [`CHURNED`], granted now as often as not where it does not.
@@ -2183,8 +2183,10 @@ fn every_save_is_refused_or_loads_whatever_order_an_app_lets_go_in() {
     let (mut loads, mut refusals) = (0, BTreeMap::new());
     for seed in 0..48 {
         let mut vm = Machine::booted();
-        vm.send(resource_id_chunk(1, 7));
-        vm.send(resource_id_chunk(1, 8));
+        // Ids for the 36 steps' textures.
+        for chunk in 7..10 {
+            vm.send(resource_id_chunk(1, chunk));
+        }
         let mut guest = Churn {
             vm,
             state: seed,

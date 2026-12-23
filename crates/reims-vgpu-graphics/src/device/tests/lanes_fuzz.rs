@@ -303,22 +303,10 @@ fn case(rng: &mut Rng) -> Vec<Sent> {
                     true,
                 )
             }
-            66..70 => {
-                let chunk = 1 + rng.below(3);
+            66..74 => {
+                let chunk = 1 + rng.below(6);
                 message(
                     id_chunk(context, chunk as u32),
-                    RGFX_CMD_RESOURCE_ID_CHUNK,
-                    context,
-                    chunk,
-                    true,
-                    false,
-                )
-            }
-            // Small chunks 4 to 15: those of chunks 1 to 3.
-            70..74 => {
-                let chunk = 4 + rng.below(12);
-                message(
-                    id_grant(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, context, chunk as u32),
                     RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
                     context,
                     chunk,
@@ -509,19 +497,12 @@ fn order(sent: &[Sent]) -> Vec<(usize, usize)> {
                     }
                 }
             }
-            RGFX_CMD_RESOURCE_ID_CHUNK | RGFX_CMD_RESOURCE_ID_SMALL_CHUNK => {
-                let small = if later.r#type == RGFX_CMD_RESOURCE_ID_CHUNK {
-                    later.what * 4..later.what * 4 + 4
-                } else {
-                    later.what..later.what + 1
-                };
-                let mut held = HashSet::new();
-                for unit in small {
-                    let last = chunk_holder.insert(unit, later.context);
-                    held.extend(last.filter(|&h| h != later.context));
-                }
+            RGFX_CMD_RESOURCE_ID_SMALL_CHUNK => {
+                let held = chunk_holder
+                    .insert(later.what, later.context)
+                    .filter(|&h| h != later.context);
                 for (j, earlier) in sent[..i].iter().enumerate() {
-                    if earlier.r#type == RGFX_CMD_CONTEXT_CLOSE && held.contains(&earlier.context) {
+                    if earlier.r#type == RGFX_CMD_CONTEXT_CLOSE && held == Some(earlier.context) {
                         pairs.push((j, i));
                     }
                 }

@@ -365,8 +365,7 @@ fn the_device_reserves_the_guest_s_texture_ids_first() {
         .iter()
         .position(|c| c.sel == reserve)
         .expect("a reservation");
-    let ids: Vec<u64> = (1..=u64::from(RGFX_RESOURCE_ID_CHUNKS) * RGFX_RESOURCE_ID_CHUNK).collect();
-    assert_eq!(ids.len(), 16320);
+    let ids: Vec<u64> = (1..=16320).collect();
     assert_eq!(calls[first].args, vec![Arg::U64(0), Arg::U64s(ids)]);
     assert!(
         calls[..first]
@@ -416,7 +415,7 @@ fn on_vulkan_guest_texture_ids_are_kept_from_the_host_s() {
         resource_index,
         ..TextureDesc::default()
     };
-    let last = u64::from(RGFX_RESOURCE_ID_CHUNKS) * RGFX_RESOURCE_ID_CHUNK;
+    let last = 16320;
     let mut placed = Vec::new();
     for id in [1, 2, 65, last / 2, last - 1, last] {
         let d = platform.texture_descriptor(&desc(Some((id, true))));
@@ -1137,16 +1136,10 @@ fn a_kind_of_message_not_carried_out_is_logged_once_and_counted_each_time() {
     assert_eq!(not_carried_out.len(), 1, "{not_carried_out:?}");
 }
 
-/// A `RESOURCE_ID_CHUNK` giving `context` chunk `chunk` of the texture resource ids.
+/// A `RESOURCE_ID_SMALL_CHUNK` giving `context` chunk `chunk` of the texture resource ids.
 fn resource_id_chunk(context: u32, chunk: u32) -> Vec<u8> {
-    id_grant(RGFX_CMD_RESOURCE_ID_CHUNK, context, chunk)
-}
-
-/// A grant of type `type`, `RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK`, giving `context`
-/// chunk `chunk` of the texture resource ids.
-fn id_grant(r#type: u32, context: u32, chunk: u32) -> Vec<u8> {
     RgfxResourceIdChunk {
-        header: RgfxMsgHeader::of(r#type, 0, 0),
+        header: RgfxMsgHeader::of(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, 0, 0),
         context,
         chunk,
     }
@@ -1178,9 +1171,9 @@ fn texture_create(obj_id: u64, resource_id: u64) -> Vec<u8> {
     .to_vec()
 }
 
-/// The kext's `RESOURCE_ID_CHUNK` on ring 0 lets its context make textures at the chunk's ids;
-/// a texture at an id the context holds no chunk of, the limit's among them, is refused and the
-/// device goes on; at the context's close the chunk goes with it, so the next context's texture
+/// The kext's `RESOURCE_ID_SMALL_CHUNK` on ring 0 lets its context make textures at the chunk's
+/// ids; a texture at an id the context holds no chunk of, the limit's among them, is refused and
+/// the device goes on; at the context's close the chunk goes with it, so the next context's texture
 /// at its ids is refused until the kext gives it the chunk.
 #[test]
 fn a_texture_create_needs_its_context_s_chunk_of_resource_ids() {
@@ -1193,12 +1186,12 @@ fn a_texture_create_needs_its_context_s_chunk_of_resource_ids() {
         carried_out_of(&device, guest, context);
         device.decoder_object_count()
     };
-    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let first = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     guest.send(&device, resource_id_chunk(3, 7));
     guest.send(&device, texture_create(obj(3, 1), first));
     guest.send(
         &device,
-        texture_create(obj(3, 2), first + RGFX_RESOURCE_ID_CHUNK),
+        texture_create(obj(3, 2), first + RGFX_RESOURCE_ID_SMALL_CHUNK),
     );
     guest.send(&device, texture_create(obj(3, 3), RGFX_RESOURCE_ID_LIMIT));
     guest.send(&device, texture_create(obj(3, 4), 0));
@@ -1218,49 +1211,6 @@ fn a_texture_create_needs_its_context_s_chunk_of_resource_ids() {
     guest.send(&device, resource_id_chunk(4, 7));
     guest.send(&device, texture_create(obj(4, 1), first));
     assert_eq!(carried_out(&mut guest, 4), 1, "the chunk given again");
-}
-
-/// The kext's `RESOURCE_ID_SMALL_CHUNK` on ring 0 lets its context make textures at its small
-/// chunk's 16 ids, as a `RESOURCE_ID_CHUNK` does at its 64, and at no other; at the context's
-/// close the small chunk goes with it, and the next context's grant of it, posted after the
-/// close, lets that context make textures there.
-#[test]
-fn a_small_chunk_of_resource_ids_reaches_the_decoder_on_ring_0() {
-    let raised = Arc::new(AtomicU32::new(0));
-    let (device, _platform) = headless_on(&raised);
-    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let mut guest = Guest::new(&device);
-    let carried_out = |guest: &mut Guest, context: u32| {
-        carried_out_of(&device, guest, context);
-        device.decoder_object_count()
-    };
-    // Small chunk 29: ids 465 to 480, inside chunk 7 of 64.
-    let first = 1 + 29 * RGFX_RESOURCE_ID_SMALL_CHUNK;
-    let last = first + RGFX_RESOURCE_ID_SMALL_CHUNK - 1;
-    guest.send(&device, id_grant(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, 3, 29));
-    guest.send(&device, texture_create(obj(3, 1), first));
-    guest.send(&device, texture_create(obj(3, 2), last));
-    guest.send(&device, texture_create(obj(3, 3), first - 1));
-    guest.send(&device, texture_create(obj(3, 4), last + 1));
-    assert_eq!(
-        carried_out(&mut guest, 3),
-        2,
-        "the textures in the small chunk"
-    );
-    assert_eq!(
-        answered(&device, &mut guest, context_close(3)),
-        RGFX_STATUS_OK
-    );
-    assert_eq!(device.decoder_object_count(), 0);
-    guest.send(&device, texture_create(obj(4, 1), first));
-    assert_eq!(
-        carried_out(&mut guest, 4),
-        0,
-        "the closed context's small chunk"
-    );
-    guest.send(&device, id_grant(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, 4, 29));
-    guest.send(&device, texture_create(obj(4, 1), first));
-    assert_eq!(carried_out(&mut guest, 4), 1, "the small chunk given again");
 }
 
 /// A command buffer on a queue is decoded and committed once ring 0 has carried out what was
@@ -9224,7 +9174,7 @@ fn a_create_the_platform_refuses_makes_nothing() {
     let (device, platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
-    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let first = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     guest.send(&device, resource_id_chunk(3, 7));
     guest.send(&device, heap_create(obj(3, 9)));
     let faults = platform.faults();
@@ -9333,7 +9283,7 @@ fn a_two_plane_xr10_texture_is_sized_and_placed_in_a_heap_by_the_platform() {
         (RGFX_STATUS_OK, 0x4000, 0x4000)
     );
 
-    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let first = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     guest.send(&device, resource_id_chunk(3, 7));
     guest.send(&device, heap_create_of(obj(3, 9), HEAP_PRIVATE));
     guest.send(&device, heap_create_of(obj(3, 8), HEAP_SHARED));
@@ -9401,7 +9351,7 @@ fn a_view_the_platform_refuses_makes_nothing() {
     let (device, platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
-    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let first = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     guest.send(&device, resource_id_chunk(3, 7));
     guest.send(&device, texture_create(obj(3, 1), first));
     platform.faults().at(
@@ -9733,7 +9683,7 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_is_told() {
     const BIND: &str = "setFragmentTexture:atIndex:";
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform, mut guest, mut ring) = one_queue(&raised);
-    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let first = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     guest.send(&device, resource_id_chunk(1, 7));
     let (texture, refused_texture, buffer) = (obj(1, 10), obj(1, 11), obj(1, 12));
     let (refused_event, view, pipeline) = (obj(1, 13), obj(1, 14), obj(1, 21));
@@ -9914,7 +9864,7 @@ fn a_create_refused_for_memory_stands_refused_for_memory() {
     use decode::refused::Cause;
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform, mut guest, _ring) = one_queue(&raised);
-    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let first = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     guest.send(&device, resource_id_chunk(1, 7));
     let (buffer, heap, texture) = (obj(1, 10), obj(1, 11), obj(1, 12));
     let (refused_texture, view) = (obj(1, 13), obj(1, 14));
@@ -9992,7 +9942,7 @@ fn a_buffer_naming_an_object_refused_for_memory_fails_out_of_memory() {
     let (device, platform, mut guest, mut ring) = one_queue(&raised);
     const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
     guest.send(&device, block_grant(1, BLOCK, 0x2_0000));
-    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let first = 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     guest.send(&device, resource_id_chunk(1, 7));
     let made = obj(1, 30);
     guest.send(&device, buffer_create(made));

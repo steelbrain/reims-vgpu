@@ -118,12 +118,11 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION,
     RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
     RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
-    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_CHUNK,
-    RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
-    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
-    RGFX_CMD_TEXTURE_DID_MODIFY_DATA, RGFX_CMD_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW,
-    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
+    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_SET_VALUE,
+    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
+    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
     RGFX_COMPUTE_PIPELINE_SUPPORT_ICB, RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH,
     RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
     RGFX_EVT_PIPELINE_REFLECTION, RGFX_EVT_SIZE_AND_ALIGN, RGFX_LINKED_BINARY_FUNCTIONS,
@@ -138,7 +137,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_RENDER_PIPELINE_ALPHA_TO_COVERAGE, RGFX_RENDER_PIPELINE_ALPHA_TO_ONE,
     RGFX_RENDER_PIPELINE_PRIVATE_STATE, RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED,
     RGFX_RENDER_PIPELINE_SUPPORT_ICB, RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE,
-    RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_LIMIT, RGFX_RESOURCE_ID_SMALL_CHUNK,
+    RGFX_RESOURCE_ID_LIMIT, RGFX_RESOURCE_ID_SMALL_CHUNK,
     RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SAMPLER_CREATE_EXT_OFFSET, RGFX_STATUS_INVALID_ARGUMENT,
     RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_FACTS_OFFSET, RGFX_SURFACE_NO_WRITERS,
     RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED,
@@ -721,9 +720,9 @@ pub enum DecodeError {
     /// The message named an object the host does not hold, or of the wrong kind.
     BadReference,
     /// A texture create's resource id lies in no chunk its context holds
-    /// (`RESOURCE_ID_CHUNK`, `RESOURCE_ID_SMALL_CHUNK`): 0, at or past
-    /// [`RGFX_RESOURCE_ID_LIMIT`], or another context's. The platform is not called, so no id the host's Metal ends the
-    /// process for reaches it.
+    /// (`RESOURCE_ID_SMALL_CHUNK`): 0, at or past [`RGFX_RESOURCE_ID_LIMIT`], or another
+    /// context's. The platform is not called, so no id the host's Metal ends the process for
+    /// reaches it.
     BadResourceId,
     /// A render pipeline create named no vertex function, or a compute pipeline create no
     /// kernel: library 0 and no name, which the bundle sends for a nil function, as a program
@@ -1222,11 +1221,11 @@ pub(crate) struct Shared<P: Platform> {
     libraries: Mutex<Libraries<P>>,
     /// Whether each object keeps what makes it again, and the creates' order ([`record`]).
     records: record::Records,
-    /// The context holding each small chunk of the texture resource ids
-    /// ([`RGFX_RESOURCE_ID_SMALL_CHUNK`] ids), by small chunk, as `RESOURCE_ID_SMALL_CHUNK` gave
-    /// it, or `RESOURCE_ID_CHUNK` the four of its chunk, until its `CONTEXT_CLOSE`: every
-    /// process's textures share the one device's ids, so a texture create's id must lie in a
-    /// chunk of its own context ([`GraphicsDecoder::holds_resource_id`]).
+    /// The context holding each chunk of the texture resource ids
+    /// ([`RGFX_RESOURCE_ID_SMALL_CHUNK`] ids), by chunk, as `RESOURCE_ID_SMALL_CHUNK` gave it,
+    /// until its `CONTEXT_CLOSE`: every process's textures share the one device's ids, so a
+    /// texture create's id must lie in a chunk of its own context
+    /// ([`GraphicsDecoder::holds_resource_id`]).
     id_chunks: Mutex<Box<[Option<u32>]>>,
     /// The watch over command buffers that wait on events, which logs the ones that wait long
     /// (diagnostics only: [`waits`]).
@@ -5119,12 +5118,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             .is_some_and(|holder| u64::from(holder) == context)
     }
 
-    /// Gives context `context` chunk `chunk` of the texture resource ids, as a
-    /// `RESOURCE_ID_CHUNK` does.
+    /// Gives context `context` the 64 texture resource ids from `1 + 64 * n`, as four
+    /// `RESOURCE_ID_SMALL_CHUNK`s do.
     #[cfg(test)]
-    pub(crate) fn hold_resource_ids(&mut self, context: u32, chunk: u32) {
-        let small = small_chunks(RGFX_CMD_RESOURCE_ID_CHUNK, chunk).unwrap();
-        self.shared.id_chunks.lock()[small].fill(Some(context));
+    pub(crate) fn hold_resource_ids(&mut self, context: u32, n: usize) {
+        self.shared.id_chunks.lock()[4 * n..4 * n + 4].fill(Some(context));
     }
 
     /// A `SAMPLER_CREATE`'s answer (`SAMPLER_STATE`), the sampler stored under the message's id
@@ -5317,13 +5315,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.remove(m.obj_id);
                 Ok(())
             }
-            RGFX_CMD_RESOURCE_ID_CHUNK | RGFX_CMD_RESOURCE_ID_SMALL_CHUNK => {
+            RGFX_CMD_RESOURCE_ID_SMALL_CHUNK => {
                 let m = message_of::<RgfxResourceIdChunk>(message)?;
-                // The kext's grant: the context holds the chunk's small chunks until its
-                // close. A chunk past the pool is not one.
-                let small =
-                    small_chunks(header.r#type, m.chunk).ok_or(DecodeError::BadResourceId)?;
-                self.shared.id_chunks.lock()[small].fill(Some(m.context));
+                // The kext's grant: the context holds the chunk until its close. A chunk past the
+                // pool is not one.
+                let mut chunks = self.shared.id_chunks.lock();
+                let holder = chunks.get_mut(m.chunk as usize);
+                *holder.ok_or(DecodeError::BadResourceId)? = Some(m.context);
                 Ok(())
             }
             RGFX_CMD_EVENT_CREATE => {
@@ -7931,21 +7929,6 @@ fn state_made<T>(made: Result<Option<T>, NsErrorText>) -> Result<T, String> {
     }
 }
 
-/// The small chunks of the texture resource ids, by index, that a grant of type `type`
-/// (`RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK`) of chunk `chunk` gives its context: chunk
-/// `k` of [`RGFX_RESOURCE_ID_CHUNK`] ids is small chunks `4k` to `4k + 3`, small chunk `k` is
-/// itself; `None` for a chunk past the pool.
-fn small_chunks(r#type: u32, chunk: u32) -> Option<std::ops::Range<usize>> {
-    let per = if r#type == RGFX_CMD_RESOURCE_ID_SMALL_CHUNK {
-        1
-    } else {
-        (RGFX_RESOURCE_ID_CHUNK / RGFX_RESOURCE_ID_SMALL_CHUNK) as usize
-    };
-    let first = (chunk as usize).checked_mul(per)?;
-    let end = first.checked_add(per)?;
-    (end <= RGFX_RESOURCE_ID_SMALL_CHUNKS as usize).then_some(first..end)
-}
-
 /// The reply a pipeline create refused at its op owes: a refusal, keyed to the create by its
 /// seqno, for the object its header names (`None` for a message too short to name one). The
 /// create's process waits for it, so a create the host will not carry out is still answered.
@@ -9303,10 +9286,10 @@ mod tests {
 
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_EVT_SAMPLER_STATE, RGFX_LIBRARY_BYTES_OFFSET,
-        RGFX_RESOURCE_ID_CHUNKS, RGFX_TEXTURE_CREATOR_IN_HEAP, RGFX_TEXTURE_CREATOR_PUBLIC,
-        RGFX_TEXTURE_CREATOR_TILED, RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA,
-        RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION, RgfxLibraryCreate, RgfxLibraryFromRegion,
-        RgfxTextureDidModifyDataCause, RgfxTextureFromBufferCreator, RgfxTextureView,
+        RGFX_TEXTURE_CREATOR_IN_HEAP, RGFX_TEXTURE_CREATOR_PUBLIC, RGFX_TEXTURE_CREATOR_TILED,
+        RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA, RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION,
+        RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxTextureDidModifyDataCause,
+        RgfxTextureFromBufferCreator, RgfxTextureView,
     };
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, Step};
     use zerocopy::IntoBytes;
@@ -9333,16 +9316,7 @@ mod tests {
             Arc::clone(&p),
             Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
         );
-        let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 0,
-            chunk: 1,
-        };
-        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(0, 1);
         let invalid = PixelFormatInfo {
             name: Some("MTLPixelFormatInvalid".to_owned()),
             ..PixelFormatInfo::default()
@@ -10560,16 +10534,7 @@ mod tests {
         assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
 
         // The kext gives this context (0) the chunk of resource ids 65 to 128.
-        let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 0,
-            chunk: 1,
-        };
-        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(0, 1);
 
         // A device-placed render-target texture of a non-default shape, with its
         // resource id pinned and the identity swizzle.
@@ -10858,7 +10823,7 @@ mod tests {
     }
 
     /// A texture create is carried out only where its resource id lies in a chunk its own
-    /// context holds (`RESOURCE_ID_CHUNK`, until the context's close). An id of 0, one at or
+    /// context holds (`RESOURCE_ID_SMALL_CHUNK`, until the context's close). An id of 0, one at or
     /// past the limit, one in no context's chunk and one in another context's are refused
     /// before any platform call, so none reaches the platform's own limit, and the decoder goes
     /// on.
@@ -10873,7 +10838,7 @@ mod tests {
         let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
         let grant = |context: u32, chunk: u32| RgfxResourceIdChunk {
             header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
+                RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
                 size_of::<RgfxResourceIdChunk>(),
                 0,
             ),
@@ -10904,32 +10869,35 @@ mod tests {
                 .unwrap()
         };
 
-        // Context 1 holds chunk 0 (ids 1 to 64), and context 2 the last chunk (ids 16257 to
+        // Context 1 holds chunk 0 (ids 1 to 16), and context 2 the last chunk (ids 16305 to
         // 16320). A chunk past the pool is no chunk.
         assert_eq!(dec.decode(&device, grant(1, 0).as_bytes()).unwrap(), Ok(()));
         assert_eq!(
-            dec.decode(&device, grant(2, RGFX_RESOURCE_ID_CHUNKS - 1).as_bytes())
-                .unwrap(),
+            dec.decode(
+                &device,
+                grant(2, RGFX_RESOURCE_ID_SMALL_CHUNKS - 1).as_bytes()
+            )
+            .unwrap(),
             Ok(())
         );
         assert_eq!(
-            dec.decode(&device, grant(1, RGFX_RESOURCE_ID_CHUNKS).as_bytes())
+            dec.decode(&device, grant(1, RGFX_RESOURCE_ID_SMALL_CHUNKS).as_bytes())
                 .unwrap(),
             Err(DecodeError::BadResourceId)
         );
 
         // Each context's ids, at both ends of its chunk.
         assert_eq!(made(&mut dec, obj(1, 1), 1), Ok(()));
-        assert_eq!(made(&mut dec, obj(1, 2), 64), Ok(()));
-        assert_eq!(made(&mut dec, obj(2, 1), 16257), Ok(()));
+        assert_eq!(made(&mut dec, obj(1, 2), 16), Ok(()));
+        assert_eq!(made(&mut dec, obj(2, 1), 16305), Ok(()));
         assert_eq!(made(&mut dec, obj(2, 2), 16320), Ok(()));
 
         // 0; the next chunk's first id, which no context holds; another context's ids; the ids
         // past the last chunk, below the limit; the limit; and far past it.
         for (obj_id, id) in [
             (obj(1, 3), 0),
-            (obj(1, 4), 65),
-            (obj(1, 5), 16257),
+            (obj(1, 4), 17),
+            (obj(1, 5), 16305),
             (obj(2, 3), 1),
             (obj(2, 4), 16321),
             (obj(2, 5), RGFX_RESOURCE_ID_LIMIT),
@@ -11018,16 +10986,11 @@ mod tests {
         assert_eq!(made(&mut dec, obj(2, 7), 16319), Ok(()));
     }
 
-    /// A `RESOURCE_ID_SMALL_CHUNK` gives its context the 16 ids of its small chunk, from the
-    /// same pool as `RESOURCE_ID_CHUNK`'s 64: chunk `k` is small chunks `4k` to `4k + 3`, and a
-    /// grant of either kind gives the ids it names to its context, and no others. A small chunk
-    /// past the pool is none, and a context's small chunks go at its close as its chunks do. A
-    /// type past it is unknown, as `RESOURCE_ID_SMALL_CHUNK` is to a host from before
-    /// [`RGFX_FEATURE_SMALL_ID_CHUNKS`] (read from 8ecfc5abb's `decode`: no arm takes it), which
-    /// the kext posts it to only where the host offers the feature
-    /// (`guest/kext/tests/id_chunks_test.cpp`).
+    /// A `RESOURCE_ID_SMALL_CHUNK` gives its context the 16 ids of its chunk, and no others. A
+    /// chunk past the pool is none, and a context's chunks go at its close. A type past it is
+    /// unknown.
     #[test]
-    fn a_small_chunk_holds_sixteen_ids_of_the_one_pool() {
+    fn a_chunk_holds_sixteen_ids_of_the_one_pool() {
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
         let mut dec = GraphicsDecoder::<FakePlatform>::new(
@@ -11067,7 +11030,7 @@ mod tests {
                 .unwrap()
         };
 
-        // Context 1 holds small chunk 5, ids 81 to 96, and none either side.
+        // Context 1 holds chunk 5, ids 81 to 96, and none either side.
         assert_eq!(dec.decode(&device, small(1, 5).as_bytes()).unwrap(), Ok(()));
         assert_eq!(made(&mut dec, 1, 81), Ok(()));
         assert_eq!(made(&mut dec, 1, 96), Ok(()));
@@ -11078,14 +11041,18 @@ mod tests {
                 "id {id}"
             );
         }
-        // Context 2 holds chunk 2, ids 129 to 192: small chunks 8 to 11.
-        let chunk = grant(RGFX_CMD_RESOURCE_ID_CHUNK, 2, 2);
-        assert_eq!(dec.decode(&device, chunk.as_bytes()).unwrap(), Ok(()));
+        // Context 2 holds chunks 8 to 10, ids 129 to 176.
+        for chunk in 8..11 {
+            assert_eq!(
+                dec.decode(&device, small(2, chunk).as_bytes()).unwrap(),
+                Ok(())
+            );
+        }
         assert_eq!(made(&mut dec, 2, 129), Ok(()));
-        assert_eq!(made(&mut dec, 2, 192), Ok(()));
+        assert_eq!(made(&mut dec, 2, 176), Ok(()));
         assert_eq!(made(&mut dec, 1, 130), Err(DecodeError::BadResourceId));
         assert_eq!(made(&mut dec, 2, 96), Err(DecodeError::BadResourceId));
-        // Context 3 holds the last small chunk, ids 16305 to 16320; one past it is none.
+        // Context 3 holds the last chunk, ids 16305 to 16320; one past it is none.
         let last = RGFX_RESOURCE_ID_SMALL_CHUNKS - 1;
         assert_eq!(
             dec.decode(&device, small(3, last).as_bytes()).unwrap(),
@@ -11102,13 +11069,13 @@ mod tests {
             dec.decode(&device, small(3, u32::MAX).as_bytes()).unwrap(),
             Err(DecodeError::BadResourceId)
         );
-        // A small chunk of chunk 2's goes to context 4, as the kext gives it once context 2's
-        // close is answered; context 2 keeps the other three.
+        // A chunk of context 2's goes to context 4, as the kext gives it once context 2's close
+        // is answered; context 2 keeps the other two.
         assert_eq!(dec.decode(&device, small(4, 9).as_bytes()).unwrap(), Ok(()));
         assert_eq!(made(&mut dec, 4, 145), Ok(()));
         assert_eq!(made(&mut dec, 2, 160), Err(DecodeError::BadResourceId));
         assert_eq!(made(&mut dec, 2, 161), Ok(()));
-        // Context 1's small chunk goes at its close.
+        // Context 1's chunk goes at its close.
         dec.drop_context(&device, 1);
         assert_eq!(made(&mut dec, 5, 82), Err(DecodeError::BadResourceId));
         assert_eq!(dec.decode(&device, small(5, 5).as_bytes()).unwrap(), Ok(()));
@@ -11174,16 +11141,7 @@ mod tests {
             Arc::new(Region::new(0x10000).unwrap()),
         );
         let obj = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
-        let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 1,
-            chunk: 0,
-        };
-        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(1, 0);
         let buffer = RgfxBufferCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(10),
@@ -11331,16 +11289,7 @@ mod tests {
             Arc::new(Region::new(0x10000).unwrap()),
         );
         let obj = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
-        let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 1,
-            chunk: 0,
-        };
-        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(1, 0);
         let buffer = RgfxBufferCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(10),
@@ -11461,16 +11410,7 @@ mod tests {
             Arc::new(Region::new(0x10000).unwrap()),
         );
         let obj = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
-        let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 1,
-            chunk: 0,
-        };
-        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(1, 0);
         let buffer = RgfxBufferCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(10),
@@ -13712,16 +13652,7 @@ lacks {part}"
             Arc::clone(&platform),
             Arc::new(crate::platform::test_region(&*platform, 0x10000)),
         );
-        let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 1,
-            chunk: 0,
-        };
-        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(1, 0);
         (dec, device)
     }
 
@@ -14435,7 +14366,7 @@ lacks {part}"
         let (drawer, compositor) = (1u64, 2u64);
         dec.hold_resource_ids(drawer as u32, 0);
         dec.hold_resource_ids(compositor as u32, 1);
-        let id_base = |context: u64| (context - 1) * RGFX_RESOURCE_ID_CHUNK;
+        let id_base = |context: u64| (context - 1) * 64;
         for context in [drawer, compositor] {
             region.share(context as u32, block_at(0), SHARED_BLOCK);
         }
@@ -16691,16 +16622,7 @@ lacks {part}"
             Arc::clone(&p),
             Arc::new(Region::new(0x10000).unwrap()),
         );
-        let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_RESOURCE_ID_CHUNK,
-                size_of::<RgfxResourceIdChunk>(),
-                0,
-            ),
-            context: 1,
-            chunk: 0,
-        };
-        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        dec.hold_resource_ids(1, 0);
         let buffer = RgfxBufferCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: context_obj(10),

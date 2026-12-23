@@ -2071,20 +2071,11 @@
 #define RGFX_RESOURCE_ID_LIMIT 16381
 
 // The texture resource ids in one chunk. The kext hands the processes their ids in chunks, from
-// one pool for the guest ([`RGFX_RESOURCE_ID_CHUNKS`]): chunk `k` holds ids `1 + k * 64` to
-// `64 + k * 64`, so a chunk's free ids fit in one 64-bit mask in the bundle.
-#define RGFX_RESOURCE_ID_CHUNK 64
-
-// How many chunks of texture resource ids the pool holds: every whole chunk below
-// [`RGFX_RESOURCE_ID_LIMIT`].
-#define RGFX_RESOURCE_ID_CHUNKS 255
-
-// The texture resource ids in one small chunk ([`RGFX_FEATURE_SMALL_ID_CHUNKS`]): small chunk
-// `k` holds ids `1 + k * 16` to `16 + k * 16`, so chunk `k` of [`RGFX_RESOURCE_ID_CHUNK`] ids is
-// small chunks `4k` to `4k + 3`.
+// one pool for the guest ([`RGFX_RESOURCE_ID_SMALL_CHUNKS`]): chunk `k` holds ids `1 + k * 16` to
+// `16 + k * 16`.
 #define RGFX_RESOURCE_ID_SMALL_CHUNK 16
 
-// How many small chunks the pool holds: the same ids as its [`RGFX_RESOURCE_ID_CHUNKS`] chunks.
+// How many chunks of texture resource ids the pool holds, all below [`RGFX_RESOURCE_ID_LIMIT`].
 #define RGFX_RESOURCE_ID_SMALL_CHUNKS 1020
 
 // The control submission ring's id, which the guest writes to `DOORBELL`.
@@ -2708,17 +2699,11 @@
 // then.
 #define RGFX_CMD_CONTEXT_CLOSE 752
 
-// `RESOURCE_ID_CHUNK` ([`RgfxResourceIdChunk`]), on ring 0 from the accelerator kext: the kext
-// gave context `context` chunk `chunk` of the texture resource ids ([`RGFX_RESOURCE_ID_CHUNK`]),
-// which it holds until its `CONTEXT_CLOSE`. Posted before the process learns of the chunk, so it
-// comes before every create naming one of its ids. Not answered. A texture create whose id lies
-// in no chunk of its context is refused.
-#define RGFX_CMD_RESOURCE_ID_CHUNK 753
-
-// `RESOURCE_ID_SMALL_CHUNK` ([`RgfxResourceIdChunk`]), on ring 0 from the accelerator kext,
-// where the guest took [`RGFX_FEATURE_SMALL_ID_CHUNKS`]: as `RESOURCE_ID_CHUNK`, of small chunk
-// `chunk` ([`RGFX_RESOURCE_ID_SMALL_CHUNK`] ids, below [`RGFX_RESOURCE_ID_SMALL_CHUNKS`]). A host
-// without the feature refuses the message as one it does not know.
+// `RESOURCE_ID_SMALL_CHUNK` ([`RgfxResourceIdChunk`]), on ring 0 from the accelerator kext: the
+// kext gave context `context` chunk `chunk` of the texture resource ids
+// ([`RGFX_RESOURCE_ID_SMALL_CHUNK`]), which it holds until its `CONTEXT_CLOSE`. Posted before the
+// process learns of the chunk, so it comes before every create naming one of its ids. Not
+// answered. A texture create whose id lies in no chunk of its context is refused.
 #define RGFX_CMD_RESOURCE_ID_SMALL_CHUNK 760
 
 // `BLOCK_RELEASE` ([`RgfxBlockRelease`]), on ring 0 from the accelerator kext: context `context`
@@ -7581,14 +7566,13 @@ typedef struct {
   uint32_t reserved_0c;
 } RgfxResourceBinding;
 
-// `RESOURCE_ID_CHUNK`: context `context` holds chunk `chunk` of the texture resource ids.
+// `RESOURCE_ID_SMALL_CHUNK`: context `context` holds chunk `chunk` of the texture resource ids.
 typedef struct {
-  // [`RGFX_CMD_RESOURCE_ID_CHUNK`].
+  // [`RGFX_CMD_RESOURCE_ID_SMALL_CHUNK`].
   RgfxMsgHeader header;
   // The context.
   uint32_t context;
-  // The chunk, below [`RGFX_RESOURCE_ID_CHUNKS`]: ids `1 + chunk * RGFX_RESOURCE_ID_CHUNK` and
-  // up; of a `RESOURCE_ID_SMALL_CHUNK`, below [`RGFX_RESOURCE_ID_SMALL_CHUNKS`]: ids
+  // The chunk, below [`RGFX_RESOURCE_ID_SMALL_CHUNKS`]: ids
   // `1 + chunk * RGFX_RESOURCE_ID_SMALL_CHUNK` and up.
   uint32_t chunk;
 } RgfxResourceIdChunk;

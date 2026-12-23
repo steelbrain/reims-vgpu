@@ -5974,16 +5974,10 @@ fn present(iosurface_id: u32) -> Vec<u8> {
     m.as_bytes().to_vec()
 }
 
-/// A `RESOURCE_ID_CHUNK` of chunk `chunk` for `context`.
+/// A `RESOURCE_ID_SMALL_CHUNK` of chunk `chunk` for `context`.
 fn id_chunk(context: u32, chunk: u32) -> Vec<u8> {
-    id_grant(RGFX_CMD_RESOURCE_ID_CHUNK, context, chunk)
-}
-
-/// A grant of type `type`, `RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK`, of chunk `chunk` for
-/// `context`.
-fn id_grant(r#type: u32, context: u32, chunk: u32) -> Vec<u8> {
     RgfxResourceIdChunk {
-        header: RgfxMsgHeader::of(r#type, 0, 0),
+        header: RgfxMsgHeader::of(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, 0, 0),
         context,
         chunk,
     }
@@ -6335,34 +6329,28 @@ fn a_scanout_grant_waits_for_no_context_that_held_none_of_it() {
 }
 
 /// A resource id chunk granted to a context after another held it waits for that context's close
-/// published before it, a small chunk of it as the whole chunk does: until the close is carried
-/// out, the host may still hold textures at the chunk's ids.
+/// published before it: until the close is carried out, the host may still hold textures at the
+/// chunk's ids.
 #[test]
 fn a_chunk_waits_for_the_close_of_the_context_that_held_it() {
     const A: u32 = 6;
     const B: u32 = 5;
-    // B's chunk, then B's small chunk 13, of chunk 3's ids 193 to 256.
-    for (late, r#type) in [
-        (id_chunk(B, 3), RGFX_CMD_RESOURCE_ID_CHUNK),
-        (
-            id_grant(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, B, 13),
-            RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
-        ),
-    ] {
-        let seen = OrderSeen::new();
-        let mut rig = seen.rig();
-        rig.send(id_chunk(A, 3));
-        seen.wait_for(RGFX_CMD_RESOURCE_ID_CHUNK, 1);
-        seen.hold(&mut rig, A);
-        let held = seen.types();
-        rig.send(context_close(A));
-        rig.send(late);
-        settle();
-        assert_eq!(seen.types(), held, "type {type:#x} overtook the close");
-        seen.release();
-        seen.wait_for(r#type, held.iter().filter(|&&t| t == r#type).count() + 1);
-        assert_eq!(seen.types()[held.len()..], [RGFX_CMD_CONTEXT_CLOSE, r#type]);
-    }
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    rig.send(id_chunk(A, 3));
+    seen.wait_for(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, 1);
+    seen.hold(&mut rig, A);
+    let held = seen.types();
+    rig.send(context_close(A));
+    rig.send(id_chunk(B, 3));
+    settle();
+    assert_eq!(seen.types(), held, "the grant overtook the close");
+    seen.release();
+    seen.wait_for(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, 2);
+    assert_eq!(
+        seen.types()[held.len()..],
+        [RGFX_CMD_CONTEXT_CLOSE, RGFX_CMD_RESOURCE_ID_SMALL_CHUNK]
+    );
 }
 
 /// A new context's first messages are carried out and answered while another context's close waits
@@ -6388,7 +6376,10 @@ fn a_new_context_s_first_message_waits_for_no_close() {
             (RGFX_EVT_PIPELINE_REFLECTION, create)
         );
     }
-    let new = [RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_RENDER_PIPELINE_CREATE];
+    let new = [
+        RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
+        RGFX_CMD_RENDER_PIPELINE_CREATE,
+    ];
     assert_eq!(seen.types()[held.len()..], [new, new].concat());
     seen.release();
     assert_eq!(rig.complete(), (close, RGFX_STATUS_OK));
