@@ -152,8 +152,9 @@ pub trait ApiPlatform: Platform {
     fn process() -> Arc<Self>;
 
     /// Whether `platform` is the process's own ([`ApiPlatform::process`]) rather than one a test
-    /// made: a graphics device on the process's platform holds the process's degradation counts'
-    /// rewrite (`graphics::CountsRewrite`), and one on a test's starts no thread. It answers
+    /// made: a graphics device on the process's platform has the process's degradation counts
+    /// written again as they change (`graphics`'s `start_counts_thread`), and one on a test's
+    /// starts no thread for them. It answers
     /// without making the process's platform. False by default, which only the testkit's platform
     /// keeps: `RtPlatform`, the one platform the C API builds on (`DefaultPlatform`), answers.
     fn is_process(platform: &Arc<Self>) -> bool {

@@ -268,14 +268,13 @@ fn on_vulkan_the_let_go_waits_for_a_callback_blocked_on_the_releasers_lock_only_
     assert_eq!(let_go(Duration::from_secs(20)), Ok(Ok(true)));
 }
 
-/// Every graphics device on the process's platform holds the rewrite of the degradation counts
-/// ([`CountsRewrite`]), the plain constructor's as the C API's ([`GraphicsDevice::with_platform`]):
-/// one thread while either of two lives, the second sharing the first's, and none once both
-/// dropped, the last drop waiting for its end; a device on a test's platform holds none. It
-/// counts the process's threads, so it holds only where no other test runs in its process:
-/// under nextest, which runs each test in a process of its own, not under `cargo test`
+/// The first graphics device on the process's platform starts the thread that writes the
+/// degradation counts again ([`start_counts_thread`]), the plain constructor's as the C API's
+/// ([`GraphicsDevice::with_platform`]); one on a test's platform starts none. It looks at the
+/// process's thread, so it holds only where no other test runs in its process: under nextest,
+/// which runs each test in a process of its own, not under `cargo test`
 #[test]
-fn on_vulkan_devices_on_the_process_s_platform_share_one_counts_rewrite_ended_by_the_last_drop() {
+fn on_vulkan_the_first_device_on_the_process_s_platform_starts_the_counts_thread() {
     let config = || GraphicsConfig {
         callbacks: GraphicsCallbacks {
             raise_interrupt: Some(Arc::new(|_| {})),
@@ -287,18 +286,10 @@ fn on_vulkan_devices_on_the_process_s_platform_share_one_counts_rewrite_ended_by
         doorbell_pages: false,
         ..GraphicsConfig::default()
     };
-    assert_eq!(counts_rewrite_threads(), 0);
-    let tests = GraphicsDevice::with_platform(crate::rt_test_end::platform(), config()).unwrap();
-    assert_eq!(counts_rewrite_threads(), 0);
-    let first = GraphicsDevice::new(config()).unwrap();
-    assert_eq!(counts_rewrite_threads(), 1);
-    let second = GraphicsDevice::new(config()).unwrap();
-    assert_eq!(counts_rewrite_threads(), 1);
-    drop(first);
-    assert_eq!(counts_rewrite_threads(), 1);
-    drop(second);
-    assert_eq!(counts_rewrite_threads(), 0);
-    drop(tests);
+    let _tests = GraphicsDevice::with_platform(crate::rt_test_end::platform(), config()).unwrap();
+    assert!(!COUNTS_THREAD.is_completed());
+    let _device = GraphicsDevice::new(config()).unwrap();
+    assert!(COUNTS_THREAD.is_completed());
 }
 
 /// The host screen's rate in thousandths of a hertz, rounded; 60 Hz for a rate that is none
