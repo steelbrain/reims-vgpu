@@ -89,19 +89,23 @@ pub fn plain_beside_holes(p: &Path) -> io::Result<bool> {
 /// its last: they read as zeros from then on, the volume takes back each whole unit of its in them
 /// (64 KiB on NTFS with clusters of 4 KiB), and the file keeps its length. What was written to the
 /// file before is on the drive first, so that a power cut cannot keep the one and lose the other.
-pub fn punch(p: &Path, ranges: &[(u64, u64)]) -> io::Result<()> {
+/// `go` is asked before each range, and ends it where it says no; how many it freed.
+pub fn punch(p: &Path, ranges: &[(u64, u64)], go: &dyn Fn() -> bool) -> io::Result<usize> {
     use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
     let f = OpenOptions::new().read(true).write(true).open(p)?;
     f.sync_all()?;
     set_sparse(&f)?;
-    for &(from, to) in ranges {
+    for (n, &(from, to)) in ranges.iter().enumerate() {
+        if !go() {
+            return Ok(n);
+        }
         let range = FILE_ZERO_DATA_INFORMATION {
             FileOffset: from as i64,
             BeyondFinalZero: to as i64,
         };
         control::<_, u8>(&f, FSCTL_SET_ZERO_DATA, Some(&range), &mut [])?;
     }
-    Ok(())
+    Ok(ranges.len())
 }
 
 /// The volume `f` is on: its serial number and its flags.

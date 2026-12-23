@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 const MIB: usize = 1 << 20;
 
-/// The first byte of the guest's [`trimmed_disk`] TRIMmed, which it is from there on: 3 MiB of 8, too
-/// little for the compaction, which takes a file at least twice what its disk needs.
-const KEPT: usize = 5 * MIB;
+/// The MiBs of its 8 the guest of [`trimmed_disk`] TRIMmed, between those it kept: too few for the
+/// compaction, which takes a file at least twice what its disk needs.
+const TRIMMED: [usize; 3] = [1, 3, 6];
 
-/// A qcow2 disk of 8 MiB in `dir`, written whole and then zeroed from [`KEPT`] on by a QEMU that
-/// keeps each freed cluster in its place, as a guest's TRIM leaves it on the drive reims-ctl writes.
+/// A qcow2 disk of 8 MiB in `dir`, written whole and then zeroed at [`TRIMMED`] by a QEMU that keeps
+/// each freed cluster in its place, as a guest's TRIM leaves it on the drive reims-ctl writes.
 fn trimmed_disk(img: &Path, dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let (disk, src) = (dir.join("disk.qcow2"), dir.join("src"));
@@ -24,7 +24,9 @@ fn trimmed_disk(img: &Path, dir: &Path) -> PathBuf {
     run(&[
         &"convert", &"-n", &"-f", &"raw", &"-O", &"qcow2", &src, &disk,
     ]);
-    bytes[KEPT..].fill(0);
+    for m in TRIMMED {
+        bytes[m * MIB..(m + 1) * MIB].fill(0);
+    }
     std::fs::write(&src, &bytes).unwrap();
     let keeps = format!(
         "driver=qcow2,discard=unmap,discard-no-unref=on,file.filename={}",
@@ -71,6 +73,11 @@ fn only_what_the_image_reads_as_zeros_unread_is_freed() {
         m(32, true, false, 0, Some(384)),
     ];
     assert_eq!(unread(&map), [(256, 416), (1024, 1088)]);
+    let map = [
+        m(64, true, false, 0, Some(0)),
+        m(128, true, false, 0, Some(256)),
+    ];
+    assert_eq!(unread(&map), [(256, 384), (0, 64)], "the largest first");
     let info = Info::default();
     assert!(alone(&info));
     for with in [
@@ -112,7 +119,10 @@ fn the_ranges_freed_are_never_read() {
     let bytes: u64 = ranges.iter().map(|(a, b)| b - a).sum();
     assert_eq!(bytes, 3 * MIB as u64, "{ranges:?}");
     let read = guest_bytes(&img, &disk);
-    assert!(read[KEPT..].iter().all(|&b| b == 0) && read[..KEPT].iter().all(|&b| b != 0));
+    for (m, bytes) in read.chunks(MIB).enumerate() {
+        let zero = TRIMMED.contains(&m);
+        assert!(bytes.iter().all(|&b| (b == 0) == zero), "MiB {m}");
+    }
     let mut file = std::fs::read(&disk).unwrap();
     for &(a, b) in &ranges {
         file[a as usize..b as usize].fill(0xEE);
@@ -173,11 +183,13 @@ fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
     assert!(before >= length, "{before} of {length}");
     let said = start(&vm);
     let after = bytes_on_disk(&disk).unwrap();
+    // What the guest TRIMmed and no more, to the units the file system frees.
+    let gave = before - after;
     assert!(
-        before - after >= 3 * MIB as u64,
+        (3 * MIB as u64..=3 * MIB as u64 + (1 << 18)).contains(&gave),
         "{before} to {after}: {said:?}"
     );
-    assert!(said.len() == 1 && said[0].contains("gave back"), "{said:?}");
+    assert!(said.len() == 2 && said[1].contains("gave back"), "{said:?}");
     assert_eq!(std::fs::metadata(&disk).unwrap().len(), length);
     assert!(guest_bytes(&img, &disk) == read);
     assert!(start(&vm).is_empty(), "a sparse file is looked at once");

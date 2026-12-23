@@ -15,6 +15,10 @@
 //! tables are not written, and are on the drive before the first range is freed. What such a crash
 //! leaves unfreed stays, as before, the compaction's.
 //!
+//! Each range takes the host's file system a moment, and a disk can hold a hundred thousand. The
+//! largest go first, and a start gives them a minute (`LIMIT`): what is left then, or at Ctrl-C, is
+//! the smallest of them, and stays the compaction's too.
+//!
 //! It holds for a disk the compaction could take too: the VM's own file, with no backing file, not
 //! encrypted, with no external data file, not marked corrupt. One with snapshots is left alone,
 //! saying so: a snapshot can read data from a cluster the disk itself reads as zeros. A file system
@@ -22,6 +26,10 @@
 
 use super::Info;
 use serde::Deserialize;
+
+/// The longest a start frees ranges for: its VM waits for it.
+#[cfg(windows)]
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A range of the disk, as `qemu-img map --output=json` gives it.
 #[derive(Debug, Deserialize)]
@@ -38,7 +46,8 @@ struct Mapped {
 }
 
 /// The ranges of the image's file, each from its first byte to the one past its last, whose clusters
-/// the image keeps and reads as zeros without reading them, those side by side as one.
+/// the image keeps and reads as zeros without reading them, those side by side as one, the largest
+/// first.
 fn unread(map: &[Mapped]) -> Vec<(u64, u64)> {
     let mut found: Vec<(u64, u64)> = (map.iter())
         .filter(|m| m.zero && !m.data && m.depth == 0 && m.length > 0)
@@ -52,6 +61,7 @@ fn unread(map: &[Mapped]) -> Vec<(u64, u64)> {
             _ => joined.push((from, to)),
         }
     }
+    joined.sort_by_key(|&(from, to)| (std::cmp::Reverse(to - from), from));
     joined
 }
 
@@ -66,31 +76,42 @@ pub(super) use windows::free;
 #[cfg(windows)]
 mod windows {
     use super::super::{Info, allocated, answer, output, size, took};
-    use super::{Mapped, alone, unread};
+    use super::{LIMIT, Mapped, alone, unread};
     use crate::vm::Vm;
     use anyhow::{Context, Result};
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
     /// Gives back what the file `disk` of `vm` holds for nothing where a plain copy filled its holes
     /// (the module's doc), with the qemu-img at `img`, telling `progress` how much. A failure is
-    /// told, and the disk reads as before either way.
-    pub fn free(vm: &Vm, img: &Path, disk: &Path, progress: &mut dyn FnMut(&str)) {
+    /// told, and the disk reads as before either way. `cancel` ends it at the range it is on.
+    pub fn free(
+        vm: &Vm,
+        img: &Path,
+        disk: &Path,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) {
         let own = crate::snapshot::own(vm, &vm.config.disk).is_some()
             && std::fs::symlink_metadata(disk).is_ok_and(|m| m.is_file());
         // The one look every start takes.
         if !own || !crate::copy::plain_beside_holes(disk).unwrap_or(false) {
             return;
         }
-        if let Err(e) = freed(img, disk, progress) {
+        if let Err(e) = freed(img, disk, progress, cancel) {
             progress(&format!(
                 "the space its disk's file holds for nothing couldn't be given back: {e:#}"
             ));
         }
     }
 
-    fn freed(img: &Path, disk: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
-        let started = Instant::now();
+    fn freed(
+        img: &Path,
+        disk: &Path,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let info = Info::of(&answer(img, &["info", "--output=json", "-U"], disk)?)?;
         if info.snapshots > 0 {
             progress(
@@ -104,14 +125,29 @@ mod windows {
         let map = output(img, &["map", "--output=json", "-U", "-f", "qcow2"], disk)?;
         let map: Vec<Mapped> = serde_json::from_slice(&map).context("read qemu-img map")?;
         let ranges = unread(&map);
-        let before = allocated(disk)?;
-        crate::copy::punch(disk, &ranges)
-            .with_context(|| format!("free ranges of {}", crate::paths::tilde(disk)))?;
-        let gave = before.saturating_sub(allocated(disk)?);
-        if gave > 0 {
+        let sum = |of: &[(u64, u64)]| of.iter().map(|(from, to)| to - from).sum::<u64>();
+        if !ranges.is_empty() {
             progress(&format!(
-                "its disk's file was a plain copy, which held space for what the guest deleted: \
-                 gave back {} in {}",
+                "its disk's file is a plain copy, which holds space for what the guest deleted: \
+                 giving back up to {}, which takes a minute or so at most; the VM starts then",
+                size(sum(&ranges))
+            ));
+        }
+        let (before, started) = (allocated(disk)?, Instant::now());
+        // The minute starts at the first range, once the copy itself is on the drive.
+        let first = std::cell::OnceCell::new();
+        let go =
+            || !cancel.load(Ordering::SeqCst) && first.get_or_init(Instant::now).elapsed() < LIMIT;
+        let done = crate::copy::punch(disk, &ranges, &go)
+            .with_context(|| format!("free ranges of {}", crate::paths::tilde(disk)))?;
+        if !ranges.is_empty() {
+            let gave = before.saturating_sub(allocated(disk)?);
+            let left = match sum(&ranges[done..]) {
+                0 => String::new(),
+                left => format!(", and left {} in small pieces", size(left)),
+            };
+            progress(&format!(
+                "gave back {} in {}{left}",
                 size(gave),
                 took(started.elapsed())
             ));

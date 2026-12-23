@@ -194,7 +194,7 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Resu
         return Ok(false);
     };
     #[cfg(windows)]
-    holes::free(vm, &img, &disk, progress);
+    holes::free(vm, &img, &disk, progress, cancel);
     let (info, sizes) = match look(&img, &disk) {
         Ok(found) => found,
         Err(e) => {
