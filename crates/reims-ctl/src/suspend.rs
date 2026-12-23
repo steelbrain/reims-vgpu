@@ -785,8 +785,7 @@ fn refuse_now(q: &mut Qmp, name: &str) -> Result<()> {
     if let Some(why) = state["blocked-reasons"][0].as_str() {
         return Err(runs_on_for(name, &device_s(why, name)));
     }
-    let at = json!({ "path": crate::logs::DISPLAY_PATH, "property": SNAPSHOT_REFUSAL });
-    let said = match q.execute("qom-get", Some(at)) {
+    let said = match q.display(SNAPSHOT_REFUSAL) {
         Err(e) if e.to_string().contains(SNAPSHOT_REFUSAL) => {
             let why = "its reims-vgpu is from before an update, and can't save it";
             return Err(runs_on_for(name, &format!("{why}. {START_AGAIN}")));

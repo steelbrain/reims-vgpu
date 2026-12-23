@@ -79,9 +79,6 @@ const ADAPTERS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
 /// for one exchange at a time, a frame or a batch of input).
 const COUNTS_WAIT: Duration = Duration::from_secs(3);
 
-/// The QOM path of a VM's display device, which qemu.rs names `gfx`.
-pub(crate) const DISPLAY_PATH: &str = "/machine/peripheral/gfx";
-
 /// The property of reims-graphics-pci whose set to true has the library write its degradation
 /// counts into QEMU's log before QMP answers (vendor/qemu hw/display/reims-graphics-pci.c).
 const COUNTS_PROPERTY: &str = "x-write-counts";
@@ -290,8 +287,7 @@ fn guest_macos(vm: &Vm) -> String {
 /// up to `wait` for QMP's greeting and each answer: [`COUNTS_WAIT`] for a report.
 fn ask(socket: &Path, wait: Duration) -> Result<()> {
     let mut qmp = crate::qmp::Qmp::connect(socket, wait)?;
-    let set = json!({ "path": DISPLAY_PATH, "property": COUNTS_PROPERTY, "value": true });
-    qmp.execute("qom-set", Some(set)).map(drop)
+    qmp.set_display(COUNTS_PROPERTY, json!(true))
 }
 
 /// How the lines start that an ask has the library write, each of which proves its lines reached

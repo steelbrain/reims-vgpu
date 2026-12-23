@@ -324,7 +324,7 @@ fn a_refusal_known_before_the_save_changes_nothing() {
         let fake = Fake::new(tag, move |command, args| match command {
             "query-migrate" => Some(Ok(blocked.clone())),
             "qom-get" => {
-                assert_eq!(args["path"], crate::logs::DISPLAY_PATH);
+                assert_eq!(args["path"], crate::qmp::DISPLAY_PATH);
                 assert_eq!(args["property"], SNAPSHOT_REFUSAL);
                 Some(device.clone())
             }

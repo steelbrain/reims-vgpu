@@ -26,6 +26,12 @@ pub struct Qmp {
     sent: u64,
 }
 
+/// The QOM path of a VM's display device, which qemu.rs names `gfx`.
+pub(crate) const DISPLAY_PATH: &str = "/machine/peripheral/gfx";
+
+/// How long a command's client waits for each of QEMU's answers, where nothing else says.
+pub const ANSWER: Duration = Duration::from_secs(10);
+
 /// Whether `e`, a client's error, says that QEMU took nothing from it: it did not answer
 /// ([`Unanswered`]), or its socket takes no connection.
 pub fn untaken(e: &anyhow::Error) -> bool {
@@ -151,6 +157,18 @@ impl Qmp {
         }
     }
 
+    /// The VM's display device's property `name`.
+    pub fn display(&mut self, name: &str) -> Result<Value> {
+        let at = json!({ "path": DISPLAY_PATH, "property": name });
+        self.execute("qom-get", Some(at))
+    }
+
+    /// Sets the VM's display device's property `name`.
+    pub fn set_display(&mut self, name: &str, value: Value) -> Result<()> {
+        let set = json!({ "path": DISPLAY_PATH, "property": name, "value": value });
+        self.execute("qom-set", Some(set)).map(drop)
+    }
+
     /// Runs `command`: its answer, by the `id` QEMU gives back with it. One that comes after its
     /// own command's timeout is the next command's no more, and is left out.
     pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value> {
@@ -251,7 +269,7 @@ pub(crate) mod trace {
 
 /// Runs one command on the VM's socket.
 pub fn run(socket: &Path, command: &str, arguments: Option<Value>) -> Result<Value> {
-    Qmp::connect(socket, Duration::from_secs(10))?.execute(command, arguments)
+    Qmp::connect(socket, ANSWER)?.execute(command, arguments)
 }
 
 #[cfg(test)]

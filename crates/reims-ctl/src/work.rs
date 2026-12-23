@@ -33,14 +33,7 @@ impl Count {
 
     /// Waits up to `timeout` for all of them to end; whether they did.
     pub fn wait(&self, timeout: Duration) -> bool {
-        let end = Instant::now() + timeout;
-        while self.now() > 0 {
-            if Instant::now() >= end {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        true
+        until(timeout, || self.now() == 0)
     }
 }
 
@@ -92,6 +85,18 @@ impl Waited {
         self.looked = now;
         self.awake
     }
+}
+
+/// Whether `done` came true within `t` of the time the computer was awake, looking each 100 ms.
+pub fn until(t: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let mut waited = Waited::new();
+    while !done() {
+        if waited.look() >= t {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 /// How far a step is, told at most once a second but for its first and its last.

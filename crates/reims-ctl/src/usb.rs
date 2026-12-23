@@ -713,27 +713,17 @@ fn live_bus(used: &[usize]) -> Option<String> {
 /// host's devices among its devices with ids, each by the bus it is on (`parent_bus`, whose path
 /// ends in the bus's name).
 fn running_usb(q: &mut qmp::Qmp) -> Result<Vec<usize>> {
-    let listed = q.execute("qom-list", Some(json!({ "path": "/machine/peripheral" })))?;
-    let entries = listed.as_array().cloned().unwrap_or_default();
-    let of = |kind: &str| -> Vec<String> {
-        let t = format!("child<{kind}>");
-        entries
-            .iter()
-            .filter(|e| e["type"] == t.as_str())
-            .filter_map(|e| e["name"].as_str().map(String::from))
-            .collect()
-    };
     let index = |name: &str| match name.strip_prefix("xhci")? {
         "" => Some(0),
         n => n.parse::<usize>().ok().filter(|&i| i > 0),
     };
-    let n = of("qemu-xhci")
+    let n = peripherals(q, "qemu-xhci")?
         .iter()
         .filter_map(|c| index(c.as_str()))
         .max()
         .map_or(0, |i| i + 1);
     let mut used = vec![0; n];
-    for d in of("usb-host") {
+    for d in given(q)? {
         let at = q.execute(
             "qom-get",
             Some(json!({ "path": format!("/machine/peripheral/{d}"), "property": "parent_bus" })),
@@ -748,15 +738,20 @@ fn running_usb(q: &mut qmp::Qmp) -> Result<Vec<usize>> {
     Ok(used)
 }
 
-/// The host's USB devices the VM of QMP's `q` has now, by their ids there.
-fn given(q: &mut qmp::Qmp) -> Result<Vec<String>> {
+/// The devices of `kind` the VM of QMP's `q` has now, by their ids there.
+fn peripherals(q: &mut qmp::Qmp, kind: &str) -> Result<Vec<String>> {
     let listed = q.execute("qom-list", Some(json!({ "path": "/machine/peripheral" })))?;
-    let entries = listed.as_array().cloned().unwrap_or_default();
-    Ok(entries
-        .iter()
-        .filter(|e| e["type"] == "child<usb-host>")
+    let kind = format!("child<{kind}>");
+    let of_kind = listed.as_array().into_iter().flatten();
+    Ok(of_kind
+        .filter(|e| e["type"] == kind.as_str())
         .filter_map(|e| e["name"].as_str().map(String::from))
         .collect())
+}
+
+/// The host's USB devices the VM of QMP's `q` has now, by their ids there.
+fn given(q: &mut qmp::Qmp) -> Result<Vec<String>> {
+    peripherals(q, "usb-host")
 }
 
 /// Takes every one of the host's USB devices out of the running VM of QMP's `q`, as a pull of
