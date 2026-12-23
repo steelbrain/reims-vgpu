@@ -363,6 +363,7 @@ third_party() { # PLATFORM ARCHIVE-ROOT
         path=$(awk -v l="$lib" '$1 == l { print $NF; exit }' <<<"$cache")
         echo "  - $lib [$(deb_of "$path")]"
       done <<<"$needed"
+      desktop_lacks
       echo "- To find the package of a library NAME above: on Fedora, \`sudo dnf install 'NAME()(64bit)'\`"
       echo "  installs it; on Arch Linux, \`pacman -F NAME\` names it, after \`sudo pacman -Fy\`."
       # The floor, not the newest glibc symbol the programs name: they were linked against Debian
@@ -802,6 +803,18 @@ repository() { # REPO DIR
   echo "repository: ${files[*]}"
 }
 
+# The libraries of THIRD-PARTY.txt's list that a new desktop lacks: read on 2026-12-23 from the
+# distributions' package lists, for Arch Linux's plasma-meta and gnome and for Fedora 44's KDE and
+# Workstation environments. The last has them all.
+desktop_lacks() {
+  cat <<'EOF'
+- A new Arch Linux with KDE Plasma or GNOME, and a new Fedora KDE, have all of those libraries
+  but libfdt, libslirp and libspice-server. To install them:
+  Arch Linux: sudo pacman -S --needed dtc libslirp spice
+  Fedora: sudo dnf install libfdt libslirp spice-server
+EOF
+}
+
 notes() { # weekly|nightly VERSION COMMIT DIR
   local kind=$1 version=$2 commit=$3 dir=$4 qemu_sha url os run
   qemu_sha=$(git -C "$ROOT" rev-parse "$commit:vendor/qemu")
@@ -825,6 +838,7 @@ kexts and the device's option ROM that its reims-ctl carries, with their records
 
 - Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Debian 13's, the
   shared libraries THIRD-PARTY.txt lists, and a Vulkan driver from your distribution.
+$(desktop_lacks)
 - macOS binaries are ad-hoc signed, not notarized. They need Homebrew's packages that
   THIRD-PARTY.txt lists, which include glib, pixman, libslirp, gnutls, vulkan-loader and mesa.
   A browser marks a download as quarantined, and macOS then refuses to run the programs; after
