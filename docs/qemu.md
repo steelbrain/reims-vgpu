@@ -1200,6 +1200,14 @@ path, and the binary imports no DLL of the library.
   warning. A query runs on the main loop under the BQL, so where two within
   10 s take 8 ms or more each, the VM asks no more and marks every page
   written, with one warning (`whpx_dirty_query_too_slow`).
+  Measured on Windows 11 with an Intel UHD 630: a query over a screen of 3 MiB
+  took 0.03 ms on average and 0.1 ms at the longest of 64,008, and a map again
+  in place 0.45 ms and 1.7 ms. Over a macOS boot, with a scanout of 18 MiB, the
+  window drew it again at 9.4 to 9.5% of the refreshes that asked (three
+  boots), where it did at 98.6 and 99.8% with the tracking off (two), and the
+  GPU's busiest engine was at 3.4 to 3.7% on average, where it was at 30%;
+  QEMU's CPU time did not differ. No run has met a Hyper-V that refuses the
+  tracking.
 - **An AMD host.** Hyper-V on a Ryzen 5 5600G (Windows 11 Pro 26200, an
   RTX 3060 beside its Radeon iGPU) answers with #GP what an Intel guest
   does there that AMD's CPU does not, and macOS stopped at the Apple logo
