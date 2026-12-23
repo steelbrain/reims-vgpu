@@ -42,8 +42,10 @@
 //!   decided again, and the reject's Connection Complete goes to no stack.
 //! - **A guest gone for good.** No one tells the arbiter that a VM was deleted, and it needs no
 //!   word: a guest that never comes back is one that is away. The host has the peers its user
-//!   paired too, as above; its own link to any other, by its user's connect or pairing, ends
-//!   the claim, with the guest's key given to it ([`super::bridge`]) or with its own new one.
+//!   paired too, as above, by the host's own key: a peer that took a guest's key since refuses
+//!   it, and its user pairs it again. The host's own create to a peer it holds no key for, by
+//!   its user's connect or pairing, ends the claim, with the guest's key given to it
+//!   ([`super::bridge`]) or with its own new one.
 //! - **A guest's pairing.** R's Link Key Request for a guest's link waits on a probe of H. It
 //!   then goes to the guest, but where H, under mgmt, did not answer, or H is down and was seen
 //!   to hold a key for the peer: there the pairing is refused, the arbiter answering R's request
@@ -124,7 +126,7 @@ const REJECT_REFUSED: &str = "the arbiter's reject of a connection request, refu
 const NEGATIVE_REFUSED: &str = "the arbiter's negative reply for a refused pairing, refused by R";
 
 /// The link key `params` carry at `at`, where they are long enough.
-pub(super) fn key_at(params: &[u8], at: usize) -> Option<LinkKey> {
+fn key_at(params: &[u8], at: usize) -> Option<LinkKey> {
     let key = params.get(at..).and_then(|k| k.first_chunk::<16>());
     key.map(|k| LinkKey(*k))
 }
@@ -514,7 +516,7 @@ impl Arbiter {
             host_key,
             host,
             refuse,
-            bridge: self.guest_created(peer) && !unbridged,
+            bridge: self.created_by(peer, Stack::Guest) && !unbridged,
         };
         self.keep_pending(peer, Pending::Let(probed));
         self.send(End::Guest, event.h4());

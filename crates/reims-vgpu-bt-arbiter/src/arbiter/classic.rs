@@ -683,10 +683,10 @@ impl Arbiter {
         }
     }
 
-    /// Whether the guest's link to `peer` came from its own create.
-    pub(super) fn guest_created(&self, peer: [u8; 6]) -> bool {
+    /// Whether `stack` has the link to `peer`, from its own create.
+    pub(super) fn created_by(&self, peer: [u8; 6], stack: Stack) -> bool {
         let entry = self.classic.peers.get(&peer);
-        entry.is_some_and(|p| p.owner == Stack::Guest && p.created && p.linked())
+        entry.is_some_and(|p| p.owner == stack && p.created && p.linked())
     }
 
     /// Whether `peer`'s link uses a key the guest and the host share.

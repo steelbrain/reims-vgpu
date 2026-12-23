@@ -12,7 +12,7 @@
 //!   [`HELLO`](reims_vgpu_wireless::bluetooth::sharing::HELLO)), the peers whose current key is
 //!   that guest's, each with the order it was made in, the host's key for the peer at that
 //!   time, and the guest's key with its type where the arbiter saw them, which the bridge gives
-//!   the host's link to the peer. A guest's pairing with a peer, or its own key's use with it,
+//!   the host's own link to the peer where the host holds no key. A guest's pairing with a peer, or its own key's use with it,
 //!   makes the claim; the guest's forgetting the peer, another guest's pairing with it or the
 //!   host's ends it, and so does the bridge's giving the host the guest's key, which makes the
 //!   key shared.
@@ -95,8 +95,8 @@ pub struct Claim {
     pub order: u64,
     /// The host's key for the peer when it was made, where the host was known to hold one.
     pub host_key: Option<u64>,
-    /// The guest's key for the peer, where the arbiter saw it, for the host's link to the peer
-    /// ([`crate::arbiter`]'s module `bridge`).
+    /// The guest's key for the peer, where the arbiter saw it, for the host's own link to the
+    /// peer where the host holds no key ([`crate::arbiter`]'s module `bridge`).
     pub key: Option<LinkKey>,
     /// That key's type, where its Link Key Notification gave it.
     pub key_type: Option<u8>,

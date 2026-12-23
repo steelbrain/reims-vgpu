@@ -1,6 +1,7 @@
 //! The key bridge: one link key for a peer that the guest and the host both use, so that a VM
 //! connects to the classic devices the host paired as if it were the host, and the host to the
-//! ones the guest paired, while no key of the host's ever reaches the guest.
+//! ones only the guest paired, while no key of the host's ever reaches the guest, and none of
+//! the guest's ever takes the place of one of the host's.
 //!
 //! - **When it is made.** Only on the guest's own link to a peer, made by its own create:
 //!   where R's Link Key Request for the link went to the guest, H's key for the peer probed
@@ -21,8 +22,9 @@
 //!   Authentication Failure or PIN or Key Missing: it dropped the key), the arbiter takes that
 //!   completion and asks R for the link's authentication again itself. R's next Link Key
 //!   Request goes to the guest as before, and its Negative Reply to R, so that the guest's own
-//!   pairing runs, the guest seeing one authentication. The peer had dropped H's key, so no
-//!   host bond is lost.
+//!   pairing runs, the guest seeing one authentication. H keeps its key and hears nothing: a
+//!   peer that refuses it may be the host's own device, put into pairing mode for the VM, or
+//!   another that took its address.
 //! - **The stand-in's use.** The guest's Link Key Request Reply with the stand-in goes to R
 //!   with the shared key in its place: H's key as the probe just gave it, where H holds another
 //!   than when the key was last H's, so that the stand-in follows the host's new pairing; else
@@ -31,22 +33,25 @@
 //!   where the guest then answers with the Negative Reply.
 //! - **A bridged link**, one whose key is shared: the guest's Change Connection Link Key is
 //!   refused with Command Disallowed, since a new key would end the host's bond; a Link Key
-//!   Notification of the peer's own new key is kept as the shared key, and the guest hears
-//!   nothing, its stand-in naming the new key.
-//! - **The guest's key for the host.** Where the peer's current key is a guest's, its claim
-//!   keeping the key ([`crate::records`]), or is a shared key the host does not hold (the
-//!   peer's own new key on a bridged link), H's Link Key Request Reply or Negative Reply for
-//!   its own link to the peer goes to R as that key, and H is answered with a Command Complete
-//!   of success, as R answers one; so only where H holds no key, or the one it held at the
-//!   claim, or when the shared key was last H's. Where H holds another, H paired the peer again,
-//!   and its reply goes to R. At R's Authentication Complete of success, or an Encryption
-//!   Change turning encryption on, H hears a Link Key Notification of the key ahead of it, of
-//!   the type the guest's notification gave, else an Unauthenticated Combination Key from
-//!   P-192: H's kernel takes one on a link it has and stores the key (read-from-code:
-//!   net/bluetooth/hci_event.c, hci_link_key_notify_evt). A guest's key is then shared, the
-//!   guest's own key standing in for it. Where the peer refuses the key, the arbiter takes that
-//!   completion and asks R for the link's authentication again, and H's own answer to R's next
-//!   request goes to R.
+//!   Notification of the peer's own new key is kept as the shared key, for the guest alone
+//!   where H holds the old one, and the guest hears nothing, its stand-in naming the new key.
+//! - **The guest's key for the host.** Only where H holds no key for the peer, and only on a
+//!   link H's own create made: there H's Link Key Request Negative Reply goes to R as the
+//!   peer's current key, a guest's that its claim keeps ([`crate::records`]) or a shared one,
+//!   and H is answered with a Command Complete of success, as R answers one. At R's
+//!   Authentication Complete of success, or an Encryption Change turning encryption on, H hears
+//!   a Link Key Notification of the key ahead of it, of the type the guest's notification gave,
+//!   else an Unauthenticated Combination Key from P-192: H's kernel takes one on a link it has
+//!   and stores the key (read-from-code: net/bluetooth/hci_event.c, hci_link_key_notify_evt).
+//!   A guest's key is then shared, the guest's own key standing in for it. Where the peer
+//!   refuses the key, the arbiter takes that completion and asks R for the link's
+//!   authentication again, and H's own answer to R's next request goes to R.
+//! - **The host's own key** goes to R as H gave it, whatever key a guest holds for the peer,
+//!   and the peer's refusal of it goes to H, as with no VM: H's key is replaced only by H's own
+//!   pairing. Otherwise a device in range that names itself by the address of one the host
+//!   paired, refuses the host's key and pairs with the guest would become the host's trusted
+//!   device. So a device put into pairing mode and paired anew in a VM has to be paired with
+//!   the host again. A link that comes in gets H's own answer too: H's user did not ask for it.
 //! - **Inbound.** R's Connection Request from a peer whose key is shared goes, with no probe,
 //!   to the side that last held a link to the peer where that side is here (the guest whose
 //!   key it is, attached and connectable; H, not down), and else to the other side.
@@ -64,7 +69,7 @@
 
 use reims_vgpu_wireless::bluetooth::h4;
 
-use super::pairing::{LINK_KEY_NEGATIVE, LINK_KEY_REPLY, Pending, key_at};
+use super::pairing::{LINK_KEY_NEGATIVE, LINK_KEY_REPLY, Pending};
 use super::{Arbiter, End, Stack, Step, Then};
 use crate::bounded::{Fifo, Table};
 use crate::buffers::Refusal;
@@ -394,25 +399,24 @@ impl Arbiter {
     }
 
     /// H's command `c`, going to R, or none where the bridge took it: H's Link Key Request
-    /// Reply or Negative Reply for its own link to a peer whose current key is a guest's, or a
-    /// shared key H does not hold, goes to R as that key, and H is answered with a Command
-    /// Complete of success, as R answers one; where the peer refused that key, H's next goes.
+    /// Negative Reply on a link of its own create, to a peer whose current key is a guest's or
+    /// a shared one, goes to R as that key, and H is answered with a Command Complete of
+    /// success, as R answers one; where the peer refused that key, H's next goes. H's own key,
+    /// and its answer on a link that came in, go to R as they are.
     pub(super) fn host_replied(&mut self, c: Command) -> Option<Command> {
-        let key = key_at(&c.params, 6);
-        let held = match c.opcode {
-            LINK_KEY_REPLY if key.is_some() => key,
-            LINK_KEY_NEGATIVE => None,
-            _ => return Some(c),
-        };
+        if c.opcode != LINK_KEY_NEGATIVE {
+            return Some(c);
+        }
         let peer = hci::peer_at(&c.params, 0);
-        let Some(handle) = self.host_link(peer) else {
+        let created = self.created_by(peer, Stack::Host);
+        let Some(handle) = self.host_link(peer).filter(|_| created) else {
             return Some(c);
         };
         if self.bridge.given.get(&handle) == Some(&Given::Refused) {
             self.bridge.given.remove(&handle);
             return Some(c);
         }
-        let Some((key, key_type)) = self.guests_key(peer, held) else {
+        let Some((key, key_type)) = self.guests_key(peer) else {
             return Some(c);
         };
         let given = &self.bridge.given;
@@ -434,23 +438,18 @@ impl Arbiter {
         None
     }
 
-    /// The key H's link to `peer` uses in place of `held`, H's own key if it holds one, with
-    /// its type: a guest's own key, which its claim keeps, where H holds none or the one it
-    /// held at the claim; the shared key, where H holds none or the one it held when the key
-    /// was last H's. None where that is H's own key, or the peer has neither.
-    fn guests_key(&self, peer: [u8; 6], held: Option<LinkKey>) -> Option<(LinkKey, u8)> {
+    /// The key a link of H's own create to `peer` uses where H holds none, with its type: the
+    /// shared key, or a guest's own, which its claim keeps. None where the peer has neither.
+    fn guests_key(&self, peer: [u8; 6]) -> Option<(LinkKey, u8)> {
         let records = &self.pairing.records;
-        let hash = held.map(|k| records.hash(&k.0));
-        let (key, key_type, host_key) = match records.shared_peer(peer) {
-            Some((_, s)) => (s.key, Some(s.key_type), Some(s.host_key)),
+        let (key, key_type) = match records.shared_peer(peer) {
+            Some((_, s)) => (s.key, Some(s.key_type)),
             None => {
                 let (_, claim) = records.claim(peer)?;
-                (claim.key?, claim.key_type, claim.host_key)
+                (claim.key?, claim.key_type)
             }
         };
-        let unchanged = hash.is_none() || hash == host_key;
-        let key_type = key_type.unwrap_or(UNAUTHENTICATED_P192);
-        (unchanged && held != Some(key)).then_some((key, key_type))
+        Some((key, key_type.unwrap_or(UNAUTHENTICATED_P192)))
     }
 
     /// R's Authentication Complete `event` for the host's link on `handle`, where the bridge
