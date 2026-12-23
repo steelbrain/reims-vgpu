@@ -407,8 +407,8 @@ With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth
   computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
   network your computer joined stays when the guest leaves it.
 - Your computer saves a network you join in the guest, and may join it by itself later.
-- If you disconnect in the guest within 30 seconds of logging in, the connection comes back.
-  Disconnect after that, or turn Wi-Fi off in the guest, which works at once.
+- If you disconnect in the guest within 30 seconds of logging in or of waking the guest, the
+  connection comes back. Disconnect after that, or turn Wi-Fi off in the guest, which works at once.
 - Networks that ask for a user name and password aren't in the guest's list. Join one on your
   computer, and the guest uses it too.
 - 6 GHz networks aren't in the guest's list. While your computer is on one, the guest shows no Wi-Fi
