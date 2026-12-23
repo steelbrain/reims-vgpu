@@ -5,7 +5,8 @@
 //!
 //! [`hold`] keeps it awake until what it returns drops, or this process ends, however it ends. The
 //! screen may go dark, and a closed lid and the person's own Sleep do what they always do. It is an
-//! offer, with nothing said of it: where the host has no such service, the work goes on as it would.
+//! offer, with nothing said of it: where the host has no such service, the work goes on as it
+//! would.
 //!
 //! - **macOS**: `caffeinate -i -w <this process>`, which also ends with this process.
 //! - **Windows**: `SetThreadExecutionState`, the thread's own, so its end takes it back.
@@ -194,14 +195,36 @@ mod tests {
         assert!(run(Command::new("/no/systemd-inhibit")).is_none());
     }
 
-    /// A Mac is kept from idling to sleep by this process alone, with nothing of its screen.
+    /// macOS itself lists the lock a Mac is kept awake by, one on its idle sleep alone, for as long
+    /// as the work runs.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_mac_is_kept_awake_by_this_process() {
-        let cmd = caffeinate();
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
-        assert_eq!(args, ["-i", "-w", &std::process::id().to_string()]);
-        assert!(std::path::Path::new(cmd.get_program()).is_file());
+    fn a_mac_is_kept_awake_while_the_work_runs() {
+        let held = run(caffeinate()).expect("caffeinate runs");
+        let mine = format!("pid {}(caffeinate)", held.id());
+        let locks = || -> Vec<String> {
+            let out = Command::new("/usr/bin/pmset")
+                .args(["-g", "assertions"])
+                .output()
+                .unwrap();
+            (String::from_utf8_lossy(&out.stdout).lines())
+                .filter(|l| l.contains(&mine))
+                .map(str::to_owned)
+                .collect()
+        };
+        let start = std::time::Instant::now();
+        while locks().is_empty() {
+            assert!(start.elapsed().as_secs() < 10, "no lock in 10 s");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let now = locks();
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert!(now[0].contains(" PreventUserIdleSystemSleep "), "{now:?}");
+        drop(Awake {
+            held: Some(held),
+            _thread: PhantomData,
+        });
+        assert_eq!(locks(), [""; 0]);
     }
 
     /// The thread asks Windows to stay awake while either of two pieces of work runs, and for what
