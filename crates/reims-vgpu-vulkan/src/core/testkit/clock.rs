@@ -133,18 +133,6 @@ impl VirtualClock {
         self.deliver_timeouts();
     }
 
-    /// Moves time to `mono` if it is later.
-    pub fn advance_to(&self, mono: MonoTime) {
-        {
-            let mut n = self.now.lock();
-            if mono.as_nanos() > *n {
-                *n = mono.as_nanos();
-            }
-        }
-        self.tick.notify_all();
-        self.deliver_timeouts();
-    }
-
     /// Ends every registered timed wait whose deadline has passed: under the waiter's mutex
     /// (so it is parked), marks it expired and notifies its condvar.
     fn deliver_timeouts(&self) {
@@ -385,10 +373,7 @@ mod tests {
         c.advance(Duration::from_secs(2));
         assert_eq!(c.now_mono().as_nanos(), 2_000_000_000);
         assert_eq!(c.now_wall().as_nanos(), WALL_EPOCH_NANOS + 2_000_000_000);
-        c.advance_to(MonoTime::from_nanos(1));
         assert_eq!(c.elapsed_nanos(), 2_000_000_000);
-        c.advance_to(MonoTime::from_nanos(3_000_000_000));
-        assert_eq!(c.elapsed_nanos(), 3_000_000_000);
     }
 
     /// A 2 s wait times out only once virtual time passes 2 s

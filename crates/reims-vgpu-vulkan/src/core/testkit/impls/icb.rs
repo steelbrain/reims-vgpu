@@ -69,11 +69,6 @@ pub struct IcbModel {
 }
 
 impl Fk<kind::Icb> {
-    /// Makes `size` answer `size`.
-    pub fn set_size(&self, size: u64) {
-        self.with_model_mut(|m: &mut IcbModel| m.size = size);
-    }
-
     /// The command at `index` the CPU encodes (`sel`, `key` its kind of child), the same child for
     /// each index: nil past the buffer's commands, once the call is logged and its script's raise
     /// or death taken, and nil where the platform answers none of its kind (`none`) unless the

@@ -128,30 +128,11 @@ impl RateMap<FakePlatform> for Fk<kind::RateMap> {
     }
 }
 
-impl Fk<kind::RateMap> {
-    /// Makes `layerCount` answer `count`.
-    pub fn set_layer_count(&self, count: u64) {
-        self.with_model_mut(|m: &mut RateMapModel| m.layer_count = count);
-    }
-
-    /// Makes `mutability` answer `mutability`.
-    pub fn set_mutability(&self, mutability: u64) {
-        self.with_model_mut(|m: &mut RateMapModel| m.mutability = mutability);
-    }
-
-    /// Makes `parameterBufferSizeAndAlign` answer `size_and_align`.
-    pub fn set_parameter_buffer_size_and_align(&self, size_and_align: SizeAndAlign) {
-        self.with_model_mut(|m: &mut RateMapModel| m.parameter_buffer = size_and_align);
-    }
-}
-
 /// A rasterization rate map descriptor's model; its layers are child objects.
 #[derive(Debug, Default)]
 pub struct RateMapDescriptorModel {
     /// The value it was made from.
     pub desc: RateMapDesc,
-    /// What `layerCount` answers in place of the layers set ([`Fk::set_layer_count`]).
-    pub layer_count: Option<u64>,
 }
 
 impl RateMapDescriptor<FakePlatform> for Fk<kind::RateMapDescriptor> {
@@ -170,11 +151,9 @@ impl RateMapDescriptor<FakePlatform> for Fk<kind::RateMapDescriptor> {
         Ok(())
     }
 
-    /// The count [`set_layer_count`](Fk::set_layer_count) set, else one past the highest layer
-    /// set.
+    /// One past the highest layer set.
     fn layer_count(&self) -> u64 {
-        self.with_model(|m: &RateMapDescriptorModel| m.layer_count)
-            .unwrap_or_else(|| self.layers_set())
+        self.layers_set()
     }
 
     /// The layer set at `layer_index`, nil when none is.
@@ -210,11 +189,6 @@ impl Fk<kind::RateMapDescriptor> {
             .max()
             .unwrap_or(0)
     }
-
-    /// Makes `layerCount` answer `count`, whatever layers are set.
-    pub fn set_layer_count(&self, count: u64) {
-        self.with_model_mut(|m: &mut RateMapDescriptorModel| m.layer_count = Some(count));
-    }
 }
 
 impl RateMapLayerDescriptor for Fk<kind::RateMapLayerDescriptor> {
@@ -228,23 +202,6 @@ impl RateMapLayerDescriptor for Fk<kind::RateMapLayerDescriptor> {
 
     fn vertical_sample_storage(&self) -> HostPtr {
         self.with_model(|l: &LayerModel| l.vertical)
-    }
-}
-
-impl Fk<kind::RateMapLayerDescriptor> {
-    /// Makes `sampleCount` answer `count`; the storage stays.
-    pub fn set_sample_count(&self, count: MtlSize) {
-        self.with_model_mut(|l: &mut LayerModel| l.sample_count = count);
-    }
-
-    /// Makes `horizontalSampleStorage` answer `storage`.
-    pub fn set_horizontal_sample_storage(&self, storage: HostPtr) {
-        self.with_model_mut(|l: &mut LayerModel| l.horizontal = storage);
-    }
-
-    /// Makes `verticalSampleStorage` answer `storage`.
-    pub fn set_vertical_sample_storage(&self, storage: HostPtr) {
-        self.with_model_mut(|l: &mut LayerModel| l.vertical = storage);
     }
 }
 

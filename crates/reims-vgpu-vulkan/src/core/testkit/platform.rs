@@ -7,7 +7,7 @@
 //! let p = Arc::new(FakePlatform::new());
 //! p.script().push("newBufferWithLength:options:", Step::Nil);  // Metal returns nil once
 //! // … run the code under test with `p` …
-//! assert!(p.call_log().contains_in_order(&["newCommandQueue", "setLabel:"]));
+//! assert_eq!(p.call_log().count("newCommandQueue"), 1);
 //! p.world().complete_all(CompleteOn::Thread);                   // the GPU finishes
 //! ```
 

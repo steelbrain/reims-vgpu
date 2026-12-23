@@ -81,8 +81,8 @@ pub enum Step {
     },
     /// The platform refused the send for want of memory, and raised so ([`Raise::memory`]).
     RaiseMemory,
-    /// A crash inside Metal, IOGPU or the driver (class b). `None` is the fake's marker site,
-    /// [`metal_crash_site`]; `Some` names another.
+    /// A crash inside Metal, IOGPU or the driver (class b). `None` dies as the platform, at the
+    /// send's selector; `Some` names a site.
     Die(Option<DeathSite>),
     /// The call is held, with nothing of the fake's locked, until the test lets it go; then the
     /// model answers.
@@ -169,16 +169,6 @@ impl std::fmt::Debug for Step {
     }
 }
 
-/// The death site of a scripted class-b crash at `sel`: the fake's marker, since the real crash
-/// happens inside Metal. `DeathKind::Abort` stands for Metal's abort or fault.
-pub const fn metal_crash_site(sel: &'static str) -> DeathSite {
-    DeathSite {
-        kind: DeathKind::Abort,
-        file: sel,
-        line: 0,
-    }
-}
-
 impl Step {
     /// A scripted return value.
     pub fn value<T: Any + Send + Sync>(v: T) -> Step {
@@ -201,7 +191,7 @@ impl Step {
         )
     }
 
-    /// A class-b crash at the fake's marker site.
+    /// A class-b crash, as the platform's.
     pub fn crash() -> Step {
         Step::Die(None)
     }
@@ -219,8 +209,8 @@ impl Step {
         matches!(self, Step::Nil | Step::OutOfMemory | Step::Error(_))
     }
 
-    /// The death this step scripts: a crash inside Metal is the platform's, at the marker
-    /// site ([`metal_crash_site`]); a named site is the code's own.
+    /// The death this step scripts: a crash inside Metal is the platform's, at the
+    /// selector `sel`; a named site is the code's own.
     fn death(&self, sel: &'static str) -> Option<DeathId> {
         match self {
             Step::Die(None) => Some(DeathId::Platform {
@@ -348,8 +338,8 @@ impl Script {
         Script::default()
     }
 
-    fn add(&self, sel: &str, obj: Option<ObjId>, skip: u64, remaining: Option<u64>, step: Step) {
-        self.add_key(Key::Sel(sel.to_owned()), obj, skip, remaining, step);
+    fn add(&self, sel: &str, skip: u64, remaining: Option<u64>, step: Step) {
+        self.add_key(Key::Sel(sel.to_owned()), None, skip, remaining, step);
     }
 
     pub(super) fn add_key(
@@ -371,33 +361,23 @@ impl Script {
 
     /// The next call of `sel` (any receiver) gets `step`.
     pub fn push(&self, sel: &str, step: Step) {
-        self.add(sel, None, 0, Some(1), step);
+        self.add(sel, 0, Some(1), step);
     }
 
     /// The next `n` calls of `sel` get `step`.
     pub fn push_n(&self, sel: &str, n: u64, step: Step) {
-        self.add(sel, None, 0, Some(n), step);
+        self.add(sel, 0, Some(n), step);
     }
 
     /// Every call of `sel` gets `step` (until [`Script::clear`]).
     pub fn always(&self, sel: &str, step: Step) {
-        self.add(sel, None, 0, None, step);
-    }
-
-    /// The next call of `sel` on `obj` gets `step`.
-    pub fn push_on(&self, obj: ObjId, sel: &str, step: Step) {
-        self.add(sel, Some(obj), 0, Some(1), step);
-    }
-
-    /// Every call of `sel` on `obj` gets `step`.
-    pub fn always_on(&self, obj: ObjId, sel: &str, step: Step) {
-        self.add(sel, Some(obj), 0, None, step);
+        self.add(sel, 0, None, step);
     }
 
     /// Lets `skip` calls of `sel` run the model, then the next one gets `step`: the death or
     /// fault at call K (13.2).
     pub fn after(&self, sel: &str, skip: u64, step: Step) {
-        self.add(sel, None, skip, Some(1), step);
+        self.add(sel, skip, Some(1), step);
     }
 
     /// Forgets every entry.
@@ -482,16 +462,10 @@ mod tests {
         assert!(matches!(s.next(ObjId(1), "c"), Step::Default));
     }
 
-    /// Receiver filters and call-K skipping
+    /// The calls let past run the model, and the one after them gets the step
     #[test]
-    fn on_and_after() {
+    fn after_skips_calls() {
         let s = Script::new();
-        s.push_on(ObjId(2), "x", Step::Nil);
-        assert!(matches!(s.next(ObjId(1), "x"), Step::Default));
-        assert!(matches!(s.next(ObjId(2), "x"), Step::Nil));
-        s.always_on(ObjId(3), "y", Step::value(1u32));
-        assert_eq!(s.next(ObjId(3), "y").get::<u32>(), Some(1));
-        assert!(s.next(ObjId(4), "y").get::<u32>().is_none());
         s.after("z", 2, Step::Nil);
         assert!(matches!(s.next(ObjId(1), "z"), Step::Default));
         assert!(matches!(s.next(ObjId(1), "z"), Step::Default));
@@ -584,7 +558,7 @@ mod tests {
         assert_eq!(site.map_err(|s| s.kind), Err(DeathKind::UncaughtObjc));
     }
 
-    /// A scripted crash dies at the marker, or at a named site
+    /// A scripted crash dies at its selector, or at a named site
     #[test]
     fn die_steps() {
         let site = catch_death(|| {
@@ -593,9 +567,11 @@ mod tests {
         });
         assert_eq!(
             site,
-            Err(metal_crash_site(
-                "newTextureWithDescriptor:iosurface:plane:"
-            ))
+            Err(DeathSite {
+                kind: DeathKind::Abort,
+                file: "newTextureWithDescriptor:iosurface:plane:",
+                line: 0,
+            })
         );
         let other = DeathSite {
             kind: DeathKind::NullDeref,

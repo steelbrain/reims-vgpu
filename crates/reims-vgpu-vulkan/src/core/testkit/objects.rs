@@ -1790,17 +1790,6 @@ impl World {
         self.indices.lock().reserved.remove(&(space, index))
     }
 
-    /// The indices of `space` in use now (tests).
-    pub fn indices_in_use(&self, space: Space) -> Vec<u64> {
-        self.indices
-            .lock()
-            .used
-            .iter()
-            .filter(|(s, _)| *s == space)
-            .map(|(_, i)| *i)
-            .collect()
-    }
-
     /// Makes every later `commit` complete at once (status Completed), running the handlers as
     /// `on` says; `None` turns it off (the default: buffers complete only on
     /// [`World::complete`]).
@@ -2377,9 +2366,6 @@ mod tests {
         assert_eq!(s.index(), 1);
         drop(a);
         assert_eq!(w.alloc_index(Space::TEXTURE, None).index(), 1);
-        let used = w.indices_in_use(Space::TEXTURE);
-        assert_eq!(used.len(), 2);
-        assert!(used.contains(&3) && used.contains(&9));
     }
 
     /// GPU VAs are page granular from the fake's base

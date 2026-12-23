@@ -337,9 +337,7 @@ mod tests {
     use crate::core::platform::event::SharedEvent;
     use crate::core::platform::resource::{Buffer, GpuResource, Texture};
     use crate::core::platform::types::{CommandBufferStatus, MtlSize};
-    use crate::core::platform::values::{
-        BufferDesc, HeapDesc, IcbDesc, OptionSet, RateMapDesc, TextureDesc,
-    };
+    use crate::core::platform::values::{BufferDesc, HeapDesc, IcbDesc, OptionSet, TextureDesc};
     use crate::core::raise::OnFault;
 
     /// Buffers get a GPU VA, contents unless private, and refuse past the fake's limit
@@ -488,63 +486,15 @@ mod tests {
         assert_eq!(*d.caps(), caps);
     }
 
-    /// The model setters change what the free getters answer, and log nothing
+    /// A render command of an indirect command buffer keeps the draw it was given last
     #[test]
-    fn model_setters() {
+    fn an_icb_s_render_command_keeps_its_draw() {
         use crate::core::platform::icb::{IndirectCommandBuffer, IndirectRenderCommand};
-        use crate::core::platform::rate_map::{RateMap, RateMapDescriptor, RateMapLayerDescriptor};
-        use crate::core::platform::resource::ComputePipeline;
-        use crate::core::platform::types::SizeAndAlign;
         let p = FakePlatform::new();
-        let d = p.device();
-        let td = p.texture_descriptor(&TextureDesc::default());
-        let t = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
-        let quiet = p.call_log().mark();
-        t.set_gpu_resource_id(0x77);
-        t.set_storage_mode(3);
-        assert!(p.call_log().since(quiet).is_empty());
-        assert_eq!(t.gpu_resource_id(), 0x77);
-        assert_eq!(GpuResource::storage_mode(&t), 3);
-        let rd = p.rate_map_descriptor(&RateMapDesc {
-            screen_size: MtlSize::new(4, 4, 0),
-            ..RateMapDesc::default()
-        });
-        rd.set_layer_count(3);
-        assert_eq!(RateMapDescriptor::layer_count(&rd), 3);
-        let layer = p
-            .new_rate_map_layer(OnFault::Die, MtlSize::new(2, 2, 0))
-            .unwrap()
-            .unwrap();
-        let quiet = p.call_log().mark();
-        layer.set_sample_count(MtlSize::new(1, 1, 0));
-        layer.set_horizontal_sample_storage(crate::core::host::HostPtr::NULL);
-        layer.set_vertical_sample_storage(crate::core::host::HostPtr::from_addr(0x40));
-        assert!(p.call_log().since(quiet).is_empty());
-        assert_eq!(layer.sample_count(), MtlSize::new(1, 1, 0));
-        assert!(layer.horizontal_sample_storage().is_null());
-        assert_eq!(layer.vertical_sample_storage().addr(), 0x40);
-        let map = d.new_rate_map(&rd).unwrap().unwrap();
-        let quiet = p.call_log().mark();
-        map.set_layer_count(2);
-        map.set_mutability(1);
-        let buffer = SizeAndAlign { size: 8, align: 4 };
-        map.set_parameter_buffer_size_and_align(buffer);
-        assert!(p.call_log().since(quiet).is_empty());
-        assert_eq!(RateMap::layer_count(&map), 2);
-        assert_eq!(map.mutability(), 1);
-        assert_eq!(map.parameter_buffer_size_and_align(), buffer);
-        let pipeline = d
-            .new_compute_pipeline_state_for_function(None)
-            .unwrap()
-            .unwrap();
-        pipeline.set_static_threadgroup_memory_length(0x20);
-        assert_eq!(pipeline.static_threadgroup_memory_length(), 0x20);
-        let icb = d
+        let icb = (p.device())
             .new_indirect_command_buffer(&super::icb::made_desc(1, 1), 4, 0)
             .unwrap()
             .unwrap();
-        icb.set_size(9);
-        assert_eq!(icb.size(), 9);
         // A compute command, which the Vulkan platform answers nil: made as the script answers.
         p.script()
             .always("indirectComputeCommandAtIndex:", Step::value(()));

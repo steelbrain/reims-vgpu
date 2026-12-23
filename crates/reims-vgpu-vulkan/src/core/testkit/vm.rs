@@ -327,17 +327,6 @@ impl FakeVm {
         self.state.lock().sync();
     }
 
-    /// Whether every page of `addr..addr+len` is mapped.
-    pub fn is_mapped(&self, addr: HostPtr, len: u64) -> bool {
-        let g = self.state.lock();
-        g.find(addr, len).is_some_and(|(i, off)| {
-            g.areas.get(i).is_some_and(|a| {
-                a.pages(off, len)
-                    .all(|p| a.mapped.get(p).copied().unwrap_or(false))
-            })
-        })
-    }
-
     /// Whether every page of `addr..addr+len` is mapped and writable.
     pub fn is_writable(&self, addr: HostPtr, len: u64) -> bool {
         let g = self.state.lock();
@@ -621,7 +610,6 @@ mod tests {
         let (vm, log, _) = vm();
         let a = vm.allocate_anywhere(100).unwrap();
         assert_eq!(a.addr() as u64 % PAGE_SIZE, 0);
-        assert!(vm.is_mapped(a, PAGE_SIZE));
         assert!(vm.is_writable(a, PAGE_SIZE));
         assert_eq!(vm.read(a, 4).unwrap(), vec![0; 4]);
         assert!(vm.write(a, &[1, 2]));
@@ -772,7 +760,6 @@ mod tests {
         let (vm, _, _) = vm();
         let a = vm.allocate_anywhere(0x4000).unwrap();
         assert_eq!(vm.deallocate(a, 0x4000), KernReturn::SUCCESS);
-        assert!(!vm.is_mapped(a, 1));
         assert!(vm.read(a, 1).is_none());
         assert_eq!(vm.deallocate(HostPtr::from_addr(8), 8), KernReturn::SUCCESS);
         assert!(!vm.write(HostPtr::from_addr(8), &[0]));

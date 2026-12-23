@@ -237,29 +237,6 @@ impl CallLog {
     pub fn clear(&self) {
         self.inner.lock().calls.clear();
     }
-
-    /// Whether `sels` occur in this order (not necessarily adjacent).
-    pub fn contains_in_order(&self, sels: &[&str]) -> bool {
-        let g = self.inner.lock();
-        let mut want = sels.iter().peekable();
-        for c in &g.calls {
-            if want.peek().is_some_and(|s| **s == c.sel) {
-                let _ = want.next();
-            }
-        }
-        want.peek().is_none()
-    }
-
-    /// The first call of `sel` at or after position `from` in the current log, with its index.
-    pub fn find_from(&self, from: usize, sel: &str) -> Option<(usize, Call)> {
-        let g = self.inner.lock();
-        g.calls
-            .iter()
-            .enumerate()
-            .skip(from)
-            .find(|(_, c)| c.sel == sel)
-            .map(|(i, c)| (i, c.clone()))
-    }
 }
 
 #[cfg(test)]
@@ -321,20 +298,6 @@ mod tests {
         assert_eq!(log.calls()[0].seq, 3);
         log.clear();
         assert_eq!(log.len(), 0);
-    }
-
-    /// In-order matching skips unrelated calls; find_from returns the index
-    #[test]
-    fn order_helpers() {
-        let log = CallLog::new();
-        for s in ["a", "x", "b", "y", "c"] {
-            log.push(ObjId(0), "k", s, vec![]);
-        }
-        assert!(log.contains_in_order(&["a", "b", "c"]));
-        assert!(!log.contains_in_order(&["b", "a"]));
-        assert!(log.contains_in_order(&[]));
-        assert_eq!(log.find_from(1, "b").map(|(i, _)| i), Some(2));
-        assert!(log.find_from(3, "b").is_none());
     }
 
     /// The argument constructors

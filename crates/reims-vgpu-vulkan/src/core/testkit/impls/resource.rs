@@ -1207,16 +1207,6 @@ impl Library<FakePlatform> for Fk<kind::Library> {
     }
 }
 
-impl Fk<kind::Texture> {
-    /// Makes `storageMode` answer `mode`: bits 4-7 of the resource options.
-    pub fn set_storage_mode(&self, mode: u64) {
-        self.with_model_mut(|m: &mut TextureModel| {
-            let options = m.desc.resource_options;
-            m.desc.resource_options = (options & !0xf0) | (mode.wrapping_shl(4) & 0xf0);
-        });
-    }
-}
-
 impl Fk<kind::Heap> {
     /// `f` of the heap's model; the default of `T` for a heap a test made with no model.
     fn heap<T: Default>(&self, f: impl FnOnce(&super::super::objects::HeapModel) -> T) -> T {
@@ -1256,11 +1246,4 @@ pub struct MeshLimits {
     pub mesh_width: u64,
     /// `maxTotalThreadgroupsPerMeshGrid`.
     pub grid: u64,
-}
-
-impl Fk<kind::ComputePipeline> {
-    /// Makes `staticThreadgroupMemoryLength` answer `length`.
-    pub fn set_static_threadgroup_memory_length(&self, length: u64) {
-        self.with_model_mut(|m: &mut PipelineModel| m.static_threadgroup_memory_length = length);
-    }
 }
