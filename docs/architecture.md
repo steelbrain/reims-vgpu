@@ -580,7 +580,7 @@ messages an adapter's firmware causes.
   join's answer. One the host has by itself is told only once macOS has asked to join it, which the
   kext has it do through the family (`takeLink`), with no password asked and none saved. A person's
   disconnect takes it out of the guest; the family's own leave does not, nor do up to three
-  that macOS makes within 30 s of a login.
+  that macOS makes within 30 s of a login or a wake.
 - **`RWL_REG_LINK`** says whether macOS has the link. QEMU keeps the wired card's link down only
   while it is 1, so a guest whose Wi-Fi does not start keeps its wired network.
 - **What it counts** is in the registry, on `ReimsWlanInterface`: states, counts and the last event
