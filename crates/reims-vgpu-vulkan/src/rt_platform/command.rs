@@ -60,7 +60,7 @@
 //!   named the call, the fault's lines follow
 //!   (`super::fault`): the driver's report of the fault (rt's `DeviceLoss::fault`, or that rt
 //!   read none, then rt's record of the last command buffers, read from the device), and each
-//!   address it names placed among the decoders' live objects and the blocks the host sees, with
+//!   address it names placed among the decoders' live objects, with
 //!   the nearest below and above where none holds it, and among the tables' objects' ranges
 //!   released before the loss. Two lines
 //!   follow, whether rt named the call or not: the command buffers committed and

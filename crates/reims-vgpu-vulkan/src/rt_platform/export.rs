@@ -339,14 +339,14 @@ mod tests {
     }
 
     /// An exported buffer of `length` bytes is kept by a lost device's walk by its block's number
-    /// and its offset in it, rt's, as rt's fault line names the block, with no range or block of
+    /// and its offset in it, rt's, as rt's fault line names the block, with no range of
     /// its own (`super::super::fault::buffer_parts`).
     fn kept_by_its_block(buffer: &RtObj<RtBuffer>, length: u64) {
         let made = buffer.made_rt().expect("made by rt");
         let block = (made.block().get(), made.offset());
         assert_eq!(buffer.exported_block(), Some(block));
         let parts = super::super::fault::buffer_parts(3, 7, false, buffer);
-        assert!(parts.object.is_none() && parts.block.is_none());
+        assert!(parts.object.is_none());
         let held = parts.exported.expect("kept by its block");
         assert_eq!(((held.block, held.offset), held.len), (block, length));
         assert_eq!((held.context, held.id, held.storage), (3, 7, 2));

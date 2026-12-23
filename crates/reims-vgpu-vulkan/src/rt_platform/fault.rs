@@ -14,16 +14,12 @@
 //! - **Each access** the report names: its kind, address and precision as rt prints them, the
 //!   bytes it names ([`fault_range`]: the address rounded down to its precision, a power of two,
 //!   and that many bytes on), and where it lies ([`place`], [`Placement::text`]): inside which
-//!   live objects and in which mapped blocks, each with the address's offset in it, and which of
-//!   them the bytes reach without the address. Where no live object holds the address, the line
-//!   names the nearest live object below it, with the bytes from that object's end to the
-//!   address, and the nearest above it, with the bytes from the address to that object's first
-//!   byte, or none ([`Nearest`]); and so of the mapped blocks, where none holds it. Of two at the
-//!   same distance, the shorter is named, a block of an allocation before the allocation. An
-//!   object is named by its kind, guest object id, context, storage mode, length and GPU address;
-//!   a block by what it is (rt's pool allocation, a known block, a heap's block or a buffer's
-//!   import, by rt's numbers), its storage mode, the kind of import it is, its length and its GPU
-//!   address. Then where the address lies in the history of released ranges ([`history`],
+//!   live objects, each with the address's offset in it, and which of them the bytes reach without
+//!   the address. Where none holds the address, the line names the nearest live object below it,
+//!   with the bytes from that object's end to the address, and the nearest above it, with the
+//!   bytes from the address to that object's first byte, or none ([`Nearest`]); of two at the same
+//!   distance, the shorter. An object is named by its kind, guest object id, context, storage
+//!   mode, length and GPU address. Then where the address lies in the history of released ranges ([`history`],
 //!   [`History::text`]): the latest released range the history keeps that held it, with the
 //!   address's offset in it, or, where none did, the nearest below and above, as of the live
 //!   objects; each named as at the loss, with when it was released, in seconds since 1970 on the
@@ -38,7 +34,7 @@
 //!   (`export block N`, rt's `BlockInfo::id`), surfaces' buffers and indirect command buffers'
 //!   preprocess regions), live or among the last it freed, and the nearest below and above. It
 //!   answers another question than the host's placement above, which places among the guest's
-//!   objects and the blocks the host sees: both are written. Of each exported block the line
+//!   objects: both are written. Of each exported block the line
 //!   names, the line then names the tables' live objects that lie in it ([`ExportedObject`]),
 //!   which the host's placement cannot place, each by its offset in the block, or says that none
 //!   does: an object no table stores, the host's own, is not among them. The line of an address
@@ -64,34 +60,19 @@
 //!   one relaxed store a commit and one a pipeline state's store, beside rt's record's own cost.
 //! - **What the placement saw**: the live objects of each kind, the decoders and contexts whose
 //!   tables were walked and those not walked, the live textures with no GPU range the platform
-//!   knows, the mapped blocks from each source, what the host does not see, and the released
-//!   ranges the history keeps of each kind, with how many it keeps at most and how many older ones
-//!   it dropped past that.
+//!   knows, and the released ranges the history keeps of each kind, with how many it keeps at most
+//!   and how many older ones it dropped past that.
 //!
-//! What the host sees at the loss:
-//!
-//! 1. The live objects of the decoders' tables whose GPU range is known, walked at the loss
-//!    ([`LiveObjects`], `reims_vgpu`'s `graphics::fault_walk`): buffers, heaps, textures over a
-//!    buffer, and the `Shared` buffers over two-copy `Managed` textures' CPU copies, each removed
-//!    entry kept for an open view among them. A deferred buffer rt has not made yet has no range,
-//!    nor has a buffer in an exported block of its own (`super::export`), whose address the
-//!    placement never asks of rt (`RtBuffer::fault_address`), nor a texture over such a buffer:
-//!    the walk keeps those by their exported block's number and their offset in it
-//!    (`RtBuffer::exported_block`), for rt's placement's lines (above).
-//!    A texture rt made as an image of its own, in a heap or not, has no GPU range the platform
-//!    knows: one in a heap lies in its heap's range; any other's memory is rt's alone.
-//! 2. The blocks still mapped that the host sees ([`MappedBlock`]): rt's pool allocations
-//!    ([`Allocations`]); the blocks the device knows (`super::buffer`'s `KnownBlocks`: the
-//!    guest's pool and `Private` blocks, the imports of a pages block's views, the copies of host
-//!    pages); the device's live dma-buf imports; and the blocks of the tables' live objects (a
-//!    heap's block, the import a buffer lies in).
-//!
-//! What the host does not see, so an access there reads as in no mapped block: rt's parameter
-//! ring, zero source and staging region, which rt allocates beside its pool; the images rt makes
-//! with memory of their own; exports and surfaces (D3D11 planes among them, on Windows), by their
-//! ranges, though the tables' objects in an exported block are kept by its number for rt's lines
-//! (above); and an import by the pages' pointer that no live object or known block lies in (one rt
-//! still holds for work in flight after its buffer went).
+//! What the host sees at the loss are the live objects of the decoders' tables whose GPU range is
+//! known, walked then ([`LiveObjects`], `reims_vgpu`'s `graphics::fault_walk`): buffers, heaps,
+//! textures over a buffer, and the `Shared` buffers over two-copy `Managed` textures' CPU copies,
+//! each removed entry kept for an open view among them. A deferred buffer rt has not made yet has
+//! no range, nor has a buffer in an exported block of its own (`super::export`), whose address the
+//! placement never asks of rt (`RtBuffer::fault_address`), nor a texture over such a buffer: the
+//! walk keeps those by their exported block's number and their offset in it
+//! (`RtBuffer::exported_block`), for rt's placement's lines (above). A texture rt made as an image
+//! of its own, in a heap or not, has no GPU range the platform knows: one in a heap lies in its
+//! heap's range; any other's memory is rt's alone.
 //!
 //! **The history of released ranges** ([`Releases`]): the device's last [`RELEASES_KEPT`]
 //! released ranges of the tables' objects, oldest first; a release past them drops the oldest,
@@ -107,7 +88,7 @@
 //! table stored, the host's own, is not recorded. rt frees an object's range once no work in
 //! flight holds it, so a range released just before the loss may still have been work in
 //! flight's. rt's own ranges, its pool's allocations and blocks, imports among them, are not in
-//! it.
+//! it: rt's placement names them, live and freed.
 //!
 //! A release costs a read of the wall clock and one push under the history's own lock, which is
 //! held for that alone. The loss's time is the wall clock's as the loss's line is written, by the
@@ -161,22 +142,18 @@
 //! through the at most [`IDS_KEPT`] names it keeps.
 //!
 //! **What is kept before the loss.** The tables are walked at the loss, with no record of them
-//! kept before it beside the history of their objects' releases. The rest is kept as it changes,
-//! one entry a range: rt's pool allocations' ranges, which [`Allocations`] keeps as rt's
-//! `BlockMappings` tells it of them (it maps nothing and refuses nothing, so rt's allocations and
-//! their mappings are as without it), and each import's range, beside the record of where it was
-//! imported (`super::diag`'s `imported`).
+//! kept before it beside the history of their objects' releases.
 //!
 //! **Bounded waits.** The lines are written on the thread that reads the first failed command
 //! buffer's error, rt's completion thread among them, which a lock's holder may be waiting for: a
-//! decoder's walk waits [`BOUND`] in all for its locks, the map of its contexts and their tables,
-//! and the device's known blocks [`BOUND`] for theirs. What was not had in time is named on the
+//! decoder's walk waits [`BOUND`] in all for its locks, the map of its contexts and their tables.
+//! What was not had in time is named on the
 //! line as not walked.
 //!
 //! Measured on an RTX 3090 (NVIDIA's driver, Linux, 2026-11-21): a loss's report had an empty
 //! description and no vendor records, and named one access, `READ_INVALID` at a precision of
 //! 0x1000, and one instruction pointer, `INSTRUCTION_POINTER_FAULT` at a precision of 0x10. The
-//! access lay in no live object and no mapped block the host saw.
+//! access lay in no live object.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -191,7 +168,7 @@ use crate::core::platform::resource::{GpuResource as _, Heap as _};
 use crate::core::sync::{Condvar, Mutex};
 
 use super::RtObj;
-use super::buffer::{KnownBlocks, RtBuffer};
+use super::buffer::RtBuffer;
 use super::diag::Point;
 use super::heap::RtHeap;
 use super::pipeline::RtComputePipeline;
@@ -199,7 +176,7 @@ use super::render_pipeline::RtRenderPipeline;
 use super::texture::RtTexture;
 
 /// How long the walk at the loss waits for the locks it takes (the module's docs, "Bounded
-/// waits"): a decoder's, in all, and the device's known blocks'.
+/// waits"): a decoder's, in all.
 pub const BOUND: Duration = Duration::from_millis(500);
 
 /// What a live object of the tables is.
@@ -258,35 +235,13 @@ pub struct ExportedObject {
     pub gone: bool,
 }
 
-/// A block the host sees still mapped at the loss.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MappedBlock {
-    /// What it is, as the line names it: "rt's pool allocation 12", "known block 345 of
-    /// allocation 12", "heap 0x10000000a's block 77 of allocation 12 (the heap at offset 0x0)".
-    pub what: String,
-    /// Its storage mode.
-    pub class: rt::MemoryClass,
-    /// The kind of import it is, `None` for none.
-    pub import: Option<&'static str>,
-    /// Its first byte's GPU address.
-    pub gpu_address: u64,
-    /// Its length in bytes.
-    pub len: u64,
-}
-
-/// A range of GPU addresses the placement knows: a live object's or a mapped block's.
+/// A range of GPU addresses the placement knows: a live object's, or a released one's.
 trait Ranged {
     /// Its first byte's GPU address and its length in bytes.
     fn span(&self) -> (u64, u64);
 }
 
 impl Ranged for LiveObject {
-    fn span(&self) -> (u64, u64) {
-        (self.gpu_address, self.len)
-    }
-}
-
-impl Ranged for MappedBlock {
     fn span(&self) -> (u64, u64) {
         (self.gpu_address, self.len)
     }
@@ -370,12 +325,6 @@ pub struct Placement<'a> {
     pub near_objects: Vec<&'a LiveObject>,
     /// The nearest live objects below and above its address, where none holds it.
     pub nearest_objects: Option<Nearest<'a, LiveObject>>,
-    /// The mapped blocks that hold its address, each with the address's offset in it.
-    pub blocks: Vec<(&'a MappedBlock, u64)>,
-    /// The mapped blocks its bytes reach that do not hold its address.
-    pub near_blocks: Vec<&'a MappedBlock>,
-    /// The nearest mapped blocks below and above its address, where none holds it.
-    pub nearest_blocks: Option<Nearest<'a, MappedBlock>>,
 }
 
 /// Whether `[start, start + len)` holds `address`: the offset in it where it does.
@@ -389,39 +338,22 @@ fn overlaps(start: u64, len: u64, (from, to): (u64, u64)) -> bool {
     start < to && from < start.saturating_add(len)
 }
 
-/// Of `ranges`, those that hold `address`, each with the address's offset in it, and those the
-/// bytes `range` reach that do not hold it.
-fn holding<T: Ranged>(ranges: &[T], address: u64, range: (u64, u64)) -> (Vec<(&T, u64)>, Vec<&T>) {
-    let (mut holds, mut reach) = (Vec::new(), Vec::new());
-    for item in ranges {
-        let (start, len) = item.span();
-        match offset_in(start, len, address) {
-            Some(offset) => holds.push((item, offset)),
-            None if overlaps(start, len, range) => reach.push(item),
+/// Where the access at `address`, of precision `precision`, lies among `objects`.
+pub fn place(address: u64, precision: u64, objects: &[LiveObject]) -> Placement<'_> {
+    let range = fault_range(address, precision);
+    let (mut held, mut near_objects) = (Vec::new(), Vec::new());
+    for object in objects {
+        match offset_in(object.gpu_address, object.len, address) {
+            Some(offset) => held.push((object, offset)),
+            None if overlaps(object.gpu_address, object.len, range) => near_objects.push(object),
             None => {}
         }
     }
-    (holds, reach)
-}
-
-/// Where the access at `address`, of precision `precision`, lies among `objects` and `blocks`.
-pub fn place<'a>(
-    address: u64,
-    precision: u64,
-    objects: &'a [LiveObject],
-    blocks: &'a [MappedBlock],
-) -> Placement<'a> {
-    let range = fault_range(address, precision);
-    let (held_objects, near_objects) = holding(objects, address, range);
-    let (held_blocks, near_blocks) = holding(blocks, address, range);
     Placement {
         range,
-        nearest_objects: held_objects.is_empty().then(|| nearest(objects, address)),
-        objects: held_objects,
+        nearest_objects: held.is_empty().then(|| nearest(objects, address)),
+        objects: held,
         near_objects,
-        nearest_blocks: held_blocks.is_empty().then(|| nearest(blocks, address)),
-        blocks: held_blocks,
-        near_blocks,
     }
 }
 
@@ -514,19 +446,6 @@ fn exports_text(blocks: &[u64], exported: &[ExportedObject]) -> String {
         text.push_str(&format!("; export block {block} holds {held}"));
     }
     text
-}
-
-/// A block as the line names it.
-fn block_text(block: &MappedBlock) -> String {
-    let class = match block.class {
-        rt::MemoryClass::Private => "Private",
-        rt::MemoryClass::Shared => "Shared",
-    };
-    let import = block.import.unwrap_or("not an import");
-    format!(
-        "{} ({class}, {import}, length {:#x}, at {:#x})",
-        block.what, block.len, block.gpu_address
-    )
 }
 
 /// The wall clock now, in nanoseconds since 1970: a release's time and a commit's, and the
@@ -1773,7 +1692,7 @@ impl Flights {
 impl Placement<'_> {
     /// The placement as the line says it: inside which live objects, each with the address's
     /// offset in it, or in none and the nearest below and above, then those the access's bytes
-    /// reach beside; then the same of the mapped blocks.
+    /// reach beside.
     pub fn text(&self) -> String {
         let mut objects = Vec::new();
         for (object, offset) in &self.objects {
@@ -1787,20 +1706,7 @@ impl Placement<'_> {
             let object = object_text(object);
             objects.push(format!("its bytes reach {object} (not its address)"));
         }
-        let mut blocks = Vec::new();
-        for (block, offset) in &self.blocks {
-            let block = block_text(block);
-            blocks.push(format!("in mapped block {block} at offset {offset:#x}"));
-        }
-        if let Some(nearest) = &self.nearest_blocks {
-            let nearest = nearest.text(block_text);
-            blocks.push(format!("in no mapped block we know ({nearest})"));
-        }
-        for block in &self.near_blocks {
-            let block = format!("mapped block {}", block_text(block));
-            blocks.push(format!("its bytes reach {block} (not its address)"));
-        }
-        format!("{}, {}", objects.join("; "), blocks.join("; "))
+        objects.join("; ")
     }
 }
 
@@ -1811,8 +1717,6 @@ pub struct Walked {
     pub objects: Vec<LiveObject>,
     /// The live objects that lie in an exported block, whose GPU range the walk never asks.
     pub exported: Vec<ExportedObject>,
-    /// The blocks of live objects: a heap's block, the import a buffer lies in.
-    pub blocks: Vec<MappedBlock>,
     /// How many contexts' tables were walked.
     pub contexts: usize,
     /// The contexts whose table's lock was not had in time ([`BOUND`]).
@@ -1830,9 +1734,6 @@ pub struct Parts {
     pub object: Option<LiveObject>,
     /// The object, where it lies in an exported block instead.
     pub exported: Option<ExportedObject>,
-    /// Its block, where it is one the host sees no other way: a heap's, or the import a buffer
-    /// lies in.
-    pub block: Option<MappedBlock>,
 }
 
 impl Walked {
@@ -1844,7 +1745,6 @@ impl Walked {
             (None, _) => {}
         }
         self.exported.extend(parts.exported);
-        self.blocks.extend(parts.block);
     }
 }
 
@@ -1857,23 +1757,9 @@ pub trait LiveObjects: Send + Sync {
     fn live(&self) -> bool;
 }
 
-/// The kind of import block `id` is: a live dma-buf import of the device's, a copy of host pages
-/// (a `Shared` block of rt's pool), an import of the pages by their pointer; `None` where it is
-/// none (`super::diag`'s record of the imports).
-fn import_kind(known: &KnownBlocks, id: rt::BlockId) -> Option<&'static str> {
-    if known.is_dma_buf(id) {
-        return Some("a dma-buf import of host pages");
-    }
-    match super::diag::import_range(id)?.copy {
-        true => Some("a copy of host pages, a Shared block of rt's pool"),
-        false => Some("an import of host pages by their pointer"),
-    }
-}
-
-/// What a live buffer of the tables adds: its range, and the import it lies in where it lies in
-/// one (its block, which the host sees no other way); or, for one in an exported block of its
-/// own, the block's number and its offset in it ([`ExportedObject`]). A deferred buffer rt has
-/// not made yet adds nothing.
+/// What a live buffer of the tables adds: its range, or, for one in an exported block of its own,
+/// the block's number and its offset in it ([`ExportedObject`]). A deferred buffer rt has not made
+/// yet adds nothing.
 pub fn buffer_parts(context: u32, id: u64, gone: bool, buffer: &RtObj<RtBuffer>) -> Parts {
     let exported = (buffer.exported_block()).map(|(block, offset)| ExportedObject {
         block,
@@ -1889,7 +1775,6 @@ pub fn buffer_parts(context: u32, id: u64, gone: bool, buffer: &RtObj<RtBuffer>)
         return Parts {
             object: None,
             exported,
-            block: None,
         };
     };
     let object = LiveObject {
@@ -1901,17 +1786,9 @@ pub fn buffer_parts(context: u32, id: u64, gone: bool, buffer: &RtObj<RtBuffer>)
         len: made.length(),
         gone,
     };
-    let block = super::diag::import_range(made.block()).map(|import| MappedBlock {
-        what: format!("buffer {id:#x}'s block {}", made.block().get()),
-        class: import.class,
-        import: import_kind(buffer.device_known(), made.block()),
-        gpu_address: import.gpu_address,
-        len: import.len,
-    });
     Parts {
         object: Some(object),
         exported: None,
-        block,
     }
 }
 
@@ -1964,13 +1841,11 @@ pub fn texture_parts(context: u32, id: u64, gone: bool, texture: &RtObj<RtTextur
             gone,
         }),
         exported,
-        block: None,
     }
 }
 
-/// What a live heap of the tables adds: its range, and its block.
+/// What a live heap of the tables adds: its range.
 pub fn heap_parts(context: u32, id: u64, gone: bool, heap: &RtObj<RtHeap>) -> Parts {
-    let (block, block_address, offset, size) = heap.fault_span();
     Parts {
         object: Some(LiveObject {
             context,
@@ -1978,33 +1853,19 @@ pub fn heap_parts(context: u32, id: u64, gone: bool, heap: &RtObj<RtHeap>) -> Pa
             kind: ObjectKind::Heap,
             storage: heap.storage_mode(),
             gpu_address: heap.gpu_address(),
-            len: size,
+            len: heap.size(),
             gone,
         }),
         exported: None,
-        block: Some(MappedBlock {
-            what: format!(
-                "heap {id:#x}'s block {} of allocation {} (the heap at offset {offset:#x})",
-                block.id.get(),
-                block.allocation.get()
-            ),
-            class: block.class,
-            import: import_kind(heap.device_known(), block.id),
-            gpu_address: block_address,
-            len: block.len,
-        }),
     }
 }
 
-/// rt's pool allocations still mapped, by number: their storage mode, first byte's GPU address
-/// and length. As rt's `BlockMappings`, the device's (`DeviceOptions::block_mappings`), it maps
-/// nothing and refuses nothing: it notes each allocation rt makes, which rt tells it of before it
-/// hands out a block of it, counting it on the thread rt made it on
-/// (`super::buffer`'s `pool_allocation_made_here`) and noting when its make began and ended, its
-/// length, storage mode and thread (`super::overlap::pool_made`), and forgets each, which rt tells
-/// it of before it frees it.
-#[derive(Default)]
-pub struct Allocations(Mutex<BTreeMap<u64, (rt::MemoryClass, u64, u64)>>);
+/// The device's `BlockMappings` (`DeviceOptions::block_mappings`), which maps nothing and refuses
+/// nothing: rt tells it of each allocation of its pool before it hands out a block of it, and it
+/// counts the allocation on the thread rt made it on (`super::buffer`'s
+/// `pool_allocation_made_here`) and notes when its make began and ended, its length, storage mode
+/// and thread (`super::overlap::pool_made`).
+pub struct Allocations;
 
 impl rt::BlockMappings for Allocations {
     fn map(&self, allocation: &rt::AllocationInfo) -> bool {
@@ -2015,30 +1876,22 @@ impl rt::BlockMappings for Allocations {
             allocation.len,
             allocation.class,
         );
-        let at = (allocation.class, allocation.gpu_address, allocation.len);
-        self.0.lock().insert(allocation.id.get(), at);
         true
     }
 
-    fn unmap(&self, allocation: rt::AllocationId) {
-        self.0.lock().remove(&allocation.get());
-    }
+    fn unmap(&self, _allocation: rt::AllocationId) {}
 }
 
 /// A read of rt's record of a device's last command buffers ([`Recent`]), as the device has it
 /// when called (rt's `Device::recent_command_buffers`).
 type ReadRecent = Arc<dyn Fn() -> Vec<Recent> + Send + Sync>;
 
-/// A device's watch for its loss's fault: rt's pool allocations, the blocks the device knows, its
-/// history of released ranges, the decoders' tables to walk at the loss, and the read of rt's
-/// record of the last command buffers where rt read no report. A handle: its clones are the same
+/// A device's watch for its loss's fault: its history of released ranges, the decoders' tables to
+/// walk at the loss, and the read of rt's record of the last command buffers where rt read no
+/// report. A handle: its clones are the same
 /// watch.
 #[derive(Clone, Default)]
 pub struct FaultWatch {
-    /// rt's pool allocations still mapped.
-    allocations: Arc<Allocations>,
-    /// The device's known blocks, its set's handle.
-    known: KnownBlocks,
     /// The device's history of released ranges.
     releases: Releases,
     /// The decoders' tables.
@@ -2073,18 +1926,11 @@ fn rt_place_line(
 }
 
 impl FaultWatch {
-    /// A watch over `allocations`, the device's `BlockMappings`, and its known blocks `known`,
-    /// whose lines, where rt read no report, name rt's record of the device's last command
+    /// A watch whose lines, where rt read no report, name rt's record of the device's last command
     /// buffers as `recent` reads it (rt's `Device::recent_command_buffers`), called only then,
     /// once a loss's lines are written.
-    pub fn new(
-        allocations: Arc<Allocations>,
-        known: KnownBlocks,
-        recent: impl Fn() -> Vec<Recent> + Send + Sync + 'static,
-    ) -> FaultWatch {
+    pub fn new(recent: impl Fn() -> Vec<Recent> + Send + Sync + 'static) -> FaultWatch {
         FaultWatch {
-            allocations,
-            known,
             releases: Releases::default(),
             tables: Arc::default(),
             recent: Some(Arc::new(recent)),
@@ -2138,9 +1984,9 @@ impl FaultWatch {
             fault.instructions.len()
         )];
         let (released, dropped) = self.releases.kept();
-        let (objects, exported, blocks, seen) = self.seen();
+        let (objects, exported, seen) = self.seen();
         let placed = |at: &rt::FaultAddress| {
-            let placement = place(at.address, at.precision, &objects, &blocks);
+            let placement = place(at.address, at.precision, &objects);
             let (start, end) = placement.range;
             let text = placement.text();
             let history = history(at.address, &released).text(loss);
@@ -2170,81 +2016,24 @@ impl FaultWatch {
         lines
     }
 
-    /// What the host sees now: the live objects of the tables' walk, every mapped block it sees,
-    /// and what it saw and did not, as the line says it.
-    fn seen(
-        &self,
-    ) -> (
-        Vec<LiveObject>,
-        Vec<ExportedObject>,
-        Vec<MappedBlock>,
-        String,
-    ) {
+    /// What the host sees now: the live objects of the tables' walk, and what it saw and did not,
+    /// as the line says it.
+    fn seen(&self) -> (Vec<LiveObject>, Vec<ExportedObject>, String) {
         let tables = (self.tables.lock().iter())
             .filter(|t| t.live())
             .cloned()
             .collect::<Vec<_>>();
-        let (mut objects, mut exported, mut of_objects) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut objects, mut exported) = (Vec::new(), Vec::new());
         let (mut contexts, mut unwalked, mut busy, mut unranged) = (0, Vec::new(), 0, 0);
         for table in &tables {
             let mut walked = table.walk();
             objects.append(&mut walked.objects);
             exported.append(&mut walked.exported);
-            of_objects.append(&mut walked.blocks);
             contexts += walked.contexts;
             unwalked.append(&mut walked.unwalked);
             busy += usize::from(walked.contexts_busy);
             unranged += walked.unranged_textures;
         }
-        let mut blocks = Vec::new();
-        let pool = self.allocations.0.lock().clone();
-        for (&id, &(class, gpu_address, len)) in &pool {
-            blocks.push(MappedBlock {
-                what: format!("rt's pool allocation {id}"),
-                class,
-                import: None,
-                gpu_address,
-                len,
-            });
-        }
-        let mut ids = BTreeSet::new();
-        let known = self.known.fault_blocks(BOUND);
-        let known_text = match &known {
-            Some(known) => format!("{} known blocks", known.len()),
-            None => "no known blocks (their lock was not had in time)".to_owned(),
-        };
-        for (gpu_address, info) in known.unwrap_or_default() {
-            ids.insert(info.id);
-            blocks.push(MappedBlock {
-                what: format!(
-                    "known block {} of allocation {}",
-                    info.id.get(),
-                    info.allocation.get()
-                ),
-                class: info.class,
-                import: import_kind(&self.known, info.id),
-                gpu_address,
-                len: info.len,
-            });
-        }
-        let mut dma_bufs = 0;
-        for id in self.known.live_dma_bufs() {
-            let Some(import) = super::diag::import_range(id) else {
-                continue;
-            };
-            if ids.insert(id) {
-                dma_bufs += 1;
-                blocks.push(MappedBlock {
-                    what: format!("dma-buf import block {}", id.get()),
-                    class: import.class,
-                    import: Some("a dma-buf import of host pages"),
-                    gpu_address: import.gpu_address,
-                    len: import.len,
-                });
-            }
-        }
-        let of_objects_count = of_objects.len();
-        blocks.append(&mut of_objects);
         let count = |kind| (objects.iter()).filter(|o| o.kind == kind).count();
         let mut not_walked = String::new();
         if busy > 0 {
@@ -2264,12 +2053,7 @@ impl FaultWatch {
              contexts' tables, walked at the loss{not_walked}, beside {} live objects in an \
              exported block, which rt's lines name by its number, and {unranged} live textures \
              with no GPU range the platform knows (images of rt's own: one in a heap lies in its \
-             heap's range); and among {} mapped blocks the host sees: {} of rt's pool \
-             allocations, {known_text}, {dma_bufs} more live dma-buf imports, {of_objects_count} \
-             blocks of live objects (heaps' blocks, buffers' imports). Not seen: rt's parameter \
-             ring, zero source and staging region, images rt makes with memory of their own, \
-             exports and surfaces, and an import by the pages' pointer that no live object or \
-             known block lies in",
+             heap's range)",
             objects.len(),
             count(ObjectKind::Buffer),
             count(ObjectKind::Texture),
@@ -2278,10 +2062,8 @@ impl FaultWatch {
             tables.len(),
             contexts,
             exported.len(),
-            blocks.len(),
-            pool.len(),
         );
-        (objects, exported, blocks, seen)
+        (objects, exported, seen)
     }
 }
 
@@ -2348,22 +2130,11 @@ mod tests {
         assert_eq!(exports_text(&[], &held), "");
     }
 
-    fn block(what: &str, gpu_address: u64, len: u64, import: Option<&'static str>) -> MappedBlock {
-        MappedBlock {
-            what: what.to_owned(),
-            class: rt::MemoryClass::Shared,
-            import,
-            gpu_address,
-            len,
-        }
-    }
-
     /// An access is rounded down to its precision; one inside a live buffer names it, its
-    /// storage mode, length and the address's offset in it, and the mapped blocks that hold it;
-    /// one whose bytes reach an object or block without its address says so; one in neither says
-    /// it is in no live object and no mapped block we know.
+    /// storage mode, length and the address's offset in it; one whose bytes reach an object
+    /// without its address says so; one in none says it is in no live object.
     #[test]
-    fn a_fault_s_access_is_placed_among_live_objects_and_mapped_blocks() {
+    fn a_fault_s_access_is_placed_among_live_objects() {
         assert_eq!(
             fault_range(0xdef63a3123, 0x1000),
             (0xdef63a3000, 0xdef63a4000)
@@ -2379,75 +2150,49 @@ mod tests {
                 ..buffer(0, 0x10_1000, 0x1000)
             },
         ];
-        let blocks = [
-            block("rt's pool allocation 7", 0x10_0000, 0x100_0000, None),
-            block(
-                "known block 9 of allocation 12",
-                0x200_0000,
-                0x1_0000,
-                Some("an import"),
-            ),
-        ];
-        // Inside the buffer and the pool allocation.
-        let inside = place(0x10_0123, 0x10, &objects, &blocks);
+        let inside = place(0x10_0123, 0x10, &objects);
         assert_eq!(inside.range, (0x10_0120, 0x10_0130));
         assert_eq!(inside.objects, [(&objects[0], 0x123)]);
-        assert!(inside.near_objects.is_empty() && inside.near_blocks.is_empty());
-        assert_eq!(inside.blocks, [(&blocks[0], 0x123)]);
+        assert!(inside.near_objects.is_empty() && inside.nearest_objects.is_none());
         assert_eq!(
-            (inside.nearest_objects, inside.nearest_blocks),
-            (None, None)
-        );
-        assert_eq!(
-            place(0x10_0123, 0x10, &objects, &blocks).text(),
+            inside.text(),
             "inside buffer 0x100000001 of context 3 (Private, length 0x400, at 0x100000) at offset \
-             0x123, in mapped block rt's pool allocation 7 (Shared, not an import, length \
-             0x1000000, at 0x100000) at offset 0x123"
+             0x123"
         );
         // Past the buffer's end, in the page that holds it and the removed heap.
-        let past = place(0x10_0800, 0x1000, &objects, &blocks);
+        let past = place(0x10_0800, 0x1000, &objects);
         assert_eq!(past.range, (0x10_0000, 0x10_1000));
         assert!(past.objects.is_empty());
         assert_eq!(past.near_objects, [&objects[0]]);
-        assert_eq!(past.blocks, [(&blocks[0], 0x800)]);
         assert!(past.text().ends_with(
             "; its bytes reach buffer 0x100000001 of context 3 (Private, length 0x400, at \
-             0x100000) (not its address), in mapped block rt's pool allocation 7 (Shared, not an \
-             import, length 0x1000000, at 0x100000) at offset 0x800"
+             0x100000) (not its address)"
         ));
-        let heap = place(0x10_1ff0, 0x10, &objects, &blocks);
+        let heap = place(0x10_1ff0, 0x10, &objects);
         assert_eq!(heap.objects, [(&objects[1], 0xff0)]);
-        assert!(heap.text().starts_with(
+        assert_eq!(
+            heap.text(),
             "inside heap 0x100000002 of context 3 (Shared, length 0x1000, at 0x101000, removed \
-             and kept for an open view) at offset 0xff0, in mapped block"
-        ));
-        // In the import alone.
-        let import = place(0x200_8000, 0x1000, &objects, &blocks);
-        assert_eq!(import.blocks, [(&blocks[1], 0x8000)]);
-        assert!(import.text().ends_with(
-            ", in mapped block known block 9 of allocation 12 (Shared, an import, length \
-             0x10000, at 0x2000000) at offset 0x8000"
-        ));
-        // In neither: a freed allocation's address.
-        let nowhere = place(0xdef63a3000, 0x1000, &objects, &blocks);
-        assert!(nowhere.objects.is_empty() && nowhere.blocks.is_empty());
-        assert!(nowhere.near_objects.is_empty() && nowhere.near_blocks.is_empty());
-        assert!(nowhere.nearest_objects.is_some() && nowhere.nearest_blocks.is_some());
-        // The address just before a block: its bytes end at the block's first byte, which they
-        // do not hold; at a coarser precision they reach both blocks, the address in neither.
-        let before = place(0x1ff_fff0, 0x100, &objects, &blocks);
-        assert_eq!(before.range, (0x1ff_ff00, 0x200_0000));
-        assert!(before.blocks.is_empty() && before.near_blocks.is_empty());
-        let reaching = place(0x1ff_fff0, 0x400_0000, &objects, &blocks);
+             and kept for an open view) at offset 0xff0"
+        );
+        // In none: a freed allocation's address.
+        let nowhere = place(0xdef63a3000, 0x1000, &objects);
+        assert!(nowhere.objects.is_empty() && nowhere.near_objects.is_empty());
+        assert!(nowhere.nearest_objects.is_some());
+        // The address just before a buffer: its bytes end at the buffer's first byte, which they
+        // do not hold; at a coarser precision they reach both objects, the address in neither.
+        let before = place(0xf_fff0, 0x100, &objects);
+        assert_eq!(before.range, (0xf_ff00, 0x10_0000));
+        assert!(before.objects.is_empty() && before.near_objects.is_empty());
+        let reaching = place(0xf_fff0, 0x400_0000, &objects);
         assert_eq!(reaching.range, (0, 0x400_0000));
-        assert!(reaching.blocks.is_empty());
-        assert_eq!(reaching.near_blocks, [&blocks[0], &blocks[1]]);
-        assert!(reaching.text().contains("its bytes reach mapped block"));
+        assert!(reaching.objects.is_empty());
+        assert_eq!(reaching.near_objects, [&objects[0], &objects[1]]);
     }
 
     /// An access in no live object names the nearest below the address, with the bytes from its
     /// end to the address, and the nearest above, with the bytes from the address to its first
-    /// byte, or none; so of the mapped blocks; of two at the same distance, the shorter.
+    /// byte, or none; of two at the same distance, the shorter, then the first.
     #[test]
     fn an_access_in_no_range_names_the_nearest_below_and_above() {
         let objects = [
@@ -2455,70 +2200,36 @@ mod tests {
             buffer(0x1_0000_0002, 0x30_0000, 0x1000),
             buffer(0x1_0000_0003, 0x50_0000, 0x10),
         ];
-        let blocks = [
-            block("rt's pool allocation 7", 0x10_0000, 0x10_0000, None),
-            block("known block 9 of allocation 7", 0x10_0000, 0x10_0000, None),
-            block("rt's pool allocation 8", 0x40_0000, 0x100_0000, None),
-        ];
-        // Between the first two buffers, past the first allocation's end, below the second.
-        let between = place(0x20_0400, 0x1000, &objects, &blocks);
-        let objects_near = between.nearest_objects.as_ref().unwrap();
-        assert_eq!(
-            objects_near.below,
-            Some((&objects[0], 0x20_0400 - 0x10_0400))
-        );
-        assert_eq!(
-            objects_near.above,
-            Some((&objects[1], 0x30_0000 - 0x20_0400))
-        );
-        let blocks_near = between.nearest_blocks.as_ref().unwrap();
-        // The known block spans its whole allocation: of the two, the first.
-        assert_eq!(blocks_near.below, Some((&blocks[0], 0x400)));
-        assert_eq!(blocks_near.above, Some((&blocks[2], 0x40_0000 - 0x20_0400)));
+        let between = place(0x20_0400, 0x1000, &objects);
+        let near = between.nearest_objects.as_ref().unwrap();
+        assert_eq!(near.below, Some((&objects[0], 0x20_0400 - 0x10_0400)));
+        assert_eq!(near.above, Some((&objects[1], 0x30_0000 - 0x20_0400)));
         assert_eq!(
             between.text(),
             "in no live object (nearest below: buffer 0x100000001 of context 3 (Private, length \
              0x400, at 0x100000), the address 0x100000 bytes past its end; nearest above: buffer \
              0x100000002 of context 3 (Private, length 0x1000, at 0x300000), its first byte \
-             0xffc00 bytes past the address), in no mapped block we know (nearest below: rt's \
-             pool allocation 7 (Shared, not an import, length 0x100000, at 0x100000), the \
-             address 0x400 bytes past its end; nearest above: rt's pool allocation 8 (Shared, not \
-             an import, length 0x1000000, at 0x400000), its first byte 0x1ffc00 bytes past the \
-             address)"
+             0xffc00 bytes past the address)"
         );
-        // A block shorter than another that ends at the same byte is named first.
-        let shorter = [
-            block("rt's pool allocation 7", 0x10_0000, 0x10_0000, None),
-            block("known block 9 of allocation 7", 0x18_0000, 0x8_0000, None),
+        // Of ranges that end at the same byte the shorter is named, and of equal ones the first.
+        let ends_alike = [
+            buffer(0x1_0000_0001, 0x10_0000, 0x10_0000),
+            buffer(0x1_0000_0002, 0x18_0000, 0x8_0000),
+            buffer(0x1_0000_0003, 0x18_0000, 0x8_0000),
         ];
-        let after = place(0x20_0000, 0x10, &objects, &shorter);
-        let near = after.nearest_blocks.unwrap();
-        assert_eq!(near.below, Some((&shorter[1], 0)));
-        assert_eq!(near.above, None);
-        // Inside a buffer and above every block: the blocks' nearest alone.
-        let inside = place(0x50_0008, 0x10, &objects, &blocks[..2]);
-        assert_eq!(inside.nearest_objects, None);
-        let near = inside.nearest_blocks.unwrap();
-        assert_eq!(near.below, Some((&blocks[0], 0x30_0008)));
-        assert_eq!(near.above, None);
+        let after = place(0x20_0000, 0x10, &ends_alike);
+        let near = after.nearest_objects.unwrap();
+        assert_eq!((near.below, near.above), (Some((&ends_alike[1], 0)), None));
         // Below every range, and in an empty set.
-        let low = place(0x1000, 0x1000, &objects, &[]);
+        let low = place(0x1000, 0x1000, &objects);
         let near = low.nearest_objects.as_ref().unwrap();
         assert_eq!(
             (near.below, near.above),
             (None, Some((&objects[0], 0xf_f000)))
         );
         assert_eq!(
-            low.nearest_blocks,
-            Some(Nearest {
-                below: None,
-                above: None
-            })
-        );
-        assert!(
-            low.text().ends_with(
-                ", in no mapped block we know (nearest below: none; nearest above: none)"
-            )
+            place(0x1000, 0x1000, &[]).text(),
+            "in no live object (nearest below: none; nearest above: none)"
         );
     }
 
@@ -2526,7 +2237,6 @@ mod tests {
     struct Tables {
         objects: Vec<LiveObject>,
         exported: Vec<ExportedObject>,
-        blocks: Vec<MappedBlock>,
         unwalked: Vec<u32>,
         live: bool,
     }
@@ -2544,7 +2254,6 @@ mod tests {
                     Parts {
                         object: Some(object.clone()),
                         exported: None,
-                        block: None,
                     },
                     texture,
                 );
@@ -2555,7 +2264,6 @@ mod tests {
                     Parts {
                         object: None,
                         exported: Some(object.clone()),
-                        block: None,
                     },
                     texture,
                 );
@@ -2564,11 +2272,9 @@ mod tests {
                 Parts {
                     object: None,
                     exported: None,
-                    block: None,
                 },
                 true,
             );
-            walked.blocks.extend(self.blocks.iter().cloned());
             walked
         }
 
@@ -2579,27 +2285,22 @@ mod tests {
 
     /// A lost device's fault lines name the driver's report, place each instruction pointer with
     /// the note that the host sees no shader code, place each access among the tables' live
-    /// objects and the blocks the host sees, and say what the placement saw; a decoder that went
+    /// objects, and say what the placement saw; a decoder that went
     /// is not walked, and the watch does not read rt's record of the last command buffers from
     /// the device, which the report carries.
     #[test]
     fn a_lost_device_s_lines_name_the_driver_s_fault_and_place_it() {
-        let allocations = Arc::new(Allocations::default());
-        let private = (rt::MemoryClass::Private, 0x52_0000_0000, 0x100_0000);
-        let shared = (rt::MemoryClass::Shared, 0x53_0000_0000, 0x100_0000);
-        allocations.0.lock().extend([(7, private), (8, shared)]);
         let reads = Arc::new(AtomicU32::new(0));
         let read = Arc::clone(&reads);
         let recent = move || {
             read.fetch_add(1, Ordering::Relaxed);
             Vec::new()
         };
-        let watch = FaultWatch::new(Arc::clone(&allocations), KnownBlocks::default(), recent);
+        let watch = FaultWatch::new(recent);
         let in_export = exported(12, ObjectKind::Texture, 0x1_0000_0004, 0x100, 0x800);
         watch.watch(Arc::new(Tables {
             objects: vec![buffer(0x9, 0x1000, 0x1000)],
             exported: Vec::new(),
-            blocks: Vec::new(),
             unwalked: Vec::new(),
             live: false,
         }));
@@ -2612,12 +2313,6 @@ mod tests {
                 },
             ],
             exported: vec![in_export],
-            blocks: vec![block(
-                "buffer 0x100000003's block 44",
-                0x60_0000_0000,
-                0x1_0000,
-                Some("an import of host pages by their pointer"),
-            )],
             unwalked: vec![5],
             live: true,
         }));
@@ -2656,10 +2351,7 @@ mod tests {
                 "{head}instruction INSTRUCTION_POINTER_FAULT 0xdefe1fbef0 precision 0x10, the \
                  bytes [0xdefe1fbef0, 0xdefe1fbf00): in no live object (nearest below: buffer \
                  0x100000001 of context 3 (Private, length 0x1000, at 0x5200000000), the address \
-                 0x8cfe1faef0 bytes past its end; nearest above: none), in no mapped block we \
-                 know (nearest below: buffer 0x100000003's block 44 (Shared, an import of host \
-                 pages by their pointer, length 0x10000, at 0x6000000000), the address \
-                 0x7efe1ebef0 bytes past its end; nearest above: none); {NONE_RELEASED}; \
+                 0x8cfe1faef0 bytes past its end; nearest above: none); {NONE_RELEASED}; \
                  {NO_CODE_SEEN}\n"
             )
         );
@@ -2669,9 +2361,7 @@ mod tests {
                 "{head}access READ_INVALID 0x5200000810 precision 0x10, the bytes [0x5200000810, \
                  0x5200000820): inside buffer 0x100000001 of context 3 (Private, length 0x1000, \
                  at 0x5200000000) at offset 0x810; inside texture 0x100000002 of context 3 \
-                 (Private, length 0x400, at 0x5200000800) at offset 0x10, in mapped block rt's \
-                 pool allocation 7 (Private, not an import, length 0x1000000, at 0x5200000000) at \
-                 offset 0x810; {NONE_RELEASED}\n"
+                 (Private, length 0x400, at 0x5200000800) at offset 0x10; {NONE_RELEASED}\n"
             )
         );
         assert_eq!(
@@ -2680,12 +2370,7 @@ mod tests {
                 "{head}access WRITE_INVALID 0x521af00000 precision 0x1000, the bytes \
                  [0x521af00000, 0x521af01000): in no live object (nearest below: buffer \
                  0x100000001 of context 3 (Private, length 0x1000, at 0x5200000000), the address \
-                 0x1aeff000 bytes past its end; nearest above: none), in no mapped block we know \
-                 (nearest below: rt's pool allocation 7 (Private, not an import, length \
-                 0x1000000, at 0x5200000000), the address 0x19f00000 bytes past its end; nearest \
-                 above: rt's pool allocation 8 (Shared, not an import, length 0x1000000, at \
-                 0x5300000000), its first byte 0xe5100000 bytes past the address); \
-                 {NONE_RELEASED}\n"
+                 0x1aeff000 bytes past its end; nearest above: none); {NONE_RELEASED}\n"
             )
         );
         assert_eq!(
@@ -2696,24 +2381,11 @@ mod tests {
                  contexts' tables, walked at the loss; the tables of contexts [5] were not had in \
                  time and not walked, beside 1 live objects in an exported block, which rt's lines \
                  name by its number, and 1 live textures with no GPU range the platform knows \
-                 (images of rt's own: one in a heap lies in its heap's range); and among 3 mapped \
-                 blocks the host sees: 2 of rt's pool allocations, 0 known blocks, 0 more live \
-                 dma-buf imports, 1 blocks of live objects (heaps' blocks, buffers' imports). Not \
-                 seen: rt's parameter ring, zero source and staging region, images rt makes with \
-                 memory of their own, exports and surfaces, and an import by the pages' pointer \
-                 that no live object or known block lies in. The history of released ranges keeps \
+                 (images of rt's own: one in a heap lies in its heap's range). The history of released ranges keeps \
                  the last 4096, and holds 0 (0 older dropped past them): 0 buffers, 0 textures \
                  over a buffer, 0 heaps, 0 two-copy Managed textures' CPU-copy buffers\n"
             )
         );
-        // An allocation rt unmapped is no longer among the blocks.
-        allocations.0.lock().remove(&8);
-        let lines = watch.lines("GPU (10de:2204)", Some(&fault), LOSS);
-        assert!(lines[3].ends_with(&format!(
-            "nearest above: buffer 0x100000003's block 44 (Shared, an import of host pages by \
-             their pointer, length 0x10000, at 0x6000000000), its first byte 0xde5100000 bytes \
-             past the address); {NONE_RELEASED}\n"
-        )));
         assert_eq!(
             reads.load(Ordering::Relaxed),
             0,
@@ -3739,131 +3411,6 @@ mod tests {
         assert_eq!(at_once(later), Ok(0));
     }
 
-    /// A decoder's table of one buffer, walked at the loss as a graphics device's is
-    /// ([`buffer_parts`]).
-    struct OneBuffer {
-        id: u64,
-        buffer: RtObj<RtBuffer>,
-    }
-
-    impl LiveObjects for OneBuffer {
-        fn walk(&self) -> Walked {
-            let mut walked = Walked {
-                contexts: 1,
-                ..Walked::default()
-            };
-            walked.add(buffer_parts(3, self.id, false, &self.buffer), false);
-            walked
-        }
-
-        fn live(&self) -> bool {
-            true
-        }
-    }
-
-    /// On the GPU the test holds, an access in the import a live no-copy buffer lies in is placed
-    /// in the import's block at the loss, named with the kind of import it is, after another
-    /// import was made and released, its record gone (`super::super::diag::import_released`).
-    #[test]
-    fn a_live_import_s_fault_is_placed_in_its_block_past_a_released_one_on_vulkan() {
-        use std::alloc::Layout;
-        use std::sync::atomic::Ordering::{Acquire, Release};
-
-        use super::super::diag::import_range;
-        use crate::core::host::HostPtr;
-        use crate::core::platform::device::{GpuDevice as _, NoCopyDeallocator};
-        use crate::core::platform::host_range::HostRange;
-        use crate::core::raise::OnFault;
-
-        let platform = super::super::RtPlatform::new();
-        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
-        let layout = Layout::from_size_align(0x20000, 0x10000).expect("a layout");
-        // SAFETY: the layout's size is not 0.
-        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
-        assert!(!memory.is_null());
-        // A no-copy buffer of a page `offset` bytes into the memory, `freed` once its deallocator
-        // ran.
-        let over = |offset: usize, freed: &Arc<AtomicBool>| {
-            let done = Arc::clone(freed);
-            let deallocator: NoCopyDeallocator = Box::new(move || done.store(true, Release));
-            let at = HostPtr::from_ptr(memory.wrapping_add(offset));
-            // SAFETY: the memory stays allocated until both deallocators ran (below).
-            let bytes = unsafe { HostRange::new(at, 0x1000) };
-            let made = device.new_buffer_over_host_memory(on, bytes, 0, Some(deallocator));
-            made.expect("never a raise").expect("a no-copy buffer")
-        };
-        let block_of = |buffer: &RtObj<RtBuffer>| buffer.made_rt().expect("made by rt").block();
-        let waits_for = |done: &dyn Fn() -> bool| {
-            for _ in 0..1000 {
-                if done() {
-                    return true;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            done()
-        };
-
-        // One made and released: its record goes.
-        let gone_freed = Arc::new(AtomicBool::new(false));
-        let gone = over(0x1_0000, &gone_freed);
-        let gone_block = block_of(&gone);
-        assert!(
-            import_range(gone_block).is_some(),
-            "no record of the live import"
-        );
-        drop(gone);
-        assert!(
-            waits_for(&|| gone_freed.load(Acquire)),
-            "the deallocator never ran"
-        );
-        assert!(
-            import_range(gone_block).is_none(),
-            "the released import's record stayed"
-        );
-
-        // The live one's, at the loss.
-        let freed = Arc::new(AtomicBool::new(false));
-        let live = over(0, &freed);
-        let block = block_of(&live);
-        let import = import_range(block).expect("the live import's record");
-        let kind = import_kind(live.device_known(), block).expect("the kind of import it is");
-        let id = 0x300_0000_0007;
-        let watch = FaultWatch::default();
-        watch.watch(Arc::new(OneBuffer { id, buffer: live }));
-        let fault = rt::DeviceFault {
-            description: "a fault".to_owned(),
-            accesses: vec![rt::FaultAddress {
-                kind: Kind::READ_INVALID,
-                address: import.gpu_address,
-                precision: 0x10,
-            }],
-            instructions: Vec::new(),
-            vendor: Vec::new(),
-            places: Vec::new(),
-            recent: Vec::new(),
-        };
-        let lines = watch.lines("GPU (10de:2204)", Some(&fault), LOSS);
-        let named = MappedBlock {
-            what: format!("buffer {id:#x}'s block {}", block.get()),
-            class: import.class,
-            import: Some(kind),
-            gpu_address: import.gpu_address,
-            len: import.len,
-        };
-        let placed = format!("in mapped block {} at offset 0x0", block_text(&named));
-        let access = lines.iter().find(|l| l.contains("READ_INVALID"));
-        let access = access.expect("the access's line");
-        assert!(access.contains(&placed), "{placed:?} not in {access}");
-        drop(watch);
-        assert!(
-            waits_for(&|| freed.load(Acquire)),
-            "the deallocator never ran"
-        );
-        // SAFETY: both deallocators ran: rt holds no import of the memory.
-        unsafe { std::alloc::dealloc(memory, layout) };
-    }
-
     /// Where rt read no report of the fault, its one line says so.
     #[test]
     fn a_loss_with_no_fault_report_says_so() {
@@ -3918,7 +3465,7 @@ mod tests {
             read.fetch_add(1, Ordering::Relaxed);
             kept.clone()
         };
-        let watch = FaultWatch::new(Arc::default(), KnownBlocks::default(), recent);
+        let watch = FaultWatch::new(recent);
         assert_eq!(
             reads.load(Ordering::Relaxed),
             0,
@@ -3945,7 +3492,7 @@ mod tests {
             ]
         );
         // An empty record: the one line.
-        let empty = FaultWatch::new(Arc::default(), KnownBlocks::default(), Vec::new);
+        let empty = FaultWatch::new(Vec::new);
         assert_eq!(empty.lines("GPU (1002:744c)", None, LOSS), lines[..1]);
     }
 }

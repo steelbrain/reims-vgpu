@@ -191,15 +191,9 @@ impl RtHeap {
         self.block.id
     }
 
-    /// The block it is a range of, the GPU address of the block's first byte, the heap's first
-    /// byte's offset there and its size, for a lost device's fault (`super::fault`).
-    pub(super) fn fault_span(&self) -> (&rt::Block, u64, u64, u64) {
-        (&self.block, self.block_address, self.offset, self.size)
-    }
-
-    /// The blocks its device knows (`super::fault`).
-    pub(super) fn device_known(&self) -> &super::buffer::KnownBlocks {
-        self.device.known_blocks()
+    /// Its size in bytes.
+    pub(super) fn size(&self) -> u64 {
+        self.size
     }
 
     /// The guest's object id for it (`super::fault`).

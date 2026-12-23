@@ -407,20 +407,10 @@ pub struct Origin {
     copy: bool,
 }
 
-/// An import block as [`imported`] noted it: where it was imported, and its range and storage
-/// mode, for a lost device's fault (`super::fault`, [`import_range`]).
-#[derive(Clone, Copy)]
-struct Imported {
-    origin: Origin,
-    gpu_address: u64,
-    len: u64,
-    class: rt::MemoryClass,
-}
-
-/// The live imports' blocks, by rt's number, which rt never reuses, with where and their ranges:
-/// each noted at its import ([`imported`]) and let go at rt's release of it ([`import_released`]),
-/// so the record holds the imports live now and does not grow with each one a session makes.
-static IMPORTED: Mutex<BTreeMap<rt::BlockId, Imported>> = Mutex::new(BTreeMap::new());
+/// The live imports' blocks, by rt's number, which rt never reuses, with where each was imported:
+/// noted at its import ([`imported`]) and let go at rt's release of it ([`import_released`]), so
+/// the record holds the imports live now and does not grow with each one a session makes.
+static IMPORTED: Mutex<BTreeMap<rt::BlockId, Origin>> = Mutex::new(BTreeMap::new());
 
 /// The blocks made as copies of an import's pages ([`copy_made`]) whose import is yet to be
 /// noted ([`imported`]).
@@ -434,8 +424,7 @@ pub fn copy_made(block: rt::BlockId) {
 }
 
 /// Notes block `block`, imported now for `sel` (`super::buffer::import_pages`): a copy of the
-/// pages where [`copy_made`] noted it, else the pages themselves. Its range is kept where it
-/// states its GPU address, which rt states for every import (`BlockInfo::gpu_address`).
+/// pages where [`copy_made`] noted it, else the pages themselves.
 pub fn imported(block: &rt::BlockInfo, sel: &'static str) {
     let origin = Origin {
         sel,
@@ -443,48 +432,13 @@ pub fn imported(block: &rt::BlockInfo, sel: &'static str) {
         thread: thread_class(),
         copy: COPIES.lock().remove(&block.id),
     };
-    if let Some(gpu_address) = block.gpu_address {
-        let imported = Imported {
-            origin,
-            gpu_address,
-            len: block.len,
-            class: block.class,
-        };
-        IMPORTED.lock().insert(block.id, imported);
-    }
+    IMPORTED.lock().insert(block.id, origin);
 }
 
 /// Lets go of the record of block `block` as an import ([`imported`]), at rt's release of the
 /// import (`super::buffer::import_pages`), once rt freed it or its copy went.
 pub fn import_released(block: rt::BlockId) {
     IMPORTED.lock().remove(&block);
-}
-
-/// An import block's range and storage mode, and whether it is a copy of its pages
-/// ([`import_range`]).
-pub(super) struct ImportRange {
-    /// Its first byte's GPU address.
-    pub(super) gpu_address: u64,
-    /// Its length in bytes.
-    pub(super) len: u64,
-    /// Its storage mode.
-    pub(super) class: rt::MemoryClass,
-    /// Whether it is a copy of its pages ([`copy_made`]) rather than the pages themselves.
-    pub(super) copy: bool,
-}
-
-/// Import block `block`'s range, where it is a live import the device made ([`imported`]), for a
-/// lost device's fault (`super::fault`). The record holds each import from its make to its
-/// release ([`import_released`]), and the fault asks only of blocks it knows live (a live
-/// buffer's, a known block's, a live dma-buf import), each of whose imports it holds.
-pub(super) fn import_range(block: rt::BlockId) -> Option<ImportRange> {
-    let imported = *IMPORTED.lock().get(&block)?;
-    Some(ImportRange {
-        gpu_address: imported.gpu_address,
-        len: imported.len,
-        class: imported.class,
-        copy: imported.origin.copy,
-    })
 }
 
 /// This thread's name without the number that ends it (`-0x...` or `-N`), kept once.
@@ -550,7 +504,7 @@ impl Over {
     /// apart: `None` where the buffer's block was not imported. rt copies one whether or not it
     /// maps the block for the host: a buffer without contents (a dma-buf import) is counted too.
     fn of(buffer: &rt::Buffer, shape: &Shape, offset: u64, bytes_per_row: u64) -> Option<Over> {
-        let origin = IMPORTED.lock().get(&buffer.block())?.origin;
+        let origin = *IMPORTED.lock().get(&buffer.block())?;
         let kind = OverKind {
             format: shape.format,
             width: shape.width,
@@ -2946,6 +2900,7 @@ mod tests {
             }
             done()
         };
+        let origin_of = |block| IMPORTED.lock().get(&block).copied();
         let layout = Layout::from_size_align(0x20000, 0x10000).expect("a layout");
         // SAFETY: the layout's size is not 0.
         let memory = unsafe { std::alloc::alloc_zeroed(layout) };
@@ -2961,7 +2916,7 @@ mod tests {
         let buffer = made.expect("never a raise").expect("a no-copy buffer");
         let block = block_of(&buffer);
         assert!(
-            import_range(block).is_some(),
+            origin_of(block).is_some(),
             "no record of the live import"
         );
         drop(buffer);
@@ -2970,7 +2925,7 @@ mod tests {
             "the deallocator never ran"
         );
         assert!(
-            import_range(block).is_none(),
+            origin_of(block).is_none(),
             "the released import's record stayed"
         );
 
@@ -2994,7 +2949,7 @@ mod tests {
             .expect("never a raise")
             .expect("a read-only no-copy buffer");
         let block = block_of(&buffer);
-        let copy = import_range(block).expect("no record of the live copy's import");
+        let copy = origin_of(block).expect("no record of the live copy's import");
         assert!(copy.copy, "a read-only import is a copy");
         drop(buffer);
         assert!(
@@ -3002,7 +2957,7 @@ mod tests {
             "the deallocator never ran"
         );
         assert!(
-            import_range(block).is_none(),
+            origin_of(block).is_none(),
             "the released copy's record stayed"
         );
         // SAFETY: both deallocators ran: rt holds no import of the memory.

@@ -700,11 +700,6 @@ impl RtBuffer {
         exported.then(|| (made.block().get(), made.offset()))
     }
 
-    /// The blocks its device knows (`super::fault`).
-    pub(super) fn device_known(&self) -> &KnownBlocks {
-        self.device.known_blocks()
-    }
-
     /// The guest's object id for it (`super::fault`).
     pub(super) fn named(&self) -> &super::fault::Named {
         &self.named
@@ -1089,22 +1084,6 @@ impl KnownBlocks {
     /// Whether `id` is a live dma-buf import of the device's ([`HostMappings`]).
     pub(super) fn is_dma_buf(&self, id: rt::BlockId) -> bool {
         self.mapped.of(id).is_some()
-    }
-
-    /// The device's live dma-buf imports, known or not, for a lost device's fault
-    /// (`super::fault`).
-    pub(super) fn live_dma_bufs(&self) -> Vec<rt::BlockId> {
-        self.mapped.0.lock().keys().copied().collect()
-    }
-
-    /// Each block known now, with the GPU address it is known at, for a lost device's fault
-    /// (`super::fault`); `None` where the set's lock was not had within `bound`.
-    pub(super) fn fault_blocks(
-        &self,
-        bound: std::time::Duration,
-    ) -> Option<Vec<(u64, rt::BlockInfo)>> {
-        let known = self.known.try_lock_for(bound)?;
-        Some(known.iter().map(|(&at, block)| (at, **block)).collect())
     }
 }
 
