@@ -24,6 +24,11 @@
 //! NVDEC keeps the segment map of the frame last decoded and reads it for the
 //! next whatever its size, where VP9 has a frame of another size start from an
 //! empty one: a hidden frame empties it first (`blank`).
+//!
+//! NVDEC refuses a picture under the smallest size its caps name in a larger
+//! decoder too, as a video call's smallest layer may be: a frame of 160x90 is,
+//! on an RTX 2080 and an RTX 3090. Such a frame is told as one of that size in
+//! macroblocks, with its own size in the VP9 parameters, and decodes exactly.
 
 use std::ffi::{c_int, c_short, c_uint, c_ushort};
 use std::sync::Arc;
@@ -38,7 +43,7 @@ use super::decoder::{
 use super::ffi::vp9::CUVIDVP9PICPARAMS;
 use super::ffi::vp9::bits::{frame, segmentation};
 use super::ffi::{self, Zeroed};
-use super::{ChromaFormat, NvdecCodec};
+use super::{ChromaFormat, NvdecCodec, decode_capabilities};
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
 
@@ -61,6 +66,8 @@ pub(crate) struct NvdecVp9 {
     /// The size of the frame last decoded, whose segment map the decoder
     /// keeps: `None` where it has decoded none, or failed the last.
     mapped: Option<(u32, u32)>,
+    /// The smallest picture the decoder takes, as its caps name it.
+    least: (u32, u32),
     /// The frames sent: each in place, its own bytes of the sample.
     pub(crate) in_place: InPlace,
 }
@@ -72,6 +79,7 @@ impl NvdecVp9 {
             decoder: None,
             size: (0, 0),
             mapped: None,
+            least: (0, 0),
             in_place: InPlace::default(),
         }
     }
@@ -93,7 +101,7 @@ impl NvdecVp9 {
             frame: &frame,
         };
         let decoder = self.decoder()?;
-        let mut pic = picture_parameters(decoder, picture, &params)?;
+        let mut pic = picture_parameters(decoder, picture, &params, self.least)?;
         decoder.decode(&mut pic, &frame, Slices::Starts(&[0]))
     }
 }
@@ -155,6 +163,8 @@ impl Accelerator for NvdecVp9 {
         }
         if let Some(next) = next_spec(self.decoder.as_ref().map(|(_, made)| made), &spec(format)) {
             (self.decoder, self.mapped) = (None, None);
+            let caps = decode_capabilities(&self.gpu, next.codec, next.chroma, next.bit_depth)?;
+            self.least = (caps.min_width, caps.min_height);
             self.decoder = Some((Decoder::new(Arc::clone(&self.gpu), &next)?, next));
         }
         self.size = (format.width, format.height);
@@ -180,7 +190,7 @@ impl Accelerator for NvdecVp9 {
             self.empty_the_map(params.header, picture)?;
         }
         let decoder = self.decoder()?;
-        let mut pic = picture_parameters(decoder, picture, params)?;
+        let mut pic = picture_parameters(decoder, picture, params, self.least)?;
         // One slice, the frame whole, at its start.
         let decoded = decoder.decode(&mut pic, params.frame, Slices::Starts(&[0]));
         self.in_place.in_place += 1;
@@ -213,12 +223,20 @@ fn reference(decoder: &Decoder, params: &FrameParams<'_, Picture>, slot: u8) -> 
         .map_err(|_| Error::Unsupported("a VP9 reference past surface 254".to_owned()))
 }
 
+/// The macroblocks of a frame of `size` as NVDEC is told them: at least those
+/// of `least`, the smallest picture it takes.
+fn macroblocks(size: (u32, u32), least: (u32, u32)) -> (c_int, c_int) {
+    let count = |side: u32, least: u32| int(side.max(least).div_ceil(16));
+    (count(size.0, least.0), count(size.1, least.1))
+}
+
 /// The frame's `CUVIDPICPARAMS`, all but its bitstream, filled as ffmpeg's
-/// `nvdec_vp9.c` fills them.
+/// `nvdec_vp9.c` fills them, but for a frame under `least` ([`macroblocks`]).
 fn picture_parameters(
     decoder: &Decoder,
     picture: &Picture,
     p: &FrameParams<'_, Picture>,
+    least: (u32, u32),
 ) -> Result<ffi::CUVIDPICPARAMS, Error> {
     let h = p.header;
     let references = if h.is_intra() {
@@ -232,8 +250,7 @@ fn picture_parameters(
         ]
     };
     let mut out = ffi::CUVIDPICPARAMS::zeroed();
-    out.PicWidthInMbs = int(h.width.div_ceil(16));
-    out.FrameHeightInMbs = int(h.height.div_ceil(16));
+    (out.PicWidthInMbs, out.FrameHeightInMbs) = macroblocks((h.width, h.height), least);
     out.CurrPicIdx = picture.index();
     out.CodecSpecific.vp9 = vp9_parameters(h, references);
     Ok(out)
@@ -385,6 +402,17 @@ mod tests {
             (deeper.width, deeper.height, deeper.bit_depth),
             (176, 144, 10)
         );
+    }
+
+    /// A frame under the smallest picture NVDEC takes on a side is told as that
+    /// on the side, and any other as it is.
+    #[test]
+    fn a_frame_under_nvdecs_smallest_is_told_as_that() {
+        let least = (128, 128);
+        assert_eq!(macroblocks((160, 90), least), (10, 8));
+        assert_eq!(macroblocks((64, 180), least), (8, 12));
+        assert_eq!(macroblocks((1280, 720), least), (80, 45));
+        assert_eq!(macroblocks((160, 90), (48, 16)), (10, 6));
     }
 
     /// A key frame's fields reach `CUVIDVP9PICPARAMS` as ffmpeg's

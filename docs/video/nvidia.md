@@ -306,8 +306,10 @@ the model.
   intra-only frame of that size, whose map is empty (`src/nvidia/nvdec/vp9/blank.rs`): without
   it 6 of the 60 layers of a stream of 20 samples were libvpx's, and with it all 60, on an
   RTX 2080 and an RTX 3090 (potluck jobs m3-max-113046 and m3-max-113064, 2026-12-23). The
-  caps' entry lists each profile where NVDEC answers VP9 at 8 or 10 bits, and a 12-bit stream's
-  session is taken where NVDEC's caps of VP9 at 12 bits list it at its size (reims-vgpu's
+  smallest layer may also be under the smallest picture NVDEC's caps name, and such a frame is
+  refused in a larger decoder too: it is told as that size in macroblocks, its own size in the VP9
+  parameters. The caps' entry lists each profile where NVDEC answers VP9 at 8 or 10 bits, and a
+  12-bit stream's session is taken where NVDEC's caps of VP9 at 12 bits list it at its size (reims-vgpu's
   `declines_vp9`).
 - **HEVC.** The references by surface index with their order counts and
   long-term flags; `RefPicSetStCurrBefore`, `StCurrAfter` and `LtCurr` as
@@ -387,7 +389,8 @@ DPB names it follows NVIDIA's parser, measured on 2026-10-24:
   2026-11-22), and a VideoToolbox session of such a stream is refused at
   its start ([devices.md](devices.md)).
 - A stream past NVDEC's sizes, as unsupported, or under them, as too small
-  (`Error::TooSmall`). The device's caps give the guest NVDEC's own sizes
+  (`Error::TooSmall`), but for a VP9 frame of a stream whose session is
+  larger, which decodes. The device's caps give the guest NVDEC's own sizes
   ([bugs.md](bugs.md), D14).
 - A VP9 inter frame whose references lie in an earlier decoder's surfaces,
   as a picture's error: NVDEC names references by their surfaces, and a
