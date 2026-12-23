@@ -123,7 +123,7 @@ public:
 private:
 	struct Writes; // the queue putLater's writes go to (RgfxGLStore.mm)
 
-	void trim(); // with lock_ held
+	void trim(); // without lock_ held: it lists the directory and removes files
 	bool off();
 
 	const std::string directory_;
