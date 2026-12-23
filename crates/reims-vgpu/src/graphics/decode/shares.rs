@@ -643,6 +643,7 @@ impl Posts {
         let posts = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu.graphics-shared-events".into())
+            .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
             .spawn(move || {
                 reims_vgpu_vulkan::pacing::name_this_thread();
                 // Off the guest's wake path, maybe started from a thread on it.

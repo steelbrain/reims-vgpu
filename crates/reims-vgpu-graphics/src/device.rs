@@ -2779,6 +2779,7 @@ impl Device {
         let control = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("reims-vgpu.graphics-control".to_owned())
+            .stack_size(crate::threads::DRIVER_STACK)
             .spawn(move || {
                 crate::threads::started();
                 control.control_thread();
@@ -2790,10 +2791,13 @@ impl Device {
                 0 => "reims-vgpu.graphics-refresh".to_owned(),
                 _ => format!("reims-vgpu.graphics-refresh-{display}"),
             };
-            let started = std::thread::Builder::new().name(name).spawn(move || {
-                crate::threads::started();
-                refresh.refresh_thread(display);
-            });
+            let started = std::thread::Builder::new()
+                .name(name)
+                .stack_size(crate::threads::DRIVER_STACK)
+                .spawn(move || {
+                    crate::threads::started();
+                    refresh.refresh_thread(display);
+                });
             if started.is_err() {
                 shared.end();
                 return None;
@@ -4304,6 +4308,7 @@ impl Shared {
             let service = Arc::clone(&queue);
             let started = std::thread::Builder::new()
                 .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
+                .stack_size(crate::threads::DRIVER_STACK)
                 .spawn(move || {
                     crate::threads::started();
                     me.queue_served(&service, &me.queue_poster(&service));
@@ -5554,6 +5559,7 @@ impl Shared {
         let shared = self.weak_self.get().cloned().unwrap_or_default();
         let started = std::thread::Builder::new()
             .name(lanes::thread_name(index))
+            .stack_size(crate::threads::DRIVER_STACK)
             .spawn(move || {
                 crate::threads::started();
                 serve_ring0(&lanes, &shared, index, key);
@@ -6420,6 +6426,7 @@ impl Shared {
         let service = Arc::clone(&queue);
         let started = std::thread::Builder::new()
             .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
+            .stack_size(crate::threads::DRIVER_STACK)
             .spawn(move || {
                 crate::threads::started();
                 me.queue_service(&service);

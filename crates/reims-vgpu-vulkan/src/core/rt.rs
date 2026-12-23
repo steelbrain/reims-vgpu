@@ -11,4 +11,4 @@ pub use block_env::BlockEnv;
 pub use held::{Held, Hold};
 pub use pool::Pool;
 pub use queue::{Executor, Job, SerialQueue};
-pub use thread::{enter_ours, is_our_thread, spawn_named};
+pub use thread::{DRIVER_STACK, enter_ours, is_our_thread, spawn_named};

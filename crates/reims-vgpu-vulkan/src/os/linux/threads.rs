@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
+use crate::core::rt::DRIVER_STACK;
 
 /// The bytes of a thread's name Linux keeps (`TASK_COMM_LEN` less its NUL).
 const NAME_BYTES: usize = 15;
@@ -80,13 +81,13 @@ impl Threads for LinuxThreads {
         );
     }
 
-    /// A worker named after its queue, with a GCD worker's 512 KiB of stack, as on macOS. It drops
+    /// A worker named after its queue, with a driver thread's stack ([`DRIVER_STACK`]). It drops
     /// the hints it inherited ([`super::hints::drop_inherited_hints`]): a walk thread, or one of
     /// the runtime's threads, may be the one that starts it.
     fn spawn_worker(&self, label: &'static str, body: Box<dyn FnOnce() + Send>) {
         spawn_thread(
             label,
-            crate::core::rt::queue::WORKER_STACK,
+            DRIVER_STACK,
             Box::new(move || {
                 super::hints::drop_inherited_hints();
                 body();
@@ -127,6 +128,19 @@ mod tests {
             .into_owned()
     }
 
+    /// The running thread's stack, in bytes.
+    fn current_stack() -> usize {
+        let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        let mut size = 0usize;
+        // SAFETY: the running thread's attributes, read and destroyed here.
+        unsafe {
+            libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr());
+            libc::pthread_attr_getstacksize(attr.as_ptr(), &mut size);
+            libc::pthread_attr_destroy(attr.as_mut_ptr());
+        }
+        size
+    }
+
     /// A spawned thread is named, cut to the 15 bytes Linux keeps, and has at least the stack
     /// asked for
     #[test]
@@ -135,17 +149,7 @@ mod tests {
         LinuxThreads::new().spawn(
             "reims-vgpu.test",
             512 * 1024,
-            Box::new(move || {
-                let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
-                let mut size = 0usize;
-                // SAFETY: the running thread's attributes, read and destroyed here.
-                unsafe {
-                    libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr());
-                    libc::pthread_attr_getstacksize(attr.as_ptr(), &mut size);
-                    libc::pthread_attr_destroy(attr.as_mut_ptr());
-                }
-                tx.send((current_name(), size)).unwrap();
-            }),
+            Box::new(move || tx.send((current_name(), current_stack())).unwrap()),
         );
         let (name, size) = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(name, "reims-vgpu.test");
@@ -155,14 +159,17 @@ mod tests {
         assert_eq!(kept_name("reims-vgpu.ééé"), "reims-vgpu.éé");
     }
 
-    /// A queue's worker is named after the queue, cut to the bytes Linux keeps
+    /// A queue's worker is named after the queue, cut to the bytes Linux keeps, and has a driver
+    /// thread's stack: a video session's threads, which call the VA driver, are such workers
     #[test]
     fn a_worker_is_named_after_its_queue() {
         let (tx, rx) = mpsc::channel();
         LinuxThreads::new().spawn_worker(
             "reims-vgpu.ui",
-            Box::new(move || tx.send(current_name()).unwrap()),
+            Box::new(move || tx.send((current_name(), current_stack())).unwrap()),
         );
-        assert_eq!(rx.recv_timeout(WAIT).unwrap(), "reims-vgpu.ui");
+        let (name, size) = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(name, "reims-vgpu.ui");
+        assert!(size >= DRIVER_STACK, "{size}");
     }
 }

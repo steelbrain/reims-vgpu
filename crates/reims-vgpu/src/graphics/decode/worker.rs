@@ -561,6 +561,7 @@ impl Shared {
         let shared = Arc::clone(self);
         std::thread::Builder::new()
             .name(format!("{}-{index}", self.name))
+            .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
             .spawn(move || {
                 reims_vgpu_vulkan::pacing::name_this_thread();
                 // Long work, off the guest's wake path, maybe started from a thread on it.

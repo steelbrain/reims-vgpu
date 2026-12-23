@@ -1058,10 +1058,6 @@ pub(crate) struct TableWalk<P: Platform>(Weak<Shared<P>>);
 /// answer's read of what was in flight ([`InFlightRead::read`]).
 pub(crate) const TABLES_LET_GO: &str = "reims-vgpu.graphics-tables-let-go";
 
-/// That thread's stack: a std thread's, as the decoder's workers have, which let go of the same
-/// objects.
-const TABLES_LET_GO_STACK: usize = 2 << 20;
-
 /// Lets go of `shared`, a hold of the decoder's state upgraded from a weak one on a thread that
 /// may be rt's completion thread: where the decoder went meanwhile, so the hold is the last, the
 /// state is let go of on a thread of its own ([`TABLES_LET_GO`]), not on this one, as a drop
@@ -1073,7 +1069,7 @@ fn let_go_off_thread<P: Platform>(shared: Arc<Shared<P>>) {
         reims_vgpu_vulkan::core::rt::spawn_named(
             &*threads,
             TABLES_LET_GO,
-            TABLES_LET_GO_STACK,
+            reims_vgpu_vulkan::core::rt::DRIVER_STACK,
             Box::new(last),
             || {},
         );
@@ -2369,6 +2365,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let timer = Arc::clone(&timer);
             std::thread::Builder::new()
                 .name(VIEWS_AGE_THREAD.into())
+                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
                 .spawn(move || {
                     timer.run(platform.as_ref(), |now| {
                         let shared = shared.upgrade()?;

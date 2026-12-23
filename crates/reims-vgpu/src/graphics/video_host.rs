@@ -1735,6 +1735,7 @@ impl<P: Platform> HostVideoSession<P> {
                 (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));
             std::thread::Builder::new()
                 .name("reims-vgpu.graphics-video-land".into())
+                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
                     // Off the guest's wake path, maybe started from a thread on it.

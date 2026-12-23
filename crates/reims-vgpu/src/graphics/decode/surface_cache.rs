@@ -2469,6 +2469,7 @@ impl<P: Platform> ReleasePace<P> {
             let caches = Arc::clone(caches);
             std::thread::Builder::new()
                 .name(RELEASE_PACE_THREAD.into())
+                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
                     // Off the guest's wake path, maybe started from a thread on it.
@@ -11464,6 +11465,7 @@ impl<P: Platform> Caches<P> {
             let timer = Arc::clone(&timer);
             std::thread::Builder::new()
                 .name(SHAPE_AGE_THREAD.into())
+                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
                     timer.run(&caches, &platform)

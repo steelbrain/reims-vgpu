@@ -754,7 +754,8 @@ Threads are named `reims-vgpu.<role>`: those above, `reims-vgpu.display` (the di
 every window's events and callbacks run on), and `reims-vgpu.graphics-video-<i>`,
 `reims-vgpu.graphics-let-go-<i>`, `reims-vgpu.graphics-event-waits` and
 `reims-vgpu.graphics-tables-let-go` (a graphics device's). The names are diagnostics, not contract.
-A queue's worker, the display thread among them, has core's `WORKER_STACK`, 512 KiB.
+Each of them that may call a driver has 8 MiB of stack (core's `DRIVER_STACK`), as has every queue's
+worker, the display thread among them.
 
 ### The locks around `raise_interrupt`
 

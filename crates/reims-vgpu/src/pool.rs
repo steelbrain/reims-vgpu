@@ -1154,7 +1154,9 @@ impl Pool {
         let spawn = |name: &str, f: fn(&Arc<Shared>, &dyn BlockSource)| {
             let shared = Arc::clone(&shared);
             let source = Arc::clone(&source);
-            (std::thread::Builder::new().name(name.into()))
+            std::thread::Builder::new()
+                .name(name.into())
+                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
                     f(&shared, source.as_ref())

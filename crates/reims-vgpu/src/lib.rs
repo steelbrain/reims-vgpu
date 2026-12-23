@@ -38,6 +38,8 @@ mod refused;
 mod rt_test_end;
 pub mod singleton;
 mod snapshot_bytes;
+#[cfg(test)]
+mod thread_stacks;
 mod trail;
 mod video;
 mod window;

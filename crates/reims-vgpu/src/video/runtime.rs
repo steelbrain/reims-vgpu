@@ -3,13 +3,13 @@
 //!
 //! - **A thread** is a worker of the platform's ([`Threads::spawn_worker`]), as a serial queue's
 //!   is: a session's thread runs the messages of its queue one at a time, as a queue's worker
-//!   runs its blocks. It is named as the video crate asks, has a worker's 512 KiB of stack, and
-//!   takes the hints the platform gives a queue's worker (on Linux it drops those it inherited
-//!   from the thread that started it). Its body runs marked as the
-//!   library's ([`enter_ours`]), so that a panic on it ends the process before anything
-//!   unwinds, as on every thread of the library's (architecture 6.5). The platform starts every
-//!   thread it is asked for, or ends the process, so a video crate never meets the refusal it
-//!   handles from std's threads.
+//!   runs its blocks. It is named as the video crate asks, has a worker's stack, 8 MiB
+//!   ([`DRIVER_STACK`]), as a driver's calls run on it, and takes the hints the platform gives a
+//!   queue's worker (on Linux it drops those it inherited from the thread that started it). Its
+//!   body runs marked as the library's ([`enter_ours`]), so that a panic on it ends the process
+//!   before anything unwinds, as on every thread of the library's (architecture 6.5). The
+//!   platform starts every thread it is asked for, or ends the process, so a video crate never
+//!   meets the refusal it handles from std's threads.
 //! - **The clock** is the platform's monotonic clock, a wait is the platform's
 //!   [`Clock::wait_until`] on a deadline on it, and a poll's pause its [`Clock::sleep_until`]:
 //!   a bound counts the time the host sleeps, as the platform's own bounds do, and a test's
@@ -32,6 +32,8 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::os::{Clock as _, Deadline, MonoTime as CoreTime};
 #[cfg(doc)]
 use reims_vgpu_vulkan::core::platform::os::{Clock, Threads};
+#[cfg(doc)]
+use reims_vgpu_vulkan::core::rt::DRIVER_STACK;
 use reims_vgpu_vulkan::core::rt::enter_ours;
 
 /// `P` as a video crate's runtime (module doc).

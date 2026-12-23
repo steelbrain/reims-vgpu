@@ -581,6 +581,7 @@ impl PoolLedger {
         let hold = ThreadHold::of(&self.shared);
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu.graphics-pool-take".into())
+            .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
             .spawn(move || {
                 // Off the guest's wake path, maybe started from a thread on it.
                 reims_vgpu_vulkan::os::keep_kernel_slice();
@@ -1488,6 +1489,7 @@ pub(super) fn spawn_zeroer(shared: &Arc<Shared>) {
     let hold = ThreadHold::of(shared);
     let spawned = std::thread::Builder::new()
         .name("reims-vgpu.graphics-pool-zero".into())
+        .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
         .spawn(move || {
             // Off the guest's wake path, maybe started from a thread on it.
             reims_vgpu_vulkan::os::keep_kernel_slice();

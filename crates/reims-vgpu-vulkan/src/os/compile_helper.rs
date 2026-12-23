@@ -600,6 +600,7 @@ impl Helper {
         let place = Place::join(&run.seats.guard);
         std::thread::Builder::new()
             .name("reims-vgpu.compile-helper".to_owned())
+            .stack_size(crate::core::rt::DRIVER_STACK)
             .spawn(move || {
                 let (end, footprints, said) = watch(run, talk, place, &theirs);
                 theirs.state.lock().end = Some(end.clone());
@@ -940,6 +941,7 @@ fn start_talk<T: Send + 'static>(
     };
     std::thread::Builder::new()
         .name("reims-vgpu.compile-helper-talk".to_owned())
+        .stack_size(crate::core::rt::DRIVER_STACK)
         .spawn(move || {
             host::mask_broken_pipes();
             talk(stdin, stdout)

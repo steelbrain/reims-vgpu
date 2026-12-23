@@ -57,9 +57,6 @@ pub trait Executor: Send + Sync {
 /// How long a worker waits with nothing to do before it ends.
 pub const IDLE_EXIT: Duration = Duration::from_secs(5);
 
-/// A queue worker's stack.
-pub const WORKER_STACK: usize = 512 * 1024;
-
 static NEXT_QUEUE_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {

@@ -520,12 +520,12 @@ so a block that takes a recursive lock its caller holds would re-enter it.
   the application's start, alone; what is posted before the application has launched is held in
   the library, and runs in order once it has. The library never waits for the main thread, and
   never posts to the main dispatch queue (`main_thread.rs`'s doc has the measurement).
-- A render thread per window (`reims-vgpu.window`, 512 KiB, started by the platform), from the
+- A render thread per window (`reims-vgpu.window`, 8 MiB, started by the platform), from the
   window's attach. It waits on the window's surface for a new frame, a new layout or the window
   showing again, and draws only while the window is at least partly visible: into the swapchain's
   next image, through the window's sink (10). The image is its pacing. The thread ends at the
   window's end, and nothing joins it.
-- On Linux, in place of the main thread, the library's UI thread (`reims-vgpu.ui`, 1 MiB), started
+- On Linux, in place of the main thread, the library's UI thread (`reims-vgpu.ui`, 8 MiB), started
   with the first window or the first look at the host's screens, where SDL's video is initialized
   and every SDL call but a render thread's Vulkan surface is made: the window's opening, changes and
   end, its input and the host's window callbacks, one at a time. The process's main thread is never

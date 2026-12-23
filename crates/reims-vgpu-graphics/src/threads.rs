@@ -16,6 +16,10 @@ pub fn on_start(f: fn()) {
     let _ = ON_START.set(f);
 }
 
+/// The stack of each thread the device starts: 8 MiB, as every thread of reims-vgpu's that may
+/// call a driver has (its `DRIVER_STACK`), since the host's side of a message runs on them.
+pub const DRIVER_STACK: usize = 8 << 20;
+
 /// The calling thread, one the device started, calls the host's function, where it set one.
 pub(crate) fn started() {
     if let Some(f) = ON_START.get() {

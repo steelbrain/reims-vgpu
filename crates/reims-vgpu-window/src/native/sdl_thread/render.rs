@@ -50,7 +50,7 @@ use std::time::Duration;
 
 use ash::vk;
 use reims_vgpu_vulkan::core::platform::os::MonoTime;
-use reims_vgpu_vulkan::core::rt::spawn_named;
+use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, spawn_named};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
@@ -61,12 +61,6 @@ use crate::handle::{DrawnCursor, DrawnOverlay, Window};
 use crate::pace::{CursorPace, DEFAULT_REFRESH};
 use crate::present::{Presenting, VulkanTarget};
 use crate::told;
-
-/// The render thread's stack: 8 MiB, as the process's main thread has. The render thread's
-/// presenter can be the first to ask for the process's device, which the runtime then makes on
-/// this thread: at 512 KiB a device's assembly overflowed the stack, a SIGSEGV in the runtime's
-/// `assemble` (**measured** 2026-11-13, an RTX 3090's process making a device on a Radeon 780M).
-const STACK: usize = 8 << 20;
 
 /// SDL's window, as its render thread holds it: only to make the window's Vulkan surface of it.
 #[derive(Clone, Copy, Debug)]
@@ -417,7 +411,11 @@ pub(crate) fn start(window: Arc<Window>) {
     spawn_named(
         &OsThreads::new(),
         "reims-vgpu.window",
-        STACK,
+        // The presenter can be the first to ask for the process's device, which the runtime then
+        // makes on this thread: at 512 KiB a device's assembly overflowed the stack, a SIGSEGV in
+        // the runtime's `assemble` (**measured** 2026-11-13, an RTX 3090's process making a
+        // device on a Radeon 780M).
+        DRIVER_STACK,
         Box::new(()),
         move || run(&window),
     );
@@ -538,7 +536,7 @@ mod tests {
         spawn_named(
             &OsThreads::new(),
             "reims-vgpu.window",
-            STACK,
+            DRIVER_STACK,
             Box::new(()),
             move || {
                 let device = reims_vgpu_vulkan::RtPlatform::new().system_default_device();

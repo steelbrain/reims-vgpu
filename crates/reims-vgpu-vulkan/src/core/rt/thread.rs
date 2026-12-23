@@ -58,6 +58,14 @@ impl Drop for OursGuard {
     }
 }
 
+/// The stack of each of our threads that may call a driver (VA-API, NVDEC, Vulkan and its shader
+/// compiler), the platform's runtime among its callers, or let go of the last hold of something a
+/// driver made: 8 MiB, what Linux gives a process's main thread, where a driver mostly runs.
+/// A driver keeps what it likes on its caller's stack, and one that needs more than it finds
+/// ends the process. It is address space until a call uses it. Every serial queue's worker has
+/// it, a video session's threads among them.
+pub const DRIVER_STACK: usize = 8 << 20;
+
 /// A detached thread named `name` with `stack_size` bytes of stack, from the platform's
 /// [`Threads::spawn`], whose body runs marked as ours, with the thread's
 /// last-resort holder and real pool. The thread ends in this order: `body` returns, the
@@ -161,8 +169,8 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    /// A named thread's stack in these tests: a queue worker's and 64 KiB more.
-    const STACK: usize = crate::core::rt::queue::WORKER_STACK + 64 * 1024;
+    /// A named thread's stack in these tests.
+    const STACK: usize = DRIVER_STACK;
 
     /// The spawned body is ours and named
     #[test]

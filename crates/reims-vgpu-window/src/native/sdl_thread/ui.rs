@@ -106,7 +106,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use reims_vgpu_vulkan::core::rt::spawn_named;
+use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, spawn_named};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
@@ -117,9 +117,6 @@ use crate::screens::HostScreen;
 use crate::sdl::sdl_error;
 use crate::told;
 use crate::winsys::Choice;
-
-/// The UI thread's stack.
-const STACK: usize = 1024 * 1024;
 
 /// How long a look at the host's screens waits for the UI thread's first snapshot.
 const FIRST_SNAPSHOT: Duration = Duration::from_secs(1);
@@ -231,7 +228,8 @@ pub(crate) fn start_presenting(sink: Option<Arc<dyn FrameSink>>) {
     spawn_named(
         &OsThreads::new(),
         "reims-vgpu.ui",
-        STACK,
+        // A window's opening loads the Vulkan library, whose loader starts every driver installed.
+        DRIVER_STACK,
         Box::new(()),
         move || run(sink),
     );

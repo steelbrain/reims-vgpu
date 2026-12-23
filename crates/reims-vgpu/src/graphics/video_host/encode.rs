@@ -491,6 +491,7 @@ impl<P: Platform> HostEncodeSession<P> {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
             std::thread::Builder::new()
                 .name("reims-vgpu.graphics-video-encode".into())
+                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
                     // Off the guest's wake path, maybe started from a thread on it.

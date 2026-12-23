@@ -40,7 +40,7 @@ use objc2::rc::Retained;
 use objc2_core_graphics::{CGColor, CGColorSpace, kCGColorBlack, kCGColorSpaceSRGB};
 use objc2_metal::MTLPixelFormat;
 use objc2_quartz_core::CAMetalLayer;
-use reims_vgpu_vulkan::core::rt::spawn_named;
+use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, spawn_named};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
@@ -52,9 +52,6 @@ use crate::geometry::Layout;
 use crate::handle::Window;
 use crate::pace::{CursorPace, DEFAULT_REFRESH};
 use crate::present::Presenting;
-
-/// The render thread's stack.
-const STACK: usize = 512 * 1024;
 
 /// A window's `CAMetalLayer`, as the render thread holds it.
 ///
@@ -318,7 +315,7 @@ pub(crate) fn start(window: Arc<Window>) {
     spawn_named(
         &OsThreads::new(),
         "reims-vgpu.window",
-        STACK,
+        DRIVER_STACK,
         Box::new(()),
         move || run(&window),
     );
