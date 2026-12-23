@@ -50,7 +50,11 @@ fn given() -> Given {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();
     let mut words = line.split_whitespace().map(str::to_owned);
-    let mut word = || words.next().expect("a key, a hold, a time, a UUID and names");
+    let mut word = || {
+        words
+            .next()
+            .expect("a key, a hold, a time, a UUID and names")
+    };
     let key = word();
     let [hold, time] = [word(), word()].map(|word| Duration::from_secs(word.parse().unwrap()));
     let uuid = word();
@@ -182,7 +186,9 @@ impl Caller {
         let radio = objects.iter().find(|(_, object)| {
             number(object, "DeviceType") == Some(2) && number(object, "State") == Some(30)
         });
-        let profiles = objects.iter().filter(|(_, object)| object.at(PROFILE).is_some());
+        let profiles = objects
+            .iter()
+            .filter(|(_, object)| object.at(PROFILE).is_some());
         (radio.expect("an idle radio").0.clone(), profiles.count())
     }
 }
@@ -235,8 +241,20 @@ fn an_access_point() {
                 ("psk", Arg::Text(&key)),
             ],
         ),
-        ("ipv4", vec![("method", Arg::Text("disabled")), ("never-default", Arg::Bool(true))]),
-        ("ipv6", vec![("method", Arg::Text("link-local")), ("never-default", Arg::Bool(true))]),
+        (
+            "ipv4",
+            vec![
+                ("method", Arg::Text("disabled")),
+                ("never-default", Arg::Bool(true)),
+            ],
+        ),
+        (
+            "ipv6",
+            vec![
+                ("method", Arg::Text("link-local")),
+                ("never-default", Arg::Bool(true)),
+            ],
+        ),
     ];
     let options = [
         ("persist", Arg::Text("volatile")),
@@ -362,7 +380,7 @@ impl Station {
 
 /// The master key's bytes, and one that is wrong.
 fn keys(key: &str) -> (Vec<u8>, Vec<u8>) {
-    let byte = |at| u8::from_str_radix(&key[2 * at..2 * at + 2], 16).unwrap();
+    let byte = |at: usize| u8::from_str_radix(&key[2 * at..2 * at + 2], 16).unwrap();
     let key: Vec<u8> = (0..32).map(byte).collect();
     let mut wrong = key.clone();
     wrong[0] ^= 1;
@@ -400,11 +418,15 @@ fn a_station() {
     station.join(name, &wrong);
     station.up(name, 1, "answered with the connection there is");
     station.join("reims-trial-nowhere", &key);
-    station.wait(1, "a network not heard was refused", |report| match report {
-        Report::JoinFailed(reason) => Some(assert!(reason == JoinFailure::NotFound)),
-        Report::Connection(_) => panic!("it cost the connection"),
-        _ => None,
-    });
+    station.wait(
+        1,
+        "a network not heard was refused",
+        |report| match report {
+            Report::JoinFailed(reason) => Some(assert!(reason == JoinFailure::NotFound)),
+            Report::Connection(_) => panic!("it cost the connection"),
+            _ => None,
+        },
+    );
     station.radio.leave();
     station.down(10, "left");
     station.join(name, &key);
@@ -451,10 +473,7 @@ fn a_station_goes_back() {
         ),
         (
             "802-11-wireless-security",
-            vec![
-                ("key-mgmt", Arg::Text("wpa-psk")),
-                ("psk", Arg::Text(&key)),
-            ],
+            vec![("key-mgmt", Arg::Text("wpa-psk")), ("psk", Arg::Text(&key))],
         ),
         (
             "ipv4",
@@ -473,11 +492,7 @@ fn a_station_goes_back() {
     ];
     // NMSettingsAddConnection2Flags.
     const IN_MEMORY: u32 = 2;
-    let args = [
-        Arg::Groups(&settings),
-        Arg::Word(IN_MEMORY),
-        Arg::Map(&[]),
-    ];
+    let args = [Arg::Groups(&settings), Arg::Word(IN_MEMORY), Arg::Map(&[])];
     caller.call(SETTINGS_PATH, SETTINGS, "AddConnection2", &args);
     let (key, wrong) = keys(&key);
     let mut station = Station::new();
