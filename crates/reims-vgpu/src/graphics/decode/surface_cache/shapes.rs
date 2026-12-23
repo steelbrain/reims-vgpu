@@ -1297,6 +1297,13 @@ impl<T> ShapeTable<T> {
         Some(shape.key.plane)
     }
 
+    /// A reference to the shape `id`, its last use left as it was; `None` where the table holds
+    /// none of `id`.
+    pub(crate) fn reference(&self, id: u64) -> Option<ShapeRef> {
+        let shape = self.shapes.iter().find(|s| s.id() == id)?;
+        Some(ShapeRef::of(&shape.tag))
+    }
+
     /// Whether the table holds the shape `key`.
     pub(crate) fn holds(&self, key: &ShapeKey) -> bool {
         self.shapes.iter().any(|s| s.key == *key)

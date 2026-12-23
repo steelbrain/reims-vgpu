@@ -4177,11 +4177,12 @@ struct Since {
     written: bool,
     writes: u32,
     /// The shapes their walks saw written ([`SurfaceCaches::shapes_written`]), marked dirty once
-    /// the copy is made.
-    dirty: Vec<u64>,
+    /// the copy is made, and referenced until then, so the bound drops none with its write.
+    dirty: Vec<shapes::ShapeRef>,
     /// The storage shapes their unseen writes were taken as ([`SurfaceCaches::unseen_writes`]),
-    /// each taken so once the copy is made ([`shapes::ShapeTable::take_unseen`]).
-    unseen: Vec<u64>,
+    /// each taken so once the copy is made ([`shapes::ShapeTable::take_unseen`]), and referenced
+    /// until then.
+    unseen: Vec<shapes::ShapeRef>,
     /// A video command buffer among them wrote the buffer: every shape owes a fill from it once
     /// the copy is made ([`SurfaceCaches::unseen_writes`]).
     owed: bool,
@@ -5968,9 +5969,12 @@ impl<P: Platform> SurfaceCaches<P> {
                     continue;
                 }
                 self.counts.shapes.unseen_taken += 1;
-                let number = counts.iter().find(|c| c.block == *block).map(|c| c.number);
+                let number = (counts.iter().find(|c| c.block == *block))
+                    .map(|c| c.number)
+                    .filter(|&number| self.behind_deferred(*block, number));
+                let shape = number.and_then(|_| self.by_block.get(block)?.shapes.reference(id));
                 if let Some(since) = number.and_then(|number| self.since_mut(*block, number)) {
-                    since.unseen.push(id);
+                    since.unseen.extend(shape);
                     since.written = true;
                 } else if let Some(cache) = self.by_block.get_mut(block) {
                     cache.written |= cache.shapes.take_unseen(id);
@@ -6003,7 +6007,7 @@ impl<P: Platform> SurfaceCaches<P> {
         for (block, shape) in written {
             let number = counts.iter().find(|c| c.block == *block).map(|c| c.number);
             if let Some(since) = number.and_then(|number| self.since_mut(*block, number)) {
-                since.dirty.push(shape.id());
+                since.dirty.push(shape.clone_ref());
                 since.written = true;
             } else if let Some(cache) = self.by_block.get_mut(block) {
                 cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
@@ -6040,7 +6044,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// copy of it wrote, marked dirty once the copy is made ([`Since`]).
     fn dirty_since(&self, block: u64) -> Vec<u64> {
         (self.deferred.get(&block).into_iter().flatten())
-            .flat_map(|d| d.since.dirty.iter().copied())
+            .flat_map(|d| d.since.dirty.iter().map(shapes::ShapeRef::id))
             .collect()
     }
 
@@ -7595,11 +7599,11 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.written |= since.written;
             let read_back = &mut cache.read_back;
             read_back.writes = read_back.writes.saturating_add(since.writes);
-            for id in since.dirty {
-                cache.written |= cache.shape_written(id, &mut self.counts.shapes);
+            for shape in since.dirty {
+                cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
             }
-            for id in since.unseen {
-                cache.shapes.take_unseen(id);
+            for shape in since.unseen {
+                cache.shapes.take_unseen(shape.id());
             }
             if since.owed {
                 exported::owe_video(&mut cache.shapes, since.planes, &mut self.counts.shapes);

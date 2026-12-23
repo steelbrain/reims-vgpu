@@ -3419,6 +3419,76 @@ mod tests {
         assert_eq!(made, (1, 1, 2));
     }
 
+    /// A shape written by a command buffer counted after a deferred fill was asked keeps its write
+    /// until that fill is made, though the texture that wrote it goes and more unreferenced shapes
+    /// than the bound keeps come after it, the least recently used going first: a download
+    /// writes it back
+    #[test]
+    fn a_shape_written_behind_a_deferred_fill_keeps_its_write_past_the_bound() {
+        let mut r = shaped();
+        let written = texture_image(&mut r, 21, 80, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let writes = [RgfxOpSurfaceUse {
+            flags: RGFX_SURFACE_USE_WRITES,
+            ..reading(BLOCK, 0)[0]
+        }];
+        let queue = r.device.new_command_queue().unwrap();
+        let other = r.device.new_command_queue().unwrap();
+        // The first command buffer's walk goes on, so the new shape's fill waits for it.
+        let first = queue.command_buffer(ON).unwrap().unwrap();
+        let (_, first_uses) = (r.dec.surface_caches)
+            .before(&r.device, &first, &writes, &NO_REACH)
+            .unwrap();
+        texture_image(&mut r, 22, 80, (16, 4));
+        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let (waits, reader_uses) = (r.dec.surface_caches)
+            .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
+            .unwrap();
+        assert!(waits, "the fill is deferred");
+
+        // A later one writes the shape and is finished; then its texture goes, and six more
+        // shapes come and go.
+        let later = other.command_buffer(ON).unwrap().unwrap();
+        let (_, later_uses) = (r.dec.surface_caches)
+            .before(&r.device, &later, &writes, &NO_REACH)
+            .unwrap();
+        let mut later_uses = later_uses.unwrap();
+        let shape = {
+            let entry = r.dec.entry(21).unwrap();
+            entry.shape.as_ref().unwrap().reference.clone_ref()
+        };
+        later_uses.saw_shapes_written([(BLOCK, shape)]);
+        (r.dec.surface_caches)
+            .finish(&r.device, 2, None, &later, later_uses, || later.commit(ON))
+            .unwrap();
+        destroy(&mut r, 21);
+        for (n, width) in (1..=6).enumerate() {
+            let obj_id = 50 + n as u64;
+            texture(&mut r, obj_id, 80, (width, 8));
+            destroy(&mut r, obj_id);
+        }
+
+        (r.dec.surface_caches)
+            .finish(&r.device, 1, None, &first, first_uses.unwrap(), || {
+                first.commit(ON)
+            })
+            .unwrap();
+        drop(reader_uses);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        let downloaded = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(downloaded.load(Ordering::SeqCst));
+        let back = written_back(&calls);
+        assert_eq!(
+            back.iter().filter(|&&(image, ..)| image == written).count(),
+            1,
+            "the later's write goes into the pages: {back:?}"
+        );
+    }
+
     /// A write through one shape reaches the other shapes of its plane at the end of the encoder
     /// that wrote it, in the same command buffer (rule 1): the writer's encoder updates the
     /// writers' fence, and an encoder that waits for it copies the texels the other shapes share
