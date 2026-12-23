@@ -184,7 +184,7 @@ constexpr uint64_t kRgfxApplePool = 131072;
 /// 2D texture's or a texture buffer's last texel, whatever the bytes per row past it, and a 2D
 /// array's slices' end, each slice its rows' whole pitch, as the M3 Max counts it under macOS
 /// 27.0.1 (`oracle_pastlen Apple limits`, dgpu-oracle.md Q11). On every device, where the host's
-/// platform answers it nil (metal2vulkan's linear_plan.rs "Length"): its texels end past the
+/// platform answers it nil (as metal2vulkan's runtime does): its texels end past the
 /// length, the buffer is at least 16 KiB, and the end lies past `hostAllocation`
 /// (rgfxHostAllocation); the AMD 5300M and the Intel 630 make it past the allocation too (`tbpa`,
 /// macOS 26.7.1), but the host's platform refuses a create the bundle posts for one. And where
@@ -944,7 +944,7 @@ RGFX_RESOURCE_SPI
 }
 
 // The bytes from the buffer's start the host's platform makes a texture over it end within, for a
-// buffer of 16 KiB or more (metal2vulkan's linear_plan.rs "Length", as the M3 Max counts them):
+// buffer of 16 KiB or more (metal2vulkan's runtime, as the M3 Max counts them):
 // a heap's buffer's heap's size, and any other's length rounded up to 16 KiB. The platform counts
 // a buffer over pages, a no-copy buffer's or one over the device's region, from the host
 // pointer's offset in its 16 KiB page, which the guest does not know and which only adds to the

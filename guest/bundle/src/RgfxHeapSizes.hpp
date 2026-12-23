@@ -5,12 +5,12 @@
  * - A buffer takes its length, at the alignment of the host's answer for one page of Private
  *   storage (the device-info blob's `heap_buffer_page_private`). Metal answers the length at a
  *   multiple of 256 for every length and options (measured: M3 Max, macOS 27, lengths 1 to 3 MiB,
- *   every storage and cache mode), and so does metal2vulkan (read: its runtime's heap.rs).
- * - A texture's answer depends on the host GPU's layout, and no query on the wire carries it yet
- *   (protocol-gaps-wire.md), so the device answers a bound that holds Metal's answer for every
- *   shape measured (M3 Max, macOS 27: 806 descriptors of 1D, 2D, arrays, cubes, 3D, multisample,
- *   color, depth, stencil, BC, ASTC, ETC2/EAC and PVRTC formats; the bound is 1.06 to 640 times
- *   Metal's size, about 1.1 times for a texture of a few MiB and more):
+ *   every storage and cache mode), and so does metal2vulkan (read from its code).
+ * - A texture's answer depends on the host GPU's layout, and no query on the wire carries it yet,
+ *   so the device answers a bound that holds Metal's answer for every shape measured (M3 Max,
+ *   macOS 27: 806 descriptors of 1D, 2D, arrays, cubes, 3D, multisample, color, depth, stencil,
+ *   BC, ASTC, ETC2/EAC and PVRTC formats; the bound is 1.06 to 640 times Metal's size, about 1.1
+ *   times for a texture of a few MiB and more):
  *     - each level's blocks rounded up to the 16 KiB tile of its block size (128x128 blocks of
  *       1 byte, 128x64 of 2, 64x64 of 4, 64x32 of 8, 32x32 of 16), with every depth slice of a
  *       3D texture at each level (Metal's 3D mip chains keep more than half each level); a 1D

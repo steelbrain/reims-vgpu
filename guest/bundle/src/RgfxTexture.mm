@@ -2573,7 +2573,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 //
 // The bytes of a texture over a buffer past the buffer's length are copied so too: the host's
 // platform keeps them in a tail of the texture's own, which every GPU path reads and writes
-// (metal2vulkan's linear_plan.rs, "Length"), and the guest's memory past the buffer is another
+// (metal2vulkan's runtime), and the guest's memory past the buffer is another
 // allocation's, or none. Metal's CPU and GPU paths agree on those bytes inside the buffer's
 // allocation, the length rounded up to its pages (the Intel 630 and the AMD 5300M under macOS
 // 26.7.1, 4 KiB pages) or to the M3 Max's 16 KiB granule, a small buffer's 128 KiB pool, or a
@@ -3048,8 +3048,8 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 // 630 under macOS 26.7.1). The bytes there are Metal's texture's in its GPU's tiled layout, which
 // no program relies on (argument buffers name a texture by its gpuResourceID); the host places
 // none of the texture's memory there, so a shader that reaches the range through a pointer meets
-// no resource: on the Vulkan platform it reads zeros and its writes are dropped (metal2vulkan's
-// residency.rs, read).
+// no resource: on the Vulkan platform it reads zeros and its writes are dropped (read from
+// metal2vulkan's code).
 - (uint64_t)gpuAddress
 {
 	if (_parent != nil) {

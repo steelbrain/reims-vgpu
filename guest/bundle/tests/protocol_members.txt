@@ -735,7 +735,7 @@ newTensorWithDescriptor:attachments:error: unsupported tensors
 newTensorWithDescriptor:error: unsupported tensors
 newTextureLayoutWithDescriptor:isHeapOrBufferBacked: unsupported texture layouts
 newTextureViewPoolWithDescriptor:error: unsupported the Metal 4 API
-newTextureWithBytesNoCopy:length:descriptor:deallocator: absent the M3 answers it and raises (the effort's selector-sweep.md row 47); the AMD and Intel devices do not answer it (measured, respondsToSelector:)
+newTextureWithBytesNoCopy:length:descriptor:deallocator: absent the M3 answers it and raises; the AMD and Intel devices do not answer it (measured, respondsToSelector:)
 newTextureWithDescriptor: implemented
 newTextureWithDescriptor:iosurface:plane: implemented
 newTextureWithDescriptor:iosurface:plane:slice: implemented
@@ -762,7 +762,7 @@ requiresLegacyCompilerProcessesCount base %base-spi
 requiresMeshShaderEmulation base the IOGPU base answers NO, as the M3 Max does (the AMD 5300M and the Intel 630 answer YES; measured, tools/base_answers_probe.m): the host's GPU draws mesh shaders, and the device emulates none
 requiresRaytracingEmulation base %base-spi
 reserveGPUAddressRange: absent %absent-as-metal
-reserveResourceIndicesForResourceType:indices:indexCount: metal Metal's writes nothing to indices (types 0, 1 and 2 tried; measured, the effort's selector-sweep.md row 49)
+reserveResourceIndicesForResourceType:indices:indexCount: metal Metal's writes nothing to indices (types 0, 1 and 2 tried; measured)
 resourcePatchingTypeForResourceType: implemented
 sampleTimestamps:gpuTimestamp: implemented
 samplerReductionModeSupport base %base-spi

@@ -5,11 +5,10 @@
  * RgfxMetalErrorUnsupported), and the completion handler called with nil and that error. Each
  * logs its first use (RgfxUnsupported.h).
  *
- * What each waits on is listed in the effort's protocol-gaps-wire.md. Ray tracing, function
- * pointers, dynamic libraries, Metal 4, placement sparse and counters are what the device answers
- * no for (RgfxCaps); indirect command buffers, argument encoders,
- * binary archives, tile pipelines, shared textures, log states and
- * tensors are what the wire does not carry yet.
+ * Ray tracing, function pointers, dynamic libraries, Metal 4, placement sparse and counters are
+ * what the device answers no for (RgfxCaps); indirect command buffers, argument encoders, binary
+ * archives, tile pipelines, shared textures, log states and tensors are what the wire does not
+ * carry yet.
  *
  * Without these the IOGPU base's own creators answer, which build on IOGPU objects the device
  * does not have. The same goes for the base classes' creators no header declares, refused here

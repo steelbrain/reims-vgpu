@@ -10,8 +10,7 @@
  * Every such member logs, once per class and selector, that it was asked
  * ("RGFX: unsupported: -[RgfxHeap newAccelerationStructureWithSize:]: ray tracing"), so the
  * work that relied on it is seen, and is marked RGFX_UNSUPPORTED in the source, so the count of
- * knowingly stubbed members shows (the bundle's Makefile prints it at build time; each one, with
- * what it needs on the wire, is listed in the effort's protocol-gaps-wire.md).
+ * knowingly stubbed members shows (the bundle's Makefile prints it at build time).
  *
  * Our own ObjC++; no Apple private SPI.
  */

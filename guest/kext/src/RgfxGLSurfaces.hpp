@@ -1,8 +1,8 @@
 // RgfxGLSurfaces: the rules of a GL window's surface (user client type 0x20) and of the GL
 // drawables over it (type 7), which an app's OpenGL contexts drive on our accelerator.
 // Header-only and free of the kernel's headers, so its native test (tests/gl_surfaces_test.cpp)
-// builds it as the kext does; RgfxGLSurfaceUserClient.cpp and RgfxGLDrawableUserClient.cpp hold
-// the surfaces and run the rules.
+// builds it as the kext does; RgfxGLUserClients.cpp holds the surfaces and runs
+// the rules.
 //
 // The protocol is IOGPU's, which macOS's GL renderer over Metal (AppleMetalOpenGLRenderer) and
 // SkyLight's client speak to an IOGPU accelerator. Measured on a macOS 26.6.1 guest (the bundle's

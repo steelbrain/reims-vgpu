@@ -323,8 +323,8 @@ void syncAsCommitted(std::initializer_list<id> textures);
 // The device of a texture over a buffer as the host's platform answers the CPU's copies the
 // bundle routes through it: a blit between a staging buffer of its own and a slice-0 region of
 // level 0 reads and writes the buffer's bytes inside its length in place, and those past it in
-// `tail`, from the length on, as metal2vulkan's runtime keeps them in a tail of the texture's own
-// (linear_plan.rs, "Length"). Texels are `texelBytes` long; `blits` counts its blits and `lastY`
+// `tail`, from the length on, as metal2vulkan's runtime keeps them in a tail of the texture's own.
+// Texels are `texelBytes` long; `blits` counts its blits and `lastY`
 // and `lastRows` give the last one's first row and rows.
 @class RgfxTailDevice;
 @interface RgfxTailStage : NSObject
