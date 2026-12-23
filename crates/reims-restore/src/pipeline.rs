@@ -634,11 +634,8 @@ impl Files {
 
 /// Makes `to`, a file that does not exist yet, a clone of `from` that shares its blocks
 /// ([`crate::sys::clone`]), where the file system makes one. Returns false, leaving no `to`, where
-/// it doesn't, and on Windows, where none is tried.
+/// it doesn't.
 fn clone_file(from: &Path, to: &Path) -> bool {
-    if cfg!(windows) {
-        return false;
-    }
     let cloned = crate::sys::clone(from, to).is_ok();
     if !cloned {
         let _ = std::fs::remove_file(to);
@@ -1711,10 +1708,10 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Where the file system makes clones (APFS, btrfs, XFS), the restore keeps a clone of its
-    /// disk to start again from, the same bytes, which the guest's writes to the disk leave as
-    /// they were; where it makes none, it keeps nothing. The file system the test runs on takes
-    /// one arm or the other, as a clone of a file there answers.
+    /// Where the file system makes clones (APFS, btrfs, XFS, ReFS), the restore keeps a clone of
+    /// its disk to start again from, the same bytes, which the guest's writes to the disk leave
+    /// as they were; where it makes none, it keeps nothing. The file system the test runs on
+    /// takes one arm or the other, as a clone of a file there answers.
     #[test]
     fn a_restore_keeps_a_clone_of_its_disk_where_the_file_system_makes_one() {
         let d = temp_dir();

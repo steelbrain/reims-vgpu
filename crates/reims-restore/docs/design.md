@@ -397,19 +397,19 @@ Data out and has the first boot make it, by EACS:
   failed", `template_migration_failure_error` in NVRAM, then a recovery boot); with both as a
   restore of macOS leaves them, 6 of 6 completed **[measured, M3 Max under HVF]**. Which of the
   two it reads is not known.
-- A first boot whose template migration fails writes `recovery-boot-mode` into NVRAM's
-  `system` partition and restarts the VM, Data left unfinished; a first boot whose EACS
-  completes writes none (`aux::recovery_boot_mode`) **[measured]**. So the restore also keeps
-  the disk as it wrote it (`disk.pre-eacs`) where the file system makes a clone, which takes no
-  space (APFS's `clonefile`, btrfs's and XFS's `FICLONE`). Where it makes none (ext4, say; on
-  Windows no clone is tried), the restore keeps no copy and says so in its log. A copy wrote the
-  disk's every byte again, 25 GiB of 27.3's, which took 73.8 s of a 283.2 s create on a local
-  ext4 **[measured]**, for a rollback no recorded first boot was readied by: its only runs were
-  27.0.1's retries below, which failed again, and no first boot cut short is recorded.
-  `finish_eacs` after such a boot puts the disk and the auxiliary storage back as the restore
-  left them, from the disk's clone, counts the failed boot in `eacs-tries` and asks for one more
-  first boot; after 3 failed boots, or at once where the restore kept no clone, it leaves the VM
-  as it is and asks for a new restore. Finishing removes both files.
+- A first boot whose template migration fails writes `recovery-boot-mode` into NVRAM's `system`
+  partition and restarts the VM, Data left unfinished; a first boot whose EACS completes writes
+  none (`aux::recovery_boot_mode`) **[measured]**. So the restore also keeps the disk as it wrote
+  it (`disk.pre-eacs`) where the file system makes a clone, which takes no space (APFS's
+  `clonefile`, btrfs's and XFS's `FICLONE`, the block clone of Windows' ReFS, a Dev Drive's file
+  system). Where it makes none (ext4 or NTFS, say), the restore keeps no copy and says so in its
+  log. A copy wrote the disk's every byte again, 25 GiB of 27.3's, which took 73.8 s of a 283.2 s
+  create on a local ext4 **[measured]**, for a rollback no recorded first boot was readied by: its
+  only runs were 27.0.1's retries below, which failed again, and no first boot cut short is
+  recorded. `finish_eacs` after such a boot puts the disk and the auxiliary storage back as the
+  restore left them, from the disk's clone, counts the failed boot in `eacs-tries` and asks for
+  one more first boot; after 3 failed boots, or at once where the restore kept no clone, it leaves
+  the VM as it is and asks for a new restore. Finishing removes both files.
 - From QEMU's start to the reset, the first boot took 95 s on 14.6.1, 105 s on 15.6.1 and 96 s
   on 26.6.2 and 27.2.1, on the M3 Max under HVF with Ambrosia 0.1.3; each VM then went through
   Setup Assistant, its first account and two restarts, and with FileVault turned on, restarted
