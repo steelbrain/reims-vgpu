@@ -1724,6 +1724,19 @@ fn a_load_tells_a_guest_that_took_it_that_its_vm_came_back() {
     assert!(untold.guest.quiet_for(100));
 }
 
+/// A guest that starts has Caps Lock off, so the host's, on, needs a press to reach it; the one a
+/// load brings back has its own as it was saved, which is taken for the host's
+#[test]
+fn a_guest_s_caps_lock_is_off_as_it_starts_and_kept_across_a_load() {
+    use reims_vgpu_window::keys::CAPS_LOCK;
+
+    CAPS_LOCK.follows(true);
+    let vm = Machine::booted();
+    assert!(CAPS_LOCK.follows(true));
+    let _vm = vm.resumed();
+    assert!(!CAPS_LOCK.follows(true));
+}
+
 /// A device whose platform takes no block again keeps no record, so its guest pays nothing for a
 /// suspend it cannot have
 #[test]
