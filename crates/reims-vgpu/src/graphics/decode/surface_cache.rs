@@ -16196,9 +16196,9 @@ pub(super) mod tests {
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
         RGFX_PAGE_RUN_ZEROS, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
-        RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED,
-        RGFX_SURFACE_PAGES_DEFERRED, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun,
-        RgfxQueueCreate, RgfxSurfacePages, RgfxSurfacePagesLayout,
+        RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED,
+        RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxQueueCreate, RgfxSurfacePages,
+        RgfxSurfacePagesLayout,
     };
     use reims_vgpu_vulkan::core::platform::device::METAL_MAX_COMMAND_BUFFER_COUNT;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;

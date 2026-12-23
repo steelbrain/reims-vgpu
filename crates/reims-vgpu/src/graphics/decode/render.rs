@@ -1004,12 +1004,7 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES => {
             let (range, es) = bound_run::<RgfxBufferStrideBinding>(tag, payload)?;
-            let at = (
-                &pass.refused,
-                Stage::Vertex,
-                Bound::Buffer,
-                range.location,
-            );
+            let at = (&pass.refused, Stage::Vertex, Bound::Buffer, range.location);
             let mut buffers = Listed::new(es.len());
             bind_each(&es, at, &mut buffers, |_, e| {
                 objs.slot_buffer(Stage::Vertex, e.buffer_obj_id)

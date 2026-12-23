@@ -14729,9 +14729,7 @@ mod tests {
 
     /// A `SET_BUFFERS` body binding `ids` from slot 0, each at offset 256.
     fn set_buffers(ids: &[u64]) -> Vec<u8> {
-        use reims_vgpu_graphics::ops::compute::{
-            RgfxComputeBufferBinding, RgfxOpBindRange,
-        };
+        use reims_vgpu_graphics::ops::compute::{RgfxComputeBufferBinding, RgfxOpBindRange};
         let mut body = RgfxOpBindRange {
             location: 0,
             length: ids.len() as u64,

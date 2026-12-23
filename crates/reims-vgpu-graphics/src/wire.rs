@@ -2676,7 +2676,8 @@ const _: () = {
     assert!(offset_of!(RgfxBufferOverPages, options) == 64);
     // Every chunk's ids lie below the limit: the last chunk's last id is CHUNKS * CHUNK.
     assert!(
-        RGFX_RESOURCE_ID_SMALL_CHUNKS as u64 * RGFX_RESOURCE_ID_SMALL_CHUNK < RGFX_RESOURCE_ID_LIMIT
+        RGFX_RESOURCE_ID_SMALL_CHUNKS as u64 * RGFX_RESOURCE_ID_SMALL_CHUNK
+            < RGFX_RESOURCE_ID_LIMIT
     );
     // The units fill the guest's GPU addresses, which end at the Metal address space's end,
     // 2^47, and start at 2^46 or above, which the host's own ranges never reach

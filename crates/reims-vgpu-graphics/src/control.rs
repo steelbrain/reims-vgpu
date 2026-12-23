@@ -245,27 +245,23 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
                 None => Some(complete(seqno, RGFX_STATUS_INVALID_ARGUMENT)),
             }
         }
-        RGFX_CMD_PRIVATE_TAKE => {
-            match read::<RgfxPrivateTake>(message) {
-                Some(take) => {
-                    shared
-                        .host
-                        .private_take(&take, shared.private_answer(seqno, epoch));
-                    None
-                }
-                None => Some(private_block(seqno, RGFX_STATUS_INVALID_ARGUMENT, 0, 0)),
+        RGFX_CMD_PRIVATE_TAKE => match read::<RgfxPrivateTake>(message) {
+            Some(take) => {
+                shared
+                    .host
+                    .private_take(&take, shared.private_answer(seqno, epoch));
+                None
             }
-        }
-        RGFX_CMD_PRIVATE_GIVE => {
-            match read::<RgfxPrivateGive>(message) {
-                Some(give) => {
-                    let answer = shared.complete_answer(seqno, epoch, RGFX_CMD_PRIVATE_GIVE);
-                    shared.host.private_give(&give, answer);
-                    None
-                }
-                None => Some(complete(seqno, RGFX_STATUS_INVALID_ARGUMENT)),
+            None => Some(private_block(seqno, RGFX_STATUS_INVALID_ARGUMENT, 0, 0)),
+        },
+        RGFX_CMD_PRIVATE_GIVE => match read::<RgfxPrivateGive>(message) {
+            Some(give) => {
+                let answer = shared.complete_answer(seqno, epoch, RGFX_CMD_PRIVATE_GIVE);
+                shared.host.private_give(&give, answer);
+                None
             }
-        }
+            None => Some(complete(seqno, RGFX_STATUS_INVALID_ARGUMENT)),
+        },
         RGFX_CMD_BLOCK_RELEASE => match read::<RgfxBlockRelease>(message) {
             // Whatever the answer, the block is no longer its process's to name.
             Some(release) => {

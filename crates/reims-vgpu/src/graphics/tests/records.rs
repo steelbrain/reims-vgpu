@@ -1839,7 +1839,10 @@ fn a_save_is_refused_while_one_object_would_not_come_back() {
     vm.send(event_create(obj(1, 9)));
     vm.send(resource_id_chunk(1, 7));
     let (texture, buffer) = (obj(1, 10), obj(1, 11));
-    vm.send(texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK));
+    vm.send(texture_create(
+        texture,
+        1 + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK,
+    ));
     vm.settled(1);
     let made = vm.device.control.decoder().texture_made_again(texture);
     made.unwrap().refuse_contents();

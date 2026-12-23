@@ -40,7 +40,8 @@ use reims_vgpu_graphics::ops::compute::{
     RgfxComputeOpSetThreadgroupMemoryLength, RgfxComputeOpSetVisibleFunctionTable,
     RgfxComputeOpUpdateFence, RgfxComputeOpUseHeaps, RgfxComputeOpUseResources,
     RgfxComputeOpWaitForFence, RgfxComputeResourceRef, RgfxComputeSamplerBinding,
-    RgfxComputeSamplerLodBinding, RgfxComputeTextureBinding, RgfxComputeVisibleFunctionTableBinding,
+    RgfxComputeSamplerLodBinding, RgfxComputeTextureBinding,
+    RgfxComputeVisibleFunctionTableBinding,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};

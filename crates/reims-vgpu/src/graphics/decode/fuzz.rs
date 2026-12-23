@@ -2468,9 +2468,7 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => {
             let (location, length) = slots(rng);
             let head = RgfxOpBindRange { location, length };
-            records(head.as_bytes(), length, || {
-                SAMPLER.to_le_bytes().to_vec()
-            })
+            records(head.as_bytes(), length, || SAMPLER.to_le_bytes().to_vec())
         }
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS

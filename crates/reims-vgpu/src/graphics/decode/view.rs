@@ -136,9 +136,8 @@ mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::wire::{
-        RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_VIEW,
-        RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RgfxMsgHeader,
-        RgfxTextureCreate, RgfxTextureDescriptor,
+        RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_VIEW, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
+        RGFX_CURSOR_SPAN, RgfxMsgHeader, RgfxTextureCreate, RgfxTextureDescriptor,
     };
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform};
     use zerocopy::IntoBytes;

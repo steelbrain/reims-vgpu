@@ -14,9 +14,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use super::blit::ResourceRef;
-use super::types::{
-    MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping,
-};
+use super::types::{MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping};
 use super::{Encoded, Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 
