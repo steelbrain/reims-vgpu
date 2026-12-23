@@ -116,6 +116,8 @@ if grep -Eiq '^[[:space:]]*SigLevel[[:space:]]*=.*Never|reimsos|file://' \
     "$profile/airootfs/etc/pacman-more.conf"; then
     die "airootfs/etc/pacman-more.conf, the installed system's pacman.conf, names SigLevel = Never, reimsos or a file:// server"
 fi
+# The live system's is the same, with its own repository added below.
+cp "$profile/airootfs/etc/pacman-more.conf" "$work/profile/airootfs/etc/pacman.conf"
 
 # Every package the installer's packages step installs from the repositories (packages@reimsos)
 # is in them on the build's day: one renamed or dropped there would end every install at that step.
