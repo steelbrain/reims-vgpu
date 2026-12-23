@@ -663,10 +663,10 @@ impl MessageWriter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const KEY: FourCc = FourCc::new(*b",key");
+    pub(crate) const KEY: FourCc = FourCc::new(*b",key");
 
     /// A message written by hand: `+dec`, flags 1, UUID 0x11.., reply 7,
     /// then `,cod` as `=s32` 'avc1' and `,ver` as `=u32` 6.
@@ -870,7 +870,7 @@ mod tests {
     /// first message carries `,frm` and then as much as fits, each full one
     /// is re-flagged "more fragments" with "expects reply" cleared, and the
     /// last keeps "expects reply".
-    fn fragment(serialization: &[u8], limit: usize) -> Vec<u8> {
+    pub(crate) fn fragment(serialization: &[u8], limit: usize) -> Vec<u8> {
         let header = || {
             MessageWriter::new(
                 FourCc::new(*b"dfrm"),

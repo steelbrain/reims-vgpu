@@ -33,6 +33,8 @@ pub mod atom;
 mod counts;
 pub mod decoder;
 pub mod encoder;
+#[cfg(test)]
+mod fuzz;
 mod host;
 pub mod image_description;
 mod known_keys;

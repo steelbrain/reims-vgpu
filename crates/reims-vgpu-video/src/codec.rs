@@ -115,13 +115,13 @@ impl std::fmt::Display for PictureStart {
 }
 
 /// The fuzzers' harness: each codec's tests have a `fuzz` module of their
-/// own.
+/// own, and the paravirtual protocol's messages one.
 #[cfg(test)]
 #[expect(
     unsafe_code,
     reason = "its counting allocator implements GlobalAlloc, and it reads the CPU time"
 )]
-mod fuzz_support;
+pub(crate) mod fuzz_support;
 
 /// The unit tests count their allocations, so that each fuzz input is
 /// held to a memory bound.
