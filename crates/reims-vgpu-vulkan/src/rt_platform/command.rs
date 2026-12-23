@@ -2854,7 +2854,10 @@ mod tests {
     /// blit encoder is open) or as it takes it (its device is quiesced), is the platform's raise,
     /// so what waits for the command buffer is told: its status is an error with Metal's
     /// `MTLCommandBufferErrorInternal` (1), a wait for it returns, it is not in flight, and none of
-    /// its handlers runs, each let go of with it. The queue's next command buffer runs.
+    /// its handlers runs. rt's command buffer took them before its commit was refused and holds
+    /// them to its end, as Metal's takes a handler while an encoder is open: each is let go of with
+    /// the last handle on it, core's, or its open encoder where that outlives core's. The queue's
+    /// next command buffer runs.
     #[test]
     fn a_commit_rt_refuses_is_raised_and_its_waits_return_on_vulkan() {
         let platform = RtPlatform::new();
@@ -2887,12 +2890,16 @@ mod tests {
             assert_eq!(made.failure.flight.load(Ordering::SeqCst), 0, "in flight");
             drop(made);
             assert_eq!(told.load(Ordering::SeqCst), ran, "no handler ran");
-            assert_eq!(Arc::strong_count(&told), 1, "each handler let go of");
+        };
+        let let_go = |with: &str| {
+            assert_eq!(Arc::strong_count(&told), 1, "each handler let go of {with}");
         };
         let made = command_buffer();
         let open = made.blit_encoder(on).expect("never a raise");
         refused(made);
         drop(open);
+        let_go("with the open encoder");
+        assert_eq!(told.load(Ordering::SeqCst), 0, "no handler ran");
         let next = command_buffer();
         assert_eq!(next.commit(on), Ok(()));
         assert_eq!(next.wait_until_completed(on), Ok(()));
@@ -2903,6 +2910,7 @@ mod tests {
         // Whatever it answers, rt takes no commit after it.
         let _ = device.rt().quiesce(std::time::Duration::from_secs(10));
         refused(made);
+        let_go("with the command buffer");
     }
 
     /// On the GPU the test holds: rt ends a command buffer whose submission ran out of memory
