@@ -964,13 +964,18 @@ pub const RGFX_CONTROL_RING_SPAN: u64 = 0x1_0000;
 /// Where the guest's allocations start in the region: the framebuffer's scanout first
 /// ([`RGFX_SCANOUT_SPAN`] bytes), then the accelerator kext's blocks
 /// ([`RGFX_CONTEXT_ALLOCATIONS_OFFSET`]), then the cursor image at the region's end
-/// ([`RGFX_CURSOR_SPAN`]). Everything from here to the region's end is the guest's to place.
+/// ([`RGFX_CURSOR_SLOT`]). Everything from here to the region's end is the guest's to place.
 pub const RGFX_ALLOCATIONS_OFFSET: u64 = 0x40_0000;
 /// The room the framebuffer keeps for its scanout at [`RGFX_ALLOCATIONS_OFFSET`]: one 8K
 /// (7680 x 4320) BGRA8 frame with 256-byte rows fits.
 pub const RGFX_SCANOUT_SPAN: u64 = 0x800_0000;
-/// The room the framebuffer keeps for its cursor image at the region's end: 256 x 256 BGRA8.
+/// The bytes at the region's end in which the host takes no block: what every kext keeps for its
+/// cursor image, a 256 x 256 one for a kext older than [`RGFX_CURSOR_SLOT`].
 pub const RGFX_CURSOR_SPAN: u64 = 0x4_0000;
+/// The room the framebuffer keeps for its cursor image at the region's end: one of
+/// [`RGFX_CURSOR_MAX_SIZE`] pixels each way, BGRA8. Its last [`RGFX_CURSOR_SPAN`] bytes are the
+/// host's own bound; the rest is the kext's to keep free of blocks.
+pub const RGFX_CURSOR_SLOT: u64 = 0x10_0000;
 /// Where the accelerator kext's blocks start: the processes' rings, buffers, heaps and surfaces,
 /// which the kext hands out and frees (each process's at its end), up to the cursor's span.
 pub const RGFX_CONTEXT_ALLOCATIONS_OFFSET: u64 = RGFX_ALLOCATIONS_OFFSET + RGFX_SCANOUT_SPAN;
@@ -1233,8 +1238,10 @@ pub const RGFX_STATUS_CACHE: u32 = 7;
 
 /// Scanout pixels: 32-bit BGRA8, `kIO32BGRAPixelFormat`, the one format there is.
 pub const RGFX_SCANOUT_BYTES_PER_PIXEL: u32 = 4;
-/// The largest cursor image, in pixels each way.
-pub const RGFX_CURSOR_MAX_SIZE: u32 = 256;
+/// The largest cursor image, in pixels each way: macOS's largest pointer (Accessibility's pointer
+/// size at its end) is 256 x 512 in a 2x mode. A host older than this takes 256 at the most and
+/// refuses a larger image (`RGFX_STATUS_INVALID_ARGUMENT`), so the guest keeps its last one.
+pub const RGFX_CURSOR_MAX_SIZE: u32 = 512;
 /// The displays a device has where its host names no other count (`RvgGraphicsDeviceConfig`'s
 /// `display_count` of 0 or 1): display 0 alone. A host gives it up to [`RGFX_DISPLAYS_MAX`].
 pub const RGFX_DISPLAY_COUNT: u32 = 1;

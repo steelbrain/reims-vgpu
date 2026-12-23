@@ -56,7 +56,7 @@
 //    displays, potluck job m3-max-35541), so the tablet can move the cursor on the display it is
 //    on before the post lands; taken for a landing there, it placed that display over the other;
 //  - on another display, the pixel the post's point is held at, where the point lies within a
-//    cursor's reach (RGFX_CURSOR_MAX_SIZE points) past that display's edge, is the cursor held
+//    cursor's reach (kRgfxSpillReach) past that display's edge, is the cursor held
 //    there, or its image reaching over the edge from the display beside it, whose hot spot was
 //    shown at the edge's pixel too (measured on arm64 27.0.1: a post at 1915,650 of display 0,
 //    1920 wide, showed the cursor on display 1 at 0,650 before display 0's landing; job
@@ -123,8 +123,9 @@ constexpr uint64_t kRgfxLandingWaitNs = 250000000;
 // waits for the landing on the display aimed at, at the least: it waits kRgfxLandingWaitNs after
 // the post in any case.
 constexpr uint64_t kRgfxSpillWaitNs = 50000000;
-// How far past a display's edge, in points, the cursor's image may reach over it.
-constexpr int64_t kRgfxSpillReach = RGFX_CURSOR_MAX_SIZE;
+// How far past a display's edge, in points, the cursor's image may reach over it: the longest
+// side of macOS's largest pointer, 256x512 pixels in a 2x mode.
+constexpr int64_t kRgfxSpillReach = 256;
 // How far from the rectangle's corner, in pixels on either axis, a landing shows its size.
 constexpr int32_t kRgfxPlaceProof = 16;
 // How far apart two landings are, in pixels, to size a display by.

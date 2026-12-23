@@ -1056,7 +1056,7 @@ bool RgfxAccelerator::startContexts()
 {
 	if (__atomic_load_n(&contextLock, __ATOMIC_ACQUIRE))
 		return true;
-	if (regionSize <= RGFX_CONTEXT_ALLOCATIONS_OFFSET + RGFX_CURSOR_SPAN) {
+	if (regionSize <= RGFX_CONTEXT_ALLOCATIONS_OFFSET + RGFX_CURSOR_SLOT) {
 		IOLog("RgfxAccelerator: no contexts (region 0x%llx bytes)\n", regionSize);
 		return false;
 	}
@@ -1141,7 +1141,7 @@ bool RgfxAccelerator::startContexts()
 			OSSafeReleaseNULL(mapper);
 		}
 		blocksStart = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
-		blocksEnd = (regionSize - RGFX_CURSOR_SPAN) & ~(kPage - 1);
+		blocksEnd = (regionSize - RGFX_CURSOR_SLOT) & ~(kPage - 1);
 		// A reserve of no more than a quarter of the blocks' room, on a region too small for it.
 		const UInt64 quarter = ((blocksEnd - blocksStart) / 4) & ~(kPage - 1);
 		blockTable.reserveBytes =

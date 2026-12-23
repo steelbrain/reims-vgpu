@@ -1315,7 +1315,12 @@ fn the_cursor_reaches_the_screen() {
         visible: 1,
     };
     rig.send(moved.as_bytes().to_vec());
-    for bad in [cursor(257, 1, 0, 0), cursor(2, 1, 2, 0), cursor(2, 1, 0, 1)] {
+    for bad in [
+        cursor(513, 1, 0, 0),
+        cursor(1, 513, 0, 0),
+        cursor(2, 1, 2, 0),
+        cursor(2, 1, 0, 1),
+    ] {
         let s = rig.send(bad);
         assert_eq!(rig.complete(), (s, RGFX_STATUS_INVALID_ARGUMENT));
     }
@@ -1334,6 +1339,48 @@ fn the_cursor_reaches_the_screen() {
             Told::Cursor(None),
         ]
     );
+}
+
+/// macOS's largest pointer in a 2x mode, 256 x 512, and the largest image there is, from the slot
+/// a kext keeps for it at the region's end, reach the screen whole
+#[test]
+fn the_largest_pointers_reach_the_screen() {
+    let mut rig = Rig::new();
+    rig.start();
+    let offset = REGION_SIZE - RGFX_CURSOR_SLOT;
+    for (width, height) in [(256, 512), (RGFX_CURSOR_MAX_SIZE, RGFX_CURSOR_MAX_SIZE)] {
+        let len = (width * height * 4) as usize;
+        // Opaque, so that the image's straight colours are its premultiplied ones.
+        let bgra: Vec<u8> = (0..len)
+            .map(|i| if i % 4 == 3 { 255 } else { (i / 4 % 251) as u8 })
+            .collect();
+        rig.region().write(offset, &bgra);
+        let command = RgfxSetCursor {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SET_CURSOR,
+                ..Default::default()
+            },
+            display: 0,
+            width,
+            height,
+            hot_x: 40,
+            hot_y: height - 1,
+            reserved_24: 0,
+            offset,
+        };
+        let s = rig.send(command.as_bytes().to_vec());
+        assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+        // Grey pixels: BGRA and RGBA are the same bytes.
+        assert_eq!(
+            rig.told(),
+            [Told::Cursor(Some(CursorImage {
+                width,
+                height,
+                hot_spot: (40, height - 1),
+                rgba: bgra,
+            }))]
+        );
+    }
 }
 
 /// A type the device has no command for, and a message shorter than its command, are answered

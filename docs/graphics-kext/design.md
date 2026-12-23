@@ -2437,7 +2437,7 @@ at 0x4000_0000. The device stays on `pcie.0`: a root port does not help.
 | 0x20000 | 2 MiB + 256 | the VideoToolbox ring (host to the arm64e kext, `VT_RING`), never armed |
 | 0x400000 | 128 MiB | the framebuffer's scanout (`RGFX_SCANOUT_SPAN`) |
 | 0x8400000 | to the cursor | the accelerator kext's blocks: every process's queue rings, command buffers' bodies and libraries' staging chunks, surfaces' blocks, and Shared buffers and heaps where the device offers no Shared pool |
-| end − 256 KiB | 256 KiB | the framebuffer's cursor image |
+| end − 1 MiB | 1 MiB | the framebuffer's cursor image, 512 x 512 pixels at the most (`RGFX_CURSOR_SLOT`); the host refuses a block in its last 256 KiB (`RGFX_CURSOR_SPAN`), all that kexts before it kept |
 
 The control ring is the kexts' alone: the framebuffer's display commands, and
 the object lifecycle the accelerator posts for the Metal processes, under the
@@ -3979,7 +3979,7 @@ The option ROM and Ambrosia's module scan out display 0 at
 keeps inside display 0's room. The module, where it takes the bit (A1), also
 fits its mode to display 0's share of the span, as the host splits it.
 
-**One cursor slot.** The region keeps one cursor slot (`RGFX_CURSOR_SPAN` at
+**One cursor slot.** The region keeps one cursor slot (`RGFX_CURSOR_SLOT` at
 its end). The host copies a `SET_CURSOR`'s image out of the region before it
 answers (`control.rs`, `set_cursor`), so the kexts set every display's image
 through the one slot in turn: the framebuffer that owns the device holds a lock

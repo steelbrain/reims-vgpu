@@ -2143,15 +2143,21 @@
 // Where the guest's allocations start in the region: the framebuffer's scanout first
 // ([`RGFX_SCANOUT_SPAN`] bytes), then the accelerator kext's blocks
 // ([`RGFX_CONTEXT_ALLOCATIONS_OFFSET`]), then the cursor image at the region's end
-// ([`RGFX_CURSOR_SPAN`]). Everything from here to the region's end is the guest's to place.
+// ([`RGFX_CURSOR_SLOT`]). Everything from here to the region's end is the guest's to place.
 #define RGFX_ALLOCATIONS_OFFSET 4194304
 
 // The room the framebuffer keeps for its scanout at [`RGFX_ALLOCATIONS_OFFSET`]: one 8K
 // (7680 x 4320) BGRA8 frame with 256-byte rows fits.
 #define RGFX_SCANOUT_SPAN 134217728
 
-// The room the framebuffer keeps for its cursor image at the region's end: 256 x 256 BGRA8.
+// The bytes at the region's end in which the host takes no block: what every kext keeps for its
+// cursor image, a 256 x 256 one for a kext older than [`RGFX_CURSOR_SLOT`].
 #define RGFX_CURSOR_SPAN 262144
+
+// The room the framebuffer keeps for its cursor image at the region's end: one of
+// [`RGFX_CURSOR_MAX_SIZE`] pixels each way, BGRA8. Its last [`RGFX_CURSOR_SPAN`] bytes are the
+// host's own bound; the rest is the kext's to keep free of blocks.
+#define RGFX_CURSOR_SLOT 1048576
 
 // Where the accelerator kext's blocks start: the processes' rings, buffers, heaps and surfaces,
 // which the kext hands out and frees (each process's at its end), up to the cursor's span.
@@ -2403,8 +2409,10 @@
 // Scanout pixels: 32-bit BGRA8, `kIO32BGRAPixelFormat`, the one format there is.
 #define RGFX_SCANOUT_BYTES_PER_PIXEL 4
 
-// The largest cursor image, in pixels each way.
-#define RGFX_CURSOR_MAX_SIZE 256
+// The largest cursor image, in pixels each way: macOS's largest pointer (Accessibility's pointer
+// size at its end) is 256 x 512 in a 2x mode. A host older than this takes 256 at the most and
+// refuses a larger image (`RGFX_STATUS_INVALID_ARGUMENT`), so the guest keeps its last one.
+#define RGFX_CURSOR_MAX_SIZE 512
 
 // The displays a device has where its host names no other count (`RvgGraphicsDeviceConfig`'s
 // `display_count` of 0 or 1): display 0 alone. A host gives it up to [`RGFX_DISPLAYS_MAX`].
