@@ -31,6 +31,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+mod nvram;
+
 /// The kexts of reims-vgpu's own that images held before today's set, by bundle name: only
 /// reims-util put them in one, so an image that lists any is one an older reims-ctl made. Lilu,
 /// which they loaded through, is not among them: an image of the user's own may load it for kexts
@@ -319,7 +321,6 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(ProcessorTypeChange::Kept);
     };
-    let name = vm.name();
     let image = vm.path(&q.opencore);
     let format = q.opencore_format;
     let Some(from) = Config::read(&image, format)?.processor_type() else {
@@ -328,6 +329,34 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
     if from == u64::from(value) {
         return Ok(ProcessorTypeChange::Kept);
     }
+    rewrite_config(
+        vm,
+        |config| with_processor_type(config, value).map(Some),
+        |config| {
+            ensure!(
+                config.processor_type() == Some(u64::from(value)),
+                "the copy does not read back with ProcessorType {value}"
+            );
+            Ok(())
+        },
+    )?;
+    Ok(ProcessorTypeChange::Written { from, to: value })
+}
+
+/// Writes `edit`'s config.plist, made of the one there, into the OpenCore image of the x86-64 VM
+/// `vm`, as [`match_processor_type`] says, and whether it did: `edit` gives None for one to be left
+/// as it is. The copy must read back as `check` wants. One of the same length is written into the
+/// file's own clusters ([`Fat32::overwrite`]), another as a merge replaces a file
+/// ([`Fat32::replace`]).
+fn rewrite_config(
+    vm: &Vm,
+    edit: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>,
+    check: impl Fn(&Config) -> Result<()>,
+) -> Result<bool> {
+    let q = vm.config.q35.as_ref().context("no [q35] settings")?;
+    let name = vm.name();
+    let image = vm.path(&q.opencore);
+    let format = q.opencore_format;
     let _held = crate::hold::of(vm, "writing its OpenCore image")?;
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
@@ -336,19 +365,23 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
     runtime::refuse_suspended_image(vm)?;
     let config = read_file(&image, format, CONFIG_PLIST)?
         .context("its EFI system partition has no EFI/OC/config.plist")?;
-    let edited = with_processor_type(&config, value)?;
+    let Some(edited) = edit(&config)? else {
+        return Ok(false);
+    };
     let mut part = image.clone().into_os_string();
     part.push(".part");
     let part = PathBuf::from(part);
     let written = (|| -> Result<()> {
         std::fs::copy(&image, &part).with_context(|| format!("copy {}", image.display()))?;
         let disk = Disk::open_rw(&part, format)?;
-        Fat32::open(&disk, esp(&disk)?)?.overwrite(CONFIG_PLIST, &edited)?;
+        let volume = Fat32::open(&disk, esp(&disk)?)?;
+        if edited.len() == config.len() {
+            volume.overwrite(CONFIG_PLIST, &edited)?;
+        } else {
+            volume.replace(CONFIG_PLIST, &edited)?;
+        }
         disk.sync()?;
-        ensure!(
-            Config::read(&part, format)?.processor_type() == Some(u64::from(value)),
-            "the copy does not read back with ProcessorType {value}"
-        );
+        check(&Config::read(&part, format)?)?;
         #[cfg(test)]
         tests::STOP_BEFORE_RENAME.with(|s| {
             if s.get() {
@@ -366,7 +399,36 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
     KEPT.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&image);
-    Ok(ProcessorTypeChange::Written { from, to: value })
+    Ok(true)
+}
+
+/// Has a stopped x86-64 VM's OpenCore image name the VM's Bluetooth adapter to macOS where
+/// `given`, or no longer (nvram.rs), and whether that changed it; written and refused as
+/// [`match_processor_type`] says.
+pub fn match_bluetooth(vm: &Vm, given: bool) -> Result<bool> {
+    let Some(q) = vm.config.q35.as_ref() else {
+        return Ok(false);
+    };
+    let edit = |config: &[u8]| nvram::with_bluetooth(config, given);
+    let now = match read_file(&vm.path(&q.opencore), q.opencore_format, CONFIG_PLIST) {
+        Ok(Some(now)) => now,
+        // An image without a config.plist is not OpenCore's; and one that does not read has none of
+        // these names that this could take out.
+        Ok(None) => return Ok(false),
+        Err(_) if !given => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Some(wanted) = edit(&now)? else {
+        return Ok(false);
+    };
+    let wanted = Config::parse(&wanted)?;
+    rewrite_config(vm, edit, |config| {
+        ensure!(
+            config.0 == wanted.0,
+            "the copy does not read back with the Bluetooth adapter's names"
+        );
+        Ok(())
+    })
 }
 
 /// Whether a VM's OpenCore image shows its boot picker; `None` for an image reims-ctl cannot
