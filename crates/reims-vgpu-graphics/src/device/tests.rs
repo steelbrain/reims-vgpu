@@ -6215,6 +6215,41 @@ fn a_shared_block_s_release_waits_for_its_other_holders() {
     );
 }
 
+/// A load keeps who held each shared block: its release after the load waits for its other
+/// holders' messages published before it, as before the save.
+#[test]
+fn a_shared_block_s_release_waits_for_its_other_holders_after_a_load() {
+    const A: u32 = 6;
+    const B: u32 = 5;
+    const SURFACE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let mut saver = OrderSeen::new().rig();
+    saver.send(block_message(RGFX_CMD_BLOCK_SHARE, A, SURFACE, 0x1000));
+    saver.send(block_message(RGFX_CMD_BLOCK_SHARE, B, SURFACE, 0x1000));
+    saver.device.quiesce().unwrap();
+    let snap = saver.device.export_snapshot();
+
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    rig.device.quiesce().unwrap();
+    load_guest(&saver, &mut rig);
+    assert_eq!(rig.device.import_snapshot(&snap), Ok(()));
+    rig.device.unquiesce();
+    seen.hold(&mut rig, A);
+    rig.send(object_message(
+        RGFX_CMD_OBJECT_DESTROY,
+        (u64::from(A) << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1,
+    ));
+    let release = rig.send(block_message(RGFX_CMD_BLOCK_RELEASE, B, SURFACE, 0x1000));
+    settle();
+    assert_eq!(
+        seen.types(),
+        [RGFX_CMD_BUFFER_CREATE],
+        "the release overtook its other holder's messages"
+    );
+    seen.release();
+    assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
+}
+
 /// The release of a block only its context held waits for no other context.
 #[test]
 fn an_unshared_block_s_release_waits_for_no_other_context() {

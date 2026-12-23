@@ -145,7 +145,7 @@ use crate::clock::now_ns;
 #[cfg(doc)]
 use crate::keep::KEEP;
 use crate::keep::Keep;
-use crate::region::Region;
+use crate::region::{Region, RegionBlockSnapshot};
 use crate::ring::Message;
 use crate::wire::*;
 
@@ -1024,6 +1024,15 @@ impl Lanes {
             wake.notify_one();
         }
         self.moved.notify_all();
+    }
+
+    /// A load's: the shared blocks among `blocks` have their holders again, as their
+    /// `BLOCK_SHARE`s before the save left them, so a block's release waits for the messages its
+    /// other holders post from here on.
+    pub(super) fn loaded(&self, blocks: &[RegionBlockSnapshot]) {
+        self.state.lock().holders = (blocks.iter().filter(|block| block.shared))
+            .map(|block| (block.offset, block.holders.iter().copied().collect()))
+            .collect();
     }
 
     /// Waits until no lane carries out a job taken before reset count `epoch`, or the device ends,

@@ -4150,6 +4150,7 @@ impl Shared {
     fn import_snapshot(&self, snap: &DeviceSnapshot) -> Result<(), &'static str> {
         self.quiesced.store(true, Ordering::Release);
         self.region.import_blocks(&snap.region_blocks);
+        self.lanes.loaded(&snap.region_blocks);
         self.driver_features
             .store(snap.driver_features, Ordering::Release);
         self.driver_features_ext
