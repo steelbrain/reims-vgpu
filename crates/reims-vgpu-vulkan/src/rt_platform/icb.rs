@@ -38,17 +38,20 @@
 //!   leaves unset stays as the other set it. The CPU's encodes (`indirectRenderCommandAtIndex:`,
 //!   its commands' setters, draws and `reset`) and its reset of a range (`resetWithRange:`) are
 //!   rt's, which the next commit writes into the records ahead of every command buffer committed
-//!   after the call. A draw draws triangles alone: one of another primitive type is rt's gap
-//!   (`IndirectCommandBuffers-Primitives`), and a draw that is refused leaves its command drawing
-//!   nothing, not what it drew before. The rest of what is refused leaves the command as it was: a
-//!   buffer index past the descriptor's bind count, a value past 32 bits, a nil pipeline state and
-//!   one set on a command that inherits the encoder's are Metal's refusals; a pipeline state made
-//!   without `supportIndirectCommandBuffers` is rt's gap (`IndirectCommandBuffers-UnflaggedState`),
-//!   and so is another state than the command has while a command buffer that executes or copies
-//!   it isn't committed yet (`IndirectCommandBuffers-StateAfterExecution`), where Metal draws with
-//!   the state the command has as the GPU reaches it.
-//!   `indirectComputeCommandAtIndex:` answers nil, Metal's refusal: every buffer of rt's holds
-//!   draws alone.
+//!   after the call. A draw draws the primitive type its call names, but for an indexed strip on a
+//!   device that runs the commands as indirect draws over their records, which is rt's gap
+//!   (`IndirectCommandBuffers-Primitives`). A function encodes triangles alone, so one that may
+//!   write a buffer holding a command of another type is rt's gap too
+//!   (`IndirectCommandBuffers-WrittenByFunction`). A draw that is refused leaves its command
+//!   drawing nothing, not what it drew before. The rest of what is refused leaves the command as it
+//!   was: a buffer index past the descriptor's bind count, a value past 32 bits, a nil pipeline
+//!   state and one set on a command that inherits the encoder's are Metal's refusals; a pipeline
+//!   state made without `supportIndirectCommandBuffers` is rt's gap
+//!   (`IndirectCommandBuffers-UnflaggedState`), and so is another state than the command has while
+//!   a command buffer that executes or copies it isn't committed yet
+//!   (`IndirectCommandBuffers-StateAfterExecution`), where Metal draws with the state the command
+//!   has as the GPU reaches it. `indirectComputeCommandAtIndex:` answers nil, Metal's refusal:
+//!   every buffer of rt's holds draws alone.
 //! - **Its executions and blits.** A render encoder's executions are rt's, of a range the CPU gives
 //!   and of one a buffer holds (`super::render`); a blit's reset, optimize and copy between buffers
 //!   are rt's ([`copy`]; a copy only between buffers of the same vertex and fragment bind counts
@@ -63,29 +66,31 @@
 //!   A function that copies render commands (`copy_command`) runs in no draw or dispatch while such
 //!   a buffer lives on the device, as rt can't know which command's state it copies: rt's gap
 //!   (`IndirectCommandBuffers-CommandCopies`), nothing encoded.
-//! - **The commands' slots.** An execution of a pipeline state carries each buffer slot its
-//!   vertex and fragment functions read below the buffer's bind counts as a slot word of rt's
-//!   push range, which the two functions share, 256 bytes on every device: a command of more
-//!   slots than it holds is rt's refusal (`IndirectCommandBuffers-DrawInput`, `rt-refused-gap`).
-//!   It holds 25 of a state whose vertex function reads all but one of them and whose fragment
-//!   function reads one, of which a vertex function of 28 slots keeps its first 24 (measured on
-//!   an RTX 3090 and a Radeon RX 7900 XTX). Each slot word also takes a token of the device's,
-//!   and three more (the sequence, the index buffer and the draw), at most its
-//!   `maxIndirectCommandsTokenCount`: 16 on lavapipe, 32 on NVIDIA's driver and 128 on RADV, so
-//!   the push range binds first but on lavapipe, which refuses a command of more than 13 slots
-//!   (`IndirectCommandBuffers-Tokens`). Metal has no query of either, and the guest is told
-//!   nothing of them: a buffer's bind counts are Metal's, at most 31 each. Either refusal is at
-//!   the execution: it draws nothing, and the encoder's later commands draw. The first line of
-//!   each kind names the buffer's bind counts and the device's tokens ([`ExecutionDetail`]): which
-//!   slots the state's functions read is rt's to know. A state made without
+//! - **The commands' slots.** Where the device generates the commands
+//!   (`VK_EXT_device_generated_commands`), an execution of a pipeline state carries each buffer
+//!   slot its vertex and fragment functions read below the buffer's bind counts as a slot word of
+//!   rt's push range, which the two functions share, 256 bytes on every device: a command of more
+//!   slots than it holds is rt's refusal (`IndirectCommandBuffers-DrawInput`, `rt-refused-gap`). It
+//!   holds 25 of a state whose vertex function reads all but one of them and whose fragment
+//!   function reads one, of which a vertex function of 28 slots keeps its first 24 (measured on an
+//!   RTX 3090 and a Radeon RX 7900 XTX). Each slot word also takes a token of the device's, and
+//!   three more (the sequence, the index buffer and the draw), at most its
+//!   `maxIndirectCommandsTokenCount`: 16 on lavapipe, 32 on NVIDIA's driver and 128 on RADV, so the
+//!   push range binds first but on lavapipe, which refuses a command of more than 13 slots
+//!   (`IndirectCommandBuffers-Tokens`). Metal has no query of either, and the guest is told nothing
+//!   of them: a buffer's bind counts are Metal's, at most 31 each. Either refusal is at the
+//!   execution: it draws nothing, and the encoder's later commands draw. The first line of each
+//!   kind names the buffer's bind counts and the device's tokens ([`ExecutionDetail`]): which slots
+//!   the state's functions read is rt's to know. A state made without
 //!   `supportIndirectCommandBuffers` is refused there too
-//!   (`IndirectCommandBuffers-UnflaggedState`), and so is one that reads what else a command
-//!   cannot carry (`IndirectCommandBuffers-DrawInput`).
-//! - **Unbuilt** ([`Unbuilt::Icb`]), each counted: a command's barrier (`setBarrier`), which rt's
-//!   commands have none of, so the command draws without it; a vertex buffer's attribute stride
-//!   other than Metal's static one (`setVertexBuffer:offset:attributeStride:atIndex:`), which rt's
-//!   commands carry none of, so the slot is bound to nothing; and the getters Metal's private
-//!   interface gives a command, which answer 0 or nil, rt reading no command back.
+//!   (`IndirectCommandBuffers-UnflaggedState`), and so is one that reads what else a command cannot
+//!   carry (`IndirectCommandBuffers-DrawInput`). A device without the extension runs the commands
+//!   as indirect draws whose functions read the slots from the records, and has neither bound.
+//! - **Unbuilt** ([`Unbuilt::Icb`]), each counted: a command's barrier (`setBarrier`), which isn't
+//!   passed to rt, so the command draws without it; a vertex buffer's attribute stride other than
+//!   Metal's static one (`setVertexBuffer:offset:attributeStride:atIndex:`), which isn't either, so
+//!   the slot is bound to nothing; and the getters Metal's private interface gives a command, which
+//!   answer 0 or nil, rt reading no command back.
 
 use std::ops::Range;
 

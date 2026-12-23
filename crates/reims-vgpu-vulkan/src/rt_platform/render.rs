@@ -1594,6 +1594,8 @@ mod tests {
 
     /// `MTLPrimitiveTypeTriangle`.
     const TRIANGLE: u64 = 3;
+    /// `MTLPrimitiveTypeTriangleStrip`.
+    const TRIANGLE_STRIP: u64 = 4;
 
     fn counted(code: &str) -> u64 {
         (crate::answer::degradation_counts().into_iter())
@@ -4455,6 +4457,12 @@ mod tests {
         device.facts().indirect_tokens
     }
 
+    /// Whether `device` runs an indirect command buffer's commands as indirect draws over their
+    /// records, which bound no tokens, and not as commands the device generates.
+    fn over_records(device: &RtObj<RtDevice>) -> bool {
+        tokens(device) == Some(u32::MAX)
+    }
+
     /// Whether rt makes an indirect command buffer on `device`; a line printed where it does not,
     /// for a test that then stops.
     fn makes_commands(device: &RtObj<RtDevice>) -> bool {
@@ -5069,7 +5077,9 @@ mod tests {
     /// `maxIndirectCommandsTokenCount` leaves is too (of `Tokens`); each draws nothing and is
     /// counted. Commands of 24 to 30 slots (`icb_vertex_23` to `icb_vertex_29`, and the fragment
     /// function's one), each executed on its own: those whose vertex function reads at most
-    /// [`PUSHED_VERTEX_SLOTS`] draw where the device's tokens take them.
+    /// [`PUSHED_VERTEX_SLOTS`] draw where the device's tokens take them. A device that runs the
+    /// commands as indirect draws over their records ([`over_records`]) reads the slots from the
+    /// records, so it has neither bound and all of them draw.
     #[test]
     fn an_execution_of_more_slots_than_rt_carries_draws_nothing_on_vulkan() {
         let platform = RtPlatform::new();
@@ -5123,7 +5133,7 @@ mod tests {
             let red = texels.chunks(4).all(|texel| texel == [255, 0, 0, 255]);
             let kinds = [after[0] - before.1[0], after[1] - before.1[1]];
             seen.push((slots, drawn, red, counted(gap) - before.0, kinds));
-            let pushed = vertex <= PUSHED_VERTEX_SLOTS;
+            let pushed = vertex <= PUSHED_VERTEX_SLOTS || over_records(&device);
             let taken = slots + 3 <= tokens;
             let kinds = [u64::from(!pushed), u64::from(pushed && !taken)];
             let fits = pushed && taken;
@@ -5153,8 +5163,10 @@ mod tests {
     /// base vertex, each with the buffers bound at their offsets. An encode of one field leaves
     /// what a kernel encoded of the rest. A command's `reset` and the buffer's `resetWithRange:`
     /// leave the commands they name drawing nothing, their buffers unbound, and no other; a
-    /// command reset draws again once it is encoded again. Refused, each counted: a draw of
-    /// another primitive type than triangles (rt's gap), one of no index buffer, of indices at an
+    /// command reset draws again once it is encoded again. A draw draws the primitive type its
+    /// call names: a triangle strip, plain and indexed. Refused, each counted: an indexed strip
+    /// where the device runs the commands as indirect draws over their records (rt's gap); a draw
+    /// of a primitive type Metal has none of, one of no index buffer, of indices at an
     /// odd byte or of a value past 32 bits, after which the command draws nothing; a pipeline
     /// state and a buffer past the descriptor's bind count, after which it draws as before; a
     /// command or a range past the buffer's. Unbuilt, each counted: a barrier, without which the
@@ -5341,14 +5353,49 @@ mod tests {
         assert_eq!(each(), [blue, red, blue, red]);
         assert_eq!(since(), [0, 0, 0], "nothing refused");
 
-        // Refused draws, each over a draw of the command's that drew: the command then draws
-        // nothing. A triangle strip and points: rt's gap. The rest are Metal's.
-        for primitive_type in [4, 0] {
-            encode_all();
-            encoded_by_cpu(icb, 0, [plain(primitive_type, 3)]);
-            assert_eq!(drawn(0, 1), red, "primitive type {primitive_type}");
-        }
-        assert_eq!(since(), [0, 2, 0]);
+        // A strip of four corners covers the target, which a triangle of the first three does not;
+        // an indexed one does where the device generates the commands, and is rt's gap, the
+        // command then drawing nothing, where they run as indirect draws over their records.
+        let quad = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
+        let quad = quad.map(|[x, y]| [x, y, 0.0, 1.0]);
+        let quad = &shared(&device, &floats(quad.as_flattened()));
+        let order = [0u16, 1, 2, 3].map(u16::to_le_bytes);
+        let order = &shared(&device, order.as_flattened());
+        let corners = || IcbRenderCmd::SetVertexBuffer {
+            buffer: Some(quad),
+            offset: 0,
+            index: 0,
+        };
+        let strip = IcbRenderCmd::DrawPrimitives {
+            primitive_type: TRIANGLE_STRIP,
+            vertex_start: 0,
+            vertex_count: 4,
+            instance_count: 1,
+            base_instance: 0,
+        };
+        encoded_by_cpu(icb, 0, [corners(), colour(0), strip]);
+        assert_eq!(drawn(0, 1), green);
+        assert_eq!(since(), [0, 0, 0], "nothing refused");
+        let strip = IcbRenderCmd::DrawIndexedPrimitives {
+            primitive_type: TRIANGLE_STRIP,
+            index_count: 4,
+            index_type: 0,
+            index_buffer: Some(order),
+            index_buffer_offset: 0,
+            instance_count: 1,
+            base_vertex: 0,
+            base_instance: 0,
+        };
+        let (strips, gaps) = if over_records(&device) {
+            (red, 1)
+        } else {
+            (blue, 0)
+        };
+        encoded_by_cpu(icb, 0, [corners(), colour(16), strip]);
+        assert_eq!(drawn(0, 1), strips);
+        assert_eq!(since(), [0, gaps, 0]);
+        // Metal's refusals, each over a draw of the command's that drew: the command then draws
+        // nothing.
         let refused = [
             ("primitive type 9", plain(9, 3)),
             ("vertex 2^32", plain(TRIANGLE, 1 << 32)),
@@ -5362,7 +5409,7 @@ mod tests {
             encoded_by_cpu(icb, 0, [draw]);
             assert_eq!(drawn(0, 1), red, "{what}");
         }
-        assert_eq!(since(), [metal, 2, 0]);
+        assert_eq!(since(), [metal, gaps, 0]);
         // A pipeline state, and buffers past the one vertex and the one fragment slot: Metal's,
         // and the command draws as before.
         encode_all();
@@ -5384,7 +5431,7 @@ mod tests {
         metal += refused.len().to_u64();
         encoded_by_cpu(icb, 0, refused);
         assert_eq!(drawn(0, 1), green);
-        assert_eq!(since(), [metal, 2, 0]);
+        assert_eq!(since(), [metal, gaps, 0]);
         // Commands and a range past the buffer's four, whose commands stay as they were; and a
         // compute command, which no buffer of draws has.
         for index in [4, 1 << 32, u64::MAX] {
@@ -5396,7 +5443,7 @@ mod tests {
         assert!(matches!(icb.compute_command(0), Ok(None)));
         metal += 6;
         assert_eq!(each(), [green, blue, green, blue]);
-        assert_eq!(since(), [metal, 2, 0]);
+        assert_eq!(since(), [metal, gaps, 0]);
 
         // The static attribute stride binds as no stride does. Another stride and a barrier are
         // unbuilt: the slot is bound to nothing, and the command draws without the barrier.
@@ -5408,12 +5455,12 @@ mod tests {
         };
         encoded_by_cpu(icb, 1, [strided(u64::MAX), IcbRenderCmd::ClearBarrier]);
         assert_eq!(drawn(1, 1), blue);
-        assert_eq!(since(), [metal, 2, 0]);
+        assert_eq!(since(), [metal, gaps, 0]);
         encoded_by_cpu(icb, 1, [IcbRenderCmd::SetBarrier]);
         assert_eq!(drawn(1, 1), blue);
         encoded_by_cpu(icb, 2, [strided(16)]);
         assert_eq!(drawn(2, 1), red);
-        assert_eq!(since(), [metal, 2, 2]);
+        assert_eq!(since(), [metal, gaps, 2]);
     }
 
     /// The commands of an indirect command buffer made without `inheritPipelineState` draw each
