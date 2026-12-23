@@ -16048,7 +16048,10 @@ mod tests {
             "under the least bytes"
         );
         assert_eq!(deal(&passes(7), 0, 0, 64), None, "7 encoders");
-        assert!(may_deal(&eight) && !may_deal(&passes(7)), "8 encoders, or 7");
+        assert!(
+            may_deal(&eight) && !may_deal(&passes(7)),
+            "8 encoders, or 7"
+        );
         // Each pass with a `QUEUE_BARRIER` after its begin, as the guest writes one at its call.
         let begin = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body()).len();
         let barriered = [
