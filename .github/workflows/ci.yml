@@ -15,9 +15,11 @@
 
 name: CI
 
+# A push to development alone starts none: each push there moves master to the same commit, whose
+# run is the answer for both.
 on:
   push:
-    branches: [development, master]
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
@@ -25,11 +27,11 @@ permissions:
   contents: read
 
 # One run per ref at a time. A new run of a pull request (refs/pull/N/merge) or of any branch but
-# development and master cancels that ref's run in progress; on those two it waits for the run in
-# progress to end instead (GitHub keeps one waiting run a ref, the newest).
+# master cancels that ref's run in progress; on master it waits for the run in progress to end
+# instead (GitHub keeps one waiting run a ref, the newest).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/development' && github.ref != 'refs/heads/master' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   # The tests a runner without a GPU runs, for `cargo xtask check` and every nextest run below.
@@ -47,8 +49,9 @@ env:
     cmake clang libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev
     libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin libdecor-0-dev libegl-dev
     libgl-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev
-  # The cache's bound: rust-cache saves on development alone, and a job whose target directories
-  # hold more than this saves cargo's home alone (the last step of each job).
+  # The cache's bound: rust-cache saves on master alone, the default branch, whose caches every
+  # run may read, a pull request's among them; and a job whose target directories hold more than
+  # this saves cargo's home alone (the last step of each job).
   CACHE_TARGET_MAX_GIB: 4
 
 jobs:
@@ -84,7 +87,7 @@ jobs:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # The crates the workspace's build takes, fetched before it with the retry, after the cache's
       # restore, which holds cargo's registry and git directories: on a hit the fetch finds them
       # there. Without --locked: the committed Cargo.lock leaves out metal2vulkan's git source
@@ -109,7 +112,7 @@ jobs:
         run: &bound |
           kib=$({ du -sk target crates/*/target 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}')
           echo "target directories: $((kib / 1024)) MiB, bound ${CACHE_TARGET_MAX_GIB} GiB"
-          if [ "$GITHUB_REF" = refs/heads/development ] && [ "$kib" -gt $((CACHE_TARGET_MAX_GIB * 1024 * 1024)) ]; then
+          if [ "$GITHUB_REF" = refs/heads/master ] && [ "$kib" -gt $((CACHE_TARGET_MAX_GIB * 1024 * 1024)) ]; then
             rm -rf target crates/*/target
             echo "over the bound: the cache saves cargo's home alone"
           fi
@@ -150,7 +153,7 @@ jobs:
           workspaces: |
             crates/reims-ctl -> target
             crates/reims-restore -> target
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # The crates of reims-ctl's two workspaces, fetched with the retry, as the root's are, and
       # --locked, as scripts/install-ctl.sh builds them.
       - name: Fetch crates
@@ -186,7 +189,7 @@ jobs:
         run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
       # The workspace's docs with its private items, warnings denied, for Linux and for Windows.
@@ -310,7 +313,7 @@ jobs:
         run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
       # The library's dist tree, then qemu-system-x86_64 with reims-graphics-pci linked on it.
@@ -408,7 +411,7 @@ jobs:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
       # metal2vulkan's checkout at the pinned commit, as cargo fetched it.
@@ -506,7 +509,7 @@ jobs:
         run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
       - name: Install cbindgen
@@ -538,7 +541,7 @@ jobs:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
       # The lab's tests on a Mac.
@@ -570,7 +573,7 @@ jobs:
           workspaces: |
             crates/reims-ctl -> target
             crates/reims-restore -> target
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-ctl-crates
       - name: make check-ctl
@@ -591,7 +594,7 @@ jobs:
         run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
       - name: rustdoc
@@ -654,7 +657,7 @@ jobs:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
       # The clippy run of `cargo xtask check` on a Windows host.
@@ -705,7 +708,7 @@ jobs:
           workspaces: |
             crates/reims-ctl -> target
             crates/reims-restore -> target
-          save-if: ${{ github.ref == 'refs/heads/development' }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-ctl-crates
       # The tests' qemu-img, as in linux-ctl: a release's, which is what reims-ctl runs on Windows.

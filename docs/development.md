@@ -92,12 +92,13 @@ diff shows exactly what changed for the guest and the host.
 
 ## CI
 
-GitHub runs `.github/workflows/ci.yml` on each push to `development` and `master`, on pull
-requests, and by hand. Its runners have no GPU, so it runs the checks that need neither a GPU nor a
+GitHub runs `.github/workflows/ci.yml` on each push to `master`, on pull requests, and by hand. A
+push to `development` alone runs nothing: each push there moves `master` to the same commit, whose
+run is the answer for both. Its runners have no GPU, so it runs the checks that need neither a GPU nor a
 guest. It is a check beside the lab's, not the gate for a merge (AGENTS.md, "Checking a change").
 GitHub runs nothing for a push whose last commit's message holds `[ci skip]`, as docs-only commits'
 do. A new run of a pull request, or one started by hand on another branch, cancels that ref's run
-in progress; on `development` and `master` a new run waits for the one in progress to end.
+in progress; on `master` a new run waits for the one in progress to end.
 
 | job | what it runs |
 |---|---|
@@ -124,8 +125,8 @@ VideoToolbox, Direct3D 11, and their streams); the device tests on real GPUs, th
 UHD 630 among them; every guest boot, with its gates and sample counts; the video conformance
 suite; the rebuilds of the metallibs, the option ROM and the kext sets; and every timing.
 
-rust-cache keeps each job's dependencies, saved from `development` alone, so a run of any other
-branch or of a pull request builds cold. A job whose target directories hold more than 4 GiB
+rust-cache keeps each job's dependencies, saved from `master` alone. GitHub lets every run read the
+default branch's caches, so a pull request's finds them too. A job whose target directories hold more than 4 GiB
 (`CACHE_TARGET_MAX_GIB`) saves cargo's home alone.
 
 ## Releases
