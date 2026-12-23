@@ -70,7 +70,7 @@ pub fn spawn_driver<T: Send + 'static>(
         .name(name.into())
         .stack_size(DRIVER_STACK)
         .spawn(move || {
-            stay_ours();
+            become_ours();
             body()
         })
 }
@@ -143,15 +143,10 @@ impl Drop for InSlot {
     }
 }
 
-/// Marks the current thread as ours for the rest of its life (6.5).
-pub fn stay_ours() {
-    OURS.with(|o| o.set(true));
-}
-
 /// Marks the current thread, for its whole life, as ours (6.5): a named thread, a queue's worker and a
 /// timer's thread.
-pub(crate) fn become_ours() {
-    stay_ours();
+pub fn become_ours() {
+    OURS.with(|o| o.set(true));
 }
 
 #[cfg(test)]

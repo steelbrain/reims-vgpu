@@ -54,7 +54,7 @@ pub fn platform() -> Arc<RtPlatform> {
 /// (`reims_vgpu_vulkan::pacing`), and, on the guest's wake path, asks the scheduler for the
 /// shortest CPU slice it grants (`reims_vgpu_vulkan::os::ask_wake_slice`).
 fn device_thread_started() {
-    reims_vgpu_vulkan::core::rt::stay_ours();
+    reims_vgpu_vulkan::core::rt::become_ours();
     reims_vgpu_vulkan::pacing::name_this_thread();
     reims_vgpu_vulkan::os::ask_wake_slice();
 }

@@ -12,5 +12,5 @@ pub use held::{Held, Hold};
 pub use pool::Pool;
 pub use queue::SerialQueue;
 pub use thread::{
-    DRIVER_STACK, enter_ours, is_our_thread, on_driver_stack, spawn_driver, spawn_named, stay_ours,
+    DRIVER_STACK, become_ours, enter_ours, is_our_thread, on_driver_stack, spawn_driver, spawn_named,
 };

@@ -413,7 +413,7 @@ scope, and the op is refused, logged as a bug; under the test capture it is the 
 API's singleton (`reims-vgpu/src/singleton.rs`) installs a chained panic hook that does this when
 the panicking thread is running the library's code (a worker running one of the library's blocks,
 one of the device's threads, a Metal completion handler or buffer deallocator, a public entry
-point, or a C export, each marked by `rt::enter_ours` or, for its life, `rt::stay_ours`; or one of
+point, or a C export, each marked by `rt::enter_ours` or, for its life, `rt::become_ours`; or one of
 the runtime's threads that serve the device, told by their names), and leaves any other panic, the
 host's own, to the host's hook (D9). Every C export is `extern "C"` and runs its body in `ffi::export`
 (`reims-vgpu-c/src/ffi.rs`), which installs the hook and marks the thread first. `panic = "unwind"`
