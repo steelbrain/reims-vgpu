@@ -7,16 +7,9 @@
 //! scripted: the fake answers it from its model. A `CallLog` is a cheap clone of one
 //! shared log, so the platform, the fake host and the seam recorders can interleave into one
 //! sequence.
-//!
-//! Beside the calls, a log a test turns events on for with [`CallLog::record_events`] also keeps
-//! [`Event`]s: each fake object's creation and last release, and the release with its
-//! [`ReleaseContext`]. They are test-only instrumentation. Events are off by default, and a log
-//! that records none keeps only its calls.
-//!
-use std::cell::Cell;
+
 use std::fmt::Debug;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use crate::core::sync::Mutex;
 
@@ -123,10 +116,6 @@ pub struct Call {
 struct Inner {
     calls: Vec<Call>,
     next_seq: u64,
-    /// Whether [`Event`]s are kept ([`CallLog::record_events`]).
-    recording: bool,
-    events: Vec<EventRecord>,
-    next_event: u64,
 }
 
 /// The shared, ordered log of platform calls. `Clone` shares the log.
@@ -142,21 +131,14 @@ impl Default for CallLog {
 }
 
 impl CallLog {
-    /// An empty log. It records events from the start when [`record_events_by_default`] is on.
+    /// An empty log.
     pub fn new() -> CallLog {
-        let log = CallLog {
+        CallLog {
             inner: Arc::new(Mutex::new(Inner {
                 calls: Vec::new(),
                 next_seq: 0,
-                recording: false,
-                events: Vec::new(),
-                next_event: 0,
             })),
-        };
-        if BY_DEFAULT.load(Ordering::SeqCst) {
-            log.record_events(true);
         }
-        log
     }
 
     /// Appends one call.
@@ -278,201 +260,6 @@ impl CallLog {
             .find(|(_, c)| c.sel == sel)
             .map(|(i, c)| (i, c.clone()))
     }
-
-    /// Starts (`true`) or stops keeping [`Event`]s: this log's objects' creations and last
-    /// releases.
-    pub fn record_events(&self, on: bool) {
-        let was = std::mem::replace(&mut self.inner.lock().recording, on);
-        if on && !was {
-            RECORDING.lock().push(Arc::downgrade(&self.inner));
-            let _ = RECORDING_LIVE.fetch_add(1, Ordering::SeqCst);
-        } else if was && !on {
-            let mut all = RECORDING.lock();
-            all.retain(|w| w.upgrade().is_some_and(|i| !Arc::ptr_eq(&i, &self.inner)));
-            RECORDING_LIVE.store(all.len(), Ordering::SeqCst);
-        }
-    }
-
-    /// Whether this log keeps events.
-    pub fn recording_events(&self) -> bool {
-        RECORDING_LIVE.load(Ordering::SeqCst) != 0 && self.inner.lock().recording
-    }
-
-    /// Records `event` on the current thread, if this log keeps events.
-    pub fn event(&self, event: Event) {
-        if RECORDING_LIVE.load(Ordering::SeqCst) == 0 {
-            return;
-        }
-        let who = this_thread();
-        record(&self.inner, &who, event);
-    }
-
-    /// A copy of every event so far, in order.
-    pub fn events(&self) -> Vec<EventRecord> {
-        self.inner.lock().events.clone()
-    }
-
-    /// Removes and returns every event so far (their sequence numbers keep counting).
-    pub fn take_events(&self) -> Vec<EventRecord> {
-        std::mem::take(&mut self.inner.lock().events)
-    }
-}
-
-// ---- Events: object lifetimes ----
-
-/// What kind of thread an event happened on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadClass {
-    /// A thread core started with a name (`rt::thread::spawn_named`).
-    Core,
-    /// A serial queue's worker (`rt::queue`): a core thread with no name.
-    Worker,
-    /// The fake's stand-in for Metal's completion thread while it runs completed handlers
-    /// (`fake::objects::CompleteOn`), the caller's thread under `CompleteOn::Caller` included.
-    Completion,
-    /// Any other thread: the test's own (the host's), or a thread of the fake's launcher.
-    Other,
-}
-
-/// Where a fake object's last release ran: on which kind of thread.
-///
-/// It holds no queue: the thread's queue chain lives in a thread-local with a destructor
-/// (`rt::queue`'s), and reading it would initialise it where the program had not, which moves
-/// its destruction at the thread's exit ([`ReleaseContext::here`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReleaseContext {
-    /// The kind of thread.
-    pub thread: ThreadClass,
-}
-
-impl ReleaseContext {
-    /// The context of the current thread.
-    ///
-    /// It reads only thread-locals with no destructor (`const` cells), so recording never
-    /// initialises one the program has not touched: Rust destroys a thread's locals last
-    /// initialised first, and a local first touched here would outlive, or die before, the ones
-    /// the program touches next, and change what the thread's exit does (a release there that
-    /// reaches a destroyed local aborts). It can be read at any point of the thread's exit.
-    pub fn here() -> ReleaseContext {
-        ReleaseContext {
-            thread: thread_class(),
-        }
-    }
-}
-
-/// One event a recording log keeps.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
-    /// A fake object was made (`World::new_obj`).
-    Created {
-        /// Its identity.
-        obj: ObjId,
-        /// Its class.
-        class: &'static str,
-    },
-    /// A fake object's last reference went: the Metal object is destroyed here.
-    Released {
-        /// Its identity.
-        obj: ObjId,
-        /// Its class.
-        class: &'static str,
-        /// Where the release ran.
-        context: ReleaseContext,
-    },
-}
-
-/// One recorded event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventRecord {
-    /// Position among the log's events, from 0.
-    pub seq: u64,
-    /// The calls logged before it: the `seq` the next [`Call`] gets.
-    pub at: u64,
-    /// The thread, numbered from 1 in the order threads first recorded an event in this
-    /// process.
-    pub thread: u64,
-    /// The thread's name, if it has one.
-    pub thread_name: Option<String>,
-    /// What happened.
-    pub event: Event,
-}
-
-/// Every log that records events.
-static RECORDING: Mutex<Vec<Weak<Mutex<Inner>>>> = Mutex::new(Vec::new());
-/// How many logs may record: 0 skips every event at once.
-static RECORDING_LIVE: AtomicUsize = AtomicUsize::new(0);
-/// Whether every new log records from the start ([`record_events_by_default`]).
-static BY_DEFAULT: AtomicBool = AtomicBool::new(false);
-static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-    /// This thread's number for events (0: none yet). No destructor, so it can be read at the
-    /// thread's exit.
-    static THREAD_NO: Cell<u64> = const { Cell::new(0) };
-    /// The fake is running completed handlers on this thread ([`as_completion_thread`]).
-    static COMPLETION: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Makes every log created from now on record events from the start (`true`), or not: for a
-/// process that runs one program at a time, whose fake processes are made after it decides.
-pub fn record_events_by_default(on: bool) {
-    BY_DEFAULT.store(on, Ordering::SeqCst);
-}
-
-/// Runs `f` as the fake's completion thread: its releases are [`ThreadClass::Completion`]'s.
-pub(crate) fn as_completion_thread<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            COMPLETION.with(|c| c.set(self.0));
-        }
-    }
-    let _restore = Restore(COMPLETION.with(|c| c.replace(true)));
-    f()
-}
-
-fn thread_class() -> ThreadClass {
-    if COMPLETION.with(Cell::get) {
-        ThreadClass::Completion
-    } else if crate::core::rt::thread::is_core_thread() {
-        if std::thread::current().name().is_some() {
-            ThreadClass::Core
-        } else {
-            ThreadClass::Worker
-        }
-    } else {
-        ThreadClass::Other
-    }
-}
-
-/// This thread's event number and name. `THREAD_NO` has no destructor, and std's handle of the
-/// current thread is the one every logged call reads ([`CallLog::push`]); std sets it as a
-/// thread it spawns starts.
-fn this_thread() -> (u64, Option<String>) {
-    let no = THREAD_NO.with(|n| {
-        if n.get() == 0 {
-            n.set(NEXT_THREAD.fetch_add(1, Ordering::SeqCst));
-        }
-        n.get()
-    });
-    (no, std::thread::current().name().map(str::to_owned))
-}
-
-fn record(inner: &Mutex<Inner>, who: &(u64, Option<String>), event: Event) {
-    let mut g = inner.lock();
-    if !g.recording {
-        return;
-    }
-    let seq = g.next_event;
-    g.next_event = g.next_event.wrapping_add(1);
-    let at = g.next_seq;
-    g.events.push(EventRecord {
-        seq,
-        at,
-        thread: who.0,
-        thread_name: who.1.clone(),
-        event,
-    });
 }
 
 #[cfg(test)]
@@ -565,48 +352,6 @@ mod tests {
         assert_eq!(Arg::U64(3).as_u64(), Some(3));
         assert_eq!(Arg::Bool(true).as_u64(), None);
         assert_eq!(Arg::Bool(true).as_obj(), None);
-    }
-
-    /// Events are kept only while recording, in order, each placed among the calls by `at`, with a
-    /// thread number stable on its thread and distinct across threads
-    #[test]
-    fn events_record_only_while_on() {
-        let log = CallLog::new();
-        let created = |n| Event::Created {
-            obj: ObjId(n),
-            class: "MTLBuffer",
-        };
-        log.event(created(1));
-        assert!(log.events().is_empty() && !log.recording_events());
-        log.record_events(true);
-        assert!(log.recording_events());
-        log.push(ObjId(0), "k", "a", vec![]);
-        log.event(created(2));
-        log.push(ObjId(0), "k", "b", vec![]);
-        log.event(created(3));
-        let l2 = log.clone();
-        std::thread::scope(|s| {
-            s.spawn(move || l2.event(created(4)));
-        });
-        log.record_events(false);
-        log.event(created(5));
-        let all = log.events();
-        // Sequence numbers only rise, and `at` places each event among the calls.
-        assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
-        assert_eq!(all.first().map(|r| r.seq), Some(0));
-        let ev: Vec<&EventRecord> = all
-            .iter()
-            .filter(|r| matches!(r.event, Event::Created { .. }))
-            .collect();
-        assert_eq!(ev.iter().map(|r| r.at).collect::<Vec<_>>(), vec![1, 2, 2]);
-        assert_eq!(
-            ev.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
-            vec![created(2), created(3), created(4)]
-        );
-        assert_eq!(ev[0].thread, ev[1].thread);
-        assert_ne!(ev[0].thread, ev[2].thread);
-        assert_eq!(log.take_events().len(), all.len());
-        assert!(log.events().is_empty());
     }
 
     /// A clone shares the log across threads

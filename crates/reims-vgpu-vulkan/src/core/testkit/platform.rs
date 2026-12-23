@@ -99,17 +99,6 @@ impl FakePlatform {
         &self.world.log
     }
 
-    /// Starts or stops recording this fake process's events: its objects' creations and last
-    /// releases with their release context ([`CallLog::record_events`]).
-    pub fn record_events(&self, on: bool) {
-        self.world.log.record_events(on);
-    }
-
-    /// The events recorded so far ([`CallLog::events`]).
-    pub fn events(&self) -> Vec<super::calllog::EventRecord> {
-        self.world.log.events()
-    }
-
     /// The script.
     pub fn script(&self) -> &Script {
         &self.world.script

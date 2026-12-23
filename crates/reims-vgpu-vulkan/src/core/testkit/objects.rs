@@ -35,7 +35,7 @@ use std::sync::{Arc, Weak};
 use crate::core::platform::values::{BufferDeallocator, PagesInPlace, PagesPlane};
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 
-use super::calllog::{Arg, CallLog, Event, ReleaseContext};
+use super::calllog::{Arg, CallLog};
 use super::clock::VirtualClock;
 use super::guest_ram::{PAGE_SIZE, RawRegion};
 use super::impls::descriptor::{PassModel, TextureDescriptorModel};
@@ -734,13 +734,6 @@ impl FakeObj {
 
 impl Drop for FakeObj {
     fn drop(&mut self) {
-        if self.world.log.recording_events() {
-            self.world.log.event(Event::Released {
-                obj: self.id,
-                class: self.class,
-                context: ReleaseContext::here(),
-            });
-        }
         // A buffer's deallocator runs when Metal destroys the buffer, and so does a heap's over
         // host memory, unless the world runs them late.
         let model = std::mem::take(&mut self.state.get_mut().model);
@@ -1761,10 +1754,6 @@ impl World {
         reg.retain(|w| w.strong_count() > 0);
         reg.push(Arc::downgrade(&obj));
         drop(reg);
-        self.log.event(Event::Created {
-            obj: id,
-            class: K::CLASS,
-        });
         let made = Fk::from_obj(obj);
         let hook = {
             let mut g = self.on_new.lock();
@@ -2428,12 +2417,10 @@ pub fn complete_obj(
     };
     let (world, id) = (Arc::clone(&cb.world), cb.id);
     let run = move || {
-        super::calllog::as_completion_thread(|| {
-            with_read_death(read_dies, || {
-                for h in handlers {
-                    h(info.clone());
-                }
-            })
+        with_read_death(read_dies, || {
+            for h in handlers {
+                h(info.clone());
+            }
         });
         world.note_settled(id);
     };
@@ -2786,153 +2773,5 @@ mod tests {
         }));
         drop(b);
         assert_eq!(*hits.lock(), vec![0, 0x1010]);
-    }
-
-    /// The events of `w`'s log: object lifetimes.
-    fn lifetimes(w: &World) -> Vec<Event> {
-        w.log
-            .events()
-            .into_iter()
-            .map(|r| r.event)
-            .filter(|e| matches!(e, Event::Created { .. } | Event::Released { .. }))
-            .collect()
-    }
-
-    fn released(obj: ObjId, class: &'static str, context: ReleaseContext) -> Event {
-        Event::Released {
-            obj,
-            class,
-            context,
-        }
-    }
-
-    fn ctx(thread: ThreadClass) -> ReleaseContext {
-        ReleaseContext { thread }
-    }
-
-    use super::super::calllog::ThreadClass;
-
-    /// With events off a world records none; with them on, each object's creation and last release
-    /// (not a handle's drop), with the release context of the releasing thread
-    #[test]
-    fn creation_and_last_release_are_recorded_with_their_context() {
-        let w = World::new();
-        let quiet: Fk<kind::Buffer> = w.new_obj(Model::None);
-        drop(quiet);
-        assert!(w.log.events().is_empty());
-
-        w.log.record_events(true);
-        let b: Fk<kind::Buffer> = w.new_obj(Model::None);
-        let b2 = b.clone_ref();
-        drop(b);
-        assert_eq!(
-            lifetimes(&w),
-            vec![Event::Created {
-                obj: b2.id(),
-                class: "MTLBuffer"
-            }]
-        );
-        let id = b2.id();
-        drop(b2);
-        assert_eq!(
-            lifetimes(&w)[1..],
-            [released(id, "MTLBuffer", ctx(ThreadClass::Other))]
-        );
-        // Recorded after no call: `at` is the next call's seq.
-        let last = w
-            .log
-            .events()
-            .into_iter()
-            .rfind(|r| matches!(r.event, Event::Released { .. }))
-            .unwrap();
-        assert_eq!(last.at, w.log.mark());
-        assert_eq!(
-            last.thread_name,
-            std::thread::current().name().map(str::to_owned)
-        );
-    }
-
-    /// The release context carries the completion thread
-    #[test]
-    fn release_context_reads_the_thread() {
-        let w = World::new();
-        w.log.record_events(true);
-        let mut want = Vec::new();
-
-        // On the test's thread.
-        let t: Fk<kind::Texture> = w.new_obj(Model::None);
-        want.push(released(t.id(), "MTLTexture", ctx(ThreadClass::Other)));
-        drop(t);
-
-        // On the completion thread.
-        let f: Fk<kind::Fence> = w.new_obj(Model::None);
-        want.push(released(f.id(), "MTLFence", ctx(ThreadClass::Completion)));
-        super::super::calllog::as_completion_thread(|| drop(f));
-
-        // In a sync block of a queue, on the caller's thread.
-        let p = super::super::platform::FakePlatform::new();
-        let q = crate::core::rt::queue::SerialQueue::new(
-            crate::core::platform::Platform::threads(&p),
-            "test.events.sync",
-        );
-        let h: Fk<kind::Heap> = w.new_obj(Model::None);
-        want.push(released(h.id(), "MTLHeap", ctx(ThreadClass::Other)));
-        q.sync(move || drop(h));
-
-        let got: Vec<Event> = lifetimes(&w)
-            .into_iter()
-            .filter(|e| matches!(e, Event::Released { .. }))
-            .collect();
-        assert_eq!(got, want);
-    }
-
-    /// A release in an async block runs on a dispatch worker; one on a thread core started runs on
-    /// a Core thread
-    #[test]
-    fn release_context_names_worker_and_core_threads() {
-        let p = super::super::platform::FakePlatform::new();
-        let w = p.world().clone();
-        p.record_events(true);
-        let threads = crate::core::platform::Platform::threads(&p);
-        let q = crate::core::rt::queue::SerialQueue::new(threads, "test.events.async");
-        let a: Fk<kind::Buffer> = w.new_obj(Model::None);
-        let a_id = a.id();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let tx2 = tx.clone();
-        q.exec_async(move || {
-            drop(a);
-            let _ = tx2.send(());
-        });
-        rx.recv().unwrap();
-        let c: Fk<kind::Buffer> = w.new_obj(Model::None);
-        let c_id = c.id();
-        crate::core::rt::thread::spawn_named(
-            threads,
-            "test.events.thread",
-            1 << 20,
-            Box::new(()),
-            move || {
-                drop(c);
-                let _ = tx.send(());
-            },
-        );
-        rx.recv().unwrap();
-        let recs: Vec<_> = p
-            .events()
-            .into_iter()
-            .filter(|r| matches!(r.event, Event::Released { .. }))
-            .collect();
-        assert_eq!(recs.len(), 2);
-        assert_eq!(
-            recs[0].event,
-            released(a_id, "MTLBuffer", ctx(ThreadClass::Worker))
-        );
-        assert_eq!(recs[0].thread_name, None);
-        assert_eq!(
-            recs[1].event,
-            released(c_id, "MTLBuffer", ctx(ThreadClass::Core))
-        );
-        assert_eq!(recs[1].thread_name.as_deref(), Some("test.events.thread"));
-        assert_ne!(recs[0].thread, recs[1].thread);
     }
 }
