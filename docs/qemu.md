@@ -111,9 +111,9 @@ the source's `subprojects/`, which its own `.gitignore` covers.
 
 ## What vendor/qemu carries
 
-`vendor/qemu` is upstream QEMU at `e9fa1f66f0` (a merge into staging of
-2026-11-13) with our commits on top, on the branch `.gitmodules` names.
-`git -C vendor/qemu log e9fa1f66f0..` lists them, and each one's message
+`vendor/qemu` is upstream QEMU's release 11.2.0 (`v11.2.0`, `88504569ca`)
+with our commits on top, on the branch `.gitmodules` names.
+`git -C vendor/qemu log 88504569ca..` lists them, and each one's message
 says what it changes and why. What a VM's command line uses of them is told
 where this page tells of the device, the host or the guest it is for.
 
@@ -1343,7 +1343,9 @@ a Windows 11 26H2 host (Intel UHD 630), two rounds of each, arms alternated.
 | random 4 KiB write, queue depth 1, IOPS | 4994 | 4259 (-14.7%) |
 | random 4 KiB write, queue depth 32, IOPS | 4325.5 | 4465 (+3.2%) |
 
-App launches were within each other's spread (5.83 s against 6.05 s). An
+App launches were within each other's spread (5.83 s against 6.05 s). The
+fork has the pool alone: a drive that names `aio=native` on Windows is
+refused, with a message that names `aio=threads`. An
 earlier measurement on SATA, against QEMU's synchronous pool before the
 fork's, had native AIO ahead; against the fork's pool on SATA it is not
 measured.
@@ -2285,8 +2287,8 @@ result at 0x31e):
   `#KEY`.
 
 Every other command gets 0x82 (bad command), GET_KEY_TYPE (0x13) and WRITE
-(0x11) among them. Upstream's device, at the master vendor/qemu is rebased
-onto (`e9fa1f66f0`), answers READ alone, and 0x82 to the rest (read from code).
+(0x11) among them. Upstream's device, at the release vendor/qemu stands on
+(11.2.0), answers READ alone, and 0x82 to the rest (read from code).
 macOS 15.4 and later list the SMC's keys at boot: PerfPowerServices'
 `-[PLSMCMetricsAgent getAllKeys]` calls `SMCGetKeyFromIndex` for index
 after index until it gets 0xb8, so on upstream's device the walk never
