@@ -8,11 +8,15 @@
 //!   each class's first in the device's make. [`pool_made`] keeps the last [`KEPT`]
 //!   ([`PoolMake`]): when each began and ended, on rt's host clock (`rt::host_time`), from the
 //!   start and the length of its make that rt's `AllocationInfo` gives with its allocation's
-//!   length and storage mode, and the thread rt told it on, the one that made it; a clone of the
-//!   thread's handle and an uncontended lock a make. An answer counts as over a make where the
+//!   length and storage mode, the thread rt told it on, the one that made it, and how long of it
+//!   that thread was on a CPU at most ([`PoolMake::cpu`]); a clone of the thread's handle, a read
+//!   of its CPU time and an uncontended lock a make. An answer counts as over a make where the
 //!   make ran during it, from its start to its end ([`pool_makes_met`]): one that began before
 //!   the ask, or ended inside the answer, among them. rt tells of a make only once it ended, so a
 //!   make still running when the answer is read is not among them.
+//! - **A slow make by itself.** A make of [`SLOW_MAKE_NS`] or more, whether an answer ran over it
+//!   or not, is logged at info, the first and every tenth after it ([`slow_line`]): a make that
+//!   was hardly on a CPU waited for something, one that was on it throughout worked.
 //! - **The first-use waits of compute pipelines.** rt keeps its last 256 ended makes of a compute
 //!   kernel's `VkPipeline` for a dispatch's variant, whoever started it (a state's create, its
 //!   finish, a make ahead or a dispatch's first use), with when each began and ended, how many
@@ -25,15 +29,26 @@
 //!   A draw that waits for a render state's main pipeline waits for no variant make, and is not
 //!   among them.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::Thread;
 
 use metal2vulkan_runtime as rt;
 
 use crate::core::sync::Mutex;
 
+/// The log target of a slow make's line.
+const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
+
 /// The makes of rt's pool [`pool_made`] keeps: the last 16.
 pub const KEPT: usize = 16;
+
+/// How long a make of rt's pool takes, in nanoseconds, to be logged by itself: 20 ms.
+const SLOW_MAKE_NS: u64 = 20_000_000;
+
+/// How a line names a thread that has no name.
+pub const UNNAMED: &str = "an unnamed thread";
 
 /// A make of rt's pool, as [`pool_made`] keeps it.
 #[derive(Clone, Debug)]
@@ -49,7 +64,36 @@ pub struct PoolMake {
     pub class: rt::MemoryClass,
     /// The thread that made it, which rt told it on.
     pub thread: Thread,
+    /// The most of its nanoseconds its thread can have been on a CPU: what the thread's CPU time
+    /// grew since rt told it of its make before, or since it started, and no more than the make's
+    /// length, which it is where the OS gives no CPU time. rt tells of a make only once it ended,
+    /// so what the thread did between the two makes is in it: on rt's block-maker thread its
+    /// frees, on a take's thread its other work.
+    pub cpu: u64,
 }
+
+impl PoolMake {
+    /// Its length, its time on a CPU, its storage mode, its bytes and its thread, as a line gives
+    /// them.
+    pub fn words(&self) -> String {
+        format!(
+            "{:.3} ms, at most {:.3} of them on a CPU, a {:?} {:.3} MiB on {}",
+            self.ended.saturating_sub(self.began) as f64 / 1e6,
+            self.cpu as f64 / 1e6,
+            self.class,
+            self.len as f64 / f64::from(1u32 << 20),
+            self.thread.name().unwrap_or(UNNAMED)
+        )
+    }
+}
+
+thread_local! {
+    /// This thread's CPU time, in nanoseconds, as rt last told it of a make of its own.
+    static CPU_TOLD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The makes of [`SLOW_MAKE_NS`] or more so far.
+static SLOW: AtomicU64 = AtomicU64::new(0);
 
 /// The last [`KEPT`] makes of rt's pool, the oldest first.
 static MADE: Mutex<VecDeque<PoolMake>> = Mutex::new(VecDeque::new());
@@ -61,20 +105,43 @@ static TOLD: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 /// rt made an allocation of its pool just now, on this thread, `len` bytes of `class`, in a make
 /// that began at `began` of rt's host clock and took `nanos` (`super::fault`'s `Allocations`,
 /// which rt tells of each right after its make, with its `AllocationInfo::make_start` and
-/// `make_nanos`).
+/// `make_nanos`). A slow one is logged ([`slow_line`]).
 pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass) {
+    let now = crate::os::thread_cpu_ns();
+    let cpu = now.map_or(nanos, |now| now.saturating_sub(CPU_TOLD.replace(now)).min(nanos));
     let make = PoolMake {
         began,
         ended: began.saturating_add(nanos),
         len,
         class,
         thread: std::thread::current(),
+        cpu,
     };
+    if let Some(line) = slow_line(&make, &SLOW) {
+        log::info!(target: TARGET, "{line}");
+    }
     let mut made = MADE.lock();
     if made.len() == KEPT {
         made.pop_front();
     }
     made.push_back(make);
+}
+
+/// Counts `make` in `slow` where it took [`SLOW_MAKE_NS`] or more; its line where it is the first
+/// counted there or a tenth after it.
+fn slow_line(make: &PoolMake, slow: &AtomicU64) -> Option<String> {
+    if make.ended.saturating_sub(make.began) < SLOW_MAKE_NS {
+        return None;
+    }
+    let before = slow.fetch_add(1, Ordering::Relaxed);
+    before.is_multiple_of(10).then(|| {
+        format!(
+            "a make of rt's pool, number {} of those of {} ms or more: {}",
+            before + 1,
+            SLOW_MAKE_NS / 1_000_000,
+            make.words()
+        )
+    })
 }
 
 /// The makes of rt's pool among the last [`KEPT`] that ran during `start..=end` of rt's host
@@ -161,6 +228,69 @@ mod tests {
             .map(|make| make.len - LEN)
             .collect();
         assert_eq!(ours, [0, 1], "{met:?}");
+    }
+
+    /// A make its thread slept through was hardly on a CPU, and the thread's next, which it spun
+    /// through, was on one for what it spun: a make's time on a CPU counts from the thread's make
+    /// before it, and is no longer than the make
+    #[test]
+    fn a_make_slept_through_is_told_from_one_worked_through() {
+        const LEN: u64 = 0x321_0000;
+        const SPUN: u64 = 20_000_000;
+        let start = rt::host_time();
+        let maker = std::thread::Builder::new().spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let woke = rt::host_time();
+            pool_made(start, woke - start, LEN, rt::MemoryClass::Shared);
+            let cpu = || crate::os::thread_cpu_ns().expect("the thread's CPU time");
+            let from = cpu();
+            while cpu() - from < SPUN {
+                std::hint::spin_loop();
+            }
+            let spun = rt::host_time() - woke;
+            pool_made(woke, spun, LEN + 1, rt::MemoryClass::Shared);
+        });
+        maker.expect("a thread").join().expect("the makes told");
+        let met = pool_makes_met(start, rt::host_time());
+        let [slept, spun] = [LEN, LEN + 1].map(|len| {
+            let make = met.iter().find(|make| make.len == len);
+            make.unwrap_or_else(|| panic!("{len:#x} in {met:?}"))
+        });
+        assert!(slept.cpu < (slept.ended - slept.began) / 2, "{slept:?}");
+        let took = spun.ended - spun.began;
+        assert!((SPUN.min(took)..=took).contains(&spun.cpu), "{spun:?}");
+    }
+
+    /// The first make of 20 ms or more and every tenth after it has a line, with its length, its
+    /// time on a CPU, its storage mode, its bytes and its thread; a shorter one is not counted
+    #[test]
+    fn the_first_slow_make_and_every_tenth_after_it_has_a_line() {
+        let thread = std::thread::Builder::new().name("reims-vgpu.test-maker".into());
+        let thread = thread.spawn(std::thread::current).expect("a thread");
+        let thread = thread.join().expect("the thread");
+        let make = |nanos| PoolMake {
+            began: 5_000_000,
+            ended: 5_000_000 + nanos,
+            len: 16 << 20,
+            class: rt::MemoryClass::Shared,
+            thread: thread.clone(),
+            cpu: 400_000,
+        };
+        let slow = AtomicU64::new(0);
+        assert_eq!(slow_line(&make(SLOW_MAKE_NS - 1), &slow), None);
+        assert_eq!(slow.load(Ordering::Relaxed), 0);
+        let lines: Vec<Option<String>> = (0..11)
+            .map(|_| slow_line(&make(548_779_000), &slow))
+            .collect();
+        let line = |nth| {
+            format!(
+                "a make of rt's pool, number {nth} of those of 20 ms or more: 548.779 ms, at most \
+                 0.400 of them on a CPU, a Shared 16.000 MiB on reims-vgpu.test-maker"
+            )
+        };
+        assert_eq!(lines[0], Some(line(1)));
+        assert!(lines[1..10].iter().all(Option::is_none), "{lines:?}");
+        assert_eq!(lines[10], Some(line(11)));
     }
 
     /// Of more makes than [`KEPT`], the last [`KEPT`] are kept, in the order they began

@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetThreadDescription, GetThreadTimes, OpenThread,
+    GetCurrentProcessId, GetCurrentThread, GetThreadDescription, GetThreadTimes, OpenThread,
     THREAD_QUERY_LIMITED_INFORMATION,
 };
 
@@ -46,6 +46,13 @@ pub(crate) fn thread_times() -> Vec<ThreadTime> {
     // SAFETY: the snapshot this made, closed once.
     unsafe { CloseHandle(snapshot) };
     threads
+}
+
+/// The CPU time of the calling thread, in nanoseconds (`GetThreadTimes`, which counts whole clock
+/// ticks, 15.6 ms each); `None` where Windows does not say.
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
+    // SAFETY: takes nothing, and answers the pseudo-handle of the calling thread.
+    times(unsafe { GetCurrentThread() })
 }
 
 /// Thread `id`'s name and CPU time.

@@ -21,7 +21,7 @@ pub use threads::WindowsThreads;
 pub use vm::WindowsVm;
 
 pub(crate) use app_data::cache_directory;
-pub(crate) use thread_times::thread_times;
+pub(crate) use thread_times::{thread_cpu_ns, thread_times};
 #[cfg(test)]
 pub(crate) use vm::allocate_aliasable;
 #[cfg(test)]

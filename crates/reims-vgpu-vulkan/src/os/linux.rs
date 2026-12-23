@@ -21,6 +21,7 @@ mod vm;
 use std::ffi::CStr;
 
 pub use clock::LinuxClock;
+pub(crate) use clock::thread_cpu_ns;
 pub use device_lend::{
     LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
     mappings_held,

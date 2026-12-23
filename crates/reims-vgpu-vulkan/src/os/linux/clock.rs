@@ -15,11 +15,16 @@ fn nanos(clock: libc::clockid_t) -> u64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: a valid clock id and a live out-parameter; these two clocks cannot fail.
+    // SAFETY: a valid clock id and a live out-parameter; these three clocks cannot fail.
     let _ = unsafe { libc::clock_gettime(clock, &mut ts) };
     let secs = u64::try_from(ts.tv_sec).unwrap_or(0);
     let nanos = u64::try_from(ts.tv_nsec).unwrap_or(0);
     secs.saturating_mul(1_000_000_000).saturating_add(nanos)
+}
+
+/// The CPU time of the calling thread, in nanoseconds (`CLOCK_THREAD_CPUTIME_ID`).
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
+    Some(nanos(libc::CLOCK_THREAD_CPUTIME_ID))
 }
 
 /// The host's clocks and timed waits.

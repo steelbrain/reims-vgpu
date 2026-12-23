@@ -23,6 +23,7 @@ use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
 use crate::core::platform::os::vm::{HostAddr, HostVm as _, KernReturn};
 
 use self::clock::MacClock;
+pub(crate) use self::clock::thread_cpu_ns;
 use self::threads::MacThreads;
 use self::vm::MacVm;
 

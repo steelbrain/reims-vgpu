@@ -8,12 +8,12 @@
 //!   [`OVER_MAKE_CODE`], with the longest, [`OVER_MAKE_MAX_NS_CODE`], and the first of each
 //!   command type logged at info, the logger's once per kind, with the thread that gave it, how
 //!   many makes ran during it and how long before the answer the last of them ended, each make by
-//!   its start and its end after the ask (a start before the ask negative), its length in ms, its
-//!   allocation's length and storage mode and its thread (`overlap::PoolMake`), and, for a
-//!   release-class answer, its split ([`Split`]). rt tells of a make once it ended, with when it
-//!   began and how long it took (its `AllocationInfo`'s `make_start` and `make_nanos`), so a make
-//!   that began before the ask is among an answer's makes, and one still running when the answer
-//!   is given is not.
+//!   its start and its end after the ask (a start before the ask negative), its length in ms, how
+//!   much of it its thread was on a CPU at most, its allocation's length and storage mode and its
+//!   thread (`overlap::PoolMake`), and, for a release-class answer, its split ([`Split`]). rt
+//!   tells of a make once it ended, with when it began and how long it took (its
+//!   `AllocationInfo`'s `make_start` and `make_nanos`), so a make that began before the ask is
+//!   among an answer's makes, and one still running when the answer is given is not.
 //! - **A split over no make.** The first slow release-class answer of each command type during
 //!   which no make ran is logged at info too, of a kind of its own, with its split.
 //! - **Over compute dispatches' first-use waits.** The first-use waits of compute pipelines that
@@ -58,10 +58,10 @@
 //!   thread-local writes; a `PRIVATE_GIVE` five clock reads and two thread-local writes; a
 //!   `CONTEXT_CLOSE` an `Arc` of its marks, nine clock reads, its let-go's thread's handle and a
 //!   copy of its name under an uncontended lock, and two thread-local writes. A make of rt's pool
-//!   adds a clone of its thread's handle and an uncontended lock (`overlap::pool_made`): its
-//!   start and its length come from rt. Only a slow answer reads more: the last 16 makes under
-//!   that lock, its thread's handle, and rt's last 256 compute variant makes under its lock
-//!   (`Counters::variant_makes`).
+//!   adds a clone of its thread's handle, a read of its CPU time and an uncontended lock
+//!   (`overlap::pool_made`): its start and its length come from rt. Only a slow answer reads more:
+//!   the last 16 makes under that lock, its thread's handle, and rt's last 256 compute variant
+//!   makes under its lock (`Counters::variant_makes`).
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -74,7 +74,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::answer::{count_measure, count_measure_by};
 use reims_vgpu_vulkan::core::sync::Mutex;
-use reims_vgpu_vulkan::rt_platform::overlap::{self, PoolMake};
+use reims_vgpu_vulkan::rt_platform::overlap::{self, PoolMake, UNNAMED};
 
 /// The code of the slow answers during which a make of rt's pool ran. No degradation.
 pub(crate) const OVER_MAKE_CODE: &str = "slow-answer-over-make";
@@ -92,9 +92,6 @@ static OVER_MAKE_MOST: AtomicU64 = AtomicU64::new(0);
 
 /// The log target of the lines.
 const TARGET: &str = "reims_vgpu::graphics";
-
-/// How a line names a thread that has no name.
-const UNNAMED: &str = "an unnamed thread";
 
 thread_local! {
     /// The split of the answer this thread is giving ([`answering`]).
@@ -550,17 +547,11 @@ pub(crate) fn slow(kind: u32, took_ns: u64) {
 fn makes_words(makes: &[PoolMake], start: u64) -> String {
     let each: Vec<String> = (makes.iter())
         .map(|make| {
-            let class = match make.class {
-                rt::MemoryClass::Private => "Private",
-                rt::MemoryClass::Shared => "Shared",
-            };
             format!(
-                "{:.3} to {:.3} ms, {:.3} ms, a {class} {:.3} MiB on {}",
+                "{:.3} to {:.3} ms, {}",
                 ms_signed(start, make.began),
                 ms_signed(start, make.ended),
-                ms(make.began, make.ended),
-                mib(make.len),
-                make.thread.name().unwrap_or(UNNAMED)
+                make.words()
             )
         })
         .collect();
@@ -631,7 +622,7 @@ mod tests {
     }
 
     /// A make of rt's pool of `len` bytes of `class` that began at `began` and ended at `ended`,
-    /// made on a thread named `reims-vgpu.test-maker`.
+    /// made on a thread named `reims-vgpu.test-maker`, a quarter of it on a CPU at most.
     fn make(began: u64, ended: u64, len: u64, class: rt::MemoryClass) -> PoolMake {
         let maker = std::thread::Builder::new().name("reims-vgpu.test-maker".into());
         let thread = maker.spawn(std::thread::current).unwrap().join().unwrap();
@@ -641,6 +632,7 @@ mod tests {
             len,
             class,
             thread,
+            cpu: (ended - began) / 4,
         }
     }
 
@@ -657,9 +649,10 @@ mod tests {
 
     /// A slow `BLOCK_RELEASE` over a make is counted, and its line gives its thread, the makes by
     /// their starts and ends after the ask, one that began before it negative, with their ms,
-    /// lengths, storage modes and threads, the first-use waits and its split: its settle apart
-    /// from the release's call, the drain's end told as the write-back's where the drain answered
-    /// inside it, and the release's call ending at the drain where the drain answered inside it
+    /// time on a CPU, lengths, storage modes and threads, the first-use waits and its split: its
+    /// settle apart from the release's call, the drain's end told as the write-back's where the
+    /// drain answered inside it, and the release's call ending at the drain where the drain
+    /// answered inside it
     #[test]
     fn a_slow_release_over_a_make_counts_and_gives_its_makes_and_its_split() {
         let over = count(OVER_MAKE_CODE);
@@ -693,10 +686,10 @@ mod tests {
                 "a BLOCK_RELEASE (type 0x2f2) answered 20.000 ms after it was asked, on \
                  reims-vgpu.graphics-control, over 2 makes of rt's pool that ran during it, the \
                  last ending 5.000 ms before the answer (each from its start to its end after the \
-                 ask, a start before it negative: -4.000 to 10.000 ms, 14.000 ms, a Private \
-                 16.000 MiB on reims-vgpu.test-maker; 12.000 to 15.000 ms, 3.000 ms, a Shared \
-                 32.000 MiB on reims-vgpu.test-maker), over 1 first-use waits of compute \
-                 pipelines: 1 the no-copy buffers 1.000 ms, 2 the SURFACE_PAGES \
+                 ask, a start before it negative: -4.000 to 10.000 ms, 14.000 ms, at most 3.500 \
+                 of them on a CPU, a Private 16.000 MiB on reims-vgpu.test-maker; 12.000 to \
+                 15.000 ms, 3.000 ms, at most 0.750 of them on a CPU, a Shared 32.000 MiB on \
+                 reims-vgpu.test-maker), over 1 first-use waits of compute pipelines: 1 the no-copy buffers 1.000 ms, 2 the SURFACE_PAGES \
                  settle 4.000 ms, the release's call 5.000 ms, then 0.000 ms until 5 the device \
                  cache's write-back ended, the write-back ended 0.000 ms after it, the unshares \
                  1.000 ms, 4 no display showing it 9.000 ms"

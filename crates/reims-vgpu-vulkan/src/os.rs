@@ -93,6 +93,10 @@ pub fn ask_wake_slice() {}
 /// no request for a thread's CPU slice.
 #[cfg(not(target_os = "linux"))]
 pub fn keep_kernel_slice() {}
+/// The CPU time of the calling thread, in nanoseconds, by which `rt_platform::overlap` tells a
+/// slow make that waited from one that worked: `CLOCK_THREAD_CPUTIME_ID` on Linux and macOS
+/// (`os/<os>/clock.rs`), `GetThreadTimes` on Windows (`os/windows/thread_times.rs`).
+pub(crate) use host_os::thread_cpu_ns;
 /// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
 /// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
 /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows

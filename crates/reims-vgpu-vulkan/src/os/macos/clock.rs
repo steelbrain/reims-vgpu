@@ -23,6 +23,12 @@ unsafe extern "C" {
     fn clock_gettime_nsec_np(clock_id: libc::clockid_t) -> u64;
 }
 
+/// The CPU time of the calling thread, in nanoseconds (`CLOCK_THREAD_CPUTIME_ID`).
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
+    // SAFETY: a libSystem call with a valid clock id; it cannot fail for this clock.
+    Some(unsafe { clock_gettime_nsec_np(libc::CLOCK_THREAD_CPUTIME_ID) })
+}
+
 /// The host's clocks and timed waits.
 #[derive(Debug, Default)]
 pub struct MacClock;
