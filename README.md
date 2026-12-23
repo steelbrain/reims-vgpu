@@ -183,8 +183,10 @@ replaced on GitHub. The other packages are checked by their signatures as before
    Or from a shell:
 
    ```sh
-   reims-ctl create mac --macos tahoe --start              # about 1 GB; installs the newest Tahoe
-   reims-ctl create mac --macos 26.6.2 --offline --start   # one exact release, 13 to 20 GB
+   # About 1 GB; installs the newest Tahoe
+   reims-ctl create mac --macos tahoe --start
+   # One exact release, 13 to 20 GB; with no network, its installer downloads no update
+   reims-ctl create mac --macos 26.6.2 --offline --network false --start
    ```
 
    The VM boots into macOS Recovery, which first asks which language to use, as a Mac does
@@ -193,7 +195,8 @@ replaced on GitHub. The other packages are checked by their signatures as before
    OpenCore's) as APFS, and pick Reinstall macOS; with the offline installer, run
    `sh /Volumes/Installer/install-macos.sh` in Terminal instead. Once macOS is installed,
    `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
-   the VM first. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`
+   the VM first, and `reims-ctl set mac --network` turns the network of one made without it on
+   again. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`
    (delete them there to get the space back, once your VMs' installers are ejected), and an
    interrupted one picks up where it stopped.
 

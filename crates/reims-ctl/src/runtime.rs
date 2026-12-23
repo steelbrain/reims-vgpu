@@ -812,10 +812,10 @@ pub fn install_steps(vm: &Vm) -> Option<String> {
     };
     let network_off = if offline && vm.config.network.enabled {
         format!(
-            "Its installer holds the whole release, so turn the VM's network off before you \
-             start it (reims-ctl set {name} --network false, or Network in its edit form): with \
-             a network, macOS's installer can download an update as it installs, a second \
-             download of the release. "
+            "Its installer holds the whole release, so install with the VM's network off \
+             (reims-ctl set {name} --network false, or Network in its edit form; its next start \
+             has it off): with a network, macOS's installer can download an update as it \
+             installs, a second download of the release. "
         )
     } else {
         String::new()
@@ -6718,7 +6718,9 @@ mod tests {
             dir: "/vms/t".into(),
             config: toml::from_str(config).unwrap(),
         };
-        let off = "turn the VM's network off before you start it (reims-ctl set t --network false";
+        // True of a VM that already runs too, as after `create --offline --start`.
+        let off = "install with the VM's network off (reims-ctl set t --network false, or Network \
+                   in its edit form; its next start has it off)";
         let on = "eject the installer (reims-ctl eject t) and turn its network back on (reims-ctl \
                   set t --network). The VM can keep running: the installer goes, and the network \
                   comes back, at its next start.";
