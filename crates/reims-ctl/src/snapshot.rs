@@ -1137,8 +1137,9 @@ fn internal(vm: &Vm, s: &Snapshot) -> Vec<PathBuf> {
 /// it has now (an installer is not the VM's state: its writes go to an overlay dropped at each
 /// stop). The snapshot stays, and so do the others. A raw disk the snapshot copied in full is
 /// copied back in full, said first through `progress`. A restore that fails, or that `cancel`
-/// stops before it puts the files in place, leaves the VM as it was. One cut off part way (its
-/// [`Journal`] there) finishes when run again. What it did, to say.
+/// stops before it puts the files in place, leaves the VM as it was; so does one of a snapshot
+/// that holds an empty file. One cut off part way (its [`Journal`] there) finishes when run
+/// again. What it did, to say.
 pub fn restore(
     vm: &Vm,
     name: &str,
@@ -1294,6 +1295,18 @@ fn forward(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<()> {
+    // No file of these is ever empty: one that is was lost to a power cut soon after the take, by
+    // a reims-ctl that did not write it to the disk before the snapshot was listed.
+    for f in &s.files {
+        let kept = d.join("files").join(f);
+        if std::fs::metadata(&kept).is_ok_and(|m| m.len() == 0) {
+            bail!(
+                "the snapshot's copy of {} is empty, as a power cut soon after the snapshot was \
+                 taken can leave it, so the snapshot can't be restored",
+                f.display()
+            );
+        }
+    }
     // The new files beside the VM's: its raw disks and small files as the snapshot has them.
     let raws: Vec<&Disk> = s.disks.iter().filter(|x| x.how != How::Internal).collect();
     let pairs: Vec<(PathBuf, PathBuf)> = (raws.iter())

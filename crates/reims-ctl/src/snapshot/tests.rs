@@ -1139,3 +1139,41 @@ fn a_snapshots_small_files_are_on_the_disk_before_it_is_listed() {
         ]
     );
 }
+
+/// A snapshot whose OpenCore image or OVMF variables a power cut left empty is not restored: the
+/// VM keeps its files, its disk and its settings, nothing is left beside them, and it can start.
+/// Another snapshot still restores.
+#[test]
+fn a_snapshot_with_an_empty_file_is_refused_and_the_vm_stays_as_it_was() {
+    let env = Env::new("snap-empty");
+    let vm = x86_vm(&env, None);
+    let cancel = AtomicBool::new(false);
+    take(&vm, Some("whole"), &mut |_| {}, &cancel).unwrap();
+    let s = take(&vm, Some("s"), &mut |_| {}, &cancel).unwrap();
+    raw_image(&vm.disk(), b'b');
+    std::fs::write(vm.dir.join("OVMF_VARS.fd"), b"vars two").unwrap();
+    std::fs::write(vm.dir.join("opencore.qcow2"), b"opencore two").unwrap();
+    let settings = std::fs::read(vm.dir.join(CONFIG_FILE)).unwrap();
+    for file in ["opencore.qcow2", "OVMF_VARS.fd"] {
+        let kept = dir_of(&vm, &s.id).join("files").join(file);
+        let whole = std::fs::read(&kept).unwrap();
+        std::fs::write(&kept, b"").unwrap();
+        let e = restore(&vm, "s", &mut |_| {}, &cancel).unwrap_err();
+        let e = format!("{e:#}");
+        let why = format!("t is as it was: the snapshot's copy of {file} is empty");
+        assert!(e.starts_with(&why), "{e}");
+        assert_eq!(std::fs::read(vm.disk()).unwrap(), filled(b'b'));
+        for (live, now) in [
+            ("OVMF_VARS.fd", "vars two"),
+            ("opencore.qcow2", "opencore two"),
+        ] {
+            assert_eq!(std::fs::read_to_string(vm.dir.join(live)).unwrap(), now);
+        }
+        assert_eq!(std::fs::read(vm.dir.join(CONFIG_FILE)).unwrap(), settings);
+        assert_eq!(leftovers(&vm), Vec::<String>::new());
+        refuse_cut_off(&vm).unwrap();
+        std::fs::write(&kept, whole).unwrap();
+    }
+    restore(&vm, "whole", &mut |_| {}, &cancel).unwrap();
+    assert_eq!(std::fs::read(vm.disk()).unwrap(), filled(b'a'));
+}
