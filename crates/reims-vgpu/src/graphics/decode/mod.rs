@@ -6226,11 +6226,15 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Stores `entry` under `obj_id` in its context's table, in place of what the id named, which
     /// is let go of where no view needs it; the message sees it from now on.
     fn put(&self, obj_id: u64, entry: Entry<P>) {
+        self.put_in(&self.context_made(context_of(obj_id)), obj_id, entry);
+    }
+
+    /// [`Self::put`] in `context`, whose object `obj_id` is.
+    fn put_in(&self, context: &Arc<Context<P>>, obj_id: u64, entry: Entry<P>) {
         let entry = self.recorded(obj_id, entry);
-        let context = self.context_made(context_of(obj_id));
-        let pending = self.uncommitted_over(&context, obj_id);
-        let (at, replaced) = context.insert_after(obj_id, entry, self.view_at(&context), pending);
-        self.saw(&context, obj_id, Some(at));
+        let pending = self.uncommitted_over(context, obj_id);
+        let (at, replaced) = context.insert_after(obj_id, entry, self.view_at(context), pending);
+        self.saw(context, obj_id, Some(at));
         // As a store over a live id let go of what it named.
         drop(replaced.map(tables::Removed::into_entry));
     }
@@ -6282,11 +6286,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return;
         };
         self.forget_library(obj_id);
-        let entry = self.recorded(obj_id, entry);
-        let pending = self.uncommitted_over(&context, obj_id);
-        let (at, replaced) = context.insert_after(obj_id, entry, self.view_at(&context), pending);
-        self.saw(&context, obj_id, Some(at));
-        drop(replaced.map(tables::Removed::into_entry));
+        self.put_in(&context, obj_id, entry);
     }
 
     /// The clock of the message's view of `context`'s table, where it took one: a make of the
