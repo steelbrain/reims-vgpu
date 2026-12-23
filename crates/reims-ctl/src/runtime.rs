@@ -664,8 +664,13 @@ fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) ->
 /// `hva_to_pfn_remapped`).
 pub const MIN_LINUX: (u32, u32) = (7, 2);
 
-/// The running kernel's version, major and minor (Linux).
+/// The running kernel's version, major and minor (Linux). The tests see [`MIN_LINUX`] whatever
+/// theirs is: a create and a VM's problems name an older one, which a test of those would then
+/// find on some hosts alone.
 pub fn host_kernel() -> Option<(u32, u32)> {
+    if cfg!(test) {
+        return Some(MIN_LINUX);
+    }
     kernel_version(&std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?)
 }
 
