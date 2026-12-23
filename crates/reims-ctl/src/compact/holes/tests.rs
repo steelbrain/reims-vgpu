@@ -152,7 +152,12 @@ fn guest_bytes(img: &Path, disk: &Path) -> Vec<u8> {
 #[cfg(windows)]
 #[test]
 fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
-    use crate::os::bytes_on_disk;
+    // The file system gives a file its space as its bytes reach the drive (ReFS), so not before.
+    let on_disk = |p: &Path| {
+        let file = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+        file.sync_all().unwrap();
+        crate::os::bytes_on_disk(p).unwrap()
+    };
     let env = Env::new("holes-plain");
     let Some(img) = qemu_img_for(&env, "a_plain_copy_of_a_trimmed_disk") else {
         return;
@@ -186,11 +191,11 @@ fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
         said.len() == 1 && said[0].contains("couldn't be given back"),
         "another program writes it: {said:?}"
     );
-    let (before, read) = (bytes_on_disk(&disk).unwrap(), guest_bytes(&img, &disk));
+    let (before, read) = (on_disk(&disk), guest_bytes(&img, &disk));
     let length = std::fs::metadata(&disk).unwrap().len();
     assert!(before >= length, "{before} of {length}");
     let said = start(&vm);
-    let after = bytes_on_disk(&disk).unwrap();
+    let after = on_disk(&disk);
     // What the guest TRIMmed and no more, to the units the file system frees.
     let gave = before - after;
     assert!(
@@ -206,17 +211,17 @@ fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
     let snapshot = ["snapshot", "-c", "s"].map(OsStr::new);
     let snapshot: Vec<&OsStr> = snapshot.into_iter().chain([disk.as_ref()]).collect();
     run_qemu_img(&img, &snapshot);
-    let before = bytes_on_disk(&disk).unwrap();
+    let before = on_disk(&disk);
     let said = start(&vm);
     assert!(
         said.len() == 1 && said[0].contains("the disk has snapshots"),
         "{said:?}"
     );
-    assert_eq!(bytes_on_disk(&disk).unwrap(), before);
+    assert_eq!(on_disk(&disk), before);
 
     let outside = env.root.join("outside.qcow2");
     plain(&outside);
     vm.config.disk = outside.clone();
     assert!(start(&vm).is_empty());
-    assert!(bytes_on_disk(&outside).unwrap() >= length);
+    assert!(on_disk(&outside) >= length);
 }
