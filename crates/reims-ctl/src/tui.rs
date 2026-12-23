@@ -28,17 +28,26 @@ use ratatui::crossterm::event::{
     MouseEventKind,
 };
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
+use ratatui::crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+/// What reims-ctl says where it has no terminal to draw in.
+const NO_TERMINAL: &str = "reims-ctl's interface draws in a terminal: run it in one (over ssh, \
+                           with ssh -t), or see reims-ctl help for its commands";
+
 pub fn run() -> Result<()> {
+    // Not stdin: where that is no terminal, crossterm takes the keys from the process's own.
+    if !std::io::stdout().is_terminal() {
+        bail!(NO_TERMINAL);
+    }
     let host = Host::current();
     // The first run after an update brings the VMs an older reims-ctl made up to date: what it
     // changed shows first.
@@ -56,7 +65,13 @@ pub fn run() -> Result<()> {
     // The console may be left writing escape sequences as text by what ran on it before, as the
     // update's install script, which this reims-ctl follows, left it on Windows.
     crate::os::console_for_drawing();
-    let mut terminal = ratatui::init();
+    let mut terminal = match ratatui::try_init() {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = disable_raw_mode();
+            return Err(e).context(NO_TERMINAL);
+        }
+    };
     app.kitty_keys = ratatui::crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
     let kitty_keys = app.kitty_keys;
     // ratatui's panic hook restores the terminal but leaves the mouse reported, and reports
@@ -4513,6 +4528,28 @@ mod tests {
             Some(Overlay::Form(_, f)) => f,
             _ => panic!("no form is open"),
         }
+    }
+
+    /// Without a terminal (`ssh host reims-ctl`, cron, a launcher's icon) the interface ends with
+    /// a sentence that says what it needs, not in a panic, and before it changes anything. The
+    /// test runs itself again, its output a pipe's.
+    #[test]
+    fn the_interface_without_a_terminal_says_what_it_needs() {
+        const CHILD: &str = "REIMS_CTL_TEST_NO_TERMINAL";
+        if std::env::var_os(CHILD).is_some() {
+            println!("ended: {:#}", run().unwrap_err());
+            return;
+        }
+        let name = "tui::tests::the_interface_without_a_terminal_says_what_it_needs";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains(&format!("ended: {NO_TERMINAL}\n")), "{said}");
+        assert!(out.status.success(), "{said}");
     }
 
     /// D shows the downloads; d asks, and Delete deletes the selected one, and the view shows
