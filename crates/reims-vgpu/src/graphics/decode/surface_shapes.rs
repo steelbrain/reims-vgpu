@@ -5213,12 +5213,17 @@ mod tests {
     /// picture lands in the buffer (its textures not showing the planes whole, or the cache having
     /// no surface) makes it, once, and zeros it for the host's video, which writes it with no
     /// work of the platform's, before its wait for the cache's fills (`SurfaceCaches`'s
-    /// `zero_for_video`)
+    /// `zero_for_video`), and is counted, `video-landing-buffer`
     #[cfg(unix)]
     #[test]
     fn a_decode_into_a_caches_surface_makes_no_memory_of_its_buffer() {
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
+        let in_buffers = || {
+            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+                .find(|(code, _)| *code == "video-landing-buffer")
+                .map_or(0, |(_, n)| n)
+        };
         // (the textures show the planes whole, the platform makes the surface): whether the
         // picture lands in the surface.
         for (whole, surfaces) in [(true, true), (false, true), (true, false)] {
@@ -5232,8 +5237,10 @@ mod tests {
             // A fill's command buffer completes as it is committed, so a wait for it ends.
             r.p.world().set_auto_complete(Some(CompleteOn::Thread));
             let mark = r.p.call_log().mark();
+            let before = in_buffers();
             let (luma, chroma) = r.dec.video_planes(0, 21, 22, true).unwrap();
             let apart = whole && surfaces;
+            assert_eq!(in_buffers() - before, u64::from(!apart), "{case}: counted");
             assert_eq!(
                 (luma.surface.is_some(), chroma.surface.is_some()),
                 (apart, apart),
