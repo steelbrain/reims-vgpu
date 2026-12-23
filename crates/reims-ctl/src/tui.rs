@@ -425,6 +425,9 @@ struct App {
     closed_forms: BTreeMap<u64, (FormKind, Form)>,
     /// The forms whose work failed while another view was open, to open once none is.
     failed_forms: Vec<(FormKind, Form)>,
+    /// The errors too long for the status line, each with its VM, to show whole once no other
+    /// view is open.
+    failed_errors: Vec<(String, String)>,
     /// The terminal reports the mouse (report_mouse).
     mouse_reported: bool,
     /// The terminal speaks kitty's keyboard protocol, which tells Ctrl-Enter from Enter, and
@@ -468,6 +471,7 @@ impl App {
             spawned: 0,
             closed_forms: BTreeMap::new(),
             failed_forms: Vec::new(),
+            failed_errors: Vec::new(),
             mouse_reported: false,
             kitty_keys: false,
             keys_reported: false,
@@ -1085,6 +1089,8 @@ impl App {
                             f.busy = None;
                             f.error = Some(e);
                             self.failed_forms.push((kind, f));
+                        } else if cut_in_status(&vm, &e) {
+                            self.failed_errors.push((vm, e));
                         }
                     }
                 }
@@ -1108,7 +1114,7 @@ impl App {
                 }
             }
         }
-        self.open_failed_form();
+        self.open_failed();
     }
 
     // ------------------------------------------------------------ keys
@@ -1203,15 +1209,24 @@ impl App {
             }
             None => self.main_key(k),
         }
-        self.open_failed_form();
+        self.open_failed();
     }
 
-    /// Opens a form whose work failed, once no other view is open.
-    fn open_failed_form(&mut self) {
-        if self.overlay.is_none()
-            && let Some((kind, f)) = self.failed_forms.pop()
-        {
+    /// Opens a form whose work failed, or shows an error the status line cut, once no other view
+    /// is open.
+    fn open_failed(&mut self) {
+        if self.overlay.is_some() {
+            return;
+        }
+        if let Some((kind, f)) = self.failed_forms.pop() {
             self.overlay = Some(Overlay::Form(kind, f));
+        } else if let Some((vm, e)) = self.failed_errors.pop() {
+            self.overlay = Some(Overlay::Text {
+                title: format!("{vm}: what went wrong  (Esc close)"),
+                lines: e.lines().map(str::to_string).collect(),
+                scroll: 0,
+                kind: TextKind::Help,
+            });
         }
     }
 
@@ -3189,6 +3204,12 @@ impl App {
     }
 }
 
+/// Whether the status line may cut the error `e` of `vm`: it has two rows, each of 80 characters
+/// in a common terminal, and shows no second line.
+fn cut_in_status(vm: &str, e: &str) -> bool {
+    e.contains('\n') || vm.chars().count() + e.chars().count() > 150
+}
+
 /// The main screen's key hints: the everyday keys, the VM's menu, and the help, which lists
 /// the rest.
 fn key_hints() -> Line<'static> {
@@ -5085,6 +5106,32 @@ mod tests {
         os: Os::Linux,
         arch: Arch::X86_64,
     };
+
+    /// A start's error ends in what to do about it, past what the status line shows: it opens
+    /// whole, once the view the user is in is closed. A short one stays on the status line.
+    #[test]
+    fn an_error_the_status_line_cuts_opens_whole() {
+        let text = |app: &App| match &app.overlay {
+            Some(Overlay::Text { lines, .. }) => lines.join("\n"),
+            _ => String::new(),
+        };
+        let log = "qemu-system-x86_64: a line of its log\n".repeat(15);
+        let error = format!("QEMU exited:\n{log}Port 2222 of this host is in use.");
+        let mut app = test_app(vec![vm_row("t")]);
+        app.message(Msg::Done("t".into(), 1, Err("no such disk".into())));
+        assert!(app.overlay.is_none());
+        app.message(Msg::Done("t".into(), 2, Err(error.clone())));
+        assert_eq!(text(&app), error);
+        press(&mut app, [KeyCode::Esc]);
+        assert!(app.overlay.is_none());
+
+        press(&mut app, [KeyCode::Char('?')]);
+        let help = text(&app);
+        app.message(Msg::Done("t".into(), 3, Err(error.clone())));
+        assert_eq!(text(&app), help);
+        press(&mut app, [KeyCode::Esc]);
+        assert_eq!(text(&app), error);
+    }
 
     #[test]
     fn a_vms_menu_holds_what_can_be_done_with_it_now() {
