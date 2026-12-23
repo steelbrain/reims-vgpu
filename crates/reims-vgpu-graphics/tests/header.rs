@@ -761,7 +761,7 @@ fn every_message_and_op_keeps_its_number() {
             "{name}: {number:#x} is another's"
         );
         if let Some(op) = name.strip_prefix("RGFX_OP_") {
-            let group = match op.split_once('_').unwrap().0 {
+            let group = match op.split('_').next().unwrap() {
                 "RENDER" => ops::RGFX_OP_GROUP_RENDER,
                 "COMPUTE" => ops::RGFX_OP_GROUP_COMPUTE,
                 "BLIT" => ops::RGFX_OP_GROUP_BLIT,
