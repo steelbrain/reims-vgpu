@@ -39,8 +39,12 @@
 //!   committed and not yet scheduled, and the released textures over a Managed buffer's device
 //!   copy whose images their buffers keep for a copy back; then, on a device without the
 //!   attachment feedback loop, where every pass renders through a render pass object, and 0 on a
-//!   device with it, the render pass objects kept and the framebuffers of the passes in flight. A
-//!   look at which none changed writes no line ([`Lines`]).
+//!   device with it, the render pass objects kept and the framebuffers of the passes in flight; then
+//!   the bytes the texture blocks and the takes of Private blocks hold, beside the bytes used of
+//!   them and the sparse bytes among them, the exports', the shadows', the staging regions' and
+//!   the plane stand-ins' bytes, and the frees handed to the block maker and not yet done, so
+//!   that what the runtime keeps can be told from what a live object uses. A look at which none
+//!   changed writes no line ([`Lines`]).
 //! - **The completed handlers' line.** Each look that writes lines also writes the line of the
 //!   completed handlers that held rt's completion thread (`super::handler_times`), where it
 //!   changed since the line before, whether or not a device is made.
@@ -133,6 +137,16 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
         managed_overs_released,
         render_passes,
         framebuffers,
+        texture_block_held_bytes,
+        texture_block_sparse_bytes,
+        private_take_bytes,
+        private_take_held_bytes,
+        private_take_sparse_bytes,
+        export_bytes,
+        shadow_bytes,
+        staging_bytes,
+        plane_stand_in_bytes,
+        frees_in_flight,
     );
     let pairs: Vec<String> = (named.iter())
         .map(|(name, value)| format!("{name} {value}"))
@@ -368,6 +382,11 @@ mod tests {
         gauges.managed_overs_released = 2;
         gauges.render_passes = 3;
         gauges.framebuffers = 2;
+        gauges.texture_block_held_bytes = 8_388_608;
+        gauges.private_take_bytes = 131_072;
+        gauges.private_take_held_bytes = 16_777_216;
+        gauges.staging_bytes = 262_144;
+        gauges.frees_in_flight = 1;
         let expected = "rt gauges: private_allocation_bytes 33554432, private_idle_bytes 16777216, \
                         private_reserve_bytes 16777216, private_placed_bytes 8388608, \
                         private_buffer_bytes 1048576, texture_block_bytes 4194304, \
@@ -381,7 +400,11 @@ mod tests {
                         exports 0, buffers 4, textures 5, resolve_images 1, releases_waiting 2, \
                         releases_behind_unsubmitted 1, unfreed_bytes 524288, \
                         unsubmitted_command_buffers 1, managed_overs_released 2, \
-                        render_passes 3, framebuffers 2";
+                        render_passes 3, framebuffers 2, texture_block_held_bytes 8388608, \
+                        texture_block_sparse_bytes 0, private_take_bytes 131072, \
+                        private_take_held_bytes 16777216, private_take_sparse_bytes 0, \
+                        export_bytes 0, shadow_bytes 0, staging_bytes 262144, \
+                        plane_stand_in_bytes 0, frees_in_flight 1";
         assert_eq!(line(&gauges), expected);
 
         let mut lines = Lines::default();
@@ -396,7 +419,7 @@ mod tests {
         gauges.framebuffers = 1;
         let changed = lines.next(&gauges).expect("a gauge changed");
         assert!(
-            changed.ends_with("managed_overs_released 2, render_passes 3, framebuffers 1"),
+            changed.contains("managed_overs_released 2, render_passes 3, framebuffers 1, "),
             "{changed}"
         );
         let zeros = line(&rt::Gauges::default());
