@@ -5681,32 +5681,31 @@ impl Shared {
         epoch: u64,
         tells: bool,
     ) -> Post {
-        let raise = {
-            if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
+        if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
+            return Post::Dropped;
+        }
+        let raise = match completion.post(&self.region, message) {
+            Posted::Yes { raise } => {
+                self.control_full.store(false, Ordering::Relaxed);
+                raise
+            }
+            Posted::NoRoom => {
+                let began = tells && !self.control_full.swap(true, Ordering::Relaxed);
+                drop(completion);
+                if began {
+                    self.control_ring_filled(message);
+                }
+                return Post::NoRoom;
+            }
+            Posted::Broken(broken) => {
+                log::warn!(
+                    target: "reims_vgpu_graphics", kind:% = broken;
+                    "the control completion ring is broken ({broken}): an event is dropped"
+                );
                 return Post::Dropped;
             }
-            match completion.post(&self.region, message) {
-                Posted::Yes { raise } => {
-                    self.control_full.store(false, Ordering::Relaxed);
-                    raise
-                }
-                Posted::NoRoom => {
-                    let began = tells && !self.control_full.swap(true, Ordering::Relaxed);
-                    drop(completion);
-                    if began {
-                        self.control_ring_filled(message);
-                    }
-                    return Post::NoRoom;
-                }
-                Posted::Broken(broken) => {
-                    log::warn!(
-                        target: "reims_vgpu_graphics", kind:% = broken;
-                        "the control completion ring is broken ({broken}): an event is dropped"
-                    );
-                    return Post::Dropped;
-                }
-            }
         };
+        drop(completion);
         if let Ok((header, _)) = RgfxMsgHeader::read_from_prefix(message) {
             let raised = u64::from(raise);
             (self.host).trace("r0post", &[u64::from(header.r#type), header.seqno, raised]);
