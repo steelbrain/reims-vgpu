@@ -465,9 +465,7 @@ impl Lane {
             let lane = Arc::clone(self);
             let spawned = crate::singleton::spawn_off_wake_path(
                 format!("reims-vgpu.graphics-lane-{:#x}", self.queue),
-                move || {
-                    lane.serve()
-                },
+                move || lane.serve(),
             );
             state = self.state.lock();
             if spawned.is_ok() {

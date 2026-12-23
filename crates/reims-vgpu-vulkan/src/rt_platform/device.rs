@@ -2916,11 +2916,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-        recorded!(("newBufferWithLength:options:", self, length, options), || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+        recorded!(
+            ("newBufferWithLength:options:", self, length, options),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
                 let _ = on;
                 let sel = "newBufferWithLength:options:";
                 Ok(buffer::of_length(self, sel, length, options))
-            })
+            }
+        )
     }
 
     /// [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s, a Shared one not zeroed
@@ -2931,11 +2934,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-        recorded!(("newBufferWithLength:options:", self, length, options), || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+        recorded!(
+            ("newBufferWithLength:options:", self, length, options),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
                 let _ = on;
                 let sel = "newBufferWithLength:options:";
                 Ok(buffer::scratch_of_length(self, sel, length, options))
-            })
+            }
+        )
     }
 
     /// [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s, a Private one's memory made
@@ -2949,11 +2955,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-        recorded!(("newBufferWithLength:options:", self, length, options), || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+        recorded!(
+            ("newBufferWithLength:options:", self, length, options),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
                 let _ = on;
                 let sel = "newBufferWithLength:options:";
                 Ok(buffer::deferred_of_length(self, sel, length, options))
-            })
+            }
+        )
     }
 
     /// A buffer of zeros of its own exported block (`super::export`), whose memory CUDA imports as
@@ -2983,14 +2992,17 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 rt::ExportHandle::DmaBuf,
             ),
         };
-        recorded!((recorded_name, self, length, options, aligned_byte), || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+        recorded!(
+            (recorded_name, self, length, options, aligned_byte),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
                 let _ = on;
                 let make = match deferred {
                     true => super::export::deferred,
                     false => super::export::exportable,
                 };
                 Ok(make(self, sel, handle, length, options, aligned_byte))
-            })
+            }
+        )
     }
 
     /// rt's exported surface of `desc`'s planes (`super::surface`); `None` where rt makes none,
@@ -3030,13 +3042,20 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         max_command_buffer_count: u32,
     ) -> Option<RtObj<RtQueue>> {
-        recorded!(("newCommandQueueWithMaxCommandBufferCount:", self, max_command_buffer_count), || -> Option<RtObj<RtQueue>> {
-            rt_queue(
-                self,
+        recorded!(
+            (
                 "newCommandQueueWithMaxCommandBufferCount:",
-                max_command_buffer_count,
-            )
-        })
+                self,
+                max_command_buffer_count
+            ),
+            || -> Option<RtObj<RtQueue>> {
+                rt_queue(
+                    self,
+                    "newCommandQueueWithMaxCommandBufferCount:",
+                    max_command_buffer_count,
+                )
+            }
+        )
     }
 
     /// No: rt copies no guest RAM by its host addresses.
@@ -3094,40 +3113,56 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         compute_function: Option<&<RtPlatform as Platform>::Function>,
     ) -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
-        recorded!(("newComputePipelineStateWithFunction:error:", self, compute_function), || -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
+        recorded!(
+            (
+                "newComputePipelineStateWithFunction:error:",
+                self,
+                compute_function
+            ),
+            || -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
                 let Some(function) = compute_function else {
                     return Ok(None);
                 };
                 pipeline::of_function(self, function).map(Some)
-            })
+            }
+        )
     }
 
     /// The platform's shaders, read once (`super::library`).
     fn new_shader_library(&self) -> Result<Option<<RtPlatform as Platform>::Library>, NsErrorText> {
-        recorded!(("newLibraryWithSource:options:error:", self), || -> Result<Option<<RtPlatform as Platform>::Library>, NsErrorText> {
+        recorded!(
+            ("newLibraryWithSource:options:error:", self),
+            || -> Result<Option<<RtPlatform as Platform>::Library>, NsErrorText> {
                 library::shader_library(&self.shaders).map(Some)
-            })
+            }
+        )
     }
 
     /// rt's event; nil where rt refuses it.
     fn new_event(&self, on: OnFault) -> RaiseResult<Option<RtObj<rt::Event>>> {
-        recorded!(("newEvent", self), || -> RaiseResult<Option<RtObj<rt::Event>>> {
-            let _ = on;
-            Ok(match self.rt.new_event() {
-                Ok(event) => Some(RtObj::new(event)),
-                Err(error) => {
-                    rt_refused("newEvent", &error);
-                    None
-                }
-            })
-        })
+        recorded!(
+            ("newEvent", self),
+            || -> RaiseResult<Option<RtObj<rt::Event>>> {
+                let _ = on;
+                Ok(match self.rt.new_event() {
+                    Ok(event) => Some(RtObj::new(event)),
+                    Err(error) => {
+                        rt_refused("newEvent", &error);
+                        None
+                    }
+                })
+            }
+        )
     }
 
     /// rt's fence.
     fn new_fence(&self) -> RaiseResult<Option<RtObj<rt::Fence>>> {
-        recorded!(("newFence", self), || -> RaiseResult<Option<RtObj<rt::Fence>>> {
-            Ok(Some(RtObj::new(self.rt.new_fence())))
-        })
+        recorded!(
+            ("newFence", self),
+            || -> RaiseResult<Option<RtObj<rt::Fence>>> {
+                Ok(Some(RtObj::new(self.rt.new_fence())))
+            }
+        )
     }
 
     /// The translator's library of a metallib (`super::library`).
@@ -3135,9 +3170,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         data: &[u8],
     ) -> RaiseResult<Result<Option<<RtPlatform as Platform>::Library>, NsErrorText>> {
-        recorded!(("newLibraryWithData:error:", self, data), || -> RaiseResult<Result<Option<<RtPlatform as Platform>::Library>, NsErrorText>> {
+        recorded!(
+            ("newLibraryWithData:error:", self, data),
+            || -> RaiseResult<Result<Option<<RtPlatform as Platform>::Library>, NsErrorText>> {
                 Ok(library::new_library(data).map(Some))
-            })
+            }
+        )
     }
 
     /// Unbuilt ([`Unbuilt::DynamicLibrary`]): the `NSError`.
@@ -3159,16 +3197,21 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         descriptor: &<RtPlatform as Platform>::RateMapDescriptor,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::RateMap>> {
-        recorded!(("newRasterizationRateMapWithDescriptor:", self, descriptor), || -> RaiseResult<Option<<RtPlatform as Platform>::RateMap>> {
+        recorded!(
+            ("newRasterizationRateMapWithDescriptor:", self, descriptor),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::RateMap>> {
                 let _ = descriptor;
                 refuse(Unbuilt::RateMap, "newRasterizationRateMapWithDescriptor:");
                 Ok(None)
-            })
+            }
+        )
     }
 
     /// rt's shared event ([`super::event`]); nil where rt refuses it, counted.
     fn new_shared_event(&self) -> Option<<RtPlatform as Platform>::SharedEvent> {
-        recorded!(("newSharedEvent", self), || -> Option<<RtPlatform as Platform>::SharedEvent> {
+        recorded!(
+            ("newSharedEvent", self),
+            || -> Option<<RtPlatform as Platform>::SharedEvent> {
                 match self.rt.new_shared_event() {
                     Ok(event) => Some(RtObj::new(event)),
                     Err(error) => {
@@ -3176,7 +3219,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                         None
                     }
                 }
-            })
+            }
+        )
     }
 
     /// Unbuilt: nil ([`Unbuilt::SharedTexture`]).
@@ -3184,11 +3228,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-        recorded!(("newSharedTextureWithDescriptor:", self, descriptor), || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
+        recorded!(
+            ("newSharedTextureWithDescriptor:", self, descriptor),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
                 let _ = descriptor;
                 refuse(Unbuilt::SharedTexture, "newSharedTextureWithDescriptor:");
                 Ok(None)
-            })
+            }
+        )
     }
 
     /// Unbuilt: nil ([`Unbuilt::SharedTexture`]).
@@ -3197,7 +3244,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         handle: Option<&<RtPlatform as Platform>::SharedTextureHandle>,
         resource_index: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-        recorded!(("newSharedTextureWithHandle:withResourceIndex:", self, handle, resource_index), || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
+        recorded!(
+            (
+                "newSharedTextureWithHandle:withResourceIndex:",
+                self,
+                handle,
+                resource_index
+            ),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
                 if let Some(handle) = handle {
                     handle.unreachable()
                 }
@@ -3207,7 +3261,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     "newSharedTextureWithHandle:withResourceIndex:",
                 );
                 Ok(None)
-            })
+            }
+        )
     }
 
     /// rt's texture of the descriptor ([`super::texture::make_or_cause`]); a texture buffer rt's
@@ -3229,7 +3284,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         on: OnFault,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
-        recorded!(("newTextureWithDescriptor:", self, descriptor), || -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
+        recorded!(
+            ("newTextureWithDescriptor:", self, descriptor),
+            || -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
                 let _ = on;
                 let sel = "newTextureWithDescriptor:";
                 let desc = descriptor.desc();
@@ -3238,7 +3295,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     return Ok(made.ok_or(NilCause::Other));
                 }
                 Ok(super::texture::make_or_cause(self, sel, &desc))
-            })
+            }
+        )
     }
 
     /// Textures' (type 0) and sampler states' (type 1) indices as rt's grants of their class
@@ -3247,28 +3305,36 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// index), and those of another type ([`Unbuilt::ResourceType`]): each reserves nothing.
     /// Never a raise.
     fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) -> RaiseResult<()> {
-        recorded!(("reserveResourceIndicesForResourceType:indices:indexCount:", self, resource_type, indices), || -> RaiseResult<()> {
-            let class = match resource_type {
-                0 => {
-                    self.indices.reserve(indices);
-                    rt::IndexClass::Texture
-                }
-                1 => {
-                    self.sampler_indices.reserve(indices);
-                    rt::IndexClass::Sampler
-                }
-                5 => {
-                    refuse(Unbuilt::Icb, RESERVE);
-                    return Ok(());
-                }
-                _ => {
-                    refuse(Unbuilt::ResourceType, RESERVE);
-                    return Ok(());
-                }
-            };
-            grant(&self.rt, RESERVE, class, indices);
-            Ok(())
-        })
+        recorded!(
+            (
+                "reserveResourceIndicesForResourceType:indices:indexCount:",
+                self,
+                resource_type,
+                indices
+            ),
+            || -> RaiseResult<()> {
+                let class = match resource_type {
+                    0 => {
+                        self.indices.reserve(indices);
+                        rt::IndexClass::Texture
+                    }
+                    1 => {
+                        self.sampler_indices.reserve(indices);
+                        rt::IndexClass::Sampler
+                    }
+                    5 => {
+                        refuse(Unbuilt::Icb, RESERVE);
+                        return Ok(());
+                    }
+                    _ => {
+                        refuse(Unbuilt::ResourceType, RESERVE);
+                        return Ok(());
+                    }
+                };
+                grant(&self.rt, RESERVE, class, indices);
+                Ok(())
+            }
+        )
     }
 
     /// rt's description ([`super::format::description`]): Metal's on an Apple GPU, on every
@@ -3370,14 +3436,17 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// [`heap::of_desc`]'s, of the descriptor's options as Metal's descriptor holds them: nil
     /// where Metal or rt refuses it, or a sparse heap ([`Unbuilt::Heap`]), counted.
     fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<RtPlatform>> {
-        recorded!(("newHeapWithDescriptor:", self, desc), || -> RaiseResult<HeapMade<RtPlatform>> {
-            let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
-            let made = heap::of_desc(self, desc, held);
-            Ok(HeapMade {
-                nil: made.as_ref().err().copied().unwrap_or_default(),
-                heap: made.ok(),
-            })
-        })
+        recorded!(
+            ("newHeapWithDescriptor:", self, desc),
+            || -> RaiseResult<HeapMade<RtPlatform>> {
+                let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
+                let made = heap::of_desc(self, desc, held);
+                Ok(HeapMade {
+                    nil: made.as_ref().err().copied().unwrap_or_default(),
+                    heap: made.ok(),
+                })
+            }
+        )
     }
 
     /// [`heap::over_host_memory`]'s, of the descriptor's options: nil where Metal or rt refuses
@@ -3388,14 +3457,17 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         desc: &HeapDesc,
         deallocator: Option<NoCopyDeallocator>,
     ) -> RaiseResult<HeapMade<RtPlatform>> {
-        recorded!(("m2v.newBlockWithLength:storageMode:", self, bytes, desc), || -> RaiseResult<HeapMade<RtPlatform>> {
-            let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
-            let made = heap::over_host_memory(self, bytes, desc, held, deallocator);
-            Ok(HeapMade {
-                nil: made.as_ref().err().copied().unwrap_or_default(),
-                heap: made.ok(),
-            })
-        })
+        recorded!(
+            ("m2v.newBlockWithLength:storageMode:", self, bytes, desc),
+            || -> RaiseResult<HeapMade<RtPlatform>> {
+                let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
+                let made = heap::over_host_memory(self, bytes, desc, held, deallocator);
+                Ok(HeapMade {
+                    nil: made.as_ref().err().copied().unwrap_or_default(),
+                    heap: made.ok(),
+                })
+            }
+        )
     }
 
     /// rt's sampler state ([`super::state`]); nil, counted, where rt refuses it or a value is one
@@ -3404,9 +3476,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         desc: &SamplerDesc,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::SamplerState>> {
-        recorded!(("newSamplerStateWithDescriptor:", self, desc), || -> RaiseResult<Option<<RtPlatform as Platform>::SamplerState>> {
+        recorded!(
+            ("newSamplerStateWithDescriptor:", self, desc),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::SamplerState>> {
                 Ok(super::state::new_sampler_state(self, desc))
-            })
+            }
+        )
     }
 
     /// rt's depth-stencil state ([`super::state`]); nil, counted, where a value is one rt has
@@ -3415,9 +3490,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         desc: &DepthStencilDesc,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::DepthStencilState>> {
-        recorded!(("newDepthStencilStateWithDescriptor:", self, desc), || -> RaiseResult<Option<<RtPlatform as Platform>::DepthStencilState>> {
+        recorded!(
+            ("newDepthStencilStateWithDescriptor:", self, desc),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::DepthStencilState>> {
                 Ok(super::state::new_depth_stencil_state(self, desc))
-            })
+            }
+        )
     }
 
     /// rt's length of its records (`super::icb`).
@@ -3432,10 +3510,19 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         max_count: u64,
         options: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Icb>> {
-        recorded!(("newIndirectCommandBufferWithDescriptor:maxCommandCount:options:", self, desc, max_count, options), || -> RaiseResult<Option<<RtPlatform as Platform>::Icb>> {
+        recorded!(
+            (
+                "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
+                self,
+                desc,
+                max_count,
+                options
+            ),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::Icb>> {
                 let _ = options;
                 Ok(super::icb::make(self, desc, max_count))
-            })
+            }
+        )
     }
 
     /// The display's state (`super::render_pipeline`).
@@ -3443,9 +3530,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         desc: &RenderPipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
-        recorded!(("newRenderPipelineStateWithDescriptor:error:", self, desc), || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
+        recorded!(
+            ("newRenderPipelineStateWithDescriptor:error:", self, desc),
+            || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
                 render_pipeline::of_value(self, desc).map(Some)
-            })
+            }
+        )
     }
 
     /// The state of the whole descriptor (`super::render_pipeline`).
@@ -3453,9 +3543,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         desc: &FullRenderPipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
-        recorded!(("newRenderPipelineStateWithDescriptor:error:", self, desc), || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
+        recorded!(
+            ("newRenderPipelineStateWithDescriptor:error:", self, desc),
+            || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
                 render_pipeline::of_descriptor(self, desc).map(Some)
-            })
+            }
+        )
     }
 
     /// The mesh state of the whole descriptor (`super::render_pipeline`).
@@ -3463,9 +3556,16 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
-        recorded!(("newRenderPipelineStateWithMeshDescriptor:options:reflection:error:", self, desc), || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
+        recorded!(
+            (
+                "newRenderPipelineStateWithMeshDescriptor:options:reflection:error:",
+                self,
+                desc
+            ),
+            || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
                 render_pipeline::of_mesh_descriptor(self, desc).map(Some)
-            })
+            }
+        )
     }
 
     /// rt's state of the whole descriptor (`super::pipeline`).
@@ -3473,9 +3573,16 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         desc: &FullComputePipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
-        recorded!(("newComputePipelineStateWithDescriptor:options:reflection:error:", self, desc), || -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
+        recorded!(
+            (
+                "newComputePipelineStateWithDescriptor:options:reflection:error:",
+                self,
+                desc
+            ),
+            || -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
                 pipeline::of_descriptor(self, desc).map(Some)
-            })
+            }
+        )
     }
     /// rt's wait: false, and rt's error logged, where rt refuses it or the device is lost.
     fn wait_idle(&self, within: std::time::Duration) -> bool {

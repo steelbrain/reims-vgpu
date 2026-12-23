@@ -74,12 +74,7 @@ fn decoded_at(at: MonoTime) {
     }
     video.watched = true;
     drop(video);
-    spawn_named(
-        &OsThreads::new(),
-        "reims-vgpu.awake",
-        STACK,
-        watch,
-    );
+    spawn_named(&OsThreads::new(), "reims-vgpu.awake", STACK, watch);
 }
 
 /// Whether the guest plays a video now: a decode came in the last [`PLAYS_FOR`].

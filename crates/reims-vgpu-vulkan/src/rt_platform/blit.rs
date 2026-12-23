@@ -1017,32 +1017,35 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
     /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
     fn encode(&self, on: OnFault, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
-            let _ = on;
-            let sel = cmd.selector();
-            let mut open = self.rt.lock();
-            let ending = matches!(cmd, BlitCmd::EndEncoding);
-            self.note_uses(&cmd);
-            if let Some(operands) = (open.naming.names()).and_then(|n| n.operands.as_mut()) {
-                note_operands(operands, &cmd);
+        recorded!(
+            crate::recorder::rec_call!(@cmd self, cmd),
+            || -> RaiseResult<Encoded> {
+                let _ = on;
+                let sel = cmd.selector();
+                let mut open = self.rt.lock();
+                let ending = matches!(cmd, BlitCmd::EndEncoding);
+                self.note_uses(&cmd);
+                if let Some(operands) = (open.naming.names()).and_then(|n| n.operands.as_mut()) {
+                    note_operands(operands, &cmd);
+                }
+                let stopped = match open.encoder.as_mut() {
+                    Some(e) => encode(e, cmd, self.kept.copies()).err(),
+                    None => Some(Stop::Metal("a command after endEncoding")),
+                };
+                if ending && let Some(e) = open.encoder.take() {
+                    e.end_encoding();
+                    self.open.end();
+                    open.naming.end();
+                }
+                drop(open);
+                let Some(stop) = stopped else {
+                    return Ok(Encoded::RECORDED);
+                };
+                self.kept.stopped(&stop);
+                report(sel, stop);
+                Ok(Encoded::REFUSED)
             }
-            let stopped = match open.encoder.as_mut() {
-                Some(e) => encode(e, cmd, self.kept.copies()).err(),
-                None => Some(Stop::Metal("a command after endEncoding")),
-            };
-            if ending && let Some(e) = open.encoder.take() {
-                e.end_encoding();
-                self.open.end();
-                open.naming.end();
-            }
-            drop(open);
-            let Some(stop) = stopped else {
-                return Ok(Encoded::RECORDED);
-            };
-            self.kept.stopped(&stop);
-            report(sel, stop);
-            Ok(Encoded::REFUSED)
-        })
+        )
     }
 
     /// False: the device copies none of the guest's RAM.

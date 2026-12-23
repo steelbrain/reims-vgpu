@@ -149,7 +149,17 @@ pub(super) fn exported_surface(
     device: &RtObj<RtDevice>,
     desc: &SurfaceDesc<'_>,
 ) -> Option<ExportedSurface<RtPlatform>> {
-    let memory = recorded!((crate::recorder::NEW_EXPORTED_SURFACE, device, desc.handle, desc.pitch_multiple, desc.start_multiple, desc.planes), || surface_memory(device, desc))?;
+    let memory = recorded!(
+        (
+            crate::recorder::NEW_EXPORTED_SURFACE,
+            device,
+            desc.handle,
+            desc.pitch_multiple,
+            desc.start_multiple,
+            desc.planes
+        ),
+        || surface_memory(device, desc)
+    )?;
     let sel = "newExportedSurface (a plane)";
     let planes = (memory.surface.planes().iter().enumerate())
         .map(|(at, plane)| {
@@ -232,22 +242,25 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
     /// (`Surface::wait_until_ready`, at once for the copy form). Recorded as the surface's
     /// [`EXPORT_SURFACE`](crate::recorder::EXPORT_SURFACE).
     fn export(&self) -> Result<ExportedMemory, String> {
-        recorded!((crate::recorder::EXPORT_SURFACE, self), || -> Result<ExportedMemory, String> {
-            (self.surface.wait_until_ready())
-                .map_err(|error| format!("the surface's ready wait: {}", classed(&error)))?;
-            let native = (self.native.try_clone())
-                .map_err(|error| format!("a new handle of the surface: {error}"))?;
-            Ok(ExportedMemory {
-                #[cfg(unix)]
-                fd: native,
-                #[cfg(windows)]
-                handle: native,
-                allocation_size: self.size,
-                offset: 0,
-                length: self.size,
-                dedicated: !(self.in_place && self.handle == SurfaceHandle::Opaque),
-            })
-        })
+        recorded!(
+            (crate::recorder::EXPORT_SURFACE, self),
+            || -> Result<ExportedMemory, String> {
+                (self.surface.wait_until_ready())
+                    .map_err(|error| format!("the surface's ready wait: {}", classed(&error)))?;
+                let native = (self.native.try_clone())
+                    .map_err(|error| format!("a new handle of the surface: {error}"))?;
+                Ok(ExportedMemory {
+                    #[cfg(unix)]
+                    fd: native,
+                    #[cfg(windows)]
+                    handle: native,
+                    allocation_size: self.size,
+                    offset: 0,
+                    length: self.size,
+                    dedicated: !(self.in_place && self.handle == SurfaceHandle::Opaque),
+                })
+            }
+        )
     }
 
     /// rt's acquire of the planes (the module's docs, "The acquire"). Recorded as the surface's
@@ -255,9 +268,12 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
     /// picture.
     fn external_writes_done(&self) -> Result<(), String> {
         let no_bytes: Option<&[u8]> = None;
-        recorded!((crate::recorder::SURFACE_WRITES_DONE, self, no_bytes), || -> Result<(), String> {
-            (self.surface.external_writes_done()).map_err(|error| error.to_string())
-        })
+        recorded!(
+            (crate::recorder::SURFACE_WRITES_DONE, self, no_bytes),
+            || -> Result<(), String> {
+                (self.surface.external_writes_done()).map_err(|error| error.to_string())
+            }
+        )
     }
 
     fn handle(&self) -> SurfaceHandle {

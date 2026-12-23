@@ -552,20 +552,28 @@ impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
     /// rt's encode of the field `cmd` sets; what is refused of it is counted, and the module's
     /// docs say what the command holds then.
     fn encode(&self, cmd: IcbRenderCmd<'_, RtPlatform>) -> RaiseResult<()> {
-        recorded!(("indirectRenderCommandAtIndex:", self.icb, self.index, crate::recorder::IcbCommands(std::slice::from_ref(&cmd))), || -> RaiseResult<()> {
-            let (sel, draws) = (cmd.selector(), draws(&cmd));
-            let Err(stopped) = encode(&self.rt, cmd) else {
-                return Ok(());
-            };
-            report(sel, stopped);
-            // A refused draw leaves none of the command's earlier ones: a draw of no vertices,
-            // which rt has no refusal of.
-            let nothing = || (self.rt).draw_primitives(PrimitiveType::Triangle, 0, 0, 0, 0);
-            if draws && let Err(error) = nothing() {
-                report(sel, Stop::Rt(error));
+        recorded!(
+            (
+                "indirectRenderCommandAtIndex:",
+                self.icb,
+                self.index,
+                crate::recorder::IcbCommands(std::slice::from_ref(&cmd))
+            ),
+            || -> RaiseResult<()> {
+                let (sel, draws) = (cmd.selector(), draws(&cmd));
+                let Err(stopped) = encode(&self.rt, cmd) else {
+                    return Ok(());
+                };
+                report(sel, stopped);
+                // A refused draw leaves none of the command's earlier ones: a draw of no vertices,
+                // which rt has no refusal of.
+                let nothing = || (self.rt).draw_primitives(PrimitiveType::Triangle, 0, 0, 0, 0);
+                if draws && let Err(error) = nothing() {
+                    report(sel, Stop::Rt(error));
+                }
+                Ok(())
             }
-            Ok(())
-        })
+        )
     }
 
     /// Unbuilt: 0 ([`Unbuilt::Icb`]).

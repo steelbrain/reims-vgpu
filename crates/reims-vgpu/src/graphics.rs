@@ -4884,9 +4884,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         answer: CompleteAnswer,
     ) -> Result<(), CompleteAnswer> {
         let (answer, done, failed) = download_answers(block, answer);
-        let taken = entry::run(|| {
-            (self.decoder()).try_surface_download(&self.device, block, done, failed)
-        });
+        let taken =
+            entry::run(|| (self.decoder()).try_surface_download(&self.device, block, done, failed));
         if taken {
             return Ok(());
         }

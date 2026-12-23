@@ -847,9 +847,8 @@ impl CompilePool {
             let shared = Arc::clone(&shared);
             #[cfg(test)]
             let gate = Arc::clone(&gate);
-            let spawned = crate::singleton::spawn_off_wake_path(
-                format!("{THREAD_PREFIX}{i}"),
-                move || {
+            let spawned =
+                crate::singleton::spawn_off_wake_path(format!("{THREAD_PREFIX}{i}"), move || {
                     while let Some(queued) = next_compile(&shared) {
                         #[cfg(test)]
                         gate.pass();
@@ -860,8 +859,7 @@ impl CompilePool {
                         };
                         run(&shared, queued);
                     }
-                },
-            );
+                });
             if spawned.is_ok() {
                 started += 1;
             }

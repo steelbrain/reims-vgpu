@@ -515,35 +515,49 @@ impl Platform for RtPlatform {
         on: OnFault,
         sample_count: MtlSize,
     ) -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
-        recorded!(("MTLRasterizationRateLayerDescriptor.initWithSampleCount:", self, sample_count), || -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
+        recorded!(
+            (
+                "MTLRasterizationRateLayerDescriptor.initWithSampleCount:",
+                self,
+                sample_count
+            ),
+            || -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
                 let _ = (on, sample_count);
                 refuse(Unbuilt::RateMap, "initWithSampleCount:");
                 Ok(None)
-            })
+            }
+        )
     }
 
     fn texture_descriptor(&self, desc: &TextureDesc) -> RtObj<TextureFields> {
-        recorded!(("m2v.textureDescriptor", self, desc), || -> RtObj<TextureFields> {
-            RtObj::new(TextureFields::new(*desc))
-        })
+        recorded!(
+            ("m2v.textureDescriptor", self, desc),
+            || -> RtObj<TextureFields> { RtObj::new(TextureFields::new(*desc)) }
+        )
     }
 
     /// Unbuilt ([`Unbuilt::RateMap`]): a descriptor that keeps nothing.
     fn rate_map_descriptor(&self, desc: &RateMapDesc) -> RtObj<RateMapFields> {
-        recorded!(("m2v.rateMapDescriptor", self, desc), || -> RtObj<RateMapFields> {
-            let _ = desc;
-            refuse(Unbuilt::RateMap, "MTLRasterizationRateMapDescriptor");
-            RtObj::new(RateMapFields)
-        })
+        recorded!(
+            ("m2v.rateMapDescriptor", self, desc),
+            || -> RtObj<RateMapFields> {
+                let _ = desc;
+                refuse(Unbuilt::RateMap, "MTLRasterizationRateMapDescriptor");
+                RtObj::new(RateMapFields)
+            }
+        )
     }
 
     /// The process's one device ([`RtPlatform::system_default_device`]) where `registry_id` is
     /// its registry ID; `None` for any other, as Metal answers for an ID no device has.
     fn open_device(&self, registry_id: u64) -> Option<RtObj<RtDevice>> {
-        recorded!(("MTLCreateSystemDefaultDevice", self, registry_id), || -> Option<RtObj<RtDevice>> {
-            let device = self.device_at("MTLCopyAllDevices")?;
-            (device.facts().registry_id == registry_id).then_some(device)
-        })
+        recorded!(
+            ("MTLCreateSystemDefaultDevice", self, registry_id),
+            || -> Option<RtObj<RtDevice>> {
+                let device = self.device_at("MTLCopyAllDevices")?;
+                (device.facts().registry_id == registry_id).then_some(device)
+            }
+        )
     }
 
     fn vm(&self) -> &dyn HostVm {

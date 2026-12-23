@@ -655,7 +655,6 @@ type HashMap<K, V> = std::collections::HashMap<K, V, KeyBuild>;
 /// [`HashMap`]'s set.
 type HashSet<K> = std::collections::HashSet<K, KeyBuild>;
 
-
 use shapes::{Held, ShapeCounts, ShapeKey, ShapeTable};
 
 /// The copies run under a live raise handler (the ring loop's, or the entry of the ring-0 thread

@@ -159,23 +159,18 @@ pub(super) fn ask(id: u64, parent: *mut SDL_Window, ids: Vec<u64>) {
     #[cfg(target_os = "linux")]
     let _ = parent;
     DIALOGS.lock().opened(id);
-    spawn_named(
-        &OsThreads::new(),
-        "reims-vgpu.question",
-        STACK,
-        move || {
-            #[cfg(target_os = "linux")]
-            let answer = zenity(OsStr::new("zenity"), id);
-            #[cfg(target_os = "windows")]
-            let answer = super::super::windows::ask_in_a_message_box(owner, id);
-            let ended = DIALOGS.lock().done(id);
-            super::ui::post(move || match (ended, answer) {
-                (true, _) => super::sdl::finish(id, &ids, Answer::Cancel),
-                (false, Some(answer)) => super::sdl::finish(id, &ids, answer),
-                (false, None) => super::sdl::ask_in_sdls_box(id, ids),
-            });
-        },
-    );
+    spawn_named(&OsThreads::new(), "reims-vgpu.question", STACK, move || {
+        #[cfg(target_os = "linux")]
+        let answer = zenity(OsStr::new("zenity"), id);
+        #[cfg(target_os = "windows")]
+        let answer = super::super::windows::ask_in_a_message_box(owner, id);
+        let ended = DIALOGS.lock().done(id);
+        super::ui::post(move || match (ended, answer) {
+            (true, _) => super::sdl::finish(id, &ids, Answer::Cancel),
+            (false, Some(answer)) => super::sdl::finish(id, &ids, answer),
+            (false, None) => super::sdl::ask_in_sdls_box(id, ids),
+        });
+    });
 }
 
 /// Window `window`'s dialog shows, and `end` ends it (the OS's side, on the question thread):

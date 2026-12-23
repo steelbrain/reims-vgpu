@@ -353,12 +353,10 @@ impl PrivateBlocks {
             _live: Live::new(&self.inner.threads),
         };
         drop(st);
-        let spawned = crate::singleton::spawn_off_wake_path(
-            "reims-vgpu.graphics-private-take",
-            move || {
+        let spawned =
+            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-private-take", move || {
                 hold.run(context);
-            },
-        );
+            });
         if spawned.is_err() {
             // The hold went with the thread's closure.
             log::warn!("private blocks: no thread for context {context}'s takes: they are refused");

@@ -23,10 +23,13 @@ use super::{RtObj, RtPlatform};
 impl SharedEvent<RtPlatform> for RtObj<rt::SharedEvent> {
     /// rt's: raises the host's value; a value not above it changes nothing.
     fn set_signaled_value(&self, signaled_value: u64) -> RaiseResult<()> {
-        recorded!(("setSignaledValue:", self, signaled_value), || -> RaiseResult<()> {
-            rt::SharedEvent::set_signaled_value(self, signaled_value);
-            Ok(())
-        })
+        recorded!(
+            ("setSignaledValue:", self, signaled_value),
+            || -> RaiseResult<()> {
+                rt::SharedEvent::set_signaled_value(self, signaled_value);
+                Ok(())
+            }
+        )
     }
 
     /// rt's value. In a process that records, it is answered once the recorder compared what the
@@ -46,21 +49,29 @@ impl SharedEvent<RtPlatform> for RtObj<rt::SharedEvent> {
     /// the value reached returns once the recorder compared what the command buffers that signal
     /// the event could have written ([`crate::recorder::event_reached`]).
     fn wait_until_signaled_value(&self, value: u64, milliseconds: u64) -> bool {
-        recorded!(("waitUntilSignaledValue:timeoutMS:", self, value, milliseconds), || -> bool {
-            let timeout = Duration::from_millis(milliseconds);
-            match rt::SharedEvent::wait_until_signaled_value(self, value, timeout) {
-                Ok(reached) => {
-                    if reached && let Some(id) = crate::recorder::event_key(self) {
-                        crate::recorder::event_reached(id, value);
+        recorded!(
+            (
+                "waitUntilSignaledValue:timeoutMS:",
+                self,
+                value,
+                milliseconds
+            ),
+            || -> bool {
+                let timeout = Duration::from_millis(milliseconds);
+                match rt::SharedEvent::wait_until_signaled_value(self, value, timeout) {
+                    Ok(reached) => {
+                        if reached && let Some(id) = crate::recorder::event_key(self) {
+                            crate::recorder::event_reached(id, value);
+                        }
+                        reached
                     }
-                    reached
-                }
-                Err(error) => {
-                    rt_refused("waitUntilSignaledValue:timeoutMS:", &error);
-                    false
+                    Err(error) => {
+                        rt_refused("waitUntilSignaledValue:timeoutMS:", &error);
+                        false
+                    }
                 }
             }
-        })
+        )
     }
 
     /// `block` runs once on rt's completion thread (the module's docs), once the value reaches

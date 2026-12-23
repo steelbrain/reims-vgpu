@@ -547,10 +547,13 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         &self,
         function: &RtObj<RtFunction>,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
-        recorded!(("functionHandleWithFunction:", self, function), || -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
+        recorded!(
+            ("functionHandleWithFunction:", self, function),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
                 let handle = self.rt.function_handle(function.linked());
                 Ok(handle.map(|handle| RtObj::new(RtFunctionHandle::new(handle))))
-            })
+            }
+        )
     }
 
     /// rt's length of the table's words.
@@ -568,7 +571,9 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         function_count: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
         const SEL: &str = "newVisibleFunctionTableWithDescriptor:";
-        recorded!((SEL, self, function_count), || -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
+        recorded!(
+            (SEL, self, function_count),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
                 let descriptor = rt::VisibleFunctionTableDescriptor::new(function_count);
                 let made = match take_place() {
                     Some(at) => {
@@ -589,7 +594,8 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
                         Ok(None)
                     }
                 }
-            })
+            }
+        )
     }
 
     /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`).

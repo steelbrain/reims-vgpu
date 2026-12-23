@@ -542,12 +542,9 @@ impl<P: Platform> HostEncodeSession<P> {
         };
         let thread = {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
-            crate::singleton::spawn_off_wake_path(
-                "reims-vgpu.graphics-video-encode",
-                move || {
-                    finish_frames(&taken, stage, &event, &counts, name)
-                },
-            )
+            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-encode", move || {
+                finish_frames(&taken, stage, &event, &counts, name)
+            })
         };
         let thread = match thread {
             Ok(thread) => thread,

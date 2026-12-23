@@ -604,10 +604,13 @@ impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
     /// rt's command ([`Self::send`]), answering whether rt recorded it: refused where it stopped,
     /// at Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
-            let _ = on;
-            Ok(self.send(cmd))
-        })
+        recorded!(
+            crate::recorder::rec_call!(@cmd self, cmd),
+            || -> RaiseResult<Encoded> {
+                let _ = on;
+                Ok(self.send(cmd))
+            }
+        )
     }
 
     /// rt's `updateFence:` ([`Self::send`]), answering whether rt recorded it.
@@ -617,10 +620,13 @@ impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
         fence: &<RtPlatform as Platform>::Fence,
     ) -> RaiseResult<Encoded> {
         let cmd = ComputeCmd::UpdateFence { fence };
-        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
-            let _ = on;
-            Ok(self.send(cmd))
-        })
+        recorded!(
+            crate::recorder::rec_call!(@cmd self, cmd),
+            || -> RaiseResult<Encoded> {
+                let _ = on;
+                Ok(self.send(cmd))
+            }
+        )
     }
 }
 

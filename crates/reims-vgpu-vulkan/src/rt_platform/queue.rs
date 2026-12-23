@@ -41,7 +41,9 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        recorded!(("commandBuffer", self), || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(
+            ("commandBuffer", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 let _ = on;
                 Ok(match self.rt.command_buffer() {
                     Ok(made) => Some(RtObj::new(RtCommandBuffer::new(
@@ -54,7 +56,8 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
                         None
                     }
                 })
-            })
+            }
+        )
     }
 
     /// Nothing: a label is a diagnostic, and nothing reads it back.

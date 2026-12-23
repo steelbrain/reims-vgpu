@@ -109,23 +109,26 @@ impl VisibleFunctionTable<RtPlatform> for RtObj<RtFunctionTable> {
         functions: &[Option<&<RtPlatform as Platform>::FunctionHandle>],
         range: NsRange,
     ) -> RaiseResult<()> {
-        recorded!((SET_FUNCTIONS, self, functions, range), || -> RaiseResult<()> {
-            if u64::try_from(functions.len()).ok() != Some(range.length) {
-                let why = "a list of another length than its range";
-                refused_as(SET_FUNCTIONS, RtRefusal::Refused, &why);
-                return Ok(());
+        recorded!(
+            (SET_FUNCTIONS, self, functions, range),
+            || -> RaiseResult<()> {
+                if u64::try_from(functions.len()).ok() != Some(range.length) {
+                    let why = "a list of another length than its range";
+                    refused_as(SET_FUNCTIONS, RtRefusal::Refused, &why);
+                    return Ok(());
+                }
+                // A first entry past rt's 32 bits is past every table, which rt refuses at its word's
+                // maximum.
+                let first = u32::try_from(range.location).unwrap_or(u32::MAX);
+                let words: Vec<Option<rt::FunctionHandle>> = (functions.iter())
+                    .map(|function| function.map(|f| f.rt()))
+                    .collect();
+                if let Err(error) = self.rt.set_functions(&words, first) {
+                    rt_refused(SET_FUNCTIONS, &error);
+                }
+                Ok(())
             }
-            // A first entry past rt's 32 bits is past every table, which rt refuses at its word's
-            // maximum.
-            let first = u32::try_from(range.location).unwrap_or(u32::MAX);
-            let words: Vec<Option<rt::FunctionHandle>> = (functions.iter())
-                .map(|function| function.map(|f| f.rt()))
-                .collect();
-            if let Err(error) = self.rt.set_functions(&words, first) {
-                rt_refused(SET_FUNCTIONS, &error);
-            }
-            Ok(())
-        })
+        )
     }
 }
 

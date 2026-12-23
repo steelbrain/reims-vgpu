@@ -2209,7 +2209,10 @@ mod tests {
         let mut looks = 0;
         while timer(&r) != Some((None, 1)) {
             looks += 1;
-            assert!(looks < 20_000, "one pass within 20 s, no shape left waiting");
+            assert!(
+                looks < 20_000,
+                "one pass within 20 s, no shape left waiting"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         let counts = r.dec.caches().counts().shapes;

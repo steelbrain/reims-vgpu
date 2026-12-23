@@ -2915,10 +2915,7 @@ mod tests {
         let made = device.new_buffer_over_host_memory(on, bytes, 0, Some(deallocator));
         let buffer = made.expect("never a raise").expect("a no-copy buffer");
         let block = block_of(&buffer);
-        assert!(
-            origin_of(block).is_some(),
-            "no record of the live import"
-        );
+        assert!(origin_of(block).is_some(), "no record of the live import");
         drop(buffer);
         assert!(
             waits_for(&|| freed.load(Acquire)),

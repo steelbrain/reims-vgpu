@@ -214,7 +214,10 @@ mod tests {
         let real = StdRuntime;
         let waited = ours.wait_until(&real, real.deadline_in(Duration::from_secs(10)));
         assert_eq!(waited, Ok(true));
-        assert_eq!(platform.fake_threads().spawned(), [("reims-vgpu.video-test", DRIVER_STACK)]);
+        assert_eq!(
+            platform.fake_threads().spawned(),
+            [("reims-vgpu.video-test", DRIVER_STACK)]
+        );
         let start = runtime.now();
         platform.virtual_clock().advance(Duration::from_secs(3));
         assert_eq!(runtime.elapsed_since(start), Duration::from_secs(3));

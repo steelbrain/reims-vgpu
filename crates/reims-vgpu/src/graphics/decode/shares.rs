@@ -637,12 +637,10 @@ impl Posts {
         let epoch = state.epoch;
         drop(state);
         let posts = Arc::clone(self);
-        let spawned = crate::singleton::spawn_off_wake_path(
-            "reims-vgpu.graphics-shared-events",
-            move || {
+        let spawned =
+            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-shared-events", move || {
                 posts.run(epoch)
-            },
-        );
+            });
         if spawned.is_err() {
             // Tried again at the next post that finds no room.
             self.state.lock().running = false;
