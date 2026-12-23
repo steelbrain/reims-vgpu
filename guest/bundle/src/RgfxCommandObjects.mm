@@ -4722,6 +4722,52 @@ RGFX_LOG_UNRECOGNIZED
 	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));             \
 }
 
+// The bindings the vertex, fragment and tile stages set alike, by the ops of `STAGE`: buffers,
+// textures and samplers by range, a sampler, and a buffer's new offset. A stage's textures over
+// IOSurfaces are noted in `surfaces` (null: none is, as the tile stage's never draw). The object and
+// mesh stages, which the host may not make, have their own.
+#define RGFX_STAGE_BINDINGS(Stage, STAGE, surfaces)                                                \
+- (void)set##Stage##BufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index                      \
+{                                                                                                  \
+	_enc->renderSet##Stage##BufferOffset(offset, index);                                           \
+}                                                                                                  \
+- (void)set##Stage##Buffers:(const id<MTLBuffer> __nullable [__nonnull])buffers                    \
+                    offsets:(const NSUInteger *)offsets                                            \
+                  withRange:(NSRange)range                                                         \
+{                                                                                                  \
+	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_##STAGE##_BUFFERS, buffers, offsets, range);           \
+}                                                                                                  \
+- (void)set##Stage##Textures:(const id<MTLTexture> __nullable [__nonnull])textures                 \
+                   withRange:(NSRange)range                                                        \
+{                                                                                                  \
+	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_##STAGE##_TEXTURES, surfaces, textures, range);       \
+}                                                                                                  \
+- (void)set##Stage##SamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index            \
+{                                                                                                  \
+	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_##STAGE##_SAMPLER_STATES, sampler, index);             \
+}                                                                                                  \
+- (void)set##Stage##SamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers       \
+                        withRange:(NSRange)range                                                   \
+{                                                                                                  \
+	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_##STAGE##_SAMPLER_STATES, samplers, range);           \
+}                                                                                                  \
+- (void)set##Stage##SamplerState:(id<MTLSamplerState>)sampler                                      \
+                     lodMinClamp:(float)lodMinClamp                                                \
+                     lodMaxClamp:(float)lodMaxClamp                                                \
+                         atIndex:(NSUInteger)index                                                 \
+{                                                                                                  \
+	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_##STAGE##_SAMPLER_STATES_LOD_CLAMPS, sampler,   \
+	                      lodMinClamp, lodMaxClamp, index);                                        \
+}                                                                                                  \
+- (void)set##Stage##SamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers       \
+                     lodMinClamps:(const float *)lodMinClamps                                      \
+                     lodMaxClamps:(const float *)lodMaxClamps                                      \
+                        withRange:(NSRange)range                                                   \
+{                                                                                                  \
+	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_##STAGE##_SAMPLER_STATES_LOD_CLAMPS, samplers, \
+	                       lodMinClamps, lodMaxClamps, range);                                     \
+}
+
 // Ends a member of the object or mesh stage where the host makes no mesh pipeline (`_meshes`):
 // it does nothing, and logs that it is unsupported where `asks`.
 #define RGFX_UNSUPPORTED_WITHOUT_MESHES(asks)                                                      \
@@ -4949,19 +4995,10 @@ RGFX_STORE_ACTIONS
 
 // --- vertex bindings ---------------------------------------------------------
 
+RGFX_STAGE_BINDINGS(Vertex, VERTEX, &_vertexSurfaces)
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	_enc->renderSetVertexBuffer(rgfxBinds(_enc, buffer), offset, index);
-}
-- (void)setVertexBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
-{
-	_enc->renderSetVertexBufferOffset(offset, index);
-}
-- (void)setVertexBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
-                 offsets:(const NSUInteger *)offsets
-               withRange:(NSRange)range
-{
-	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_VERTEX_BUFFERS, buffers, offsets, range);
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer
                  offset:(NSUInteger)offset
@@ -4992,51 +5029,13 @@ RGFX_STORE_ACTIONS
 {
 	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_VERTEX_TEXTURES, &_vertexSurfaces, texture, index);
 }
-- (void)setVertexTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
-{
-	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_VERTEX_TEXTURES, &_vertexSurfaces, textures, range);
-}
-- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
-{
-	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES, sampler, index);
-}
-- (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
-                     withRange:(NSRange)range
-{
-	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES, samplers, range);
-}
-- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler
-                  lodMinClamp:(float)lodMinClamp
-                  lodMaxClamp:(float)lodMaxClamp
-                      atIndex:(NSUInteger)index
-{
-	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS, sampler,
-	                      lodMinClamp, lodMaxClamp, index);
-}
-- (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
-                  lodMinClamps:(const float *)lodMinClamps
-                  lodMaxClamps:(const float *)lodMaxClamps
-                     withRange:(NSRange)range
-{
-	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS, samplers,
-	                       lodMinClamps, lodMaxClamps, range);
-}
 
 // --- fragment bindings -------------------------------------------------------
 
+RGFX_STAGE_BINDINGS(Fragment, FRAGMENT, &_fragmentSurfaces)
 - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	_enc->renderSetFragmentBuffer(rgfxBinds(_enc, buffer), offset, index);
-}
-- (void)setFragmentBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
-{
-	_enc->renderSetFragmentBufferOffset(offset, index);
-}
-- (void)setFragmentBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
-                   offsets:(const NSUInteger *)offsets
-                 withRange:(NSRange)range
-{
-	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS, buffers, offsets, range);
 }
 - (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
@@ -5045,84 +5044,17 @@ RGFX_STORE_ACTIONS
 	_fragmentSurfaces.bind(index, texture, overSurface);
 	_enc->renderSetFragmentTexture(obj, index);
 }
-- (void)setFragmentTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
-{
-	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES, &_fragmentSurfaces, textures,
-	                range);
-}
-- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
-{
-	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, sampler, index);
-}
-- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
-                       withRange:(NSRange)range
-{
-	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, samplers, range);
-}
-- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler
-                    lodMinClamp:(float)lodMinClamp
-                    lodMaxClamp:(float)lodMaxClamp
-                        atIndex:(NSUInteger)index
-{
-	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS, sampler,
-	                      lodMinClamp, lodMaxClamp, index);
-}
-- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
-                    lodMinClamps:(const float *)lodMinClamps
-                    lodMaxClamps:(const float *)lodMaxClamps
-                       withRange:(NSRange)range
-{
-	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS, samplers,
-	                       lodMinClamps, lodMaxClamps, range);
-}
 
 // --- tile bindings -----------------------------------------------------------
 
+RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 - (void)setTileBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	rgfxSetBuffer(_enc, RGFX_OP_RENDER_SET_TILE_BUFFERS, buffer, offset, index);
 }
-- (void)setTileBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
-{
-	_enc->renderSetTileBufferOffset(offset, index);
-}
-- (void)setTileBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
-               offsets:(const NSUInteger *)offsets
-             withRange:(NSRange)range
-{
-	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_TILE_BUFFERS, buffers, offsets, range);
-}
 - (void)setTileTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
 	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_TILE_TEXTURES, nullptr, texture, index);
-}
-- (void)setTileTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
-{
-	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_TILE_TEXTURES, nullptr, textures, range);
-}
-- (void)setTileSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
-{
-	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES, sampler, index);
-}
-- (void)setTileSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
-{
-	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES, samplers, range);
-}
-- (void)setTileSamplerState:(id<MTLSamplerState>)sampler
-                lodMinClamp:(float)lodMinClamp
-                lodMaxClamp:(float)lodMaxClamp
-                    atIndex:(NSUInteger)index
-{
-	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS, sampler,
-	                      lodMinClamp, lodMaxClamp, index);
-}
-- (void)setTileSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
-                lodMinClamps:(const float *)lodMinClamps
-                lodMaxClamps:(const float *)lodMaxClamps
-                   withRange:(NSRange)range
-{
-	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS, samplers,
-	                       lodMinClamps, lodMaxClamps, range);
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length
                             offset:(NSUInteger)offset
