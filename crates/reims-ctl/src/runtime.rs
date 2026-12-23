@@ -659,25 +659,32 @@ fn ended_by(log: &str, journal: &dyn Fn() -> Option<String>) -> Option<Stopped> 
     Some(run)
 }
 
-/// Whether `journal`, the lines a systemd manager wrote of a unit, say that a process of it was
-/// killed for want of memory: by the kernel's OOM killer or by systemd-oomd (systemd's
-/// src/core/unit.c, `unit_check_oom` and `unit_check_oomd_kill`).
+/// The `MESSAGE_ID`s of what a systemd manager writes of a unit whose process was killed for want
+/// of memory: by the kernel's OOM killer and by systemd-oomd (sd-messages.h's
+/// `SD_MESSAGE_UNIT_OUT_OF_MEMORY` and `SD_MESSAGE_UNIT_OOMD_KILL`). The words beside them are not
+/// the same in every systemd.
+const KILLED_FOR_MEMORY: [&str; 2] = [
+    "fe6faa94e7774663a0da52717891d8ef",
+    "d989611b15e44c9dbf31e3c81256e4ed",
+];
+
+/// Whether `journal`, the messages a systemd manager wrote of a unit ([`scope_journal`]), tells
+/// that a process of it was killed for want of memory.
 fn killed_for_memory(journal: &str) -> bool {
-    journal.lines().any(|l| {
-        l.contains("killed by the OOM killer")
-            || l.contains("systemd-oomd killed") && l.contains("in this unit")
-    })
+    KILLED_FOR_MEMORY.iter().any(|id| journal.contains(id))
 }
 
 /// What the user's systemd manager wrote into its journal of `vm`'s scope since the VM's last
-/// start, which made its QEMU log; None where there is no journal to read or no such log.
+/// start, which made its QEMU log, each message's `MESSAGE_ID` in a line of JSON; None where there
+/// is no journal to read or no such log.
 #[cfg(target_os = "linux")]
 fn scope_journal(vm: &Vm) -> Option<String> {
     let log = std::fs::metadata(vm.qemu_log()).ok()?;
     let start = log.created().or_else(|_| log.modified()).ok()?;
     let start = start.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     let out = std::process::Command::new("journalctl")
-        .args(["--user", "--quiet", "--no-pager", "--output=cat"])
+        .args(["--user", "--quiet", "--no-pager"])
+        .args(["--output=json", "--output-fields=MESSAGE_ID"])
         .arg(format!("--unit={}", scope_unit(vm.name())))
         .arg(format!("--since=@{start}"))
         .arg("--lines=50")
@@ -6188,15 +6195,16 @@ mod tests {
         );
         // Killed for memory, as the user's journal alone knows.
         let oom = [
-            "reims-ctl-kv-26.scope: A process of this unit has been killed by the OOM killer.",
-            "reims-ctl-kv-26.scope: systemd-oomd killed 3 process(es) in this unit.",
+            r#"{"MESSAGE_ID":"fe6faa94e7774663a0da52717891d8ef","_BOOT_ID":"e037048bc992444b"}"#,
+            r#"{"_BOOT_ID":"e037048bc992444b","MESSAGE_ID":"d989611b15e44c9dbf31e3c81256e4ed"}"#,
         ];
+        let other = r#"{"MESSAGE_ID":"39f53479d3a045ac8e11786248231fbf"}"#;
         let said = |lines: &str, journal: &str| {
             let journal = journal.to_owned();
             ended_by(&run(traced, lines), &|| Some(journal.clone())).unwrap()
         };
         for line in oom {
-            let end = said("", &format!("{line}\nreims-ctl-kv-26.scope: Failed.\n"));
+            let end = said("", &format!("{line}\n{other}\n"));
             assert_eq!(end.end, End::OutOfMemory, "{line}");
             assert_eq!(
                 format!("{}. {}", end.why, end.next("kv-26").unwrap()),
@@ -6208,7 +6216,6 @@ mod tests {
             let fatal = "reims-vgpu: fatal: display.pipeline.no_library\n";
             assert_eq!(said(fatal, line).end, End::Fault);
         }
-        let other = "reims-ctl-kv-26.scope: Consumed 4min 2.1s CPU time.";
         assert_eq!(said("", other).why, killed);
         assert!(said("", "").next("kv-26").unwrap().contains("report kv-26"));
         assert_eq!(ended_by(&run(traced, ""), &|| None).unwrap().why, killed);
