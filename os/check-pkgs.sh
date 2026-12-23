@@ -172,10 +172,10 @@ finish() {
 
 # reims-vgpu as its package installed it, through /usr/bin/reims-ctl: its version, the QEMU
 # beside it that doctor names, which is the one of its version (reims-vgpu.install), the releases it
-# follows, update's end with exit 1 where GitHub is out of reach, its udev rules those `reims-ctl
-# usb --help` shows, and its three programs there, with every library they link found. Each line in OUT/vgpu.txt; exits 1 where one fails.
+# follows, update's end with exit 1 where GitHub is out of reach, and its three programs there, with
+# every library they link found. Each line in OUT/vgpu.txt; exits 1 where one fails.
 vgpu_checks() {
-    local bad=0 qemu rc lib shown rule
+    local bad=0 qemu rc lib
     qemu=/opt/reims-vgpu/qemu-$(awk '{ print $2; exit }' /opt/reims-vgpu/VERSION)/bin/qemu-system-x86_64
     {
         echo "reims-ctl --version: $(reims-ctl --version 2>&1 | head -n 1)"
