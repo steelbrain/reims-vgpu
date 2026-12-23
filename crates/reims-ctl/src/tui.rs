@@ -1164,7 +1164,10 @@ impl App {
             && k.modifiers.contains(KeyModifiers::CONTROL)
             && self.overlay.is_none()
         {
-            self.try_quit();
+            // The first while a start gives back its disk's space starts that VM at once.
+            if !crate::os::take_first_interrupt() {
+                self.try_quit();
+            }
             return;
         }
         match self.overlay.take() {

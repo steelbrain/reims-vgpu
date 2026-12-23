@@ -179,8 +179,8 @@ fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
     };
     let start = |vm: &crate::vm::Vm| {
         let mut said = Vec::new();
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        let compacted = super::super::compact(vm, &mut |s| said.push(s.to_string()), &cancel);
+        let until = super::super::tests::until(false, false);
+        let compacted = super::super::compact(vm, &mut |s| said.push(s.to_string()), &until);
         assert!(!compacted.unwrap(), "{said:?}");
         said
     };

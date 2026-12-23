@@ -1327,6 +1327,9 @@ static INTERRUPT_FLAG: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBoo
 unsafe extern "system" fn interrupted(ctrl: u32) -> windows_sys::core::BOOL {
     use std::sync::atomic::Ordering;
     use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if ctrl == CTRL_C_EVENT && super::take_first_interrupt() {
+        return true.into();
+    }
     let ours = ctrl == CTRL_C_EVENT || ctrl == CTRL_BREAK_EVENT;
     let flag = INTERRUPT_FLAG.load(Ordering::SeqCst);
     // SAFETY: a null pointer, or the &'static flag set_at_interrupt stored.

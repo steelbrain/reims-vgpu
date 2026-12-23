@@ -1368,16 +1368,8 @@ fn convert_disk(
     let of = needed.map(|n| format!(" of {n}")).unwrap_or_default();
     // Read as the format the probe named, as a VM would have.
     let args = ["convert", "-p", "-f", f.format.as_str(), "-O", "qcow2"];
-    if let Err(e) = convert_told(
-        &f.img,
-        &args,
-        &src,
-        &part,
-        &doing,
-        &of,
-        progress,
-        Some(cancel),
-    ) {
+    let go = || !cancel.load(std::sync::atomic::Ordering::SeqCst);
+    if let Err(e) = convert_told(&f.img, &args, &src, &part, &doing, &of, progress, &go) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
@@ -2085,12 +2077,13 @@ fn convert_dmg(
     ));
     let args = ["convert", "-p", "-f", "dmg", "-O", "raw"];
     let doing = format!("converting {name} to a raw image");
-    convert_told(&img, &args, src, dst, &doing, &of, progress, Some(cancel))
+    let go = || !cancel.load(std::sync::atomic::Ordering::SeqCst);
+    convert_told(&img, &args, src, dst, &doing, &of, progress, &go)
 }
 
 /// Runs the qemu-img at `img` with `args`, then `src` and `dst`, a `convert -p`, telling
 /// `progress` how far it is, "`doing`: N%`of`", each whole percent, at most once a second but
-/// for the first and the last. Where `cancel` is set, it stops qemu-img and fails. qemu-img ends
+/// for the first and the last. Once `go` says no, it stops qemu-img and fails. qemu-img ends
 /// with its image still in the host's memory, so the image is written to its disk before this says
 /// it is there: a person can delete the original at once.
 #[allow(clippy::too_many_arguments)]
@@ -2102,7 +2095,7 @@ pub(crate) fn convert_told(
     doing: &str,
     of: &str,
     progress: &mut dyn FnMut(&str),
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    go: &dyn Fn() -> bool,
 ) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
     let mut cmd = Command::new(img);
@@ -2126,7 +2119,7 @@ pub(crate) fn convert_told(
         }
         s
     });
-    // Read on a thread of its own, so that a set `cancel` is seen while qemu-img prints nothing.
+    // Read on a thread of its own, so that `go` is asked while qemu-img prints nothing.
     let mut out = child.stdout.take().context("qemu-img's output")?;
     let (tx, rx) = std::sync::mpsc::channel();
     let out_thread = std::thread::spawn(move || {
@@ -2153,7 +2146,7 @@ pub(crate) fn convert_told(
     let mut shown = crate::work::Paced::default();
     let mut stopped = false;
     loop {
-        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+        if !go() {
             let _ = child.kill();
             stopped = true;
             break;
@@ -4778,7 +4771,7 @@ esac
                 "copying",
                 "",
                 &mut |_| {},
-                None,
+                &|| true,
             );
             return;
         }

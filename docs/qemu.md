@@ -2862,10 +2862,14 @@ image (the NVMe section above), so the clusters macOS frees there keep their
 data, which `required` counts.
 
 A copy that fails is removed, and the start goes on with the disk as it
-was; the start says why. One stopped by Ctrl-C or SIGTERM (Ctrl+C or
-Ctrl+Break on Windows), or by the interface quitting, is removed, and the
-start ends. A copy a crash left behind is removed at the next start, which
-says so. qemu-img writes a convert's target without flushing it
+was; the start says why. The VM waits for the copy, which takes minutes for a
+large disk, so a Ctrl-C gives it up: it is removed, and the start goes on
+with the disk as it was, as each line that tells how far the copy is says.
+The next start makes the copy again. A second Ctrl-C while the first is
+carried out, SIGTERM (Ctrl+Break on Windows) or the interface quitting
+removes it and ends the start. On a Windows host a Ctrl-C ends the freeing of
+a plain copy's holes in the same way (above). A copy a crash left behind is
+removed at the next start, which says so. qemu-img writes a convert's target without flushing it
 (`cache=unsafe` for the target, `qemu-img.c`), so reims-ctl syncs the copy
 before the rename, and the directory after it on Linux and macOS. On Linux
 qemu-img ends with reims-ctl, however reims-ctl ends (its parent-death
@@ -2896,8 +2900,12 @@ order, that golden's start costs `info` and `measure` alone: its 56.9 GB
 of allocated bytes fail the rule against its required 57.9 GB, so its
 extents are not walked.
 
-**Unknown**: how long a compaction of a large disk takes, and what the look
-costs cold on a local disk. No Windows host has run a compaction.
+**Measured** on 2026-12-15, a compaction of a disk that took 113.9 GB and
+needed 54.0 GB, on a lab node (job m3-max-103233): 11 min
+16 s, about 80 MB written a second. That start took 681 s and the next 3 s.
+
+**Unknown**: what the look costs cold on a local disk. No Windows host has
+run a compaction.
 
 ### x86-64 macOS guests: VMware SVGA
 

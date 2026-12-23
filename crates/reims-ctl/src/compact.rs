@@ -37,9 +37,10 @@
 //! reads as the image does, byte for byte. qemu-img writes a convert's target without flushing it
 //! (its `cache=unsafe` default for the target, `qemu-img.c`), so the copy is synced before it is
 //! renamed over the disk: a crash leaves the disk as it was or as the copy. A copy that fails is
-//! removed, the disk left as it was, and the start goes on; one stopped (Ctrl-C, SIGTERM, the
-//! interface quitting) is removed too, and the start ends ([`Stopped`]). A copy a crash left is
-//! removed at the next start ([`left_copies`]).
+//! removed, the disk left as it was, and the start goes on. It does too where a person gives the
+//! copy up with Ctrl-C, as a large disk's takes minutes the VM waits for; the next start makes it.
+//! One stopped by a second Ctrl-C, SIGTERM or the interface quitting is removed, and the start ends
+//! ([`Stopped`]). A copy a crash left is removed at the next start ([`left_copies`]).
 //!
 //! A start holds the VM and its disk ([`crate::hold::with_disk`]), so no two compact one disk at
 //! once, whether of one VM or of two on it. Where the file system those locks are on takes none,
@@ -63,12 +64,35 @@ use tests::file_system_of;
 #[cfg(any(windows, test))]
 mod holes;
 
+/// Set by the first Ctrl-C while a start gives back its disk's space ([`Until::not_now`]).
+static NOT_NOW: AtomicBool = AtomicBool::new(false);
+
 /// Set to stop this process's compactions: at Ctrl-C or SIGTERM while a start looks at its disk
 /// ([`at_start`]), or as the interface quits ([`stop_all`]).
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// Set as the interface quits ([`stop_all`]): no compaction runs after it.
 static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// What a line says that tells how far a disk's space is given back: how the VM starts at once
+/// ([`Until::not_now`]).
+const NOW: &str = "Ctrl-C starts the VM now";
+
+/// What ends the giving back of a disk's space before it is done.
+struct Until {
+    /// Set by the first Ctrl-C ([`crate::os::first_interrupt_while`]): what is left stays, and the
+    /// start goes on, on the disk as it is.
+    not_now: &'static AtomicBool,
+    /// Set by the next one, by SIGTERM and as the interface quits: the start ends ([`Stopped`]).
+    stop: &'static AtomicBool,
+}
+
+impl Until {
+    /// Whether neither is set.
+    fn go(&self) -> bool {
+        !self.not_now.load(Ordering::SeqCst) && !self.stop.load(Ordering::SeqCst)
+    }
+}
 
 /// The starts of this process looking at or compacting their disks.
 static RUNNING: Count = Count::new();
@@ -136,9 +160,10 @@ fn left_copies(disk: &Path) -> Vec<PathBuf> {
 
 /// What a start does to `vm`'s disk before its QEMU opens it: removes each copy an earlier start
 /// left ([`left_copies`]), then compacts the disk where the rule picks it ([`Sizes::worth`]), telling
-/// `progress` each step, and why where it leaves a disk the rule picks as it is. Ctrl-C and
-/// SIGTERM stop it meanwhile, and the start with it ([`Stopped`]), the only way it fails: a
-/// compaction that fails says why, its disk left as it was, and the start goes on. One start of
+/// `progress` each step, and why where it leaves a disk the rule picks as it is. Ctrl-C gives up
+/// the copy it writes, and the start goes on; a second one, or SIGTERM, or a Ctrl-C while it only
+/// looks, stops the start ([`Stopped`]), the only way it fails: a compaction that fails says why,
+/// its disk left as it was, and the start goes on. One start of
 /// this process does this at a time, so that each puts back the signals' handling it found.
 /// Whether it found a copy an earlier start left: the qemu-img of a compaction that reims-ctl
 /// did not end, killed where the host has no parent-death signal, may still be writing it, holding
@@ -150,20 +175,25 @@ pub fn at_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<bool> {
     let _busy = RUNNING.one();
     // Cleared before QUITTING is read, which stop_all sets before CANCEL.
     CANCEL.store(false, Ordering::SeqCst);
+    NOT_NOW.store(false, Ordering::SeqCst);
     if QUITTING.load(Ordering::SeqCst) {
         return Err(Stopped { compacted: false }.into());
     }
     let _interrupts = crate::os::at_interrupt_while(&CANCEL);
     let left = !left_copies(&vm.disk()).is_empty();
-    let compacted = compact(vm, progress, &CANCEL)?;
+    let until = Until {
+        not_now: &NOT_NOW,
+        stop: &CANCEL,
+    };
+    let compacted = compact(vm, progress, &until)?;
     if CANCEL.load(Ordering::SeqCst) {
         return Err(Stopped { compacted }.into());
     }
     Ok(left)
 }
 
-/// [`at_start`], stopped where `cancel` is set; whether it compacted the disk.
-fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<bool> {
+/// [`at_start`], ended early by `until`; whether it compacted the disk.
+fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), until: &Until) -> Result<bool> {
     let disk = vm.disk();
     for copy in left_copies(&disk) {
         remove_left_copy(&copy, progress);
@@ -176,7 +206,12 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Resu
         return Ok(false);
     };
     #[cfg(windows)]
-    holes::free(vm, &img, &disk, progress, cancel);
+    {
+        holes::free(vm, &img, &disk, progress, until);
+        if until.not_now.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+    }
     let (info, sizes) = match look(&img, &disk) {
         Ok(found) => found,
         Err(e) => {
@@ -199,15 +234,16 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Resu
         progress(&format!("{gain}, but {why}"));
         return Ok(false);
     }
+    let _ctrl_c = crate::os::first_interrupt_while(until.not_now);
     progress(&format!(
         "compacting its disk, which takes {} here and needs {}, into a copy beside it; the VM \
-         starts once it is done",
+         starts once it is done. {NOW}, on its disk as it is",
         size(sizes.held),
         size(sizes.required)
     ));
     let _awake = crate::awake::hold();
     let started = Instant::now();
-    match write_copy(&img, &disk, &info.options, progress, cancel) {
+    match write_copy(&img, &disk, &info.options, progress, until) {
         Ok(()) => {
             let now = held(&disk).map(|(b, _)| b).unwrap_or(sizes.required);
             progress(&format!(
@@ -217,8 +253,12 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Resu
                 size(sizes.held.saturating_sub(now))
             ));
         }
-        Err(_) if cancel.load(Ordering::SeqCst) => {
+        Err(_) if until.stop.load(Ordering::SeqCst) => {
             return Err(Stopped { compacted: false }.into());
+        }
+        Err(_) if until.not_now.load(Ordering::SeqCst) => {
+            progress("its disk was not compacted, as you chose; it starts on its disk as it was");
+            return Ok(false);
         }
         Err(e) => {
             progress(&format!(
@@ -594,18 +634,18 @@ fn failing(step: Step) -> Result<()> {
 }
 
 /// Writes `disk` to its copy ([`copy_of`]) with qemu-img at `img`, as an image of the same
-/// `options`, syncs the copy and renames it over `disk`; where any step fails, `cancel` is set, or
+/// `options`, syncs the copy and renames it over `disk`; where any step fails, `until` ends it, or
 /// `disk` was written or replaced meanwhile, removes the copy and leaves `disk` as it is.
 fn write_copy(
     img: &Path,
     disk: &Path,
     options: &str,
     progress: &mut dyn FnMut(&str),
-    cancel: &AtomicBool,
+    until: &Until,
 ) -> Result<()> {
     let disk = std::path::absolute(disk)?;
     let copy = copy_of(&disk);
-    if let Err(e) = copy_and_rename(img, &disk, &copy, options, progress, cancel) {
+    if let Err(e) = copy_and_rename(img, &disk, &copy, options, progress, until) {
         let _ = std::fs::remove_file(&copy);
         return Err(e);
     }
@@ -622,7 +662,7 @@ fn copy_and_rename(
     copy: &Path,
     options: &str,
     progress: &mut dyn FnMut(&str),
-    cancel: &AtomicBool,
+    until: &Until,
 ) -> Result<()> {
     let before = std::fs::metadata(disk).with_context(|| format!("read {}", disk.display()))?;
     let file = crate::os::file_id(disk, &before);
@@ -633,9 +673,9 @@ fn copy_and_rename(
         disk,
         copy,
         "compacting its disk",
-        "",
+        &format!(" ({NOW})"),
         progress,
-        Some(cancel),
+        &|| until.go(),
     )?;
     #[cfg(test)]
     failing(Step::Converted)?;
@@ -643,7 +683,7 @@ fn copy_and_rename(
         .with_context(|| format!("set the permissions of {}", copy.display()))?;
     #[cfg(test)]
     failing(Step::Renaming)?;
-    if cancel.load(Ordering::SeqCst) {
+    if !until.go() {
         bail!("stopped");
     }
     // Last before the rename: what another wrote or put there meanwhile stays.

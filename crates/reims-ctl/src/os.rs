@@ -20,6 +20,38 @@ pub fn say(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
+/// The flag [`first_interrupt_while`] gave, while its guard lives.
+static FIRST_INTERRUPT: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBool> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// While the guard lives, a Ctrl-C that finds `flag` not set sets it, and does nothing else: it
+/// gives up one step of what runs. The next one, SIGTERM and the terminal's close do what they do
+/// without the guard, which [`at_interrupt_while`] says.
+#[must_use]
+pub fn first_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> FirstInterrupt {
+    let flag = std::ptr::from_ref(flag).cast_mut();
+    FIRST_INTERRUPT.store(flag, std::sync::atomic::Ordering::SeqCst);
+    FirstInterrupt(())
+}
+
+/// What [`first_interrupt_while`] gives, which ends it as it drops.
+pub struct FirstInterrupt(());
+
+impl Drop for FirstInterrupt {
+    fn drop(&mut self) {
+        FIRST_INTERRUPT.store(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Takes a Ctrl-C where it is the first one [`first_interrupt_while`] waits for; whether it did.
+/// It only loads and swaps atomics, as a signal handler may.
+pub fn take_first_interrupt() -> bool {
+    use std::sync::atomic::Ordering;
+    // SAFETY: a null pointer, or the &'static flag first_interrupt_while stored.
+    let flag = unsafe { FIRST_INTERRUPT.load(Ordering::SeqCst).as_ref() };
+    flag.is_some_and(|f| !f.swap(true, Ordering::SeqCst))
+}
+
 /// How long a rename of a file just written is tried again on Windows ([`rename_held`]).
 pub const HELD_FILE: std::time::Duration = std::time::Duration::from_secs(2);
 

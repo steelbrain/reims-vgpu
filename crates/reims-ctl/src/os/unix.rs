@@ -831,8 +831,11 @@ static INTERRUPT_FLAG: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBoo
 /// [`super::say`], as `println!` ends the process once the terminal is gone.
 pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
     use std::sync::atomic::Ordering;
-    extern "C" fn stop(_: libc::c_int) {
-        // An atomic load and store are all a signal handler may do here.
+    extern "C" fn stop(signal: libc::c_int) {
+        // Atomic loads, stores and swaps are all a signal handler may do here.
+        if signal == libc::SIGINT && super::take_first_interrupt() {
+            return;
+        }
         let flag = INTERRUPT_FLAG.load(Ordering::SeqCst);
         // SAFETY: a null pointer, or the &'static flag set_at_interrupt stored.
         if let Some(flag) = unsafe { flag.as_ref() } {
@@ -905,6 +908,31 @@ pub fn whpx_present() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first Ctrl-C under [`super::super::first_interrupt_while`] sets its flag alone; the
+    /// next one sets the other, as SIGTERM does at once and a Ctrl-C does without that guard.
+    #[test]
+    fn the_first_ctrl_c_gives_up_one_step_and_the_next_the_rest() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FIRST: AtomicBool = AtomicBool::new(false);
+        static REST: AtomicBool = AtomicBool::new(false);
+        // Held against the other tests that take the signals.
+        let _env = crate::testenv::Env::new("first-interrupt");
+        let _rest = at_interrupt_while(&REST);
+        // SAFETY: the handler above takes both signals.
+        let raise = |signal| unsafe { libc::raise(signal) };
+        let set = || [&FIRST, &REST].map(|f| f.swap(false, Ordering::SeqCst));
+        let first = crate::os::first_interrupt_while(&FIRST);
+        raise(libc::SIGINT);
+        assert!(FIRST.load(Ordering::SeqCst) && !REST.load(Ordering::SeqCst));
+        raise(libc::SIGINT);
+        assert_eq!(set(), [true, true]);
+        raise(libc::SIGTERM);
+        assert_eq!(set(), [false, true]);
+        drop(first);
+        raise(libc::SIGINT);
+        assert_eq!(set(), [false, true]);
+    }
 
     /// The terminal's close sets the flag while the guard lives and ends the process again after
     /// it; where it was ignored before, as under nohup, it stays ignored throughout.

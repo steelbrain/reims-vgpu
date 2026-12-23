@@ -23,6 +23,9 @@ pub(super) fn file_system_of(_dir: &Path) -> Option<String> {
 /// What tells a file's unshared bytes, as `crate::os::private_bytes` does.
 pub(super) type Unshared = fn(&Path) -> Option<u64>;
 
+/// What a compaction tells once qemu-img wrote the whole copy.
+const WHOLE: &str = "compacting its disk: 100% (Ctrl-C starts the VM now)";
+
 const MIB: usize = 1 << 20;
 const GIB: u64 = 1 << 30;
 
@@ -92,11 +95,21 @@ fn vm_with_freed_clusters(env: &Env, img: &Path, compat: &str, keep: bool) -> Vm
     vm
 }
 
-/// [`compact`] of `vm`'s disk, not stopped, and what it told.
+/// What ends a test's own compaction, given up from the start on where `not_now`, and stopped
+/// where `stop`.
+pub(super) fn until(not_now: bool, stop: bool) -> Until {
+    let flag = |set| &*Box::leak(Box::new(AtomicBool::new(set)));
+    Until {
+        not_now: flag(not_now),
+        stop: flag(stop),
+    }
+}
+
+/// [`compact`] of `vm`'s disk, not ended early, and what it told.
 fn compacting(vm: &Vm) -> (Result<bool>, Vec<String>) {
     let mut said = Vec::new();
-    let go = AtomicBool::new(false);
-    let r = compact(vm, &mut |s| said.push(s.to_string()), &go);
+    let until = until(false, false);
+    let r = compact(vm, &mut |s| said.push(s.to_string()), &until);
     (r, said)
 }
 
@@ -378,13 +391,15 @@ fn a_compaction_gives_space_back_and_keeps_the_disk_as_it_reads() {
         assert_eq!(i["cluster-size"], 65536);
         assert!(left_copies(&disk).is_empty());
         told(&said, "compacting its disk, which takes ");
-        // The start says it goes on once the copy is done.
+        // The start says it goes on once the copy is done, and how to have it at once, which each
+        // line that tells how far the copy is says too.
         let first = said
             .iter()
             .find(|s| s.starts_with("compacting its disk, which takes "));
-        let then = ", into a copy beside it; the VM starts once it is done";
+        let then = ", into a copy beside it; the VM starts once it is done. Ctrl-C starts the VM \
+                    now, on its disk as it is";
         assert!(first.is_some_and(|s| s.ends_with(then)), "{said:?}");
-        told(&said, "compacting its disk: ");
+        told(&said, WHOLE);
         told(&said, "compacted its disk in ");
         // Compacted, it is left alone, saying nothing.
         let (again, said) = compacting(&vm);
@@ -421,9 +436,45 @@ fn a_failed_compaction_leaves_the_disk_byte_identical_and_no_copy() {
     }
 }
 
-/// A compaction stopped (Ctrl-C, SIGTERM, the interface quitting), before qemu-img starts or
-/// once it has written the whole copy, leaves the disk's file byte for byte as it was and no copy
-/// beside it, and stops the start.
+/// A compaction given up (the first Ctrl-C), before qemu-img starts or once it has written the
+/// whole copy, leaves the disk's file byte for byte as it was and no copy beside it, says so, and
+/// the start goes on.
+#[test]
+fn a_compaction_given_up_starts_on_the_disk_as_it_was() {
+    let env = Env::new("compact-not-now");
+    let Some(img) = qemu_img_for(&env, "a_compaction_given_up") else {
+        return;
+    };
+    for at_once in [true, false] {
+        let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+        let disk = vm.disk();
+        let file = std::fs::read(&disk).unwrap();
+        let until = until(at_once, false);
+        let mut said = Vec::new();
+        let mut tell = |s: &str| {
+            if s == WHOLE {
+                // As the Ctrl-C itself does.
+                assert!(crate::os::take_first_interrupt());
+            }
+            said.push(s.to_string());
+        };
+        assert!(!compact(&vm, &mut tell, &until).unwrap());
+        assert_eq!(
+            said.last().unwrap(),
+            "its disk was not compacted, as you chose; it starts on its disk as it was"
+        );
+        assert!(!until.stop.load(Ordering::SeqCst));
+        // Done with, it leaves the next Ctrl-C alone.
+        assert!(!crate::os::take_first_interrupt());
+        let now = std::fs::read(&disk).unwrap();
+        assert!(now == file, "{said:?}: the disk changed");
+        assert!(left_copies(&disk).is_empty(), "{said:?}: a copy is left");
+    }
+}
+
+/// A compaction stopped (a second Ctrl-C, SIGTERM, the interface quitting), before qemu-img starts
+/// or once it has written the whole copy, leaves the disk's file byte for byte as it was and no
+/// copy beside it, and stops the start.
 #[test]
 fn a_stopped_compaction_leaves_the_disk_byte_identical_and_no_copy() {
     let env = Env::new("compact-stops");
@@ -434,17 +485,17 @@ fn a_stopped_compaction_leaves_the_disk_byte_identical_and_no_copy() {
         let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
         let disk = vm.disk();
         let file = std::fs::read(&disk).unwrap();
-        let cancel = AtomicBool::new(at_once);
+        let until = until(false, at_once);
         let mut said = Vec::new();
         let mut tell = |s: &str| {
             // Stopped as qemu-img tells it has written the whole copy.
-            if s == "compacting its disk: 100%" {
-                cancel.store(true, Ordering::SeqCst);
+            if s == WHOLE {
+                until.stop.store(true, Ordering::SeqCst);
             }
             said.push(s.to_string());
         };
         let stopped =
-            compact(&vm, &mut tell, &cancel).expect_err("a stopped compaction stops the start");
+            compact(&vm, &mut tell, &until).expect_err("a stopped compaction stops the start");
         let s = stopped.downcast_ref::<Stopped>();
         assert!(s.is_some_and(|s| !s.compacted), "{stopped:#}");
         assert_eq!(
@@ -489,14 +540,14 @@ fn a_disk_replaced_while_it_is_compacted_stays_as_it_was_put() {
         let compacted = compact(
             &vm,
             &mut |s: &str| {
-                if s == "compacting its disk: 100%" && bytes.is_empty() {
+                if s == WHOLE && bytes.is_empty() {
                     std::fs::write(&others, b"half").unwrap();
                     bytes = std::fs::read(&finished).unwrap();
                     std::fs::rename(&finished, &disk).unwrap();
                 }
                 said.push(s.to_string());
             },
-            &AtomicBool::new(false),
+            &until(false, false),
         );
         (compacted.unwrap(), bytes)
     };
