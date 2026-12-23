@@ -2872,9 +2872,11 @@ void test_the_device_s_stop_ends_the_waits_for_its_buffers()
 		[fourth waitUntilCompleted];
 		CHECK(fourth.status == MTLCommandBufferStatusError &&
 		      fourth.error.code == MTLCommandBufferErrorInternal);
+		// On the ring since the two buffers: the waitUntilScheduled's ask alone.
 		RgfxMsgHeader h = {};
 		std::vector<uint8_t> bytes;
-		CHECK(!q.submit.next(&h, &bytes));
+		while (q.submit.next(&h, &bytes))
+			CHECK(h.type == RGFX_CMD_SCHEDULED_ASK);
 	}
 }
 

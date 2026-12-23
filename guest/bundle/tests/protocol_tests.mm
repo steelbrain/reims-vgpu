@@ -3385,9 +3385,10 @@ void test_pipeline_state_members()
 	CHECK([cs newIntersectionFunctionTableWithDescriptor:
 	              [MTLIntersectionFunctionTableDescriptor intersectionFunctionTableDescriptor]] ==
 	      nil);
+	// The pipeline itself, with no error, as the AMD 5300M's answers.
 	err = nil;
-	CHECK([cs newComputePipelineStateWithAdditionalBinaryFunctions:@[ kfn ] error:&err] == nil);
-	CHECK(err != nil && err.code == RgfxMetalErrorUnsupported);
+	CHECK([cs newComputePipelineStateWithAdditionalBinaryFunctions:@[ kfn ] error:&err] == cs);
+	CHECK(err == nil);
 	// A function-only pipeline answers Metal's defaults.
 	RgfxComputePipelineState *plain =
 	    [RgfxComputePipelineState computePipelineStateWithFunction:kfn

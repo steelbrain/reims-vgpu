@@ -109,10 +109,10 @@ endEncoding implemented
 fillBuffer:range:value: implemented
 generateMipmapsForTexture: implemented
 getTextureAccessCounters:region:mipLevel:slice:resetCounters:countersBuffer:countersBufferOffset: absent the access counters of a sparse texture's tiles: the device makes no sparse textures
-optimizeContentsForCPUAccess: implemented
-optimizeContentsForCPUAccess:slice:level: implemented
-optimizeContentsForGPUAccess: implemented
-optimizeContentsForGPUAccess:slice:level: implemented
+optimizeContentsForCPUAccess: metal the host lays a texture out one way, and Metal's optimize changes no texel: nothing to carry out
+optimizeContentsForCPUAccess:slice:level: metal the host lays a texture out one way, and Metal's optimize changes no texel: nothing to carry out
+optimizeContentsForGPUAccess: metal the host lays a texture out one way, and Metal's optimize changes no texel: nothing to carry out
+optimizeContentsForGPUAccess:slice:level: metal the host lays a texture out one way, and Metal's optimize changes no texel: nothing to carry out
 optimizeIndirectCommandBuffer:withRange: implemented
 resetCommandsInBuffer:withRange: implemented
 resetTextureAccessCounters:region:mipLevel:slice: absent the access counters of a sparse texture's tiles: the device makes no sparse textures
@@ -248,13 +248,13 @@ waitForFence: implemented
 [RgfxComputePipelineState]
 forwardProgressUsage implemented
 functionHandleWithBinaryFunction: unsupported function pointers
-functionHandleWithFunction: partial function pointers, where the host makes none
+functionHandleWithFunction: implemented
 functionHandleWithName: metal raises an unrecognized selector, as the AMD 5300M's pipeline does, though it answers respondsToSelector: YES (measured: macOS 26.7.1, tools/oracle/oracle_fnptr.m)
 maxTotalThreadsPerThreadgroup implemented
 newComputePipelineStateWithAdditionalBinaryFunctions:error: implemented
 newComputePipelineStateWithBinaryFunctions:error: unsupported binary functions
 newIntersectionFunctionTableWithDescriptor: unsupported ray tracing
-newVisibleFunctionTableWithDescriptor: partial function pointers, where the host makes none
+newVisibleFunctionTableWithDescriptor: implemented
 recommendedPersistentThreadgroupsPerGridForThreadsPerThreadgroup: unsupported persistent threadgroup queries (not in the host's reflection)
 requiredThreadsPerThreadgroup implemented
 staticThreadgroupMemoryLength implemented
@@ -637,10 +637,10 @@ newDefaultLibrary implemented
 newDefaultLibraryWithBundle:error: implemented
 newDepthStencilStateWithDescriptor: implemented
 newDynamicLibrary:computeDescriptor:error: unsupported dynamic libraries
-newDynamicLibrary:error: partial dynamic libraries on a host that makes none
+newDynamicLibrary:error: implemented
 newDynamicLibraryFromURL:error: unsupported dynamic libraries
 newDynamicLibraryWithDescriptor:error: unsupported dynamic libraries
-newDynamicLibraryWithURL:error: partial dynamic libraries on a host that makes none
+newDynamicLibraryWithURL:error: implemented
 newDynamicLibraryWithURL:options:error: unsupported dynamic libraries
 newEvent implemented
 newEventWithOptions: implemented
@@ -661,7 +661,7 @@ newIOHandleWithURL:error: implemented
 newIndirectArgumentBufferLayoutWithStructType: unsupported argument buffers of a layout object
 newIndirectArgumentEncoderWithArguments: absent %absent-as-metal
 newIndirectArgumentEncoderWithLayout: unsupported argument buffers of a layout object
-newIndirectCommandBufferWithDescriptor:maxCommandCount:options: partial indirect command buffers where the host offers none (INDIRECT_COMMAND_BUFFERS)
+newIndirectCommandBufferWithDescriptor:maxCommandCount:options: implemented
 newIndirectCommandBufferWithDescriptor:maxCount:options: implemented
 newIndirectComputeCommandEncoderWithBuffer: unsupported indirect command encoders (the bundle answers nil, as Metal's device does)
 newIndirectRenderCommandEncoderWithBuffer: unsupported indirect command encoders (the bundle answers nil, as Metal's device does)
@@ -818,7 +818,7 @@ supportsBufferPrefetchStatistics base %base-spi
 supportsBufferWithAddressRanges base %base-spi
 supportsBufferWithIOSurface base %base-spi
 supportsBufferlessClientStorageTexture base %base-spi
-supportsCMPIndirectCommandBuffers implemented
+supportsCMPIndirectCommandBuffers metal YES, as Metal's devices answer (measured: M3 Max, AMD 5300M, Intel 630): the host makes them
 supportsColorSpaceConversionMatrixSelection base %base-spi
 supportsCombinedMSAAStoreAndResolveAction implemented
 supportsCommandBufferJump base the IOGPU base answers NO, which stands, though the M3 Max, the AMD 5300M and the Intel 630 answer YES (measured, tools/base_answers_probe.m): it gates GPU-side control flow, MPSGraph's if and while ops and MPSImage's while loops, which encode encodeStartIf: and encodeStartWhile: only on YES, MPSImage looping on the CPU otherwise (unmeasured: MPSGraph and MPSCore, arm64e macOS 27.0.1); the device's compute encoder refuses GPU-side control flow
@@ -863,7 +863,7 @@ supportsFragmentOnlyEncoders base %base-spi
 supportsFunctionPointers implemented
 supportsFunctionPointersFromMesh base %base-spi
 supportsFunctionPointersFromRender metal NO, as the AMD 5300M answers (measured: macOS 26.7.1, tools/oracle/oracle_fnptr.m): the bundle carries no render stage's handles or tables
-supportsGFXIndirectCommandBuffers implemented
+supportsGFXIndirectCommandBuffers metal YES, as Metal's devices answer (measured: M3 Max, AMD 5300M, Intel 630): the host makes them
 supportsGPUStatistics base %spi-no-counters
 supportsGlobalVariableBindingInDylibs base %spi-no-dylibs
 supportsGlobalVariableBindings base %base-spi
@@ -1052,11 +1052,11 @@ writeMeshShaderEmulatorDataStructureHeader:meshShaderPSO:scalingFactor: base %ba
 endEncoding implemented
 renderCommandEncoder implemented
 setColorStoreAction:atIndex: implemented
-setColorStoreActionOptions:atIndex: implemented
+setColorStoreActionOptions:atIndex: gap the one option, the pass's custom sample positions kept with what it stores, which the host's stores never keep: nothing is sent
 setDepthStoreAction: implemented
-setDepthStoreActionOptions: implemented
+setDepthStoreActionOptions: gap the one option, the pass's custom sample positions kept with what it stores, which the host's stores never keep: nothing is sent
 setStencilStoreAction: implemented
-setStencilStoreActionOptions: implemented
+setStencilStoreActionOptions: gap the one option, the pass's custom sample positions kept with what it stores, which the host's stores never keep: nothing is sent
 
 [RgfxPipelineState]
 allocatedSize unsupported a pipeline's allocated size (not in the host's reflection)
@@ -1103,13 +1103,13 @@ sampleCountersInBuffer:atSampleIndex:withBarrier: unsupported counter sampling
 setBlendColorRed:green:blue:alpha: implemented
 setColorAttachmentMap: partial color attachment mapping (no op on the wire)
 setColorStoreAction:atIndex: implemented
-setColorStoreActionOptions:atIndex: implemented
+setColorStoreActionOptions:atIndex: gap the one option, the pass's custom sample positions kept with what it stores, which the host's stores never keep: nothing is sent
 setCullMode: implemented
 setDepthBias:slopeScale:clamp: implemented
 setDepthClipMode: implemented
 setDepthStencilState: implemented
 setDepthStoreAction: implemented
-setDepthStoreActionOptions: implemented
+setDepthStoreActionOptions: gap the one option, the pass's custom sample positions kept with what it stores, which the host's stores never keep: nothing is sent
 setDepthTestMinBound:maxBound: partial depth bounds testing (no op on the wire)
 setFragmentAccelerationStructure:atBufferIndex: partial ray tracing
 setFragmentBuffer:offset:atIndex: implemented
@@ -1154,7 +1154,7 @@ setScissorRects:count: implemented
 setStencilFrontReferenceValue:backReferenceValue: implemented
 setStencilReferenceValue: implemented
 setStencilStoreAction: implemented
-setStencilStoreActionOptions: implemented
+setStencilStoreActionOptions: gap the one option, the pass's custom sample positions kept with what it stores, which the host's stores never keep: nothing is sent
 setTessellationFactorBuffer:offset:instanceStride: implemented
 setTessellationFactorScale: implemented
 setThreadgroupMemoryLength:offset:atIndex: implemented
