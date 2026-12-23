@@ -8215,7 +8215,7 @@ fn opens_first(display: usize, connectable: bool) -> bool {
 /// QEMU a coroutine, whose stack is 1 MiB. It reads the snapshot there, as the host is promised,
 /// and beside those reads it allocates, copies and waits.
 fn on_driver_stack<T: Send>(body: impl FnOnce() -> T + Send) -> Result<T, Refused> {
-    let run = || entry::run_within(|| body());
+    let run = || entry::run_within(body);
     reims_vgpu_vulkan::core::rt::on_driver_stack(LOAD_THREAD, run).map_err(|e| {
         let why = format!("no thread could be started to restore the VM's graphics on: {e}");
         Refused::load(Error::HostResources, why)
