@@ -1253,6 +1253,8 @@ void test_managed_buffers_over_shared_copies()
 	CHECK(!ring.next(&h, &bytes));
 	slabs.give(big);
 	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id == bigCopy.obj_id);
+	// Its slab, more than a sixteenth of the source, is kept for no later buffer.
+	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id == bigHeap.obj_id);
 	slabs.give(r);
 	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id ==
 	      combinedCopy.obj_id);

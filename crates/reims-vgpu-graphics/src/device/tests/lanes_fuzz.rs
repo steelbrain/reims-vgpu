@@ -179,7 +179,7 @@ enum Lane {
 }
 
 /// The kinds on a context's lane that read what a block's lane makes of their block.
-const OVER_BLOCK: [u32; 4] = [
+const OVER_BLOCK: [u32; 3] = [
     RGFX_CMD_BUFFER_OVER_PAGES,
     RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
     RGFX_CMD_BLOCK_RELEASE,
