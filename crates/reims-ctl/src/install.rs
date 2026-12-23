@@ -702,8 +702,15 @@ mod tests {
             update: "sudo pacman -Syu".into(),
             channels: None,
         };
+        // As this host writes a path, which is how a user is shown it.
+        let root = paths::native("/opt/reims-vgpu".into());
+        let replace = format!(
+            "replace {} with a new copy of its archive \
+             (https://github.com/steelbrain/reims-vgpu/releases)",
+            root.display()
+        );
         let archive = Source::Archive(crate::release::archive::Tree {
-            root: "/opt/reims-vgpu".into(),
+            root,
             version: crate::release::VERSION.into(),
             platform: "linux-x86_64".into(),
             committed: None,
@@ -711,11 +718,7 @@ mod tests {
         let script = format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout");
         assert_eq!(install_again(&Source::Checkout), script);
         assert_eq!(udev_rules(&Source::Checkout), script);
-        assert_eq!(
-            install_again(&archive),
-            "replace /opt/reims-vgpu with a new copy of its archive \
-             (https://github.com/steelbrain/reims-vgpu/releases)"
-        );
+        assert_eq!(install_again(&archive), replace);
         let system = Source::System(package.clone(), "/usr/lib/x/channel".into());
         for source in [archive, system, Source::Package(package)] {
             for said in [install_again(&source), udev_rules(&source)] {
