@@ -38,6 +38,7 @@
 
 #include "RgfxAllocationCount.hpp"
 #include "RgfxCommitOrder.hpp"
+#include "RgfxTextureUploads.hpp"
 #include "RgfxCompletionThread.hpp"
 #include "RgfxFeatureProfile.hpp"
 #include "RgfxHeapSizes.hpp"
@@ -854,7 +855,7 @@ bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q, uint32_t maxCo
 // ring id to the device, which (once BAR 0's registers are mapped) writes it to the
 // DOORBELL register. `context` is the device, valid for each ring writer's life (the
 // device owns them).
-@interface RgfxMetalDevice () <RgfxCopyReserving>
+@interface RgfxMetalDevice () <RgfxCopyReserving, RgfxTextureUploading>
 - (void)rgfxRingDoorbell:(uint32_t)ringId;
 - (uint64_t)rgfxListenQueue;
 @end
@@ -1164,6 +1165,8 @@ id rgfxTargetDeviceArchitecture()
 	std::shared_ptr<RgfxKnownPipelines> _knownPipelines; // null where the kext defers no answers
 	// The order of its command buffers across its queues (RgfxCommitOrder.hpp), made with it.
 	std::shared_ptr<RgfxCommitOrder> _commitOrder;
+	// Its uploads into textures no call waits for (RgfxTextureUploads.hpp), made with it.
+	std::shared_ptr<RgfxTextureUploads> _textureUploads;
 	std::vector<std::unique_ptr<RgfxRingWriter>> _queueRings; // owned queue submit-ring writers
 	std::mutex _queueRingsLock;  // queues are made and end on any thread
 	io_connect_t _conn;          // our accelerator user client (BAR-2 region map + doorbell)
@@ -1299,6 +1302,10 @@ RGFX_LOG_UNRECOGNIZED
 	// Where the host orders command buffers of different queues over the surfaces they share,
 	// this process names each one's order (rgfxIOSurfaceNameOrder).
 	rgfxIOSurfaceSetOrder((_caps.features() & RGFX_FEATURE_SURFACE_ORDER) != 0);
+	// There, too, a texture's upload is waited for by the command buffers after it, not by the
+	// call (RgfxTextureUploads.hpp).
+	if ((_caps.features() & RGFX_FEATURE_SURFACE_ORDER) != 0)
+		_textureUploads = std::make_shared<RgfxTextureUploads>();
 	// Where the host commits in the order the process's queues put their buffers on their rings,
 	// each queue takes part in it (newCommandQueue; RgfxCommitOrder.hpp).
 	if ((_caps.features() & RGFX_FEATURE_COMMIT_ORDER) != 0)
@@ -1630,6 +1637,11 @@ RGFX_LOG_UNRECOGNIZED
 - (std::shared_ptr<RgfxCommitOrder>)commitOrder
 {
 	return _commitOrder;
+}
+
+- (std::shared_ptr<RgfxTextureUploads>)textureUploads
+{
+	return _textureUploads;
 }
 
 - (RgfxStateCache *)stateCache

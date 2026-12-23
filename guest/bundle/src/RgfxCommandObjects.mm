@@ -97,6 +97,7 @@ std::atomic<uint64_t> gRgfxGpuNsPending{0};
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSubmittedWaits.hpp"
+#include "RgfxTextureUploads.hpp"
 #include "reims_graphics_wire.h"
 #include "RgfxLog.hpp"
 
@@ -816,6 +817,10 @@ struct RgfxBarrierSlot {
 - (void)rgfxCancelCommitOrder;
 /// A buffer of the queue went on its ring at `seqno` (RgfxCommitOrder::posted).
 - (void)rgfxNotePosted:(uint64_t)seqno;
+/// The texture upload the buffer being posted runs after, where the queue has named none so late;
+/// rgfxNamedUpload: once the buffer that names it is on its ring.
+- (BOOL)rgfxNameUpload:(RgfxSurfaceOrderWait *)upload;
+- (void)rgfxNamedUpload:(uint64_t)seqno;
 /// The group finish waits on: a buffer committed with a reader enters it, and leaves it once it
 /// has completed and run its handlers.
 - (dispatch_group_t)rgfxCommittedGroup;
@@ -914,6 +919,10 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// Only the front post uses these, through its success or failure. A handler that commits
 	// on this queue leaves its buffer behind that post (rgfxPostReady).
 	std::vector<RgfxSurfaceOrderWait> _commitWaits;
+	// Its process's texture uploads (rgfxSetTextureUploads:), and the seqno of the latest its
+	// posts named, which only they read and write, one at a time (`_postLock`).
+	std::shared_ptr<RgfxTextureUploads> _textureUploads;
+	uint64_t _uploadNamed;
 	// What Metal's base queue keeps for its SPI (MTLCommandQueueSPI, below): what its descriptor
 	// named (rgfxTakeDescriptor:), its switches, and the statistics' and counters' settings.
 	NSUInteger _qosLevel;
@@ -1074,6 +1083,21 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 		_commitOrder->posted(_commitSlot, seqno);
 }
 
+- (void)rgfxSetTextureUploads:(std::shared_ptr<RgfxTextureUploads>)uploads
+{
+	_textureUploads = std::move(uploads);
+}
+
+- (BOOL)rgfxNameUpload:(RgfxSurfaceOrderWait *)upload
+{
+	return _textureUploads != nullptr && _textureUploads->name(_objId, _uploadNamed, upload);
+}
+
+- (void)rgfxNamedUpload:(uint64_t)seqno
+{
+	_uploadNamed = seqno;
+}
+
 - (NSUInteger)maxCommandBufferCount
 {
 	return _maxCount;
@@ -1115,11 +1139,15 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (void)rgfxNoteHeld
 {
 	_heldBuffers.fetch_add(1, std::memory_order_acq_rel);
+	if (_textureUploads != nullptr)
+		_textureUploads->held();
 }
 
 - (void)rgfxNoteHeldGone
 {
 	_heldBuffers.fetch_sub(1, std::memory_order_acq_rel);
+	if (_textureUploads != nullptr)
+		_textureUploads->heldGone();
 }
 
 - (dispatch_queue_t)rgfxWriteBackQueue
@@ -2181,6 +2209,8 @@ enum RgfxStage : unsigned {
 	// some found no chunk, noted as they go back (rgfxHostDone:).
 	std::shared_ptr<RgfxUploadArena> _uploads;
 	bool _uploadsFailed;
+	// It is an upload into a texture that no call waits for (rgfxCommitUpload:).
+	bool _isUpload;
 	// It failed here, on no ring (rgfxFailUnposted:): the host ran none of it.
 	bool _failedUnposted;
 	// Its message had no region block, so its event waits and signals alone went on its ring
@@ -2508,6 +2538,29 @@ enum RgfxStage : unsigned {
 	return _presentWaits.load(std::memory_order_acquire);
 }
 
+- (nullable uint8_t *)rgfxStageUpload:(uint64_t)length
+                               buffer:(id<MTLBuffer> __strong *)buffer
+                               offset:(uint64_t *)offset
+{
+	RgfxUploadCursor run;
+	__unsafe_unretained id<MTLBuffer> chunk = nil;
+	if (_uploads == nullptr || !_uploads->put(run, nullptr, length, &chunk, offset))
+		return nullptr;
+	*buffer = chunk;
+	uint8_t *bytes = run.bytes + *offset;
+	_uploads->release(run);
+	return bytes;
+}
+
+- (void)rgfxCommitUpload:(RgfxTextureUploads &)uploads
+{
+	_isUpload = true;
+	std::lock_guard<std::mutex> hold(uploads.commits());
+	[self commit];
+	if (_onRing.load(std::memory_order_acquire))
+		uploads.posted([_queue rgfxObjId], _seqno);
+}
+
 - (void)commitAndHold
 {
 	[self commit];
@@ -2676,9 +2729,14 @@ enum RgfxStage : unsigned {
 	// the surfaces' blocks name them now, as it goes on its ring: a Mac orders a buffer's
 	// accesses at its submission, which waits for the buffers enqueued before it on its queue to
 	// be committed (rgfxIOSurfaceNameOrder).
+	// With them the latest upload into a texture that no call waited for, which every buffer
+	// posted after it runs after (RgfxTextureUploads.hpp).
 	std::vector<RgfxSurfaceOrderWait> order;
+	RgfxSurfaceOrderWait upload = {};
+	const bool afterUpload = [queue rgfxNameUpload:&upload];
 	_surfaceReads =
-	    rgfxIOSurfaceNameOrder(_encoder, _surfaceWrites, _surfaceUses, queue.rgfxObjId, &order);
+	    rgfxIOSurfaceNameOrder(_encoder, _surfaceWrites, _surfaceUses, queue.rgfxObjId,
+	                           afterUpload || _isUpload ? &upload : nullptr, &order);
 	_surfaceUses.clear();
 	// The copies it writes, named among their writers once it is posted: its completion may
 	// clear _surfaceWrites by then.
@@ -2835,6 +2893,8 @@ enum RgfxStage : unsigned {
 	// On its ring: the posts of other queues from here name it (RgfxCommitOrder::posted).
 	if (posted) {
 		[queue rgfxNotePosted:_seqno];
+		if (afterUpload)
+			[queue rgfxNamedUpload:upload.seqno];
 		_onRing.store(true, std::memory_order_release);
 	} else {
 		[queue rgfxCancelCommitOrder];

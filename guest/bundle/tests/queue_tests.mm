@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <spawn.h>
@@ -49,6 +50,7 @@
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSlabs.hpp"
+#include "RgfxTextureUploads.hpp"
 #include "reims_graphics_wire.h"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing
 
@@ -116,6 +118,44 @@ static std::atomic<int> gQueueTestForeignKindAsks{0};
 - (id<MTLCommandQueue>)newCommandQueue
 {
 	return self.queue;
+}
+@end
+
+// A device whose copy queue is `queue`, with the uploads no call waits for, and Shared buffers
+// over blocks of `region`.
+@interface QueueTestUploadDevice : QueueTestCopyDevice <RgfxTextureUploading>
+@property(nonatomic) std::shared_ptr<RgfxTextureUploads> textureUploads;
+@property(nonatomic) RgfxRegion *region;
+@property(nonatomic) RgfxSerializer *serializer;
+@end
+
+@implementation QueueTestUploadDevice
+- (BOOL)hasUnifiedMemory
+{
+	return YES;
+}
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
+{
+	RgfxRegion::Block block = self.region->allocate(length);
+	CHECK(block.ok);
+	return [RgfxBuffer bufferOverHostMemoryWithContents:const_cast<uint8_t *>(block.ptr)
+	                                       regionOffset:block.offset
+	                                             length:length
+	                                            options:options
+	                                        deallocator:nil
+	                                             device:nil
+	                                         serializer:self.serializer];
+}
+@end
+
+// A texture other processes open.
+@interface QueueTestShareableTexture : RgfxTexture
+@end
+
+@implementation QueueTestShareableTexture
+- (BOOL)isShareable
+{
+	return YES;
 }
 @end
 
@@ -3544,9 +3584,291 @@ int rgfxQueueLockCase(const char *name)
 	return 1;
 }
 
+namespace {
+
+// A process with a copy queue and one of its app's, whose host the test plays: it takes each
+// queue's buffers off its ring, runs their copies on texels of its own, and completes them.
+struct Uploads {
+	TestRing &control = *new TestRing(0x10000);
+	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
+	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+	RgfxIdSpace &ids = *new RgfxIdSpace();
+	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
+	std::vector<uint8_t> &mem =
+	    *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x400000, 0);
+	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
+	std::shared_ptr<RgfxTextureUploads> uploads = std::make_shared<RgfxTextureUploads>();
+	struct Ring {
+		TestRing &submit = *new TestRing(0x8000);
+		RgfxRingWriter &writer =
+		    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+		TestRing &completion = *new TestRing(0x8000);
+		RgfxCommandQueue *queue = nil;
+	} copy, app;
+	QueueTestUploadDevice *device = [QueueTestUploadDevice new];
+	RgfxTexture *texture = nil;
+	std::vector<uint8_t> texels = std::vector<uint8_t>(4 * 4 * 4, 0); // the host's texture
+	std::map<uint64_t, uint64_t> buffers;                             // region offsets by id
+
+	Uploads()
+	{
+		control.setConsumerIdle(1);
+		for (Ring *r : {&copy, &app}) {
+			r->submit.setConsumerIdle(1);
+			r->queue = [RgfxCommandQueue queueWithSubmitRing:&r->writer
+			                                    submitOffset:0
+			                                  completeOffset:0
+			                                completeDataSize:0
+			                                             ids:&ids
+			                                        maxCount:0
+			                                          device:nil
+			                                      serializer:&ser];
+			[r->queue adoptReplyReader:new RgfxReplyReader(r->completion.base(),
+			                                               r->completion.dataSize)];
+			r->queue.region = &region;
+			[r->queue rgfxSetTextureUploads:uploads];
+		}
+		device.queue = copy.queue;
+		device.textureUploads = uploads;
+		device.region = &region;
+		device.serializer = &ser;
+		texture = made([RgfxTexture class]);
+		rgfxIOSurfaceSetOrder(true);
+	}
+	~Uploads() { rgfxIOSurfaceSetOrder(false); }
+
+	RgfxTexture *made(Class type)
+	{
+		MTLTextureDescriptor *d =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:4
+		                                                      height:4
+		                                                   mipmapped:NO];
+		d.storageMode = MTLStorageModeShared;
+		RgfxTexture *t = [type textureWithDescriptor:d
+		                                        heap:RGFX_OBJ_NONE
+		                                  heapOffset:0
+		                                      device:(id<MTLDevice>)device
+		                                  serializer:&ser];
+		CHECK(t != nil);
+		return t;
+	}
+
+	void replace(RgfxTexture *t, const std::vector<uint8_t> &bytes)
+	{
+		[t replaceRegion:MTLRegionMake2D(0, 0, 4, 4)
+		     mipmapLevel:0
+		       withBytes:bytes.data()
+		     bytesPerRow:16];
+	}
+
+	// A buffer off `ring`, its copies run: its ids, whether it holds the order's op, and what
+	// that names.
+	struct Taken {
+		uint64_t seqno = 0, cb = 0;
+		bool order = false;
+		std::vector<std::pair<uint64_t, uint64_t>> named;
+	};
+	Taken take(Ring &ring)
+	{
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		bool got = ring.submit.next(&h, &bytes);
+		for (int i = 0; i < 5000 && !got; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			got = ring.submit.next(&h, &bytes);
+		}
+		CHECK(got && h.type == RGFX_CMD_COMMAND_BUFFER);
+		RgfxMsgHeader ch = {};
+		std::vector<uint8_t> message;
+		while (control.next(&ch, &message)) {
+			if (ch.type != RGFX_CMD_BUFFER_OVER_HOST_MEMORY)
+				continue;
+			RgfxBufferOverHostMemory over = {};
+			std::memcpy(&over, message.data(), sizeof(over));
+			buffers[over.obj_id] = over.region_offset;
+		}
+		RgfxCommandBuffer head = {};
+		std::memcpy(&head, bytes.data(), sizeof(head));
+		Taken out;
+		out.seqno = h.seqno;
+		out.cb = head.cb_obj_id;
+		for (size_t at = RGFX_COMMAND_BUFFER_OPS_OFFSET; at + sizeof(RgfxOpHeader) <= bytes.size();) {
+			RgfxOpHeader op = {};
+			std::memcpy(&op, bytes.data() + at, sizeof(op));
+			CHECK(op.len >= RGFX_OP_BODY_OFFSET && at + op.len <= bytes.size());
+			const uint8_t *body = bytes.data() + at + RGFX_OP_BODY_OFFSET;
+			if (op.tag == RGFX_OP_SURFACE_ORDER) {
+				CHECK(!out.order);
+				out.order = true;
+				for (size_t i = 0; i < (op.len - RGFX_OP_BODY_OFFSET) / sizeof(RgfxSurfaceOrderWait); i++) {
+					RgfxSurfaceOrderWait w = {};
+					std::memcpy(&w, body + i * sizeof(w), sizeof(w));
+					out.named.push_back({w.queue_obj_id, w.seqno});
+				}
+			} else if (op.tag == RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE) {
+				RgfxBlitOpCopyBufferToTexture c = {};
+				std::memcpy(&c, body, sizeof(c));
+				CHECK(buffers.count(c.source_buffer_obj_id) == 1 && c.source_bytes_per_row == 16);
+				std::memcpy(texels.data(),
+				            mem.data() + buffers[c.source_buffer_obj_id] + c.source_offset,
+				            texels.size());
+			} else if (op.tag == RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER) {
+				RgfxBlitOpCopyTextureToBuffer c = {};
+				std::memcpy(&c, body, sizeof(c));
+				CHECK(buffers.count(c.destination_buffer_obj_id) == 1 &&
+				      c.destination_bytes_per_row == 16);
+				std::memcpy(mem.data() + buffers[c.destination_buffer_obj_id] + c.destination_offset,
+				            texels.data(), texels.size());
+			}
+			at += op.len;
+		}
+		return out;
+	}
+	void complete(Ring &ring, const Taken &t)
+	{
+		RgfxCbComplete done = {};
+		done.header.type = RGFX_EVT_CB_COMPLETE;
+		done.header.size = sizeof(done);
+		done.header.seqno = t.seqno;
+		done.cb_obj_id = t.cb;
+		done.status = RGFX_CB_OK;
+		CHECK(ring.completion.postFromHost(&done, sizeof(done)));
+	}
+	// An empty buffer of the app's queue, committed: what it carries.
+	Taken commit()
+	{
+		[[app.queue commandBuffer] commit];
+		return take(app);
+	}
+	// Whether replaceRegion: of `t` waits for its blit, which the host runs and completes on
+	// another thread: one no call waits for holds the order's op, and one it waits for is
+	// complete as the call returns.
+	bool waits(RgfxTexture *t, const std::vector<uint8_t> &bytes)
+	{
+		std::atomic<bool> completed{false};
+		bool order = false;
+		std::thread host([&] {
+			const Taken blit = take(copy);
+			order = blit.order;
+			completed.store(true);
+			complete(copy, blit);
+		});
+		replace(t, bytes);
+		const bool done = completed.load();
+		host.join();
+		[copy.queue replyReader]->pump();
+		CHECK(done || order);
+		return !order;
+	}
+};
+
+std::vector<uint8_t> uploadBytes(uint8_t from)
+{
+	std::vector<uint8_t> b(4 * 4 * 4);
+	for (size_t i = 0; i < b.size(); i++)
+		b[i] = static_cast<uint8_t>(from + i);
+	return b;
+}
+
+// replaceRegion: of a texture with no CPU copy returns with its blit on the copy queue's ring and
+// the caller's bytes staged. The next buffer of another queue runs after it (it names it in its
+// SURFACE_ORDER, once a queue), a second upload to the same texels runs after the first and each
+// writes its own bytes, and once the uploads are done nothing names them.
+void test_an_upload_is_waited_for_by_the_buffers_after_it()
+{
+	Uploads u;
+	@autoreleasepool {
+		CHECK(!u.commit().order);
+		const std::vector<uint8_t> one = uploadBytes(1), two = uploadBytes(101);
+		std::vector<uint8_t> bytes = one;
+		u.replace(u.texture, bytes);
+		bytes = two;
+		u.replace(u.texture, bytes);
+		std::fill(bytes.begin(), bytes.end(), 0);
+		const Uploads::Taken app = u.commit();
+		CHECK(!u.commit().order);
+		const Uploads::Taken first = u.take(u.copy);
+		CHECK(first.order && first.named.empty() && u.texels == one);
+		const Uploads::Taken second = u.take(u.copy);
+		CHECK(second.order && second.named.empty() && u.texels == two);
+		CHECK(app.order && app.named.size() == 1);
+		CHECK(app.named[0] == std::make_pair([u.copy.queue rgfxObjId], second.seqno));
+		// One more, beside those: named in its turn.
+		u.replace(u.texture, one);
+		const Uploads::Taken next = u.commit();
+		const Uploads::Taken third = u.take(u.copy);
+		CHECK(next.order && next.named.size() == 1 && next.named[0].second == third.seqno);
+		// Done with, an upload is named by none.
+		u.replace(u.texture, two);
+		const Uploads::Taken fourth = u.take(u.copy);
+		for (const Uploads::Taken &t : {first, second, third, fourth})
+			u.complete(u.copy, t);
+		[u.copy.queue replyReader]->pump();
+		CHECK(!u.commit().order);
+	}
+}
+
+// getBytes: after an upload no call waited for reads the upload's bytes: its blit is behind the
+// upload's on the copy queue, and the call waits for it.
+void test_get_bytes_after_an_upload_reads_it()
+{
+	Uploads u;
+	@autoreleasepool {
+		const std::vector<uint8_t> in = uploadBytes(7);
+		u.replace(u.texture, in);
+		std::thread host([&] {
+			for (int i = 0; i < 2; i++)
+				u.complete(u.copy, u.take(u.copy));
+		});
+		std::vector<uint8_t> out(in.size(), 0);
+		[u.texture getBytes:out.data()
+		        bytesPerRow:16
+		         fromRegion:MTLRegionMake2D(0, 0, 4, 4)
+		        mipmapLevel:0];
+		host.join();
+		CHECK(out == in);
+	}
+}
+
+// The uploads a call still waits for: while a posted buffer is held by an event, which the app may
+// signal once the call returned; past the bytes that may be in flight; of a texture other
+// processes read; and on a device whose host orders no queue after another.
+void test_uploads_a_call_waits_for()
+{
+	Uploads u;
+	@autoreleasepool {
+		const std::vector<uint8_t> in = uploadBytes(3);
+		CHECK(!u.waits(u.texture, in));
+		RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&u.ser];
+		id<MTLCommandBuffer> held = [u.app.queue commandBuffer];
+		[held encodeWaitForEvent:event value:1];
+		[held commit];
+		const Uploads::Taken waiter = u.take(u.app);
+		CHECK(u.waits(u.texture, in) && u.texels == in);
+		u.complete(u.app, waiter);
+		[u.app.queue replyReader]->pump();
+		CHECK(!u.waits(u.texture, in));
+
+		CHECK(u.uploads->begin(RgfxTextureUploads::kMostBytes));
+		CHECK(u.waits(u.texture, in));
+		u.uploads->finished(RgfxTextureUploads::kMostBytes);
+		CHECK(!u.waits(u.texture, in));
+
+		CHECK(u.waits(u.made([QueueTestShareableTexture class]), in));
+		[u.device setTextureUploads:nullptr];
+		CHECK(u.waits(u.texture, in));
+	}
+}
+
+} // namespace
+
 void rgfxQueueTests(const char *self)
 {
 	g_self = self;
+	test_an_upload_is_waited_for_by_the_buffers_after_it();
+	test_get_bytes_after_an_upload_reads_it();
+	test_uploads_a_call_waits_for();
 	test_an_apps_locks_hold_nothing_of_the_bundle();
 	test_encoder_keeps_its_buffer_until_it_ends();
 	test_encoder_spi_members();

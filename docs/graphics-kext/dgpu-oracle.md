@@ -257,7 +257,8 @@ Probes: `oracle_storage DEVICE shtex`, `lintex shared|managed`, `argenc shared|m
   the M3. On AMD such a texture behaves like an unsynchronized Managed one: `getBytes:` never
   sees a render clear or blit write (also 200 ms later), and `replaceRegion:` of a corner
   uploads the CPU copy whole over the GPU's write. Intel and the M3 are coherent. Ours: CPU
-  access goes through a staging blit the call waits for (`RgfxTexture.mm`), which is coherent.
+  access goes through a staging blit (`RgfxTexture.mm`), which is coherent: a read waits for it,
+  and the command buffers after a write wait for the write's.
 - **A linear texture over a Shared buffer** is in place on both x86 GPUs: a CPU write to the
   buffer is seen by the next GPU read of the texture, and a render clear of the texture lands
   in the buffer at completion. Over a Managed buffer it follows Managed's rules. That is our
@@ -1129,8 +1130,11 @@ Ours:
   carries each out on its own before the context's next buffer (`decode/managed.rs`), at 85 to
   98 us a texture on the 5080: twice the AMD's, in metal2vulkan's `replace_region`, which submits
   and waits for each upload (read from its code at the 392ce3daf pin).
-- **Shared:** the call is a staging blit the call waits for (`RgfxTexture.mm`, rgfxCopyRegion:),
-  hundreds of times a Mac's. The AMD's Shared texture is an unsynchronized Managed one (Q3).
+- **Shared:** the call is a staging blit (`RgfxTexture.mm`, rgfxUploadRegion:) that every later
+  command buffer waits for on the GPU, not the call (design.md, "Surface order"). The table's 340
+  to 420 us are of the call that waited for its blit, as it still does while an event holds a
+  posted command buffer, past 32 MiB in flight, and for a texture another process may read. The
+  AMD's Shared texture is an unsynchronized Managed one (Q3).
 
 ## Q18: when the CPU sees a signal from the middle of a command buffer
 

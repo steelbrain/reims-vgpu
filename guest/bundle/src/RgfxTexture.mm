@@ -7,10 +7,12 @@
 #import <IOSurface/IOSurfaceRef.h>
 
 #import "RgfxBuffer.h"
+#import "RgfxCommandObjects.h"
 #import "RgfxHeap.h"
 #import "RgfxMetalError.h"
 #import "RgfxMetalPrivate.h"
 #import "RgfxUnsupported.h"
+#import "RgfxUploads.h"
 
 #include <cstring>
 #include <memory>
@@ -20,6 +22,7 @@
 #include "RgfxSerializer.hpp" // RgfxSerializer, RgfxTextureDescriptor (wire)
 #include "../../kext/src/RgfxUserClientABI.hpp" // kRgfxKextFeatureSharedTextures
 #include "RgfxLog.hpp"
+#include "RgfxTextureUploads.hpp"
 
 #import <objc/runtime.h>
 
@@ -291,6 +294,39 @@ id<MTLCommandQueue> rgfxCopyQueue(id<MTLDevice> device)
 }
 
 namespace {
+
+// The process's uploads that no call waits for, where `device` has them (RgfxTextureUploads.hpp).
+std::shared_ptr<RgfxTextureUploads> rgfxTextureUploads(id<MTLDevice> device)
+{
+	if (![(id)device respondsToSelector:@selector(textureUploads)])
+		return nullptr;
+	return [(id<RgfxTextureUploading>)device textureUploads];
+}
+
+// Commits `cb`, a copy on `device`'s copy queue, and waits for it: whether the device made it.
+bool rgfxMakeCopy(id<MTLDevice> device, id<MTLCommandBuffer> cb)
+{
+	if (std::shared_ptr<RgfxTextureUploads> uploads = rgfxTextureUploads(device)) {
+		std::lock_guard<std::mutex> hold(uploads->commits());
+		[cb commit];
+	} else {
+		[cb commit];
+	}
+	[cb waitUntilCompleted];
+	return cb.status == MTLCommandBufferStatusCompleted;
+}
+
+// Copies the rows of `shape` from `src` to `dst`, each side's rows and images its own bytes apart.
+void rgfxCopyRows(const RgfxCopyShape &shape, uint8_t *dst, uint64_t dstRow, uint64_t dstImage,
+                  const uint8_t *src, uint64_t srcRow, uint64_t srcImage)
+{
+	for (uint64_t z = 0; z < shape.images; z++) {
+		for (uint64_t r = 0; r < shape.rows; r++) {
+			std::memcpy(dst + z * dstImage + r * dstRow, src + z * srcImage + r * srcRow,
+			            shape.rowBytes);
+		}
+	}
+}
 
 // --- views ---------------------------------------------------------------------
 
@@ -2535,8 +2571,9 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 // --- the CPU's copies of a texture with no CPU copy of its own ----------------------
 // Private and Memoryless textures give the CPU no access. One made over a buffer is copied in
 // the buffer's bytes, where its rows lie; any other (a Shared texture, or a Managed one with no
-// CPU copy) is copied through a staging buffer of the region's rows, by a blit the call waits
-// for, so the GPU's later work sees what was written and the bytes read are the GPU's.
+// CPU copy) is copied through a staging buffer of the region's rows, by a blit. A read waits for
+// it, so the bytes are the GPU's; a write's is waited for by the command buffers after it
+// (rgfxUploadRegion:), so the GPU's later work sees what was written.
 //
 // The bytes of a texture over a buffer past the buffer's length are copied so too: the host's
 // platform keeps them in a tail of the texture's own, which every GPU path reads and writes
@@ -2654,9 +2691,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 						      destinationOrigin:piece.origin];
 					}
 					[blit endEncoding];
-					[cb commit];
-					[cb waitUntilCompleted];
-					if (cb.status != MTLCommandBufferStatusCompleted)
+					if (!rgfxMakeCopy((id<MTLDevice>)device, cb))
 						return kBlitFailed;
 					if (toBytes) {
 						for (uint64_t r = 0; r < n; r++)
@@ -2682,12 +2717,74 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	return failed == kNone;
 }
 
+// Writes `region` (of shape `shape`) of `level` and `slice` from the caller's `caller`, by a blit
+// on the device's copy queue that the call does not wait for: every later command buffer runs
+// after it, and so do getBytes: and the uploads after it (RgfxTextureUploads.hpp). The bytes are
+// staged before the call returns, in the blit's own command buffer's chunks, or a larger upload's
+// in a buffer it keeps, which go back as it completes. NO, with nothing written, where the call is
+// to wait: a texture whose memory something else than this device's command buffers reads, an
+// IOSurface, a shared texture's or a buffer's; where RgfxTextureUploads lets no more go; and where
+// no memory is had.
+- (BOOL)rgfxUploadRegion:(MTLRegion)region
+             mipmapLevel:(NSUInteger)level
+                   slice:(NSUInteger)slice
+                   shape:(RgfxCopyShape)shape
+                   bytes:(const uint8_t *)caller
+             bytesPerRow:(uint64_t)bytesPerRow
+              imageBytes:(uint64_t)imageBytes
+{
+	id<MTLDevice> device = self.device;
+	std::shared_ptr<RgfxTextureUploads> uploads = rgfxTextureUploads(device);
+	if (uploads == nullptr || _buffer != nil || self.iosurface != nullptr || self.isShareable)
+		return NO;
+	const uint64_t stageImage = shape.rowBytes * shape.rows;
+	const uint64_t bytes = stageImage * shape.images;
+	if (!uploads->begin(bytes))
+		return NO;
+	RgfxCmdBuffer *cb = (RgfxCmdBuffer *)[rgfxCopyQueue(device) commandBuffer];
+	id<MTLBuffer> stage = nil;
+	uint64_t at = 0;
+	uint8_t *staged = nullptr;
+	if (bytes <= RgfxUploadArena::kUploadChunkSize) {
+		staged = [cb rgfxStageUpload:bytes buffer:&stage offset:&at];
+	} else {
+		stage = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+		staged = static_cast<uint8_t *>(RgfxBufferContents(stage));
+	}
+	id<MTLBlitCommandEncoder> blit = staged != nullptr ? [cb blitCommandEncoder] : nil;
+	if (blit == nil) {
+		uploads->finished(bytes);
+		return NO;
+	}
+	rgfxCopyRows(shape, staged, shape.rowBytes, stageImage, caller, bytesPerRow, imageBytes);
+	[blit copyFromBuffer:stage
+	           sourceOffset:at
+	      sourceBytesPerRow:shape.rowBytes
+	    sourceBytesPerImage:stageImage
+	             sourceSize:region.size
+	              toTexture:self
+	       destinationSlice:slice
+	       destinationLevel:level
+	      destinationOrigin:region.origin];
+	[blit endEncoding];
+	[cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+		uploads->finished(bytes);
+		if (done.status != MTLCommandBufferStatusCompleted) {
+			static std::atomic<bool> logged{false};
+			rgfxNoteCopyRefused(logged, @"the device failed an upload's blit", self);
+		}
+	}];
+	[cb rgfxCommitUpload:*uploads];
+	return YES;
+}
+
 // Copies `region` (of shape `shape`) of `level` and `slice` between the texture and the
 // caller's `caller`, rows `bytesPerRow` apart and images `imageBytes` apart, through a staging
 // buffer of the region's rows, packed, by a blit on the device's copy queue that the call waits
 // for: out of the texture when `toBytes`, else into it. Where the Shared pool refuses the staging
-// buffer, through the device's reserve in slices (rgfxCopyRegionInSlices:). NO where no command
-// buffer is made or the device fails the blit, each logged once, having copied nothing out.
+// buffer, through the device's reserve in slices (rgfxCopyRegionInSlices:). An upload goes with no
+// wait where it can (rgfxUploadRegion:). NO where no command buffer is made or the device fails the
+// blit, each logged once, having copied nothing out.
 - (BOOL)rgfxCopyRegionByBlit:(MTLRegion)region
                  mipmapLevel:(NSUInteger)level
                        slice:(NSUInteger)slice
@@ -2697,15 +2794,14 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
                   imageBytes:(uint64_t)imageBytes
                      toBytes:(BOOL)toBytes
 {
-	auto copyRows = [&](uint8_t *dst, uint64_t dstRow, uint64_t dstImage, const uint8_t *src,
-	                    uint64_t srcRow, uint64_t srcImage) {
-		for (uint64_t z = 0; z < shape.images; z++) {
-			for (uint64_t r = 0; r < shape.rows; r++) {
-				std::memcpy(dst + z * dstImage + r * dstRow, src + z * srcImage + r * srcRow,
-				            shape.rowBytes);
-			}
-		}
-	};
+	if (!toBytes && [self rgfxUploadRegion:region
+	                           mipmapLevel:level
+	                                 slice:slice
+	                                 shape:shape
+	                                 bytes:caller
+	                           bytesPerRow:bytesPerRow
+	                            imageBytes:imageBytes])
+		return YES;
 	id<MTLDevice> device = self.device;
 	id<MTLCommandQueue> queue = rgfxCopyQueue(device);
 	uint64_t stageImage = shape.rowBytes * shape.rows;
@@ -2750,7 +2846,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		      destinationBytesPerRow:shape.rowBytes
 		    destinationBytesPerImage:stageImage];
 	} else {
-		copyRows(staged, shape.rowBytes, stageImage, caller, bytesPerRow, imageBytes);
+		rgfxCopyRows(shape, staged, shape.rowBytes, stageImage, caller, bytesPerRow, imageBytes);
 		[blit copyFromBuffer:stage
 		           sourceOffset:0
 		      sourceBytesPerRow:shape.rowBytes
@@ -2762,15 +2858,13 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		      destinationOrigin:region.origin];
 	}
 	[blit endEncoding];
-	[cb commit];
-	[cb waitUntilCompleted];
-	if (cb.status != MTLCommandBufferStatusCompleted) {
+	if (!rgfxMakeCopy(device, cb)) {
 		static std::atomic<bool> logged{false};
 		rgfxNoteCopyRefused(logged, @"the device failed a CPU copy's blit", self);
 		return NO;
 	}
 	if (toBytes) {
-		copyRows(caller, bytesPerRow, imageBytes, staged, shape.rowBytes, stageImage);
+		rgfxCopyRows(shape, caller, bytesPerRow, imageBytes, staged, shape.rowBytes, stageImage);
 	}
 	return YES;
 }

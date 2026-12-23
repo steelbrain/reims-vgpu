@@ -202,6 +202,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// each other queue in `order` put on its ring since, and the queue's slot goes as it does.
 /// Once, before its first commit.
 - (void)rgfxJoinCommitOrder:(std::shared_ptr<class RgfxCommitOrder>)order;
+
+/// The queue's buffers run after the process's texture uploads in `uploads`, null for none
+/// (RgfxTextureUploads.hpp). Once, before its first commit.
+- (void)rgfxSetTextureUploads:(std::shared_ptr<class RgfxTextureUploads>)uploads;
 #endif
 
 @end
@@ -237,6 +241,19 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithObjId:(uint64_t)objId
                        device:(nullable id<MTLDevice>)device
                    serializer:(nullable RgfxSerializer *)serializer NS_UNAVAILABLE;
+
+#ifdef __cplusplus
+/// Room for `length` bytes in the buffer's own upload chunks, which go back as it completes: the
+/// bytes to write, with the buffer and the offset they lie at. Null where no chunk is had, and
+/// the buffer is then of no more use.
+- (nullable uint8_t *)rgfxStageUpload:(uint64_t)length
+                               buffer:(id<MTLBuffer> _Nullable __strong *_Nonnull)buffer
+                               offset:(uint64_t *_Nonnull)offset;
+
+/// Commits the buffer as an upload into a texture that no call waits for, counted in `uploads`:
+/// its op stream has it signal its end, and the buffers posted from here on name it.
+- (void)rgfxCommitUpload:(class RgfxTextureUploads &)uploads;
+#endif
 
 /// The error options the buffer's descriptor asked for (errorOptions answers them).
 - (void)rgfxSetErrorOptions:(MTLCommandBufferErrorOption)options;

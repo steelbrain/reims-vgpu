@@ -141,6 +141,8 @@ constexpr uint32_t kQueueCompleteDataSize = 32768;
 	// their rings, the queue takes part in the process's commit order (RgfxCommitOrder.hpp): the
 	// device made one where its word holds RGFX_FEATURE_COMMIT_ORDER.
 	[queue rgfxJoinCommitOrder:[self commitOrder]];
+	// Its buffers run after the uploads into textures that no call waited for.
+	[queue rgfxSetTextureUploads:[self textureUploads]];
 	// The process's completion thread takes the ring's completions from now on, whether or
 	// not anything waits for them.
 	if (RgfxCompletionThread *completions = [self completionThread])

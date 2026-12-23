@@ -7364,7 +7364,7 @@ lies in the region.
     ("Which textures lie in place", below). A texture of any other shape (more
     levels, a cube, a 3D texture, a block-compressed format) is two copies, as
     below: no texture over a buffer has its shape, and without the CPU copy an
-    upload would be a staging blit the call waits for, hundreds of times a
+    upload would be a staging blit of its own command buffer, many times a
     Managed one's (dgpu-oracle.md Q17). The guest's `getBytes:` of it reads its
     GPU copy, copied on the device: on a GPU that shares the CPU's memory
     Metal's CPU reads of a Managed texture see the GPU's writes with no
@@ -7456,7 +7456,7 @@ lies in the region.
   `getBytes:` of a two-copy texture on shared memory, above. A format the
   layout has no block for (PVRTC) keeps no CPU copy: the texture is the
   platform's alone, one copy on any GPU, and the CPU reaches it through the
-  staging blit a Shared texture's calls wait for, which sees the GPU's writes
+  staging blits of a Shared texture's calls, which see the GPU's writes
   with no synchronize, as the Intel 630's and the M3's Managed textures do
   (dgpu-oracle.md Q2). A depth or stencil texture in Managed storage ends the
   process first, as on both x86 oracles; an Apple GPU's rules make it, and
@@ -8329,6 +8329,19 @@ committed in. The bundle names the order instead, as it posts each buffer:
   context's close, signals the last value a buffer waits for of it. A buffer
   the host has taken that holds no `SURFACE_ORDER` signals where another
   queue's buffer waits past what the queue has signalled.
+- An upload into a texture that no call waits for is named in the same op. The
+  `replaceRegion:` of a texture with no CPU copy (a Shared texture's) is a blit
+  on a queue the bundle keeps for such copies, and Metal's is a CPU write: every
+  command buffer committed after it sees the bytes, whatever the texture's hazard
+  tracking. So the blit's buffer holds the op, naming nothing, and each queue's
+  first buffer posted while the upload is in flight names it, with its surfaces'
+  buffers or alone. The commit order does not do that, as the host's platform may
+  hold a queue's buffer for room while another queue's goes on. A `getBytes:`,
+  and a later upload, are on the same queue, behind it. The call waits for its
+  blit where an app could learn it returned, or its bytes be read, by another
+  way: while a posted buffer of the process is held by an event, and for a
+  texture over an IOSurface or a buffer, or one other processes open; and past
+  32 MiB of uploads in flight (`RgfxTextureUploads.hpp`).
 - A queue is known to the order from its create's answer on: the device tells
   the host of it before it answers, so a buffer of another queue that names one
   of its buffers waits for it though the host has yet to make the queue's handle.

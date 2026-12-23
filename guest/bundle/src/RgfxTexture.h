@@ -342,6 +342,16 @@ void rgfxEndAtUnalignableLinearFormat(MTLPixelFormat format, id<MTLDevice> _Null
 /// and kept with the device; nil for a nil device.
 id<MTLCommandQueue> _Nullable rgfxCopyQueue(id<MTLDevice> _Nullable device);
 
+#ifdef __cplusplus
+#include <memory>
+
+/// A device whose texture uploads need not be waited for: textureUploads, null where its host
+/// orders no queue's buffers after another's (RgfxTextureUploads.hpp).
+@protocol RgfxTextureUploading <NSObject>
+- (std::shared_ptr<class RgfxTextureUploads>)textureUploads;
+@end
+#endif
+
 /// A device that holds a reserve for the CPU's copies into and out of its textures whose staging
 /// buffer was refused (RgfxCopyReserve, RgfxUploads.h): RgfxMetalDevice.
 @protocol RgfxCopyReserving <NSObject>

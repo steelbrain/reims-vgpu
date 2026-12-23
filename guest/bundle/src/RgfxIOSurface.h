@@ -322,9 +322,14 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
 /// only reads, whose readers it raises once posted (rgfxIOSurfaceNoteRead); empty without the
 /// order. `named` is set to the buffers the op names, which its naming of its accesses takes
 /// (rgfxIOSurfaceNoteCommitted, rgfxIOSurfaceNoteRead); empty without the order.
+///
+/// Where `upload` is given, the stream holds the op whether or not the buffer uses a surface, and
+/// the op names it too: the texture upload the buffer runs after (RgfxTextureUploads.hpp), or, at
+/// a seqno of 0, none, for the upload's own buffer, whose op has it signal its end.
 std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameOrder(
     RgfxEncoder *_Nonnull enc, const std::vector<std::shared_ptr<void>> &writes,
     const std::vector<std::shared_ptr<void>> &uses, uint64_t queueObjId,
+    const RgfxSurfaceOrderWait *_Nullable upload,
     std::vector<RgfxSurfaceOrderWait> *_Nonnull named);
 
 /// Whether the process names its command buffers' order over IOSurfaces: where the device's

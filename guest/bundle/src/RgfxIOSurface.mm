@@ -2277,17 +2277,20 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
 std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameOrder(
     RgfxEncoder *enc, const std::vector<std::shared_ptr<void>> &writes,
     const std::vector<std::shared_ptr<void>> &uses, uint64_t queueObjId,
-    std::vector<RgfxSurfaceOrderWait> *named)
+    const RgfxSurfaceOrderWait *upload, std::vector<RgfxSurfaceOrderWait> *named)
 {
 	std::vector<std::shared_ptr<void>> reads;
 	named->clear();
-	if (!gSurfaceOrder.load(std::memory_order_relaxed) || (uses.empty() && writes.empty()))
+	if (!gSurfaceOrder.load(std::memory_order_relaxed) ||
+	    (uses.empty() && writes.empty() && upload == nullptr))
 		return reads;
 	// The buffers of other queues it runs after, as the surfaces' blocks name them now: of each
 	// surface it writes, the writers and the readers; of each it only reads, the writers. Each
 	// was posted before its slot named it, so before this post.
 	std::vector<RgfxSurfaceShadow *> seen;
 	std::vector<RgfxSurfaceOrderWait> waits;
+	if (upload != nullptr && upload->seqno != 0)
+		waits.push_back(*upload);
 	for (const auto &w : writes) {
 		auto *s = static_cast<RgfxSurfaceShadow *>(w.get());
 		if (std::find(seen.begin(), seen.end(), s) != seen.end())
