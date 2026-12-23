@@ -1216,7 +1216,7 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform};
     use zerocopy::IntoBytes;
 
-    use super::super::ObjHandle;
+    use super::super::{ObjHandle, body_of};
     use super::*;
 
     /// The op decode's fault policy, as the walk passes it.
@@ -1387,57 +1387,49 @@ mod tests {
         let entries: Vec<(u16, Vec<u8>, &str)> = vec![
             (
                 RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES,
-                RgfxOpDrawPrimitivesInstances {
+                body_of(&RgfxOpDrawPrimitivesInstances {
                     primitive_type: 3,
                     vertex_start: 0,
                     vertex_count: 3,
                     instance_count: 2,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawPrimitives:vertexStart:vertexCount:instanceCount:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE,
-                RgfxOpDrawPrimitivesBase {
+                body_of(&RgfxOpDrawPrimitivesBase {
                     primitive_type: 3,
                     vertex_start: 0,
                     vertex_count: 3,
                     instance_count: 2,
                     base_instance: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_PRIMITIVES_INDIRECT,
-                RgfxOpDrawPrimitivesIndirect {
+                body_of(&RgfxOpDrawPrimitivesIndirect {
                     primitive_type: 3,
                     indirect_buffer_obj_id: BUF_INDIRECT,
                     indirect_buffer_offset: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawPrimitives:indirectBuffer:indirectBufferOffset:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
-                RgfxOpDrawIndexedPrimitivesInstances {
+                body_of(&RgfxOpDrawIndexedPrimitivesInstances {
                     primitive_type: 3,
                     index_count: 6,
                     index_type: 1,
                     index_buffer_obj_id: BUF_INDEX,
                     index_buffer_offset: 0,
                     instance_count: 2,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
-                RgfxOpDrawIndexedPrimitivesBase {
+                body_of(&RgfxOpDrawIndexedPrimitivesBase {
                     primitive_type: 3,
                     index_count: 6,
                     index_type: 1,
@@ -1446,28 +1438,24 @@ mod tests {
                     instance_count: 2,
                     base_vertex: -3,
                     base_instance: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT,
-                RgfxOpDrawIndexedPrimitivesIndirect {
+                body_of(&RgfxOpDrawIndexedPrimitivesIndirect {
                     primitive_type: 3,
                     index_type: 1,
                     index_buffer_obj_id: BUF_INDEX,
                     index_buffer_offset: 0,
                     indirect_buffer_obj_id: BUF_INDIRECT,
                     indirect_buffer_offset: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_PATCHES,
-                RgfxOpDrawPatches {
+                body_of(&RgfxOpDrawPatches {
                     number_of_patch_control_points: 3,
                     patch_start: 0,
                     patch_count: 1,
@@ -1475,27 +1463,23 @@ mod tests {
                     patch_index_buffer_offset: 0,
                     instance_count: 1,
                     base_instance: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:instanceCount:baseInstance:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_PATCHES_INDIRECT,
-                RgfxOpDrawPatchesIndirect {
+                body_of(&RgfxOpDrawPatchesIndirect {
                     number_of_patch_control_points: 3,
                     patch_index_buffer_obj_id: BUF_AUX,
                     patch_index_buffer_offset: 0,
                     indirect_buffer_obj_id: BUF_INDIRECT,
                     indirect_buffer_offset: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawPatches:patchIndexBuffer:patchIndexBufferOffset:indirectBuffer:indirectBufferOffset:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_INDEXED_PATCHES,
-                RgfxOpDrawIndexedPatches {
+                body_of(&RgfxOpDrawIndexedPatches {
                     number_of_patch_control_points: 3,
                     patch_start: 0,
                     patch_count: 1,
@@ -1505,14 +1489,12 @@ mod tests {
                     control_point_index_buffer_offset: 0,
                     instance_count: 1,
                     base_instance: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawIndexedPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:instanceCount:baseInstance:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_INDEXED_PATCHES_INDIRECT,
-                RgfxOpDrawIndexedPatchesIndirect {
+                body_of(&RgfxOpDrawIndexedPatchesIndirect {
                     number_of_patch_control_points: 3,
                     patch_index_buffer_obj_id: 0,
                     patch_index_buffer_offset: 0,
@@ -1520,73 +1502,59 @@ mod tests {
                     control_point_index_buffer_offset: 0,
                     indirect_buffer_obj_id: BUF_INDIRECT,
                     indirect_buffer_offset: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:",
             ),
             (
                 RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE,
-                RgfxOpDispatchThreadsPerTile {
+                body_of(&RgfxOpDispatchThreadsPerTile {
                     width: 16,
                     height: 16,
                     depth: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "dispatchThreadsPerTile:",
             ),
             (
                 RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
-                RgfxOpExecuteCommandsInBuffer {
+                body_of(&RgfxOpExecuteCommandsInBuffer {
                     indirect_command_buffer_obj_id: ICB,
                     range_location: 0,
                     range_length: 2,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "executeCommandsInBuffer:withRange:",
             ),
             (
                 RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
-                RgfxOpExecuteCommandsIndirect {
+                body_of(&RgfxOpExecuteCommandsIndirect {
                     indirect_command_buffer_obj_id: ICB,
                     indirect_range_buffer_obj_id: BUF_AUX,
                     indirect_buffer_offset: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:",
             ),
             (
                 RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE,
-                RgfxOpMemoryBarrierWithScope {
+                body_of(&RgfxOpMemoryBarrierWithScope {
                     scope: 1,
                     after: 2,
                     before: 4,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "memoryBarrierWithScope:afterStages:beforeStages:",
             ),
             (
                 RGFX_OP_RENDER_UPDATE_FENCE,
-                RgfxOpUpdateFence {
+                body_of(&RgfxOpUpdateFence {
                     fence_obj_id: FENCE,
                     stages: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "updateFence:afterStages:",
             ),
             (
                 RGFX_OP_RENDER_WAIT_FOR_FENCE,
-                RgfxOpWaitForFence {
+                body_of(&RgfxOpWaitForFence {
                     fence_obj_id: FENCE,
                     stages: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "waitForFence:beforeStages:",
             ),
             (
@@ -1596,18 +1564,14 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_FRONT_FACING_WINDING,
-                RgfxOpSetFrontFacingWinding {
+                body_of(&RgfxOpSetFrontFacingWinding {
                     front_facing_winding: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setFrontFacingWinding:",
             ),
             (
                 RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE,
-                RgfxOpSetTriangleFillMode { fill_mode: 1 }
-                    .as_bytes()
-                    .to_vec(),
+                body_of(&RgfxOpSetTriangleFillMode { fill_mode: 1 }),
                 "setTriangleFillMode:",
             ),
             (
@@ -1622,170 +1586,136 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION,
-                RgfxOpSetDepthStoreAction { store_action: 1 }
-                    .as_bytes()
-                    .to_vec(),
+                body_of(&RgfxOpSetDepthStoreAction { store_action: 1 }),
                 "setDepthStoreAction:",
             ),
             (
                 RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION,
-                RgfxOpSetStencilStoreAction { store_action: 1 }
-                    .as_bytes()
-                    .to_vec(),
+                body_of(&RgfxOpSetStencilStoreAction { store_action: 1 }),
                 "setStencilStoreAction:",
             ),
             (
                 RGFX_OP_RENDER_SET_COLOR_STORE_ACTION,
-                RgfxOpSetColorStoreAction {
+                body_of(&RgfxOpSetColorStoreAction {
                     store_action: 1,
                     color_attachment_index: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setColorStoreAction:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
-                RgfxOpSetVisibilityResultMode { mode: 1, offset: 8 }
-                    .as_bytes()
-                    .to_vec(),
+                body_of(&RgfxOpSetVisibilityResultMode { mode: 1, offset: 8 }),
                 "setVisibilityResultMode:offset:",
             ),
             (
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
-                RgfxOpSetVertexBufferOffset {
+                body_of(&RgfxOpSetVertexBufferOffset {
                     offset: 32,
                     index: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setVertexBufferOffset:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET,
-                RgfxOpSetFragmentBufferOffset {
+                body_of(&RgfxOpSetFragmentBufferOffset {
                     offset: 32,
                     index: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setFragmentBufferOffset:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET,
-                RgfxOpSetTileBufferOffset {
+                body_of(&RgfxOpSetTileBufferOffset {
                     offset: 32,
                     index: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setTileBufferOffset:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE,
-                RgfxOpSetVertexBufferOffsetAttributeStride {
+                body_of(&RgfxOpSetVertexBufferOffsetAttributeStride {
                     offset: 32,
                     stride: 16,
                     index: 1,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setVertexBufferOffset:attributeStride:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH,
-                RgfxOpSetThreadgroupMemoryLength {
+                body_of(&RgfxOpSetThreadgroupMemoryLength {
                     length: 256,
                     offset: 0,
                     index: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setThreadgroupMemoryLength:offset:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_LINE_WIDTH,
-                RgfxOpSetLineWidth {
+                body_of(&RgfxOpSetLineWidth {
                     line_width_bits: 2.0f32.to_bits(),
                     reserved_04: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setLineWidth:",
             ),
             (
                 RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE,
-                RgfxOpSetTessellationFactorScale {
+                body_of(&RgfxOpSetTessellationFactorScale {
                     scale_bits: 1.5f32.to_bits(),
                     reserved_04: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setTessellationFactorScale:",
             ),
             (
                 RGFX_OP_RENDER_SET_BLEND_COLOR_RED,
-                RgfxOpSetBlendColorRed {
+                body_of(&RgfxOpSetBlendColorRed {
                     red_bits: 1.0f32.to_bits(),
                     green_bits: 0.0f32.to_bits(),
                     blue_bits: 0.0f32.to_bits(),
                     alpha_bits: 1.0f32.to_bits(),
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setBlendColorRed:green:blue:alpha:",
             ),
             (
                 RGFX_OP_RENDER_SET_DEPTH_BIAS,
-                RgfxOpSetDepthBias {
+                body_of(&RgfxOpSetDepthBias {
                     depth_bias_bits: 0.1f32.to_bits(),
                     slope_scale_bits: 1.0f32.to_bits(),
                     clamp_bits: 0.0f32.to_bits(),
                     reserved_0c: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setDepthBias:slopeScale:clamp:",
             ),
             (
                 RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED,
-                RgfxOpSetPrimitiveRestartEnabled {
+                body_of(&RgfxOpSetPrimitiveRestartEnabled {
                     index: 0xffff,
                     enabled: 1,
                     reserved_0c: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setPrimitiveRestartEnabled:index:",
             ),
             (
                 RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE,
-                RgfxOpSetStencilFrontReferenceValue {
+                body_of(&RgfxOpSetStencilFrontReferenceValue {
                     front_reference_value: 1,
                     back_reference_value: 2,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setStencilFrontReferenceValue:backReferenceValue:",
             ),
             (
                 RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE,
-                RgfxOpSetDepthStencilState {
+                body_of(&RgfxOpSetDepthStencilState {
                     depth_stencil_state_obj_id: DEPTH_STENCIL,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setDepthStencilState:",
             ),
             (
                 RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER,
-                RgfxOpSetTessellationFactorBuffer {
+                body_of(&RgfxOpSetTessellationFactorBuffer {
                     buffer_obj_id: BUF_AUX,
                     offset: 0,
                     instance_stride: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setTessellationFactorBuffer:offset:instanceStride:",
             ),
             (
@@ -2083,22 +2013,18 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET,
-                RgfxOpSetObjectBufferOffset {
+                body_of(&RgfxOpSetObjectBufferOffset {
                     offset: 32,
                     index: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setObjectBufferOffset:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET,
-                RgfxOpSetMeshBufferOffset {
+                body_of(&RgfxOpSetMeshBufferOffset {
                     offset: 48,
                     index: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setMeshBufferOffset:atIndex:",
             ),
             (
@@ -2173,46 +2099,38 @@ mod tests {
             ),
             (
                 RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH,
-                RgfxOpSetObjectThreadgroupMemoryLength {
+                body_of(&RgfxOpSetObjectThreadgroupMemoryLength {
                     length: 256,
                     index: 0,
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "setObjectThreadgroupMemoryLength:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS,
-                RgfxOpDrawMeshThreadgroups {
+                body_of(&RgfxOpDrawMeshThreadgroups {
                     threadgroups_per_grid: [4, 1, 1],
                     threads_per_object_threadgroup: [32, 1, 1],
                     threads_per_mesh_threadgroup: [64, 1, 1],
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_MESH_THREADS,
-                RgfxOpDrawMeshThreads {
+                body_of(&RgfxOpDrawMeshThreads {
                     threads_per_grid: [128, 1, 1],
                     threads_per_object_threadgroup: [32, 1, 1],
                     threads_per_mesh_threadgroup: [64, 1, 1],
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
             ),
             (
                 RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT,
-                RgfxOpDrawMeshThreadgroupsIndirect {
+                body_of(&RgfxOpDrawMeshThreadgroupsIndirect {
                     indirect_buffer_obj_id: BUF_INDIRECT,
                     indirect_buffer_offset: 0,
                     threads_per_object_threadgroup: [32, 1, 1],
                     threads_per_mesh_threadgroup: [64, 1, 1],
-                }
-                .as_bytes()
-                .to_vec(),
+                }),
                 "drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
             ),
         ];

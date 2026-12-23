@@ -2008,6 +2008,13 @@ impl<P: Platform> Recent<P> {
 #[cfg(test)]
 pub(crate) type WalkHook = Arc<dyn Fn(usize) + Send + Sync>;
 
+/// `message`'s bytes: a message's, or an op's body as the op walk hands it to the decoder (the
+/// bytes after its header).
+#[cfg(test)]
+fn body_of<T: IntoBytes + Immutable>(message: &T) -> Vec<u8> {
+    message.as_bytes().to_vec()
+}
+
 impl<P: Platform> GraphicsDecoder<P> {
     /// The decoder's tables, held weakly, for the walk at its device's loss
     /// (`super::fault_walk`).

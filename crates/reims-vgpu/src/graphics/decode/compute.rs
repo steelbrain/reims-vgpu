@@ -525,6 +525,7 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::calllog::Arg;
     use zerocopy::IntoBytes;
 
+    use super::super::body_of;
     use super::super::op_body::ON_STACK;
     use super::*;
 
@@ -726,12 +727,10 @@ mod tests {
     #[test]
     fn set_buffers_decodes_its_tail() {
         let (p, dec, enc) = setup();
-        let mut msg = RgfxOpBindRange {
+        let mut msg = body_of(&RgfxOpBindRange {
             location: 3,
             length: 3,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         for (buffer_obj_id, offset) in [(2u64, 0u64), (0, 0), (3, 512)] {
             msg.extend_from_slice(
                 RgfxComputeBufferBinding {
@@ -763,12 +762,10 @@ mod tests {
     fn a_long_set_buffers_sends_every_binding() {
         let (p, dec, enc) = setup();
         let n = ON_STACK as u64 + 3;
-        let mut msg = RgfxOpBindRange {
+        let mut msg = body_of(&RgfxOpBindRange {
             location: 1,
             length: n,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         for i in 0..n {
             msg.extend_from_slice(
                 RgfxComputeBufferBinding {
@@ -800,12 +797,10 @@ mod tests {
     #[test]
     fn sampler_lod_clamps_decode() {
         let (p, dec, enc) = setup();
-        let mut msg = RgfxOpBindRange {
+        let mut msg = body_of(&RgfxOpBindRange {
             location: 0,
             length: 1,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         msg.extend_from_slice(
             RgfxComputeSamplerLodBinding {
                 sampler_obj_id: 0, // nil sampler
@@ -840,9 +835,7 @@ mod tests {
     #[test]
     fn use_resources_decodes_mixed_kinds() {
         let (p, dec, enc) = setup();
-        let mut msg = RgfxComputeOpUseResources { count: 3, usage: 1 }
-            .as_bytes()
-            .to_vec();
+        let mut msg = body_of(&RgfxComputeOpUseResources { count: 3, usage: 1 });
         for (kind, obj_id) in [
             (RGFX_RESOURCE_KIND_BUFFER, 2u64),
             (RGFX_RESOURCE_KIND_NONE, 0),
@@ -925,12 +918,10 @@ mod tests {
     fn a_short_tail_faults() {
         let (_p, dec, enc) = setup();
         // Claims three bindings but carries none.
-        let msg = RgfxOpBindRange {
+        let msg = body_of(&RgfxOpBindRange {
             location: 0,
             length: 3,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         let r = decode_op(
             RGFX_OP_COMPUTE_SET_BUFFERS,
             &msg,
@@ -977,9 +968,7 @@ mod tests {
     #[test]
     fn an_unknown_resource_kind_faults() {
         let (_p, dec, enc) = setup();
-        let mut msg = RgfxComputeOpUseResources { count: 1, usage: 0 }
-            .as_bytes()
-            .to_vec();
+        let mut msg = body_of(&RgfxComputeOpUseResources { count: 1, usage: 0 });
         msg.extend_from_slice(
             RgfxComputeResourceRef {
                 kind: 99,
@@ -1088,9 +1077,7 @@ mod tests {
             });
             (more, ids)
         };
-        let mut uses = RgfxComputeOpUseResources { count: 3, usage: 1 }
-            .as_bytes()
-            .to_vec();
+        let mut uses = body_of(&RgfxComputeOpUseResources { count: 3, usage: 1 });
         for (kind, obj_id) in [
             (RGFX_RESOURCE_KIND_BUFFER, 21),
             (RGFX_RESOURCE_KIND_NONE, 99),
@@ -1107,12 +1094,10 @@ mod tests {
             read(RGFX_OP_COMPUTE_USE_RESOURCES, &uses),
             (Some(true), vec![21, 22])
         );
-        let mut binds = RgfxOpBindRange {
+        let mut binds = body_of(&RgfxOpBindRange {
             location: 0,
             length: 3,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         for buffer_obj_id in [11, 0, 12] {
             let b = RgfxComputeBufferBinding {
                 buffer_obj_id,

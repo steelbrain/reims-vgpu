@@ -376,7 +376,7 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::impls::icb::made_desc;
     use zerocopy::IntoBytes;
 
-    use super::super::ObjHandle;
+    use super::super::{ObjHandle, body_of};
     use super::*;
 
     /// A fresh decoder with two buffers (ids 2, 3), two textures (ids 4, 5), a fence
@@ -451,12 +451,6 @@ mod tests {
         let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
         let enc = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
         (p, dec, enc)
-    }
-
-    /// One op body, as the op walk hands it to the decoder (the bytes after the
-    /// header).
-    fn body_of<T: IntoBytes + zerocopy::Immutable>(m: &T) -> Vec<u8> {
-        m.as_bytes().to_vec()
     }
 
     /// The fake id of the buffer, texture, fence or ICB the decoder holds under a

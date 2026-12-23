@@ -5554,7 +5554,8 @@ mod tests {
 
     use super::super::split::SPLIT_AFTER;
     use super::super::{
-        Decoded, GraphicsVideo, GraphicsVideoSession, Landed, VideoDecode, VideoPlane, no_raise,
+        Decoded, GraphicsVideo, GraphicsVideoSession, Landed, VideoDecode, VideoPlane, body_of,
+        no_raise,
     };
     use super::*;
     use crate::platform::counted;
@@ -5562,13 +5563,11 @@ mod tests {
 
     /// One op: its header then its body, `len` the whole op.
     fn op(tag: u16, body: &[u8]) -> Vec<u8> {
-        let mut v = RgfxOpHeader {
+        let mut v = body_of(&RgfxOpHeader {
             tag,
             flags: 0,
             len: (8 + body.len()) as u32,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         v.extend_from_slice(body);
         v
     }
@@ -6789,7 +6788,7 @@ mod tests {
         }
 
         let sets = [0u8, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68];
-        let mut decode = RgfxVideoOpDecodeH264 {
+        let mut decode = body_of(&RgfxVideoOpDecodeH264 {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 16,
             bitstream_size: 100,
@@ -6797,9 +6796,7 @@ mod tests {
             chroma_texture_obj_id: 8,
             parameter_sets_size: sets.len() as u32,
             output_rows: 16,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         decode.extend_from_slice(&sets);
         decode.resize(decode.len().next_multiple_of(8), 0);
         let pass = RgfxOpVideoPass { session_obj_id: 40 };
@@ -6933,7 +6930,7 @@ mod tests {
             assert_eq!(dec.decode(&device, hevc.as_bytes()).unwrap(), Ok(()));
             let mut decode = |seqno, sets: &[u8], chroma_texture_obj_id| {
                 // An HEVC decode's body is laid out as an H.264 one's.
-                let mut body = RgfxVideoOpDecodeH264 {
+                let mut body = body_of(&RgfxVideoOpDecodeH264 {
                     bitstream_buffer_obj_id: 2,
                     bitstream_offset: 16,
                     bitstream_size: 100,
@@ -6941,9 +6938,7 @@ mod tests {
                     chroma_texture_obj_id,
                     parameter_sets_size: sets.len() as u32,
                     output_rows: 16,
-                }
-                .as_bytes()
-                .to_vec();
+                });
                 body.extend_from_slice(sets);
                 body.resize(body.len().next_multiple_of(8), 0);
                 let pass = RgfxOpVideoPass { session_obj_id };
@@ -7645,7 +7640,7 @@ mod tests {
         let sets = [
             0u8, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x42, 1, 0, 0, 0, 1, 0x44, 1,
         ];
-        let mut hevc = RgfxVideoOpDecodeH265 {
+        let mut hevc = body_of(&RgfxVideoOpDecodeH265 {
             bitstream_buffer_obj_id: 2,
             bitstream_offset: 0,
             bitstream_size: 64,
@@ -7653,9 +7648,7 @@ mod tests {
             chroma_texture_obj_id: 8,
             parameter_sets_size: sets.len() as u32,
             ..RgfxVideoOpDecodeH265::default()
-        }
-        .as_bytes()
-        .to_vec();
+        });
         hevc.extend_from_slice(&sets);
         hevc.resize(hevc.len().next_multiple_of(8), 0);
         let h264 = RgfxVideoOpDecodeH264 {
@@ -11831,15 +11824,13 @@ mod tests {
             name: 7,
         };
         assert_eq!(dec.name_shared_texture(named.as_bytes()).1, RGFX_STATUS_OK);
-        let mut pass = RgfxRenderPassDesc {
+        let mut pass = body_of(&RgfxRenderPassDesc {
             color_count: 1,
             flags: RGFX_PASS_FLAG_RT_SIZE,
             render_target_width: W as u32,
             render_target_height: H as u32,
             ..RgfxRenderPassDesc::default()
-        }
-        .as_bytes()
-        .to_vec();
+        });
         // BGRA8 bytes 11 22 33 ff: red 0x33, green 0x22, blue 0x11, alpha 1.
         let color = [0x33, 0x22, 0x11, 0xff].map(|c: u32| (f64::from(c) / 255.0).to_bits());
         pass.extend_from_slice(
@@ -12049,23 +12040,19 @@ mod tests {
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
             RgfxComputePassDesc::default().as_bytes(),
         ));
-        let mut textures = RgfxOpBindRange {
+        let mut textures = body_of(&RgfxOpBindRange {
             location: 0,
             length: 1,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         let binding = RgfxComputeTextureBinding {
             texture_obj_id: obj(10),
         };
         textures.extend_from_slice(binding.as_bytes());
         ops.extend(op(RGFX_OP_COMPUTE_SET_TEXTURES, &textures));
-        let mut samplers = RgfxOpBindRange {
+        let mut samplers = body_of(&RgfxOpBindRange {
             location: 0,
             length: 1,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         let binding = RgfxComputeSamplerBinding {
             sampler_obj_id: obj(11),
         };
@@ -13483,7 +13470,7 @@ mod tests {
     fn a_missing_queue_and_a_short_message_are_reported() {
         let (p, mut dec) = setup();
         let device = p.device();
-        let mut m = RgfxCommandBuffer {
+        let mut m = body_of(&RgfxCommandBuffer {
             header: RgfxMsgHeader::of(
                 RGFX_CMD_COMMAND_BUFFER,
                 RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
@@ -13492,9 +13479,7 @@ mod tests {
             queue_obj_id: 999,
             cb_obj_id: 1,
             op_bytes: 0,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         assert_eq!(
             dec.decode(&device, &m).unwrap(),
             Err(DecodeError::BadReference)
@@ -14215,27 +14200,23 @@ mod tests {
     }
 
     fn destroy(obj_id: u64) -> Vec<u8> {
-        reims_vgpu_graphics::wire::RgfxObjectDestroy {
+        body_of(&reims_vgpu_graphics::wire::RgfxObjectDestroy {
             header: RgfxMsgHeader::of(
                 reims_vgpu_graphics::wire::RGFX_CMD_OBJECT_DESTROY,
                 size_of::<reims_vgpu_graphics::wire::RgfxObjectDestroy>(),
                 0,
             ),
             obj_id,
-        }
-        .as_bytes()
-        .to_vec()
+        })
     }
 
     fn buffer_create(obj_id: u64) -> Vec<u8> {
-        RgfxBufferCreate {
+        body_of(&RgfxBufferCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id,
             length: 64,
             ..RgfxBufferCreate::default()
-        }
-        .as_bytes()
-        .to_vec()
+        })
     }
 
     /// The gone entries context 0's table keeps for open views.
@@ -14731,12 +14712,10 @@ mod tests {
     /// A `SET_BUFFERS` body binding `ids` from slot 0, each at offset 256.
     fn set_buffers(ids: &[u64]) -> Vec<u8> {
         use reims_vgpu_graphics::ops::compute::{RgfxComputeBufferBinding, RgfxOpBindRange};
-        let mut body = RgfxOpBindRange {
+        let mut body = body_of(&RgfxOpBindRange {
             location: 0,
             length: ids.len() as u64,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         for &buffer_obj_id in ids {
             let binding = RgfxComputeBufferBinding {
                 buffer_obj_id,
@@ -14777,12 +14756,10 @@ mod tests {
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
             RgfxComputePassDesc::default().as_bytes(),
         );
-        let mut binds = RgfxOpBindRange {
+        let mut binds = body_of(&RgfxOpBindRange {
             location: 0,
             length: 2,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         for buffer_obj_id in [2, 3] {
             let b = RgfxComputeBufferBinding {
                 buffer_obj_id,
@@ -14844,12 +14821,10 @@ mod tests {
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
             RgfxComputePassDesc::default().as_bytes(),
         );
-        let mut bind = RgfxOpBindRange {
+        let mut bind = body_of(&RgfxOpBindRange {
             location: 0,
             length: 1,
-        }
-        .as_bytes()
-        .to_vec();
+        });
         let b = RgfxComputeBufferBinding {
             buffer_obj_id: 2,
             offset: 0,
@@ -15091,7 +15066,7 @@ mod tests {
         let sequencer = Arc::clone(&dec.shared.sequencer);
         drop(dec);
         let range = |obj_id| {
-            reims_vgpu_graphics::wire::RgfxBufferDidModifyRange {
+            body_of(&reims_vgpu_graphics::wire::RgfxBufferDidModifyRange {
                 header: RgfxMsgHeader::of(
                     reims_vgpu_graphics::wire::RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
                     size_of::<reims_vgpu_graphics::wire::RgfxBufferDidModifyRange>(),
@@ -15100,9 +15075,7 @@ mod tests {
                 obj_id,
                 location: 0,
                 length: 8,
-            }
-            .as_bytes()
-            .to_vec()
+            })
         };
         let asked = asking(100, 1);
         let later = command_buffer_on(6, 200, &render_ops());
