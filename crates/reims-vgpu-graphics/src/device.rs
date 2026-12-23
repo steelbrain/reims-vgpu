@@ -419,64 +419,6 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_RESUMED
     | RGFX_FEATURE_EXT_MANAGED_PLACE;
 
-/// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
-/// `RGFX_FEATURE_*`, bits 0 to 3, 5, 7, 9, 11 to 13, 16 to 28, 31 to 46 and 48 to 63.
-const KNOWN_FEATURES: u64 = (RGFX_FEATURE_SURFACE_PAGES
-    | RGFX_FEATURE_SURFACE_CACHE
-    | RGFX_FEATURE_CB_SUBMITTED
-    | RGFX_FEATURE_QUIET_SCHEDULED
-    | RGFX_FEATURE_QUEUE_BARRIER
-    | RGFX_FEATURE_PAGES_BUFFERS
-    | RGFX_FEATURE_IMPORT_ADDRESSES_LATER
-    | RGFX_FEATURE_SURFACE_ORDER
-    | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
-    | RGFX_FEATURE_UNSHARED_QUEUES
-    | RGFX_FEATURE_SUBMIT_ROOM
-    | RGFX_FEATURE_ICB_SLOTS
-    | RGFX_FEATURE_COMMIT_ORDER
-    | RGFX_FEATURE_SURFACE_DEFERRED
-    | RGFX_FEATURE_HOST_TIME
-    | RGFX_FEATURE_MANAGED_TEXTURE_SLABS
-    | RGFX_FEATURE_MANAGED_BUFFER_SLABS
-    | RGFX_FEATURE_SMALL_ID_CHUNKS
-    | RGFX_FEATURE_DISPLAY_COLOR
-    | RGFX_FEATURE_MESH_PIPELINES
-    | RGFX_FEATURE_SHARED_EVENT_NAMES
-    | RGFX_FEATURE_OPENCL_MODE
-    | RGFX_FEATURE_PRIVATE_RENDER_STATE) as u64
-    | RGFX_FEATURE_UNCHANGING_PAGES
-    | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
-    | RGFX_FEATURE_SCHEDULED_ASK
-    | RGFX_FEATURE_PAGES_16K
-    | RGFX_FEATURE_DISPLAY_SCALE
-    | RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA
-    | RGFX_FEATURE_DISPLAY_POWER
-    | RGFX_FEATURE_RATE_MAPS
-    | RGFX_FEATURE_FUNCTION_POINTERS
-    | RGFX_FEATURE_DYNAMIC_LIBRARIES
-    | RGFX_FEATURE_PIPELINE_KEYS
-    | RGFX_FEATURE_ICB_SLOTS_IN_PAGES
-    | RGFX_FEATURE_DOORBELL_ASKS
-    | RGFX_FEATURE_GUEST_TIMES
-    | RGFX_FEATURE_READ_ONLY_PAGES
-    | RGFX_FEATURE_DOORBELL_PAGES
-    | RGFX_FEATURE_MULTI_DISPLAY
-    | RGFX_FEATURE_POINTER_OVER
-    | RGFX_FEATURE_DISPLAY_BOUNDS
-    | RGFX_FEATURE_POINTER_MOTION
-    | RGFX_FEATURE_VT_MESSAGES
-    | RGFX_FEATURE_UPLOADS_WRITTEN
-    | RGFX_FEATURE_VT_RING
-    | RGFX_FEATURE_CURSOR_COLOR
-    | RGFX_FEATURE_BUFFER_ESCAPED
-    | RGFX_FEATURE_POOL
-    | RGFX_FEATURE_SURFACE_REFILL
-    | RGFX_FEATURE_POOL_ADDRESSES
-    | RGFX_FEATURE_PRIVATE_BLOCKS
-    | RGFX_FEATURE_IMPORT_ADDRESSES
-    | RGFX_FEATURE_SURFACE_CACHE_EVERY
-    | RGFX_FEATURE_MANAGED_AT_COPY;
-
 /// The `RGFX_QUEUE_*` flags the host carries out, each with the feature of bits 0 to 63 the guest's
 /// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_QUIET_SCHEDULED`] (the
 /// device's own: the queue's completion ring posts its `CB_SCHEDULED`s quiet, `ring`'s module
@@ -1288,8 +1230,8 @@ pub(crate) struct Shared {
     pub(crate) region: Arc<Region>,
     /// `STATUS`.
     status: AtomicU32,
-    /// `DRIVER_FEATURES`: the feature bits the guest's driver took, each one the host offers and
-    /// knows ([`KNOWN_FEATURES`]); 0 from a reset to the driver's write.
+    /// `DRIVER_FEATURES`: the feature bits the guest's driver took, each one the host
+    /// offers ([`Self::offered_to`]); 0 from a reset to the driver's write.
     driver_features: AtomicU64,
     /// `DRIVER_FEATURES_EXT`: the feature bits 64 to 95 the guest's driver took, each one the host
     /// offers that is taken ([`TAKEN_EXT_FEATURES`]); 0 from a reset to the driver's write.
@@ -2940,7 +2882,7 @@ impl Device {
 
     /// The driver feature bits a snapshot ([`Self::export_snapshot`]) holds taken that this device
     /// does not offer a driver that took them: the `DRIVER_FEATURES` bits outside those it offers
-    /// ([`KNOWN_FEATURES`], [`Host::features`]), and the `DRIVER_FEATURES_EXT` bits outside those
+    /// ([`Host::features`]), and the `DRIVER_FEATURES_EXT` bits outside those
     /// it offers to take ([`TAKEN_EXT_FEATURES`]). The guest's driver uses what it took, and this
     /// device would not carry it out, so [`Self::import_snapshot`] refuses such a snapshot.
     /// `None` where it offers them all, as it does for every snapshot a device made as it was
@@ -2948,7 +2890,7 @@ impl Device {
     pub fn snapshot_unoffered(&self, snap: &DeviceSnapshot) -> Option<(u64, u32)> {
         let shared = &self.shared;
         let taken = snap.driver_features;
-        let lo_hi = taken & !(KNOWN_FEATURES & shared.offered_to(taken));
+        let lo_hi = taken & !shared.offered_to(taken);
         let ext = snap.driver_features_ext & !(shared.features_ext() & TAKEN_EXT_FEATURES);
         (lo_hi != 0 || ext != 0).then_some((lo_hi, ext))
     }
@@ -5152,12 +5094,12 @@ impl Shared {
     }
 
     /// A write of `DRIVER_FEATURES`' half at bit `shift` (0 for `_LO`, 32 for `_HI`): that half
-    /// becomes the bits of `value` the device offers and the host knows ([`KNOWN_FEATURES`]), the
-    /// other half kept, where the offer is the one to the bits taken after the write
-    /// ([`Self::offered_to`]): a write that takes [`RGFX_FEATURE_PAGES_16K`] may take what it
-    /// offers in the same write, and one that lets it go lets those go too. A write that takes
-    /// [`RGFX_FEATURE_POOL`] tells the host ([`Host::pool_taken`]). Ignored once the driver is
-    /// ready: the features are fixed from `STATUS` 1 to the next reset.
+    /// becomes the bits of `value` the device offers, the other half kept, where the offer is the
+    /// one to the bits taken after the write ([`Self::offered_to`]): a write that takes
+    /// [`RGFX_FEATURE_PAGES_16K`] may take what it offers in the same write, and one that lets it
+    /// go lets those go too. A write that takes [`RGFX_FEATURE_POOL`] tells the host
+    /// ([`Host::pool_taken`]). Ignored once the driver is ready: the features are fixed from
+    /// `STATUS` 1 to the next reset.
     fn take_driver_features(&self, shift: u32, value: u32) {
         if self.status.load(Ordering::Acquire) == RGFX_STATUS_DRIVER_READY {
             return;
@@ -5167,7 +5109,7 @@ impl Shared {
         let before = self
             .driver_features
             .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-                let asked = ((old & !half) | written) & KNOWN_FEATURES;
+                let asked = (old & !half) | written;
                 Some(asked & self.offered_to(asked))
             });
         if let Ok(old) = before
