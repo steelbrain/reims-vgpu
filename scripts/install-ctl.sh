@@ -565,49 +565,41 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make
   mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,gnutls,dtc,spice-protocol,spice,zstd,libva,mesa})
+# offer_missing MANAGER INSTALL COMMAND...: where `missing` names packages, asks to install them
+# with MANAGER and runs COMMAND with them; INSTALL is what a refusal says to run.
+offer_missing() {
+  ((${#missing[@]})) || return 0
+  say "Missing packages: ${missing[*]}"
+  ask "Install them with $1?" || die "install them ($2 ${missing[*]}), then run this again"
+  "${@:3}" "${missing[@]}"
+}
 case "$OS $distro_id $distro_like " in
   Darwin*) ;;
   MINGW* | MSYS*)
     for p in "${msys2_pkgs[@]}"; do
       pacman -Qq "$p" >/dev/null 2>&1 || missing+=("$p")
     done
-    if ((${#missing[@]})); then
-      say "Missing packages: ${missing[*]}"
-      ask "Install them with pacman?" || die "install them (pacman -S --needed ${missing[*]}), then run this again"
-      pacman_tries -S --needed --noconfirm "${missing[@]}"
-    fi
+    offer_missing pacman "pacman -S --needed" pacman_tries -S --needed --noconfirm
     ;;
   *" debian "* | *" ubuntu "*)
     for p in "${apt_pkgs[@]}"; do
       dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
     done
-    if ((${#missing[@]})); then
-      say "Missing packages: ${missing[*]}"
-      ask "Install them with sudo apt-get?" || die "install them (sudo apt-get install ${missing[*]}), then run this again"
-      sudo apt-get update
-      sudo apt-get install -y "${missing[@]}"
-    fi
+    offer_missing "sudo apt-get" "sudo apt-get install" \
+      sudo sh -c 'apt-get update && apt-get install -y "$@"' sh
     ;;
   *" fedora "*)
     # --whatprovides: some are another package's (zlib-devel is zlib-ng-compat-devel's).
     for p in "${dnf_pkgs[@]}"; do
       rpm -q --whatprovides "$p" >/dev/null 2>&1 || missing+=("$p")
     done
-    if ((${#missing[@]})); then
-      say "Missing packages: ${missing[*]}"
-      ask "Install them with sudo dnf?" || die "install them (sudo dnf install ${missing[*]}), then run this again"
-      sudo dnf install -y "${missing[@]}"
-    fi
+    offer_missing "sudo dnf" "sudo dnf install" sudo dnf install -y
     ;;
   *" arch "* | *" cachyos "*)
     for p in "${pacman_pkgs[@]}"; do
       pacman -Qq "$p" >/dev/null 2>&1 || pacman -Qqg "$p" >/dev/null 2>&1 || missing+=("$p")
     done
-    if ((${#missing[@]})); then
-      say "Missing packages: ${missing[*]}"
-      ask "Install them with sudo pacman?" || die "install them (sudo pacman -S --needed ${missing[*]}), then run this again"
-      sudo pacman -S --needed --noconfirm "${missing[@]}"
-    fi
+    offer_missing "sudo pacman" "sudo pacman -S --needed" sudo pacman -S --needed --noconfirm
     ;;
   *)
     warn "$distro_id is neither Debian/Ubuntu, Fedora nor Arch/CachyOS: install the equivalents of these Ubuntu packages yourself if the build stops: ${apt_pkgs[*]}"
@@ -1120,12 +1112,6 @@ if [[ $SKIP_QEMU == 0 ]]; then
 else
   QEMU_DIR="$(cd "$DATA/qemu/current" && pwd -P)"
   kept_qemu "$QEMU_DIR" | while read -r why; do warn "$why"; done
-  # A QEMU installed before this host ran arm64 VMs has no qemu-system-aarch64.
-  for bin in "${QEMU_BINARIES[@]}"; do
-    [[ -x $QEMU_DIR/bin/$bin ]] || warn "the installed QEMU has no $bin, which $([[ $bin == qemu-system-aarch64* ]] && echo arm64 || echo x86-64) VMs run on: run this without --skip-qemu to build it"
-  done
-  # A QEMU installed before the library had a stage helper has none beside it.
-  [[ -x $QEMU_DIR/bin/$HELPER ]] || warn "the installed QEMU has no $HELPER beside it, so its VMs' heaviest GPU programs are refused: run this without --skip-qemu to build it"
 fi
 
 # ------------------------------------------------------------------ reims-ctl
@@ -1161,19 +1147,26 @@ put_back() {
   fi
 }
 
+# replacing FILE COMMAND...: runs COMMAND, which installs a new FILE, on Windows with FILE set aside;
+# its status.
+replacing() {
+  local file=$1 old="" s=0
+  shift
+  if [[ $WINDOWS == 1 ]]; then
+    old=$(set_aside "$file") || die "could not rename $(shown "$file") aside for the install, as Windows needs for a program that may be running"
+  fi
+  "$@" || s=$?
+  [[ -z $old ]] || put_back "$file" "$old"
+  return "$s"
+}
+
 say "Installing reims-ctl (cargo install)"
 BIN="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/reims-ctl"
-OLD_BIN=""
-if [[ $WINDOWS == 1 ]]; then
-  BIN="$(cygpath -u "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$USER_HOME/.cargo}}")/bin/reims-ctl.exe"
-  OLD_BIN=$(set_aside "$BIN") || die "could not rename $(shown "$BIN") aside for the install, as Windows needs for a program that may be running"
-fi
-(cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo install --locked --force --quiet --path crates/reims-ctl) || {
-  s=$?
-  [[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
-  exit "$s"
+[[ $WINDOWS == 0 ]] || BIN="$(cygpath -u "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$USER_HOME/.cargo}}")/bin/reims-ctl.exe"
+install_ctl() {
+  (cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo install --locked --force --quiet --path crates/reims-ctl)
 }
-[[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
+replacing "$BIN" install_ctl
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
 # The QEMU built above is linked only now, a moment after the reims-ctl whose macOS drivers and
 # option ROM match it: a VM started while that one compiled, for minutes, or after its build
@@ -1182,26 +1175,15 @@ if [[ $SKIP_QEMU != 1 ]]; then
   link_qemu "$DATA/qemu" "$ID"
   prune_qemu "$DATA/qemu"
 fi
-if [[ $WINDOWS == 1 ]]; then
-  # reims-ctl, a Windows program, takes Windows paths; its update runs this
-  # script in this bash. It installs reims-util beside itself where its commit
-  # is not the one reims-ctl names, while another reims-ctl may be running one
-  # (making an OpenCore image, downloading an installer): set aside as reims-ctl
-  # was.
-  UTIL="$(dirname "$BIN")/reims-util.exe"
-  OLD_UTIL=$(set_aside "$UTIL") || die "could not rename $(shown "$UTIL") aside for the install, as Windows needs for a program that may be running"
-  # reims-ctl builds reims-util there, not in its cache.
-  letters_fit "$CACHE" || export CARGO_TARGET_DIR="$(cygpath -w "$BUILDS")"
-  "$BIN" __record-install --repo "$(cygpath -w "$ROOT")" ${QEMU_DIR:+--qemu "$(cygpath -w "$QEMU_DIR")"} \
-    --commit "$COMMIT" --shell "$(cygpath -w "$BASH")" || {
-    s=$?
-    [[ -z $OLD_UTIL ]] || put_back "$UTIL" "$OLD_UTIL"
-    exit "$s"
-  }
-  [[ -z $OLD_UTIL ]] || put_back "$UTIL" "$OLD_UTIL"
-else
-  "$BIN" __record-install --repo "$ROOT" ${QEMU_DIR:+--qemu "$QEMU_DIR"} --commit "$COMMIT"
-fi
+# reims-ctl, on Windows a Windows program, takes Windows paths there; its update runs this script
+# in this bash. It installs reims-util beside itself where its commit is not the one reims-ctl
+# names, while another reims-ctl may be running one (making an OpenCore image, downloading an
+# installer).
+record=(--repo "$ROOT" --qemu "$QEMU_DIR")
+[[ $WINDOWS == 0 ]] || record=(--repo "$(cygpath -w "$ROOT")" --qemu "$(cygpath -w "$QEMU_DIR")" --shell "$(cygpath -w "$BASH")")
+# On Windows reims-ctl builds reims-util there, not in its cache.
+[[ $WINDOWS == 0 ]] || letters_fit "$CACHE" || export CARGO_TARGET_DIR="$(cygpath -w "$BUILDS")"
+replacing "$(dirname "$BIN")/reims-util$EXE" "$BIN" __record-install "${record[@]}" --commit "$COMMIT"
 
 # ------------------------------------------------------------------ the windows' app entry
 
@@ -1305,7 +1287,7 @@ echo
 printf '%sreims-ctl is installed.%s\n' "$green$bold" "$off"
 echo "  reims-ctl            the interactive interface: create, start and stop VMs"
 echo "  reims-ctl help       the same from a shell"
-[[ -z $QEMU_DIR ]] || echo "  QEMU                 $(shown "$QEMU_DIR")"
+echo "  QEMU                 $(shown "$QEMU_DIR")"
 [[ -z $APP_ENTRY ]] || echo "  app entry            $APP_ENTRY, which GNOME knows the VMs' windows by"
 echo
 [[ $WINDOWS == 1 ]] || mac_gpu_note
