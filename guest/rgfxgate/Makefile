@@ -9,8 +9,9 @@
 #                                                        the tree removal, the install's order of steps,
 #                                                        the HEVC driver link, the pass's decisions, the AVX-512
 #                                                        state copy, the GPU-time look-up's kept state, the
-#                                                        free-page order route's reversal and link check, the stop
-#                                                        request's launchd job, and when the payload is made again
+#                                                        free-page order route's reversal and link check, who sees
+#                                                        the VM, the stop request's launchd job, and when the
+#                                                        payload is made again
 #   make sigproof                                        build/xstate_sigproof-x86_64, the guest's own proof
 #                                                        of what a thread keeps across signals and thread
 #                                                        state (tests/xstate_sigproof.c); run in a guest
@@ -56,7 +57,7 @@ CXXFLAGS = $(FLAGS) -MMD -MP -std=c++17 -fapple-kext -fno-rtti -fno-exceptions \
 
 OBJS = $(BUILD)/obj/RgfxGate.o $(BUILD)/obj/RgfxGateHooks.o \
 	$(BUILD)/obj/RgfxGateInstall.o $(BUILD)/obj/RgfxGatePrefs.o $(BUILD)/obj/RgfxGateStop.o \
-	$(BUILD)/obj/RgfxGateXstate.o $(BUILD)/obj/RgfxGateFreeOrder.o \
+	$(BUILD)/obj/RgfxGateXstate.o $(BUILD)/obj/RgfxGateFreeOrder.o $(BUILD)/obj/RgfxGateVmPresent.o \
 	$(BUILD)/obj/GraftStart.o
 
 .PHONY: all clean FORCE
@@ -86,6 +87,10 @@ $(PAYLOAD):
 # The compiler writes what each object includes (-MMD), the payload among it, which must be there
 # before the first compile.
 $(filter-out %/GraftStart.o,$(OBJS)): $(BUILD)/obj/%.o: src/%.cpp | $(PAYLOAD)
+	@mkdir -p $(BUILD)/obj
+	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/obj/RgfxGateVmPresent.o: src/RgfxGateVmPresent.cpp src/RgfxGate.hpp src/rgfx_vm_present.h src/rgfx_free_order.h src/rgfx_gpu_stat.h
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 

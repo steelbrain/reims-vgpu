@@ -170,8 +170,10 @@ void graft_client_initialize() {
         return;
 #if !defined(__arm64e__)
     rgfxgate::installXstate();
-    // Its own request, keeping the client's published state (RgfxGateFreeOrder.cpp).
+    // Each its own request, keeping the client's published state (RgfxGateFreeOrder.cpp,
+    // RgfxGateVmPresent.cpp).
     rgfxgate::installFreeOrder();
+    rgfxgate::installVmPresent();
 #endif
     // After the hooks, whose routing publishes the client's state, which a look-up that misses
     // puts back (lookUpGpuStat), and before the installer, which publishes it on arm64e.
