@@ -538,7 +538,7 @@ impl Files {
         machine_identifier(ecid)
             .to_file_binary(&id)
             .with_context(|| format!("write {}", id.display()))?;
-        for name in [DISK, AUX_TRIMMED, EACS_DISK] {
+        for name in [DISK, AUX_TRIMMED, EACS_DISK, CONFIG, MACHINE_IDENTIFIER] {
             let p = self.part(name);
             if name == EACS_DISK && !p.exists() {
                 continue;
