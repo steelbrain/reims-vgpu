@@ -629,19 +629,25 @@ writes macOS onto a new disk doesn't yet lay out a larger one the way macOS expe
 takes only what macOS has written to it, whatever size you pick. Intel Mac VMs don't have this
 limit: macOS's own installer formats their disks.
 
-## An Apple silicon VM can lose its picture when macOS updates itself
+## Don't update macOS inside an Apple silicon VM
 
-macOS changes the inside of its display system between releases, and our display driver for Apple
-silicon guests shows a picture only on releases it knows: macOS 14 to 27.3. `reims-ctl create`
-refuses a newer one until reims-vgpu knows it, but Software Update inside the guest can still
-install one. If that release changed the display system again, the VM starts and its window stays
-black. Nothing on its disk is lost.
+Don't use Software Update in an Apple silicon (arm64) VM. We haven't tried it, but from the way we
+set such a VM up we expect it to fail, or to leave a VM that no longer starts. Each start uses
+changes that `reims-ctl create` made for the exact release it installed. They also keep macOS from
+changing the file that lets the VM start, which an update has to do.
 
-Before you update macOS in the guest to a release that came out after your reims-vgpu, run
-`reims-ctl update`, then shut the VM down and take a snapshot with `reims-ctl snapshot take NAME`.
-If the window stays black after the update, restore the snapshot with
-`reims-ctl snapshot restore NAME SNAPSHOT`, or run `reims-ctl update` again once a newer reims-vgpu
-is out.
+So that macOS doesn't try by itself, open System Settings in the guest, then General, Software
+Update and Automatic Updates, and turn all of them off.
+
+To move to a newer macOS, make a new VM of that release with `reims-ctl create`, and copy your files
+over from the old one: into your host, and from there into the new VM (see "A VM has no shared
+folder, and your network can't see it"). Keep the old VM until you have everything you need.
+Our display driver shows a picture only on releases it knows, macOS 14 to 27.3, so `reims-ctl
+create` refuses a newer one: run `reims-ctl update` first.
+
+If you want to try an update anyway, shut the VM down and take a snapshot first, with
+`reims-ctl snapshot take NAME`. `reims-ctl snapshot restore NAME SNAPSHOT` then brings the VM back
+as it was.
 
 ## On a Mac
 
