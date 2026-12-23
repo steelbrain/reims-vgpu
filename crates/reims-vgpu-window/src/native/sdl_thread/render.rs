@@ -125,7 +125,6 @@ pub(crate) fn start(window: Arc<Window>) {
         // the runtime's `assemble` (**measured** 2026-11-13, an RTX 3090's process making a
         // device on a Radeon 780M).
         DRIVER_STACK,
-        Box::new(()),
         move || run(&window),
     );
 }
@@ -256,7 +255,6 @@ mod tests {
             &OsThreads::new(),
             "reims-vgpu.window",
             DRIVER_STACK,
-            Box::new(()),
             move || {
                 // The platform's drop waits for its device to be let go of: the device goes first.
                 // Both are gone before the test hears of it, as its process may end then.

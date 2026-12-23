@@ -78,7 +78,6 @@ fn decoded_at(at: MonoTime) {
         &OsThreads::new(),
         "reims-vgpu.awake",
         STACK,
-        Box::new(()),
         watch,
     );
 }

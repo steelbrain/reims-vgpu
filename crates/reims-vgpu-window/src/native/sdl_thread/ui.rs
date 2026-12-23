@@ -231,7 +231,6 @@ pub(crate) fn start_presenting(sink: Option<Arc<dyn FrameSink>>) {
         "reims-vgpu.ui",
         // A window's opening loads the Vulkan library, whose loader starts every driver installed.
         DRIVER_STACK,
-        Box::new(()),
         move || run(sink),
     );
 }

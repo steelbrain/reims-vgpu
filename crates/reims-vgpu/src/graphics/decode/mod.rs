@@ -1100,8 +1100,7 @@ fn let_go_off_thread<P: Platform>(shared: Arc<Shared<P>>) {
             &*threads,
             TABLES_LET_GO,
             reims_vgpu_vulkan::core::rt::DRIVER_STACK,
-            Box::new(last),
-            || {},
+            move || drop(last),
         );
     }
 }

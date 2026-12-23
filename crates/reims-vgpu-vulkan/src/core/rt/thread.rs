@@ -89,24 +89,15 @@ pub fn on_driver_stack<T: Send>(name: &str, body: impl FnOnce() -> T + Send) -> 
 }
 
 /// A detached thread named `name` with `stack_size` bytes of stack, from the platform's
-/// [`Threads::spawn`], whose body runs marked as ours, with the thread's
-/// last-resort real pool. The thread ends in this order: `body` returns, the pool is popped
-/// ([`crate::core::rt::pool::drain_thread_end`]), and then `target` is dropped, on the thread.
+/// [`Threads::spawn`], whose body runs marked as ours, with the thread's last-resort real pool,
+/// which is popped once `body` returns ([`crate::core::rt::pool::drain_thread_end`]).
 pub fn spawn_named(
     threads: &dyn Threads,
     name: &'static str,
     stack_size: usize,
-    target: Box<dyn std::any::Any + Send>,
     body: impl FnOnce() + Send + 'static,
 ) {
-    #[cfg(any(test, feature = "testkit"))]
-    let slot = crate::core::testkit::capture::current_slot();
-    // The target's release is the thread's too: a death there reaches the test's slot.
-    #[cfg(any(test, feature = "testkit"))]
-    let target: Box<dyn std::any::Any + Send> = Box::new(InSlot {
-        slot: slot.clone(),
-        value: Some(target),
-    });
+    let slot = TestSlot::current();
     let run = move || {
         crate::core::rt::pool::drain_idle();
         body();
@@ -117,28 +108,9 @@ pub fn spawn_named(
         stack_size,
         Box::new(move || {
             become_ours();
-            #[cfg(any(test, feature = "testkit"))]
-            crate::core::testkit::capture::with_slot(slot, run);
-            #[cfg(not(any(test, feature = "testkit")))]
-            run();
-            drop(target);
+            slot.run(run);
         }),
     );
-}
-
-/// A value dropped with a test's death slot current (`spawn_named`'s target).
-#[cfg(any(test, feature = "testkit"))]
-struct InSlot {
-    slot: Option<std::sync::Arc<crate::core::testkit::capture::DeathSlot>>,
-    value: Option<Box<dyn std::any::Any + Send>>,
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl Drop for InSlot {
-    fn drop(&mut self) {
-        let value = self.value.take();
-        crate::core::testkit::capture::with_slot(self.slot.take(), move || drop(value));
-    }
 }
 
 /// Marks the current thread, for its whole life, as ours (6.5): a named thread, a queue's worker and a
@@ -243,74 +215,13 @@ mod tests {
     #[test]
     fn spawned_thread_is_ours() {
         let (tx, rx) = mpsc::channel();
-        spawn_named(
-            &StdThreads,
-            "reims-vgpu.test",
-            STACK,
-            Box::new(()),
-            move || {
-                let name = std::thread::current().name().map(str::to_owned);
-                let _ = tx.send((is_our_thread(), name));
-            },
-        );
+        spawn_named(&StdThreads, "reims-vgpu.test", STACK, move || {
+            let name = std::thread::current().name().map(str::to_owned);
+            let _ = tx.send((is_our_thread(), name));
+        });
         let got = rx.recv().ok();
         assert_eq!(got, Some((true, Some("reims-vgpu.test".to_string()))));
         assert!(!is_our_thread());
-    }
-
-    /// Sends its name when dropped.
-    struct Tell(&'static str, mpsc::Sender<(&'static str, bool)>);
-
-    impl Drop for Tell {
-        fn drop(&mut self) {
-            let _ = self.1.send((self.0, is_our_thread()));
-        }
-    }
-
-    /// The thread's end: the body returns, and only then is the target dropped, on
-    /// the thread
-    #[test]
-    fn the_thread_drops_its_target_after_its_body() {
-        let (tx, rx) = mpsc::channel();
-        let t2 = tx.clone();
-        spawn_named(
-            &StdThreads,
-            "reims-vgpu.test",
-            STACK,
-            Box::new(Tell("target", tx)),
-            move || {
-                let _ = t2.send(("body", is_our_thread()));
-            },
-        );
-        let got: Vec<_> = (0..2).map_while(|_| rx.recv().ok()).collect();
-        assert_eq!(got, [("body", true), ("target", true)]);
-    }
-
-    /// A death in the target's release lands in the creator's slot
-    #[test]
-    fn death_in_the_targets_release_is_captured() {
-        struct Dies;
-        impl Drop for Dies {
-            fn drop(&mut self) {
-                crate::core::testkit::capture::die(
-                    crate::core::raise::death::DeathKind::Abort,
-                    "named",
-                )
-            }
-        }
-        crate::core::testkit::capture::expect_death(
-            crate::core::raise::death::DeathSite {
-                kind: crate::core::raise::death::DeathKind::Abort,
-                file: "named",
-                line: 0,
-            },
-            || {
-                spawn_named(&StdThreads, "reims-vgpu.test", STACK, Box::new(Dies), || {});
-                loop {
-                    std::thread::park();
-                }
-            },
-        );
     }
 
     /// `enter_ours` nests and restores
@@ -339,7 +250,7 @@ mod tests {
                 line: 0,
             },
             || {
-                spawn_named(&StdThreads, "reims-vgpu.test", STACK, Box::new(()), || {
+                spawn_named(&StdThreads, "reims-vgpu.test", STACK, || {
                     crate::core::testkit::capture::die(
                         crate::core::raise::death::DeathKind::Abort,
                         "named",

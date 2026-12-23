@@ -109,7 +109,6 @@ pub(crate) fn start(window: Arc<Window>) {
         &OsThreads::new(),
         "reims-vgpu.window",
         DRIVER_STACK,
-        Box::new(()),
         move || run(&window),
     );
 }

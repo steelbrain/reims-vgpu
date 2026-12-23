@@ -163,7 +163,6 @@ pub(super) fn ask(id: u64, parent: *mut SDL_Window, ids: Vec<u64>) {
         &OsThreads::new(),
         "reims-vgpu.question",
         STACK,
-        Box::new(()),
         move || {
             #[cfg(target_os = "linux")]
             let answer = zenity(OsStr::new("zenity"), id);

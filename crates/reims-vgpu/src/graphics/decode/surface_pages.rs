@@ -4829,7 +4829,6 @@ pub(super) mod tests {
                 &*threads,
                 "reims-vgpu.test",
                 512 * 1024,
-                Box::new(()),
                 move || {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                     drop(memory);

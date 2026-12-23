@@ -405,7 +405,6 @@ pub(crate) fn post(url: HostDropUrl, token: Option<HostDropToken>, payload: Drop
             &OsThreads::new(),
             "reims-vgpu.host-drop",
             STACK,
-            Box::new(()),
             move || {
                 for post in posts {
                     let token = post.token.as_ref().map(HostDropToken::as_str);
@@ -776,7 +775,6 @@ mod tests {
             &OsThreads::new(),
             "reims-vgpu.host-drop-test",
             1024 * 1024,
-            Box::new(()),
             move || {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
