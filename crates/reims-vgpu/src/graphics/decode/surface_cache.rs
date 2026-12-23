@@ -3296,7 +3296,7 @@ pub(crate) struct CachesLive {
     /// holding, their buffers' whose memory is made and their shapes' (`cache_bytes`).
     pub(crate) caches: u64,
     pub(crate) cache_bytes: u64,
-    /// Their buffers' bytes ([`SurfaceCache::bytes`]), made or not, and of those the bytes of the
+    /// Their buffers' bytes ([`SurfaceCache::length`]), made or not, and of those the bytes of the
     /// buffers whose memory is made (the module doc, "Deferred memory"); the caches made for the
     /// host's video.
     pub(crate) buffer_bytes: u64,
@@ -18554,7 +18554,6 @@ pub(super) mod tests {
         use reims_vgpu_graphics::wire::RgfxSurfacePlaneLayout;
         use reims_vgpu_vulkan::core::testkit::impls::device::DEFERRED_BUFFER;
 
-        use crate::platform::ApiPlatform as _;
         // NV12 as CoreVideo lays it from 0x20: the chroma plane's rows after the luma's,
         // interleaved and half as many.
         let mut layout = RgfxSurfacePagesLayout {
