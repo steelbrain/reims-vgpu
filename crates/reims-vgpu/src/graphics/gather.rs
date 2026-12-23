@@ -305,7 +305,7 @@ impl<P: Platform> Gatherer<P> {
             )));
         }
         let cb = (self.submit(source, destination, planes)).map_err(Ungathered::Declined)?;
-        match ended::<P>(&cb, "the pass").and_then(|()| self.failed_by_test()) {
+        match ended::<P>(&cb, "the GPU's pass").and_then(|()| self.failed_by_test()) {
             Ok(()) => {}
             // Its wait returned: the GPU is done with the pass, and the next takes its arguments.
             Err(Undone::Failed(why)) => {
