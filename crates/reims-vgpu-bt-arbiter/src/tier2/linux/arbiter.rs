@@ -55,7 +55,7 @@ pub fn main(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     match serve(index, Path::new(guests)) {
-        Ok(Death::Stopped) => ExitCode::SUCCESS,
+        Ok(Death::Stopped | Death::Idle | Death::SwitchedOff) => ExitCode::SUCCESS,
         Ok(Death::RealGone) => {
             log::error!("R's end closed: R is gone");
             ExitCode::FAILURE
