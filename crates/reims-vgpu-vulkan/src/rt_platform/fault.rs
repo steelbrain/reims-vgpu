@@ -157,8 +157,8 @@
 //! clock and an entry added and removed under the list's lock; for each encoder, one push under
 //! its command buffer's lock; and for each buffer bound or object declared, and in a command
 //! buffer of the host's own for each operand, under the encoder's lock, which each command takes
-//! already, a load of its id and its role and a look through the at most [`IDS_KEPT`] names its
-//! list keeps.
+//! already, a load of its id and its role and, where the list's last name is another, a look
+//! through the at most [`IDS_KEPT`] names it keeps; a run of draws from one buffer names it once.
 //!
 //! **What is kept before the loss.** The tables are walked at the loss, with no record of them
 //! kept before it beside the history of their objects' releases. The rest is kept as it changes,
@@ -1087,9 +1087,10 @@ impl EncoderKind {
 
 /// The objects an encoder names in one of its lists ([`EncoderNames`]), by their names
 /// ([`Name`]): each once, by its guest id, or by its role where it has no guest id, in the order
-/// first named, the first [`IDS_KEPT`]; past them, the names of others counted; and the names of
-/// objects with neither a guest id nor a role ([`Named`]), counted.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// first named, the first [`IDS_KEPT`]; past them, the names of others counted, one named over and
+/// over with no other between once; and the names of objects with neither a guest id nor a role
+/// ([`Named`]), counted.
+#[derive(Clone, Debug, Default)]
 pub struct Ids {
     /// The objects named, each once, in the order first named: the first [`IDS_KEPT`].
     kept: Vec<Name>,
@@ -1097,7 +1098,19 @@ pub struct Ids {
     past: u64,
     /// How many names of objects with neither a guest id nor a role.
     unnamed: u64,
+    /// The name noted last, by which an encoder that binds one buffer at each draw is told it
+    /// names nothing new without the look through those kept. No part of what the list says.
+    last: Name,
 }
+
+impl PartialEq for Ids {
+    /// Whether both say the same.
+    fn eq(&self, other: &Ids) -> bool {
+        (&self.kept, self.past, self.unnamed) == (&other.kept, other.past, other.unnamed)
+    }
+}
+
+impl Eq for Ids {}
 
 impl Ids {
     /// Notes a name of the object of guest id `id`, 0 for one with none, with no role told
@@ -1111,13 +1124,17 @@ impl Ids {
         self.note(named.name());
     }
 
-    /// Notes a name of the object `name` names: a look through the at most [`IDS_KEPT`] names kept,
-    /// for its guest id where it has one, else for its role.
+    /// Notes a name of the object `name` names: where it is not the last noted, a look through the
+    /// at most [`IDS_KEPT`] names kept, for its guest id where it has one, else for its role.
     pub fn note(&mut self, name: Name) {
         if !name.names() {
             self.unnamed += 1;
             return;
         }
+        if name == self.last {
+            return;
+        }
+        self.last = name;
         let seen = match name.id {
             0 => self.kept.contains(&name),
             id => self.kept.iter().any(|kept| kept.id == id),
@@ -3471,6 +3488,7 @@ mod tests {
         assert_eq!(named.name(), Name::default());
         named.name_role(Role::DisplayView);
         assert_eq!(named.name(), Name::of_role(Role::DisplayView));
+        ids.add_named(&named);
         ids.add_named(&named);
         assert_eq!(
             ids.text(),
