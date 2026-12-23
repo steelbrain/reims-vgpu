@@ -7933,7 +7933,8 @@ mod tests {
             std::fs::rename(&away, &sock).unwrap();
             // The guest shuts down past twice the timeout, and within it of being asked.
             std::thread::sleep(timeout * 5 / 8);
-            let mut qemu = qemu.lock().unwrap().take().expect("no quit was sent");
+            let taken = qemu.lock().unwrap().take();
+            let mut qemu = taken.expect("no quit was sent");
             let _ = qemu.kill();
             let _ = qemu.wait();
         });
