@@ -33,9 +33,6 @@
 //    RGFX_QUEUE_UNSHARED (rgfxQueueFlagsSent), so that the host gives it a GPU queue no other
 //    process's queue shares (design.md, "WindowServer's queues are unshared"), which needs nothing
 //    of the bundle;
-//  - MANAGED_AT_OFFSET (bit 14): the bundle places its Managed buffers' CPU copies in heaps over
-//    its blocks (BUFFER_MANAGED_AT_OFFSET, which Submit posts as it posts BUFFER_AT_OFFSET), which
-//    needs nothing more of the kext;
 //  - HEAP_OVER_PAGES (bit 15): the bundle makes its slabs' heaps over pages blocks of its own pages
 //    (HEAP_OVER_PAGES, which Submit checks names a block of the process's, as it does
 //    BUFFER_OVER_PAGES);
@@ -257,7 +254,7 @@ constexpr uint64_t kRgfxCarriedFeatures =
     RGFX_FEATURE_QUIET_SCHEDULED |
     RGFX_FEATURE_QUEUE_BARRIER | RGFX_FEATURE_PAGES_BUFFERS | RGFX_FEATURE_SURFACE_ORDER |
     RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS | RGFX_FEATURE_UNSHARED_QUEUES |
-    RGFX_FEATURE_MANAGED_AT_OFFSET | RGFX_FEATURE_HEAP_OVER_PAGES | RGFX_FEATURE_SUBMIT_ROOM |
+    RGFX_FEATURE_HEAP_OVER_PAGES | RGFX_FEATURE_SUBMIT_ROOM |
     RGFX_FEATURE_ICB_SLOTS | RGFX_FEATURE_COMMIT_ORDER | RGFX_FEATURE_SURFACE_DEFERRED |
     RGFX_FEATURE_HOST_TIME | RGFX_FEATURE_MANAGED_TEXTURE_SLABS |
     RGFX_FEATURE_MANAGED_BUFFER_SLABS | RGFX_FEATURE_SMALL_ID_CHUNKS | RGFX_FEATURE_DISPLAY_COLOR |

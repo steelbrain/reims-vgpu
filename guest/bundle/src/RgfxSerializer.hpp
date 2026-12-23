@@ -618,13 +618,6 @@ public:
 	RgfxCreated createBufferAtOffset(RgfxObjId heap, uint64_t offset, uint64_t length,
 	                                 uint32_t options);
 
-	/// A Managed buffer of `length` bytes at a GPU address picked as createBuffer's, its CPU
-	/// copy the bytes at `offset` in the heap over host memory `heap` (`BUFFER_MANAGED_AT_OFFSET`, where the
-	/// device took RGFX_FEATURE_MANAGED_AT_OFFSET).
-	RgfxCreated createBufferManagedAtOffset(RgfxObjId heap, uint64_t offset, uint64_t length,
-	                                        uint32_t options,
-	                                        uint64_t align = kDefaultAddressAlign);
-
 	/// A Managed buffer of `length` bytes at a GPU address picked as createBuffer's, its CPU copy
 	/// the first `length` bytes of the Shared buffer `cpu_buffer` over the process's memory (`MANAGED_BUFFER_CREATE`,
 	/// where the device took RGFX_FEATURE_MANAGED_BUFFER_SLABS), whose bytes from `zeroFrom` to

@@ -269,7 +269,7 @@ id makeDevice()
 	g_replies = new RgfxReplyReader();
 	auto *control = new RgfxRingWriter(&takeControl, nullptr, 0x10000);
 	auto *serializer = new RgfxSerializer(*control, ids);
-	auto *source = new RgfxRegionSlabSource(*region, *serializer, false, true);
+	auto *source = new RgfxRegionSlabSource(*region, *serializer);
 	ivar<RgfxRegion *>(device, "_region") = region;
 	ivar<RgfxReplyReader *>(device, "_replyReader") = g_replies;
 	ivar<RgfxSerializer *>(device, "_serializer") = serializer;

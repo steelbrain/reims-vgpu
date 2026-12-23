@@ -5,14 +5,12 @@
  * A buffer takes no block of the kext's and no host object of its own memory: it takes a range
  * of a slab, a larger piece of memory this allocator holds, and lies there at the range's offset.
  * What a slab is and how the host sees it is its source's (RgfxSlabSource): a block of the device
- * region (RgfxRegionSlabSource), whose Shared slabs are each one placement heap over host memory
- * (HEAP_OVER_HOST_MEMORY) with every buffer a BUFFER_AT_OFFSET in it, and whose Managed slabs are
- * plain blocks with each buffer a BUFFER_OVER_HOST_MEMORY over its own range of the block, its CPU
- * copy; or 2 MiB of the process's own pages (RgfxPagesSlabSource), one heap over its guest RAM
- * (HEAP_OVER_PAGES) with its buffers placed in it the same way, or for one large Shared buffer
- * more, the buffer a BUFFER_OVER_PAGES over them. So a create is a take from a free list and one
- * post on ring 0, and a free a give back: neither calls the kext, and the region's block table
- * holds one entry per slab.
+ * region (RgfxRegionSlabSource), whose slabs are each one placement heap over host memory
+ * (HEAP_OVER_HOST_MEMORY) with every buffer a BUFFER_AT_OFFSET in it; or 2 MiB of the process's
+ * own pages (RgfxPagesSlabSource), one heap over its guest RAM (HEAP_OVER_PAGES) with its buffers
+ * placed in it the same way, or for one large Shared buffer more, the buffer a BUFFER_OVER_PAGES
+ * over them. So a create is a take from a free list and one post on ring 0, and a free a give
+ * back: neither calls the kext, and the region's block table holds one entry per slab.
  *
  * What the buffers answer, as both x86-64 Macs' GPUs (AMD 5300M, Intel 630) agree (measured with
  * tools/shmem's align and zero cases): a buffer takes whole 4 KiB pages (kGranule; allocatedSize
@@ -23,16 +21,15 @@
  * tracking is resolved (the caller resolves it): the host's placed buffer takes its heap's
  * storage, CPU cache and hazard tracking modes, and refuses another storage or cache mode.
  *
- * MANAGED OVER A COPY. Where the device took RGFX_FEATURE_MANAGED_BUFFER_SLABS (the sources'
- * `managedOverCopy`), a Managed buffer lies in the Shared class of its cache and hazard tracking
+ * MANAGED OVER A COPY. A Managed buffer lies in the Shared class of its cache and hazard tracking
  * modes: its range is a Shared buffer's, made as any (BUFFER_AT_OFFSET in the slab's heap, or
  * BUFFER_OVER_PAGES over a larger slab of plain pages), and the Managed buffer a
- * MANAGED_BUFFER_CREATE over it, its CPU copy. So a Managed buffer of any size lies where a Shared
+ * MANAGED_BUFFER_CREATE over it, its CPU copy (RGFX_FEATURE_MANAGED_BUFFER_SLABS, which every host
+ * offers). So a Managed buffer of any size lies where a Shared
  * one of its size does, the process's own pages first, on every host. Its range goes back
  * once the copy's destroy follows the buffer's. Where the device also took
  * RGFX_FEATURE_MANAGED_AT_COPY (RgfxSerializer::managedAtCopy), the Managed buffer lies at its
- * copy's GPU address, which goes back with the copy. Without the feature a Managed buffer has a
- * class of its own (below, the region's source).
+ * copy's GPU address, which goes back with the copy.
  *
  * THE SIZES. A buffer of up to kSmallMax bytes takes a range of one of its class's slabs, first
  * fit over the slabs in the order they were made, so older slabs fill first and newer ones empty.
@@ -89,11 +86,10 @@
  * from the own source only where the first serves none of the class or size, or has no memory
  * for it; a slab keeps the source it came from, which makes its buffers and takes it back, and
  * its cache's cap is a sixteenth of that source's capacity. Where the device has a Shared pool,
- * the kext maps its blocks and Managed buffers lie over copies, the pool's source
- * (RgfxPoolSlabSource) is the own source, with no first and no region behind it: a buffer of a
- * class it has no heap for, or past its longest block, or one it has no block for, is nil, as
- * Metal's newBuffer is where the memory runs out. Else the own source is the region's, and the
- * process's own pages (RgfxPagesSlabSource) are the first where the kext makes pages blocks.
+ * the kext maps its blocks, the pool's source (RgfxPoolSlabSource) is the own source, with no
+ * first and no region behind it: a buffer past its longest block, or one it has no block for, is
+ * nil, as Metal's newBuffer is where the memory runs out. Else the own source is the region's, and
+ * the process's own pages (RgfxPagesSlabSource) are the first where the kext makes pages blocks.
  *
  * THE FALLBACKS, in order, where a buffer finds no room in its class's slabs: a new slab; then,
  * once the sources had no memory for one, the process's own empty, cached and doomed slabs let go,
@@ -248,18 +244,12 @@ public:
 };
 
 /// Slabs of the device region: each a block of the kext's (RgfxRegion::allocate), in Metal's
-/// 16 KiB pages, its bytes whatever the block held before. A Shared slab is a Placement heap over
-/// host memory and its buffers BUFFER_AT_OFFSET there. A Managed buffer is, where the device took
-/// RGFX_FEATURE_MANAGED_BUFFER_SLABS (`managedOverCopy`), a MANAGED_BUFFER_CREATE over a Shared
-/// buffer of the Shared class (MANAGED OVER A COPY). Else Managed buffers have slabs of their own:
-/// where the device took RGFX_FEATURE_MANAGED_AT_OFFSET (`managedAtOffset`), a Shared Placement
-/// heap over host memory too, each buffer a BUFFER_MANAGED_AT_OFFSET at an address of its own whose
-/// CPU copy the host places in the heap at its range; else a block whose buffers are each a
-/// BUFFER_OVER_HOST_MEMORY over their own range, their CPU copy.
+/// 16 KiB pages, its bytes whatever the block held before. A slab is a Shared Placement heap over
+/// host memory and its buffers BUFFER_AT_OFFSET there. A Managed buffer is a MANAGED_BUFFER_CREATE
+/// over a Shared buffer of the Shared class (MANAGED OVER A COPY).
 class RgfxRegionSlabSource : public RgfxSlabSource {
 public:
-	RgfxRegionSlabSource(RgfxRegion &region, RgfxSerializer &serializer,
-	                     bool managedAtOffset = false, bool managedOverCopy = false);
+	RgfxRegionSlabSource(RgfxRegion &region, RgfxSerializer &serializer);
 
 	uint64_t unit() const override { return kUnit; }
 	uint64_t capacity() const override;
@@ -286,8 +276,6 @@ public:
 protected:
 	RgfxRegion &m_region;
 	RgfxSerializer &m_serializer;
-	bool m_managedAtOffset;
-	bool m_managedOverCopy;
 	bool m_zeroedBlocks = false;
 };
 
@@ -310,10 +298,8 @@ struct RgfxPagesMemory {
 /// heap the host makes over the block's view of its runs (HEAP_OVER_PAGES;
 /// RGFX_FEATURE_HEAP_OVER_PAGES), its buffers placed there as in a region slab's heap. A larger
 /// slab of a buffer's own holds one dedicated Shared buffer, a BUFFER_OVER_PAGES over the block's
-/// view, or a Managed buffer over such a Shared copy (MANAGED OVER A COPY); a larger Managed one
-/// of a class of its
-/// own, and a slab where the kernel has no pages to give or the kext no pages block, are the
-/// region's. A slab goes with its heap's destroy, then its block's release (the kext's Free, which
+/// view, or a Managed buffer over such a Shared copy (MANAGED OVER A COPY); a slab where the
+/// kernel has no pages to give or the kext no pages block is the region's. A slab goes with its heap's destroy, then its block's release (the kext's Free, which
 /// waits for the device's answer), then its plain pages; chunks go with the release.
 ///
 /// Why the process's own pages: the region is no RAM of the guest's, which the kernel maps
@@ -343,8 +329,7 @@ struct RgfxPagesMemory {
 class RgfxPagesSlabSource : public RgfxRegionSlabSource {
 public:
 	RgfxPagesSlabSource(RgfxRegion &region, RgfxSerializer &serializer,
-	                    const RgfxPagesMemory &memory, uint64_t capacity,
-	                    bool managedAtOffset = false, bool managedOverCopy = false);
+	                    const RgfxPagesMemory &memory, uint64_t capacity);
 
 	uint64_t unit() const override { return kUnit; }
 	bool serves(uint32_t options, uint64_t size, bool dedicated) const override;
@@ -391,12 +376,9 @@ struct RgfxPoolMemory {
 /// Shared pool"): host memory past the guest's RAM that the kext maps into the process
 /// write-back, a block of its own a slab, which the host zeroes as it gives it. Every slab is a
 /// Shared heap over its block (HEAP_OVER_POOL), its buffers placed there as in a region slab's
-/// heap (BUFFER_AT_OFFSET, BUFFER_MANAGED_AT_OFFSET), a large buffer's own slab included; a
-/// Managed buffer lies over a Shared copy (MANAGED OVER A COPY) where the device makes one, else
-/// in a heap where its CPU copy is placed (BUFFER_MANAGED_AT_OFFSET), else the source serves no
-/// slab of its class. A class's slabs grow to kSlabMax and hold buffers of up to kSmallMax, as the
-/// kext's chunks do. The device makes it the slabs' one source where Managed buffers lie over
-/// copies (THE SOURCES): a buffer it has no block for is nil.
+/// heap (BUFFER_AT_OFFSET), a large buffer's own slab included; a Managed buffer lies over a
+/// Shared copy (MANAGED OVER A COPY). A class's slabs grow to kSlabMax and hold buffers of up to kSmallMax, as the
+/// kext's chunks do. The device makes it the slabs' one source (THE SOURCES): a buffer it has no block for is nil.
 ///
 /// The allocator keeps these slabs once empty as it keeps the region's (LETTING GO): two empty
 /// slabs a class and the cached slabs of large buffers, up to a sixteenth of `capacity` (the
@@ -422,8 +404,7 @@ struct RgfxPoolMemory {
 class RgfxPoolSlabSource : public RgfxRegionSlabSource {
 public:
 	RgfxPoolSlabSource(RgfxRegion &region, RgfxSerializer &serializer,
-	                   const RgfxPoolMemory &memory, uint64_t capacity,
-	                   bool managedAtOffset = false, bool managedOverCopy = false);
+	                   const RgfxPoolMemory &memory, uint64_t capacity);
 
 	uint64_t unit() const override { return kUnit; }
 	bool serves(uint32_t options, uint64_t size, bool dedicated) const override;
@@ -546,10 +527,6 @@ public:
 	/// caller writes nothing past its `keep` before this.
 	bool makeBuffer(const Range &range, uint64_t length, uint32_t options,
 	                RgfxSlabSource::Made *out);
-
-	/// Whether a Managed buffer of `options` lies over a Shared copy (MANAGED OVER A COPY): the
-	/// device took RGFX_FEATURE_MANAGED_BUFFER_SLABS, and makes one over any Shared buffer.
-	bool overCopy(uint32_t options) const { return m_source.overCopy(options); }
 
 	/// Whether the own source is the region's (THE SOURCES): where it is not (the Shared
 	/// pool's), the region is behind no buffer of the process's, an upload chunk's included

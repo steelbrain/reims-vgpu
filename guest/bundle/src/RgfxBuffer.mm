@@ -502,8 +502,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 	if (pointer != nullptr && !rgfxMappedReadable(pointer, length, &writable))
 		return nil;
 	// The app's own pages in place, where the kext wires them for the buffer and the host maps
-	// them: a Shared buffer's memory, and a Managed buffer's CPU copy, where the device makes a
-	// Managed buffer over a Shared one (bufferOverPagesOf). Shared memory the process maps
+	// them: a Shared buffer's memory, and a Managed buffer's CPU copy (bufferOverPagesOf). Shared memory the process maps
 	// read-only lies there too, where the kext makes a block of it (RGFX_FEATURE_READ_ONLY_PAGES),
 	// its buffer made with Metal's private bit 24, which the host's runtime takes as memory whose
 	// GPU writes it drops: Metal makes a buffer over read-only memory whose GPU reads see the
@@ -516,9 +515,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 	// host makes no pages block of (read-only memory among it where the kext makes none), takes
 	// a shadow in a slab below, which never writes back to read-only memory.
 	const bool managed = (options & MTLResourceStorageModeMask) == MTLResourceStorageModeManaged;
-	const bool overPages =
-	    writable ? !managed || slabs->overCopy(static_cast<uint32_t>(options)) : !managed;
-	if (pointer != nullptr && overPages && region->hasPagesBlocks()) {
+	if (pointer != nullptr && (writable || !managed) && region->hasPagesBlocks()) {
 		RgfxBuffer *inPlace = [RgfxBuffer bufferOverPagesOf:pointer
 		                                             length:length
 		                                            options:options

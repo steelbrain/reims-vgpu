@@ -44,10 +44,8 @@ constexpr int32_t kHeapTypePlacement = 1;
 
 // --- the region's slabs --------------------------------------------------------------------
 
-RgfxRegionSlabSource::RgfxRegionSlabSource(RgfxRegion &region, RgfxSerializer &serializer,
-                                           bool managedAtOffset, bool managedOverCopy)
-    : m_region(region), m_serializer(serializer), m_managedAtOffset(managedAtOffset),
-      m_managedOverCopy(managedOverCopy)
+RgfxRegionSlabSource::RgfxRegionSlabSource(RgfxRegion &region, RgfxSerializer &serializer)
+    : m_region(region), m_serializer(serializer)
 {
 }
 
@@ -58,7 +56,7 @@ uint32_t RgfxRegionSlabSource::classOptions(uint32_t options) const
 
 bool RgfxRegionSlabSource::overCopy(uint32_t options) const
 {
-	return m_managedOverCopy && ((options & kStorageMask) >> kStorageShift) == kStorageManaged;
+	return ((options & kStorageMask) >> kStorageShift) == kStorageManaged;
 }
 
 bool RgfxRegionSlabSource::makeOverCopy(const Made &copy, uint64_t length, uint32_t options,
@@ -97,8 +95,7 @@ uint64_t RgfxRegionSlabSource::capacity() const
 
 bool RgfxRegionSlabSource::heaped(uint32_t options) const
 {
-	const uint32_t storage = (options & kStorageMask) >> kStorageShift;
-	return storage == kStorageShared || (storage == kStorageManaged && m_managedAtOffset);
+	return ((options & kStorageMask) >> kStorageShift) == kStorageShared;
 }
 
 bool RgfxRegionSlabSource::take(uint64_t size, bool heap, Memory *out)
@@ -121,10 +118,9 @@ void RgfxRegionSlabSource::give(const Memory &memory)
 
 bool RgfxRegionSlabSource::makeHeap(const Memory &memory, uint32_t options, Heap *out)
 {
-	// A Managed class's heap holds its buffers' CPU copies: Shared, of the class's cache mode
-	// and hazard tracking.
-	RgfxCreated created = m_serializer.createHeapOverHostMemory(
-	    memory.size, options & ~kStorageMask, kHeapTypePlacement, memory.regionOffset);
+	RgfxCreated created = m_serializer.createHeapOverHostMemory(memory.size, options,
+	                                                            kHeapTypePlacement,
+	                                                            memory.regionOffset);
 	if (created.obj_id == 0 || m_serializer.refused(created))
 		return false; // no address left, or the device never got it
 	out->objId = created.obj_id;
@@ -148,45 +144,21 @@ void RgfxRegionSlabSource::dropHeap(const Heap &heap)
 bool RgfxRegionSlabSource::makeBuffer(const Memory &memory, const Heap &heap, uint64_t offset,
                                       uint64_t length, uint32_t options, Made *out)
 {
-	if (heap.objId != 0 && ((options & kStorageMask) >> kStorageShift) == kStorageManaged) {
-		// At an address of its own; its CPU copy is placed in the heap at the offset.
-		RgfxCreated created = m_serializer.createBufferManagedAtOffset(heap.objId, offset, length,
-		                                                               options);
-		if (created.obj_id == 0 || m_serializer.refused(created))
-			return false;
-		out->objId = created.obj_id;
-		out->gpuAddress = created.gpu_address;
-		out->ownsAddress = true;
-		return true;
-	}
-	if (heap.objId != 0) {
-		// At the heap's address plus the offset, where the host places it in the heap it pinned.
-		RgfxCreated created = m_serializer.createBufferAtOffset(heap.objId, offset, length, options);
-		if (m_serializer.refused(created))
-			return false;
-		out->objId = created.obj_id;
-		out->gpuAddress = heap.gpuAddress + offset;
-		out->ownsAddress = false;
-		return true;
-	}
-	// Over its own range of the block: a Managed buffer's CPU copy.
-	RgfxCreated created =
-	    m_serializer.createBufferOverHostMemory(length, options, memory.regionOffset + offset);
-	if (created.obj_id == 0 || m_serializer.refused(created))
+	// At the heap's address plus the offset, where the host places it in the heap it pinned.
+	RgfxCreated created = m_serializer.createBufferAtOffset(heap.objId, offset, length, options);
+	if (m_serializer.refused(created))
 		return false;
 	out->objId = created.obj_id;
-	out->gpuAddress = created.gpu_address;
-	out->ownsAddress = true;
+	out->gpuAddress = heap.gpuAddress + offset;
+	out->ownsAddress = false;
 	return true;
 }
 
 // --- the process's own pages -----------------------------------------------------------------
 
 RgfxPagesSlabSource::RgfxPagesSlabSource(RgfxRegion &region, RgfxSerializer &serializer,
-                                         const RgfxPagesMemory &memory, uint64_t capacity,
-                                         bool managedAtOffset, bool managedOverCopy)
-    : RgfxRegionSlabSource(region, serializer, managedAtOffset, managedOverCopy),
-      m_memory(memory), m_capacity(capacity)
+                                         const RgfxPagesMemory &memory, uint64_t capacity)
+    : RgfxRegionSlabSource(region, serializer), m_memory(memory), m_capacity(capacity)
 {
 }
 
@@ -268,7 +240,7 @@ bool RgfxPagesSlabSource::makeHeap(const Memory &memory, uint32_t options, Heap 
 {
 	// As a region slab's: Shared, of the class's cache mode and hazard tracking.
 	RgfxCreated created = m_serializer.createHeapOverPages(
-	    memory.size, options & ~kStorageMask, kHeapTypePlacement, memory.regionOffset,
+	    memory.size, options, kHeapTypePlacement, memory.regionOffset,
 	    memory.blockSize);
 	if (created.obj_id == 0 || m_serializer.refused(created))
 		return false; // no address left, or the device never got it
@@ -300,10 +272,8 @@ static_assert(RgfxPoolSlabSource::kUnit == RGFX_POOL_BLOCK_ALIGN, "a pool slab i
 static_assert(RgfxPoolSlabSource::kTakeMax == RGFX_POOL_TAKE_MAX, "the longest take");
 
 RgfxPoolSlabSource::RgfxPoolSlabSource(RgfxRegion &region, RgfxSerializer &serializer,
-                                       const RgfxPoolMemory &memory, uint64_t capacity,
-                                       bool managedAtOffset, bool managedOverCopy)
-    : RgfxRegionSlabSource(region, serializer, managedAtOffset, managedOverCopy), m_memory(memory),
-      m_capacity(capacity)
+                                       const RgfxPoolMemory &memory, uint64_t capacity)
+    : RgfxRegionSlabSource(region, serializer), m_memory(memory), m_capacity(capacity)
 {
 }
 

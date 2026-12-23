@@ -2174,7 +2174,8 @@ only where no negotiation can carry it.
 - Bit 12, `INDIRECT_COMMAND_BUFFERS`, and bit 17, `ICB_SLOTS`.
 - Bit 13, `UNSHARED_QUEUES`: "WindowServer's queues are flagged", below. Its
   queue flag is `1 << 3`; `1 << 2` is reserved.
-- Bit 14, `MANAGED_AT_OFFSET`: the slabs, below.
+- Bit 14, `MANAGED_AT_OFFSET`: the kexts do not take it, as their bundle's
+  Managed buffers lie over Shared copies (bit 22).
 - Bit 15, `HEAP_OVER_PAGES`: the heap is made over the host's mapping of the
   guest's RAM rather than the block's view, so the buffers placed in it cost
   what those of a heap over host memory do.
@@ -5670,19 +5671,14 @@ block the bundle holds, so its create and its free call neither the kext nor
 the host's import, and the kext's block table holds one entry per slab:
 - A Shared slab is one Placement `HEAP_OVER_HOST_MEMORY` of the buffers'
   options, hazard tracking resolved, and each buffer a `BUFFER_AT_OFFSET`
-  there, at the heap's GPU address plus its offset. Where the device took
-  `MANAGED_BUFFER_SLABS`, a Managed buffer lies in the Shared class of its
-  cache and hazard tracking modes: its CPU copy is a Shared buffer of that
-  class, made as any (a `BUFFER_AT_OFFSET`, or the `BUFFER_OVER_PAGES` of a
-  larger slab of the process's own pages, below), and the buffer a `MANAGED_BUFFER_CREATE`
-  over it at an address of its own, so a Managed buffer of any size lies where
-  a Shared one of its size does, on every host; its range goes back once the
-  copy's destroy follows the buffer's. Without that feature, where the device
-  took `MANAGED_AT_OFFSET`, a Managed slab is a Shared Placement heap too, and
-  each buffer a `BUFFER_MANAGED_AT_OFFSET` at an address of its own: the host's
-  GPU copy, beside a CPU copy placed in the heap at the buffer's range.
-  Elsewhere a Managed slab is a plain block, and each buffer a
-  `BUFFER_OVER_HOST_MEMORY` over its own range, its CPU copy. The buffer's
+  there, at the heap's GPU address plus its offset. A Managed buffer lies in
+  the Shared class of its cache and hazard tracking modes: its CPU copy is a
+  Shared buffer of that class, made as any (a `BUFFER_AT_OFFSET`, or the
+  `BUFFER_OVER_PAGES` of a larger slab of the process's own pages, below), and
+  the buffer a `MANAGED_BUFFER_CREATE` over it at an address of its own
+  (`MANAGED_BUFFER_SLABS`, which every host offers), so a Managed buffer of any
+  size lies where a Shared one of its size does, on every host; its range goes
+  back once the copy's destroy follows the buffer's. The buffer's
   `heap` is nil: the slab is no object of the app's.
 - `allocatedSize` is the pages taken, 4096 for a 256-byte buffer, and contents
   and GPU addresses start a page, as both x86-64 Macs' GPUs answer (AMD 5300M,
@@ -5702,11 +5698,9 @@ the host's import, and the kext's block table holds one entry per slab:
   holds only the slabs its buffers lie in. A slab let go destroys its heap,
   then frees its block on the background thread, so no buffer's free waits
   for a `BLOCK_RELEASE`.
-- Where the device has a Shared pool, the kext maps its blocks (`POOL`, the
-  kext's `Pool`; "The Shared pool", below) and Managed buffers lie over
-  Shared copies (`MANAGED_BUFFER_SLABS`, which every host that offers the
-  pool offers), the pool is every slab's one source, in place of the region
-  and of the process's own pages below: each slab is one block of the pool,
+- Where the device has a Shared pool and the kext maps its blocks (`POOL`,
+  the kext's `Pool`; "The Shared pool", below), the pool is every slab's one
+  source, in place of the region and of the process's own pages below: each slab is one block of the pool,
   made one Shared Placement `HEAP_OVER_POOL`, its buffers placed in it as in
   a region slab's heap. A class's slabs grow to 16 MiB and hold buffers of up
   to 4 MiB, as chunked slabs do, and a larger buffer takes a block of its own
@@ -5737,9 +5731,8 @@ the host's import, and the kext's block table holds one entry per slab:
   class's slab past 2 MiB is never plain pages. A larger
   dedicated Shared slab is plain pages too, with no heap: its one buffer is a
   `BUFFER_OVER_PAGES` over the block's view, or a Managed buffer's CPU copy. A
-  larger Managed slab of a class of its own (no `MANAGED_BUFFER_SLABS`) is the
-  region's, as is a slab where the kernel gives no pages or the kext gives no
-  pages block. Why the process's own pages: in the region the guest's stores
+  slab where the kernel gives no pages or the kext gives no pages block is the
+  region's. Why the process's own pages: in the region the guest's stores
   ran at 13 MB/s (Decided 5, "The guest maps host memory only"). A queue's
   upload chunks, the bytes `set*Bytes:` hands in, are buffers of the slabs
   too: Shared where the device answers `hasUnifiedMemory` YES, so the GPU
@@ -5952,8 +5945,7 @@ reads it once.
 a context's Private objects lie in blocks of GPU addresses the host gives the
 context, rather than in the context's own range: its Private buffers
 (`BUFFER_CREATE`), its heaps that are not Shared (`HEAP_CREATE`) and its
-Managed buffers' GPU copies (`MANAGED_BUFFER_CREATE`,
-`BUFFER_MANAGED_AT_OFFSET`), but where it took `MANAGED_AT_COPY` ("Managed
+Managed buffers' GPU copies (`MANAGED_BUFFER_CREATE`), but where it took `MANAGED_AT_COPY` ("Managed
 buffers at their copies", below). Every host offers the bit, and both kexts take
 it (kext feature bit 1 << 17 `PrivateBlocks`); the bundle uses blocks where
 its kext sets that bit and the device took the feature.
@@ -6348,8 +6340,7 @@ features.
   first byte as the copy's create gave it, and the buffer answers that
   `gpuAddress`. The bundle takes no Private block pick and no pick in the
   context's range for it, and gives none back at its destroy: the copy's own
-  address goes back with the copy, as before. `BUFFER_MANAGED_AT_OFFSET` is
-  not offered on such a GPU, and stays as it is.
+  address goes back with the copy, as before.
 - **The host.** The platform makes the buffer at that address, a range of the
   known Shared block its CPU copy lies in: a pool block's, or a pages block's
   view's import. Where it does not make the buffer at the guest's address (a

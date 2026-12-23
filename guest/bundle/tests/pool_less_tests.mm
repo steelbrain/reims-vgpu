@@ -731,7 +731,7 @@ struct FullPool {
 
 	explicit FullPool(uint64_t limit)
 	    : mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0), region(mem.data(), mem.size()),
-	      kext(), pool(region, fx.ser, kext.calls(), 1ull << 30, false, true), slabs(pool),
+	      kext(), pool(region, fx.ser, kext.calls(), 1ull << 30), slabs(pool),
 	      held([NSMutableArray new])
 	{
 		kext.limit = limit;

@@ -696,10 +696,15 @@ void test_device_buffers_answer_as_metal()
 		CHECK(managed != nil && managed.storageMode == MTLStorageModeManaged);
 		CHECK(static_cast<uint8_t *>([managed contents])[0] == 0 &&
 		      static_cast<uint8_t *>([managed contents])[0xfff] == 0);
-		auto over = expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
-		CHECK(over.obj_id == managed.rgfxObjId &&
-		      over.region_offset ==
+		// Its CPU copy is a Shared buffer beside the first, in the same heap.
+		auto copy = expectMessage<RgfxBufferAtOffset>(fx.ring, RGFX_CMD_BUFFER_AT_OFFSET);
+		CHECK(copy.heap_obj_id == heap.obj_id && copy.length == 0x1000 &&
+		      heap.region_offset + copy.offset ==
 		          static_cast<uint64_t>(static_cast<uint8_t *>([managed contents]) - mem.data()));
+		auto over =
+		    expectMessage<RgfxManagedBufferCreateWhole>(fx.ring, RGFX_CMD_MANAGED_BUFFER_CREATE);
+		CHECK(over.create.obj_id == managed.rgfxObjId &&
+		      over.create.cpu_buffer_obj_id == copy.obj_id);
 
 		RgfxBuffer *priv = make(0x1000, MTLResourceStorageModePrivate, nullptr, 0x2000, &slabs);
 		CHECK(priv != nil && [priv contents] == nullptr);
@@ -777,7 +782,7 @@ void test_upload_chunks_of_the_pool_alone()
 	RgfxRegion region(mem.data(), mem.size());
 	TestPoolKext kext;
 	kext.refuse = true;
-	RgfxPoolSlabSource pool(region, fx.ser, kext.calls(), 1ull << 30, false, true);
+	RgfxPoolSlabSource pool(region, fx.ser, kext.calls(), 1ull << 30);
 	RgfxSlabs slabs(pool);
 	CHECK(!slabs.inRegion());
 	auto nothingPosted = [&]() {
@@ -915,7 +920,7 @@ void test_managed_device_buffers_say_their_zero_bytes()
 	Fixture fx;
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x80000, 0xee);
 	RgfxRegion region(mem.data(), mem.size());
-	RgfxRegionSlabSource source(region, fx.ser, false, true);
+	RgfxRegionSlabSource source(region, fx.ser);
 	RgfxSlabs slabs(source);
 	auto make = [&](NSUInteger length, const void *bytes) {
 		return [RgfxBuffer bufferForDeviceWithLength:length
@@ -1070,86 +1075,6 @@ void test_device_buffers_take_pages_of_slabs()
 		CHECK(placed.offset == 0);
 	}
 	drainRing(fx.ring);
-}
-
-// Where the device took RGFX_FEATURE_MANAGED_AT_OFFSET, a Managed buffer's slab is a Shared heap
-// over its block, of the buffers' cache mode and hazard tracking, and each buffer a
-// BUFFER_MANAGED_AT_OFFSET at an address of its own, its CPU copy its pages of the heap: the host
-// imports no memory per buffer. Its ranges post as before; its free destroys it and gives its
-// address back, and the pages go back to the slab.
-void test_managed_buffers_place_their_cpu_copies_in_heaps()
-{
-	Fixture fx;
-	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x400000, 0xee);
-	RgfxRegion region(mem.data(), mem.size());
-	RgfxRegionSlabSource source(region, fx.ser, true);
-	RgfxSlabs slabs(source);
-	auto make = [&](NSUInteger length, MTLResourceOptions options) {
-		return [RgfxBuffer bufferForDeviceWithLength:length
-		                                     options:options
-		                                       bytes:nullptr
-		                                   maxLength:0
-		                                       slabs:&slabs
-		                                      device:nil
-		                                  serializer:&fx.ser];
-	};
-	uint64_t firstId = 0;
-	@autoreleasepool {
-		const MTLResourceOptions managed = MTLResourceStorageModeManaged;
-		RgfxBuffer *a = make(256, managed);
-		RgfxBuffer *b = make(0x1800, managed | MTLResourceCPUCacheModeWriteCombined);
-		RgfxBuffer *c = make(0x1000, managed);
-		CHECK(a != nil && b != nil && c != nil);
-		CHECK(a.storageMode == MTLStorageModeManaged && a.allocatedSize == 0x1000);
-		auto heap = expectMessage<RgfxHeapOverHostMemory>(fx.ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
-		CHECK(heap.options == static_cast<uint32_t>(MTLResourceHazardTrackingModeTracked) &&
-		      heap.heap_type == 1);
-		auto ma = expectMessage<RgfxBufferManagedAtOffset>(fx.ring, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET);
-		CHECK(ma.obj_id == a.rgfxObjId && ma.heap_obj_id == heap.obj_id && ma.offset == 0 &&
-		      ma.length == 256 && ma.options == static_cast<uint32_t>(managed));
-		CHECK(ma.gpu_address == a.gpuAddress && ma.gpu_address != 0);
-		CHECK(heap.region_offset + ma.offset ==
-		      static_cast<uint64_t>(static_cast<uint8_t *>([a contents]) - mem.data()));
-		// Another cache mode is another class, with a heap of its own.
-		auto wcHeap =
-		    expectMessage<RgfxHeapOverHostMemory>(fx.ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
-		CHECK(wcHeap.options == static_cast<uint32_t>(MTLResourceCPUCacheModeWriteCombined |
-		                                              MTLResourceHazardTrackingModeTracked));
-		auto mb = expectMessage<RgfxBufferManagedAtOffset>(fx.ring, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET);
-		CHECK(mb.heap_obj_id == wcHeap.obj_id && mb.offset == 0 && mb.length == 0x1800);
-		auto mc = expectMessage<RgfxBufferManagedAtOffset>(fx.ring, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET);
-		CHECK(mc.heap_obj_id == heap.obj_id && mc.offset == 0x1000 && mc.length == 0x1000);
-		CHECK(c.gpuAddress != a.gpuAddress && c.gpuAddress != heap.gpu_address + 0x1000);
-		// A range the CPU wrote posts as for any Managed buffer.
-		static_cast<uint8_t *>([c contents])[8] = 0x5a;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-		[c didModifyRange:NSMakeRange(8, 1)];
-#pragma clang diagnostic pop
-		auto range =
-		    expectMessage<RgfxBufferDidModifyRange>(fx.ring, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		CHECK(range.obj_id == c.rgfxObjId && range.location == 8 && range.length == 1);
-		firstId = a.rgfxObjId;
-		drainRing(fx.ring);
-	}
-	// All three went: their destroys, and their pages back in the slabs.
-	RgfxMsgHeader h = {};
-	std::vector<uint8_t> bytes;
-	bool destroyed = false;
-	while (fx.ring.next(&h, &bytes)) {
-		RgfxObjectDestroy d = {};
-		if (h.type == RGFX_CMD_OBJECT_DESTROY && bytes.size() == sizeof(d)) {
-			std::memcpy(&d, bytes.data(), sizeof(d));
-			destroyed = destroyed || d.obj_id == firstId;
-		}
-	}
-	CHECK(destroyed && slabs.stats().usedBytes == 0);
-	// Without the feature, a Managed buffer is a BUFFER_OVER_HOST_MEMORY over its range.
-	RgfxRegionSlabSource plain(region, fx.ser);
-	CHECK(!plain.heaped(MTLResourceStorageModeManaged) &&
-	      plain.heaped(MTLResourceStorageModeShared) &&
-	      source.heaped(MTLResourceStorageModeManaged) &&
-	      !source.heaped(MTLResourceStorageModePrivate));
 }
 
 // A heap the device makes is the host's, in Private storage, of any type. None of 0 bytes (plain
@@ -5190,7 +5115,7 @@ void test_shared_heaps_of_the_pool_on_an_apple_gpu()
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x20000, 0xee);
 	RgfxRegion region(mem.data(), mem.size());
 	TestPoolKext kext;
-	RgfxPoolSlabSource pool(region, ser, kext.calls(), 1ull << 30, false, true);
+	RgfxPoolSlabSource pool(region, ser, kext.calls(), 1ull << 30);
 	auto make = [&](uint64_t size, id device) {
 		MTLHeapDescriptor *d = [MTLHeapDescriptor new];
 		d.size = size;
@@ -17439,12 +17364,12 @@ void test_buffer_texture_replace_region_tells_the_host()
 		                                                device:nil
 		                                            serializer:&fx.ser];
 		CHECK(noCopy != nil && [noCopy contents] == p && [noCopy rgfxShadow] != nullptr);
-		auto made =
-		    expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+		auto heap = expectMessage<RgfxHeapOverHostMemory>(fx.ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+		auto made = expectMessage<RgfxBufferAtOffset>(fx.ring, RGFX_CMD_BUFFER_AT_OFFSET);
 		drainRing(fx.ring);
 		id<MTLTexture> tex = overBuffer(noCopy, false);
 		[tex replaceRegion:written mipmapLevel:0 withBytes:in bytesPerRow:12];
-		CHECK(rowsLanded(p) && rowsLanded(&mem[made.region_offset]));
+		CHECK(rowsLanded(p) && rowsLanded(&mem[heap.region_offset + made.offset]));
 		auto range =
 		    expectMessage<RgfxBufferDidModifyRange>(fx.ring, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
 		CHECK(range.obj_id == noCopy.rgfxObjId && range.location == first && range.length == span);
@@ -17826,13 +17751,13 @@ void test_buffer_texture_did_modify_data_tells_the_host()
 		                                                device:nil
 		                                            serializer:&fx.ser];
 		CHECK(noCopy != nil && [noCopy contents] == p);
-		auto made =
-		    expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+		auto heap = expectMessage<RgfxHeapOverHostMemory>(fx.ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+		auto made = expectMessage<RgfxBufferAtOffset>(fx.ring, RGFX_CMD_BUFFER_AT_OFFSET);
 		drainRing(fx.ring);
 		id<MTLTexture> tex = overBuffer(noCopy, true);
 		p[offset + 5] = 0xd7;
 		modified(tex);
-		CHECK(mem[made.region_offset + offset + 5] == 0xd7);
+		CHECK(mem[heap.region_offset + made.offset + offset + 5] == 0xd7);
 		expectWhole(noCopy);
 	}
 	drainRing(fx.ring);
@@ -18345,6 +18270,7 @@ void test_no_copy_buffers()
 		CHECK(cb.status == MTLCommandBufferStatusCompleted);
 	};
 	uint8_t *block = nullptr;
+	RgfxHeapOverHostMemory heap = {};
 	@autoreleasepool {
 		RgfxBuffer *b = [RgfxBuffer bufferWithBytesNoCopy:p
 		                                           length:0x14000
@@ -18368,8 +18294,7 @@ void test_no_copy_buffers()
 		CHECK([b setPurgeableState:MTLPurgeableStateKeepCurrent] == MTLPurgeableStateNonVolatile);
 		CHECK(!b.rgfxIsPurgeable);
 		// Its GPU copy is a range of a slab: a heap over a block, the buffer placed in it.
-		auto heap =
-		    expectMessage<RgfxHeapOverHostMemory>(f.control, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+		heap = expectMessage<RgfxHeapOverHostMemory>(f.control, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
 		auto create = expectMessage<RgfxBufferAtOffset>(f.control, RGFX_CMD_BUFFER_AT_OFFSET);
 		CHECK(create.obj_id == b.rgfxObjId && create.length == 0x14000 &&
 		      create.heap_obj_id == heap.obj_id && b.gpuAddress == heap.gpu_address + create.offset);
@@ -18469,13 +18394,16 @@ void test_no_copy_buffers()
 		RgfxBuffer *odd = noCopy(reinterpret_cast<void *>(holed + 0x13), 0x100,
 		                         MTLResourceStorageModeManaged);
 		CHECK(odd != nil && [odd contents] == reinterpret_cast<void *>(holed + 0x13));
-		auto c = expectMessage<RgfxBufferOverHostMemory>(f.control, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+		// Its copy lies in the first buffer's slab, kept once that buffer went.
+		auto c = expectMessage<RgfxBufferAtOffset>(f.control, RGFX_CMD_BUFFER_AT_OFFSET);
+		CHECK(c.heap_obj_id == heap.obj_id);
+		(void)expectMessage<RgfxManagedBufferCreateWhole>(f.control, RGFX_CMD_MANAGED_BUFFER_CREATE);
 		reinterpret_cast<uint8_t *>(holed)[0x14] = 0xd1;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 		[odd didModifyRange:NSMakeRange(1, 1)];
 #pragma clang diagnostic pop
-		CHECK(mem[c.region_offset + 1] == 0xd1);
+		CHECK(mem[heap.region_offset + c.offset + 1] == 0xd1);
 		auto range =
 		    expectMessage<RgfxBufferDidModifyRange>(f.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
 		CHECK(range.obj_id == odd.rgfxObjId && range.location == 1 && range.length == 1);
@@ -18607,10 +18535,8 @@ void test_no_copy_buffers_in_place()
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
 	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
-	RgfxRegionSlabSource slabSource(region, f.ser, false, true);
+	RgfxRegionSlabSource slabSource(region, f.ser);
 	RgfxSlabs slabs(slabSource);
-	RgfxRegionSlabSource plainSource(region, f.ser);
-	RgfxSlabs plainSlabs(plainSource);
 	struct Pages {
 		std::vector<std::tuple<const void *, uint64_t, bool>> asked;
 		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x100000;
@@ -18859,21 +18785,6 @@ void test_no_copy_buffers_in_place()
 		CHECK(expectMessage<RgfxObjectDestroy>(f.control, RGFX_CMD_OBJECT_DESTROY).obj_id == copy);
 		drainRing(f.control);
 		f.ser.setManagedAtCopy(false);
-		// Where the device makes no Managed buffer over a Shared one: the shadow, no block asked.
-		@autoreleasepool {
-			RgfxBuffer *shadowed = [RgfxBuffer bufferWithBytesNoCopy:p
-			                                                  length:0x1000
-			                                                 options:MTLResourceStorageModeManaged
-			                                             deallocator:nil
-			                                               maxLength:0
-			                                                  region:&region
-			                                                   slabs:&plainSlabs
-			                                                  device:nil
-			                                              serializer:&f.ser];
-			CHECK(shadowed != nil && [shadowed rgfxShadow] != nullptr && pages.asked.size() == 1);
-			CHECK(![shadowed rgfxOverPagesItself]);
-			drainRing(f.control);
-		}
 		drainRing(f.control);
 	}
 	@autoreleasepool {
@@ -18953,7 +18864,7 @@ void test_a_texture_over_pages_the_device_refuses_is_nil()
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
 	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
-	RgfxRegionSlabSource slabSource(region, a.ser, false, true);
+	RgfxRegionSlabSource slabSource(region, a.ser);
 	RgfxSlabs slabs(slabSource);
 	struct Pages {
 		static bool block(void *, const void *, uint64_t, uint32_t, uint64_t *offset,
@@ -19038,7 +18949,7 @@ void test_no_copy_buffers_over_the_same_bytes_share_a_block()
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
 	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
-	RgfxRegionSlabSource slabSource(region, f.ser, false, true);
+	RgfxRegionSlabSource slabSource(region, f.ser);
 	RgfxSlabs slabs(slabSource);
 	struct Pages {
 		int asked = 0;
@@ -19150,7 +19061,7 @@ void test_no_copy_buffers_lie_at_the_host_s_address()
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
 	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
-	RgfxRegionSlabSource slabSource(region, f.ser, false, true);
+	RgfxRegionSlabSource slabSource(region, f.ser);
 	RgfxSlabs slabs(slabSource);
 	struct Pages {
 		int asked = 0;
@@ -19237,7 +19148,7 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
 	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
-	RgfxRegionSlabSource slabSource(region, f.ser, false, true);
+	RgfxRegionSlabSource slabSource(region, f.ser);
 	RgfxSlabs slabs(slabSource);
 	struct Pages {
 		int asked = 0;
@@ -19456,7 +19367,7 @@ void test_no_copy_buffer_over_remapped_memory_takes_its_own_block()
 	} pages;
 	BlockLog &blocks = pages.blocks;
 	region.setBlockSource(&Pages::alloc, &Pages::release, &pages);
-	RgfxRegionSlabSource slabSource(region, f.ser, false, true);
+	RgfxRegionSlabSource slabSource(region, f.ser);
 	RgfxSlabs slabs(slabSource);
 	region.setPagesBlockSource(&Pages::block, &pages);
 	vm_address_t app = 0;
@@ -19694,15 +19605,15 @@ void test_no_copy_buffer_escape_notes()
 	noted(raced, RGFX_BUFFER_ESCAPED_GPU_ADDRESS);
 
 	// Buffers the note does not cover post none: a device buffer, a no-copy one over Managed
-	// bytes in a block of the process's, and one over Managed app memory, whose copy lies in a
-	// slab.
+	// bytes in a block of the process's, and one over Managed app memory, whose CPU copy is a
+	// buffer over its pages.
 	RgfxRegion::Block managedBlock = region.allocate(0x1000);
 	RgfxBuffer *uncovered[3] = {
 	    [RgfxBuffer bufferWithLength:0x100 options:shared device:nil serializer:&fx.ser],
 	    noCopy(const_cast<uint8_t *>(managedBlock.ptr), 0x1000, managedOptions),
 	    noCopy(bytes + 0x14000, 0x2000, managedOptions),
 	};
-	CHECK([uncovered[2] rgfxShadow] != nullptr);
+	CHECK([uncovered[2] rgfxShadow] == nullptr);
 	drainRing(fx.ring);
 	for (RgfxBuffer *b : uncovered) {
 		CHECK(b != nil);
@@ -19886,9 +19797,8 @@ void test_no_copy_shadows_lie_in_slabs()
 	calls.context = &vm;
 	calls.pages = &Vm::pages;
 	calls.unmap = &Vm::unmap;
-	// As a device that took MANAGED_AT_OFFSET and HEAP_OVER_PAGES makes them.
-	RgfxRegionSlabSource regionSource(region, f.ser, true);
-	RgfxPagesSlabSource pagesSource(region, f.ser, calls, 16ull << 30, true);
+	RgfxRegionSlabSource regionSource(region, f.ser);
+	RgfxPagesSlabSource pagesSource(region, f.ser, calls, 16ull << 30);
 	RgfxSlabs slabs(regionSource);
 	slabs.setFirst(&pagesSource);
 	vm_address_t app = 0;
@@ -19926,22 +19836,19 @@ void test_no_copy_shadows_lie_in_slabs()
 			      at.offset == static_cast<uint64_t>(i) * 0x1000 && at.length == 0x1000);
 			CHECK(std::memcmp(slab + at.offset, p + i * 0x1000, 0x1000) == 0);
 		}
-		// A Managed one's CPU copy lies in a slab of its own class, placed in its heap.
+		// A Managed one's CPU copy lies beside them, a Shared buffer in the same heap.
 		RgfxBuffer *managed = noCopy(p + 0x8000, 0x2000, MTLResourceStorageModeManaged);
 		CHECK(managed != nil && [managed rgfxShadow] != nullptr &&
 		      ![managed rgfxShadow]->writable());
-		CHECK(vm.held.size() == 2 && blocks.allocated.size() == 2);
-		auto mheap = expectMessage<RgfxHeapOverPages>(f.control, RGFX_CMD_HEAP_OVER_PAGES);
-		auto mat =
-		    expectMessage<RgfxBufferManagedAtOffset>(f.control, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET);
-		CHECK(mat.obj_id == managed.rgfxObjId && mat.heap_obj_id == mheap.obj_id &&
-		      mat.offset == 0 && mat.length == 0x2000);
-		uint8_t *copy = nullptr;
-		for (auto &h : vm.held)
-			if (h.first != slab)
-				copy = h.first;
-		CHECK(copy != nullptr && std::memcmp(copy, p + 0x8000, 0x2000) == 0);
-		// The region's only blocks are the two pages blocks.
+		CHECK(vm.held.size() == 1 && blocks.allocated.size() == 1);
+		auto copy = expectMessage<RgfxBufferAtOffset>(f.control, RGFX_CMD_BUFFER_AT_OFFSET);
+		CHECK(copy.heap_obj_id == heap.obj_id && copy.offset == 0x8000 && copy.length == 0x2000);
+		auto over =
+		    expectMessage<RgfxManagedBufferCreateWhole>(f.control, RGFX_CMD_MANAGED_BUFFER_CREATE);
+		CHECK(over.create.obj_id == managed.rgfxObjId &&
+		      over.create.cpu_buffer_obj_id == copy.obj_id);
+		CHECK(std::memcmp(slab + copy.offset, p + 0x8000, 0x2000) == 0);
+		// The region's only block is the pages block.
 		CHECK(blocks.allocated.size() == vm.wired.size());
 	}
 	drainRing(f.control);
@@ -27006,7 +26913,6 @@ int main(int argc, char **argv)
 		test_upload_chunks_are_reused_last_first();
 		test_managed_device_buffers_say_their_zero_bytes();
 		test_device_buffers_take_pages_of_slabs();
-		test_managed_buffers_place_their_cpu_copies_in_heaps();
 		test_device_heaps_answer_as_metal();
 		test_protection_asks_are_noted_and_change_nothing();
 		test_unverified_queries_are_noted_and_change_nothing();

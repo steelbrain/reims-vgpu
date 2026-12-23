@@ -959,9 +959,9 @@ void test_slab_take_gives_back_slabs_let_go_while_it_waited()
 	CHECK(settled && source.used() == 0);
 }
 
-// Over the region: a Shared slab is a Placement heap over host memory at its block, each buffer a
-// BUFFER_AT_OFFSET there; a Managed one is the block, each buffer a BUFFER_OVER_HOST_MEMORY over
-// its own range of it. A slab let go destroys its heap.
+// Over the region: a slab is a Shared Placement heap over host memory at its block, each buffer a
+// BUFFER_AT_OFFSET there, a Managed one a MANAGED_BUFFER_CREATE over such a buffer beside them. A
+// slab let go destroys its heap.
 void test_region_slab_source()
 {
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x800000, 0xee);
@@ -972,7 +972,7 @@ void test_region_slab_source()
 	RgfxSerializer ser(writer, ids);
 	RgfxRegion region(mem.data(), mem.size());
 	RgfxRegionSlabSource source(region, ser);
-	CHECK(source.unit() == 0x4000 && source.heaped(kShared) && !source.heaped(kManaged));
+	CHECK(source.unit() == 0x4000 && source.heaped(kShared) && source.overCopy(kManaged));
 	RgfxSlabs slabs(source);
 	RgfxSlabs::Range r;
 	CHECK(slabs.take(256, kShared, 0, &r));
@@ -986,9 +986,12 @@ void test_region_slab_source()
 	CHECK(made.objId == at.obj_id && made.gpuAddress == heap.gpu_address && !made.ownsAddress);
 	RgfxSlabs::Range m;
 	CHECK(slabs.take(0x2000, kManaged, 0, &m) && slabs.makeBuffer(m, 0x2000, kManaged, &made));
-	auto over = expectMessage<RgfxBufferOverHostMemory>(ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
-	CHECK(over.region_offset == static_cast<uint64_t>(m.contents - mem.data()) &&
-	      over.length == 0x2000 && made.ownsAddress && made.gpuAddress == over.gpu_address);
+	auto copy = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
+	CHECK(copy.heap_obj_id == heap.obj_id && copy.offset == 0x1000 && copy.length == 0x2000);
+	CHECK(m.contents == r.contents + 0x1000);
+	auto over = expectMessage<RgfxManagedBufferCreateWhole>(ring, RGFX_CMD_MANAGED_BUFFER_CREATE);
+	CHECK(over.create.cpu_buffer_obj_id == copy.obj_id && over.create.length == 0x2000 &&
+	      made.ownsAddress && made.gpuAddress == over.create.gpu_address);
 	slabs.give(r);
 	slabs.give(m);
 	// Three slabs of another class, two 1 MiB buffers each, emptied: the third goes, its heap
@@ -999,7 +1002,7 @@ void test_region_slab_source()
 		CHECK(slabs.take(kMiB, kSharedUntracked, 0, &h));
 		held.push_back(h);
 	}
-	CHECK(slabs.stats().slabs == 5);
+	CHECK(slabs.stats().slabs == 4);
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> bytes;
 	while (ring.next(&h, &bytes)) {
@@ -1322,13 +1325,11 @@ bool endsWith(const std::vector<std::string> &log, const std::vector<std::string
 
 // The process's own pages as the first source: a heaped class's slab is 2 MiB of plain pages the
 // take asks the kernel for, wired into a pages block of the kext's, made one HEAP_OVER_PAGES its
-// buffers are placed in (BUFFER_AT_OFFSET, and BUFFER_MANAGED_AT_OFFSET where the device took
-// MANAGED_AT_OFFSET), the host's heap over the block's view. A dedicated Shared slab larger than
-// 2 MiB is plain pages with no heap, its buffer a BUFFER_OVER_PAGES over the view. A larger
-// Managed one, a take the kernel gives no pages, and a kext that gives no block (the pages given
-// back) are the region's slabs, as are Managed buffers without MANAGED_AT_OFFSET. The slabs'
-// thread asks the kernel for nothing. A slab's heap is destroyed, then its block released, then
-// its pages go.
+// buffers are placed in (BUFFER_AT_OFFSET), the host's heap over the block's view. A dedicated
+// slab larger than 2 MiB is plain pages with no heap, its buffer a BUFFER_OVER_PAGES over the view.
+// A take the kernel gives no pages, and a kext that gives no block (the pages given back), are the
+// region's slabs. The slabs' thread asks the kernel for nothing. A slab's heap is destroyed, then
+// its block released, then its pages go.
 void test_pages_slab_source()
 {
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
@@ -1349,9 +1350,9 @@ void test_pages_slab_source()
 	calls.unmap = &PagesVm::unmap;
 	RgfxRegionSlabSource regionSource(region, ser);
 	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30);
-	CHECK(pages.unit() == 2 * kMiB && pages.heaped(kShared) && !pages.heaped(kManaged));
+	CHECK(pages.unit() == 2 * kMiB && pages.heaped(kShared));
 	CHECK(pages.serves(kShared, 2 * kMiB, false) && pages.serves(kSharedUntracked, 2 * kMiB, false));
-	CHECK(pages.serves(kShared, 4 * kMiB, true) && !pages.serves(kManaged, 2 * kMiB, false));
+	CHECK(pages.serves(kShared, 4 * kMiB, true));
 	// Without the kext's chunks a class's slab is 2 MiB, and a buffer past 1 MiB has its own.
 	CHECK(!pages.serves(kShared, 4 * kMiB, false) && pages.slabMax() == 2 * kMiB);
 	CHECK(pages.smallMax() == kMiB);
@@ -1397,12 +1398,6 @@ void test_pages_slab_source()
 	CHECK(made.objId == bigOver.obj_id && made.gpuAddress == bigOver.gpu_address);
 	CHECK(made.ownsAddress && made.gpuAddress != 0);
 	const size_t asked = log.size();
-	// Managed, with no MANAGED_AT_OFFSET: the region's slab, unasked.
-	RgfxSlabs::Range m;
-	CHECK(slabs.take(0x1000, kManaged, 0, &m) && slabs.makeBuffer(m, 0x1000, kManaged, &made));
-	CHECK(log.size() == asked);
-	CHECK(expectMessage<RgfxBufferOverHostMemory>(ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY).length ==
-	      0x1000);
 	// Another class's slab, plain pages; with none from the kernel, the region's heaped slab.
 	RgfxSlabs::Range c, d;
 	CHECK(slabs.take(0x1000, kSharedUntracked, 0, &c) && log.size() == asked + 1);
@@ -1413,7 +1408,7 @@ void test_pages_slab_source()
 	while (ring.next(&h, &bytes)) {
 	}
 	CHECK(h.type == RGFX_CMD_HEAP_OVER_HOST_MEMORY);
-	CHECK(slabs.stats().slabs == 6 && slabs.stats().firstSlabs == 4);
+	CHECK(slabs.stats().slabs == 5 && slabs.stats().firstSlabs == 4);
 	// No block from the kext: the pages go back, and the region's slab.
 	kext.refusePages = true;
 	log.clear();
@@ -1425,7 +1420,7 @@ void test_pages_slab_source()
 	while (ring.next(&h, &bytes)) {
 	}
 	// Every slab let go: each heap destroyed, its pages block released, then its pages.
-	for (RgfxSlabs::Range *r : {&a, &b, &one, &big, &m, &c, &d, &f})
+	for (RgfxSlabs::Range *r : {&a, &b, &one, &big, &c, &d, &f})
 		slabs.give(*r);
 	log.clear();
 	CHECK(slabs.reclaim() && slabs.stats().slabs == 0 && kext.pages.empty() && vm.held.empty());
@@ -1435,33 +1430,7 @@ void test_pages_slab_source()
 	int destroys = 0;
 	while (ring.next(&h, &bytes))
 		destroys += h.type == RGFX_CMD_OBJECT_DESTROY;
-	CHECK(destroys == 5); // every slab's heap: none for the Managed plain block or the large one
-
-	// With MANAGED_AT_OFFSET, a Managed slab is the process's pages too, its buffers' CPU copies
-	// placed in its heap.
-	RgfxPagesSlabSource managed(region, ser, calls, 16ull << 30, true);
-	CHECK(managed.serves(kManaged, 2 * kMiB, true) && !managed.serves(kManaged, 4 * kMiB, true));
-	CHECK(managed.heaped(kManaged));
-	RgfxRegionSlabSource managedRegion(region, ser, true);
-	RgfxSlabs both(managedRegion);
-	both.setFirst(&managed);
-	RgfxSlabs::Range g;
-	CHECK(both.take(0x1000, kManaged, 0, &g) && endsWith(log, {"pages 2097152"}));
-	auto mheap = expectMessage<RgfxHeapOverPages>(ring, RGFX_CMD_HEAP_OVER_PAGES);
-	CHECK(mheap.options == kShared && mheap.size_bytes == 2 * kMiB);
-	CHECK(both.makeBuffer(g, 0x800, kManaged, &made));
-	auto mat = expectMessage<RgfxBufferManagedAtOffset>(ring, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET);
-	CHECK(mat.heap_obj_id == mheap.obj_id && mat.offset == 0 && mat.length == 0x800);
-	CHECK(made.ownsAddress && made.gpuAddress == mat.gpu_address);
-	// A Managed buffer past 2 MiB: the region's heaped slab, the kernel never asked.
-	const size_t before = log.size();
-	RgfxSlabs::Range bigManaged;
-	CHECK(both.take(3 * kMiB, kManaged, 0, &bigManaged) && log.size() == before);
-	CHECK(expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY).size_bytes >=
-	      3 * kMiB);
-	both.give(g);
-	both.give(bigManaged);
-	CHECK(both.reclaim() && kext.pages.empty() && vm.held.empty());
+	CHECK(destroys == 5); // every slab's heap: none for the large one
 }
 
 // Where the kext makes chunked pages blocks, a slab of the process's own pages is the kext's
@@ -1568,7 +1537,6 @@ void test_chunked_slabs_grow()
 	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30);
 	CHECK(pages.smallMax() == 4 * kMiB && pages.slabMax() == 16 * kMiB);
 	CHECK(pages.serves(kShared, 16 * kMiB, false) && !pages.serves(kShared, 18 * kMiB, false));
-	CHECK(!pages.serves(kManaged, 2 * kMiB, false));
 	RgfxSlabs slabs(regionSource);
 	slabs.setFirst(&pages);
 	RgfxMsgHeader h = {};
@@ -1626,7 +1594,7 @@ void test_chunked_slabs_grow()
 	CHECK(kext.chunks.empty() && kext.pages.empty() && vm.held.empty());
 }
 
-// Where the device took MANAGED_BUFFER_SLABS, a Managed buffer lies in its Shared class: a range
+// A Managed buffer lies in its Shared class: a range
 // of the Shared buffers' slabs, the process's own pages first, at any size, its CPU copy a Shared
 // buffer there (BUFFER_AT_OFFSET in a 2 MiB slab's heap, BUFFER_OVER_PAGES over a larger slab's
 // view, BUFFER_AT_OFFSET in a region slab's heap where the kernel gives no pages),
@@ -1651,8 +1619,8 @@ void test_managed_buffers_over_shared_copies()
 	calls.context = &vm;
 	calls.pages = &PagesVm::pages;
 	calls.unmap = &PagesVm::unmap;
-	RgfxRegionSlabSource regionSource(region, ser, false, true);
-	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30, false, true);
+	RgfxRegionSlabSource regionSource(region, ser);
+	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30);
 	CHECK(regionSource.overCopy(kManaged) && !regionSource.overCopy(kShared));
 	CHECK(regionSource.classOptions(kManaged) == kShared && pages.classOptions(kShared) == kShared);
 	RgfxSlabs slabs(regionSource);
@@ -1832,13 +1800,11 @@ constexpr uint64_t kPoolCapacity = 1024 * kMiB;
 
 // The device's Shared pool as the slabs' one source: a heaped class's slab is a block of the pool
 // the kext maps, zero as the host gives it, made one HEAP_OVER_POOL whose region_offset is the
-// block's offset in the pool, its buffers placed in it (BUFFER_AT_OFFSET, and
-// BUFFER_MANAGED_AT_OFFSET where the device took MANAGED_AT_OFFSET, or a Managed buffer over a
-// Shared copy where it took MANAGED_BUFFER_SLABS). A class holds buffers of up to 4 MiB in slabs
-// of up to 16 MiB, and a larger buffer has a block and a heap of its own. No region is behind the
-// pool: a Managed class with no heap, a buffer past the longest block and a buffer the kext takes
-// no block for, after slabs half as large down to its size, are nil, and the region gives no
-// block. The pool's slabs are kept once empty as the region's are (LETTING GO): an emptied class
+// block's offset in the pool, its buffers placed in it (BUFFER_AT_OFFSET), a Managed one over
+// such a Shared copy. A class holds buffers of up to 4 MiB in slabs of up to 16 MiB, and a larger
+// buffer has a block and a heap of its own. No region is behind the pool: a buffer past the
+// longest block and a buffer the kext takes no block for, after slabs half as large down to its
+// size, are nil, and the region gives no block. The pool's slabs are kept once empty as the region's are (LETTING GO): an emptied class
 // slab, and a large buffer's own in the cache, serve a later buffer, and each goes kCacheIdleMs
 // after its last buffer, its heap's destroy posted, then its block given back.
 void test_pool_slab_source()
@@ -1861,13 +1827,12 @@ void test_pool_slab_source()
 	calls.give = &PoolKext::give;
 	Pool pool(region, ser, calls, kPoolCapacity);
 	CHECK(pool.unit() == 64 * 1024 && pool.smallMax() == 4 * kMiB && pool.slabMax() == 16 * kMiB);
-	CHECK(pool.capacity() == kPoolCapacity && pool.heaped(kShared) && !pool.heaped(kManaged));
+	CHECK(pool.capacity() == kPoolCapacity && pool.heaped(kShared));
 	CHECK(pool.serves(kShared, Pool::kUnit, false) && pool.serves(kSharedUntracked, 16 * kMiB, false));
 	CHECK(!pool.serves(kShared, 32 * kMiB, false) && pool.serves(kShared, 32 * kMiB, true));
 	CHECK(!pool.serves(kShared, 0x4000, false) && !pool.serves(kShared, 0, true));
 	CHECK(pool.serves(kShared, Pool::kTakeMax, true));
 	CHECK(!pool.serves(kShared, Pool::kTakeMax + Pool::kUnit, true));
-	CHECK(!pool.serves(kManaged, Pool::kUnit, false) && !pool.serves(kManaged, 8 * kMiB, true));
 	CHECK(pool.heapedSlab(32 * kMiB, kShared, true));
 	RgfxSlabs slabs(pool);
 	g_testNowMs = 1000;
@@ -1923,12 +1888,9 @@ void test_pool_slab_source()
 
 	drain();
 
-	// Managed, with no MANAGED_AT_OFFSET: a class the pool has no heap for, so nil, nothing taken
-	// and nothing sent.
+	// A buffer past the longest block: nil, nothing taken.
 	const size_t asked = log.size();
 	RgfxSlabs::Range m;
-	CHECK(!slabs.take(0x1000, kManaged, 0, &m) && log.size() == asked && !ring.next(&h, &bytes));
-	// A buffer past the longest block: nil, nothing taken.
 	CHECK(!slabs.take(Pool::kTakeMax + 1, kShared, 0, &m) && log.size() == asked);
 	CHECK(!ring.next(&h, &bytes));
 	// A take the kext refuses: asked again once the process's slabs went, then half as large down
@@ -2013,31 +1975,8 @@ void test_pool_slab_source()
 		drain();
 	}
 
-	// With MANAGED_AT_OFFSET, a Managed class's slab is a block of the pool too, its buffers' CPU
-	// copies placed in its Shared heap.
-	Pool managed(region, ser, calls, kPoolCapacity, true);
-	CHECK(managed.heaped(kManaged) && managed.serves(kManaged, Pool::kUnit, false));
-	RgfxSlabs both(managed);
-	log.clear();
-	RgfxSlabs::Range g;
-	CHECK(both.take(0x1000, kManaged, 0, &g) && log == std::vector<std::string>({"take 131072"}));
-	auto mheap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_POOL);
-	CHECK(mheap.options == kShared && mheap.size_bytes == 128 * 1024);
-	CHECK(mheap.region_offset == kext.blocks.begin()->first);
-	CHECK(both.makeBuffer(g, 0x800, kManaged, &made));
-	auto mat = expectMessage<RgfxBufferManagedAtOffset>(ring, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET);
-	CHECK(mat.heap_obj_id == mheap.obj_id && mat.offset == 0 && mat.length == 0x800);
-	CHECK(made.ownsAddress && made.gpuAddress == mat.gpu_address);
-	drain();
-	both.give(g);
-	CHECK(both.reclaim());
-	CHECK(endsWith(log, {"destroy " + std::to_string(mheap.obj_id), "give 131072"}));
-	CHECK(kext.blocks.empty() && managed.takes().given == 1);
-	drain();
-
-	// With MANAGED_BUFFER_SLABS, as the device takes the pool, a Managed buffer lies over a Shared
-	// copy in its Shared class's block.
-	Pool copies(region, ser, calls, kPoolCapacity, false, true);
+	// A Managed buffer lies over a Shared copy in its Shared class's block.
+	Pool copies(region, ser, calls, kPoolCapacity);
 	RgfxSlabs over(copies);
 	log.clear();
 	RgfxSlabs::Range o;
@@ -2160,7 +2099,7 @@ void test_pool_managed_buffers_at_their_copies()
 	calls.context = &kext;
 	calls.take = &PoolKext::take;
 	calls.give = &PoolKext::give;
-	Pool pool(region, ser, calls, kPoolCapacity, false, true);
+	Pool pool(region, ser, calls, kPoolCapacity);
 	RgfxSlabs slabs(pool);
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> bytes;
