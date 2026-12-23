@@ -13,6 +13,8 @@ use super::super::{JoinFailure, Key, Report, Secret, Security};
 use super::bus::{Arg, Head, Value};
 use super::*;
 
+mod trial;
+
 const NM: &str = "org.freedesktop.NetworkManager";
 const ROOT: &str = "/org/freedesktop";
 const OWNER: &str = ":1.7";

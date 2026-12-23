@@ -932,11 +932,11 @@ impl Follower {
         let mut options = vec![("persist", Arg::Text("volatile"))];
         if self.trial {
             connection.push(("autoconnect", Arg::Bool(false)));
-            for family in ["ipv4", "ipv6"] {
+            // The trial's access point gives no addresses.
+            for (family, method) in [("ipv4", "disabled"), ("ipv6", "link-local")] {
                 let ways = vec![
-                    ("method", Arg::Text("auto")),
+                    ("method", Arg::Text(method)),
                     ("never-default", Arg::Bool(true)),
-                    ("ignore-auto-dns", Arg::Bool(true)),
                 ];
                 settings.push((family, ways));
             }
