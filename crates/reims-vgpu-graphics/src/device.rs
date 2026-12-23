@@ -5546,7 +5546,7 @@ impl Shared {
             .hand(key, message, through, epoch, &self.region, |surface| {
                 self.host.surface_textures(surface)
             });
-        let Hand::Start(index) = hand else {
+        let Hand::Start(index, key) = hand else {
             return;
         };
         let lanes = Arc::clone(&self.lanes);

@@ -6250,6 +6250,56 @@ fn a_shared_block_s_release_waits_for_its_other_holders_after_a_load() {
     assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
 }
 
+/// The release of a shared block whose other holder's lane is behind a slow message holds up none
+/// of its own context's later messages, nor its command buffers: an app stuck in a pipeline's
+/// compile let the block go, WindowServer releases it last, and WindowServer's next create is
+/// answered. The release still comes after everything both posted before it, and its context's
+/// close after the release.
+#[test]
+fn a_context_goes_on_while_its_shared_block_s_release_waits_for_another_holder() {
+    const A: u32 = 6;
+    const B: u32 = 5;
+    const SURFACE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let obj = |context: u32, n: u64| (u64::from(context) << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    rig.send(block_message(RGFX_CMD_BLOCK_SHARE, A, SURFACE, 0x1000));
+    rig.send(block_message(RGFX_CMD_BLOCK_SHARE, B, SURFACE, 0x1000));
+    seen.hold(&mut rig, A);
+    rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, obj(A, 1)));
+    rig.send(block_message(RGFX_CMD_BLOCK_UNSHARE, A, SURFACE, 0x1000));
+    let release = rig.send(block_message(RGFX_CMD_BLOCK_RELEASE, B, SURFACE, 0x1000));
+    let create = rig.send(object_message(RGFX_CMD_RENDER_PIPELINE_CREATE, obj(B, 2)));
+    let answer = rig.event().expect("the release held up its context");
+    let (header, _) = RgfxMsgHeader::read_from_prefix(&answer).unwrap();
+    assert_eq!(
+        (header.r#type, header.seqno),
+        (RGFX_EVT_PIPELINE_REFLECTION, create)
+    );
+    assert!(
+        eventually(|| rig.device.shared.lanes.through(B, create)),
+        "the release held up its context's command buffers"
+    );
+    let close = rig.send(context_close(B));
+    settle();
+    assert_eq!(
+        seen.types(),
+        [RGFX_CMD_BUFFER_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE],
+        "the release overtook its other holder's messages, or the close the release"
+    );
+    seen.release();
+    assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
+    assert_eq!(rig.complete(), (close, RGFX_STATUS_OK));
+    assert_eq!(
+        seen.types()[2..],
+        [
+            RGFX_CMD_OBJECT_DESTROY,
+            RGFX_CMD_BLOCK_RELEASE,
+            RGFX_CMD_CONTEXT_CLOSE
+        ]
+    );
+}
+
 /// The release of a block only its context held waits for no other context.
 #[test]
 fn an_unshared_block_s_release_waits_for_no_other_context() {

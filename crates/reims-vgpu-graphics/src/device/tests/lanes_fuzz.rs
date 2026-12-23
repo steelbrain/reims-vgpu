@@ -6,7 +6,9 @@
 //!   textures over the surface's plane 0: one that makes one, destroys one, or closes a context
 //!   that holds one;
 //! - a shared block's release comes after every message published before it of each other context
-//!   that shared the block since its last release;
+//!   that shared the block since its last release, but their own shared blocks' releases, and
+//!   after its own context's messages before it; of that context's later messages only its close,
+//!   and those of a buffer or heap over the block, come after such a release;
 //! - a resource id chunk or small chunk of ids another context held comes after that context's
 //!   close published before it;
 //! - a block's `SURFACE_PAGES` and `SURFACE_DOWNLOAD`s are carried out in their ring order; a
@@ -435,6 +437,8 @@ fn order(sent: &[Sent]) -> Vec<(usize, usize)> {
     let mut holders: HashMap<u64, HashSet<u32>> = HashMap::new();
     // By small chunk: chunk `k` of 64 ids is small chunks `4k` to `4k + 3`.
     let mut chunk_holder: HashMap<u64, u32> = HashMap::new();
+    // The releases of blocks other contexts held too: each may wait on its block's lane.
+    let mut shared: HashSet<usize> = HashSet::new();
     // The live textures over each surface's plane 0, and the messages that changed them: a make,
     // a destroy of one, and the close of a context that held one.
     let mut over: HashMap<u64, HashSet<u64>> = HashMap::new();
@@ -442,7 +446,10 @@ fn order(sent: &[Sent]) -> Vec<(usize, usize)> {
     for (i, later) in sent.iter().enumerate() {
         let lane = later.lane();
         for (j, earlier) in sent[..i].iter().enumerate() {
-            let same_lane = earlier.lane() == lane;
+            let same_lane = earlier.lane() == lane
+                && (!shared.contains(&j)
+                    || later.r#type == RGFX_CMD_CONTEXT_CLOSE
+                    || (OVER_BLOCK.contains(&later.r#type) && later.block == earlier.block));
             // A context's message on its lane, after the context's pages on a block's.
             let after_pages = lane == Lane::Context(later.context)
                 && earlier.r#type == RGFX_CMD_SURFACE_PAGES
@@ -490,10 +497,14 @@ fn order(sent: &[Sent]) -> Vec<(usize, usize)> {
             }
             RGFX_CMD_BLOCK_RELEASE => {
                 let held = holders.remove(&later.what).unwrap_or_default();
+                if held.iter().any(|&h| h != later.context) {
+                    shared.insert(i);
+                }
                 for (j, earlier) in sent[..i].iter().enumerate() {
                     if earlier.context != later.context
                         && held.contains(&earlier.context)
                         && earlier.lane() == Lane::Context(earlier.context)
+                        && !shared.contains(&j)
                     {
                         pairs.push((j, i));
                     }

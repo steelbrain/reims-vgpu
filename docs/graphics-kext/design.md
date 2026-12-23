@@ -3474,7 +3474,12 @@ messages change, and only for messages published before it
   close of a context that holds one: the host shows the newest live texture
   over the surface;
 - a shared block's `BLOCK_RELEASE` waits for each other context that held it:
-  the host refuses a release while an object of any context lies in the block;
+  the host refuses a release while an object of any context lies in the block.
+  Where one of those has a message not yet carried out, the release waits on
+  the block's lane, behind its own context's messages before it, and of its
+  context's later messages only the close waits for it: an app stuck in a
+  pipeline's compile may have let a surface go behind it, and WindowServer,
+  often the surface's last holder, would wait for that compile;
 - a `BLOCK_GRANT` in the scanout's span waits for every lane: a grant takes the
   span from whoever held it, and WindowServer's contexts are granted it in turn;
 - a `RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK` of ids another context
@@ -3542,6 +3547,7 @@ host; measured). Tested by
 `a_present_waits_for_a_destroy_or_a_close_of_a_texture_over_its_surface`,
 `a_present_waits_for_no_message_that_leaves_its_surface_s_textures`,
 `a_shared_block_s_release_waits_for_its_other_holders`,
+`a_context_goes_on_while_its_shared_block_s_release_waits_for_another_holder`,
 `an_unshared_block_s_release_waits_for_no_other_context`,
 `a_scanout_grant_waits_for_every_context_s_messages_before_it`,
 `a_chunk_waits_for_the_close_of_the_context_that_held_it`,
