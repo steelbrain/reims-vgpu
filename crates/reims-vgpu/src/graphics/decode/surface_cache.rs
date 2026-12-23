@@ -6100,30 +6100,11 @@ impl<P: Platform> SurfaceCaches<P> {
         })
     }
 
-    /// Whether a shape of `written`, each by its block, shares its plane with another shape of
-    /// its cache that takes its write at the end of the encoder (rule 1,
-    /// [`Self::reconcile_shapes`]): one a guest texture references or that holds a write of its
-    /// own, as `dirty_since` names one too; or lies in a cache whose buffer takes it, as a guest
-    /// texture over the buffer itself lives ([`SurfaceCache::unshaped_live`]).
+    /// Whether [`Self::reconcile_shapes`] of the shapes `written`, each by its block, copies one's
+    /// write ([`Self::reconciles_through_buffer`]) at the end of the encoder (rule 1): the encoder
+    /// then updates the writers' fence, which those copies wait for.
     fn shares_plane(&self, written: &[(u64, shapes::ShapeRef)]) -> bool {
-        written.iter().any(|(block, shape)| {
-            let Some(cache) = self.by_block.get(block) else {
-                return false;
-            };
-            if cache.unshaped_live() {
-                return true;
-            }
-            let id = shape.id();
-            let Some(key) = cache.shapes.iter().find(|s| s.id() == id).map(|s| s.key) else {
-                return false;
-            };
-            let since = self.dirty_since(*block);
-            (cache.shapes.iter()).any(|s| {
-                s.id() != id
-                    && s.key.same_plane(&key)
-                    && (s.referenced() || s.dirty || since.contains(&s.id()))
-            })
-        })
+        (written.iter()).any(|(block, shape)| self.reconciles_through_buffer(*block, &[shape.id()]))
     }
 
     /// The encoder just ended in `cb` may have written the shapes `written` of the block at

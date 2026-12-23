@@ -4595,6 +4595,33 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.order_case, 1);
     }
 
+    /// A write through a storage shape beside a video plane that no texture references and nothing
+    /// wrote reaches the plane too, as a plane shape always takes its plane's writes: the
+    /// writer's encoder updates the writers' fence, which the copy into the plane waits for
+    /// (rule 1, [`a_write_through_one_shape_reaches_its_planes_other_shapes`])
+    #[cfg(unix)]
+    #[test]
+    fn a_write_beside_an_idle_video_plane_updates_the_fence_its_copy_waits_for() {
+        const R8_UINT: (u32, &str) = (13, "MTLPixelFormatR8Uint");
+        const RG8_SINT: (u32, &str) = (34, "MTLPixelFormatRG8Sint");
+        let (mut r, made) = recording_shaped();
+        // The luma plane's writer makes the surface's planes; the chroma plane has no texture.
+        recording_texture(&mut r, 21, 0, R8_UINT, 0x7);
+        // `ShaderWrite | ShaderAtomic`: a storage shape of the chroma plane's extent beside it.
+        recording_texture(&mut r, 25, 1, RG8_SINT, 0x22);
+        assert_eq!(made.lock().len(), 1, "the storage shape's image");
+
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x101, 25, (16, 16));
+        let calls = r.p.call_log().since(mark);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!(counts.overlap_copies, 1, "the chroma plane takes the write");
+        let update = first(&calls, "updateFence:");
+        let wait = first(&calls, "waitForFence:");
+        assert!(update < wait && wait < first(&calls, TO_BUFFER));
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
     /// A texture that writes a dma-buf cache's plane whole, the route VA-API's caches take, is a
     /// view of the plane as an exportable cache's writer is
     /// ([`a_write_texture_over_a_video_plane_is_a_view_of_the_plane`]), whichever form the
