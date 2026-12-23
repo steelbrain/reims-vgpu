@@ -183,7 +183,7 @@ impl Unbuilt {
             Unbuilt::Blit => "a colour fill, a pattern fill or a copy with blit options",
             Unbuilt::RenderPass => "a render pass with sample positions of its own",
             Unbuilt::RateMap => "a rasterization rate map",
-            Unbuilt::Icb => "an indirect command's barrier, stride or getter, or a buffer's index",
+            Unbuilt::Icb => "an indirect command's barrier or stride, or a buffer's index",
             Unbuilt::DynamicLibrary => "a dynamic library",
             Unbuilt::ResourceType => "a reservation of resource indices of another type",
         }

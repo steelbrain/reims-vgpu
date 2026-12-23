@@ -278,8 +278,6 @@ calls it.
   are an ordered `OptionSet` list, applied in the order they were recorded.
 - **A descriptor the library keeps** is a Metal object (`platform/descriptor.rs`, D5): the texture
   descriptor, and the rate map descriptor and its layers.
-- **An ICB command's arguments** are values (`DrawArgs`, `DispatchThreadsArgs`, …) read whole from
-  Metal's private argument objects.
 
 ### 4.4 Families
 

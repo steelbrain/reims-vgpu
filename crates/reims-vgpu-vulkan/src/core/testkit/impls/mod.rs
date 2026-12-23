@@ -570,9 +570,7 @@ mod tests {
         p.script()
             .always("indirectComputeCommandAtIndex:", Step::value(()));
         let cmd = icb.render_command(0).unwrap().unwrap();
-        cmd.set_command_type(0x10);
-        assert_eq!(cmd.command_type(), 0x10);
-        assert_eq!(cmd.draw_args(), None);
+        assert!(cmd.recorded().draw.is_none());
         cmd.encode(crate::core::platform::icb::IcbRenderCmd::DrawPrimitives {
             primitive_type: 3,
             vertex_start: 1,
@@ -581,26 +579,19 @@ mod tests {
             base_instance: 0,
         })
         .unwrap();
+        let draw = cmd.recorded().draw.expect("the draw");
         assert_eq!(
-            cmd.draw_args(),
-            Some(crate::core::platform::icb::DrawArgs {
-                primitive_type: 3,
-                vertex_start: 1,
-                vertex_count: 6,
-                instance_count: 2,
-                base_instance: 0,
-            })
+            (draw.primitive_type, draw.vertex_start, draw.vertex_count),
+            (3, 1, 6)
         );
+        assert_eq!((draw.instance_count, draw.base_instance), (2, 0));
         // A reset forgets the draw and its type.
         cmd.encode(crate::core::platform::icb::IcbRenderCmd::Reset)
             .unwrap();
-        assert_eq!((cmd.draw_args(), cmd.command_type()), (None, 0));
+        let reset = cmd.recorded();
+        assert!(reset.draw.is_none() && reset.command_type == 0);
         let compute = icb.compute_command(1).unwrap().unwrap();
-        compute.set_command_type(0x20);
-        assert_eq!(
-            crate::core::platform::icb::IndirectComputeCommand::command_type(&compute),
-            0x20
-        );
+        assert!(compute.recorded().dispatch.is_none());
     }
 
     /// Shared events signal and wait
@@ -842,8 +833,8 @@ mod tests {
         }
         icb.reset_with_range(0, 1).unwrap();
         assert_eq!(p.call_log().count(RESET), 1, "one call");
-        assert!(!first.has_barrier(), "reset");
-        assert!(second.has_barrier(), "outside the range");
+        assert!(!first.recorded().barrier, "reset");
+        assert!(second.recorded().barrier, "outside the range");
         let again = icb.render_command(0).unwrap().unwrap();
         assert_eq!(again.id(), first.id(), "the same command");
         p.script().push(RENDER, Step::Nil);

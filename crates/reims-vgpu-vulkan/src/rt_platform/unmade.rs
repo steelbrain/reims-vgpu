@@ -7,12 +7,8 @@
 use std::marker::PhantomData;
 
 use crate::core::host::HostPtr;
-use crate::core::platform::icb::DispatchThreadgroupsArgs;
-use crate::core::platform::icb::DispatchThreadsArgs;
 use crate::core::platform::icb::IcbComputeCmd;
-use crate::core::platform::icb::ImageBlockArgs;
 use crate::core::platform::types::MtlCoordinate2D;
-use crate::core::platform::types::MtlRegion;
 use crate::core::platform::types::MtlSize;
 use crate::core::platform::types::SizeAndAlign;
 use crate::core::platform::{Handle, ObjId, Platform};
@@ -67,36 +63,6 @@ pub mod kinds {
 
 impl<P: Platform> icb::IndirectComputeCommand<P> for Unmade<kinds::IndirectComputeCommand> {
     fn encode(&self, _cmd: IcbComputeCmd<'_, P>) -> RaiseResult<()> {
-        self.unreachable()
-    }
-    fn command_type(&self) -> u64 {
-        self.unreachable()
-    }
-    fn kernel_attribute_stride(&self, _index: u64) -> RaiseResult<u64> {
-        self.unreachable()
-    }
-    fn kernel_buffer_address(&self, _index: u64) -> RaiseResult<u64> {
-        self.unreachable()
-    }
-    fn pipeline_state_unique_identifier(&self) -> u64 {
-        self.unreachable()
-    }
-    fn stage_in_region(&self) -> MtlRegion {
-        self.unreachable()
-    }
-    fn threadgroup_memory_length(&self, _index: u64) -> RaiseResult<u64> {
-        self.unreachable()
-    }
-    fn has_barrier(&self) -> bool {
-        self.unreachable()
-    }
-    fn dispatch_threadgroups_args(&self) -> Option<DispatchThreadgroupsArgs> {
-        self.unreachable()
-    }
-    fn dispatch_threads_args(&self) -> Option<DispatchThreadsArgs> {
-        self.unreachable()
-    }
-    fn image_block_args(&self) -> Option<ImageBlockArgs> {
         self.unreachable()
     }
 }

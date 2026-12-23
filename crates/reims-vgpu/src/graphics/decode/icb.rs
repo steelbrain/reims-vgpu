@@ -1920,6 +1920,11 @@ mod tests {
         p.script().push(MAKE, Step::value(()));
     }
 
+    /// What a command's `map` holds at `index`: 0 for nothing.
+    fn bound(map: &BTreeMap<u64, u64>, index: u64) -> u64 {
+        map.get(&index).copied().unwrap_or(0)
+    }
+
     /// The CPU's takes of a render and a compute command.
     const RENDER_AT: &str = "indirectRenderCommandAtIndex:";
     const COMPUTE_AT: &str = "indirectComputeCommandAtIndex:";
@@ -2511,7 +2516,7 @@ mod tests {
             panic!("no indirect command buffer under {BIG}");
         };
         for i in [5, u64::from(COUNT - 1)] {
-            assert!(!icb.render_command(i).unwrap().unwrap().has_barrier());
+            assert!(!icb.render_command(i).unwrap().unwrap().recorded().barrier);
         }
     }
 
@@ -2934,10 +2939,10 @@ mod tests {
             panic!("no indirect command buffer");
         };
         for i in 0..3 {
-            let c = icb.render_command(i).unwrap().unwrap();
-            assert_eq!(c.draw_args().unwrap().vertex_count, 3, "command {i}");
-            assert_ne!(c.vertex_buffer_address(0).unwrap(), 0, "command {i}");
-            let fragment = c.fragment_buffer_address(0).unwrap();
+            let c = icb.render_command(i).unwrap().unwrap().recorded();
+            assert_eq!(c.draw.unwrap().vertex_count, 3, "command {i}");
+            assert_ne!(bound(&c.vertex_buffers, 0), 0, "command {i}");
+            let fragment = bound(&c.fragment_buffers, 0);
             assert_eq!(fragment == 0, i == 0, "command {i}");
         }
         dec.end_message();
@@ -3037,12 +3042,12 @@ mod tests {
             let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB_2) else {
                 panic!("no indirect command buffer");
             };
-            let c = icb.render_command(index).unwrap().unwrap();
+            let c = icb.render_command(index).unwrap().unwrap().recorded();
             let standing = [
-                c.vertex_buffer_address(0).unwrap() != 0,
-                c.vertex_buffer_address(1).unwrap() != 0,
-                c.fragment_buffer_address(0).unwrap() != 0,
-                c.draw_args().is_some_and(|d| d.vertex_count == 3),
+                bound(&c.vertex_buffers, 0) != 0,
+                bound(&c.vertex_buffers, 1) != 0,
+                bound(&c.fragment_buffers, 0) != 0,
+                c.draw.is_some_and(|d| d.vertex_count == 3),
             ];
             assert_eq!(standing, stand, "command {index}");
         }
@@ -3109,14 +3114,14 @@ mod tests {
                 let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB_2) else {
                     panic!("no indirect command buffer");
                 };
-                let c = icb.render_command(index.into()).unwrap().unwrap();
+                let c = icb.render_command(index.into()).unwrap().unwrap().recorded();
                 let standing = [
-                    c.pipeline_state_unique_identifier() != 0,
-                    c.vertex_buffer_address(0).unwrap() != 0,
-                    c.vertex_buffer_address(1).unwrap() != 0,
-                    c.fragment_buffer_address(0).unwrap() != 0,
-                    c.draw_args().is_some_and(|d| d.vertex_count == 3),
-                    c.has_barrier(),
+                    c.pipeline != 0,
+                    bound(&c.vertex_buffers, 0) != 0,
+                    bound(&c.vertex_buffers, 1) != 0,
+                    bound(&c.fragment_buffers, 0) != 0,
+                    c.draw.is_some_and(|d| d.vertex_count == 3),
+                    c.barrier,
                 ];
                 let mut stand = [true; 6];
                 stand[place] = false;
@@ -3181,16 +3186,16 @@ mod tests {
                 let Some(ObjHandle::Icb(icb)) = dec.named(COMPUTE_ICB_2) else {
                     panic!("no indirect command buffer");
                 };
-                let c = icb.compute_command(index.into()).unwrap().unwrap();
+                let c = icb.compute_command(index.into()).unwrap().unwrap().recorded();
                 let standing = [
-                    c.pipeline_state_unique_identifier() != 0,
-                    c.kernel_buffer_address(0).unwrap() != 0,
-                    c.kernel_buffer_address(1).unwrap() != 0,
-                    c.threadgroup_memory_length(0).unwrap() == 512,
-                    c.stage_in_region().size.depth == 6,
-                    c.image_block_args().is_some_and(|b| b.width == 16),
-                    c.dispatch_threadgroups_args().is_some(),
-                    c.has_barrier(),
+                    c.pipeline != 0,
+                    bound(&c.kernel_buffers, 0) != 0,
+                    bound(&c.kernel_buffers, 1) != 0,
+                    bound(&c.threadgroup_memory, 0) == 512,
+                    c.stage_in_region.size.depth == 6,
+                    c.imageblock[0] == 16,
+                    c.dispatch.is_some(),
+                    c.barrier,
                 ];
                 let mut stand = [true; 8];
                 stand[place] = false;
@@ -3837,8 +3842,8 @@ mod tests {
             panic!("no indirect command buffer");
         };
         for i in [0, 1] {
-            let c = icb.render_command(i).unwrap().unwrap();
-            assert_ne!(c.pipeline_state_unique_identifier(), 0, "command {i}");
+            let c = icb.render_command(i).unwrap().unwrap().recorded();
+            assert_ne!(c.pipeline, 0, "command {i}");
         }
     }
 
@@ -3869,9 +3874,9 @@ mod tests {
         let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB) else {
             panic!("no indirect command buffer");
         };
-        let c = icb.render_command(0).unwrap().unwrap();
-        assert_eq!(c.draw_args().unwrap().vertex_count, 9);
-        assert_ne!(c.pipeline_state_unique_identifier(), 0);
+        let c = icb.render_command(0).unwrap().unwrap().recorded();
+        assert_eq!(c.draw.unwrap().vertex_count, 9);
+        assert_ne!(c.pipeline, 0);
     }
 
     /// The guest RAM's first byte in the tests whose slots lie in a pages block.
@@ -4274,8 +4279,8 @@ mod tests {
         let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB) else {
             panic!("no indirect command buffer");
         };
-        let c = icb.render_command(0).unwrap().unwrap();
-        assert_eq!(c.draw_args().unwrap().vertex_count, 7);
+        let c = icb.render_command(0).unwrap().unwrap().recorded();
+        assert_eq!(c.draw.unwrap().vertex_count, 7);
     }
 
     /// On the rt platform, through the decoder: a command buffer whose first work is a render pass

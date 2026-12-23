@@ -99,8 +99,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Platform;
 use crate::core::platform::icb::{
-    DrawArgs, DrawIndexedArgs, DrawIndexedPatchesArgs, DrawPatchesArgs, IcbRenderCmd,
-    IndirectCommandBuffer, IndirectRenderCommand, TessellationFactorArgs,
+    IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand,
 };
 use crate::core::platform::made_again::take_place;
 use crate::core::platform::types::NsRange;
@@ -574,71 +573,6 @@ impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
                 Ok(())
             }
         )
-    }
-
-    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
-    fn command_type(&self) -> u64 {
-        refuse(Unbuilt::Icb, "getCommandType");
-        0
-    }
-
-    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
-    fn fragment_buffer_address(&self, _index: u64) -> RaiseResult<u64> {
-        refuse(Unbuilt::Icb, "getFragmentBufferAddressAtIndex:");
-        Ok(0)
-    }
-
-    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
-    fn pipeline_state_unique_identifier(&self) -> u64 {
-        refuse(Unbuilt::Icb, "getPipelineStateUniqueIdentifier");
-        0
-    }
-
-    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
-    fn vertex_attribute_stride(&self, _index: u64) -> RaiseResult<u64> {
-        refuse(Unbuilt::Icb, "getVertexAttributeStrideAtIndex:");
-        Ok(0)
-    }
-
-    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
-    fn vertex_buffer_address(&self, _index: u64) -> RaiseResult<u64> {
-        refuse(Unbuilt::Icb, "getVertexBufferAddressAtIndex:");
-        Ok(0)
-    }
-
-    /// NO: no command of rt's holds a barrier.
-    fn has_barrier(&self) -> bool {
-        false
-    }
-
-    /// Unbuilt: nil ([`Unbuilt::Icb`]).
-    fn draw_args(&self) -> Option<DrawArgs> {
-        refuse(Unbuilt::Icb, "drawArguments");
-        None
-    }
-
-    /// Unbuilt: nil ([`Unbuilt::Icb`]).
-    fn draw_indexed_args(&self) -> Option<DrawIndexedArgs> {
-        refuse(Unbuilt::Icb, "drawIndexedArguments");
-        None
-    }
-
-    /// Unbuilt: nil ([`Unbuilt::Icb`]).
-    fn draw_patches_args(&self) -> Option<DrawPatchesArgs> {
-        refuse(Unbuilt::Icb, "drawPatchesArguments");
-        None
-    }
-
-    /// Unbuilt: nil ([`Unbuilt::Icb`]).
-    fn draw_indexed_patches_args(&self) -> Option<DrawIndexedPatchesArgs> {
-        refuse(Unbuilt::Icb, "drawIndexedPatchesArguments");
-        None
-    }
-
-    /// Unbuilt: nil ([`Unbuilt::Icb`]).
-    fn tessellation_factor_args(&self) -> Option<TessellationFactorArgs> {
-        refuse(Unbuilt::Icb, "getTessellationFactorArguments");
-        None
     }
 }
 
