@@ -462,8 +462,11 @@
 //!   an encoder it made not, leaves what the copy was to move as not copied, counted at each
 //!   refusal ([`COPY_REFUSED`], the first of each kind of copy logged). A shape whose fill was
 //!   refused owes it still, and one whose write-back was refused stays dirty; a fill of the buffer
-//!   refused leaves the cache at its older generation; a buffer whose refill was refused lacks the
-//!   pages still, and takes no write-back and makes no copy out over them. A copy out refused, a
+//!   refused leaves the cache at its older generation, and one at the generation the cache holds
+//!   ([`Refill::Fill`]) at none, unless a command buffer's write its pages lack follows it: the
+//!   guest asks a refill once, so its next use asks none, nor where the host refused the command
+//!   buffer that asked it ([`SurfaceCaches::lost_refills`]); a buffer whose refill was refused
+//!   lacks the pages still, and takes no write-back and makes no copy out over them. A copy out refused, a
 //!   command of it or a later round of one that circulates its pieces ([`Rounds`]), moves no
 //!   more of a piece's bytes into the pages, and leaves the cache written
 //!   ([`SurfaceCache::take_refused_out`]): the `SURFACE_DOWNLOAD` it answers, and each that waits
@@ -5811,6 +5814,11 @@ impl<P: Platform> SurfaceCaches<P> {
                 self.defer_fill_as(device, block, u.cpu_gen, !older);
             } else {
                 filled = self.fill(device, block, u.cpu_gen).map(|_| ());
+                // A refill refused is not made again over what this command buffer writes, as
+                // one behind which it was written is not ([`Self::carry_out`]).
+                if !older && u.flags & RGFX_SURFACE_USE_WRITES != 0 {
+                    self.hold_again(block, held);
+                }
             }
         } else if self.fills_shapes(u, video, decoded, encoded) || takes_pages {
             self.counts.buffer_refills_named += u64::from(takes_pages);
@@ -7683,6 +7691,7 @@ impl<P: Platform> SurfaceCaches<P> {
         self.signal_with = event.as_ref().map(|e| (e.clone_ref(), number));
         let later = (self.deferred.get(&block).into_iter().flatten()).map(|d| d.since.writes);
         self.later_writers = later.chain([since.writes]).map(u64::from).sum();
+        let held = (self.by_block.get(&block)).and_then(|c| c.generation);
         match copy {
             Asked::Out(op) => op(self),
             Asked::Fill {
@@ -7723,10 +7732,16 @@ impl<P: Platform> SurfaceCaches<P> {
                     }
                 };
                 let failure = std::mem::replace(&mut self.failed, others);
-                if failure != Failure::None
-                    && let Some(first) = first
-                {
-                    self.owe_again(block, first);
+                if failure != Failure::None {
+                    if let Some(first) = first {
+                        self.owe_again(block, first);
+                    }
+                    // A refill refused is not made again over a write behind it, which the pages
+                    // lack, as one that ended in error is not ([`Self::take_lost_fills`]).
+                    let behind = self.deferred.get(&block).into_iter().flatten();
+                    if since.written || behind.map(|d| &d.since).any(|s| s.written) {
+                        self.hold_again(block, held);
+                    }
                 }
                 let fills = self.transfer.as_ref().map(|t| Arc::clone(&t.fills));
                 let made_fill = made.zip(fills).map(|(value, fills)| (fills, value));
@@ -8164,6 +8179,30 @@ impl<P: Platform> SurfaceCaches<P> {
         Ok(())
     }
 
+    /// The block at `block`'s cache, which a refused refill left at no generation
+    /// ([`Self::fill`]), holds `held` again, the one it held before: a command buffer's write
+    /// follows the refill, which its pages lack and a fill would lose.
+    fn hold_again(&mut self, block: u64, held: Option<u64>) {
+        if let Some(cache) = self.by_block.get_mut(&block) {
+            cache.generation = cache.generation.or(held);
+        }
+    }
+
+    /// The command buffer whose uses are `uses` was refused before its caches were filled for it:
+    /// the cache of each block it asked a refill of ([`Refill::Fill`]) holds no generation, so its
+    /// next use fills it, as the guest asks each refill once. Not where a fill of it is asked
+    /// already, which is made from the pages after this.
+    fn lost_refills(&mut self, uses: &[RgfxOpSurfaceUse]) {
+        for u in uses {
+            if self.refill(u) == Refill::Fill
+                && !self.fill_deferred(u.block_offset)
+                && let Some(cache) = self.by_block.get_mut(&u.block_offset)
+            {
+                cache.generation = None;
+            }
+        }
+    }
+
     /// Fills the cache of the block at `block` from the surface's pages, as of CPU generation
     /// `generation` or the newer one it holds, on the transfer queue, after every command buffer
     /// that used it before; where a deferred copy is being made ([`Self::carry_out`]), the fill's command buffer signals its
@@ -8180,11 +8219,19 @@ impl<P: Platform> SurfaceCaches<P> {
         self.touch_shapes(block);
         // A deferred block's pages, not named yet, hold nothing the cache does not but those it
         // carried: the CPU has not locked the surface for writing.
-        let fills = (self.by_block.get(&block))
-            .is_some_and(|cache| cache.pages.is_some() || cache.carried.is_some());
-        if !fills {
+        let Some(cache) = (self.by_block.get_mut(&block))
+            .filter(|cache| cache.pages.is_some() || cache.carried.is_some())
+        else {
             return Ok(None);
+        };
+        // One filled again at the generation it holds ([`Refill::Fill`]) holds none until this
+        // fill is recorded, so a refusal leaves it to be filled at its next use, which asks no
+        // refill of its own: the guest asks one once.
+        let refilled = (cache.generation).filter(|&g| g >= generation && !cache.holds_write());
+        if refilled.is_some() {
+            cache.generation = None;
         }
+        let generation = refilled.unwrap_or(generation);
         const WHAT: &str = "a fill of its cache from its pages";
         if !self.make_transfer(device)? {
             self.fill_not_made(block, WHAT, "no transfer queue");
@@ -8312,9 +8359,9 @@ impl<P: Platform> SurfaceCaches<P> {
         if let Some(cache) = self.by_block.get_mut(&block) {
             cache.filled_at = value;
             cache.users.clear();
-            // A fill refused leaves the cache at its older generation, for the next use to fill
-            // again; a shape whose own copy was refused owes it still (the module doc, "Refused
-            // copies").
+            // A fill refused leaves the cache at its older generation, or at none, for the next
+            // use to fill again; a shape whose own copy was refused owes it still (the module
+            // doc, "Refused copies").
             if copied.recorded() {
                 cache.generation = Some(cache.generation.map_or(generation, |g| g.max(generation)));
                 // A stand-in home lacks the pages' texels the fill brought; a home over the
@@ -12763,6 +12810,14 @@ impl<P: Platform> Caches<P> {
             (!held.blocks.is_empty()).then_some(held),
             counted,
         ))
+    }
+
+    /// The command buffer whose uses are `uses` was refused before or at its begin: the refills
+    /// they ask are owed to the next use of each block ([`SurfaceCaches::lost_refills`]).
+    pub(crate) fn lost_refills(&self, uses: &[RgfxOpSurfaceUse]) {
+        if uses.iter().any(|u| u.flags & RGFX_SURFACE_USE_REFILL != 0) {
+            self.lock().lost_refills(uses);
+        }
     }
 
     /// Whether a command buffer whose `SURFACE_USE` ops are `uses` waits for no copy of a cache
@@ -17256,6 +17311,68 @@ pub(super) mod tests {
         use_flagged(&mut r, 1, 0x104, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
         assert_eq!(copies(&r.p.call_log().since(mark)).len(), 1);
         assert_eq!(r.dec.caches().counts().refills, 2);
+    }
+
+    /// A refill the platform refuses, at its command buffer's begin or as it is made behind
+    /// another's use, is made at the cache's next use, whose guest asks none again: the cache kept
+    /// the bytes taken mid-write until the CPU next wrote the surface before. So is one whose
+    /// command buffer the host refused. Not over a write of a command buffer that follows it
+    #[test]
+    fn a_refill_refused_is_made_at_the_next_use() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        for (skip, writes) in [(0, false), (1, false), (1, true)] {
+            let mut r = cached();
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let writing = if writes { RGFX_SURFACE_USE_WRITES } else { 0 };
+            let uses = [(BLOCK, 1, RGFX_SURFACE_USE_REFILL | writing)];
+            let mark = r.p.call_log().mark();
+            // The guest's own command buffer, then the refill's.
+            r.p.script().after("commandBuffer", skip, Step::Nil);
+            let message = flagged_message(1, 0x101, &uses, false);
+            let answer = r.dec.decode(&r.device, &message).unwrap();
+            assert_eq!(answer.is_ok(), skip == 1, "{answer:?}");
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(copies(&calls), [], "refused");
+            assert_eq!(failed(&calls), (usize::from(skip == 1), 0));
+            r.p.world().complete_all(CompleteOn::Caller);
+            let mark = r.p.call_log().mark();
+            use_flagged(&mut r, 1, 0x102, &[(BLOCK, 1, 0)]);
+            use_flagged(&mut r, 1, 0x103, &[(BLOCK, 1, 0)]);
+            let again = copies(&r.p.call_log().since(mark)).len();
+            assert_eq!(again, usize::from(!writes), "command buffer {skip}");
+        }
+    }
+
+    /// [`a_refill_refused_is_made_at_the_next_use`], of one deferred to the finish of a command
+    /// buffer that uses the cache: what waited for it fails, and the next use fills the cache,
+    /// but where the command buffer behind the refill may have written it
+    #[test]
+    fn a_deferred_refill_refused_is_made_at_the_next_use() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        for writes in [false, true] {
+            let mut r = cached();
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let queue = r.device.new_command_queue().unwrap();
+            let reader = queue.command_buffer(ON).unwrap().unwrap();
+            let (_, uses) = (r.dec.surface_caches)
+                .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
+                .unwrap();
+            let writing = if writes { RGFX_SURFACE_USE_WRITES } else { 0 };
+            let mark = r.p.call_log().mark();
+            use_flagged(&mut r, 1, 0x101, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL | writing)]);
+            r.p.script().push("commandBuffer", Step::Nil);
+            drop(uses);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(copies(&calls), [], "refused");
+            assert_eq!(failed(&calls), (1, 0));
+            r.p.world().complete_all(CompleteOn::Caller);
+            let mark = r.p.call_log().mark();
+            use_flagged(&mut r, 1, 0x102, &[(BLOCK, 1, 0)]);
+            let again = copies(&r.p.call_log().since(mark)).len();
+            assert_eq!(again, usize::from(!writes), "behind it a write: {writes}");
+        }
     }
 
     /// A refill asks nothing of a cache of another generation: an older use's cache was filled

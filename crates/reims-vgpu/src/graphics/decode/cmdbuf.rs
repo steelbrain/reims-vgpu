@@ -2328,8 +2328,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         // The bytes it wrote in its `Managed` chunks reach their GPU copies by its commit, before
         // its work, as a range message of each before it would bring them.
         let uploaded = self.uploads_written(&take.written);
-        let Some(cb) = queue.command_buffer(ON)? else {
-            return Ok(Err(DecodeError::Refused));
+        // Refused, the refills its uses ask, which the guest asks once, are owed to the next.
+        let cb = match queue.command_buffer(ON) {
+            Ok(Some(cb)) => cb,
+            refused => {
+                self.surface_caches.lost_refills(&take.uses);
+                return refused.map(|_| Err(DecodeError::Refused));
+            }
         };
         // Its commits, and its parts', bring up to date its process's escaped copies, which its
         // work may reach through memory with no use naming them ([`super::escape`]).
@@ -2416,7 +2421,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             uses,
             counted,
             ..
-        } = (self.surface_caches).before_answering(device, &cb, &take.uses, &reach, answer)?;
+        } = (self.surface_caches)
+            .before_answering(device, &cb, &take.uses, &reach, answer)
+            .inspect_err(|_| self.surface_caches.lost_refills(&take.uses))?;
         // The buffers of other queues it runs after, on the GPU, kept for the work the host starts
         // off it (`surface_order`): those its op names, and the decodes completed ahead of their
         // ends whose outputs it uses, which the guest's slots no longer name.
