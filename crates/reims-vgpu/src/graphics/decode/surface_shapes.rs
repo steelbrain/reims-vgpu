@@ -6221,6 +6221,34 @@ mod tests {
         assert_eq!(r.dec.caches().counts().synchronized, 1);
     }
 
+    /// A command buffer whose synchronize's staged copy is still to land has left its queue's
+    /// count as its completion handler ended, its `CB_COMPLETE` unposted: a save's read of the
+    /// command buffers in flight ([`GraphicsDecoder::buffers_in_flight`]) answers none only once
+    /// the copy has landed and the completion is posted, as a snapshot records neither
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the save's thread
+    fn no_buffer_is_in_flight_only_once_its_staged_synchronize_has_landed() {
+        let mut r = shaped_staged();
+        let posted = Arc::new(AtomicU64::new(0));
+        let sink = Arc::clone(&posted);
+        r.dec.set_completion_sink(Arc::new(move |_| {
+            sink.fetch_add(1, Ordering::SeqCst);
+        }));
+        write_and_sync(&mut r, false);
+        let lands_out = r.dec.caches().lands_out();
+        lands_out.hold();
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(posted.load(Ordering::SeqCst), 0, "its landing is held");
+        let (dec, seen) = (r.dec.sibling(), Arc::clone(&posted));
+        let saving = std::thread::spawn(move || {
+            let buffers = dec.buffers_in_flight();
+            (buffers, seen.load(Ordering::SeqCst))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        lands_out.release();
+        assert_eq!(saving.join().unwrap(), (0, 1));
+    }
+
     /// A guest's `synchronizeTexture:slice:level:` of a texture over a surface whose cache's
     /// copies are staged, in a command buffer that ends in error, moves none of its staging
     /// piece's bytes into the pages: its `CB_COMPLETE` is posted with the pages as they were,

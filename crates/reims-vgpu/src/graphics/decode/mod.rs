@@ -4209,17 +4209,27 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// Flushes all background decoder workers (surface, let-go, close, video) for quiesce.
+    /// Waits until the decoder's workers have no job left, for a quiesce whose rings have stopped
+    /// taking messages. Each worker is waited for before those its jobs hand work to, so none is
+    /// left a job by one waited for after it: the surface worker hands to the views' worker, the
+    /// let-go worker and the views' let-go; the views' worker to the two let-gos; the closes'
+    /// worker to the video sessions' and the two let-gos; the sessions' to the two let-gos; and
+    /// the let-go worker to the views' let-go, which hands to none but itself. The caches' own
+    /// threads are [`Self::buffers_in_flight`]'s, as command buffers' ends hand work to them.
     pub(crate) fn flush_workers(&self) {
         self.shared.surface_worker.flush();
-        self.shared.views_let_go.flush();
+        self.shared.view_worker.flush();
         self.shared.close_worker.flush();
-        self.shared.let_go_worker.flush();
         self.shared.video_worker.flush();
+        self.shared.let_go_worker.flush();
+        self.shared.views_let_go.flush();
     }
 
     /// How many command buffers of the guest's live queues have not completed, each until its
-    /// `CB_COMPLETE` is posted ([`tables::QueueCounts::in_flight`]).
+    /// completion handler has run ([`tables::QueueCounts::in_flight`]). Where none is left, the
+    /// synchronized copies their handlers left to the caches' own threads have landed in the
+    /// guest's pages, and each buffer's `CB_COMPLETE` is posted
+    /// ([`surface_cache::SyncLanding::then`]).
     pub(crate) fn buffers_in_flight(&self) -> usize {
         let mut buffers = 0;
         for context in self.contexts_in_order() {
@@ -4227,6 +4237,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let queue = entry.queue.as_ref();
                 buffers += queue.map_or(0, |q| q.in_flight.load(Ordering::Acquire));
             });
+        }
+        if buffers == 0 {
+            let lands_out = self.surface_caches.lock().lands_out();
+            lands_out.flush();
         }
         buffers
     }

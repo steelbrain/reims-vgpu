@@ -2216,11 +2216,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// Waits until the device owes the guest nothing it waits for: the completion of a command
-    /// buffer taken, or a command's answer, a present's or a block release's among them, which
-    /// their displays, whose refreshes have stopped, give here. A snapshot records none, so after
-    /// a load none would come. Refused where one is still owed after [`ANSWERS_WITHIN`], a block
-    /// release's that waits for the guest's next present, or a present's whose writer the guest
-    /// has not submitted.
+    /// buffer taken, its failure where its walk faulted, a pipeline's reply and its store, or a
+    /// command's answer, a present's or a block release's among them, which their displays, whose
+    /// refreshes have stopped, give here. A snapshot records none, so after a load none would
+    /// come. Refused where one is still owed after [`ANSWERS_WITHIN`]: a block release's that
+    /// waits for the guest's next present, a present's whose writer the guest has not submitted,
+    /// or a pipeline's whose stage is still being compiled outside the process
+    /// ([`GraphicsControl::compile`]), which the compile pool's idle does not wait for.
     fn answers_given(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
         let step = std::time::Duration::from_millis(1);
         let mut left = ANSWERS_WITHIN;
@@ -2229,8 +2231,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 presented.answer_stopped();
             }
             let answers = self.device.answers_owed();
-            let buffers = control.decoder().buffers_in_flight();
-            if answers == 0 && buffers == 0 {
+            let pipelines = control.pending.to_store();
+            // A walk under way holds its buffer's place among those in flight but where it
+            // faulted: its failure is posted once the video work it handed off has ended.
+            let walks = control.walks.under_way();
+            let buffers = control.decoder().buffers_in_flight().max(walks);
+            if answers == 0 && buffers == 0 && pipelines == 0 {
                 return Ok(());
             }
             if left.is_zero() {
@@ -2238,7 +2244,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     Error::HostResources,
                     format!(
                         "the VM's graphics driver still waits for {answers} answer(s) and \
-                         {buffers} command buffer(s) of this computer's; try again"
+                         {buffers} command buffer(s) of this computer's, and {pipelines} \
+                         pipeline(s) of its apps are still being compiled; try again"
                     ),
                 ));
             }

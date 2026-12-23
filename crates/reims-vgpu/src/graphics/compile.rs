@@ -1168,6 +1168,14 @@ impl Pending {
         self.ids.lock().contains_key(&obj_id)
     }
 
+    /// How many pipelines are pending and not cancelled. Each is to be stored, and the guest may
+    /// wait for its create's reply: also where its compile is out of the pool, held until its
+    /// stage's fill ends (`GraphicsControl::compile`).
+    pub(crate) fn to_store(&self) -> usize {
+        let ids = self.ids.lock();
+        ids.values().filter(|(cancelled, _)| !cancelled).count()
+    }
+
     /// Whether the compiled pipeline of the create `ticket` is to be stored: the create is its
     /// id's newest, pending, and not cancelled.
     pub(crate) fn live(&self, ticket: Ticket) -> bool {

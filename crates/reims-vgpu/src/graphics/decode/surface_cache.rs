@@ -9499,8 +9499,7 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// The threads that carry out staged copies out of the caches ([`INTO_PAGES_THREADS`]), for
-    /// the tests to hold and wait for.
-    #[cfg(test)]
+    /// a save to wait for ([`super::GraphicsDecoder::buffers_in_flight`]) and the tests to hold.
     pub(crate) fn lands_out(&self) -> Arc<Worker> {
         Arc::clone(&self.lands_out)
     }

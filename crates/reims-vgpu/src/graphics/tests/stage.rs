@@ -353,6 +353,30 @@ fn a_make_refused_for_its_stage_is_made_again_after_its_fill() {
     }
 }
 
+/// A quiesce while a compute state's create is held for its stage's fill is refused, with an error
+/// line that names it: the create's process waits for its reply, which a snapshot would not
+/// record, and the compile pool is idle meanwhile. Once the fill has ended the state is stored,
+/// its reply posted, and the device quiesces
+#[test]
+fn a_quiesce_is_refused_while_a_make_is_held_for_its_stage() {
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    create_refused_for_stage_7(&device, &platform, &mut guest);
+    let (refused, lines) = with_error_lines(|| kind(device.quiesce()));
+    assert_eq!(refused, Err(Error::HostResources));
+    assert!(!device.device.is_quiesced());
+    let said = "and 1 pipeline(s) of its apps are still being compiled";
+    assert_eq!(
+        lines.iter().filter(|line| line.contains(said)).count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(platform.world().stages().end(7, FillEnd::Filled));
+    expect_reflection(&mut guest, obj(CONTEXT, 11), RGFX_PIPELINE_OK);
+    assert_eq!(kind(device.quiesce()), Ok(()));
+    assert!(!state_11_pending(&device), "the state is stored");
+    device.unquiesce();
+}
+
 /// A compute state's make whose stage's fill ends `end`, failed or breached, is answered its
 /// first refusal at the fill's end, and made no more; a command buffer that names the state
 /// meanwhile then runs with it refused, its dispatch dropped, and fails with Metal's

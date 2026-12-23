@@ -52,6 +52,11 @@ impl Walks {
         }
     }
 
+    /// How many walks are under way.
+    pub(crate) fn under_way(&self) -> usize {
+        self.state.lock().under_way.len()
+    }
+
     /// Waits, until `until` on `clock`, for every walk begun before the call to end: how many it
     /// waited for. Past `until`, `Err` saying how many had not ended, and the oldest.
     pub(crate) fn wait_begun_before(

@@ -15680,6 +15680,54 @@ fn a_reset_ends_pages_views_made_after_their_answers_cleanly() {
     assert!(!decoder.surface_unsettled(made) && !decoder.surface_unsettled(waiting));
 }
 
+/// A quiesce waits for a pages block's view made after its `SURFACE_PAGES`' answer: the view is an
+/// object of the guest's a snapshot is to hold, made on a worker that ring 0's stop does not wait
+/// for
+#[test]
+fn a_quiesce_waits_for_a_pages_view_made_after_its_answer() {
+    let (imports, importing) = HeldImports::held();
+    let (device, _ram, mut guest, blocks, page) = later_device(importing, 1);
+    let (_, status, _) = pages_answered(&device, &mut guest, blocks[0], page, 1);
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert!(eventually(|| imports.begun() == 1), "its import is held");
+    let opened = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            opened.store(true, Ordering::SeqCst);
+            imports.open();
+        });
+        assert_eq!(kind(device.quiesce()), Ok(()));
+        assert!(
+            opened.load(Ordering::SeqCst),
+            "the quiesce ended while the view was being made"
+        );
+        assert!(!device.control.decoder().surface_unsettled(blocks[0]));
+    });
+    device.unquiesce();
+}
+
+/// A quiesce while a queue's walk is under way whose buffer has left its queue's count, as one
+/// that faulted does while it waits for the video work it handed off, is refused, with an error
+/// line that names it: its failure is still to be posted, and a snapshot would not record it
+#[test]
+fn a_quiesce_is_refused_while_a_walk_is_under_way() {
+    let device = headless(&Arc::new(AtomicU32::new(0)));
+    let walk = device.control.walks.begin(obj(1, 1), 10);
+    let (refused, lines) = with_error_lines(|| kind(device.quiesce()));
+    assert_eq!(refused, Err(Error::HostResources));
+    assert!(!device.device.is_quiesced());
+    let said = "still waits for 0 answer(s) and 1 command buffer(s)";
+    assert_eq!(
+        lines.iter().filter(|line| line.contains(said)).count(),
+        1,
+        "{lines:?}"
+    );
+    drop(walk);
+    assert_eq!(kind(device.quiesce()), Ok(()));
+    device.unquiesce();
+}
+
 /// A device released while a pages block's view, made after its answer, is being made, and
 /// another block's waits on the views worker for its turn, ends clean: the release waits for
 /// neither, both views' jobs end once the import goes on, and the last hold of the device's
