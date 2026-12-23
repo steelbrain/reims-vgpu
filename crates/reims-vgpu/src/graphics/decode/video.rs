@@ -1573,16 +1573,17 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Waits on the calling thread, before the video op `tag` reads or writes the device cache of
     /// the block at `block`, for the host's own work on it: the cache's last fill asked before the
-    /// begin of the command buffer walked ended (a fill asked since follows the buffer, made at
-    /// its finish, after this wait: [`super::surface_cache::Caches::wait_filled`]), then a copy of
-    /// its last picture into its pages still in flight; and then for the command buffers
+    /// begin of the command buffer walked ended (a fill asked since follows the buffer, made at its
+    /// finish, after this wait: [`super::surface_cache::Caches::wait_filled`]), then a copy of its
+    /// last picture into its pages still in flight, where `decode` a lock's or a release's among
+    /// them ([`super::surface_cache::Caches::wait_copied_out`]); and then for the command buffers
     /// committed before it that used the cache with no video op, of every queue, its own buffer's
     /// queue among them ([`super::surface_cache::Caches::wait_users_ended`]): where `decode`, a
-    /// decode that writes the cache, every such buffer, its readers among them; else an encode
-    /// that reads it, the writers alone. The session's work runs off the queues, so neither the
-    /// queue's order of its buffers' GPU work nor the command buffer's GPU waits hold it, as they
-    /// would on a Mac's GPU. It waits as long as that takes, as a
-    /// Mac's video work waits for the GPU's earlier work on its surface, however slow: each ends
+    /// decode that writes the cache, every such buffer, its readers among them; else an encode that
+    /// reads it, the writers alone. The session's work runs off the queues, so neither the queue's
+    /// order of its buffers' GPU work nor the command buffer's GPU waits hold it, as they would on
+    /// a Mac's GPU. It waits as long as that takes, as a Mac's video work waits for the GPU's
+    /// earlier work on its surface, however slow: each ends
     /// as the platform sees its command buffer complete, which it does on every path, failed
     /// where the GPU faulted or its device was lost. A reset of the device ends the wait, as it
     /// ends every wait of the decoder's ([`super::commit_order::Cancel`]), and the op faults. A
@@ -1619,7 +1620,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         let done = self
             .surface_caches
             .wait_filled(block, below, &mut over, &now)
-            && self.surface_caches.wait_copied_out(block, below, &mut over)
+            && self
+                .surface_caches
+                .wait_copied_out(block, below, decode, &mut over)
             && (self.surface_caches).wait_users_ended(block, !decode, own, below, &mut over, &now);
         if named {
             log::info!(

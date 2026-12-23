@@ -5398,12 +5398,12 @@ impl<P: Platform> SurfaceCaches<P> {
         {
             let _ = write!(named, "its fill at transfer value {}", cache.filled_at);
         }
-        let landing = (cache.read_back.copy.as_ref()).is_some_and(|c| !c.landing.landed());
-        if landing {
+        let early = (cache.read_back.copy.as_ref()).is_some_and(|c| !c.landing.landed());
+        if early || self.out_copy(block).is_some() {
             if !named.is_empty() {
                 named.push_str("; ");
             }
-            named.push_str("its early copy into its pages, still landing");
+            named.push_str("its copy into its pages, still landing");
         }
         if named.is_empty() {
             named.push_str("nothing of the caches' now");
@@ -13734,22 +13734,34 @@ impl<P: Platform> Caches<P> {
         done
     }
 
-    /// Waits, on the calling thread, for an early copy of the block at `block`'s cache into its
-    /// pages still in flight to land ([`SurfaceCaches::early_copies`]), until `over` answers true
-    /// ([`Over`]), with no lock held, woken as it lands: for work the host starts outside a
-    /// command buffer that writes the cache, which a command buffer's wait does not order, so the
-    /// copy never reads what it writes. The last copy behind a writer whose use was counted
-    /// before `below`, the waiting buffer's [`Begin::counted`] (`u64::MAX`: the last copy): a
-    /// writer begun after the waiting buffer may wait on the GPU for that buffer, and its copy
-    /// with it, which would land only after this wait ([`ReadBack::copies`]). True where it
+    /// Waits, on the calling thread, for a copy of the block at `block`'s cache into its pages
+    /// still in flight to land, until `over` answers true ([`Over`]), with no lock held, woken as
+    /// it lands: for work the host starts outside a command buffer, which a command buffer's wait
+    /// does not order. An early copy ([`SurfaceCaches::early_copies`]), the last behind a writer
+    /// whose use was counted before `below`, the waiting buffer's [`Begin::counted`] (`u64::MAX`:
+    /// the last copy): a writer begun after the waiting buffer may wait on the GPU for that buffer,
+    /// and its copy with it, which would land only after this wait ([`ReadBack::copies`]). And
+    /// where the work `writes` the cache, the last on the transfer queue too, a lock's or a
+    /// release's, so the copy never reads what the work writes: it was made before the waiting
+    /// buffer's use was counted, as one asked since follows that buffer's end. True where they
     /// landed, or the block has no cache or no such copy in flight.
-    pub(crate) fn wait_copied_out(&self, block: u64, below: u64, over: Over<'_>) -> bool {
-        let landing = (self.lock().by_block.get(&block)).and_then(|cache| {
-            (cache.read_back.copies.iter().rev())
-                .find(|&&(writer, _)| writer < below)
-                .map(|(_, landing)| Arc::clone(landing))
-        });
-        landing.is_none_or(|landing| landing.wait(over))
+    pub(crate) fn wait_copied_out(
+        &self,
+        block: u64,
+        below: u64,
+        writes: bool,
+        over: Over<'_>,
+    ) -> bool {
+        let (early, out) = {
+            let state = self.lock();
+            let early = (state.by_block.get(&block)).and_then(|cache| {
+                (cache.read_back.copies.iter().rev())
+                    .find(|&&(writer, _)| writer < below)
+                    .map(|(_, landing)| Arc::clone(landing))
+            });
+            (early, writes.then(|| state.out_copy(block)).flatten())
+        };
+        (early.into_iter().chain(out)).all(|landing| landing.wait(over))
     }
 
     /// Waits while a make in place copies the pages of the block at `block` out and back
@@ -26580,7 +26592,7 @@ pub(super) mod tests {
         assert!(
             !r.dec
                 .surface_caches
-                .wait_copied_out(BLOCK, u64::MAX, &mut wait),
+                .wait_copied_out(BLOCK, u64::MAX, true, &mut wait),
             "in flight"
         );
 
@@ -26593,7 +26605,7 @@ pub(super) mod tests {
         assert!(
             r.dec
                 .surface_caches
-                .wait_copied_out(BLOCK, u64::MAX, &mut || true),
+                .wait_copied_out(BLOCK, u64::MAX, true, &mut || true),
             "landed"
         );
 

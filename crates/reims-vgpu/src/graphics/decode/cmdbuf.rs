@@ -8479,6 +8479,49 @@ mod tests {
         assert_eq!(seen.decodes.lock().len(), 2);
     }
 
+    /// A video decode into an output whose last picture a lock's download still copies into the
+    /// pages starts once that copy has landed: the decode's session writes the cache off the
+    /// queues, where the command buffer's wait for the copy on the GPU does not hold it. Without
+    /// the wait the process that locked the surface reads the next picture, or a mix of the two.
+    #[test]
+    fn a_decode_waits_for_the_download_of_its_output_still_in_flight() {
+        use super::super::surface_pages::tests::BLOCK;
+
+        let (mut r, seen) = cached_video_whole();
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &writes_cached_video(100, 1, true))
+                .unwrap(),
+            Ok(())
+        );
+        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
+        // A lock's download of that picture: committed, not finished.
+        let landed = Arc::new(AtomicBool::new(false));
+        let set = Arc::clone(&landed);
+        r.dec.surface_download(
+            &r.device,
+            BLOCK,
+            Box::new(move || set.store(true, Ordering::SeqCst)),
+            super::super::no_raise(),
+        );
+        r.dec.end_message();
+        assert!(!landed.load(Ordering::SeqCst), "the copy is in flight");
+        let message = writes_cached_video(101, 2, true);
+        let mut walker = r.dec.sender(None, super::super::Sinks::default());
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &message).unwrap());
+            assert!(
+                !handed_within_patience(&seen, 1),
+                "the session was handed the decode while the download still reads its output"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        assert!(landed.load(Ordering::SeqCst), "the lock was answered first");
+        assert_eq!(seen.decodes.lock().len(), 2);
+    }
+
     /// The ends a decode waits for on the CPU are kept one a queue a cache, its latest buffer's
     /// ([`super::super::surface_cache::SurfaceCache::ended`]): three reads of a decode's output on
     /// its own queue, committed and not finished, leave one mark, past the one a queue it holds,
