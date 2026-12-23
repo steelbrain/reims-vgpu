@@ -160,10 +160,13 @@ or has no player for them at all:
   ([video/devices.md](video/devices.md), "VideoToolbox's paravirtual path on x86-64 guests").
   Safari would use the route only where macOS knows it runs in a virtual machine, and the
   virtual machines reims-ctl makes hide that from macOS for now.
-- **AV1 at 4:4:4, 4:2:2 or 12 bits on arm64 guests.** Arm64 guests decode AV1 on your GPU in its
-  common form: 4:2:0 colour at 8 or 10 bits. Other AV1 videos have no player in the guest. Your
-  GPU's AV1 decoder doesn't decode 4:4:4 or 4:2:2, its 12-bit pictures would lose two bits on
-  the way to the guest, and macOS in a virtual machine has no AV1 decoder of its own.
+- **VP9 and AV1 on arm64 guests on a Mac.** On a Mac host, our virtual GPU decodes H.264 and HEVC
+  only, and macOS in a virtual machine has no VP9 or AV1 decoder of its own. So VP9 and AV1 videos
+  have no player in the guest there.
+- **AV1 at 4:4:4, 4:2:2 or 12 bits on arm64 guests.** On a Linux host, arm64 guests decode AV1 on
+  your GPU in its common form: 4:2:0 colour at 8 or 10 bits. Other AV1 videos have no player in
+  the guest: your GPU's AV1 decoder doesn't decode 4:4:4 or 4:2:2, and its 12-bit pictures would
+  lose two bits on the way to the guest.
 - **HEVC encoding on Intel Mac guests, on some GPUs.** An Intel Mac guest encodes HEVC on your
   GPU if your GPU encodes HEVC at both 8 and 10 bits, at the sizes your GPU encodes, and can
   encode a frame over again in its place. On a Linux host, GPUs that encode through VA-API can.
@@ -195,11 +198,10 @@ or has no player for them at all:
   asked directly, but no app's route asks it. Intel Mac guests decode and encode JPEG in
   software too: macOS sends JPEG only to Apple's own JPEG hardware there as well, and the Intel
   Mac we checked, a 2019 MacBook Pro, doesn't have it either.
-- **Some VP9 formats on arm64 guests.** arm64 guests decode VP9 on the host's GPU in the formats
-  its driver decodes. On an Intel Iris Xe that's 4:2:0 at 8, 10 and 12 bits and 4:4:4 at 8, 10
-  and 12 bits, but no 4:2:2. On an NVIDIA RTX 3090 it's 4:2:0 at 8, 10 and 12 bits, and on the
-  AMD GPUs we tested 4:2:0 at 8 and 10 bits.
-  arm64 macOS has no VP9 decoding of its own, so a stream in a format the host's GPU doesn't
+- **Some VP9 formats on arm64 guests.** On a Linux host, arm64 guests decode VP9 on the GPU in the
+  formats its driver decodes. On an Intel Iris Xe that's 4:2:0 at 8, 10 and 12 bits and 4:4:4 at
+  8, 10 and 12 bits, but no 4:2:2. On an NVIDIA RTX 3090 it's 4:2:0 at 8, 10 and 12 bits, and on
+  the AMD GPUs we tested 4:2:0 at 8 and 10 bits. A stream in a format the host's GPU doesn't
   decode has no player in the guest. Our virtual GPU doesn't take two formats on any host: 4:4:0,
   and VP9's RGB colour space.
 - **MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1 and VP8 decoding, and VP9 and AV1 encoding.** We found no
@@ -461,6 +463,11 @@ The first time an app draws something new, your GPU's driver builds the programs
 picture can stand still meanwhile while sound goes on. It comes back by itself, most often within
 seconds; after an update of your GPU's driver it can take longer. Where the VM can't go on by
 itself, its window says why: your disk is full, or the GPU has stopped.
+
+In release 2026-12-22.6f5b0c8 and older ones, an Intel Mac guest can also freeze for good when its
+display changes size, for example as you resize the window: turn the VM off with
+`reims-ctl stop NAME --force` and run `reims-ctl update`, or `reims-ctl update --channel nightly`
+if no newer weekly release is out yet.
 
 On Linux and Windows the window has the whole keyboard, so in full screen it can look as if your
 computer hangs. It doesn't: **Ctrl+Alt+Super** (**Ctrl+Alt+Win** on Windows) gives your computer its
