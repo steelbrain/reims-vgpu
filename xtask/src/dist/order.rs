@@ -9,8 +9,8 @@
 //! ([`renames`]); GNU ld's default linker script lays out `SORT(.text.sorted.*)` by name ahead
 //! of the rest of `.text`, so QEMU linked by the compiler's default linker gets the order, and
 //! a linker that does not sort those sections keeps the order it had. A function the list names
-//! that the archive no longer has is skipped: a stale list places fewer functions, and fails
-//! nothing.
+//! that the archive no longer has is skipped: a stale list places fewer functions and fails
+//! nothing, and `dist` says so ([`stale`]).
 //!
 //! `cargo xtask link-order BINARY CALL_GRAPH` writes the list (`cmd_link_order`): the functions
 //! of this tree's archive that `CALL_GRAPH` names (lld's `--call-graph-ordering-file`, a profile's
@@ -28,6 +28,13 @@ use crate::util::Res;
 
 /// The list, relative to the repository's root.
 pub const ORDER_FILE: &str = "crates/reims-vgpu-c/link-order.txt";
+
+/// Whether a list of `listed` functions of which the archive has `placed` is to be written again:
+/// more than a tenth of them are gone, by the library's changes or by the compiler, which can
+/// inline a function or give it another name.
+pub fn stale(placed: usize, listed: usize) -> bool {
+    placed * 10 < listed * 9
+}
 
 /// The section name prefix GNU ld's default script sorts by name ahead of the rest of `.text`.
 pub const SORTED: &str = ".text.sorted.";
@@ -227,6 +234,13 @@ pub fn cmd_link_order(args: &[String]) -> Res<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list is stale where more than a tenth of its functions are gone
+    #[test]
+    fn a_list_with_more_than_a_tenth_gone_is_stale() {
+        assert!(!stale(2251, 2251) && !stale(9, 10) && !stale(0, 0));
+        assert!(stale(8, 10) && stale(0, 1));
+    }
 
     #[test]
     fn key_drops_crate_disambiguators_and_legacy_hashes() {

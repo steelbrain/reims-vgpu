@@ -2951,8 +2951,7 @@ On a Mac, QEMU's build adds entitlements only to an emulator whose target
 has HVF (`accel/hvf/entitlements.plist`), which `qemu-system-x86_64` on an
 arm64 Mac has not, so the binary carries the linker's ad hoc signature
 alone. The library is linked into it statically, so that signature covers
-it. `cargo xtask dist` signs `libreims_vgpu.dylib` ad hoc, for hosts that
-link it.
+it.
 
 Apple's own GPU task service carries a private entitlement for protected
 content, `com.apple.private.ggdsw.GPUProcessProtectedContent`, which only

@@ -95,7 +95,7 @@ table is retired and not reused.
 | D43 | Core denies `unsafe_code` at its root; the modules of 17.3 allow it. | `forbid` cannot be lowered per module. |
 | D44 | One module style: `foo.rs` beside `foo/` (`clippy::mod_module_files`). `reims-vgpu-c` is a `cdylib`, `staticlib` and `rlib`. | The `rlib` lets tests link the C API. |
 | D46 | A line goes through the `log` crate's macros under its module's path, on the caller's thread (14). | Diagnostics are outside the contract, so a line needs no fixed site or text. Formatting is paid only by a line a logger takes. |
-| D47 | The library is a plain library: `cargo xtask dist` writes a static library, a shared library, the header and a pkg-config package, `reims-vgpu.pc` (11.3). | A host links it the way it links its other dependencies; QEMU links the archive, so its binary needs no rpath. |
+| D47 | The library is a plain library: `cargo xtask dist` writes a static library, the header and a pkg-config package, `reims-vgpu.pc` (11.3). | A host links it the way it links its other dependencies; QEMU links the archive, so its binary needs no rpath. |
 | D49 | The device's cursor callbacks run on one display thread per process, a core `SerialQueue`, in the order the device queued them; every other callback runs synchronously on the thread the device calls it on (10; api.md section 5). | The API has no dispatch queues or blocks, and a host's console takes the cursor in one order. |
 | D50 | `core::testkit` (the fake platform, its models and harnesses) is compiled only under `cfg(any(test, feature = "testkit"))`, and only dev-dependencies turn the `testkit` feature on, never a default; `cargo xtask testkit` checks both (13.1). | No product build can name the fake platform or a test harness. |
 | D51 | The device's window is the library's: a crate of its own, `reims-vgpu-window`, between the platform and the API, which knows nothing of devices (2.2). A device created with a window config gets an AppKit window on macOS, into whose `CAMetalLayer` drawable the guest's scanout is drawn on the GPU, and whose input goes to the host's window callbacks; on Linux an SDL3 window, into whose Vulkan swapchain's image the scanout is drawn the same way. **Threads:** the window's AppKit side and callbacks run on the process's main thread, one at a time across every window, and must not block; the library reaches that thread only through blocks it posts to the main run loop, the application's start alone, and never waits for it. On Linux they run on a UI thread of the library's own, `reims-vgpu.ui`, and the main thread is never used (7.3). Each window draws on a render thread of its own, which nothing joins. **Size:** the window keeps the size the person gives it, and the device offers the guest first the window's size in pixels (its width rounded down to a multiple of 16, so a BGRA8 row of the mode's width starts and ends on a 64-byte line, and its height to even), then the smaller modes of its ratio at a Mac's steps, every one at the refresh rate of the host screen it is on (the one it opens on, until the window system says it is on another); at a smaller mode the window keeps its size and draws the guest's frame scaled to fill it. What the window does for the person at the host is `features.md`'s register. | A host may create its device on the main thread before that thread runs its run loop, so a create or release that waited for the main thread would hang (the window crate's `native/macos/main_thread.rs`). |
@@ -111,9 +111,9 @@ D26, D28, D40 and D48.
 
 [AGENTS.md](../AGENTS.md), "Where things are", says where each part of the repository is, and
 [development.md](development.md), "Crates", what each crate does. `cargo xtask dist` writes
-`target/dist-vulkan` (11.3, D47): the static library and the shared library, the header and
-`reims-vgpu.pc`. The library compiles its own shaders (D24), and reads no preferences domain and no
-entitlement: the device's options are its config's fields.
+`target/dist-vulkan` (11.3, D47): the static library, the header and `reims-vgpu.pc`. The library
+compiles its own shaders (D24), and reads no preferences domain and no entitlement: the device's
+options are its config's fields.
 
 ### 2.2 Crate graph
 
@@ -671,9 +671,6 @@ against it.
 ```
 include/reims_vgpu.h                   the committed header
 lib/libreims_vgpu.a                    the staticlib
-lib/libreims_vgpu.dylib                the cdylib, on macOS: @rpath/libreims_vgpu.dylib, signed ad hoc
-lib/libreims_vgpu.so                   the cdylib, on Linux
-lib/libreims_vgpu.dll                  on Windows, linked from the archive: exports the C API alone
 lib/pkgconfig/reims-vgpu.pc            the package
 share/doc/reims-vgpu/                  the license: LICENSE and LICENSES/, as in the repository
 ```
@@ -681,30 +678,28 @@ share/doc/reims-vgpu/                  the license: LICENSE and LICENSES/, as in
 `reims-vgpu.pc` takes its prefix from its own path, so the tree can move. Its `Libs.private` lists
 the frameworks and libraries a static link of the archive needs. A host that reads the package once,
 as meson does at configure, must read it again when it changes (`make qemu` does; lessons.md).
-`CARGO_TARGET_DIR` moves the tree with the rest of the build.
+`CARGO_TARGET_DIR` moves the tree with the rest of the build. `dist` builds the crate as a
+`staticlib` alone: beside the `rlib` of its manifest Cargo leaves out the release profile's `lto`.
+It writes `Libs.private` as rustc prints it for the archive.
 
-On Linux `dist` writes `Libs.private`
-as rustc prints it for the archive. The archive bundles SDL3, which draws the window there (2.2),
-so it is installed as one object (`ld -r` of the built archive's members) whose only global symbols
-are the C API's `rvg_*` functions, every other made local (`objcopy --keep-global-symbols`): a host
-that links its own SDL beside it, as QEMU's `-display sdl` does, keeps its own. `dist` fails where
-the archive installed defines any other global. The shared library exports the C API's functions
-alone through rustc's version script.
+On Linux the archive bundles SDL3, which draws the window there (2.2), so it is installed as one
+object (`ld -r` of the built archive's members) whose only global symbols are the C API's `rvg_*`
+functions, every other made local (`objcopy --keep-global-symbols`): a host that links its own SDL
+beside it, as QEMU's `-display sdl` does, keeps its own. `dist` fails where the archive installed
+defines any other global.
 
 On macOS the archive is installed the same way: one object (`ld -r -exported_symbols_list`) whose
 only globals are the C API's functions, with Rust's standard library in it and no SDL
 (`xtask/src/dist/macos.rs`).
 
 On Windows `dist` runs in MSYS2's CLANG64 environment and builds for `x86_64-pc-windows-gnullvm`,
-the MinGW target whose archive QEMU's Windows build links (qemu.md, "Windows hosts"), and writes
-`Libs.private` as rustc prints it. COFF has no relocatable link that keeps the objects' COMDAT
-sections (lld makes none, and GNU `ld -r` leaves symbols lld refuses), so the archive's objects stay
-as built and `llvm-objcopy --redefine-syms` gives every global they define but the C API's functions
-the suffix `.rvg` (`SDL_Init.rvg`), with its `__imp_` name: a host's own SDL, or any C name, never
-binds to them, and `dist` fails where the objects define another global. rustc's raw-dylib import
-members, named after their DLL, stay as they were. The shared library is linked from the archive
-with a module-definition file that exports the C API's functions alone. No import library is
-installed, so `-lreims_vgpu` and meson's static lookup take the archive (`xtask/src/dist/windows.rs`).
+the MinGW target whose archive QEMU's Windows build links (qemu.md, "Windows hosts"). COFF has no
+relocatable link that keeps the objects' COMDAT sections (lld makes none, and GNU `ld -r` leaves
+symbols lld refuses), so the archive's objects stay as built and `llvm-objcopy --redefine-syms`
+gives every global they define but the C API's functions the suffix `.rvg` (`SDL_Init.rvg`), with
+its `__imp_` name: a host's own SDL, or any C name, never binds to them, and `dist` fails where the
+objects define another global. rustc's raw-dylib import members, named after their DLL, stay as they
+were (`xtask/src/dist/windows.rs`).
 
 ### 11.4 The option ROM
 

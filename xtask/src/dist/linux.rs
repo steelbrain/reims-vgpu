@@ -1,7 +1,5 @@
 //! `cargo xtask dist` on Linux: the library on the Vulkan platform, its only one.
-//! The shared library is `lib/libreims_vgpu.so`, whose soname is its own name; nothing is signed
-//! and nothing has an install name. `Libs.private` is what rustc prints for linking the archive
-//! (`--print native-static-libs`).
+//! `Libs.private` is what rustc prints for linking the archive (`--print native-static-libs`).
 //!
 //! The library's shaders are metallibs that only a Mac compiles: the build copies those the
 //! repository holds (`crates/reims-vgpu-vulkan/metallibs`), or those in the directory
@@ -14,58 +12,32 @@
 //! the two. So the archive installed is one object, the built archive's members linked into it
 //! (`ld -r`), whose global symbols are the C API's `rvg_*` functions alone: `objcopy` makes every
 //! other one local ([`localize`]). `dist` then checks the archive installed: any other global it
-//! defines fails the build. The shared library needs none of this: rustc's version script
-//! exports the C API's functions alone.
+//! defines fails the build.
 //!
 //! **The archive's order.** The same `objcopy` renames the section of each function the
 //! link order lists (`crates/reims-vgpu-c/link-order.txt`, [`order`]) to `.text.sorted.NNNNNN`
 //! in the list's order, which GNU ld lays out ahead of the rest of `.text` when QEMU links the
 //! archive. `dist` prints how many of the list's functions it placed; one the archive no longer
-//! has is skipped. The shared library keeps rustc's order.
+//! has is skipped, and a list too many of whose functions are gone is said to be stale
+//! ([`order::stale`]).
 
 use std::path::{Path, PathBuf};
 
-use super::archive::{
-    LOCALIZED, api_functions, check_globals, defined_globals, native_static_libs, nm_args,
-    with_json_messages,
-};
+use super::archive::{LOCALIZED, api_functions, check_globals, defined_globals, nm_args};
 use super::order;
 use super::{
-    LIB, LIBRARY_TYPES, Options, c_api_args, helper_args, install, install_helper, layout, pc_file,
-    strs, strs_with, write,
+    LIB, Options, build_library, helper_args, install, install_helper, layout, library_args,
+    pc_file, strs, strs_with, write,
 };
 use crate::tools::Tools;
 use crate::util::Res;
 
-/// The shared library's extension: `lib/libreims_vgpu.so`.
-pub const SHARED_LIBRARY_EXTENSION: &str = "so";
-
-/// The shared library's soname: its file name in the tree, which a host that links it records.
-fn soname() -> String {
-    format!("lib{LIB}.so")
-}
-
-/// The `cargo rustc` arguments that build `reims-vgpu-c`'s libraries ([`LIBRARY_TYPES`]) in the
-/// profile, on the platform, with rustc's note of the native libraries a static link of the
-/// archive needs. Cargo names the cdylib after the crate, so the link gives it the library's own
-/// soname.
-pub fn cargo_args(o: &Options) -> Vec<String> {
-    let mut args = vec!["rustc".to_owned()];
-    args.extend(c_api_args(o));
-    args.extend(strs(&LIBRARY_TYPES));
-    args.extend(strs(&["--", "--print", "native-static-libs", "-C"]));
-    args.push(format!("link-arg=-Wl,-soname,{}", soname()));
-    args
-}
-
 /// Builds and writes the tree with `tools`; `header` is the committed header. Returns the output
 /// directory.
 pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) -> Res<PathBuf> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    tools.run(&cargo, &cargo_args(o))?;
+    let libs = build_library(tools, library_args(o, &[]))?;
     let built = target_dir.join(o.profile.dir());
-    let [archive, shared, pc, include, helper] = layout().map(|p| o.out.join(p));
-    let libs = native_static_libs(&tools.output(&cargo, &with_json_messages(cargo_args(o)))?)?;
+    let [archive, pc, include, helper] = layout().map(|p| o.out.join(p));
 
     localize(
         tools,
@@ -74,7 +46,6 @@ pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path
         &archive,
         &o.link_order,
     )?;
-    install(&built.join("libreims_vgpu_c.so"), &shared, 0o755)?;
     install(header, &include, 0o644)?;
     write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
     install_helper(tools, &helper_build_args(o), &built, &helper)?;
@@ -107,7 +78,8 @@ fn localize(
     link.push(built.to_string_lossy().into_owned());
     link.extend(strs_with(&["-o"], &object));
     tools.run("ld", &link)?;
-    let api = api_functions(&tools.output("nm", &nm_args(&object))?, &object)?;
+    let globals = defined_globals(&tools.output("nm", &nm_args(&object))?);
+    let api = api_functions(&globals, &object)?;
     let keep = work.join("keep-global-symbols");
     write(&keep, &(api.join("\n") + "\n"))?;
     let mut strip = vec![format!("--keep-global-symbols={}", keep.display())];
@@ -157,6 +129,12 @@ fn order_renames(
         wanted.len(),
         link_order.display()
     );
+    if order::stale(placed, wanted.len()) {
+        println!(
+            "dist: warning: the link order is stale: write it again (docs/development.md, \"The \
+             link order\")"
+        );
+    }
     if args.is_empty() {
         return Ok(None);
     }
@@ -190,26 +168,19 @@ mod tests {
     }
 
     #[test]
-    fn cargo_args_build_the_two_libraries_alone_with_their_soname() {
+    fn library_args_build_the_archive_alone() {
         assert_eq!(
-            cargo_args(&options(&[], Path::new("/t"))).join(" "),
-            "rustc --profile release -p reims-vgpu-c --lib \
-             --crate-type cdylib,staticlib \
-             -- --print native-static-libs -C link-arg=-Wl,-soname,libreims_vgpu.so"
+            library_args(&options(&[], Path::new("/t")), &[]).join(" "),
+            "rustc --profile release -p reims-vgpu-c --lib --crate-type staticlib \
+             -- --print native-static-libs"
         );
     }
 
-    #[test]
-    fn layout_names_the_shared_object() {
-        assert_eq!(layout()[1], "lib/libreims_vgpu.so");
-    }
-
-    /// A tree the build would write: the libraries Cargo built and the header.
+    /// A tree the build would write: the archive Cargo built, the helper and the header.
     fn built(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let root = tmp(name);
         let target = root.join("target");
         put(&target.join("release/libreims_vgpu_c.a"), "archive");
-        put(&target.join("release/libreims_vgpu_c.so"), "shared");
         put(&target.join("release/reims-vgpu-compile"), "helper");
         let header = root.join("reims_vgpu.h");
         put(&header, "header");
@@ -273,21 +244,18 @@ mod tests {
         let (root, target, header) = built("tree");
         let o = options(&[], &target);
         // A previous tree's files are replaced.
-        put(&o.out.join("lib/libreims_vgpu.so"), "old");
         put(&o.out.join("lib/libreims_vgpu.a"), "old");
         let mut tools = Programs::new(OBJECT, LOCALIZED_ARCHIVE);
         let out = dist(&mut tools, &o, &target, &header).unwrap();
         assert_eq!(out, target.join("dist-vulkan"));
         let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
         assert_eq!(read("lib/libreims_vgpu.a"), "localized");
-        assert_eq!(read("lib/libreims_vgpu.so"), "shared");
         assert_eq!(read("include/reims_vgpu.h"), "header");
         assert!(
             read("lib/pkgconfig/reims-vgpu.pc")
                 .contains("Libs.private: -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc\n")
         );
         assert_eq!(read("bin/reims-vgpu-compile"), "helper");
-        assert_eq!(mode(&out.join("lib/libreims_vgpu.so")), 0o755);
         assert_eq!(mode(&out.join("lib/libreims_vgpu.a")), 0o644);
         assert_eq!(mode(&out.join("bin/reims-vgpu-compile")), 0o755);
         let work = target.join("dist-localized");
@@ -300,9 +268,9 @@ mod tests {
         let packed = work.join("libreims_vgpu.a");
         let archive = out.join("lib/libreims_vgpu.a");
         let calls = tools.log.lines();
-        // The libraries are built once: the second call is the first, asked for rustc's note.
+        // The archive is built once: the second call is the first, asked for rustc's note.
         assert!(
-            calls[0].ends_with(&format!(" {}", cargo_args(&o).join(" "))),
+            calls[0].ends_with(&format!(" {}", library_args(&o, &[]).join(" "))),
             "{}",
             calls[0]
         );

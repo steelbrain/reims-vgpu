@@ -2,10 +2,9 @@
 //! other dependencies, through pkg-config (docs/architecture.md 11.3). It writes
 //! `<target>/dist-vulkan/` ([`DEFAULT_OUT`]) unless `--out` names another directory:
 //!
-//! - `lib/libreims_vgpu.a`, and the shared library beside it, built from `reims-vgpu-c`, the
-//!   crate of the C API: `lib/libreims_vgpu.dylib` on macOS, `lib/libreims_vgpu.so` on Linux,
-//!   `lib/libreims_vgpu.dll` on Windows. How each OS builds and names them is its own module's:
-//!   `macos`, `linux`, `windows`.
+//! - `lib/libreims_vgpu.a`, built from `reims-vgpu-c`, the crate of the C API. How each OS makes
+//!   every symbol of it but the C API's its own is that OS's module's: `macos`, `linux`,
+//!   `windows`.
 //! - `include/reims_vgpu.h`, the committed header.
 //! - `bin/reims-vgpu-compile` (`.exe` on Windows), the program the library starts beside its
 //!   host's executable to compile a kernel past rt's stage bound ([`HELPER`]). A host's install
@@ -18,9 +17,9 @@
 //! On Linux the archive lays out the functions [`order::ORDER_FILE`] lists first, in its order
 //! ([`order`]).
 //!
-//! QEMU (`make qemu`) links the archive; the C API's tests link the shared library. A file whose
-//! bytes are those the tree already holds is left as it was, mtime included
-//! ([`replace_if_changed`]), so a dist of an unchanged build has QEMU's build do nothing.
+//! QEMU (`make qemu`) links the archive. A file whose bytes are those the tree already holds is
+//! left as it was, mtime included ([`replace_if_changed`]), so a dist of an unchanged build has
+//! QEMU's build do nothing.
 //!
 //! The library is built on the Vulkan platform (architecture 2.2), its only one: natively on
 //! Linux and Windows, and on macOS over Mesa's KosmicKrisp where the distribution ships it.
@@ -30,7 +29,6 @@ use std::path::{Path, PathBuf};
 use crate::tools::{Profile, System, Tools, target_dir};
 use crate::util::{Res, repo_root};
 
-#[cfg(any(target_os = "linux", windows))]
 mod archive;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -46,7 +44,7 @@ use macos as native;
 #[cfg(windows)]
 use windows as native;
 
-/// The library's name: `lib/libreims_vgpu.{a,dylib,so,dll}`, linked with `-lreims_vgpu`.
+/// The library's name: `lib/libreims_vgpu.a`, linked with `-lreims_vgpu`.
 pub const LIB: &str = "reims_vgpu";
 /// The pkg-config package: `lib/pkgconfig/reims-vgpu.pc`, and `share/reims-vgpu`.
 pub const PACKAGE: &str = "reims-vgpu";
@@ -105,23 +103,25 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
     })
 }
 
-/// The crate types Linux and macOS build `reims-vgpu-c` as, in the place of its manifest's: the
-/// two libraries of the tree, without the rlib the Rust tests link. Cargo optimises across crates
-/// at the link (the release profile's `lto`) only where every type it builds can take it, and an
-/// rlib cannot: with one, it builds the libraries without, and says nothing.
-#[cfg_attr(windows, allow(dead_code))]
-pub const LIBRARY_TYPES: [&str; 2] = ["--crate-type", "cdylib,staticlib"];
+/// The Cargo arguments that build the library's archive in the profile, with the OS's `own` before
+/// rustc's, and with rustc's note of the native libraries a static link of it needs. The crate
+/// type stands in the place of the manifest's three: Cargo optimises across crates at the link
+/// (the release profile's `lto`) only where every type it builds can take it, and the rlib the
+/// Rust tests link cannot: with it, Cargo builds the archive without, and says nothing.
+pub fn library_args(o: &Options, own: &[String]) -> Vec<String> {
+    let mut args = strs(&["rustc", "--profile", o.profile.0.as_str()]);
+    args.extend(strs(&["-p", "reims-vgpu-c", "--lib", "--crate-type", "staticlib"]));
+    args.extend_from_slice(own);
+    args.extend(strs(&["--", "--print", "native-static-libs"]));
+    args
+}
 
-/// The Cargo arguments every OS's build of the library starts its own with, after the
-/// subcommand: `reims-vgpu-c`'s libraries in the profile.
-pub fn c_api_args(o: &Options) -> Vec<String> {
-    strs(&[
-        "--profile",
-        o.profile.0.as_str(),
-        "-p",
-        "reims-vgpu-c",
-        "--lib",
-    ])
+/// Builds the library's archive with Cargo's `args` ([`library_args`]), and returns the native
+/// libraries a static link of it needs, by rustc's note.
+fn build_library(tools: &mut dyn Tools, args: Vec<String>) -> Res<Vec<String>> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    tools.run(&cargo, &args)?;
+    archive::native_static_libs(&tools.output(&cargo, &archive::with_json_messages(args))?)
 }
 
 /// The helper's file name, in the build and in the tree: [`HELPER`] with the OS's executable
@@ -173,12 +173,11 @@ pub fn pc_file(version: &str, libs_private: &[String]) -> String {
     )
 }
 
-/// The files `dist` writes under its output directory, relative to it: the archive, the shared
-/// library (`native::SHARED_LIBRARY_EXTENSION`), the package, the header and the helper.
-pub fn layout() -> [String; 5] {
+/// The files `dist` writes under its output directory, relative to it: the archive, the package,
+/// the header and the helper.
+pub fn layout() -> [String; 4] {
     [
         format!("lib/lib{LIB}.a"),
-        format!("lib/lib{LIB}.{}", native::SHARED_LIBRARY_EXTENSION),
         format!("lib/pkgconfig/{PACKAGE}.pc"),
         format!("include/{HEADER}"),
         format!("bin/{}", helper_file()),
@@ -268,9 +267,8 @@ fn install(from: &Path, to: &Path, mode: u32) -> Res<()> {
 /// keeps no mode bits), and is written only where it is not already a file holding `bytes`. An
 /// unchanged file keeps its mtime, so what is built from the tree is not built again: `make qemu`
 /// recompiles `reims-graphics-pci.c` where the header is newer, and relinks QEMU where the
-/// archive is. A file that changed is removed
-/// first and written anew, so a process that maps the old one (a host running the shared
-/// library) keeps its pages. Returns whether it wrote.
+/// archive is. A file that changed is removed first and written anew, so a process that has the
+/// old one open keeps its bytes. Returns whether it wrote.
 fn replace_if_changed(to: &Path, bytes: &[u8], mode: u32) -> Res<bool> {
     let err = |e: std::io::Error| format!("{}: {e}", to.display());
     let old = std::fs::symlink_metadata(to).ok();
@@ -563,7 +561,7 @@ mod tests {
     #[test]
     fn layout_matches_what_the_pc_file_names() {
         let pc = pc_file("0", &[]);
-        let [archive, _shared, pcpath, header, helper] = layout();
+        let [archive, pcpath, header, helper] = layout();
         assert_eq!(archive, "lib/libreims_vgpu.a");
         assert_eq!(pcpath, "lib/pkgconfig/reims-vgpu.pc");
         assert_eq!(header, "include/reims_vgpu.h");

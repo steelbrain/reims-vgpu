@@ -47,7 +47,7 @@ passed, but for the Windows host's checks ("Landing work").
 
 ```sh
 make                # the library in its dist tree (cargo xtask dist), target/dist-vulkan:
-                    # libreims_vgpu.a and the shared library, reims_vgpu.h and reims-vgpu.pc
+                    # libreims_vgpu.a, reims_vgpu.h and reims-vgpu.pc
 make qemu           # then QEMU's qemu-system-x86_64 with reims-graphics-pci, in build/qemu
 cargo xtask check   # lints, rustfmt, clippy and every test (Checking a change)
 ```

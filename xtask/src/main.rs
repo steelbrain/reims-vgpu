@@ -44,7 +44,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "dist",
-        about: "the library as a plain library in target/dist-vulkan: libreims_vgpu.a and the shared library, reims_vgpu.h and reims-vgpu.pc; --profile <p>, --out DIR",
+        about: "the library as a plain library in target/dist-vulkan: libreims_vgpu.a, reims_vgpu.h and reims-vgpu.pc; --profile <p>, --out DIR",
         run: dist::cmd_dist,
     },
     #[cfg(target_os = "linux")]

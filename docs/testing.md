@@ -19,7 +19,7 @@ How the code is tested, and how a claim about Metal or the hardware says where i
   Metal. The tests that need an rt device and are ignored on macOS say why in their ignore
   reason.
 - **The C API's tests** (`crates/reims-vgpu-c/tests`): its exports, and a host in C built against
-  the committed header and linked with the shared library.
+  the committed header and linked with the crate's `cdylib`.
 - **The wire's header** (`crates/reims-vgpu-graphics/tests/header.rs`) compiles as the guest's kext and
   option ROM compile it, as C11 and as C++17 with no warning, its records laid out as `wire`'s.
 - **The host video backends** have hardware tests and conformance runs of their own

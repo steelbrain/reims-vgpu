@@ -2,9 +2,8 @@
 # repository root.
 #
 #   make        the library as a plain library (cargo xtask dist) in its dist
-#               tree, target/dist-vulkan: libreims_vgpu.a and the shared
-#               library (.so on Linux, .dylib on a Mac, over KosmicKrisp),
-#               with reims_vgpu.h and reims-vgpu.pc
+#               tree, target/dist-vulkan: libreims_vgpu.a, reims_vgpu.h and
+#               reims-vgpu.pc
 #   make qemu   the library as a plain library (cargo xtask dist), then
 #               vendor/qemu's qemu-system-x86_64 with reims-graphics-pci on
 #               its C API, linked statically through pkg-config, in
