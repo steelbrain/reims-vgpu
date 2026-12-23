@@ -87,8 +87,8 @@
 //! `vkCreateSwapchainKHR` call.
 //!
 //! **Destroying a swapchain** (rt's guide, "Destroying a swapchain"). Every command buffer that
-//! drew into or presented one of its images has completed, waited for as it retires, and so has
-//! each of its presents (above). An image taken and not presented since, its `drawable_acquired`
+//! drew into or presented one of its images has completed, and so has each of its presents (above):
+//! until then it is kept, looked at as each image is taken. An image taken and not presented since, its `drawable_acquired`
 //! made (a frame that encoded nothing), has had a command buffer with commands committed after
 //! that call complete, which carried its move home: the retire commits a clear of the image on an
 //! rt command queue of the swapchain's own, whose work rt submits on its one queue as it does all
@@ -313,6 +313,21 @@ struct Chain {
 }
 
 impl Chain {
+    /// Whether each of its frames has completed. One that failed has: what failed it is the
+    /// display's.
+    fn frames_ended(&self) -> bool {
+        use rt::CommandBufferStatus::{Completed, Error};
+        (self.images.iter().filter_map(|i| i.last.as_ref()))
+            .all(|last| matches!(last.status(), Completed | Error))
+    }
+
+    /// Waits for each of its frames to complete ([`Chain::frames_ended`]).
+    fn wait_frames(&self) {
+        for last in self.images.iter().filter_map(|i| i.last.as_ref()) {
+            let _ = last.wait_until_completed();
+        }
+    }
+
     /// The number of its last present, 0 where none was made.
     fn last_present(&self) -> u64 {
         self.images.iter().map(|i| i.presented).max().unwrap_or(0)
@@ -1142,8 +1157,9 @@ impl RtSwapchain {
         })
     }
 
-    /// Destroys every retired swapchain once its presents are known complete, waiting for their
-    /// fences, or where they do not tell it, for the presenting queue to idle (the module doc);
+    /// Destroys every retired swapchain once its presents and its frames are known complete,
+    /// waiting for the frames, and for the presents' fences, or where they do not tell it, for the
+    /// presenting queue to idle (the module doc);
     /// `why` is logged where it waits for the queue. With rt's device known lost, it waits for
     /// nothing (the module doc, "A lost device").
     fn end_retired(&mut self, why: &str) {
@@ -1155,21 +1171,16 @@ impl RtSwapchain {
             self.wait_idle(why);
         }
         for chain in std::mem::take(&mut self.retired) {
+            chain.wait_frames();
             self.destroy(chain);
         }
     }
 
-    /// Takes the swapchain out once its frames have completed and every image taken has its move
-    /// home run ([`RtSwapchain::settle_acquired`]), waiting on nothing else; its images' textures
-    /// and semaphores stay until [`RtSwapchain::destroy`].
+    /// Takes the swapchain out, its frames perhaps still running, once every image taken has its
+    /// move home run ([`RtSwapchain::settle_acquired`]), waiting on nothing else; its images'
+    /// textures and semaphores stay until [`RtSwapchain::destroy`].
     fn retire(&mut self) -> Option<Chain> {
         let mut chain = self.chain.take()?;
-        for image in &mut chain.images {
-            if let Some(last) = image.last.take() {
-                // A frame that failed has completed too; what failed it is the display's.
-                let _ = last.wait_until_completed();
-            }
-        }
         self.settle_acquired(&mut chain);
         if let Some(index) = self.settle_fence()
             && let Some(image) = usize::try_from(index)
@@ -1245,9 +1256,10 @@ impl RtSwapchain {
         }
     }
 
-    /// Destroys the retired swapchains whose last present is known complete; past [`RETIRED`]
-    /// kept, waits first for the oldest one's presents' fences, or where they do not tell it, for
-    /// the presenting queue to idle (the module doc). With rt's device known lost, it does
+    /// Destroys the retired swapchains whose frames have completed and whose last present is known
+    /// complete; past [`RETIRED`] kept, waits first for the oldest one's frames, and for its
+    /// presents' fences, or where they do not tell it, for the presenting queue to idle (the module
+    /// doc). With rt's device known lost, it does
     /// nothing: the end destroys them (the module doc, "A lost device").
     fn collect(&mut self) {
         if self.device_lost() {
@@ -1259,10 +1271,13 @@ impl RtSwapchain {
             if !self.wait_fences(oldest) {
                 self.wait_idle("more retired swapchains than are kept");
             }
+            if let Some(oldest) = self.retired.first() {
+                oldest.wait_frames();
+            }
         }
         let (done, kept): (Vec<Chain>, Vec<Chain>) = std::mem::take(&mut self.retired)
             .into_iter()
-            .partition(|c| self.presents.done(c.last_present()));
+            .partition(|c| self.presents.done(c.last_present()) && c.frames_ended());
         self.retired = kept;
         if !done.is_empty() {
             log::trace!(
@@ -1434,9 +1449,9 @@ impl RtSwapchain {
         let Chain { raw, images, .. } = chain;
         let semaphores: Vec<vk::Semaphore> = images.iter().map(|i| i.ready).collect();
         drop(images);
-        // SAFETY: every frame of the swapchain has completed and every image taken has its move
-        // home run ([`RtSwapchain::retire`]), its last present is complete, its semaphore's wait
-        // included ([`RtSwapchain::collect`]), or the device is lost, where nothing runs; and its
+        // SAFETY: every frame of the swapchain has completed ([`Chain::frames_ended`]), every image
+        // taken has its move home run ([`RtSwapchain::retire`]), and its last present is complete,
+        // its semaphore's wait included ([`RtSwapchain::collect`]), or the device is lost, where nothing runs; and its
         // textures are gone: nothing uses its semaphores or images any more.
         unsafe {
             for semaphore in semaphores {
@@ -2336,6 +2351,51 @@ mod tests {
         assert!(swapchain.wait_turn());
         assert_eq!(swapchain.presents.made, 6);
         assert!(swapchain.turn.shown() >= 5, "{:?}", swapchain.turn);
+        drop(swapchain);
+        assert_eq!(refusals(), before);
+    }
+
+    /// A window of a new size takes its next image while a frame of the old size still runs: the
+    /// old swapchain is kept until that frame has completed, its presents complete before it
+    #[test]
+    fn a_resize_waits_for_no_frame_of_the_old_size_on_vulkan() {
+        let before = refusals();
+        let Some((_platform, device, mut swapchain)) = over_headless() else {
+            return;
+        };
+        let frame = take(&mut swapchain, (64, 48));
+        let made = clear_and_commit(&device, &swapchain, frame);
+        assert_eq!(swapchain.present(frame, &made), Present::Taken);
+        // The image's last frame, as one that runs until the event is signalled.
+        let event = device.rt().new_event().expect("an event");
+        let queue = device.rt().new_command_queue(1).expect("a command queue");
+        let running = queue.command_buffer().expect("a command buffer");
+        (running.encode_wait_for_event(&event, 1)).expect("a wait for the event");
+        running.commit().expect("committed");
+        let image = swapchain.image_mut(frame.index()).expect("the image taken");
+        image.last = Some(running.clone());
+        // Signalled in the end whatever the swapchain waits for, so that a wait fails the test.
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let signals = std::thread::spawn(move || {
+            let _ = ended.recv_timeout(std::time::Duration::from_secs(5));
+            event.restore_signaled_value(1);
+        });
+
+        let frame = take(&mut swapchain, (80, 40));
+        assert_ne!(running.status(), rt::CommandBufferStatus::Completed);
+        let made = clear_and_commit(&device, &swapchain, frame);
+        assert_eq!(swapchain.present(frame, &made), Present::Taken);
+        if !swapchain.wait_fences(1) {
+            swapchain.wait_idle("the test's");
+        }
+        swapchain.collect();
+        assert!(swapchain.presents.done(1));
+        assert_eq!(swapchain.retired.len(), 1, "its frame runs");
+        end.send(()).expect("the thread waits");
+        assert!(signals.join().is_ok());
+        assert!(running.wait_until_completed().is_ok());
+        swapchain.collect();
+        assert!(swapchain.retired.is_empty());
         drop(swapchain);
         assert_eq!(refusals(), before);
     }

@@ -83,7 +83,7 @@
 //! (X11), the swapchain takes that one, and the window's size otherwise within the surface's
 //! limits ([`extent_for`]): during a resize the window's size can be a step behind the
 //! surface's. One the compositor reports out of date or suboptimal is made again at the next
-//! draw. Making a new one waits for the old one's frames to complete, then passes the old one as
+//! draw. Making a new one waits for none of the old one's frames, and passes the old one as
 //! `oldSwapchain` and retires it (below), whether or not the create makes the new one: Vulkan
 //! retires it either way. A make refused before the create (the surface has no pixels for now,
 //! as a minimized window's may, or refuses its capabilities) hands Vulkan nothing, so the old
@@ -101,8 +101,8 @@
 //!
 //! **Retiring one, with no wait on the queue.** A retired swapchain, its images' textures and
 //! their semaphores are destroyed once nothing uses them: its frames' command buffers have
-//! completed (waited for as it retires), and so has its last present, its wait on a semaphore
-//! included. Where the device has present fences (`swapchainMaintenance1`,
+//! completed (looked for at each take, not waited for), and so has its last present, its wait on a
+//! semaphore included. Where the device has present fences (`swapchainMaintenance1`,
 //! [`crate::os::rt_present_fences`]), each present signals a fence of its own once the presentation
 //! engine is done with its semaphore and image, which tells it exactly ([`Fences`]). Two rules of
 //! Vulkan's tell it too, with no fence ([`Presents`]): an image taken again, its fence waited for,
@@ -439,7 +439,7 @@ pub(crate) enum Unmade {
 pub(crate) trait Remaking {
     /// A swapchain.
     type Chain;
-    /// Takes the current swapchain out, once its frames have completed.
+    /// Takes the current swapchain out, its frames perhaps still running.
     fn take_current(&mut self) -> Option<Self::Chain>;
     /// Whether a retired swapchain lives.
     fn has_retired(&self) -> bool;
