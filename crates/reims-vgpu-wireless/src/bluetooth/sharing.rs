@@ -10,7 +10,9 @@
 //! adapter's port hundreds of times within a second of its boot, before it sends a packet.
 //! Where nothing listens there, where the arbiter takes another guest and closes the link, or
 //! where the link fails later, the model answers alone, as with no arbiter, until the first
-//! packet after the next power-on.
+//! packet after the next power-on, or the guest's next HCI Reset: a guest's stack starts anew
+//! with one and then reads everything of its controller again, so an arbiter that came, or came
+//! back, while the virtual machine ran is linked to where its user turns Bluetooth off and on.
 //!
 //! While linked, the guest's commands that [`forwards`] names go to the arbiter, as do its ACL
 //! and SCO data, and the arbiter's answers, events and data come back to the guest as they

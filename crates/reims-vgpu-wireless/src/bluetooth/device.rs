@@ -88,7 +88,8 @@ struct Inner {
 #[derive(Debug)]
 struct Shared {
     sharing: Sharing,
-    /// Whether the guest has sent nothing since power-on: its first packet links.
+    /// Whether the guest has sent nothing since power-on: its first packet links, as its HCI
+    /// Reset does later where no link is up.
     due: bool,
     /// The link, while it is up.
     link: Option<UnixStream>,
@@ -125,8 +126,9 @@ impl Device {
     }
 
     /// A device as the controller comes out of power-on that shares the host's adapter: it links
-    /// to the arbiter, where it listens, at the guest's first packet after a power-on
-    /// ([`super::sharing`]). Off Unix, no arbiter runs, and the device answers alone.
+    /// to the arbiter, where it listens, at the guest's first packet after a power-on, and at its
+    /// HCI Reset while not linked ([`super::sharing`]). Off Unix, no arbiter runs, and the device
+    /// answers alone.
     pub fn sharing(config: Config, sharing: Sharing) -> Device {
         let device = Device::new(config);
         #[cfg(unix)]
@@ -154,9 +156,11 @@ impl Device {
         #[cfg(unix)]
         if !splits.is_empty()
             && let Some(shared) = inner.shared.as_mut()
-            && std::mem::take(&mut shared.due)
         {
-            self.link(&mut inner);
+            let first = std::mem::take(&mut shared.due);
+            if first || (shared.link.is_none() && splits.iter().any(is_reset)) {
+                self.link(&mut inner);
+            }
         }
         for split in splits {
             inner.split(split);
@@ -426,6 +430,13 @@ impl Inner {
             }
         }
     }
+}
+
+/// Whether `split` is the guest's HCI Reset.
+#[cfg(unix)]
+fn is_reset(split: &Split) -> bool {
+    let [lo, hi] = commands::RESET.to_le_bytes();
+    matches!(split, Split::Packet { kind: h4::COMMAND, bytes } if bytes.starts_with(&[lo, hi]))
 }
 
 /// The most parameter bytes a command's first-ask line shows.

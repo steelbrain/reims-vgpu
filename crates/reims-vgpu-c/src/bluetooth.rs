@@ -64,9 +64,10 @@ pub struct RvgBluetoothDeviceConfig {
     pub address: [u8; 6],
     /// The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
     /// where the Bluetooth sharing arbiter runs: at the guest's first packet after its create
-    /// or a power-on (rvg_bluetooth_device_reset) it links to the arbiter's socket for guests,
-    /// and the guest's Bluetooth goes to the host's adapter through it; where none runs, or it
-    /// takes another guest, the device answers alone, as without bytes_waiting.
+    /// or a power-on (rvg_bluetooth_device_reset), and at its HCI Reset while not linked, it links
+    /// to the arbiter's socket for guests, and the guest's Bluetooth goes to the host's adapter
+    /// through it; where none runs, or it takes another guest, the device answers alone, as
+    /// without bytes_waiting.
     pub callbacks: *const RvgBluetoothCallbacks,
     /// The guest's LE identity, which the device names to the arbiter at each link: a static
     /// random address (the top two bits of its last byte set, and its other 46 bits neither all
@@ -173,10 +174,11 @@ pub unsafe extern "C" fn rvg_bluetooth_device_release(device: *mut RvgBluetoothD
 /// The `len` bytes at `data`, of the H4 packets the guest's stack sent, in order. The controller's
 /// answers to the packets they end wait for rvg_bluetooth_device_read. On any thread; the calls on
 /// one device take its lock in turn. Where the host gives bytes_waiting, the guest's first packet
-/// after a power-on links the device to the arbiter: it waits for the last link's thread, and for
-/// the connect to the arbiter's socket, at once, or as long as the arbiter's listen queue is full.
-/// While linked, this waits, 1 s at most, for the arbiter to take the guest's packets, past which
-/// the link is let go and the device answers alone. Calls back: never.
+/// after a power-on, and its HCI Reset while not linked, links the device to the arbiter: it waits
+/// for the last link's thread, and for the connect to the arbiter's socket, at once, or as long as
+/// the arbiter's listen queue is full. While linked, this waits, 1 s at most, for the arbiter to
+/// take the guest's packets, past which the link is let go and the device answers alone. Calls
+/// back: never.
 ///
 /// # Safety
 /// `device` is a live Bluetooth device handle; `data` is readable for `len` bytes, or `len` is 0.
