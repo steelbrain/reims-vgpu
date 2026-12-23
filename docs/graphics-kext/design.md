@@ -1,9 +1,9 @@
 # reims-graphics: design
 
-Status: stage 1 done. "Decided" holds what the owner and the research
-settled, "Stage 2 wire protocol" is what stage 2 builds, and "Open" holds what
-waits on the owner or on a later stage. The research's notes, with sources and
-measured, read or inferred tags, are kept outside the repository.
+All three stages below ship. "Decided" holds what the design rests on, "Stage 2
+wire protocol" the transport and the display, "Stage 3 wire protocol" the
+Metal calls, and "Open" what is not settled. The research's notes, with
+sources and measured, read or inferred tags, are kept outside the repository.
 
 ## Goal
 
@@ -19,7 +19,7 @@ It is engineered for maximum performance from the first version, without
 cheating: every result a guest observes is Metal's, and no fast path trades
 correctness.
 
-Stages:
+It was built in stages, which the sections are named after:
 1. Research and probes, ending in this document.
 2. The kext, unaccelerated: the device, the transport and the display.
 3. Acceleration through the library's platform (metal2vulkan's runtime on
@@ -1468,7 +1468,10 @@ Stages:
 15. **The stage 3 stack is IOGPUFamily.** x86-64 macOS 26 carries IOGPUFamily
     and IOGPU.framework, and the x86-64 port runs Metal compositing on them:
     WindowServer composites with Metal through an IOSurface display pipe on
-    IOGPU that the driver provides. Our accelerator does the same.
+    IOGPU that the driver provides. Ours serves that pipe, and the bundle's
+    Metal device subclasses IOGPU.framework's `IOGPUMetalDevice`. The kext's
+    `RgfxAccelerator` subclasses `IOAccelerator`, the base the SDK and the KDK
+    have, as IOGPU's kernel classes and their user clients are Apple's own.
 
 16. **Hardware video is AppleGVA's vendor driver, in our bundle.** On an
     x86-64 Mac, VideoToolbox's hardware decoders and encoders run in
@@ -1506,7 +1509,8 @@ Stages:
       there (**measured**, arm64 macOS 26 guest under TCG, 780M host,
       2026-11-16). AppleGVA drives an AMD driver
       through high-level commands (picture parameters and slice data;
-      rate-control settings), which map onto Vulkan Video. The driver decodes
+      rate-control settings), which map onto the host's VA-API, NVDEC and
+      NVENC, or VideoToolbox. The driver decodes
       H.264 and HEVC, each where the host's caps list it; HEVC in the profiles
       they list (Main into NV12, Main 10 into P010). It encodes H.264 where
       the caps list an H.264 encoder with a rate control, and the
@@ -1574,8 +1578,8 @@ Stages:
     - **Capabilities are the host's:** the block lists the engines and, per
       codec and direction, a function record (its ID, sub-ID, input format
       `rawb` for a bitstream or `NV12` for frames, and output formats), from
-      what the host's Vulkan Video answers (`RgfxVideoCaps` in the device
-      info). A codec the host lacks is not listed, so VideoToolbox falls back
+      what the host's video hardware answers (`RgfxVideoCaps` in the device
+      info; docs/video/devices.md). A codec the host lacks is not listed, so VideoToolbox falls back
       to software, as on a Mac without it.
     - **The wire:** a video session is an object of the device's
       (`VIDEO_SESSION_CREATE`), with a command queue of the driver's; each
@@ -1584,7 +1588,7 @@ Stages:
       the 0x4xxx group) names the bitstream buffer and range, the parameter
       sets where they changed (H.264's SPS and PPS; HEVC's SPS and PPS, the
       host making the VPS from the SPS), and textures over the output
-      surface's two planes. The host decodes on its Vulkan Video decode queue
+      surface's two planes. The host decodes on its video hardware
       and has the command buffer wait for the decode on the session's shared
       event, so the buffer completes, and AppleGVA's token is answered done,
       once the picture is in the surface. For HEVC the driver writes the
@@ -2267,8 +2271,8 @@ Stage 2 builds the device, the transport and an unaccelerated display. The
 transport is final: stage 3 adds rings per command queue and commands, in the
 same formats. All values are little-endian.
 
-**PCI.** Class 0x0380 (display controller, other). The vendor:device ID is
-the owner's call (Open); development uses the placeholder `1234:5247`.
+**PCI.** Class 0x0380 (display controller, other), vendor:device ID
+`1234:5247`.
 Apple's paravirt kext matches only `106b:eeee`. In the guest's registry the
 kext states the class an x86 Mac's GPU states, 0x030000, as the PCI device's
 `class-code`, which software that lists the Mac's GPUs reads
@@ -2666,11 +2670,11 @@ only where no negotiation can carry it.
   - So every property the renderer sets to something other than Metal's
     default is in the record.
 
-  On a host whose Vulkan device lacks `logicOp`, such as MoltenVK on a Mac,
-  metal2vulkan refuses a pipeline of any logic operation other than copy or
+  On a host whose Vulkan device lacks `logicOp`, metal2vulkan refuses a pipeline of any logic operation other than copy or
   no-op. The renderer then asks for the same pipeline for its software vertex
   and fragment fallbacks, each create answers nil, and the draw is lost
-  (gl_cases' logicop case in arm64 27.0.1 on the M3 Max). x86 guests draw the
+  (gl_cases' logicop case in arm64 27.0.1 on the M3 Max, over MoltenVK, which
+  the runtime no longer takes). x86 guests draw the
   case right on the 780M (RADV), the 3090 (NVIDIA) and the Iris Xe (ANV),
   whose devices have `logicOp`.
 - Bits 29 and 30 are `SURFACE_CACHE_REFUSED` and `SURFACE_DEFERRED_ASK`, a
@@ -6812,9 +6816,9 @@ device took the feature.
   refused its create: the bundle asks it of its copy reserve alone
   ("Managed storage"), and keeps only that the host made it, so a resumed
   VM's reserve may lie at another address. A host offers the bit only where
-  its platform imports the views as blocks it knows (`ViewImports`), so the
-  Vulkan platform's guests see `IMPORT_ADDRESSES` alone, as before. A Windows
-  host does not offer it either: an import by the pages' pointer may write
+  its platform imports the views as blocks it knows (`ViewImports`), as the
+  Vulkan platform does. A Windows
+  host does not offer it: an import by the pages' pointer may write
   bytes of the pages back there as it found them (measured, as for "The
   surface hold"), and the process may write its memory as soon as its no-copy
   call returns, so the answer, and the call, wait for the import. The host
@@ -6903,9 +6907,7 @@ features.
   so the create is not refused, and the guest's pointers to it hold the
   address it posted. Each is counted as `managed-at-copy-unkept`, the first
   logged. A guest that did not take the bit is answered as before.
-- **Why not on the Vulkan platform.** There the guest's own pick of a Managed
-  buffer's address is pinned, as every pin is, and a pin inside the range the
-  CPU copy holds would be refused. On a GPU of its own memory a Managed buffer
+- **Where it is not offered.** On a GPU of its own memory a Managed buffer
   is two copies, and its address its GPU copy's, in a Private block, as
   before. With no pool the slabs' copies lie in heaps over the region, in no
   block the platform knows.
@@ -8131,9 +8133,8 @@ stamps each buffer so the host can split it:
   stamps nothing, and the host ignores the op.
 
 **Left for later** (extends the same op families, not the transport):
-a status for each encoder of a failed buffer (`errorOptions`); labels and debug groups
-answered guest-side; residency sets (`useResource`/`useHeap` are in);
-`MTLIOCommandQueue`; Metal 4.
+a status from the host for each encoder of a failed buffer (`errorOptions`:
+of several encoders the bundle answers each as Unknown); Metal 4.
 
 **Where the decoder lives.** In reims-vgpu (`graphics::decode`), generic over `P: Platform`.
 The reims-vgpu-graphics crate stays the transport
@@ -8844,8 +8845,8 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   tree in `/Library/GPUBundles`. Placement admits reads only: on arm64 the
   3D-preview service then reads and maps the bundle, and its profile still
   refuses it the open of our user client.
-- **Device class.** The bundle's device subclasses Apple's private IOAccel
-  Metal base class and conforms to `<MTLDevice, MTLDeviceSPI>`; entry
+- **Device class.** The bundle's device subclasses Apple's private
+  `IOGPUMetalDevice` and conforms to `<MTLDevice, MTLDeviceSPI>`; entry
   `-initWithAcceleratorPort:` (may return `nil` to decline). The base fills the
   limit tables (zero limits make CoreImage refuse), and the bundle implements
   the whole `MTLDevice` object graph plus enough of the GL/OpenCL private
@@ -8960,8 +8961,7 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   The Vulkan platform draws them as the M3 Max does, as points of one pixel
   (the runtime's `TriangleFillMode::Points`, `VK_POLYGON_MODE_POINT`), where
   the device has `fillModeNonSolid`, and `pointPolygons` on a
-  portability-subset device; elsewhere, MoltenVK among them, the runtime
-  refuses the mode. A guest given Intel's
+  portability-subset device; elsewhere the runtime refuses the mode. A guest given Intel's
   settings sends it.
 - Whether texture uploads and mipmap generation take the renderer's other
   path (`gldModifyTexSubImage`, `gldGenerateTexMipmaps`): the Apple settings
@@ -9322,15 +9322,6 @@ Not served, each answering `kIOReturnUnsupported`:
 - surface modes of IOGPU's shared buffers (0x700000);
 - a drawable's shared events;
 - every surface method but `SetIDMode` and `SetShape`.
-
-- **Boot-gated — base class / kernel family (notes UNKNOWN #1).** The scaffold
-  subclasses `IOAccelerator`, the base the macOS SDK and KDK expose (the IOGPU
-  kernel family — `IOGPU`, its device/queue classes and its submission/
-  allocation user-client ABI — is Apple-private and in neither, so it cannot be
-  subclassed or linked off the guest). On the guest the base very likely becomes
-  the IOGPU family class per Decided 15; the Metal discovery keys, the PCI match
-  and our region-map + doorbell user client are expected to carry over. The
-  IOGPU user-client ABI is deliberately not invented here.
 
 ## Stage 3 device control
 

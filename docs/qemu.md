@@ -3273,7 +3273,7 @@ components on, with no AVX-512 for apps:
   promotes each user thread to AVX-512 state at its first FP use after a
   switch (XNU's `fpnoextflt`), and, where leaf 0xD's offsets are not
   Intel's, copies a thread's own AVX-512 state at the offsets leaf 0xD
-  gives ([lessons.md](lessons.md), "XNU copies AVX-512 state at Intel's
+  gives ([lessons.md](lessons.md), "A kernel that copies CPU state at fixed
   offsets"). Another thread's AVX-512 state is refused there with
   `KERN_FAILURE`. Graft's log (`ioreg -l -w0 -d1 | grep -o 'xstate: [^"]*'`
   in the guest) has one line for what was installed or why nothing was,

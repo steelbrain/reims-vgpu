@@ -129,9 +129,9 @@ repeats the ones code cites.
   it attaches the wrong meaning to the right bytes, and nothing flags it.
 - **An odd behaviour** the guest or host can see carries a doc comment at
   the code that says what it is, and a test named for the behaviour
-  (`denormal_depths_store_and_compare_as_metals`). It is kept as it is:
-  changing it is a deliberate change of behaviour ([AGENTS.md](../AGENTS.md),
-  "Behaviour changes are deliberate").
+  (`on_vulkan_rt_s_compressed_tiled_texture_is_refused_as_metal_s`). It is
+  kept as it is: changing it is a deliberate change of behaviour
+  ([AGENTS.md](../AGENTS.md), "Behaviour changes are deliberate").
 - **Comments** say why, in terms of what the guest or host observes ("the
   stamp is in guest memory before its interrupt"), and may name a test.
 - **Each degradation is logged once per boot, then counted.** A

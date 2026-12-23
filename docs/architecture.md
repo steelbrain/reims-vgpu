@@ -68,7 +68,7 @@ table is retired and not reused.
 
 | # | decision | why |
 |---|---|---|
-| D1 | One Cargo workspace at the repository root: the library's crates (`reims-vgpu-vulkan`, `-window`, `reims-vgpu-graphics`, `reims-vgpu`, `-c`), the host video crates (`reims-vgpu-video-*`), and `xtask`. `reims-vgpu-vulkan` is the library's `Platform`, `RtPlatform`, over `metal2vulkan-runtime`, a Metal-shaped API on Vulkan: on Linux and Windows on the host's Vulkan driver, and on macOS on Mesa's KosmicKrisp; its module `core` is what the platform and the device share (2.1, 2.2). | Each crate does one job the others cannot without breaking a rule below. |
+| D1 | One Cargo workspace at the repository root: the library's crates (`reims-vgpu-vulkan`, `-window`, `reims-vgpu-graphics`, `reims-vgpu`, `-c`), the host's video (`reims-vgpu-video`, with `reims-vgpu-video-conformance` in it), the Wi-Fi chip's model and the Bluetooth arbiter (`reims-vgpu-wireless`, `reims-vgpu-bt-arbiter`), and `xtask`. `reims-vgpu-vulkan` is the library's `Platform`, `RtPlatform`, over `metal2vulkan-runtime`, a Metal-shaped API on Vulkan: on Linux and Windows on the host's Vulkan driver, and on macOS on Mesa's KosmicKrisp; its module `core` is what the platform and the device share (2.1, 2.2). | Each crate does one job the others cannot without breaking a rule below. |
 | D2 | Modules by area and responsibility, not one file per Objective-C class. | The code is Rust; the contract binds behaviour, not file shape. |
 | D3 | Core is generic over one `P: Platform` whose associated types name every Metal object kind. `dyn` only for the host's callbacks, the display executor and the OS services. | A handle flows into another Metal call (a texture into an encoder) with its kind checked at compile time. |
 | D4 | One typed platform method per Metal method the library calls, and one enum variant per encoder and ICB command (`BlitCmd`, `ComputeCmd`, `RenderCmd`, `IcbRenderCmd`, `IcbComputeCmd`), with no table of ops between the caller and Metal. The platform's dispatch is one exhaustive `match` per command family, and it names each call by its selector and raise policy (4.3, 4.6). A call whose position the guest or host observes (a creation, release or retain, an aliasing setter, a command, a call with raw guest values) is sent where the caller makes it; a getter or device query is not ordered. | A send per guest operation, in order, with raw guest values: Metal's results, aborts and numbering follow the calls a process makes. |
@@ -86,12 +86,12 @@ table is retired and not reused.
 | D24 | The display's present shaders are the library's own, in Metal Shading Language (`vulkan/src/gpu/shaders.metal`), which the Vulkan platform loads as the metallib its build makes of that source, once per device (4.7). | No shader of Apple's is read at run time or committed. |
 | D27 | The C API: prefix `rvg_`; an opaque handle; one config struct per object, headed by `struct_size`; one callback table per object, with one `ctx` and one `destroy` (the window's from its own config); a status from every call that can fail; no Objective-C types, dispatch queues or blocks; a cbindgen header (11). | A C host calls it with nothing of Objective-C, as QEMU's `reims-graphics-pci` does. |
 | D29 | QEMU's `reims-graphics-pci` is C on the C API, and links the library statically through pkg-config (12). | |
-| D32 | arm64 only, for every Rust binary built for macOS (`aarch64-apple-darwin`); on Linux, `x86_64-unknown-linux-gnu`. | rustc's arm64e target has no pointer authentication, and its binaries crash before `main` (`rust-toolchain.toml` has the measurement). |
+| D32 | arm64 only, for every Rust binary built for macOS (`aarch64-apple-darwin`); on Linux, `x86_64-unknown-linux-gnu`; on Windows, `x86_64-pc-windows-gnullvm`. | rustc's arm64e target has no pointer authentication, and its binaries crash before `main` (`rust-toolchain.toml` has the measurement). |
 | D33 | A path no guest or host input reaches stays unreached: it is not brought to life. | |
 | D34 | Nothing with a `Drop` is live in a frame an Objective-C exception can unwind: a Metal call runs in a closure that borrows its receiver and arguments (a `Retained` result exists only once the method has returned), and a foreign boundary's body runs in an inner function (4.6). | A foreign unwind runs landing pads; a value dropped there is a release at a point the code never chose (`vulkan/src/os/macos/msg.rs`). |
 | D35 | Every Objective-C call catches its own exception where it starts: a call into AppKit or Foundation runs in the macOS message layer (`vulkan/src/os/macos/msg.rs`), and a call into host code under `host_call` (6.7). No Rust unwind handler sits below the library's Rust code that sends Objective-C messages either: the queues' workers and the device's threads are pthreads the platform starts (`Threads`) with an `extern "C-unwind"` start routine. Every `rvg_` function is `extern "C"` (6.5). | An exception out of a call ends the process at that call, before any frame of the library's unwinds (D34), whatever the caller holds. |
 | D36 | objc2's debug checks are on in dev builds; release has none. | The checks panic on a message to nil, a missing method and an encoding the runtime disagrees with; the tests that send to real Metal check every send they make. |
-| D41 | Platform types follow the runtime's encodings: `ResourceAddressRange` is `{MTLAddressRange=QQ}`, the tile dispatch's render target array index is `u32`. | The runtime's `method_getTypeEncoding` gives these types. |
+| D41 | Platform types follow the runtime's encodings: the tile dispatch's render target array index is `u32`. | The runtime's `method_getTypeEncoding` gives the type. |
 | D43 | Core denies `unsafe_code` at its root; the modules of 17.3 allow it. | `forbid` cannot be lowered per module. |
 | D44 | One module style: `foo.rs` beside `foo/` (`clippy::mod_module_files`). `reims-vgpu-c` is a `cdylib`, `staticlib` and `rlib`. | The `rlib` lets tests link the C API. |
 | D46 | A line goes through the `log` crate's macros under its module's path, on the caller's thread (14). | Diagnostics are outside the contract, so a line needs no fixed site or text. Formatting is paid only by a line a logger takes. |
@@ -143,7 +143,7 @@ preferences domain and no entitlement: the device's options are its config's fie
 
 ```
 metal2vulkan-runtime, metal2vulkan  <-  reims-vgpu-vulkan  <-  reims-vgpu-window  <-  reims-vgpu
-reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  QEMU
+reims-vgpu-graphics, reims-vgpu-video  <-  reims-vgpu  <-  reims-vgpu-c  <-  QEMU
 ```
 
 - **The Vulkan platform** (`reims-vgpu-vulkan`) is the library's `Platform`, `RtPlatform`
@@ -182,6 +182,8 @@ reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  Q
     `shell.rs` the `NSWindow` and its delegate; `view.rs` the layer-hosting content view over a
     `CAMetalLayer`; `input.rs` the events to the host's callbacks, deciding over plain values;
     `cursor.rs` the guest's glyph as an `NSCursor`; `render.rs` the render thread.
+  - **On Windows** the window is SDL3's as on Linux, below, with what only Windows has in
+    `native/windows.rs`.
   - **On Linux** the window is SDL3's (`native/sdl_thread/`, with SDL's shared shell and cursor in
     `sdl/` and what only Linux has in `native/linux.rs`), on Wayland or X11, built from SDL's
     pinned source release with its video subsystem alone and linked statically (`sdl3-sys`), and
@@ -216,7 +218,8 @@ reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  Q
 | `dev` | tests | overflow checks on |
 
 objc2's debug assertions are on in `dev` alone (D36). Every macOS binary is
-`aarch64-apple-darwin`, and the Linux library `x86_64-unknown-linux-gnu` (D32). `cargo xtask dist`
+`aarch64-apple-darwin`, the Linux library `x86_64-unknown-linux-gnu` and the Windows one
+`x86_64-pc-windows-gnullvm` (D32). `cargo xtask dist`
 builds the library for macOS 11.0, rustc's default, so the C that objc2's exception helper compiles
 is built for it too.
 
@@ -318,8 +321,8 @@ calls it.
 
 `platform/os/`: `clock` (monotonic and wall time, `wait_until`), `threads` (the threads the library
 runs on), `autorelease` (the real pool), `vm` (allocate, remap, protect, deallocate). The Vulkan
-crate implements each over the system: macOS's on macOS, Linux's on Linux; the testkit models each
-(13.2).
+crate implements each over the system: macOS's on macOS, Linux's on Linux, Windows' on Windows; the
+testkit models each (13.2).
 
 ### 4.6 The answer layer and the macOS message layer
 
@@ -452,12 +455,12 @@ block still held or imported.
 
 Every call into the host's own code runs inside the OS's catch (`ffi::host_call`,
 `reims-vgpu-c/src/ffi.rs`, over `ffi/catch/{macos,linux}.rs`): objc2's `exception::catch` on macOS,
-std's `catch_unwind` on Linux. It surrounds each function of `RvgGraphicsCallbacks` and of
-`RvgWindowCallbacks`, and each table's `destroy`. Anything the host throws ends the process at the
-call: on macOS an Objective-C throw is `DeathId::HostRaised`; on Linux a Rust unwind that reaches
-the catch is `HostRaised`, and a foreign one (a C++ throw) cannot be caught, so std ends the process
-where it reaches the catch's frame. The callback types stay `extern "C-unwind"`, which both catches
-need.
+std's `catch_unwind` on Linux and Windows. It surrounds each function of `RvgGraphicsCallbacks`
+and of `RvgWindowCallbacks`, and each table's `destroy`. Anything the host throws ends the process
+at the call: on macOS an Objective-C throw is `DeathId::HostRaised`; on Linux and Windows a Rust
+unwind that reaches the catch is `HostRaised`, and a foreign one (a C++ throw) cannot be caught, so
+std ends the process where it reaches the catch's frame. The callback types stay
+`extern "C-unwind"`, which both catches need.
 
 ---
 
@@ -594,8 +597,8 @@ code:
   `sink` and `read`, the display pipe's presents, the window's draw of the scanout or a presented
   IOSurface, and the host's read-back; `color`, the display pipe's colour; `compile`, the pipeline
   compiles; `completion`, the completion ring's events and the interrupt; `device_info`, what the
-  guest is told of the GPU; and the host video arms (`video_host`, `vaapi`, `nvidia`,
-  [video/](video/)).
+  guest is told of the GPU; and the host video arms (`nvidia` and `vaapi`, over
+  `video_host`, and `videotoolbox`, one of which `video_choice` picks; [video/](video/)).
 - **The decoder runs under a live raise handler**: a platform raise comes out of a command for the
   decoder to fault the guest's command buffer with, and an op-stream reference the host cannot
   honour faults it the same way, except one to an object whose create the host refused, whose uses
