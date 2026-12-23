@@ -72,6 +72,7 @@ mod pace;
 mod present;
 pub mod screens;
 pub mod scroll;
+mod surface;
 mod told;
 pub mod winsys;
 

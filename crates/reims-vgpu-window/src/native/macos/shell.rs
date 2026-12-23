@@ -1045,7 +1045,7 @@ pub(crate) fn open(window: &Arc<Window>, mtm: MainThreadMarker) {
         borderless,
         screen: screen.as_deref().and_then(display_id),
     });
-    window.surface().set_layer(view.layer_ref());
+    window.surface().set_target(view.layer_ref());
     view.refresh_title();
     if borderless {
         view.fills(host_screen(screen.as_deref()));

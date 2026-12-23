@@ -366,7 +366,11 @@ pub(crate) fn batch_over() {
             if let Some(shown) = shell.shown.take()
                 && !shell.closed
             {
-                shell.window.surface().set_visible(shown);
+                if shown {
+                    shell.window.surface().exposed();
+                } else {
+                    shell.window.surface().set_visible(false);
+                }
             }
         }
     });

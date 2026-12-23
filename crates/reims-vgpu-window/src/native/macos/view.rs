@@ -305,7 +305,7 @@ impl DisplayView {
     /// The render thread's surface's reference to the layer, taken back at the window's end to
     /// be released on the main thread.
     pub(crate) fn take_surface_layer(&self) -> Option<LayerRef> {
-        self.ivars().window.surface().take_layer()
+        self.ivars().window.surface().take_target()
     }
 
     /// The last layout ([`DisplayView::relayout`]).

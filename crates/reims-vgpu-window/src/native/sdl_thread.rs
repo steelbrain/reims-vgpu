@@ -25,6 +25,8 @@ use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::os::OsClock;
 
 pub(crate) use render::Surface;
+#[cfg(test)]
+pub(crate) use render::a_target;
 
 use crate::handle::Window;
 use crate::screens::HostScreen;

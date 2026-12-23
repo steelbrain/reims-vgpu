@@ -321,7 +321,7 @@ Unset or unparsable values give the defaults below.
   ⌃⌘F for itself, the one ⌘ shortcut the guest does not get.
   `test: native::macos::input::control_command_f_is_the_window_s`, `manual`
 - Nothing is drawn while the window is fully hidden; it redraws when it
-  shows again. `test: native::macos::render::a_hidden_window_is_drawn_when_it_shows`,
+  shows again. `test: surface::a_hidden_window_is_drawn_when_it_shows`,
   `manual` (occlusion)
 - A window resized, moved to a screen of another scale, or uncovered after
   being fully covered is drawn again at once, at its new size and scale,
@@ -329,9 +329,9 @@ Unset or unparsable values give the defaults below.
   installer waiting for input): the window draws on its own, with no new
   frame from the guest. A window partly covered and uncovered needs no draw:
   the window server keeps what it showed.
-  `test: native::macos::render::a_resized_layout_asks_a_draw_with_no_new_frame`,
-  `test: native::macos::render::a_layout_at_another_scale_asks_a_draw_with_no_new_frame`,
-  `test: native::macos::render::an_uncovered_window_asks_a_draw_with_no_new_frame`
+  `test: surface::a_resized_layout_asks_a_draw_with_no_new_frame`,
+  `test: surface::a_layout_at_another_scale_asks_a_draw_with_no_new_frame`,
+  `test: surface::an_uncovered_window_asks_a_draw_with_no_new_frame`
 - While an x86-64 guest's display sleeps (`pmset displaysleepnow`, Energy
   Saver's timer), the image is black and the guest's cursor does not show,
   as on a monitor whose panel is off; at the guest's wake, the image shows
@@ -839,7 +839,7 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: handle::the_guest_leads_its_cursor_when_nothing_of_the_window_s_moved_it`,
   `test: handle::a_cursor_the_guest_moves_on_its_own_is_the_window_s_to_draw`,
   `test: pace::the_cursor_is_drawn_at_most_once_a_refresh`,
-  `test: native::macos::render::guest_cursor_moves_inside_one_refresh_are_drawn_once`,
+  `test: surface::guest_cursor_moves_inside_one_refresh_are_drawn_once`,
   `test: reims-vgpu::graphics::tests::the_window_draws_the_cursor_the_guest_moves_on_its_own`,
   `test: reims-vgpu::graphics::sink::the_guest_s_cursor_is_drawn_over_the_frame_in_a_pass_of_its_own`,
   `test: reims-vgpu::graphics::sink::on_vulkan_the_cursor_s_pass_blends_the_glyph_over_the_frame`,
@@ -1159,9 +1159,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   as on macOS (Opening). `manual` (a VM with two displays)
 - Nothing is drawn while the window is hidden or minimized, nor before it
   and its layout exist; it redraws when it shows.
-  `test: native::sdl_thread::render::a_hidden_window_is_drawn_when_it_shows`,
-  `test: native::sdl_thread::render::nothing_is_drawn_before_the_window_and_layout`,
-  `test: native::sdl_thread::render::what_asks_for_a_draw`
+  `test: surface::a_hidden_window_is_drawn_when_it_shows`,
+  `test: surface::nothing_is_drawn_before_the_window_and_layout`,
+  `test: surface::what_asks_for_a_draw`
 - A window resized or moved to a screen of another scale is drawn again at
   once, at its new size and scale, also while the guest draws nothing, as
   on macOS. On X11 with no compositing manager, a window partly covered and
@@ -1169,9 +1169,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   guest draws nothing, as does one hidden or minimized and shown again
   within one batch of SDL's events: each time a batch's last show or hide
   shows the window, it is drawn.
-  `test: native::sdl_thread::render::a_resized_layout_asks_a_draw_with_no_new_frame`,
-  `test: native::sdl_thread::render::a_layout_at_another_scale_asks_a_draw_with_no_new_frame`,
-  `test: native::sdl_thread::render::an_expose_of_a_shown_window_asks_a_draw`,
+  `test: surface::a_resized_layout_asks_a_draw_with_no_new_frame`,
+  `test: surface::a_layout_at_another_scale_asks_a_draw_with_no_new_frame`,
+  `test: surface::an_expose_of_a_shown_window_asks_a_draw`,
   `manual` (X11 with no compositing manager: cover part of the window with
   another during a boot's still screen and uncover it)
 - Files dragged from the host's file manager onto a window are posted, as
@@ -1218,7 +1218,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   when it shows, and holds none back.
   `test: sdl::shell::a_covered_window_stops_drawing_until_exposed`,
   `test: sdl::shell::the_last_show_or_hide_of_a_batch_decides`,
-  `test: native::sdl_thread::render::a_hidden_window_takes_no_retry`, `manual`
+  `test: surface::a_hidden_window_takes_no_retry`, `manual`
 - Pointer: absolute, over the image alone, held at the image's nearest edge
   in a drag; five buttons; a drag ends in the guest; the click that focuses
   the window is sent as any click is; a click outside the image starts
@@ -1418,7 +1418,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu::graphics::tests::the_window_draws_the_cursor_the_guest_moves_on_its_own`,
   `test: reims-vgpu::graphics::sink::on_vulkan_the_cursor_s_pass_blends_the_glyph_over_the_frame`,
   `test: pace::the_cursor_is_drawn_at_most_once_a_refresh`,
-  `test: native::sdl_thread::render::guest_cursor_moves_inside_one_refresh_are_drawn_once`,
+  `test: surface::guest_cursor_moves_inside_one_refresh_are_drawn_once`,
   `manual` (a Windows host at 150%)
 - With several displays' windows open, the cursor is set only by the window
   the pointer is in: SDL's cursor is the process's, so another window's guest
@@ -1478,7 +1478,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::question::return_and_escape_cancel_and_space_answers_the_focus`,
   `test: native::sdl_thread::question::a_click_answers_the_button_it_went_down_and_up_on`,
   `test: native::sdl_thread::question::a_save_under_way_shows_no_turn_off`,
-  `test: native::sdl_thread::render::an_overlay_is_drawn_and_told_unshown_once`,
+  `test: surface::an_overlay_is_drawn_and_told_unshown_once`,
   `test: reims-vgpu::graphics::sink::the_window_s_overlay_is_drawn_over_everything_in_a_pass_of_its_own`,
   `test: native::sdl_thread::sdl::the_question_s_default_is_cancel`,
   `test: native::sdl_thread::sdl::an_answer_is_turn_off_only_by_its_button`,

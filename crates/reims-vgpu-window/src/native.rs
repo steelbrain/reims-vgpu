@@ -30,6 +30,8 @@ use linux::{
 #[cfg(target_os = "windows")]
 use windows::{HOST_OS, compositor_device, window_system};
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::a_target;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::shape_checks;
 #[cfg(target_os = "macos")]
@@ -37,6 +39,8 @@ pub(crate) use macos::{
     Surface, close, cursor_changed, guest_mode_changed, host_screens, input_takes, is_iso_keyboard,
     monitored_events, now, open, pointer_dropped, quit_requested, screens_changed,
 };
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+pub(crate) use sdl_thread::a_target;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use sdl_thread::{
     Surface, close, cursor_changed, guest_mode_changed, host_screens, now, open, pointer_dropped,
