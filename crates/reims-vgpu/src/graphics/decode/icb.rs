@@ -2107,7 +2107,10 @@ mod tests {
         let (p, mut dec) = setup();
         let device = p.device();
         let pipeline = Arg::Obj(Some(
-            dec.require_render_pipeline(RENDER_PIPELINE).unwrap().id(),
+            dec.get_render_pipeline(RENDER_PIPELINE)
+                .unwrap()
+                .unwrap()
+                .id(),
         ));
         let (b2, b3) = (buffer(&dec, 2), buffer(&dec, 3));
         let patches = RgfxIcbDrawPatches {
@@ -2309,7 +2312,10 @@ mod tests {
         let (p, mut dec) = setup();
         let device = p.device();
         let pipeline = Arg::Obj(Some(
-            dec.require_compute_pipeline(COMPUTE_PIPELINE).unwrap().id(),
+            dec.get_compute_pipeline(COMPUTE_PIPELINE)
+                .unwrap()
+                .unwrap()
+                .id(),
         ));
         let size = |w, h, d| {
             Arg::val(&MtlSize {
@@ -3731,7 +3737,10 @@ mod tests {
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         let at = |i| ("indirectRenderCommandAtIndex:", vec![Arg::U64(i)]);
         let pipeline_arg = Arg::Obj(Some(
-            dec.require_render_pipeline(RENDER_PIPELINE).unwrap().id(),
+            dec.get_render_pipeline(RENDER_PIPELINE)
+                .unwrap()
+                .unwrap()
+                .id(),
         ));
         assert_eq!(
             calls(&p, mark),
@@ -3809,7 +3818,10 @@ mod tests {
         let set = (
             "setRenderPipelineState:",
             vec![Arg::Obj(Some(
-                dec.require_render_pipeline(RENDER_PIPELINE).unwrap().id(),
+                dec.get_render_pipeline(RENDER_PIPELINE)
+                    .unwrap()
+                    .unwrap()
+                    .id(),
             ))],
         );
         assert_eq!(
@@ -4188,7 +4200,10 @@ mod tests {
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         let at = |i| ("indirectRenderCommandAtIndex:", vec![Arg::U64(i)]);
         let pipeline_arg = Arg::Obj(Some(
-            dec.require_render_pipeline(RENDER_PIPELINE).unwrap().id(),
+            dec.get_render_pipeline(RENDER_PIPELINE)
+                .unwrap()
+                .unwrap()
+                .id(),
         ));
         assert_eq!(
             calls(&p, mark),

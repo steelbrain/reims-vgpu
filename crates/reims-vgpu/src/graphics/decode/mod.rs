@@ -186,7 +186,7 @@ use reims_vgpu_vulkan::core::platform::values::{
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use zerocopy::{FromBytes, IntoBytes};
 
 /// Metal's page on Apple silicon, to which a Shared heap's memory is rounded up: the guest's
 /// block holds it whole ([`RGFX_CMD_HEAP_OVER_HOST_MEMORY`]).
@@ -2013,7 +2013,7 @@ pub(crate) type WalkHook = Arc<dyn Fn(usize) + Send + Sync>;
 /// `message`'s bytes: a message's, or an op's body as the op walk hands it to the decoder (the
 /// bytes after its header).
 #[cfg(test)]
-fn body_of<T: IntoBytes + Immutable>(message: &T) -> Vec<u8> {
+fn body_of<T: IntoBytes + zerocopy::Immutable>(message: &T) -> Vec<u8> {
     message.as_bytes().to_vec()
 }
 
@@ -8601,10 +8601,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 
 resolvers! {
     require {
-        (require_render_pipeline, RenderPipeline, RenderPipeline, "render pipeline"),
-        (require_compute_pipeline, ComputePipeline, ComputePipeline, "compute pipeline"),
         (require_fence, Fence, Fence, "fence"),
-        (require_heap, Heap, Heap, "heap"),
         (require_indirect_command_buffer, Icb, Icb, "indirect command buffer"),
         (require_rate_map, RateMap, RateMap, "rasterization rate map"),
     }
@@ -9548,7 +9545,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            dec.require_heap(one | 1).unwrap().gpu_address(),
+            dec.get_heap(one | 1).unwrap().unwrap().gpu_address(),
             0x2_0000_8000
         );
         // 0x4001 bytes at 0x1c000 into the block take 0x8000, past its end.
@@ -12252,7 +12249,7 @@ lacks {part}"
     }
 
     /// `message` with its fixed head of `T` edited by `f`.
-    pub(super) fn edit_head<T: FromBytes + IntoBytes + Immutable>(
+    pub(super) fn edit_head<T: FromBytes + IntoBytes + zerocopy::Immutable>(
         message: &mut [u8],
         f: impl FnOnce(&mut T),
     ) {
