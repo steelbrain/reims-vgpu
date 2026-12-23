@@ -6517,33 +6517,221 @@ mod tests {
         );
     }
 
-    /// A guest's `synchronizeTexture:slice:level:` of a texture whose shape lies in place over
-    /// the surface's pages, after the blit that wrote it, lands none of the shape's rows in the
-    /// pages through a staging piece: the image is the pages, which hold the write already, and
-    /// the host's CPU moves a piece's bytes into the pages only once the command buffer
-    /// completes, so it would land the bytes as of the synchronize over what the buffer's later
-    /// work wrote through the image. The rig's image in place is a buffer of the fake's own, not
-    /// its RAM, so a landing shows in the pages as the piece's bytes, as the test sets them
-    /// (`shapes`, "In place")
+    /// A guest's `synchronizeTexture:slice:level:` or `synchronizeResource:` of a texture whose
+    /// shape lies in place over the surface's pages, after the blit that wrote it, copies nothing:
+    /// the image is the pages, which hold the write already, so the cache's buffer takes neither
+    /// the pages nor the shape, holds no memory, and no piece takes the shape's rows, whose bytes
+    /// as of the synchronize would land over what the buffer's later work wrote through the
+    /// image. The download that follows copies nothing either, the write counted as one the
+    /// pages took. The rig's image in place is a buffer of the fake's own, not its RAM, so a
+    /// landing would show in the pages (`shapes`, "In place")
     #[test]
-    fn a_synchronize_of_a_shape_in_place_lands_none_of_its_rows() {
-        let mut r = shaped_staged();
-        let made = in_place(&r, |_| None);
-        let cache = cache_id(&r);
-        let length = 2 * r.page;
-        let before = ram_bytes(&r, 1, length, None);
-        let (calls, _, write, end) = write_and_sync(&mut r, false);
-        assert_eq!(made.lock().len(), 1, "its shape in place");
-        let out = copies_out(&calls[write..end], cache);
-        for &(piece, ..) in &out {
-            buffer_bytes(&r, piece, Some(0xc3));
+    fn a_synchronize_of_a_shape_in_place_copies_nothing() {
+        use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
+        for resource in [false, true] {
+            let mut r = shaped_staged();
+            let made = in_place(&r, |_| None);
+            let cache = cache_id(&r);
+            let length = 2 * r.page;
+            let before = ram_bytes(&r, 1, length, None);
+            let (calls, _, write, end) = write_and_sync(&mut r, resource);
+            assert_eq!(made.lock().len(), 1, "its shape in place");
+            let synced = &calls[write..end];
+            let copied = copies(synced);
+            assert!(copied.is_empty(), "no copy between buffers: {copied:?}");
+            assert!(written_back(synced).is_empty(), "nor of the shape");
+            complete_staged(&r);
+
+            let (back, out) = staged_download(&r, cache, 0xc3);
+            assert!(back.is_empty() && out.is_empty(), "{back:?} {out:?}");
+            assert!(
+                ram_bytes(&r, 1, length, None) == before,
+                "no copy landed in the pages"
+            );
+            assert_eq!(r.p.call_log().count(MAKE_MEMORY), 0, "no memory made");
+            let counts = r.dec.caches().counts();
+            assert_eq!((counts.synchronized, counts.buffer_refills), (0, 0));
+            let shapes = counts.shapes;
+            assert_eq!(
+                (
+                    shapes.in_place_writes,
+                    shapes.in_place_dirty,
+                    shapes.written_back
+                ),
+                (1, 0, 0),
+                "the pages took the write"
+            );
         }
-        complete_staged(&r);
-        let after = ram_bytes(&r, 1, length, None);
-        let landed = (after.iter().zip(&before)).filter(|(a, b)| a != b).count();
-        assert_eq!(landed, 0, "the pages took a piece's bytes: {out:?}");
-        assert!(out.is_empty(), "no piece takes the shape's rows: {out:?}");
-        assert_eq!(r.dec.caches().counts().synchronized, 1);
+    }
+
+    /// After a synchronize of a shape in place, which copies nothing, each reader of the cache's
+    /// buffer still gets the write: a new shape over the same bytes that does not lie in place is
+    /// filled from the pages as they are then, or, while the writer runs, from the buffer once
+    /// the image went into it; a texture over the buffer itself has the buffer take the pages
+    /// first; and a texture the image does not take gets the image's texels (`shapes`, "In
+    /// place"). The test sets the pages' bytes for the GPU's write
+    #[test]
+    fn a_reader_of_the_buffer_after_a_synchronize_in_place_gets_the_write() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Reader {
+            Shape,
+            ShapeWhileItRuns,
+            OverTheBuffer,
+            Wider,
+        }
+        for reader in [
+            Reader::Shape,
+            Reader::ShapeWhileItRuns,
+            Reader::OverTheBuffer,
+            Reader::Wider,
+        ] {
+            let mut r = shaped_staged();
+            in_place(&r, |offset| (offset != 0).then_some("pitch"));
+            let cache = cache_id(&r);
+            let length = 2 * r.page;
+            let (_, image, ..) = write_and_sync(&mut r, false);
+            assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+            if reader != Reader::ShapeWhileItRuns {
+                complete_staged(&r);
+            }
+            let pages = ram_bytes(&r, 1, length, Some(0x5a));
+            let mark = r.p.call_log().mark();
+            match reader {
+                Reader::Shape | Reader::ShapeWhileItRuns => {
+                    let new = writable_at(&mut r, 27, 512);
+                    use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+                    let calls = r.p.call_log().since(mark);
+                    let filled = fills(&calls);
+                    assert_eq!(filled.len(), 1, "{reader:?}: {filled:?}");
+                    let (from, at, to) = filled[0];
+                    assert_eq!((at, to), (512, new), "{reader:?}");
+                    if reader == Reader::Shape {
+                        assert_ne!(from, cache, "straight from the pages");
+                        assert!(
+                            buffer_bytes(&r, from, None)[512..1536] == pages[512..1536],
+                            "the pages as they are now"
+                        );
+                    } else {
+                        assert_eq!(from, cache, "through the buffer");
+                        assert_eq!(written_back(&calls), [(image, cache, 0)]);
+                        assert!(first(&calls, TO_BUFFER) < first(&calls, FILL));
+                    }
+                }
+                Reader::OverTheBuffer => {
+                    over_buffer(&mut r, 30, (32, 8));
+                    let calls = r.p.call_log().since(mark);
+                    let into: Vec<u64> = (copies(&calls).into_iter())
+                        .filter(|&(_, to)| to == cache)
+                        .map(|(from, _)| from)
+                        .collect();
+                    assert_eq!(into.len(), 1, "the pages into the buffer: {into:?}");
+                    assert!(
+                        buffer_bytes(&r, into[0], None)[..1024] == pages[..1024],
+                        "the pages as they are now"
+                    );
+                    assert_eq!(r.dec.caches().counts().buffer_refills, 1);
+                }
+                Reader::Wider => {
+                    let wider = texture_as_image(&mut r, 28, 80, (32, 8), 0x5);
+                    let calls = r.p.call_log().since(mark);
+                    assert_eq!(texture_copies(&calls), [(image, wider)]);
+                }
+            }
+            complete_staged(&r);
+        }
+    }
+
+    /// A synchronize copies as before where another shape of the surface, not in place, holds a
+    /// write the pages lack: written by the same encoder, by an earlier command buffer, or by
+    /// this one while an earlier one's write through the shape in place still runs. The buffer
+    /// takes the pages first, read by the host's CPU before the GPU wrote them, so the shape in
+    /// place goes into the buffer over them with the other's write; the pages take the other
+    /// shape's rows alone, then and at the next download (`shapes`, "In place")
+    #[test]
+    fn a_synchronize_beside_a_write_out_of_place_copies_the_shape_in_place_over_the_refill() {
+        // What wrote the shape out of place, and whether the shape in place is dirty after.
+        for (case, dirty) in [("the same", true), ("an earlier", true), ("this", false)] {
+            let mut r = shaped_staged();
+            in_place(&r, |offset| (offset != 0).then_some("pitch"));
+            let cache = cache_id(&r);
+            let length = 2 * r.page;
+            let inside = writable_at(&mut r, 25, 0);
+            let apart = writable_at(&mut r, 26, 2048);
+            assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+            complete_staged(&r);
+            let before = ram_bytes(&r, 1, length, None);
+            source(&mut r);
+            let from = source_id(&r);
+            let (write_in, write_apart) = (write_op(25, (32, 8)), write_op(26, (32, 8)));
+            let ops = match case {
+                "the same" => vec![write_in, write_apart, sync_op(25, false)],
+                "an earlier" => {
+                    blits_with(&mut r, 0x101, true, &[write_apart]);
+                    complete_staged(&r);
+                    vec![write_in, sync_op(25, false)]
+                }
+                _ => {
+                    blits_with(&mut r, 0x101, true, &[write_in]);
+                    vec![write_apart, sync_op(26, false)]
+                }
+            };
+            let mark = r.p.call_log().mark();
+            blits_with(&mut r, 0x102, true, &ops);
+            let calls = r.p.call_log().since(mark);
+            let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
+            let write = (calls.iter())
+                .position(|c| c.sel == FILL && id(&c.args[0]) == from)
+                .expect("the guest's write");
+            let end = write + first(&calls[write..], "endEncoding");
+            let synced = &calls[write..end];
+            let refilled = (synced.iter())
+                .position(|c| c.sel == COPY && id(&c.args[2]) == cache)
+                .expect("the pages into the buffer");
+            assert!(
+                refilled < first(synced, TO_BUFFER),
+                "{case}: the pages first"
+            );
+            let mut back = written_back(synced);
+            back.sort_unstable();
+            back.dedup();
+            let mut both = [(inside, cache, 0), (apart, cache, 2048)];
+            both.sort_unstable();
+            assert_eq!(back, both, "{case}: both writes over them");
+            let out = copies_out(synced, cache);
+            assert_eq!(out.len(), 1, "{case}: {out:?}");
+            assert_eq!(
+                (out[0].1, out[0].3),
+                (2048, 1024),
+                "{case}: the other's rows"
+            );
+            buffer_bytes(&r, out[0].0, Some(0xc3));
+            complete_staged(&r);
+            let holds = |value: u8| {
+                let pages = ram_bytes(&r, 1, length, None);
+                (pages.iter().zip(&before).enumerate()).all(|(at, (&now, &was))| {
+                    now == if (2048..3072).contains(&at) {
+                        value
+                    } else {
+                        was
+                    }
+                })
+            };
+            assert!(holds(0xc3), "{case}: the other's rows alone in the pages");
+            assert_eq!(r.dec.caches().counts().synchronized, 1);
+
+            let (mut back, out) = staged_download(&r, cache, 0x3c);
+            back.sort_unstable();
+            let brought = if dirty {
+                both.to_vec()
+            } else {
+                vec![(apart, cache, 2048)]
+            };
+            assert_eq!(back, brought, "{case}: the download's");
+            assert_eq!(out.len(), 1, "{case}: {out:?}");
+            assert_eq!((out[0].1, out[0].3), (2048, 1024), "{case}");
+            assert!(holds(0x3c), "{case}: the other's rows alone again");
+        }
     }
 
     /// A staged download after a writer that wrote nothing the host copied into the cache's

@@ -340,19 +340,19 @@
 //!
 //! An in-place shape's image is the pages: a fill from the pages passes it by, as it holds them
 //! already, a copy of the buffer into the pages leaves it holding the buffer's bytes, owing no
-//! fill from the buffer, and a write through it is in the pages, so no download or write-back
-//! copies it. At the end of the command buffer that wrote it, its cache's buffer lacks the pages
-//! (`super::SurfaceCache`'s `lacks`), so a copy through the buffer takes them first ("Straight
-//! fills"), counted ([`IN_PLACE_WRITES`]); where the buffer holds bytes the pages lack then, the
-//! shape is marked dirty instead, as any shape, and its write goes into the buffer before the
-//! buffer goes into the pages, counted ([`IN_PLACE_DIRTY`]). The guest's lock that follows a GPU
-//! write waits for that write's command buffer, as for any (Decided 14). A fill from the buffer
-//! that a shape owes (a write the buffer took, rule 1's and the video's) copies into the image, so
-//! into the pages, as a GPU's write lands in a Mac's surface. Rule 1 and the promotions treat an
-//! in-place image as any. A staged copy into the pages (a download's, a release's, a
-//! synchronize's, `super::SurfaceCache`'s `past_in_place`) moves none of the rows of a shape in
-//! place that owes no fill, which hold their bytes already: its CPU copy lands once the GPU's copy
-//! has ended, and a write through the image after that would otherwise be undone by it.
+//! fill from the buffer, and a write through it is in the pages, so no download, synchronize or
+//! write-back copies it. At the end of the command buffer that wrote it, its cache's buffer lacks
+//! the pages (`super::SurfaceCache`'s `lacks`), so a copy through the buffer takes them first
+//! ("Straight fills"), counted ([`IN_PLACE_WRITES`]); where the buffer holds bytes the pages lack
+//! then, the shape is marked dirty instead, as any shape, and its write goes into the buffer
+//! before the buffer goes into the pages, counted ([`IN_PLACE_DIRTY`]). The guest's lock that
+//! follows a GPU write waits for that write's command buffer, as for any (Decided 14). A fill from
+//! the buffer that a shape owes (a write the buffer took, rule 1's and the video's) copies into
+//! the image, so into the pages, as a GPU's write lands in a Mac's surface. Rule 1 and the
+//! promotions treat an in-place image as any. A staged copy into the pages (a download's, a
+//! release's, a synchronize's, `super::SurfaceCache`'s `past_in_place`) moves none of the rows of
+//! a shape in place that owes no fill, which hold their bytes already: its CPU copy lands once the
+//! GPU's copy has ended, and a write through the image after that would otherwise be undone by it.
 //!
 //! **Plane shapes.** A cache of a two-plane surface the host's video writes keeps its planes in
 //! a surface the platform exports (`super::exported`): each plane's whole extent is a plane

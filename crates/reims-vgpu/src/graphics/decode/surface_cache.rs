@@ -217,9 +217,10 @@
 //!   the encoder after the write, a read with no lock saw the write once the buffer completed; with
 //!   no synchronize it saw the old bytes until the surface's lock).
 //!   The cache's record of what it holds that the pages lack is kept, so the next download copies
-//!   it again. A synchronize inside an encoder that may have written the block's wide home
-//!   copies nothing: the home's write reaches the cache only at the encoder's end, and the
-//!   download copies it.
+//!   it again. Where the only writes are through shapes in place over the pages ([`shapes`]' "In
+//!   place"), which hold them already, a synchronize copies nothing. Nor does one inside an
+//!   encoder that may have written the block's wide home: the home's write reaches the cache only
+//!   at the encoder's end, and the download copies it.
 //! - **Order.** Fills and downloads run on the host's own transfer queue, in the order they are
 //!   asked, each after every command buffer that used the cache before it: each such buffer
 //!   signals its queue's end event as it ends, and the copy waits for the latest value of each
@@ -9417,10 +9418,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// completion is posted (the stagings answered, [`SyncLanding`]). The cache's record of what
     /// it may hold that the pages lack is kept as it was, so the next download copies all of it
     /// again. Nothing where the block's pages are not named, it has no cache, or the pages hold all
-    /// the cache holds. With the staging, how the command buffer fails ([`Failure`]): with Metal's
-    /// out-of-memory error where the platform refused the buffer its memory, with its internal
-    /// error where it refused a command, counted under [`COPY_REFUSED`] (the module doc, "Refused
-    /// copies").
+    /// the cache holds, as they do the writes through its shapes in place over them
+    /// ([`shapes`]' "In place"). With the staging, how the command buffer fails ([`Failure`]):
+    /// with Metal's out-of-memory error where the platform refused the buffer its memory, with
+    /// its internal error where it refused a command, counted under [`COPY_REFUSED`] (the module
+    /// doc, "Refused copies").
     fn synchronize(
         &mut self,
         device: &P::Device,
@@ -9435,7 +9437,11 @@ impl<P: Platform> SurfaceCaches<P> {
             return Ok((Failure::None, Vec::new()));
         };
         let pick = |s: &shapes::Shape<P::Texture>| s.dirty || written.contains(&s.id());
-        let shaped = cache.shapes.iter().any(pick);
+        // A write through a shape in place that is neither dirty nor owes a fill is in the pages
+        // already, so it asks for no copy; beside one that does, it goes into the buffer with it,
+        // over the pages' bytes the refill read before the guest's work wrote them.
+        let shaped =
+            (cache.shapes.iter()).any(|s| pick(s) && (s.dirty || s.owed || s.in_place.is_none()));
         let holds = shaped || (cache.holds_write() && !cache.pages_hold_all());
         if cache.pages.is_none() || !holds {
             return Ok((Failure::None, Vec::new()));
