@@ -19,14 +19,8 @@
 //! another windowed window's moves 24 points right and down, made smaller, its ratio kept, where
 //! it would leave the visible area, but not below [`MIN_CONTENT`] ([`cascade`]).
 //!
-//! Until the person resizes it (an edge, tiling, zoom, full screen), a windowed window follows
-//! the guest's mode: each mode change resizes its content as the window would open on its
-//! current screen, keeping the frame's top left corner, then moves the frame inside the
-//! screen's visible area, its top edge on it ([`geometry::resized_frame`]), and off another
-//! windowed window's top left as it would open. The guest's first modes (at boot, then at login
-//! under a saved setting) can differ from the one offered first, and a window that kept its size
-//! would show the guest scaled. Once the person has sized it, a mode change re-fits the image
-//! and the window keeps its size.
+//! From then on it keeps its size, the one it opened at or the person gave it: the display offers
+//! its guest the window's pixels as its mode, and a mode change re-fits the image.
 //!
 //! **Borderless** (`REIMS_VGPU_WINDOW_BORDERLESS=1`): each window fills its screen's whole frame,
 //! and the view fits the image inside the screen's safe area (below a camera housing). The
@@ -43,14 +37,11 @@
 //! in a sheet on the window (`super::alert`), whether to turn the VM off; Turn Off tells the host,
 //! which ends the VM ([`answered`]). The window stays open either way: it closes when the display
 //! is released ([`close()`]), which takes an open question's sheet off first. Losing key status
-//! releases the input. Any resize the library did not make is the person's sizing, which ends
-//! the following of the guest's mode: tiling, Stage Manager and window managers set the frame
-//! with no other sign. A live resize's start, a zoom and entering full screen mark it before
-//! their first resize. Entering full screen and leaving it, or failing to enter it, tell the view,
+//! releases the input. Entering full screen and leaving it, or failing to enter it, tell the view,
 //! which leaves the window's style alone in between. The window's occlusion tells the render thread whether to draw, and its
 //! backing scale and screen lay the view out again.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use objc2::rc::Retained;
@@ -71,7 +62,7 @@ use super::alert;
 use super::main_thread::{MainOnly, responds, shared_app};
 use super::view::{DisplayView, key_view};
 use crate::close::{self, Answer, Step};
-use crate::geometry::{self, Insets, Rect, Shape};
+use crate::geometry::{self, Insets, Shape};
 use crate::handle::Window;
 use crate::screens;
 
@@ -166,11 +157,6 @@ pub(crate) struct DelegateIvars {
     view: Retained<DisplayView>,
     /// Whether the window is borderless.
     borderless: bool,
-    /// Whether the person has resized the window: from then on it keeps its size when the
-    /// guest's mode changes (module doc).
-    sized_by_person: Cell<bool>,
-    /// The library is resizing the window ([`follow`]): the resize is not the person's.
-    resizing: Cell<bool>,
     /// The shape a windowed window keeps, where it keeps one ([`shaped_content`]).
     shape: Option<Shape>,
 }
@@ -197,27 +183,12 @@ define_class!(
             false
         }
 
-        /// A borderless window keeps its screen's frame. A windowed one zooms, which is the
-        /// person's sizing: the green button with ⌥, a double click on the title bar, or
-        /// Window ▸ Zoom.
+        /// A borderless window keeps its screen's frame. A windowed one zooms: the green button
+        /// with ⌥, a double click on the title bar, or Window ▸ Zoom.
         #[unsafe(method(windowShouldZoom:toFrame:))]
         fn window_should_zoom(&self, _window: &NSWindow, _frame: NSRect) -> bool {
             let _env = enter_ours();
-            self.person_sized("zoom");
             !self.ivars().borderless
-        }
-
-        /// The person started dragging an edge or a corner.
-        #[unsafe(method(windowWillStartLiveResize:))]
-        fn window_will_start_live_resize(&self, _notification: &NSNotification) {
-            let _env = enter_ours();
-            self.person_sized("live resize");
-        }
-
-        #[unsafe(method(windowWillEnterFullScreen:))]
-        fn window_will_enter_full_screen(&self, _notification: &NSNotification) {
-            let _env = enter_ours();
-            self.person_sized("full screen");
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
@@ -265,9 +236,7 @@ define_class!(
                 && let Some(window) = msg::get("window", || ivars.view.window())
                 && !in_full_screen(&window)
             {
-                ivars.resizing.set(true);
                 fit_shape(&window, shape);
-                ivars.resizing.set(false);
             }
             ivars.view.relayout();
         }
@@ -291,9 +260,6 @@ define_class!(
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _notification: &NSNotification) {
             let _env = enter_ours();
-            if !self.ivars().resizing.get() {
-                self.person_sized("resize");
-            }
             self.ivars().view.relayout();
         }
     }
@@ -312,30 +278,10 @@ impl WindowDelegate {
             let this = WindowDelegate::alloc(mtm).set_ivars(DelegateIvars {
                 view,
                 borderless,
-                sized_by_person: Cell::new(false),
-                resizing: Cell::new(false),
                 shape,
             });
             msg_send![super(this), init]
         })
-    }
-
-    /// The person sized the window, through `hook`: a windowed window keeps its size from now on.
-    fn person_sized(&self, hook: &str) {
-        let ivars = self.ivars();
-        if !ivars.borderless && !ivars.sized_by_person.replace(true) {
-            log::debug!(
-                "window {:?} sized by the person ({hook}): it keeps its size",
-                ivars.view.title()
-            );
-        }
-    }
-
-    /// Whether the window follows the guest's mode: windowed, not sized by the person, and not
-    /// a window that keeps its size (`Window::keeps_its_size`).
-    fn follows_guest_mode(&self) -> bool {
-        let ivars = self.ivars();
-        !ivars.borderless && !ivars.sized_by_person.get() && !ivars.view.keeps_its_size()
     }
 }
 
@@ -423,12 +369,12 @@ pub(crate) fn quit_requested(mtm: MainThreadMarker) {
     }
 }
 
-/// The frames of the open windowed windows, but window `except`'s.
-fn windowed_frames(except: Option<u64>, mtm: MainThreadMarker) -> Vec<NSRect> {
+/// The frames of the open windowed windows.
+fn windowed_frames(mtm: MainThreadMarker) -> Vec<NSRect> {
     OPEN.get(mtm)
         .borrow()
         .iter()
-        .filter(|s| !s.borderless && Some(s.id) != except)
+        .filter(|s| !s.borderless)
         .map(|s| msg::get("frame", || s.window.frame()))
         .collect()
 }
@@ -600,9 +546,7 @@ struct Fit {
     visible: NSRect,
     /// How the window is sized there.
     sizing: Sizing,
-    /// The content, on whole pixels.
-    content: NSSize,
-    /// The frame: the content, the title bar and the borders.
+    /// The frame: the content on whole pixels, the title bar and the borders.
     frame: NSSize,
 }
 
@@ -641,12 +585,11 @@ fn windowed_fit(
         ),
         shape,
     };
-    let content = sizing.content(visible.size);
+    let frame = sizing.frame(sizing.content(visible.size));
     Fit {
         visible,
         sizing,
-        content,
-        frame: sizing.frame(content),
+        frame,
     }
 }
 
@@ -663,7 +606,6 @@ pub(crate) fn windowed_frame(
         visible,
         sizing,
         frame: frame_size,
-        ..
     } = windowed_fit(screen, mode, shape, mtm);
     let origin = NSPoint::new(
         visible.origin.x + ((visible.size.width - frame_size.width) / 2.0).floor(),
@@ -848,74 +790,6 @@ pub(crate) fn step_resizes(window: &NSWindow) {
     });
 }
 
-/// `rect`, in AppKit's screen coordinates (y up), in [`geometry`]'s (y down).
-fn y_down(rect: NSRect) -> Rect {
-    Rect {
-        x: rect.origin.x,
-        y: -(rect.origin.y + rect.size.height),
-        width: rect.size.width,
-        height: rect.size.height,
-    }
-}
-
-/// `rect`, in [`geometry`]'s coordinates (y down), in AppKit's screen coordinates (y up).
-fn y_up(rect: Rect) -> NSRect {
-    NSRect::new(
-        NSPoint::new(rect.x, -(rect.y + rect.height)),
-        NSSize::new(rect.width, rect.height),
-    )
-}
-
-/// Resizes windowed `window`, whose delegate is `delegate`, for the guest mode `mode`, as it would
-/// open on its screen, keeping its top left corner, moved inside the screen's visible area
-/// ([`geometry::resized_frame`]), then clear of the frames `taken` ([`cascade`]). The delegate
-/// knows the resize for the library's.
-fn follow(
-    window: &DisplayWindow,
-    delegate: &WindowDelegate,
-    mode: (u16, u16),
-    taken: &[NSRect],
-    mtm: MainThreadMarker,
-) {
-    let frame = msg::get("frame", || window.frame());
-    let resized = followed_frame(window, mode, delegate.ivars().shape, taken, mtm);
-    if resized != frame {
-        delegate.ivars().resizing.set(true);
-        msg::get("setFrame:display:", || {
-            window.setFrame_display(resized, true)
-        });
-        delegate.ivars().resizing.set(false);
-    }
-}
-
-/// The frame windowed `window` takes for the guest mode `mode`, as it would open on its screen,
-/// keeping its top left corner, moved inside the screen's visible area
-/// ([`geometry::resized_frame`]), then clear of the frames `taken` ([`cascade`]). A window that keeps
-/// `shape` takes the largest whole steps of it inside that size.
-pub(crate) fn followed_frame(
-    window: &NSWindow,
-    mode: (u16, u16),
-    shape: Option<Shape>,
-    taken: &[NSRect],
-    mtm: MainThreadMarker,
-) -> NSRect {
-    let screen = msg::get("screen", || window.screen()).or_else(|| main_screen(mtm));
-    let fit = windowed_fit(screen.as_deref(), mode, shape, mtm);
-    let frame = msg::get("frame", || window.frame());
-    let resized = y_up(geometry::resized_frame(
-        y_down(frame),
-        (fit.frame.width, fit.frame.height),
-        y_down(fit.visible),
-    ));
-    let resized = cascade(resized, &fit.sizing, fit.visible, taken);
-    log::debug!(
-        "following guest mode {mode:?}, scale {}: content {:?}, frame {frame:?} to {resized:?}",
-        fit.sizing.scale,
-        fit.content
-    );
-    resized
-}
-
 /// The frame a borderless window fills on `screen`: its whole frame.
 pub(crate) fn screen_frame(screen: Option<&NSScreen>) -> NSRect {
     screen.map_or(
@@ -1087,7 +961,7 @@ fn assemble(
     let ns_window = if borderless {
         self::borderless(screen, mtm)
     } else {
-        let taken = windowed_frames(None, mtm);
+        let taken = windowed_frames(mtm);
         let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
         windowed(screen, mode, shape, &taken, mtm)
     };
@@ -1158,25 +1032,11 @@ pub(crate) fn follow_video(mtm: MainThreadMarker) {
     );
 }
 
-/// The guest of window `id` set a mode: a window following the guest's mode is resized for it
-/// (module doc), and the image is laid out again.
+/// The guest of window `id` set a mode: the image is laid out again.
 pub(crate) fn guest_mode_changed(id: u64, mtm: MainThreadMarker) {
-    let found = OPEN
-        .get(mtm)
-        .borrow()
-        .iter()
-        .find(|s| s.id == id)
-        .map(|s| (s.window.clone(), s.view.clone(), s.delegate.clone()));
-    let Some((window, view, delegate)) = found else {
-        return;
-    };
-    if delegate.follows_guest_mode()
-        && let Some(mode) = view.guest_mode()
-    {
-        let taken = windowed_frames(Some(id), mtm);
-        follow(&window, &delegate, mode, &taken, mtm);
+    if let Some(view) = view_of(id, mtm) {
+        view.relayout();
     }
-    view.relayout();
 }
 
 /// The guest of window `id` changed its cursor or showed or hid it.

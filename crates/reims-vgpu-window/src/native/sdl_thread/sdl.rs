@@ -4,10 +4,9 @@
 //! **The screen.** The screen a window opens on is SDL's display of that ID (the host's screens
 //! are SDL's on Linux and Windows, `super::ui`), else SDL's primary display. Wayland lets no
 //! client place a windowed window: the compositor puts it where it likes, and only a borderless
-//! window is sure to be on its screen. A window resized for a guest's mode fits the screen it
-//! opened on, not the one SDL answers the window is on: on Wayland SDL names the first screen for
-//! a window the compositor shows on another. On Windows, where SDL's answer is the window's
-//! monitor, a size the person gave is fitted in that screen's units (`fit_offered`).
+//! window is sure to be on its screen. On Windows, where SDL's answer of the screen a window is on
+//! is the window's monitor, a size the person gave is fitted in that screen's units
+//! (`fit_offered`).
 //!
 //! **Windowed**: decorated and resizable, centred on its screen where the window system lets it
 //! be placed (X11, Windows), its content shrunk to fit the screen's usable area less
@@ -108,8 +107,6 @@ pub(crate) fn frame_of(_shell: &Shell) -> Option<Frame> {
 
 /// What this side keeps of a window.
 pub(crate) struct State {
-    /// The screen it opened on, which a resize for the guest's mode fits (the module doc).
-    display: SDL_DisplayID,
     /// The question a close asks in the window, while it is open ([`ask`]).
     #[cfg(target_os = "linux")]
     question: Option<super::question::Question>,
@@ -376,7 +373,6 @@ pub(super) fn open_for(
             .staying_away_after_drops(!warps),
         ),
         state: State {
-            display,
             #[cfg(target_os = "linux")]
             question: None,
             #[cfg(target_os = "windows")]
@@ -525,16 +521,6 @@ fn set_icon(sdl: *mut SDL_Window) {
     unsafe { SDL_DestroySurface(icon.as_ptr()) };
 }
 
-/// Resizes a window following the guest's mode for `mode`, as it would open on its screen.
-pub(crate) fn follow(shell: &mut Shell, mode: (u16, u16), _taken: &[Frame]) {
-    let size = windowed_size(shell.os.display, mode, shell.window.shape());
-    if size != shell.asked {
-        shell.asked = size;
-        // SAFETY: the window is SDL's, on this thread.
-        unsafe { SDL_SetWindowSize(shell.sdl, size.0, size.1) };
-    }
-}
-
 /// Where SDL's window `sdl` is and its content's size, in SDL's sizes; `None` where SDL answers
 /// neither.
 #[cfg(windows)]
@@ -575,7 +561,7 @@ pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
         )
     };
     super::super::windows::shape_units(hwnd, units_of(display));
-    !shell.follows_guest && fit_offered(shell, size, was)
+    fit_offered(shell, size, was)
 }
 
 /// The window's content was resized to `size`: a window that keeps a shape takes whole steps of
@@ -587,15 +573,15 @@ pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
 /// person lets go ([`settle`]), the window manager's own drag left alone till then. While a size
 /// is off the steps, the image is the largest of whole steps that fits, centred
 /// (`crate::geometry::layout_shaped`). A maximized or full-screen window keeps the size the
-/// system gave it, as does a window following the guest's mode, sized in whole steps. Answers
-/// whether it asked SDL for another size, whose own resize lays the window out.
+/// system gave it. Answers whether it asked SDL for another size, whose own resize lays the window
+/// out.
 #[cfg(target_os = "linux")]
 pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
     shell.os.settling = false;
     let Some(shape) = shell.window.shape() else {
         return false;
     };
-    if shell.follows_guest || system_sized(shell.sdl) {
+    if system_sized(shell.sdl) {
         return false;
     }
     if shell.os.x11 && buttons_held() {

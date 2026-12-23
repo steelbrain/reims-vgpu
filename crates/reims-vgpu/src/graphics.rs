@@ -8,8 +8,8 @@
 //! region, so it stays mapped until the GPU has let the buffer go, after the device and the
 //! window.
 //!
-//! **The window** ([`WindowScreen`]) is a display window of `reims-vgpu-window` that keeps its size
-//! (`WindowConfig::keeps_its_size`): the guest follows it. It opens sized for the config's mode,
+//! **The window** ([`WindowScreen`]) is a display window of `reims-vgpu-window`, which keeps its
+//! size: the guest follows it. It opens sized for the config's mode,
 //! else 1920 × 1080, and the display then offers the guest first the window's size in pixels as
 //! its render thread last drew into it, its width rounded down to a multiple of 16 and its height
 //! to even, so each row of a guest surface of the mode's width starts and ends on a 64-byte line of
@@ -8059,12 +8059,11 @@ impl WindowScreen {
         platform: &Arc<P>,
         region: &Arc<Region>,
         presented: &Arc<Presented<P>>,
-        mut config: WindowConfig,
+        config: WindowConfig,
         port: u64,
         shown: &Arc<Shown>,
         loaded: bool,
     ) -> (WindowLink, WindowScreen) {
-        config.keeps_its_size = true;
         // A window that keeps a shape opens at whole steps of it: inside the size it is given,
         // else at the shape's own (`geometry::Shape::opening`).
         let first = match config.shape {

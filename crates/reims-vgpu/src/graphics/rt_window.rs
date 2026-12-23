@@ -489,7 +489,6 @@ mod tests {
         use std::sync::mpsc;
 
         let config = WindowConfig {
-            keeps_its_size: true,
             shape: Some(reims_vgpu_window::geometry::Shape::new(16, 9).expect("16:9")),
             ..WindowConfig::default()
         };

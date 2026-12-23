@@ -278,8 +278,6 @@ pub struct Window {
     port: u64,
     /// The window's title.
     title: String,
-    /// The config's `keeps_its_size`.
-    keeps_its_size: bool,
     /// The config's `shape`.
     shape: Option<Shape>,
     /// The host's callbacks, until the window's end takes them out.
@@ -345,7 +343,6 @@ impl Window {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             port,
             title,
-            keeps_its_size: config.keeps_its_size,
             shape: config.shape,
             callbacks: Mutex::new(Some(config.callbacks)),
             guest: Mutex::new(GuestState::default()),
@@ -439,8 +436,8 @@ impl Window {
         *self.offered.lock() = Some((width, height));
     }
 
-    /// The guest set a mode `width` by `height`: the image takes its aspect ratio, and a window
-    /// that follows the guest's mode is resized for it (`shell`).
+    /// The guest set a mode `width` by `height`: the image takes its aspect ratio, and the window
+    /// keeps its size.
     pub fn guest_mode(&self, width: u16, height: u16) {
         self.guest.lock().mode = Some((width, height));
         if self.is_open() {
@@ -597,11 +594,6 @@ impl Window {
     /// The first mode the display offers, once it offers one.
     pub fn offered(&self) -> Option<(u16, u16)> {
         *self.offered.lock()
-    }
-
-    /// Whether the window never resizes for the guest's mode (`WindowConfig::keeps_its_size`).
-    pub fn keeps_its_size(&self) -> bool {
-        self.keeps_its_size
     }
 
     /// The shape the window keeps, where it keeps one (`WindowConfig::shape`).

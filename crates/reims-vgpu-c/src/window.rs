@@ -279,7 +279,6 @@ impl RvgWindowConfig {
         };
         Ok(WindowConfig {
             mode,
-            keeps_its_size: false,
             shape,
             callbacks,
         })

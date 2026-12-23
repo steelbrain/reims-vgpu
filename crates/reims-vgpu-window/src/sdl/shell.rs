@@ -1,7 +1,7 @@
 //! A display's SDL window, on SDL's thread: its opening, size, title and layout, its events, and
 //! its end. The windows open are kept here, by the [`Window`]'s id, for SDL's thread alone. What
-//! each OS does its own way (where the window opens and how it follows the guest's mode, its
-//! surface, its input, its end) is its [`os`]'s.
+//! each OS does its own way (where the window opens, its surface, its
+//! input, its end) is its [`os`]'s.
 //!
 //! **Opening.** A window opens on the screen [`crate::screens::screen_for_port`] picks for the
 //! display's port, else on the main screen. Windowed (the default), its content is the guest's
@@ -20,11 +20,9 @@
 //! screen, whose rates its display offers, and out of it, it is a titled window on that screen, at
 //! the size it had before.
 //!
-//! **Following the guest's mode.** Until the person resizes it (an edge, tiling, maximizing or
-//! zooming, full screen), a windowed window follows the guest's mode: each mode change resizes its
-//! content as it would open. A resize the library did not ask for, more than a point off the size
-//! it asked for ([`is_asked`]), is the person's, which ends the following; from then on a mode
-//! change re-fits the image and the window keeps its size.
+//! **The size.** From its opening on a window keeps its size, or takes the one the person or the
+//! window system gives it: the display offers its guest the window's pixels as its mode, and a mode
+//! change re-fits the image.
 //!
 //! **The layout.** Whenever the window's size, its scale or the guest's mode changes, the image is
 //! laid out again ([`geometry::layout`]) over the window's points at its pixels per point
@@ -87,13 +85,9 @@ pub(crate) struct Shell {
     pub(crate) sdl: *mut SDL_Window,
     /// SDL's ID of it, which its events name.
     sdl_id: u32,
-    /// Whether it follows the guest's mode (the module doc).
-    pub(crate) follows_guest: bool,
     /// Whether it fills its screen: opened borderless, or on Linux and Windows full screen, as SDL
     /// last said ([`os::full_screen_changed`]).
     fills: bool,
-    /// The size in points the library last asked for: a resize to another is the person's.
-    pub(crate) asked: (i32, i32),
     /// The layout, once laid out.
     pub(crate) layout: Layout,
     /// The window's pixels per point.
@@ -168,13 +162,6 @@ fn window_of(sdl_id: u32) -> Option<u64> {
         .copied()
 }
 
-/// Whether a window resized to `size` points is at the size the library asked for, `asked`:
-/// within a point each way, which a compositor's rounding at a fractional scale takes (KWin gives
-/// 1920×1199 points for 1920×1200 at 190%).
-fn is_asked(size: (i32, i32), asked: (i32, i32)) -> bool {
-    (size.0 - asked.0).abs() <= 1 && (size.1 - asked.1).abs() <= 1
-}
-
 /// The layout of a window of `bounds` points at `density` pixels a point, inside `insets`, for
 /// the guest's `mode` ([`geometry::layout`]), on a screen of the scale `screen_scale` answers for
 /// that density ([`os::screen_scale`]), which the guest is told. A window that `fills` its screen,
@@ -220,9 +207,7 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
             window: Arc::clone(window),
             sdl: opened.sdl,
             sdl_id,
-            follows_guest: !borderless && !window.keeps_its_size(),
             fills: borderless,
-            asked: opened.asked,
             layout: Layout::default(),
             density: 1.0,
             input: opened.input,
@@ -312,19 +297,9 @@ fn destroy(id: u64) {
     }
 }
 
-/// The guest of window `id` set a mode: a window following the guest's mode is resized for it
-/// (the module doc), and the image is laid out again.
+/// The guest of window `id` set a mode: the image is laid out again.
 pub(crate) fn guest_mode_changed(id: u64) {
-    let taken = each_open(|s| (s.window.id() != id).then(|| os::frame_of(s)).flatten());
-    with_shell(id, |shell| {
-        if shell.follows_guest
-            && !shell.closed
-            && let Some(mode) = shell.window.mode()
-        {
-            os::follow(shell, mode, &taken);
-        }
-        shell.relayout();
-    });
+    with_shell(id, Shell::relayout);
 }
 
 /// The guest of window `id` changed its cursor or showed or hid it.
@@ -437,14 +412,6 @@ impl Shell {
             k if k == SDL_EVENT_WINDOW_RESIZED.0 => {
                 // SAFETY: a window event.
                 let size = unsafe { (event.window.data1, event.window.data2) };
-                if self.follows_guest && !is_asked(size, self.asked) {
-                    self.follows_guest = false;
-                    log::debug!(
-                        target: "reims_vgpu_window",
-                        "window {:?} sized by the person: it keeps its size",
-                        self.window.title()
-                    );
-                }
                 // On Windows a size of the person's becomes the next the guest is offered whole
                 // first, and on Linux and Windows a window that keeps a shape takes whole steps
                 // of it: the window is laid out at that size, as SDL tells it.
@@ -473,15 +440,10 @@ impl Shell {
                 }
                 false
             }
-            k if k == SDL_EVENT_WINDOW_MAXIMIZED.0 => {
-                self.follows_guest = false;
-                false
-            }
             k if k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0
                 || k == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN.0 =>
             {
                 let entered = k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0;
-                self.follows_guest &= !entered;
                 if os::full_screen_changed(self, entered) {
                     self.fills = entered;
                     self.relayout();
@@ -1175,16 +1137,5 @@ mod tests {
             Some(true)
         );
         assert_eq!(batch(&[resized, SDL_EVENT_WINDOW_FOCUS_LOST]), None);
-    }
-
-    /// A resize to the size asked for, or within a point of it, keeps the window following the
-    /// guest's mode; any other is the person's
-    #[test]
-    fn a_resize_within_a_point_of_the_asked_size_is_the_library_s() {
-        assert!(is_asked((1920, 1200), (1920, 1200)));
-        assert!(is_asked((1920, 1199), (1920, 1200)));
-        assert!(is_asked((1921, 1201), (1920, 1200)));
-        assert!(!is_asked((1918, 1200), (1920, 1200)));
-        assert!(!is_asked((1920, 1100), (1920, 1200)));
     }
 }

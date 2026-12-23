@@ -350,16 +350,6 @@ impl DisplayView {
         ivars.window.surface().set_layout(layout);
     }
 
-    /// The guest's mode, once it has set one.
-    pub(crate) fn guest_mode(&self) -> Option<(u16, u16)> {
-        self.ivars().window.mode()
-    }
-
-    /// Whether the window never resizes for the guest's mode (`Window::keeps_its_size`).
-    pub(crate) fn keeps_its_size(&self) -> bool {
-        self.ivars().window.keeps_its_size()
-    }
-
     /// The window's title, without what the release chord adds.
     pub(crate) fn title(&self) -> &str {
         self.ivars().window.title()

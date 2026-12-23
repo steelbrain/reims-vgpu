@@ -199,19 +199,11 @@ Unset or unparsable values give the defaults below.
   `test: geometry::keeps_the_guest_ratio`,
   `test: geometry::centres_the_image`,
   `test: geometry::the_image_is_on_whole_pixels`
-- Until the person resizes it (an edge, tiling, zoom, full screen), a
-  windowed window follows the guest's mode: each change resizes it as it
-  would open, top left corner kept, inside the screen's visible area.
-  `test: geometry::a_resize_keeps_the_top_left_corner`,
-  `test: geometry::a_resize_stays_in_the_visible_area`, `manual`
-- After that, and always when borderless, a guest mode change re-fits the
-  image at once; the window keeps its size.
+- A window opens sized for the first mode offered and never resizes for the
+  guest's mode: the guest is offered the window's size in pixels first, and
+  a guest mode change re-fits the image at once.
   `test: geometry::a_mode_change_refits_the_image`, `manual`
-- A window that keeps its size (the reims-graphics display's, whose guest is
-  offered the window's size in pixels first) never follows the guest's
-  mode: it opens sized for the first mode offered, and from then on a guest
-  mode change re-fits the image, as after the person's resize. `manual`
-- That guest is offered the window's pixels with the width rounded down to
+- The guest is offered the window's pixels with the width rounded down to
   a multiple of 16 and the height to even, and a window of other pixels (a
   resize without steps, a zoom or tiling, or a borderless window at a
   fractional scale: 3841 × 2161
@@ -1071,15 +1063,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::units::a_window_s_scale_is_its_density_where_sizes_are_points_else_its_screen_s`,
   `test: geometry::the_layout_carries_the_screen_s_scale`, `manual` (a
   Windows host at 150%, X11 at a content scale above 1)
-- The window resizes freely, keeping the guest's ratio between black bars,
-  and follows the guest's mode until the person resizes it (a compositor's
-  rounding by a point is not the person's).
-  `test: geometry::keeps_the_guest_ratio`,
-  `test: sdl::shell::a_resize_within_a_point_of_the_asked_size_is_the_library_s`,
-  `manual`
-- A window that keeps its size (the reims-graphics display's) never follows
-  the guest's mode, as on macOS: at a smaller mode it keeps its size and
-  the image fills it, as above. `manual`
+- The window resizes freely, keeping the guest's ratio between black bars.
+  `test: geometry::keeps_the_guest_ratio`, `manual`
+- It never resizes for the guest's mode, as on macOS: at a smaller mode it
+  keeps its size and the image fills it, as above. `manual`
 - A resize's end, on a Windows host, for a window that keeps no shape: once
   the person lets go of the edge, the window takes the next smaller size that is a multiple of 16 pixels
   wide and even high, the size whose pixels the guest is offered whole, so

@@ -2,8 +2,7 @@
 //!
 //! Every value here is in the view's own space, y down: the origin is the view's top left, as
 //! in a flipped `NSView`. Points are `f64`; the drawable's pixels are whole numbers
-//! ([`PixelRect`]). The one exception is [`resized_frame`], which places a window on its screen,
-//! in the screen's points, y down too.
+//! ([`PixelRect`]).
 //!
 //! The image is the guest mode aspect-fit into the view, less its insets (a screen's camera
 //! housing), centred between black bars; a guest mode of the view's ratio to within its steps (a
@@ -662,24 +661,6 @@ pub fn initial_content_size(guest: (u16, u16), visible: (f64, f64)) -> (f64, f64
         1.0
     };
     ((width * shrink).max(1.0), (height * shrink).max(1.0))
-}
-
-/// A window's frame `frame` resized to `size` (width, height), as a window following the guest's
-/// mode is: its top left corner kept, then moved as little as it takes to be inside `visible`,
-/// its screen's visible area. Where it is wider or taller than `visible`, its left or top edge is
-/// `visible`'s, so its title bar stays on the screen. Both rectangles are in the screen's points,
-/// y down.
-pub fn resized_frame(frame: Rect, size: (f64, f64), visible: Rect) -> Rect {
-    let (width, height) = size;
-    // The far edge pulled back inside first, then the near edge, which wins.
-    let inside =
-        |at: f64, extent: f64, start: f64, room: f64| at.min(start + room - extent).max(start);
-    Rect {
-        x: inside(frame.x, width, visible.x, visible.width),
-        y: inside(frame.y, height, visible.y, visible.height),
-        width,
-        height,
-    }
 }
 
 /// Points of the view per guest pixel, for an image at `image` showing a guest mode `guest`:
@@ -1438,71 +1419,6 @@ mod tests {
         );
         // Never below a point.
         assert_eq!(initial_content_size((0, 0), (100.0, 100.0)), (1.0, 1.0));
-    }
-
-    /// A window following the guest's mode keeps its top left corner where the new size fits
-    #[test]
-    fn a_resize_keeps_the_top_left_corner() {
-        // The built-in screen's visible area below the menu bar, y down.
-        let visible = Rect {
-            x: 0.0,
-            y: 38.0,
-            width: 1728.0,
-            height: 1079.0,
-        };
-        let frame = Rect {
-            x: 100.0,
-            y: 200.0,
-            width: 960.0,
-            height: 568.0,
-        };
-        let smaller = resized_frame(frame, (640.0, 428.0), visible);
-        assert_eq!((smaller.x, smaller.y), (100.0, 200.0));
-        assert_eq!((smaller.width, smaller.height), (640.0, 428.0));
-        let larger = resized_frame(frame, (1600.0, 900.0), visible);
-        assert_eq!(
-            larger,
-            Rect {
-                x: 100.0,
-                y: 200.0,
-                width: 1600.0,
-                height: 900.0
-            }
-        );
-    }
-
-    /// A window following the guest's mode is moved inside the screen's visible area, and where
-    /// it does not fit, its left and top edges are the area's: its title bar stays on the screen
-    #[test]
-    fn a_resize_stays_in_the_visible_area() {
-        // A second screen, right of the first, y down.
-        let visible = Rect {
-            x: 1728.0,
-            y: 0.0,
-            width: 1920.0,
-            height: 1050.0,
-        };
-        let frame = Rect {
-            x: 2800.0,
-            y: 500.0,
-            width: 700.0,
-            height: 400.0,
-        };
-        // Past the right and bottom edges: moved left and up, just inside.
-        let r = resized_frame(frame, (1000.0, 800.0), visible);
-        assert_eq!((r.x, r.y), (2648.0, 250.0));
-        // Wider and taller than the area: at its left and top.
-        let r = resized_frame(frame, (2000.0, 1200.0), visible);
-        assert_eq!((r.x, r.y), (1728.0, 0.0));
-        assert_eq!((r.width, r.height), (2000.0, 1200.0));
-        // Above or left of the area: moved down or right into it.
-        let above = Rect {
-            x: 1700.0,
-            y: -30.0,
-            ..frame
-        };
-        let r = resized_frame(above, (700.0, 400.0), visible);
-        assert_eq!((r.x, r.y), (1728.0, 0.0));
     }
 
     /// The guest's cursor is drawn at the image's points per guest pixel, its hot spot scaled

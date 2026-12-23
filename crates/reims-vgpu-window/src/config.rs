@@ -252,11 +252,6 @@ pub struct WindowConfig {
     /// ([`Window::offered_mode`](crate::Window::offered_mode)), which the window opens sized for
     /// until the guest sets one.
     pub mode: Option<(u16, u16)>,
-    /// The guest follows the window: the window keeps the size it opened at, or the person gave
-    /// it, and never resizes for the guest's mode, whose image it fits between black bars as it
-    /// does once the person has resized it. The reims-graphics display's window, whose guest
-    /// takes the window's size as its mode.
-    pub keeps_its_size: bool,
     /// The shape the window keeps, where it keeps one (the resolution setting's `16:9`,
     /// [`Shape`]): every size the person drags it to is a whole number of the shape's steps, so
     /// the guest is offered the window's pixels whole and the image fills it, and a size the
