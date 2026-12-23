@@ -214,6 +214,12 @@ pub(crate) fn decode_op<P: Platform>(
     marks: &Marks,
     on: OnFault,
 ) -> RaiseResult<bool> {
+    // Sends the op's command: its refusal is the platform's to count, and the ops after it run.
+    macro_rules! send {
+        ($command:expr) => {
+            enc.encode(on, $command)?.go_on()
+        };
+    }
     match tag {
         RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
             let m: RgfxComputeOpSetComputePipelineState = body(tag, payload)?;
@@ -225,8 +231,7 @@ pub(crate) fn decode_op<P: Platform>(
                 objs.pipeline_bound(0);
                 return Ok(true);
             }
-            enc.encode(on, ComputeCmd::SetComputePipelineState { state })?
-                .go_on();
+            send!(ComputeCmd::SetComputePipelineState { state });
             objs.pipeline_bound(m.pipeline_obj_id);
             objs.pipeline_set(false, m.pipeline_obj_id);
         }
@@ -236,14 +241,10 @@ pub(crate) fn decode_op<P: Platform>(
             if marks.holds(Slot::new(Stage::Kernel, Bound::Buffer, m.index)) {
                 return Ok(true);
             }
-            enc.encode(
-                on,
-                ComputeCmd::SetBufferOffset {
-                    offset: m.offset,
-                    index: m.index,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetBufferOffset {
+                offset: m.offset,
+                index: m.index,
+            });
         }
         RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
             let m: RgfxComputeOpSetBufferOffsetAttributeStride = body(tag, payload)?;
@@ -251,15 +252,11 @@ pub(crate) fn decode_op<P: Platform>(
             if marks.holds(Slot::new(Stage::Kernel, Bound::Buffer, m.index)) {
                 return Ok(true);
             }
-            enc.encode(
-                on,
-                ComputeCmd::SetBufferOffsetAttributeStride {
-                    offset: m.offset,
-                    stride: m.stride,
-                    index: m.index,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetBufferOffsetAttributeStride {
+                offset: m.offset,
+                stride: m.stride,
+                index: m.index,
+            });
         }
         RGFX_OP_COMPUTE_SET_BUFFERS => {
             let (m, recs) = body_and_tail::<RgfxComputeOpSetBuffers>(tag, payload)?;
@@ -271,15 +268,11 @@ pub(crate) fn decode_op<P: Platform>(
                 |_, r| objs.slot_buffer(Stage::Kernel, r.buffer_obj_id),
             )?;
             let offsets = Listed::of(recs.len(), recs.iter().map(|r| r.offset));
-            enc.encode(
-                on,
-                ComputeCmd::SetBuffers {
-                    buffers: buffers.as_slice(),
-                    offsets: offsets.as_slice(),
-                    range: NsRange::new(m.location, m.length),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetBuffers {
+                buffers: buffers.as_slice(),
+                offsets: offsets.as_slice(),
+                range: NsRange::new(m.location, m.length),
+            });
         }
         RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES => {
             let (m, recs) = body_and_tail::<RgfxComputeOpSetBuffersAttributeStrides>(tag, payload)?;
@@ -292,16 +285,12 @@ pub(crate) fn decode_op<P: Platform>(
             )?;
             let offsets = Listed::of(recs.len(), recs.iter().map(|r| r.offset));
             let strides = Listed::of(recs.len(), recs.iter().map(|r| r.stride));
-            enc.encode(
-                on,
-                ComputeCmd::SetBuffersAttributeStrides {
-                    buffers: buffers.as_slice(),
-                    offsets: offsets.as_slice(),
-                    strides: strides.as_slice(),
-                    range: NsRange::new(m.location, m.length),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetBuffersAttributeStrides {
+                buffers: buffers.as_slice(),
+                offsets: offsets.as_slice(),
+                strides: strides.as_slice(),
+                range: NsRange::new(m.location, m.length),
+            });
         }
         RGFX_OP_COMPUTE_SET_TEXTURE => {
             let m: RgfxComputeOpSetTexture = body(tag, payload)?;
@@ -310,14 +299,10 @@ pub(crate) fn decode_op<P: Platform>(
                 Slot::new(Stage::Kernel, Bound::Texture, m.index),
                 objs.slot_texture((Stage::Kernel, m.index), m.texture_obj_id)
             );
-            enc.encode(
-                on,
-                ComputeCmd::SetTexture {
-                    texture,
-                    index: m.index,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetTexture {
+                texture,
+                index: m.index,
+            });
         }
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => {
             let m: RgfxComputeOpSetVisibleFunctionTable = body(tag, payload)?;
@@ -326,14 +311,10 @@ pub(crate) fn decode_op<P: Platform>(
                 Slot::new(Stage::Kernel, Bound::Buffer, m.index),
                 objs.get_function_table(m.table_obj_id)
             );
-            enc.encode(
-                on,
-                ComputeCmd::SetVisibleFunctionTable {
-                    function_table,
-                    buffer_index: m.index,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetVisibleFunctionTable {
+                function_table,
+                buffer_index: m.index,
+            });
         }
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES => {
             let (m, recs) = body_and_tail::<RgfxComputeOpSetVisibleFunctionTables>(tag, payload)?;
@@ -345,14 +326,10 @@ pub(crate) fn decode_op<P: Platform>(
                 &mut function_tables,
                 |_, r| objs.get_function_table(r.table_obj_id),
             )?;
-            enc.encode(
-                on,
-                ComputeCmd::SetVisibleFunctionTables {
-                    function_tables: function_tables.as_slice(),
-                    range: NsRange::new(m.location, m.length),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetVisibleFunctionTables {
+                function_tables: function_tables.as_slice(),
+                range: NsRange::new(m.location, m.length),
+            });
         }
         RGFX_OP_COMPUTE_SET_TEXTURES => {
             let (m, recs) = body_and_tail::<RgfxComputeOpSetTextures>(tag, payload)?;
@@ -363,14 +340,10 @@ pub(crate) fn decode_op<P: Platform>(
                 &mut textures,
                 |index, r| objs.slot_texture((Stage::Kernel, index), r.texture_obj_id),
             )?;
-            enc.encode(
-                on,
-                ComputeCmd::SetTextures {
-                    textures: textures.as_slice(),
-                    range: NsRange::new(m.location, m.length),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetTextures {
+                textures: textures.as_slice(),
+                range: NsRange::new(m.location, m.length),
+            });
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES => {
             let (m, recs) = body_and_tail::<RgfxComputeOpSetSamplerStates>(tag, payload)?;
@@ -381,14 +354,10 @@ pub(crate) fn decode_op<P: Platform>(
                 &mut samplers,
                 |_, r| objs.get_sampler(r.sampler_obj_id),
             )?;
-            enc.encode(
-                on,
-                ComputeCmd::SetSamplerStates {
-                    samplers: samplers.as_slice(),
-                    range: NsRange::new(m.location, m.length),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetSamplerStates {
+                samplers: samplers.as_slice(),
+                range: NsRange::new(m.location, m.length),
+            });
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS => {
             let (m, recs) = body_and_tail::<RgfxComputeOpSetSamplerStatesLodClamps>(tag, payload)?;
@@ -407,127 +376,91 @@ pub(crate) fn decode_op<P: Platform>(
                 recs.len(),
                 recs.iter().map(|r| f32::from_bits(r.lod_max_clamp_bits)),
             );
-            enc.encode(
-                on,
-                ComputeCmd::SetSamplerStatesLodClamps {
-                    samplers: samplers.as_slice(),
-                    lod_min_clamps: lod_min.as_slice(),
-                    lod_max_clamps: lod_max.as_slice(),
-                    range: NsRange::new(m.location, m.length),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetSamplerStatesLodClamps {
+                samplers: samplers.as_slice(),
+                lod_min_clamps: lod_min.as_slice(),
+                lod_max_clamps: lod_max.as_slice(),
+                range: NsRange::new(m.location, m.length),
+            });
         }
         RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => {
             let m: RgfxComputeOpSetThreadgroupMemoryLength = body(tag, payload)?;
-            enc.encode(
-                on,
-                ComputeCmd::SetThreadgroupMemoryLength {
-                    length: m.length,
-                    index: m.index,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetThreadgroupMemoryLength {
+                length: m.length,
+                index: m.index,
+            });
         }
         RGFX_OP_COMPUTE_SET_STAGE_IN_REGION => {
             let m: RgfxComputeOpSetStageInRegion = body(tag, payload)?;
-            enc.encode(
-                on,
-                ComputeCmd::SetStageInRegion {
-                    region: MtlRegion::new(
-                        MtlOrigin::new(m.origin_x, m.origin_y, m.origin_z),
-                        MtlSize::new(m.width, m.height, m.depth),
-                    ),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetStageInRegion {
+                region: MtlRegion::new(
+                    MtlOrigin::new(m.origin_x, m.origin_y, m.origin_z),
+                    MtlSize::new(m.width, m.height, m.depth),
+                ),
+            });
         }
         RGFX_OP_COMPUTE_SET_STAGE_IN_REGION_INDIRECT => {
             let m: RgfxComputeOpSetStageInRegionIndirect = body(tag, payload)?;
             // The indirect buffer must name an object (nil faults the stream).
             let indirect_buffer = objs.require_buffer(m.indirect_buffer_obj_id)?;
-            enc.encode(
-                on,
-                ComputeCmd::SetStageInRegionIndirect {
-                    indirect_buffer,
-                    indirect_buffer_offset: m.indirect_buffer_offset,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetStageInRegionIndirect {
+                indirect_buffer,
+                indirect_buffer_offset: m.indirect_buffer_offset,
+            });
         }
         RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH => {
             let m: RgfxComputeOpSetImageblockWidth = body(tag, payload)?;
-            enc.encode(
-                on,
-                ComputeCmd::SetImageblockWidth {
-                    width: m.width,
-                    height: m.height,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::SetImageblockWidth {
+                width: m.width,
+                height: m.height,
+            });
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS => {
             let m: RgfxComputeOpDispatchThreadgroups = body(tag, payload)?;
-            enc.encode(
-                on,
-                ComputeCmd::DispatchThreadgroups {
-                    threadgroups_per_grid: MtlSize::new(
-                        m.threadgroups_width,
-                        m.threadgroups_height,
-                        m.threadgroups_depth,
-                    ),
-                    threads_per_threadgroup: MtlSize::new(
-                        m.threads_width,
-                        m.threads_height,
-                        m.threads_depth,
-                    ),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::DispatchThreadgroups {
+                threadgroups_per_grid: MtlSize::new(
+                    m.threadgroups_width,
+                    m.threadgroups_height,
+                    m.threadgroups_depth,
+                ),
+                threads_per_threadgroup: MtlSize::new(
+                    m.threads_width,
+                    m.threads_height,
+                    m.threads_depth,
+                ),
+            });
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT => {
             let m: RgfxComputeOpDispatchThreadgroupsIndirect = body(tag, payload)?;
             let indirect_buffer = objs.get_buffer(m.indirect_buffer_obj_id)?;
-            enc.encode(
-                on,
-                ComputeCmd::DispatchThreadgroupsIndirect {
-                    indirect_buffer,
-                    indirect_buffer_offset: m.indirect_buffer_offset,
-                    threads_per_threadgroup: MtlSize::new(
-                        m.threads_width,
-                        m.threads_height,
-                        m.threads_depth,
-                    ),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::DispatchThreadgroupsIndirect {
+                indirect_buffer,
+                indirect_buffer_offset: m.indirect_buffer_offset,
+                threads_per_threadgroup: MtlSize::new(
+                    m.threads_width,
+                    m.threads_height,
+                    m.threads_depth,
+                ),
+            });
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADS => {
             let m: RgfxComputeOpDispatchThreads = body(tag, payload)?;
-            enc.encode(
-                on,
-                ComputeCmd::DispatchThreads {
-                    threads_per_grid: MtlSize::new(m.grid_width, m.grid_height, m.grid_depth),
-                    threads_per_threadgroup: MtlSize::new(
-                        m.threads_width,
-                        m.threads_height,
-                        m.threads_depth,
-                    ),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::DispatchThreads {
+                threads_per_grid: MtlSize::new(m.grid_width, m.grid_height, m.grid_depth),
+                threads_per_threadgroup: MtlSize::new(
+                    m.threads_width,
+                    m.threads_height,
+                    m.threads_depth,
+                ),
+            });
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT => {
             let m: RgfxComputeOpDispatchThreadsIndirect = body(tag, payload)?;
             let indirect_buffer = objs.get_buffer(m.indirect_buffer_obj_id)?;
-            enc.encode(
-                on,
-                ComputeCmd::DispatchThreadsIndirect {
-                    indirect_buffer,
-                    indirect_buffer_offset: m.indirect_buffer_offset,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::DispatchThreadsIndirect {
+                indirect_buffer,
+                indirect_buffer_offset: m.indirect_buffer_offset,
+            });
         }
         RGFX_OP_COMPUTE_USE_RESOURCES => {
             let (m, recs) = body_and_tail::<RgfxComputeOpUseResources>(tag, payload)?;
@@ -537,14 +470,10 @@ pub(crate) fn decode_op<P: Platform>(
                 recs.iter().map(|r| (r.kind, r.obj_id)),
                 &mut resources,
             )?;
-            enc.encode(
-                on,
-                ComputeCmd::UseResources {
-                    resources: resources.as_slice(),
-                    usage: m.usage,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::UseResources {
+                resources: resources.as_slice(),
+                usage: m.usage,
+            });
         }
         RGFX_OP_COMPUTE_USE_HEAPS => {
             let (_, recs) = body_and_tail::<RgfxComputeOpUseHeaps>(tag, payload)?;
@@ -552,13 +481,9 @@ pub(crate) fn decode_op<P: Platform>(
             for r in recs.iter() {
                 heaps.push(refused::or_nil(objs.get_heap(r.heap_obj_id))?);
             }
-            enc.encode(
-                on,
-                ComputeCmd::UseHeaps {
-                    heaps: heaps.as_slice(),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::UseHeaps {
+                heaps: heaps.as_slice(),
+            });
         }
         RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES => {
             let (_, recs) = body_and_tail::<RgfxComputeOpMemoryBarrierResources>(tag, payload)?;
@@ -568,59 +493,46 @@ pub(crate) fn decode_op<P: Platform>(
                 recs.iter().map(|r| (r.kind, r.obj_id)),
                 &mut resources,
             )?;
-            enc.encode(
-                on,
-                ComputeCmd::MemoryBarrierWithResources {
-                    resources: resources.as_slice(),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::MemoryBarrierWithResources {
+                resources: resources.as_slice(),
+            });
         }
         RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE => {
             let m: RgfxComputeOpMemoryBarrierScope = body(tag, payload)?;
-            enc.encode(on, ComputeCmd::MemoryBarrierWithScope { scope: m.scope })?
-                .go_on();
+            send!(ComputeCmd::MemoryBarrierWithScope { scope: m.scope });
         }
         RGFX_OP_COMPUTE_UPDATE_FENCE => {
             let m: RgfxComputeOpUpdateFence = body(tag, payload)?;
             // The fence must name an object (nil faults the stream).
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, ComputeCmd::UpdateFence { fence })?.go_on();
+            send!(ComputeCmd::UpdateFence { fence });
         }
         RGFX_OP_COMPUTE_WAIT_FOR_FENCE => {
             let m: RgfxComputeOpWaitForFence = body(tag, payload)?;
             // The fence must name an object (nil faults the stream).
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, ComputeCmd::WaitForFence { fence })?.go_on();
+            send!(ComputeCmd::WaitForFence { fence });
         }
         RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT => {
             let m: RgfxComputeOpExecuteCommandsIndirect = body(tag, payload)?;
             // Both the ICB and the range buffer must name an object.
             let icb = objs.require_indirect_command_buffer(m.indirect_commandbuffer_obj_id)?;
             let range_buffer = objs.require_buffer(m.indirect_range_buffer_obj_id)?;
-            enc.encode(
-                on,
-                ComputeCmd::ExecuteCommandsIndirect {
-                    indirect_commandbuffer: icb,
-                    indirect_range_buffer: range_buffer,
-                    indirect_buffer_offset: m.indirect_buffer_offset,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::ExecuteCommandsIndirect {
+                indirect_commandbuffer: icb,
+                indirect_range_buffer: range_buffer,
+                indirect_buffer_offset: m.indirect_buffer_offset,
+            });
         }
         RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER => {
             let m: RgfxComputeOpExecuteCommandsInBuffer = body(tag, payload)?;
             // The ICB must name an object.
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
             objs.note_icb_execute(m.indirect_command_buffer_obj_id, m.location, m.length);
-            enc.encode(
-                on,
-                ComputeCmd::ExecuteCommandsInBuffer {
-                    indirect_command_buffer: icb,
-                    execution_range: NsRange::new(m.location, m.length),
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::ExecuteCommandsInBuffer {
+                indirect_command_buffer: icb,
+                execution_range: NsRange::new(m.location, m.length),
+            });
         }
         RGFX_OP_COMPUTE_ENCODE_START_IF => {
             let m: RgfxComputeOpEncodeStartIf = body(tag, payload)?;
@@ -633,16 +545,12 @@ pub(crate) fn decode_op<P: Platform>(
                 }
                 buffer => buffer?,
             };
-            enc.encode(
-                on,
-                ComputeCmd::EncodeStartIf {
-                    buffer,
-                    offset: m.offset,
-                    comparison: m.comparison,
-                    reference_value: m.reference_value,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::EncodeStartIf {
+                buffer,
+                offset: m.offset,
+                comparison: m.comparison,
+                reference_value: m.reference_value,
+            });
         }
         RGFX_OP_COMPUTE_ENCODE_START_WHILE => {
             let m: RgfxComputeOpEncodeStartWhile = body(tag, payload)?;
@@ -655,26 +563,21 @@ pub(crate) fn decode_op<P: Platform>(
                 }
                 buffer => buffer?,
             };
-            enc.encode(
-                on,
-                ComputeCmd::EncodeStartWhile {
-                    buffer,
-                    offset: m.offset,
-                    comparison: m.comparison,
-                    reference_value: m.reference_value,
-                },
-            )?
-            .go_on();
+            send!(ComputeCmd::EncodeStartWhile {
+                buffer,
+                offset: m.offset,
+                comparison: m.comparison,
+                reference_value: m.reference_value,
+            });
         }
         RGFX_OP_COMPUTE_ENCODE_START_ELSE => {
-            enc.encode(on, ComputeCmd::EncodeStartElse)?.go_on();
+            send!(ComputeCmd::EncodeStartElse);
         }
         RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE => {
-            enc.encode(on, ComputeCmd::EncodeStartDoWhile)?.go_on();
+            send!(ComputeCmd::EncodeStartDoWhile);
         }
         RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH => {
-            enc.encode(on, ComputeCmd::CompressedTextureReinterpretationFlush)?
-                .go_on();
+            send!(ComputeCmd::CompressedTextureReinterpretationFlush);
         }
         _ => return Ok(false),
     }

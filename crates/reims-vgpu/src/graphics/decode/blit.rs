@@ -40,81 +40,75 @@ pub(crate) fn decode_op<P: Platform>(
     enc: &P::BlitEncoder,
     on: OnFault,
 ) -> RaiseResult<bool> {
+    // Sends the op's command: its refusal is the platform's to count, and the ops after it run.
+    macro_rules! send {
+        ($command:expr) => {
+            enc.encode(on, $command)?.go_on()
+        };
+    }
     match tag {
         RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER => {
             let m: RgfxBlitOpCopyBufferToBuffer = body(tag, payload)?;
             let source = objs.get_buffer(m.source_buffer_obj_id)?;
             let destination = objs.get_buffer(m.destination_buffer_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::CopyBufferToBuffer {
-                    source_buffer: source,
-                    source_offset: m.source_offset,
-                    destination_buffer: destination,
-                    destination_offset: m.destination_offset,
-                    size: m.size,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyBufferToBuffer {
+                source_buffer: source,
+                source_offset: m.source_offset,
+                destination_buffer: destination,
+                destination_offset: m.destination_offset,
+                size: m.size,
+            });
         }
         RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE => {
             let m: RgfxBlitOpCopyBufferToTexture = body(tag, payload)?;
             let source = objs.require_buffer(m.source_buffer_obj_id)?;
             let destination = objs.require_texture(m.destination_texture_obj_id)?;
             objs.texture_written(m.destination_texture_obj_id);
-            enc.encode(
-                on,
-                BlitCmd::CopyBufferToTexture {
-                    source_buffer: source,
-                    source_offset: m.source_offset,
-                    source_bytes_per_row: m.source_bytes_per_row,
-                    source_bytes_per_image: m.source_bytes_per_image,
-                    source_size: MtlSize::new(
-                        m.source_size_width,
-                        m.source_size_height,
-                        m.source_size_depth,
-                    ),
-                    destination_texture: destination,
-                    destination_slice: m.destination_slice,
-                    destination_level: m.destination_level,
-                    destination_origin: MtlOrigin::new(
-                        m.destination_origin_x,
-                        m.destination_origin_y,
-                        m.destination_origin_z,
-                    ),
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyBufferToTexture {
+                source_buffer: source,
+                source_offset: m.source_offset,
+                source_bytes_per_row: m.source_bytes_per_row,
+                source_bytes_per_image: m.source_bytes_per_image,
+                source_size: MtlSize::new(
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ),
+                destination_texture: destination,
+                destination_slice: m.destination_slice,
+                destination_level: m.destination_level,
+                destination_origin: MtlOrigin::new(
+                    m.destination_origin_x,
+                    m.destination_origin_y,
+                    m.destination_origin_z,
+                ),
+            });
         }
         RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS => {
             let m: RgfxBlitOpCopyBufferToTextureOptions = body(tag, payload)?;
             let source = objs.get_buffer(m.source_buffer_obj_id)?;
             let destination = objs.get_texture(m.destination_texture_obj_id)?;
             objs.texture_written(m.destination_texture_obj_id);
-            enc.encode(
-                on,
-                BlitCmd::CopyBufferToTextureOptions {
-                    source_buffer: source,
-                    source_offset: m.source_offset,
-                    source_bytes_per_row: m.source_bytes_per_row,
-                    source_bytes_per_image: m.source_bytes_per_image,
-                    source_size: MtlSize::new(
-                        m.source_size_width,
-                        m.source_size_height,
-                        m.source_size_depth,
-                    ),
-                    destination_texture: destination,
-                    destination_slice: m.destination_slice,
-                    destination_level: m.destination_level,
-                    destination_origin: MtlOrigin::new(
-                        m.destination_origin_x,
-                        m.destination_origin_y,
-                        m.destination_origin_z,
-                    ),
-                    options: m.options,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyBufferToTextureOptions {
+                source_buffer: source,
+                source_offset: m.source_offset,
+                source_bytes_per_row: m.source_bytes_per_row,
+                source_bytes_per_image: m.source_bytes_per_image,
+                source_size: MtlSize::new(
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ),
+                destination_texture: destination,
+                destination_slice: m.destination_slice,
+                destination_level: m.destination_level,
+                destination_origin: MtlOrigin::new(
+                    m.destination_origin_x,
+                    m.destination_origin_y,
+                    m.destination_origin_z,
+                ),
+                options: m.options,
+            });
         }
         RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER => {
             let m: RgfxBlitOpCopyTextureToBuffer = body(tag, payload)?;
@@ -128,29 +122,25 @@ pub(crate) fn decode_op<P: Platform>(
                     m.source_size_depth,
                 ],
             );
-            enc.encode(
-                on,
-                BlitCmd::CopyTextureToBuffer {
-                    source_texture: source,
-                    source_slice: m.source_slice,
-                    source_level: m.source_level,
-                    source_origin: MtlOrigin::new(
-                        m.source_origin_x,
-                        m.source_origin_y,
-                        m.source_origin_z,
-                    ),
-                    source_size: MtlSize::new(
-                        m.source_size_width,
-                        m.source_size_height,
-                        m.source_size_depth,
-                    ),
-                    destination_buffer: destination,
-                    destination_offset: m.destination_offset,
-                    destination_bytes_per_row: m.destination_bytes_per_row,
-                    destination_bytes_per_image: m.destination_bytes_per_image,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyTextureToBuffer {
+                source_texture: source,
+                source_slice: m.source_slice,
+                source_level: m.source_level,
+                source_origin: MtlOrigin::new(
+                    m.source_origin_x,
+                    m.source_origin_y,
+                    m.source_origin_z,
+                ),
+                source_size: MtlSize::new(
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ),
+                destination_buffer: destination,
+                destination_offset: m.destination_offset,
+                destination_bytes_per_row: m.destination_bytes_per_row,
+                destination_bytes_per_image: m.destination_bytes_per_image,
+            });
         }
         RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS => {
             let m: RgfxBlitOpCopyTextureToBufferOptions = body(tag, payload)?;
@@ -164,117 +154,101 @@ pub(crate) fn decode_op<P: Platform>(
                     m.source_size_depth,
                 ],
             );
-            enc.encode(
-                on,
-                BlitCmd::CopyTextureToBufferOptions {
-                    source_texture: source,
-                    source_slice: m.source_slice,
-                    source_level: m.source_level,
-                    source_origin: MtlOrigin::new(
-                        m.source_origin_x,
-                        m.source_origin_y,
-                        m.source_origin_z,
-                    ),
-                    source_size: MtlSize::new(
-                        m.source_size_width,
-                        m.source_size_height,
-                        m.source_size_depth,
-                    ),
-                    destination_buffer: destination,
-                    destination_offset: m.destination_offset,
-                    destination_bytes_per_row: m.destination_bytes_per_row,
-                    destination_bytes_per_image: m.destination_bytes_per_image,
-                    options: m.options,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyTextureToBufferOptions {
+                source_texture: source,
+                source_slice: m.source_slice,
+                source_level: m.source_level,
+                source_origin: MtlOrigin::new(
+                    m.source_origin_x,
+                    m.source_origin_y,
+                    m.source_origin_z,
+                ),
+                source_size: MtlSize::new(
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ),
+                destination_buffer: destination,
+                destination_offset: m.destination_offset,
+                destination_bytes_per_row: m.destination_bytes_per_row,
+                destination_bytes_per_image: m.destination_bytes_per_image,
+                options: m.options,
+            });
         }
         RGFX_OP_BLIT_COPY_TEXTURE_REGION => {
             let m: RgfxBlitOpCopyTextureRegion = body(tag, payload)?;
             let source = objs.require_texture(m.source_texture_obj_id)?;
             let destination = objs.require_texture(m.destination_texture_obj_id)?;
             objs.texture_written(m.destination_texture_obj_id);
-            enc.encode(
-                on,
-                BlitCmd::CopyTextureRegion {
-                    source_texture: source,
-                    source_slice: m.source_slice,
-                    source_level: m.source_level,
-                    source_origin: MtlOrigin::new(
-                        m.source_origin_x,
-                        m.source_origin_y,
-                        m.source_origin_z,
-                    ),
-                    source_size: MtlSize::new(
-                        m.source_size_width,
-                        m.source_size_height,
-                        m.source_size_depth,
-                    ),
-                    destination_texture: destination,
-                    destination_slice: m.destination_slice,
-                    destination_level: m.destination_level,
-                    destination_origin: MtlOrigin::new(
-                        m.destination_origin_x,
-                        m.destination_origin_y,
-                        m.destination_origin_z,
-                    ),
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyTextureRegion {
+                source_texture: source,
+                source_slice: m.source_slice,
+                source_level: m.source_level,
+                source_origin: MtlOrigin::new(
+                    m.source_origin_x,
+                    m.source_origin_y,
+                    m.source_origin_z,
+                ),
+                source_size: MtlSize::new(
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ),
+                destination_texture: destination,
+                destination_slice: m.destination_slice,
+                destination_level: m.destination_level,
+                destination_origin: MtlOrigin::new(
+                    m.destination_origin_x,
+                    m.destination_origin_y,
+                    m.destination_origin_z,
+                ),
+            });
         }
         RGFX_OP_BLIT_COPY_TEXTURE_REGION_OPTIONS => {
             let m: RgfxBlitOpCopyTextureRegionOptions = body(tag, payload)?;
             let source = objs.require_texture(m.source_texture_obj_id)?;
             let destination = objs.require_texture(m.destination_texture_obj_id)?;
             objs.texture_written(m.destination_texture_obj_id);
-            enc.encode(
-                on,
-                BlitCmd::CopyTextureRegionOptions {
-                    source_texture: source,
-                    source_slice: m.source_slice,
-                    source_level: m.source_level,
-                    source_origin: MtlOrigin::new(
-                        m.source_origin_x,
-                        m.source_origin_y,
-                        m.source_origin_z,
-                    ),
-                    source_size: MtlSize::new(
-                        m.source_size_width,
-                        m.source_size_height,
-                        m.source_size_depth,
-                    ),
-                    destination_texture: destination,
-                    destination_slice: m.destination_slice,
-                    destination_level: m.destination_level,
-                    destination_origin: MtlOrigin::new(
-                        m.destination_origin_x,
-                        m.destination_origin_y,
-                        m.destination_origin_z,
-                    ),
-                    options: m.options,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyTextureRegionOptions {
+                source_texture: source,
+                source_slice: m.source_slice,
+                source_level: m.source_level,
+                source_origin: MtlOrigin::new(
+                    m.source_origin_x,
+                    m.source_origin_y,
+                    m.source_origin_z,
+                ),
+                source_size: MtlSize::new(
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ),
+                destination_texture: destination,
+                destination_slice: m.destination_slice,
+                destination_level: m.destination_level,
+                destination_origin: MtlOrigin::new(
+                    m.destination_origin_x,
+                    m.destination_origin_y,
+                    m.destination_origin_z,
+                ),
+                options: m.options,
+            });
         }
         RGFX_OP_BLIT_COPY_TEXTURE_SLICES => {
             let m: RgfxBlitOpCopyTextureSlices = body(tag, payload)?;
             let source = objs.require_texture(m.source_texture_obj_id)?;
             let destination = objs.require_texture(m.destination_texture_obj_id)?;
             objs.texture_written(m.destination_texture_obj_id);
-            enc.encode(
-                on,
-                BlitCmd::CopyTextureSlices {
-                    source_texture: source,
-                    source_slice: m.source_slice,
-                    source_level: m.source_level,
-                    destination_texture: destination,
-                    destination_slice: m.destination_slice,
-                    destination_level: m.destination_level,
-                    slice_count: m.slice_count,
-                    level_count: m.level_count,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::CopyTextureSlices {
+                source_texture: source,
+                source_slice: m.source_slice,
+                source_level: m.source_level,
+                destination_texture: destination,
+                destination_slice: m.destination_slice,
+                destination_level: m.destination_level,
+                slice_count: m.slice_count,
+                level_count: m.level_count,
+            });
         }
         RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER => {
             let m: RgfxBlitOpCopyIndirectCommandBuffer = body(tag, payload)?;
@@ -302,28 +276,20 @@ pub(crate) fn decode_op<P: Platform>(
         RGFX_OP_BLIT_FILL_BUFFER => {
             let m: RgfxBlitOpFillBuffer = body(tag, payload)?;
             let buffer = objs.require_buffer(m.buffer_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::FillBuffer {
-                    buffer,
-                    range: NsRange::new(m.range_location, m.range_length),
-                    value: m.value,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::FillBuffer {
+                buffer,
+                range: NsRange::new(m.range_location, m.range_length),
+                value: m.value,
+            });
         }
         RGFX_OP_BLIT_FILL_BUFFER_PATTERN4 => {
             let m: RgfxBlitOpFillBufferPattern4 = body(tag, payload)?;
             let buffer = objs.require_buffer(m.buffer_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::FillBufferPattern4 {
-                    buffer,
-                    range: NsRange::new(m.range_location, m.range_length),
-                    pattern: m.pattern,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::FillBufferPattern4 {
+                buffer,
+                range: NsRange::new(m.range_location, m.range_length),
+                pattern: m.pattern,
+            });
         }
         RGFX_OP_BLIT_FILL_TEXTURE => {
             let m: RgfxBlitOpFillTexture = body(tag, payload)?;
@@ -336,122 +302,96 @@ pub(crate) fn decode_op<P: Platform>(
                 .checked_add(start)
                 .and_then(|end| payload.get(start..end))
                 .ok_or_else(|| op_fault("FILL_TEXTURE: body too short for the fill bytes"))?;
-            enc.encode(
-                on,
-                BlitCmd::FillTexture {
-                    texture,
-                    level: m.level,
-                    slice: m.slice,
-                    region: MtlRegion::new(
-                        MtlOrigin::new(m.region_origin_x, m.region_origin_y, m.region_origin_z),
-                        MtlSize::new(
-                            m.region_size_width,
-                            m.region_size_height,
-                            m.region_size_depth,
-                        ),
+            send!(BlitCmd::FillTexture {
+                texture,
+                level: m.level,
+                slice: m.slice,
+                region: MtlRegion::new(
+                    MtlOrigin::new(m.region_origin_x, m.region_origin_y, m.region_origin_z),
+                    MtlSize::new(
+                        m.region_size_width,
+                        m.region_size_height,
+                        m.region_size_depth,
                     ),
-                    bytes: HostRange::of_slice(bytes),
-                },
-            )?
-            .go_on();
+                ),
+                bytes: HostRange::of_slice(bytes),
+            });
         }
         RGFX_OP_BLIT_FILL_TEXTURE_COLOR => {
             let m: RgfxBlitOpFillTextureColor = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
             objs.texture_written(m.texture_obj_id);
-            enc.encode(
-                on,
-                BlitCmd::FillTextureColor {
-                    texture,
-                    level: m.level,
-                    slice: m.slice,
-                    region: MtlRegion::new(
-                        MtlOrigin::new(m.region_origin_x, m.region_origin_y, m.region_origin_z),
-                        MtlSize::new(
-                            m.region_size_width,
-                            m.region_size_height,
-                            m.region_size_depth,
-                        ),
+            send!(BlitCmd::FillTextureColor {
+                texture,
+                level: m.level,
+                slice: m.slice,
+                region: MtlRegion::new(
+                    MtlOrigin::new(m.region_origin_x, m.region_origin_y, m.region_origin_z),
+                    MtlSize::new(
+                        m.region_size_width,
+                        m.region_size_height,
+                        m.region_size_depth,
                     ),
-                    color: clear_color(m.color_bits),
-                    pixel_format: m.pixel_format,
-                },
-            )?
-            .go_on();
+                ),
+                color: clear_color(m.color_bits),
+                pixel_format: m.pixel_format,
+            });
         }
         RGFX_OP_BLIT_GENERATE_MIPMAPS => {
             let m: RgfxBlitOpGenerateMipmaps = body(tag, payload)?;
             let texture = objs.get_texture(m.texture_obj_id)?;
             objs.texture_written(m.texture_obj_id);
-            enc.encode(on, BlitCmd::GenerateMipmaps { texture })?
-                .go_on();
+            send!(BlitCmd::GenerateMipmaps { texture });
         }
         RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE => {
             let m: RgfxBlitOpInvalidateCompressedTexture = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(on, BlitCmd::InvalidateCompressedTexture { texture })?
-                .go_on();
+            send!(BlitCmd::InvalidateCompressedTexture { texture });
         }
         RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE_SLICE => {
             let m: RgfxBlitOpInvalidateCompressedTextureSlice = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::InvalidateCompressedTextureSlice {
-                    texture,
-                    slice: m.slice,
-                    level: m.level,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::InvalidateCompressedTextureSlice {
+                texture,
+                slice: m.slice,
+                level: m.level,
+            });
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_CPU => {
             let m: RgfxBlitOpOptimizeForCpu = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(on, BlitCmd::OptimizeForCpu { texture })?.go_on();
+            send!(BlitCmd::OptimizeForCpu { texture });
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE => {
             let m: RgfxBlitOpOptimizeForCpuSlice = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::OptimizeForCpuSlice {
-                    texture,
-                    slice: m.slice,
-                    level: m.level,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::OptimizeForCpuSlice {
+                texture,
+                slice: m.slice,
+                level: m.level,
+            });
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_GPU => {
             let m: RgfxBlitOpOptimizeForGpu = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(on, BlitCmd::OptimizeForGpu { texture })?.go_on();
+            send!(BlitCmd::OptimizeForGpu { texture });
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => {
             let m: RgfxBlitOpOptimizeForGpuSlice = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::OptimizeForGpuSlice {
-                    texture,
-                    slice: m.slice,
-                    level: m.level,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::OptimizeForGpuSlice {
+                texture,
+                slice: m.slice,
+                level: m.level,
+            });
         }
         RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER => {
             let m: RgfxBlitOpOptimizeIndirectCommandBuffer = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.icb_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::OptimizeIndirectCommandBuffer {
-                    indirect_command_buffer: icb,
-                    range: NsRange::new(m.range_location, m.range_length),
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::OptimizeIndirectCommandBuffer {
+                indirect_command_buffer: icb,
+                range: NsRange::new(m.range_location, m.range_length),
+            });
         }
         RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => {
             let m: RgfxBlitOpResetCommandsInBuffer = body(tag, payload)?;
@@ -488,38 +428,25 @@ pub(crate) fn decode_op<P: Platform>(
             };
             match kind {
                 RGFX_BLIT_RESOURCE_NIL => {
-                    enc.encode(on, BlitCmd::SynchronizeResource { resource: None })?
-                        .go_on();
+                    send!(BlitCmd::SynchronizeResource { resource: None });
                 }
                 RGFX_BLIT_RESOURCE_BUFFER => {
                     let buffer = objs.require_buffer(m.resource_obj_id)?;
-                    enc.encode(
-                        on,
-                        BlitCmd::SynchronizeResource {
-                            resource: Some(ResourceRef::Buffer(buffer)),
-                        },
-                    )?
-                    .go_on();
+                    send!(BlitCmd::SynchronizeResource {
+                        resource: Some(ResourceRef::Buffer(buffer)),
+                    });
                 }
                 RGFX_BLIT_RESOURCE_TEXTURE => {
                     let texture = objs.require_texture(m.resource_obj_id)?;
-                    enc.encode(
-                        on,
-                        BlitCmd::SynchronizeResource {
-                            resource: Some(ResourceRef::Texture(texture)),
-                        },
-                    )?
-                    .go_on();
+                    send!(BlitCmd::SynchronizeResource {
+                        resource: Some(ResourceRef::Texture(texture)),
+                    });
                 }
                 RGFX_BLIT_RESOURCE_ICB => {
                     let icb = objs.require_indirect_command_buffer(m.resource_obj_id)?;
-                    enc.encode(
-                        on,
-                        BlitCmd::SynchronizeResource {
-                            resource: Some(ResourceRef::Icb(icb)),
-                        },
-                    )?
-                    .go_on();
+                    send!(BlitCmd::SynchronizeResource {
+                        resource: Some(ResourceRef::Icb(icb)),
+                    });
                 }
                 other => {
                     return Err(op_fault(format_args!(
@@ -535,25 +462,21 @@ pub(crate) fn decode_op<P: Platform>(
                 return Ok(true);
             }
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(
-                on,
-                BlitCmd::SynchronizeTexture {
-                    texture,
-                    slice: m.slice,
-                    level: m.level,
-                },
-            )?
-            .go_on();
+            send!(BlitCmd::SynchronizeTexture {
+                texture,
+                slice: m.slice,
+                level: m.level,
+            });
         }
         RGFX_OP_BLIT_UPDATE_FENCE => {
             let m: RgfxBlitOpUpdateFence = body(tag, payload)?;
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, BlitCmd::UpdateFence { fence })?.go_on();
+            send!(BlitCmd::UpdateFence { fence });
         }
         RGFX_OP_BLIT_WAIT_FOR_FENCE => {
             let m: RgfxBlitOpWaitForFence = body(tag, payload)?;
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, BlitCmd::WaitForFence { fence })?.go_on();
+            send!(BlitCmd::WaitForFence { fence });
         }
         _ => return Ok(false),
     }
