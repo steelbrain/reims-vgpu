@@ -98,6 +98,7 @@ fn system_volume<'a>(
     mtree: &str,
     root_hash: &str,
     src: &mut Sources,
+    events: &mut dyn FnMut(Event),
 ) -> Result<(VolumeDef<'a>, Vec<Bytes>)> {
     let t = crate::mtree::root_time(&src.ipsw.read(mtree)?)
         .with_context(|| format!("read the seal's time from {mtree}"))?;
@@ -123,8 +124,13 @@ fn system_volume<'a>(
         counts,
         next_obj_id,
         next_doc_id,
-        ..
+        shared_streams,
     } = set;
+    // Such a file's hashes go under its own number, not its data's, which no image has been seen
+    // to need: the log says whether one does.
+    events(Event::Note(format!(
+        "{image_name}'s system volume has {shared_streams} files that share another's data"
+    )));
     drop(records);
     let hash = img4::RootHash {
         hashes: [tree.root_hash, apple.hashes[1], apple.hashes[2]],
@@ -318,7 +324,7 @@ pub fn write_container(
                 mtree,
                 root_hash,
             } => {
-                let (def, bytes) = system_volume(v, image, mtree, root_hash, src)
+                let (def, bytes) = system_volume(v, image, mtree, root_hash, src, events)
                     .with_context(|| format!("seal {}", v.name))?;
                 if let Some(h) = &src.root_hash {
                     let hex: String = h.hashes[0].iter().map(|b| format!("{b:02x}")).collect();
