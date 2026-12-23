@@ -68,14 +68,15 @@ impl LinuxThreads {
 }
 
 impl Threads for LinuxThreads {
-    /// A thread that drops the hints it inherited ([`super::hints::drop_inherited_hints`]): a walk
-    /// thread, or one of the runtime's threads, may be the one that starts it.
+    /// A thread that drops the utilization floor it inherited
+    /// ([`super::hints::drop_inherited_floor`]): a walk thread, or one of the runtime's threads,
+    /// may be the one that starts it.
     fn spawn(&self, name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
         spawn_thread(
             name,
             stack_size,
             Box::new(move || {
-                super::hints::drop_inherited_hints();
+                super::hints::drop_inherited_floor();
                 body();
             }),
         );

@@ -81,18 +81,13 @@ pub use host_os::make_ended;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use host_os::own_slice;
 /// The calling thread, one on the guest's wake path, asks the scheduler for the shortest CPU slice
-/// it grants, and one off it runs with the kernel's own slice in place of one it inherited, on
-/// Linux (`os/linux/hints.rs`, "The wake slice"); and the slice the first asks.
+/// it grants, on Linux (`os/linux/hints.rs`, "The wake slice"); and the slice it asks.
 #[cfg(target_os = "linux")]
-pub use host_os::{WAKE_SLICE_NS, ask_wake_slice, keep_kernel_slice};
+pub use host_os::{WAKE_SLICE_NS, ask_wake_slice};
 /// The calling thread, one on the guest's wake path, keeps its scheduling: macOS and Windows take
 /// no request for a thread's CPU slice.
 #[cfg(not(target_os = "linux"))]
 pub fn ask_wake_slice() {}
-/// The calling thread, one off the guest's wake path, keeps its scheduling: macOS and Windows take
-/// no request for a thread's CPU slice.
-#[cfg(not(target_os = "linux"))]
-pub fn keep_kernel_slice() {}
 /// The CPU time of the calling thread, in nanoseconds, by which `rt_platform::overlap` tells a
 /// slow make that waited from one that worked: `CLOCK_THREAD_CPUTIME_ID` on Linux and macOS
 /// (`os/<os>/clock.rs`), `GetThreadTimes` on Windows (`os/windows/thread_times.rs`).

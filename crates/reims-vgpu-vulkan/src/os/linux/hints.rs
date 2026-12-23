@@ -35,7 +35,7 @@
 //!   of every process over every CPU.
 //!
 //! A thread inherits its creator's floor, so every other thread the library starts on Linux, a
-//! queue's worker or a display window's thread, drops it as it starts ([`drop_inherited_hints`]):
+//! queue's worker or a display window's thread, drops it as it starts ([`drop_inherited_floor`]):
 //! a walk thread may be the one that restarts an idle queue's worker, and so may the runtime's
 //! completion threads, which give themselves the same floor. `SCHED_FLAG_RESET_ON_FORK`
 //! would not do it: `sched_setattr` takes the flag only with a policy, and the floor's request
@@ -72,13 +72,8 @@
 //! `SCHED_FLAG_RESET_ON_FORK`, so the kernel starts each thread an asking thread makes at its own
 //! slice (measured below): a library's or a driver's thread started from one on the wake path,
 //! which no code of ours sees start, keeps the kernel's slice, and a thread of ours that wants the
-//! wake slice asks for it itself, as each of those above does. A thread made by one that set the
-//! slice without the flag inherits it (measured below), so those threads, every thread the
-//! platform starts and the device's other threads (its pool's, its video's landing and encoding,
-//! its shared events', its helpers' and its diagnostics') also ask for the kernel's own as they
-//! start ([`keep_kernel_slice`]).
-//! Two threads of `core` keep what they inherit: the EFI console's present timer and the trace's
-//! writer, which start once, early, and wake no guest.
+//! wake slice asks for it itself, as each of those above does. QEMU's threads set the flag too, so
+//! no thread has a wake slice it did not ask for, and none has one to give back.
 //!
 //! EEVDF gives each fair task a virtual deadline its slice from its virtual runtime, and runs the
 //! eligible task of the earliest deadline; a task asks for a slice through `sched_setattr`'s
@@ -165,32 +160,12 @@ pub(crate) fn hint_walk_thread() {
     }
 }
 
-/// Gives the calling thread, one the library starts, the kernel's
-/// default utilization floor and its own CPU slice in place of those it inherited (the module
-/// docs), keeping its policy, nice and CPUs. A kernel that refuses either leaves the thread as it
-/// started; one without `CONFIG_UCLAMP_TASK` gave it no floor to inherit.
-pub(crate) fn drop_inherited_hints() {
+/// Gives the calling thread, one the library starts, the kernel's default utilization floor in
+/// place of the one it inherited (the module docs), keeping its policy, nice, slice and CPUs. A
+/// kernel that refuses it leaves the thread as it started; one without `CONFIG_UCLAMP_TASK` gave
+/// it no floor to inherit.
+pub(crate) fn drop_inherited_floor() {
     let _ = set_util_floor(KERNEL_DEFAULT);
-    keep_kernel_slice();
-}
-
-/// The calling thread, one off the guest's wake path, runs with the kernel's own CPU slice in
-/// place of the wake slice it inherited from the thread that started it, where that one set it
-/// without `SCHED_FLAG_RESET_ON_FORK`, which [`ask_wake_slice`] adds (the module doc, "The wake
-/// slice"), keeping its policy and nice: a
-/// lane's, a compile's and a decode worker's thread, and every thread the platform starts
-/// ([`drop_inherited_hints`]). A slice the host gave the process otherwise stays, and a kernel
-/// that refuses the request leaves the thread as it started.
-pub fn keep_kernel_slice() {
-    ASKED.with(|asked| asked.set(false));
-    if read_slice().is_ok_and(|attr| attr.sched_runtime == WAKE_SLICE_NS) {
-        let outcome = set_slice(0, 0);
-        log::debug!(
-            "thread {} {} drops the wake slice it inherited: {outcome:?} ns",
-            thread_id(),
-            std::thread::current().name().unwrap_or("unnamed")
-        );
-    }
 }
 
 /// The CPU slice a thread on the guest's wake path asks for ([`ask_wake_slice`]), in nanoseconds:
@@ -236,7 +211,7 @@ pub fn ask_wake_slice() {
     if ASKED.with(|asked| asked.replace(true)) {
         return;
     }
-    let outcome = set_slice(WAKE_SLICE_NS, RESET_ON_FORK);
+    let outcome = set_wake_slice();
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("unnamed");
     log::debug!(
@@ -283,9 +258,9 @@ fn thread_class(name: &str) -> &str {
     }
 }
 
-/// Asks the slice `ns` for the calling thread, its policy, nice and reset-on-fork flag as the
-/// kernel reads them now, with `flags` added: the slice it reads back after.
-fn set_slice(ns: u64, flags: u64) -> std::io::Result<u64> {
+/// Asks the wake slice for the calling thread, its policy and nice as the kernel reads them now,
+/// with `SCHED_FLAG_RESET_ON_FORK`: the slice it reads back after.
+fn set_wake_slice() -> std::io::Result<u64> {
     let mut request = read_slice()?;
     if ![libc::SCHED_OTHER, libc::SCHED_BATCH, libc::SCHED_IDLE]
         .iter()
@@ -297,8 +272,8 @@ fn set_slice(ns: u64, flags: u64) -> std::io::Result<u64> {
         )));
     }
     request.size = u32::try_from(size_of::<SliceAttr>()).unwrap_or(u32::MAX);
-    request.sched_flags = (request.sched_flags & RESET_ON_FORK) | flags;
-    request.sched_runtime = ns;
+    request.sched_flags = RESET_ON_FORK;
+    request.sched_runtime = WAKE_SLICE_NS;
     request.sched_deadline = 0;
     request.sched_period = 0;
     // SAFETY: the calling thread's attributes, from a live `sched_attr` of the size it names.
@@ -495,10 +470,7 @@ mod tests {
                 );
                 std::thread::Builder::new()
                     .name("reims-vgpu.graphics-lane-0x2b".into())
-                    .spawn(move || {
-                        keep_kernel_slice();
-                        lane_tx.send(("lane", read_back())).unwrap();
-                    })
+                    .spawn(move || lane_tx.send(("lane", read_back())).unwrap())
                     .unwrap();
                 tx.send(("wake", read_back())).unwrap();
             })
@@ -560,8 +532,8 @@ mod tests {
         assert_eq!(child_of(0), (WAKE_SLICE_NS, WAKE_SLICE_NS));
     }
 
-    /// A thread a third party starts from one that asked for the wake slice, which neither the
-    /// platform's start nor a lane's `keep_kernel_slice` sees, runs with the kernel's own slice
+    /// A thread a third party starts from one that asked for the wake slice, which the
+    /// platform's start does not see, runs with the kernel's own slice
     #[test]
     fn a_third_partys_thread_started_from_a_wake_path_thread_runs_with_the_kernels_slice() {
         let kernels = kernels_slice();
@@ -579,24 +551,6 @@ mod tests {
             .unwrap();
         assert_eq!(wake.sched_runtime, WAKE_SLICE_NS);
         assert_eq!(third.sched_runtime, kernels);
-    }
-
-    /// A slice other than the wake slice, as a host's policy may give the process, stays on a
-    /// thread off the guest's wake path
-    #[test]
-    fn a_slice_the_host_gave_stays_on_a_thread_off_the_wake_path() {
-        let host = 3 * WAKE_SLICE_NS;
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .spawn(move || {
-                let given = set_slice(host, 0).unwrap();
-                keep_kernel_slice();
-                tx.send((given, read_back())).unwrap();
-            })
-            .unwrap();
-        let (given, kept) = rx.recv_timeout(WAIT).unwrap();
-        assert_eq!(given, host);
-        assert_eq!(kept.sched_runtime, host);
     }
 
     /// A thread's class for the wake slice's line is its name without `reims-vgpu.` and without

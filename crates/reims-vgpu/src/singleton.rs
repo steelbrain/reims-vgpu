@@ -59,17 +59,14 @@ fn device_thread_started() {
     reims_vgpu_vulkan::os::ask_wake_slice();
 }
 
-/// [`spawn_driver`] for a thread off the guest's wake path, whose work is long or whose start may
-/// come from a thread on that path: it runs with the kernel's own CPU slice, not a shorter one it
-/// inherited (`reims_vgpu_vulkan::os::keep_kernel_slice`), and keeps its whole name for the pacing
-/// line (`reims_vgpu_vulkan::pacing`).
+/// [`spawn_driver`] for a thread off the guest's wake path, which asks for no CPU slice of its own:
+/// it keeps its whole name for the pacing line (`reims_vgpu_vulkan::pacing`).
 pub(crate) fn spawn_off_wake_path<T: Send + 'static>(
     name: impl Into<String>,
     body: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<T>> {
     spawn_driver(name, move || {
         reims_vgpu_vulkan::pacing::name_this_thread();
-        reims_vgpu_vulkan::os::keep_kernel_slice();
         body()
     })
 }

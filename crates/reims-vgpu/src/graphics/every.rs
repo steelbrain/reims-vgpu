@@ -29,8 +29,6 @@ pub(crate) fn every<P: Platform>(
         .name(name.into())
         .spawn(move || {
             reims_vgpu_vulkan::pacing::name_this_thread();
-            // Off the guest's wake path, maybe started from a thread on it.
-            reims_vgpu_vulkan::os::keep_kernel_slice();
             let clock = platform.clock();
             let mut since = clock.now_mono();
             loop {

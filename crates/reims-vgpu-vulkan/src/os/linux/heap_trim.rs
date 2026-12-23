@@ -116,12 +116,12 @@ pub fn make_ended(took: Duration) {
 
 /// Starts the trim thread, with `stack` bytes of stack, where `started` says it does not run;
 /// whether it runs. The process goes on without it where the system refuses it (the module docs,
-/// "Where"). It drops the hints it inherited, as a display window's thread does.
+/// "Where"). It drops the floor it inherited, as a display window's thread does.
 fn start(started: &Mutex<bool>, stack: usize) -> bool {
     let mut started = started.lock();
     if !*started {
         let body = || {
-            super::hints::drop_inherited_hints();
+            super::hints::drop_inherited_floor();
             serve();
         };
         match try_spawn_thread(THREAD, stack, Box::new(body)) {
