@@ -25,10 +25,9 @@ static inline bool rgfx_same_name(const char *a, const char *b) {
 	return strncmp(a, b, n) == 0 && a[n] == '\0';
 }
 
-// Whether the oid named `oid` is kern.hv_vmm_present: its first letters are looked at first, for
-// each integer a process reads comes here.
+// Whether the oid named `oid` is kern.hv_vmm_present.
 static inline bool rgfx_is_vm_present(const char *oid) {
-	return oid != NULL && oid[0] == 'h' && oid[1] == 'v' && rgfx_same_name(oid, RGFX_VM_PRESENT);
+	return oid != NULL && rgfx_same_name(oid, RGFX_VM_PRESENT);
 }
 
 // Whether the process named `name`, cut at 16 characters, sees the VM: softwareupdated, which asks
@@ -39,4 +38,24 @@ static inline bool rgfx_sees_vm(const char *name) {
 	return name != NULL && (rgfx_same_name(name, "softwareupdated") ||
 	                        rgfx_same_name(name, "com.apple.Mobile") ||
 	                        rgfx_same_name(name, "osinstallersetup"));
+}
+
+// Whether a read of the integer oid `oid` is answered 1. `known` is kern.hv_vmm_present's oid once a
+// read of it has come here, which one does early in each boot, as many programs ask: from then on
+// every other oid is passed on after one comparison of pointers, and until then after one of names.
+// Only for kern.hv_vmm_present is `process_name` (void(char *name, size_t size)) called; where there
+// is no process it leaves the name empty, and an empty name doesn't see the VM.
+template <typename Oid, typename ProcessName>
+static inline bool rgfx_answers_vm(Oid *oid, Oid **known, ProcessName &&process_name) {
+	Oid *const vm = __atomic_load_n(known, __ATOMIC_ACQUIRE);
+	if (__builtin_expect(oid != vm, 1)) {
+		if (vm != NULL || oid == NULL || !rgfx_is_vm_present(oid->oid_name))
+			return false;
+		__atomic_store_n(known, oid, __ATOMIC_RELEASE);
+	} else if (oid == NULL) {
+		return false;
+	}
+	char name[kRgfxProcName] = {};
+	process_name(name, sizeof(name));
+	return rgfx_sees_vm(name);
 }

@@ -30,6 +30,30 @@ int main() {
 	                          "com.apple.Mobil", "appstored", "akd", "cloudd", "sysctl", "sandboxd"})
 		check(!rgfx_sees_vm(other), other);
 	check(!rgfx_sees_vm(nullptr), "no name");
+
+	// The oid is looked at before any process: no other oid's read asks who reads.
+	struct Oid {
+		const char *oid_name;
+	};
+	Oid vm = {"hv_vmm_present"}, count = {"hibernatecount"}, unnamed = {nullptr};
+	Oid *known = nullptr;
+	const char *reader = "softwareupdated";
+	int asked = 0;
+	const auto answers = [&](Oid *oid) {
+		return rgfx_answers_vm(oid, &known, [&](char *name, size_t size) {
+			asked++;
+			if (reader)
+				snprintf(name, size, "%s", reader);
+		});
+	};
+	check(!answers(&count) && !answers(&unnamed) && !answers(nullptr), "other oids before the first read");
+	check(asked == 0 && known == nullptr, "no process looked at for them");
+	check(answers(&vm) && asked == 1 && known == &vm, "the first read");
+	check(!answers(&count) && !answers(&unnamed) && !answers(nullptr) && asked == 1, "other oids after it");
+	reader = "launchd";
+	check(!answers(&vm) && asked == 2, "a process that does not see it");
+	reader = nullptr;
+	check(!answers(&vm) && asked == 3, "a read with no process");
 	if (gFailed == 0)
 		printf("vm_present_test: ok\n");
 	return gFailed != 0;

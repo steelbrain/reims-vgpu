@@ -2,8 +2,9 @@
 // to the processes that look for an update (rgfx_vm_present.h), and what it answered before to all
 // others.
 //
-// The image hides it by swapping two names in the kernel, so the name reads kern.hibernatecount's
-// integer, through sysctl_handle_int, as every plain integer of the tree is read. That function is
+// The image hides it by swapping two names in the kernel, so the name reads the count of
+// hibernations, 0 in a VM, through sysctl_handle_int, as every plain integer of the tree is read;
+// kern.hibernatecount reads whether there is a VM, by another function. sysctl_handle_int is
 // routed, in a request of its own that leaves the client's published state as it was
 // (rgfx_route_keeping_state), as the free-page order's is: a refusal leaves only updates off. Where
 // the image doesn't hide the VM, the name's own handler answers 1 to all, and nothing comes here.
@@ -25,16 +26,16 @@ using t_handle_int = int (*)(struct sysctl_oid *, void *, int, struct sysctl_req
 
 // Graft writes the original as a void * (Graft.h), converted where it is called.
 void *gOrgHandleInt;
+// kern.hv_vmm_present's oid, once a read of it has come (rgfx_answers_vm).
+struct sysctl_oid *gVmPresent;
 
 int handleInt(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
-	if (oidp && rgfx_is_vm_present(oidp->oid_name)) {
-		char name[kRgfxProcName] = {};
-		proc_selfname(name, sizeof(name));
-		if (rgfx_sees_vm(name)) {
-			const int present = 1;
-			return SYSCTL_OUT(req, &present, sizeof(present));
-		}
+	if (rgfx_answers_vm(oidp, &gVmPresent, [](char *name, size_t size) {
+		    proc_selfname(name, static_cast<int>(size));
+	    })) {
+		const int present = 1;
+		return SYSCTL_OUT(req, &present, sizeof(present));
 	}
 	return reinterpret_cast<t_handle_int>(gOrgHandleInt)(oidp, arg1, arg2, req);
 }
