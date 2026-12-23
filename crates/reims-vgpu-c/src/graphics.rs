@@ -702,7 +702,7 @@ unsafe fn create(
             // The host knows of no device to release, and may exit on the refusal: no GPU device
             // of the platform's stays live for the driver's exit handlers.
             let _ = GraphicsDevice::<Plat>::let_go_of_gpu(reims_vgpu::LET_GO_BOUND);
-            refuse(status(e))
+            status(e)
         }
     }
 }

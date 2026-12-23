@@ -449,9 +449,11 @@ typedef void (*RvgCursorMoveFn)(void *ctx, uint32_t display);
 // STATUS, or a DOORBELL_PAGE_BIND write that binds the page to another context) or
 // rvg_graphics_device_reset, where it must not wait for a lock the host holds around that call;
 // and, to route the queues it makes again, the host's own inside
-// rvg_graphics_device_snapshot_load. The library holds no lock around it that a function of this
-// header waits for, and it may call nothing of the library's. Without it every doorbell write
-// comes through rvg_graphics_device_mmio_write_taking or rvg_graphics_device_doorbell_write.
+// rvg_graphics_device_snapshot_load. Several threads may call it at once. A queue's route is
+// dropped before its destroy or its process's close is answered. The library holds no lock around
+// it that a function of this header waits for, and it may call nothing of the library's. Without
+// it every doorbell write comes through rvg_graphics_device_mmio_write_taking or
+// rvg_graphics_device_doorbell_write.
 typedef bool (*RvgGraphicsRouteDoorbellFn)(void *ctx,
                                            uint64_t route,
                                            uint32_t page,
@@ -965,7 +967,8 @@ const char *rvg_status_message(RvgStatus status);
 // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
 // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Refusals:
 // RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros, an identity that
-// is neither all zeros nor a static random address). Calls back: never.
+// is neither all zeros nor a static random address). Waits for the connect to the arbiter's
+// socket: at once, or as long as the arbiter's listen queue is full. Calls back: never.
 //
 // # Safety
 // `config` is NULL or a live config; `device` is NULL or writable.
@@ -1036,7 +1039,9 @@ void rvg_bluetooth_device_write_counts(RvgBluetoothDevice *device);
 // each display where the config gives them. Refusals: RVG_ERR_INVALID_ARGUMENT,
 // RVG_ERR_HOST_RESOURCES (the host refused the region's memory, a pipe or a thread, or has no GPU
 // device the library can use: none, or one its driver refused; or the GPU refused the pool's host
-// memory, `pool_host_memory`). Calls back: never.
+// memory, `pool_host_memory`). A refusal lets go of the GPU device it opened, as the release of
+// the process's last graphics device does and with its wait, since the host's next step may be its
+// exit. Calls back: never.
 //
 // # Safety
 // `config` is NULL or a live config; `device` is NULL or writable.
@@ -1218,7 +1223,7 @@ uint32_t rvg_graphics_device_mmio_read(RvgGraphicsDevice *device, uint64_t offse
 // takes it. What the guest sees is the same either way but for when the event comes. On any
 // thread, the vCPU's included. Calls back: raise_interrupt, as above; and on the calling thread
 // route_doorbell, dropping the routes of the queues a STATUS write of 0 ends, and those on a
-// doorbell page a DOORBELL_PAGE_BIND write binds to another context (docs/api.md section 5).
+// doorbell page a DOORBELL_PAGE_BIND write binds to another context.
 //
 // # Safety
 // `device` is a live graphics device handle.
@@ -1287,9 +1292,8 @@ RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, void *even
 // Called inside raise_interrupt, it is the one reset that waits for none of that work,
 // which may then write the guest's memory after it returns: the raise's thread may hold those
 // locks, and the work it raises for began before the reset and ends only once this returns. QEMU's
-// raise_interrupt never resets the device. Calls back: route_doorbell, on
-// the calling thread, dropping the routes of the queues it ends (docs/api.md section 5); no other
-// callback.
+// raise_interrupt never resets the device. Calls back: route_doorbell, on the calling thread,
+// dropping the routes of the queues it ends; no other callback.
 //
 // # Safety
 // `device` is a live graphics device handle.
