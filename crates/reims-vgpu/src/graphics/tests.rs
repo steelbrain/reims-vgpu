@@ -10510,7 +10510,8 @@ fn a_pause_for_the_host_s_full_disk_is_said_in_the_log() {
         log::LevelFilter::Info,
         Box::new(move |level, _, message| {
             if message.contains("room on the host's disk") {
-                seen.lock().push((level, message.starts_with("the VM is paused: ")));
+                seen.lock()
+                    .push((level, message.starts_with("the VM is paused: ")));
             }
         }),
     ));
