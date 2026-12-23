@@ -14,6 +14,7 @@ use crate::os::FileExt;
 use crate::paths;
 use crate::reims_util::size;
 use anyhow::{Context, Result};
+use reims_restore::sys::{APART, UNSUPPORTED, clone, create};
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -23,14 +24,14 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-use unix::{APART, UNSUPPORTED, clone, create, data_ranges, file_system};
+use unix::{data_ranges, file_system};
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows::{APART, UNSUPPORTED, clone, create, data_ranges, file_system};
+use windows::{data_ranges, file_system};
 #[cfg(windows)]
-pub use windows::{open_to_punch, plain_beside_holes, punch};
+pub use reims_restore::sys::{open_to_punch, plain_beside_holes, punch};
 
 /// A full copy of more data than this says so first, and then how far it is: at an NVMe drive's
 /// 2 GB/s, a gigabyte takes half a second. An OpenCore image or OVMF, a few megabytes, copies
@@ -144,7 +145,7 @@ fn copy_with(
 }
 
 /// What a long full copy to `dst`, `len` bytes long, says where its file system keeps no sparse
-/// files ([`sparse_or_plain`]): the copy takes its whole length there.
+/// files ([`create`]): the copy takes its whole length there.
 fn no_holes(dst: &Path, len: u64) -> String {
     let dir = dst.parent().unwrap_or(dst);
     let fs = file_system(dir).unwrap_or_else(|| "its file system".into());
@@ -153,28 +154,6 @@ fn no_holes(dst: &Path, len: u64) -> String {
         paths::tilde(dir),
         size(len)
     )
-}
-
-/// Whether a new file asked to be sparse is, from the ask's answer, `asked`: yes where it took.
-/// Where it was refused, no where `keeps` says the file's volume keeps no sparse files, whose
-/// files are plain, as Windows' exFAT and FAT32 are: the copy goes on with a plain file, which
-/// takes its whole length. The refusal otherwise, and where `keeps` can't tell. Decided by the
-/// answers alone, never by the file system's name.
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(dead_code, reason = "only Windows asks for a sparse file")
-)]
-fn sparse_or_plain(
-    asked: io::Result<()>,
-    keeps: impl FnOnce() -> io::Result<bool>,
-) -> io::Result<bool> {
-    match asked {
-        Ok(()) => Ok(true),
-        Err(e) => match keeps() {
-            Ok(false) => Ok(false),
-            _ => Err(e),
-        },
-    }
 }
 
 /// The file name of `p`, for what a copy says.
@@ -449,7 +428,7 @@ mod tests {
         let f = File::create(p).unwrap();
         // As QEMU's own images and reims-ctl's copies are there.
         #[cfg(windows)]
-        windows::set_sparse(&f).unwrap();
+        reims_restore::sys::set_sparse(&f).unwrap();
         let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 + 1) as u8).collect();
         f.write_all_at(&data, 0).unwrap();
         f.write_all_at(&[0u8; 65536], data.len() as u64).unwrap();
@@ -457,26 +436,6 @@ mod tests {
         f.set_len(len).unwrap();
         crate::os::set_mode(p, 0o640).unwrap();
         std::fs::read(p).unwrap()
-    }
-
-    /// A sparse file asked for is one where the ask took, whatever the volume says, which is
-    /// not asked. A refused ask goes on with a plain file where the volume keeps no sparse files,
-    /// as exFAT and FAT32 refuse FSCTL_SET_SPARSE, whatever the refusal's error; on a volume that
-    /// keeps them, or one that can't tell, the refusal is the copy's failure, with its own error.
-    #[test]
-    fn a_volume_keeping_no_sparse_files_takes_a_plain_file() {
-        // ERROR_INVALID_FUNCTION and ERROR_INVALID_PARAMETER on Windows; any two errors here.
-        let refusals = [1, 87];
-        let unasked = || -> io::Result<bool> { panic!("the volume is asked only after a refusal") };
-        assert!(sparse_or_plain(Ok(()), unasked).unwrap());
-        for code in refusals {
-            let refused = || Err(io::Error::from_raw_os_error(code));
-            assert!(!sparse_or_plain(refused(), || Ok(false)).unwrap(), "{code}");
-            let kept = sparse_or_plain(refused(), || Ok(true)).unwrap_err();
-            assert_eq!(kept.raw_os_error(), Some(code));
-            let untold = sparse_or_plain(refused(), || Err(io::Error::other("no flags")));
-            assert_eq!(untold.unwrap_err().raw_os_error(), Some(code));
-        }
     }
 
     /// A long full copy to a file system that keeps no sparse files says so once, after it says

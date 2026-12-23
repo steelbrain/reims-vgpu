@@ -1,15 +1,22 @@
 //! [`super`] on macOS and Linux.
 
 use anyhow::{Context, Result};
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
+use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 /// The space free to this user on the file system `dir`, which exists, is on.
 pub fn free_space(dir: &Path) -> Result<u64> {
-    let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())?;
+    let c = c_path(dir)?;
     // SAFETY: statvfs fills the struct it is given, from a NUL-terminated path.
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
-        return Err(std::io::Error::last_os_error())
+        return Err(io::Error::last_os_error())
             .with_context(|| format!("statvfs {}", dir.display()));
     }
     #[allow(clippy::useless_conversion)]
@@ -18,6 +25,55 @@ pub fn free_space(dir: &Path) -> Result<u64> {
 
 /// Nothing: a file here leaves the ranges of it never written unallocated, as holes, wherever
 /// its file system keeps them, with no flag to set first (NTFS needs one, `windows.rs`).
-pub fn set_sparse(_file: &std::fs::File) -> std::io::Result<()> {
+pub fn set_sparse(_file: &File) -> io::Result<()> {
     Ok(())
+}
+
+/// The errors of a refused reflink between two file systems.
+pub const APART: &[i32] = &[libc::EXDEV];
+
+/// The errors of a refused reflink on a file system that makes none.
+pub const UNSUPPORTED: &[i32] = &[libc::EOPNOTSUPP, libc::ENOTSUP, libc::ENOTTY, libc::ENOSYS];
+
+/// `dst`, made empty, with the permissions of `from`, as `cp` makes its copy, and true: nothing
+/// is asked of the file system for holes, and one that keeps them leaves the blocks a full copy
+/// does not write as holes.
+pub fn create(from: &File, dst: &Path) -> io::Result<(File, bool)> {
+    let f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(from.metadata()?.mode() & 0o7777)
+        .open(dst)?;
+    Ok((f, true))
+}
+
+/// Makes `dst` a reflink of `src`, or returns the file system's refusal.
+#[cfg(target_os = "linux")]
+pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
+    let from = File::open(src)?;
+    let (to, _) = create(&from, dst)?;
+    // SAFETY: FICLONE takes the source's descriptor; both are open for the call.
+    if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Makes `dst` a clone of `src`, or returns the file system's refusal.
+#[cfg(target_os = "macos")]
+pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
+    let (s, d) = (c_path(src)?, c_path(dst)?);
+    // SAFETY: both are NUL-terminated paths, alive for the call.
+    if unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// `p` as the C calls take it.
+fn c_path(p: &Path) -> io::Result<CString> {
+    CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other)
 }

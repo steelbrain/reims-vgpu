@@ -632,42 +632,18 @@ impl Files {
     }
 }
 
-/// Makes `to` a clone of `from` that shares its blocks, where the file system makes one: APFS
-/// (`clonefile`), btrfs or XFS (`FICLONE`). Returns false, leaving no `to`, where it doesn't.
+/// Makes `to`, a file that does not exist yet, a clone of `from` that shares its blocks
+/// ([`crate::sys::clone`]), where the file system makes one. Returns false, leaving no `to`, where
+/// it doesn't, and on Windows, where none is tried.
 fn clone_file(from: &Path, to: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        let (Ok(f), Ok(t)) = (
-            std::ffi::CString::new(from.as_os_str().as_encoded_bytes()),
-            std::ffi::CString::new(to.as_os_str().as_encoded_bytes()),
-        ) else {
-            return false;
-        };
-        // SAFETY: both are NUL-terminated paths that live across the call.
-        unsafe { libc::clonefile(f.as_ptr(), t.as_ptr(), 0) == 0 }
+    if cfg!(windows) {
+        return false;
     }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd as _;
-        let Ok(f) = File::open(from) else {
-            return false;
-        };
-        let Ok(t) = File::create(to) else {
-            return false;
-        };
-        // SAFETY: FICLONE takes the source's descriptor; both stay open across the call.
-        if unsafe { libc::ioctl(t.as_raw_fd(), libc::FICLONE, f.as_raw_fd()) } == 0 {
-            return true;
-        }
-        drop(t);
+    let cloned = crate::sys::clone(from, to).is_ok();
+    if !cloned {
         let _ = std::fs::remove_file(to);
-        false
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (from, to);
-        false
-    }
+    cloned
 }
 
 /// Copies `len` bytes of `from` at `at` into a new file `to` at `to_at`, writing only the 4 KiB
