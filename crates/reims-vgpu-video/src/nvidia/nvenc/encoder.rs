@@ -56,96 +56,47 @@ use std::sync::Arc;
 
 use super::ffi::{self, GUID, Zeroed};
 use super::{Buffer, PicturePlan, Session, Submission};
-use crate::codec::encode::FrameType;
 use crate::codec::encode::gop::CodingOrder;
+use crate::codec::encode::{Codec, FrameRate, FrameType, Profile, RateControl};
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
 use crate::nvidia::external::ImportedBuffer;
 
-/// A profile NVENC is asked to encode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum EncodeProfile {
-    /// H.264 Baseline: CAVLC, no B slices.
-    H264Baseline,
-    /// H.264 Main.
-    H264Main,
-    /// H.264 High.
-    H264High,
-    /// HEVC Main: 8-bit 4:2:0.
-    HevcMain,
-    /// HEVC Main 10: 10-bit 4:2:0.
-    HevcMain10,
-}
-
-impl EncodeProfile {
-    fn codec_guid(self) -> GUID {
-        match self {
-            Self::H264Baseline | Self::H264Main | Self::H264High => ffi::NV_ENC_CODEC_H264_GUID,
-            Self::HevcMain | Self::HevcMain10 => ffi::NV_ENC_CODEC_HEVC_GUID,
-        }
-    }
-
-    fn profile_guid(self) -> GUID {
-        match self {
-            Self::H264Baseline => ffi::NV_ENC_H264_PROFILE_BASELINE_GUID,
-            Self::H264Main => ffi::NV_ENC_H264_PROFILE_MAIN_GUID,
-            Self::H264High => ffi::NV_ENC_H264_PROFILE_HIGH_GUID,
-            Self::HevcMain => ffi::NV_ENC_HEVC_PROFILE_MAIN_GUID,
-            Self::HevcMain10 => ffi::NV_ENC_HEVC_PROFILE_MAIN10_GUID,
-        }
-    }
-
-    /// Whether this is an HEVC profile.
-    pub fn is_hevc(self) -> bool {
-        matches!(self, Self::HevcMain | Self::HevcMain10)
-    }
-
-    /// Bits a sample, which the input frames have too.
-    pub fn bit_depth(self) -> u32 {
-        if self == Self::HevcMain10 { 10 } else { 8 }
-    }
-
-    /// Whether the profile has B slices.
-    pub fn has_b_slices(self) -> bool {
-        !matches!(self, Self::H264Baseline)
-    }
-
-    fn buffer_format(self) -> ffi::NV_ENC_BUFFER_FORMAT {
-        if self.bit_depth() > 8 {
-            ffi::NV_ENC_BUFFER_FORMAT_YUV420_10BIT
-        } else {
-            ffi::NV_ENC_BUFFER_FORMAT_NV12
-        }
+/// NVENC's GUID of `codec`.
+fn codec_guid(codec: Codec) -> GUID {
+    match codec {
+        Codec::H264 => ffi::NV_ENC_CODEC_H264_GUID,
+        Codec::Hevc => ffi::NV_ENC_CODEC_HEVC_GUID,
     }
 }
 
-/// How NVENC controls the bitrate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EncodeRateControl {
-    /// A fixed quantiser for each picture type.
-    ConstantQp {
-        /// I pictures.
-        intra: u32,
-        /// P pictures.
-        predicted: u32,
-        /// B pictures.
-        bidirectional: u32,
-    },
-    /// A constant bitrate.
-    ConstantBitRate {
-        /// Bits a second.
-        bits_per_second: u32,
-    },
-    /// A variable bitrate around an average, under a peak, aiming at a
-    /// quality where one is given (NVENC's target quality, 1 to 51).
-    VariableBitRate {
-        /// Bits a second on average.
-        average_bits_per_second: u32,
-        /// Bits a second at most.
-        peak_bits_per_second: u32,
-        /// The target quality, if any.
-        target_quality: Option<u8>,
-    },
+/// NVENC's GUID of `profile`; none of HEVC Main 4:2:2 10, which this module
+/// does not ask it to encode.
+fn profile_guid(profile: Profile) -> Option<GUID> {
+    Some(match profile {
+        Profile::H264ConstrainedBaseline => ffi::NV_ENC_H264_PROFILE_BASELINE_GUID,
+        Profile::H264Main => ffi::NV_ENC_H264_PROFILE_MAIN_GUID,
+        Profile::H264High => ffi::NV_ENC_H264_PROFILE_HIGH_GUID,
+        Profile::HevcMain => ffi::NV_ENC_HEVC_PROFILE_MAIN_GUID,
+        Profile::HevcMain10 => ffi::NV_ENC_HEVC_PROFILE_MAIN10_GUID,
+        Profile::HevcMain42210 => return None,
+    })
+}
+
+/// Whether NVENC codes B pictures of `profile`: of HEVC's too, whose slices
+/// the VA-API backend's encoder codes without them
+/// ([`Profile::has_b_slices`]).
+fn has_b_pictures(profile: Profile) -> bool {
+    profile != Profile::H264ConstrainedBaseline
+}
+
+/// The format of an input frame of `profile`.
+fn buffer_format(profile: Profile) -> ffi::NV_ENC_BUFFER_FORMAT {
+    if profile.bit_depth() > 8 {
+        ffi::NV_ENC_BUFFER_FORMAT_YUV420_10BIT
+    } else {
+        ffi::NV_ENC_BUFFER_FORMAT_NV12
+    }
 }
 
 /// NVENC's preset tuning.
@@ -161,15 +112,15 @@ pub enum Tuning {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodeParams {
     /// The profile, and so the codec and bit depth.
-    pub profile: EncodeProfile,
+    pub profile: Profile,
     /// The picture's width.
     pub width: u32,
     /// The picture's height.
     pub height: u32,
-    /// Frames a second: numerator and denominator.
-    pub frame_rate: (u32, u32),
-    /// The rate control.
-    pub rate_control: EncodeRateControl,
+    /// Frames a second.
+    pub frame_rate: FrameRate,
+    /// The rate control: a QVBR is NVENC's VBR at its target quality.
+    pub rate_control: RateControl,
     /// How long the VBV buffer holds at the peak rate, in milliseconds.
     pub buffer_milliseconds: u32,
     /// The frames from one IDR picture to the next; none for NVENC never
@@ -435,7 +386,7 @@ impl NvencEncoder {
     /// H.264 in display order with explicit reference decisions. An enhancement
     /// picture uses the last reference and does not enter the reference chain.
     pub fn new_interactive(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
-        if params.profile.is_hevc() || params.b_frames != 0 || params.coding_order {
+        if params.profile.codec() == Codec::Hevc || params.b_frames != 0 || params.coding_order {
             return Err(Error::Unsupported(
                 "interactive H.264 requires display order".into(),
             ));
@@ -469,18 +420,19 @@ impl NvencEncoder {
         interactive: bool,
     ) -> Result<Self, Error> {
         let mut session = Session::open(gpu)?;
-        let codec = params.profile.codec_guid();
-        check_params(&session, params, codec)?;
+        let codec = codec_guid(params.profile.codec());
+        let profile = check_params(&session, params, codec)?;
         let preset = preset_guid(params.preset)?;
         let tuning = match params.tuning {
             Tuning::HighQuality => ffi::NV_ENC_TUNING_INFO_HIGH_QUALITY,
             Tuning::LowLatency => ffi::NV_ENC_TUNING_INFO_LOW_LATENCY,
         };
         let mut config = session.preset_config(codec, preset, tuning)?.presetCfg;
+        config.profileGUID = profile;
         // In coding order, B pictures one at a time where the profile and
         // NVENC have them (module doc), configured as NVENC's own would be.
         let bidirectional = params.coding_order
-            && params.profile.has_b_slices()
+            && has_b_pictures(params.profile)
             && session.capability(codec, ffi::caps::NUM_MAX_BFRAMES)? >= 1;
         configure(
             &mut config,
@@ -500,8 +452,8 @@ impl NvencEncoder {
             .unwrap_or((params.width, params.height));
         init.darWidth = dar_width;
         init.darHeight = dar_height;
-        init.frameRateNum = params.frame_rate.0.max(1);
-        init.frameRateDen = params.frame_rate.1.max(1);
+        init.frameRateNum = params.frame_rate.numerator.max(1);
+        init.frameRateDen = params.frame_rate.denominator.max(1);
         init.enableEncodeAsync = 0;
         init.enablePTD = u32::from(!params.coding_order && !interactive);
         init.maxEncodeWidth = params.width;
@@ -536,7 +488,7 @@ impl NvencEncoder {
                 input: encoder.session.create_input(
                     params.width,
                     params.height,
-                    params.profile.buffer_format(),
+                    buffer_format(params.profile),
                 )?,
                 output: encoder.session.create_bitstream()?,
             };
@@ -807,7 +759,7 @@ impl NvencEncoder {
             self.params.width,
             self.params.height,
             pitch,
-            self.params.profile.buffer_format(),
+            buffer_format(self.params.profile),
         )?;
         self.device_inputs.push(DeviceInput {
             import: Arc::clone(import),
@@ -831,7 +783,7 @@ impl NvencEncoder {
         self.keep_going();
         let frame_idx = self.submitted;
         let idr = force_idr || self.restart;
-        let hevc = self.params.profile.is_hevc();
+        let hevc = self.params.profile.codec() == Codec::Hevc;
         let planned = if let Some(plan) = &mut self.interactive {
             Some(plan.next(idr))
         } else {
@@ -961,8 +913,8 @@ impl NvencEncoder {
     /// ([`Self::renew`]).
     pub fn reconfigure(
         &mut self,
-        rate_control: EncodeRateControl,
-        frame_rate: (u32, u32),
+        rate_control: RateControl,
+        frame_rate: FrameRate,
     ) -> Result<(), Error> {
         let mut params = self.params.clone();
         params.rate_control = rate_control;
@@ -973,8 +925,8 @@ impl NvencEncoder {
         }
         self.session.reconfigure(|init, config| {
             set_rate_control(&mut config.rcParams, &params);
-            init.frameRateNum = frame_rate.0.max(1);
-            init.frameRateDen = frame_rate.1.max(1);
+            init.frameRateNum = frame_rate.numerator.max(1);
+            init.frameRateDen = frame_rate.denominator.max(1);
         })?;
         self.params = params;
         self.sequence_parameters = self
@@ -988,7 +940,7 @@ impl NvencEncoder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodeProfileSupport {
     /// The profile.
-    pub profile: EncodeProfile,
+    pub profile: Profile,
     /// The narrowest picture (`NV_ENC_CAPS_WIDTH_MIN`).
     pub min_width: u32,
     /// The shortest picture (`NV_ENC_CAPS_HEIGHT_MIN`).
@@ -1021,26 +973,29 @@ pub struct EncodeProfileSupport {
 /// The most reference frames `numRefL0` names (`NV_ENC_NUM_REF_FRAMES_7`).
 const MOST_REFERENCES: u32 = 7;
 
+/// NVENC's GUID of `profile` where it lists it among those it encodes of
+/// `codec`.
+fn listed(session: &Session, codec: GUID, profile: Profile) -> Result<Option<GUID>, Error> {
+    let listed = session.profile_guids(codec)?;
+    Ok(profile_guid(profile).filter(|guid| listed.contains(guid)))
+}
+
 /// The profiles NVENC on `gpu` encodes, as its session lists them: each
 /// codec's profile GUIDs, with 10 bits only where the codec's caps say so.
 pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error> {
-    const ALL: [EncodeProfile; 5] = [
-        EncodeProfile::H264Baseline,
-        EncodeProfile::H264Main,
-        EncodeProfile::H264High,
-        EncodeProfile::HevcMain,
-        EncodeProfile::HevcMain10,
+    const ALL: [Profile; 5] = [
+        Profile::H264ConstrainedBaseline,
+        Profile::H264Main,
+        Profile::H264High,
+        Profile::HevcMain,
+        Profile::HevcMain10,
     ];
     let session = Session::open(gpu)?;
     let codecs = session.codec_guids()?;
     let mut supported = Vec::new();
     for profile in ALL {
-        let codec = profile.codec_guid();
-        if !codecs.contains(&codec)
-            || !session
-                .profile_guids(codec)?
-                .contains(&profile.profile_guid())
-        {
+        let codec = codec_guid(profile.codec());
+        if !codecs.contains(&codec) || listed(&session, codec, profile)?.is_none() {
             continue;
         }
         let cap = |capability| -> Result<u32, Error> {
@@ -1057,7 +1012,7 @@ pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error
             min_height: cap(ffi::caps::HEIGHT_MIN)?,
             max_width: cap(ffi::caps::WIDTH_MAX)?,
             max_height: cap(ffi::caps::HEIGHT_MAX)?,
-            max_b_frames: if profile.has_b_slices() {
+            max_b_frames: if has_b_pictures(profile) {
                 cap(ffi::caps::NUM_MAX_BFRAMES)?
             } else {
                 0
@@ -1082,11 +1037,11 @@ pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error
 /// with why, where it does not.
 pub fn codes_in_place(
     gpu: Arc<Gpu>,
-    profile: EncodeProfile,
+    profile: Profile,
     width: u32,
     height: u32,
 ) -> Result<(), Error> {
-    let at_qp = |qp| EncodeRateControl::ConstantQp {
+    let at_qp = |qp| RateControl::ConstantQp {
         intra: qp,
         predicted: qp,
         bidirectional: qp,
@@ -1095,7 +1050,7 @@ pub fn codes_in_place(
         profile,
         width,
         height,
-        frame_rate: (30, 1),
+        frame_rate: FrameRate::new(30, 1),
         rate_control: at_qp(30),
         buffer_milliseconds: 1000,
         gop_length: None,
@@ -1179,23 +1134,14 @@ pub(crate) fn preset_guid(preset: u8) -> Result<GUID, Error> {
     })
 }
 
-/// Checks `params` against what the session says it encodes.
-fn check_params(session: &Session, params: &EncodeParams, codec: GUID) -> Result<(), Error> {
+/// Checks `params` against what the session says it encodes, and answers
+/// NVENC's GUID of the profile.
+fn check_params(session: &Session, params: &EncodeParams, codec: GUID) -> Result<GUID, Error> {
+    let refused = || Error::Unsupported(format!("NVENC does not encode {:?}", params.profile));
     if !session.codec_guids()?.contains(&codec) {
-        return Err(Error::Unsupported(format!(
-            "NVENC does not encode {:?}",
-            params.profile
-        )));
+        return Err(refused());
     }
-    if !session
-        .profile_guids(codec)?
-        .contains(&params.profile.profile_guid())
-    {
-        return Err(Error::Unsupported(format!(
-            "NVENC does not encode {:?}",
-            params.profile
-        )));
-    }
+    let profile = listed(session, codec, params.profile)?.ok_or_else(refused)?;
     let cap = |capability| session.capability(codec, capability);
     let (min_width, min_height) = (cap(ffi::caps::WIDTH_MIN)?, cap(ffi::caps::HEIGHT_MIN)?);
     let (max_width, max_height) = (cap(ffi::caps::WIDTH_MAX)?, cap(ffi::caps::HEIGHT_MAX)?);
@@ -1214,7 +1160,7 @@ fn check_params(session: &Session, params: &EncodeParams, codec: GUID) -> Result
         ));
     }
     let max_b_frames = u32::try_from(cap(ffi::caps::NUM_MAX_BFRAMES)?).unwrap_or(0);
-    if params.b_frames > max_b_frames || (params.b_frames > 0 && !params.profile.has_b_slices()) {
+    if params.b_frames > max_b_frames || (params.b_frames > 0 && !has_b_pictures(params.profile)) {
         return Err(Error::Unsupported(format!(
             "NVENC encodes at most {max_b_frames} B pictures in a row for {:?}",
             params.profile
@@ -1223,46 +1169,46 @@ fn check_params(session: &Session, params: &EncodeParams, codec: GUID) -> Result
     if params.cabac == Some(true) && cap(ffi::caps::SUPPORT_CABAC)? == 0 {
         return Err(Error::Unsupported("NVENC has no CABAC".to_owned()));
     }
-    Ok(())
+    Ok(profile)
 }
 
 /// Sets the rate control `params` ask for in `rc`, keeping the preset's
-/// other choices.
+/// other choices: QPs to 51, rates of at least one bit a second, and a peak
+/// no lower than the average.
 fn set_rate_control(rc: &mut ffi::NV_ENC_RC_PARAMS, params: &EncodeParams) {
     rc.version = ffi::NV_ENC_RC_PARAMS_VER;
-    match params.rate_control {
-        EncodeRateControl::ConstantQp {
+    let qp = |qp: u8| u32::from(qp.min(51));
+    let rates = |average: u32, peak: u32| (average.max(1), peak.max(average).max(1));
+    let (mode, (average, peak), quality) = match params.rate_control {
+        RateControl::ConstantQp {
             intra,
             predicted,
             bidirectional,
         } => {
-            rc.rateControlMode = ffi::NV_ENC_PARAMS_RC_CONSTQP;
             rc.constQP = ffi::NV_ENC_QP {
-                qpInterP: predicted,
-                qpInterB: bidirectional,
-                qpIntra: intra,
+                qpInterP: qp(predicted),
+                qpInterB: qp(bidirectional),
+                qpIntra: qp(intra),
             };
-            rc.averageBitRate = 0;
-            rc.maxBitRate = 0;
-            rc.targetQuality = 0;
+            (ffi::NV_ENC_PARAMS_RC_CONSTQP, (0, 0), 0)
         }
-        EncodeRateControl::ConstantBitRate { bits_per_second } => {
-            rc.rateControlMode = ffi::NV_ENC_PARAMS_RC_CBR;
-            rc.averageBitRate = bits_per_second;
-            rc.maxBitRate = bits_per_second;
-            rc.targetQuality = 0;
-        }
-        EncodeRateControl::VariableBitRate {
-            average_bits_per_second,
-            peak_bits_per_second,
-            target_quality,
-        } => {
-            rc.rateControlMode = ffi::NV_ENC_PARAMS_RC_VBR;
-            rc.averageBitRate = average_bits_per_second;
-            rc.maxBitRate = peak_bits_per_second.max(average_bits_per_second);
-            rc.targetQuality = target_quality.unwrap_or(0);
-        }
-    }
+        RateControl::ConstantBitRate {
+            bits_per_second: rate,
+        } => (ffi::NV_ENC_PARAMS_RC_CBR, rates(rate, rate), 0),
+        RateControl::VariableBitRate {
+            average_bits_per_second: average,
+            peak_bits_per_second: peak,
+        } => (ffi::NV_ENC_PARAMS_RC_VBR, rates(average, peak), 0),
+        RateControl::QualityVariableBitRate {
+            average_bits_per_second: average,
+            peak_bits_per_second: peak,
+            quality,
+        } => (ffi::NV_ENC_PARAMS_RC_VBR, rates(average, peak), quality),
+    };
+    rc.rateControlMode = mode;
+    rc.averageBitRate = average;
+    rc.maxBitRate = peak;
+    rc.targetQuality = quality;
     // The VBV buffer holds as long at the peak as the session asks, a
     // second unless a hard limit needs less, and starts three quarters
     // full, as the VA-API crate sizes its HRD buffer, for the same
@@ -1280,10 +1226,10 @@ fn set_rate_control(rc: &mut ffi::NV_ENC_RC_PARAMS, params: &EncodeParams) {
     rc.vbvInitialDelay = buffer / 4 * 3;
 }
 
-/// Makes `config`, a preset's, encode what `params` ask for.
+/// Makes `config`, a preset's of the profile, encode what else `params` ask
+/// for.
 pub(crate) fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams) {
     config.version = ffi::NV_ENC_CONFIG_VER;
-    config.profileGUID = params.profile.profile_guid();
     // B pictures need a finite GOP (the header: with an infinite GOP
     // "frameIntervalP should be set to 1"). Ours, with none asked for: a
     // GOP longer than any session runs, so that NVENC places no IDR
@@ -1323,7 +1269,7 @@ pub(crate) fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams) 
     } else {
         ffi::NV_ENC_BIT_DEPTH_8
     };
-    if params.profile.is_hevc() {
+    if params.profile.codec() == Codec::Hevc {
         // SAFETY: the union's HEVC member, for an HEVC session; every bit
         // pattern of its integers is valid.
         let hevc = unsafe { &mut config.encodeCodecConfig.hevcConfig };
@@ -1347,10 +1293,9 @@ pub(crate) fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams) 
         h264.useBFramesAsRef = ffi::NV_ENC_BFRAME_REF_MODE_DISABLED;
         h264.outputBitDepth = depth;
         h264.inputBitDepth = depth;
-        let cabac = params
-            .cabac
-            .unwrap_or(params.profile != EncodeProfile::H264Baseline);
-        h264.entropyCodingMode = if cabac && params.profile != EncodeProfile::H264Baseline {
+        h264.entropyCodingMode = if params.cabac.unwrap_or(true)
+            && params.profile != Profile::H264ConstrainedBaseline
+        {
             ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CABAC
         } else {
             ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC
@@ -1384,13 +1329,13 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn params(profile: EncodeProfile) -> EncodeParams {
+    pub(crate) fn params(profile: Profile) -> EncodeParams {
         EncodeParams {
             profile,
             width: 640,
             height: 360,
-            frame_rate: (30, 1),
-            rate_control: EncodeRateControl::ConstantBitRate {
+            frame_rate: FrameRate::new(30, 1),
+            rate_control: RateControl::ConstantBitRate {
                 bits_per_second: 2_000_000,
             },
             buffer_milliseconds: 1000,
@@ -1410,9 +1355,8 @@ pub(crate) mod tests {
     #[test]
     fn a_config_asks_for_what_the_params_say() {
         let mut config = ffi::NV_ENC_CONFIG::zeroed();
-        configure(&mut config, &params(EncodeProfile::H264High));
+        configure(&mut config, &params(Profile::H264High));
         assert_eq!(config.version, ffi::NV_ENC_CONFIG_VER);
-        assert_eq!(config.profileGUID, ffi::NV_ENC_H264_PROFILE_HIGH_GUID);
         assert_eq!((config.gopLength, config.frameIntervalP), (30, 3));
         assert_eq!(config.rcParams.rateControlMode, ffi::NV_ENC_PARAMS_RC_CBR);
         assert_eq!(config.rcParams.averageBitRate, 2_000_000);
@@ -1431,7 +1375,7 @@ pub(crate) mod tests {
     #[test]
     fn baseline_is_cavlc_and_hevc_main_10_is_ten_bits() {
         let mut config = ffi::NV_ENC_CONFIG::zeroed();
-        let mut baseline = params(EncodeProfile::H264Baseline);
+        let mut baseline = params(Profile::H264ConstrainedBaseline);
         baseline.cabac = Some(true);
         configure(&mut config, &baseline);
         // SAFETY: an H.264 config was made.
@@ -1441,11 +1385,69 @@ pub(crate) mod tests {
             ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC
         );
         let mut config = ffi::NV_ENC_CONFIG::zeroed();
-        configure(&mut config, &params(EncodeProfile::HevcMain10));
+        configure(&mut config, &params(Profile::HevcMain10));
         // SAFETY: an HEVC config was made.
         let hevc = unsafe { config.encodeCodecConfig.hevcConfig };
         assert_eq!(hevc.outputBitDepth, ffi::NV_ENC_BIT_DEPTH_10);
         assert_eq!(hevc.flags & ffi::bits::hevc::chromaFormatIDC.mask(), 1 << 9);
+    }
+
+    /// NVENC's rate control of each of the encoders': QPs held to 51, a rate
+    /// of at least one bit a second, a peak no lower than the average, and a
+    /// QVBR as a VBR at its target quality.
+    #[test]
+    fn rate_controls_are_held_to_what_nvenc_takes() {
+        let made = |rate_control| {
+            let mut config = ffi::NV_ENC_CONFIG::zeroed();
+            let params = EncodeParams {
+                rate_control,
+                ..params(Profile::H264Main)
+            };
+            set_rate_control(&mut config.rcParams, &params);
+            config.rcParams
+        };
+        let rc = made(RateControl::ConstantQp {
+            intra: 20,
+            predicted: 52,
+            bidirectional: 60,
+        });
+        assert_eq!(rc.rateControlMode, ffi::NV_ENC_PARAMS_RC_CONSTQP);
+        let qp = rc.constQP;
+        assert_eq!((qp.qpIntra, qp.qpInterP, qp.qpInterB), (20, 51, 51));
+        assert_eq!((rc.averageBitRate, rc.maxBitRate), (0, 0));
+        let (cbr, vbr) = (ffi::NV_ENC_PARAMS_RC_CBR, ffi::NV_ENC_PARAMS_RC_VBR);
+        for (rate, mode, rates, quality) in [
+            (
+                RateControl::ConstantBitRate { bits_per_second: 0 },
+                cbr,
+                (1, 1),
+                0,
+            ),
+            (
+                RateControl::VariableBitRate {
+                    average_bits_per_second: 4_000_000,
+                    peak_bits_per_second: 3_000_000,
+                },
+                vbr,
+                (4_000_000, 4_000_000),
+                0,
+            ),
+            (
+                RateControl::QualityVariableBitRate {
+                    average_bits_per_second: 4_000_000,
+                    peak_bits_per_second: 6_000_000,
+                    quality: 23,
+                },
+                vbr,
+                (4_000_000, 6_000_000),
+                23,
+            ),
+        ] {
+            let rc = made(rate);
+            assert_eq!(rc.rateControlMode, mode, "{rate:?}");
+            assert_eq!((rc.averageBitRate, rc.maxBitRate), rates, "{rate:?}");
+            assert_eq!(rc.targetQuality, quality, "{rate:?}");
+        }
     }
 
     /// A frame of `params`' size and depth: noise that moves with `n`.
@@ -1553,17 +1555,17 @@ pub(crate) mod tests {
         let gpu = Arc::new(crate::nvidia::cuda::Gpu::open(
             &crate::nvidia::cuda::GpuSelector::First,
         )?);
-        let rate = |qp| EncodeRateControl::ConstantQp {
+        let rate = |qp| RateControl::ConstantQp {
             intra: qp,
             predicted: qp,
             bidirectional: qp,
         };
         for (profile, cabac) in [
-            (EncodeProfile::H264Baseline, false),
-            (EncodeProfile::H264Main, false),
-            (EncodeProfile::H264Main, true),
-            (EncodeProfile::H264High, false),
-            (EncodeProfile::H264High, true),
+            (Profile::H264ConstrainedBaseline, false),
+            (Profile::H264Main, false),
+            (Profile::H264Main, true),
+            (Profile::H264High, false),
+            (Profile::H264High, true),
         ] {
             let params = EncodeParams {
                 b_frames: 0,
@@ -1678,11 +1680,11 @@ pub(crate) mod tests {
         reordered.push(15);
         let in_order: Vec<u64> = (0..16).collect();
         for (profile, places) in [
-            (EncodeProfile::H264High, &reordered),
-            (EncodeProfile::HevcMain, &reordered),
-            (EncodeProfile::H264Baseline, &in_order),
-            (EncodeProfile::H264High, &in_order),
-            (EncodeProfile::HevcMain, &in_order),
+            (Profile::H264High, &reordered),
+            (Profile::HevcMain, &reordered),
+            (Profile::H264ConstrainedBaseline, &in_order),
+            (Profile::H264High, &in_order),
+            (Profile::HevcMain, &in_order),
         ] {
             let what = format!("{profile:?} places {places:?}");
             let params = EncodeParams {
@@ -1692,7 +1694,7 @@ pub(crate) mod tests {
                 cabac: None,
                 ..params(profile)
             };
-            let hevc = profile.is_hevc();
+            let hevc = profile.codec() == Codec::Hevc;
             let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
             let mut sets = (Vec::new(), Vec::new());
             for (n, &place) in places.iter().enumerate() {
@@ -1713,7 +1715,7 @@ pub(crate) mod tests {
                 // order counts follow the order frames are coded in.
                 assert_eq!(
                     poc_type == 2,
-                    profile == EncodeProfile::H264Baseline,
+                    profile == Profile::H264ConstrainedBaseline,
                     "{what} frame {n}: POC type {poc_type}"
                 );
                 let behind = n > 0 && place < places[n - 1];
@@ -1725,10 +1727,10 @@ pub(crate) mod tests {
                     "{what} frame {n}"
                 );
                 assert!(
-                    reorder >= 1 || !profile.has_b_slices(),
+                    reorder >= 1 || !has_b_pictures(profile),
                     "{what} frame {n}: the SPS's reorder {reorder}"
                 );
-                let want = match (n, behind, profile.has_b_slices()) {
+                let want = match (n, behind, has_b_pictures(profile)) {
                     (0, _, _) => PictureType::Idr,
                     (_, false, _) => PictureType::Predicted,
                     (_, true, true) => PictureType::Bidirectional,
@@ -1800,7 +1802,7 @@ pub(crate) mod tests {
             coding_order: true,
             gop_length: None,
             cabac: None,
-            ..params(EncodeProfile::H264Baseline)
+            ..params(Profile::H264ConstrainedBaseline)
         };
         let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
         let mut sets = (Vec::new(), Vec::new());
@@ -1893,7 +1895,7 @@ pub(crate) mod tests {
             coding_order: true,
             gop_length: None,
             cabac: None,
-            ..params(EncodeProfile::HevcMain)
+            ..params(Profile::HevcMain)
         };
         let mut encoder = NvencEncoder::new_in_place(Arc::clone(&gpu), &params)?;
         let mut sets = (Vec::new(), Vec::new());
@@ -1964,7 +1966,7 @@ pub(crate) mod tests {
             height: 2160,
             b_frames: 0,
             coding_order: false,
-            ..params(EncodeProfile::HevcMain)
+            ..params(Profile::HevcMain)
         };
         let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
         let session = &encoder.session;
@@ -2067,7 +2069,7 @@ pub(crate) mod tests {
             height: 2160,
             b_frames: 2,
             coding_order: false,
-            ..params(EncodeProfile::HevcMain)
+            ..params(Profile::HevcMain)
         };
         let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
         let frames: Vec<_> = (0..3).map(|n| noise(&params, n)).collect();
@@ -2153,7 +2155,7 @@ pub(crate) mod tests {
             let _slow = video_delay::install(slow, Arc::clone(runtime()));
             let params = EncodeParams {
                 b_frames,
-                ..params(EncodeProfile::H264High)
+                ..params(Profile::H264High)
             };
             let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
             let input = ImportedBuffer::import(&gpu, exporter.fd(), size, 0, size, true)?;

@@ -135,8 +135,9 @@ use super::decode::{
 use super::decode_sizes::DecodeSizes;
 use super::gather::{Gatherer, Planar, Ungathered, Unzeroed, gather_pipeline, gathers};
 use super::video_host::{
-    BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
-    HostPicture, HostVideoSession, Landing, OutputPlane, SourcePlane, picture_error,
+    BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, H264_TOP_LEVEL, HEVC_TOP_LEVEL,
+    HostDecoder, HostEncodeSession, HostPicture, HostVideoSession, Landing, OutputPlane,
+    SourcePlane, picture_error,
 };
 use super::video_pass::Pipeline;
 use super::vt::surface_view;
@@ -151,12 +152,6 @@ const NAME: &str = "NVDEC";
 
 /// What the log calls its encode.
 const ENCODE_NAME: &str = "NVENC";
-
-/// H.264's top level, 6.2 (`level_idc`).
-const H264_TOP_LEVEL: u32 = 62;
-
-/// HEVC's top level, 6.2 (`general_level_idc`, 30 times the level).
-const HEVC_TOP_LEVEL: u32 = 186;
 
 /// `MTLResourceStorageModePrivate`, in `MTLResourceOptions`: a device cache's storage.
 const STORAGE_PRIVATE: u64 = 2 << 4;

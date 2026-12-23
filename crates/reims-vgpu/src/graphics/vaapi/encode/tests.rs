@@ -1,5 +1,9 @@
-use reims_vgpu_graphics::wire::RGFX_VIDEO_DECODE;
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
+    RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
+};
 
+use reims_vgpu_video::codec::encode::FrameRate;
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::runtime::StdRuntime;
 use reims_vgpu_video::core::surfaces::SurfaceLayout;
@@ -106,70 +110,6 @@ fn a_sample_becomes_annex_b_its_keyframe_s_parameter_sets_first() {
     assert!(annex_b(RGFX_VIDEO_CODEC_H264, None, &[0, 0, 1]).is_err());
 }
 
-/// The rate controls the wire's settings ask for: CQP's QPs at most 51, CBR's rate within a u32
-/// and at least one, and a VBR's peak 1.05 times its average where it names none, and never
-/// below its average.
-#[test]
-fn the_rate_control_of_each_mode() {
-    let s = RgfxVideoEncodeSettings {
-        rate_control: RGFX_VIDEO_RATE_CQP,
-        qp_i: 20,
-        qp_p: 60,
-        qp_b: 51,
-        ..RgfxVideoEncodeSettings::default()
-    };
-    assert_eq!(
-        rate_of(&s),
-        RateControl::ConstantQp {
-            intra: 20,
-            predicted: 51,
-            bidirectional: 51
-        }
-    );
-    let cbr = |average| RgfxVideoEncodeSettings {
-        rate_control: RGFX_VIDEO_RATE_CBR,
-        average_bitrate: average,
-        ..RgfxVideoEncodeSettings::default()
-    };
-    assert_eq!(
-        rate_of(&cbr(1 << 40)),
-        RateControl::ConstantBitRate {
-            bits_per_second: u32::MAX
-        }
-    );
-    assert_eq!(
-        rate_of(&cbr(0)),
-        RateControl::ConstantBitRate { bits_per_second: 1 }
-    );
-    let vbr = |average, max_bitrate| RgfxVideoEncodeSettings {
-        rate_control: RGFX_VIDEO_RATE_VBR,
-        average_bitrate: average,
-        max_bitrate,
-        ..RgfxVideoEncodeSettings::default()
-    };
-    assert_eq!(
-        rate_of(&vbr(4_000_000, 0)),
-        RateControl::VariableBitRate {
-            average_bits_per_second: 4_000_000,
-            peak_bits_per_second: 4_200_000
-        }
-    );
-    assert_eq!(
-        rate_of(&vbr(4_000_000, 6_000_000)),
-        RateControl::VariableBitRate {
-            average_bits_per_second: 4_000_000,
-            peak_bits_per_second: 6_000_000
-        }
-    );
-    assert_eq!(
-        rate_of(&vbr(4_000_000, 1_000_000)),
-        RateControl::VariableBitRate {
-            average_bits_per_second: 4_000_000,
-            peak_bits_per_second: 4_000_000
-        }
-    );
-}
-
 /// `quality` 0 is the driver's fastest level, its range's last, and 100 its best, 1, linearly
 /// between; no range, no level.
 #[test]
@@ -256,7 +196,7 @@ fn the_va_settings_of_the_wire_s() {
         Some(4),
     )
     .unwrap();
-    assert_eq!(made.profile, EncodeProfile::H264Main);
+    assert_eq!(made.profile, Profile::H264Main);
     assert_eq!((made.width, made.height), (320, 192));
     assert_eq!(made.level, Some(41));
     assert_eq!(made.entropy, Some(Entropy::Cavlc));
@@ -297,7 +237,7 @@ fn the_va_settings_of_the_wire_s() {
         None,
     )
     .unwrap();
-    assert_eq!(plain.profile, EncodeProfile::HevcMain10);
+    assert_eq!(plain.profile, Profile::HevcMain10);
     assert_eq!(
         (plain.frame_rate, plain.timescale),
         (FrameRate::new(30, 1), 30)
@@ -1521,7 +1461,7 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
         };
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let copies = fill::DeviceFills::<RtPlatform>::new(&device, &runtime);
-        let profile = EncodeProfile::HevcMain42210;
+        let profile = Profile::HevcMain42210;
         let listed = guest_encoders(&supports)
             .iter()
             .any(|e| e.profiles.contains(&profile));
@@ -1648,12 +1588,12 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
 
 /// A driver's answer for `profile` up to `max_width` by `max_height`, with no attribute but its
 /// quality range.
-fn support(profile: EncodeProfile, max_width: u32, max_height: u32) -> EncoderSupport {
-    use reims_vgpu_video::vaapi::{EncoderCapabilities, Entrypoint, Profile};
+fn support(profile: Profile, max_width: u32, max_height: u32) -> EncoderSupport {
+    use reims_vgpu_video::vaapi::{EncoderCapabilities, Entrypoint, Profile as VaProfile};
     EncoderSupport {
         profile,
         capabilities: EncoderCapabilities {
-            profile: Profile(0),
+            profile: VaProfile(0),
             entrypoint: Entrypoint(0),
             rt_formats: None,
             rate_control: None,
@@ -1685,9 +1625,9 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
     let fills = fill::DeviceFills::<FakePlatform>::new(&platform.device(), &runtime);
     assert!(fills.filler().is_ok(), "the device makes a filler");
     let encoders: Arc<[EncoderSupport]> = vec![
-        support(EncodeProfile::HevcMain, 4096, 4096),
-        support(EncodeProfile::HevcMain42210, 4096, 4096),
-        support(EncodeProfile::HevcMain10, 4096, 4096),
+        support(Profile::HevcMain, 4096, 4096),
+        support(Profile::HevcMain42210, 4096, 4096),
+        support(Profile::HevcMain10, 4096, 4096),
     ]
     .into();
     let at = DisplayAt::Node(std::path::Path::new("/dev/dri/renderD128"));
@@ -1697,14 +1637,14 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
     assert_eq!(
         profiles(repacked_profiles(Arc::clone(&encoders), Some(copies), &at)),
         [
-            EncodeProfile::HevcMain,
-            EncodeProfile::HevcMain42210,
-            EncodeProfile::HevcMain10
+            Profile::HevcMain,
+            Profile::HevcMain42210,
+            Profile::HevcMain10
         ]
     );
     assert_eq!(
         profiles(repacked_profiles::<FakePlatform>(encoders, None, &at)),
-        [EncodeProfile::HevcMain, EncodeProfile::HevcMain10]
+        [Profile::HevcMain, Profile::HevcMain10]
     );
 }
 
@@ -1715,34 +1655,34 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
 #[test]
 fn the_guest_encoders_are_the_drivers_codecs() {
     let supports = [
-        support(EncodeProfile::H264Main, 4096, 2304),
-        support(EncodeProfile::H264High, 4096, 4096),
-        support(EncodeProfile::HevcMain, 8192, 4352),
+        support(Profile::H264Main, 4096, 2304),
+        support(Profile::H264High, 4096, 4096),
+        support(Profile::HevcMain, 8192, 4352),
     ];
     assert_eq!(
         guest_encoders(&supports),
         vec![
             Encoder {
                 codec: Codec::H264,
-                profiles: vec![EncodeProfile::H264Main, EncodeProfile::H264High],
+                profiles: vec![Profile::H264Main, Profile::H264High],
                 max_width: 4096,
                 max_height: 4096,
             },
             Encoder {
                 codec: Codec::Hevc,
-                profiles: vec![EncodeProfile::HevcMain],
+                profiles: vec![Profile::HevcMain],
                 max_width: 8192,
                 max_height: 4352,
             },
         ]
     );
     let ranges = vec![GuestProfile {
-        profile: EncodeProfile::H264High,
+        profile: Profile::H264High,
         quality_range: Some(7),
         constant_qp: true,
     }];
     let config = |quality| EncoderConfig {
-        settings: EncoderSettings::new(EncodeProfile::H264High, 64, 48),
+        settings: EncoderSettings::new(Profile::H264High, 64, 48),
         quality,
     };
     assert_eq!(guest_settings(&config(None), &ranges).quality_level, None);
@@ -1776,7 +1716,7 @@ fn the_guest_encoders_are_the_drivers_codecs() {
     }];
     assert_eq!(
         guest_settings(&constant, &no_constant_qp).rate_control,
-        EncoderSettings::new(EncodeProfile::H264High, 64, 48).rate_control
+        EncoderSettings::new(Profile::H264High, 64, 48).rate_control
     );
 }
 
@@ -1971,11 +1911,11 @@ fn a_rate_control_is_held_to_its_profiles_own_config() {
     };
     let supports = [
         with(
-            EncodeProfile::H264High,
+            Profile::H264High,
             Some(VA_RC_CQP | VA_RC_CBR | VA_RC_VBR),
         ),
-        with(EncodeProfile::H264Main, Some(VA_RC_CQP)),
-        with(EncodeProfile::H264ConstrainedBaseline, None),
+        with(Profile::H264Main, Some(VA_RC_CQP)),
+        with(Profile::H264ConstrainedBaseline, None),
     ];
     let asked = |rate_control, flags| RgfxVideoEncodeSettings {
         rate_control,
@@ -1991,25 +1931,25 @@ fn a_rate_control_is_held_to_its_profiles_own_config() {
         RGFX_VIDEO_RATE_VBR,
     ] {
         assert!(
-            takes(EncodeProfile::H264High, rate, 0),
+            takes(Profile::H264High, rate, 0),
             "High, rate control {rate}"
         );
     }
-    assert!(takes(EncodeProfile::H264Main, RGFX_VIDEO_RATE_CQP, 0));
+    assert!(takes(Profile::H264Main, RGFX_VIDEO_RATE_CQP, 0));
     for rate in [RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_VBR] {
         assert!(
-            !takes(EncodeProfile::H264Main, rate, 0),
+            !takes(Profile::H264Main, rate, 0),
             "Main, rate control {rate}"
         );
         assert!(
-            takes(EncodeProfile::H264Main, rate, RGFX_VIDEO_ENCODE_HARD_LIMIT),
+            takes(Profile::H264Main, rate, RGFX_VIDEO_ENCODE_HARD_LIMIT),
             "Main, rate control {rate} held to a hard limit"
         );
     }
     for rate in [RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_CBR] {
         for flags in [0, RGFX_VIDEO_ENCODE_HARD_LIMIT] {
             assert!(
-                !takes(EncodeProfile::H264ConstrainedBaseline, rate, flags),
+                !takes(Profile::H264ConstrainedBaseline, rate, flags),
                 "Constrained Baseline, rate control {rate}, flags {flags:#x}"
             );
         }

@@ -65,22 +65,22 @@ use reims_vgpu_graphics::ops::video::{
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE,
     RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE,
-    RGFX_VIDEO_ENCODE_CAP_REORDERED, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
-    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
-    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE_CAP_REORDERED, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
+use reims_vgpu_video::codec::encode::Profile;
 use reims_vgpu_video::nvidia::{
-    Bitstream, DeviceFrame, EncodeParams, EncodeProfile, EncodeProfileSupport, EncodeRateControl,
-    Gpu, NvencEncoder, PictureType, RawFrame, Tuning, codes_in_place,
+    Bitstream, DeviceFrame, EncodeParams, EncodeProfileSupport, Gpu, NvencEncoder, PictureType,
+    RawFrame, Tuning, codes_in_place,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::super::video_host::{
     BackendError, EncodeFrame, Encoded, FrameSource, HostEncodedFrame, HostEncoder, Limits,
-    OutputPlane, new_sequence, rate_bits, variable_rates,
+    OutputPlane, encode_entry, encode_profile, frame_rate_of, new_sequence, rate_of, source_format,
+    wire_profile,
 };
-use super::{ENCODE_NAME, H264_TOP_LEVEL, HEVC_TOP_LEVEL};
+use super::ENCODE_NAME;
 use fill::Filled;
 pub(super) use fill::Filler;
 pub(super) use guest::{NvGuestEncoder, guest_encoders};
@@ -88,33 +88,12 @@ pub(super) use guest::{NvGuestEncoder, guest_encoders};
 mod fill;
 mod guest;
 
-/// Ours, as the VA-API arm's: the frame rate where the guest says none.
-const DEFAULT_FRAME_RATE: (u32, u32) = (30, 1);
-
 /// The VBV buffer's length, at the peak, where the guest gives no window: a second.
 const DEFAULT_BUFFER_MILLISECONDS: u32 = 1000;
 
-/// The wire's profile bit and codec of an encode profile.
-fn wire_profile(profile: EncodeProfile) -> (u32, u32) {
-    match profile {
-        EncodeProfile::H264Baseline => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_BASELINE),
-        EncodeProfile::H264Main => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_MAIN),
-        EncodeProfile::H264High => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH),
-        EncodeProfile::HevcMain => (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN),
-        EncodeProfile::HevcMain10 => (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN_10),
-    }
-}
-
-/// The encode profile of the wire's `profile` bit of `codec`.
-fn encode_profile(codec: u32, profile: u32) -> Option<EncodeProfile> {
-    Some(match (codec, profile) {
-        (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_BASELINE) => EncodeProfile::H264Baseline,
-        (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_MAIN) => EncodeProfile::H264Main,
-        (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH) => EncodeProfile::H264High,
-        (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN) => EncodeProfile::HevcMain,
-        (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN_10) => EncodeProfile::HevcMain10,
-        _ => return None,
-    })
+/// The wire's codec of an encode profile, where it names one.
+fn codec_of(profile: Profile) -> Option<u32> {
+    wire_profile(profile).map(|(codec, _)| codec)
 }
 
 /// The caps of H.264 and HEVC encode `supports` gives (module doc): an entry for each codec of
@@ -122,33 +101,12 @@ fn encode_profile(codec: u32, profile: u32) -> Option<EncodeProfile> {
 pub(super) fn encode_caps_of(supports: &[EncodeProfileSupport]) -> Vec<RgfxVideoCodecCaps> {
     let mut entries: Vec<RgfxVideoCodecCaps> = Vec::new();
     for support in supports {
-        let (codec, bit) = wire_profile(support.profile);
-        let index = match entries.iter().position(|e| e.codec == codec) {
-            Some(index) => index,
-            None => {
-                entries.push(RgfxVideoCodecCaps {
-                    codec,
-                    direction: RGFX_VIDEO_ENCODE,
-                    max_level: if codec == RGFX_VIDEO_CODEC_H264 {
-                        H264_TOP_LEVEL
-                    } else {
-                        HEVC_TOP_LEVEL
-                    },
-                    min_size: [1; 2],
-                    max_size: [u32::MAX; 2],
-                    max_references: u32::MAX,
-                    ..RgfxVideoCodecCaps::default()
-                });
-                entries.len() - 1
-            }
+        let Some((codec, bit)) = wire_profile(support.profile) else {
+            continue;
         };
-        let entry = &mut entries[index];
+        let entry = encode_entry(&mut entries, codec, 1);
         entry.profiles |= bit;
-        entry.formats |= if support.profile == EncodeProfile::HevcMain10 {
-            RGFX_VIDEO_FORMAT_P010
-        } else {
-            RGFX_VIDEO_FORMAT_NV12
-        };
+        entry.formats |= source_format(support.profile);
         entry.min_size = [
             entry.min_size[0].max(support.min_width),
             entry.min_size[1].max(support.min_height),
@@ -172,7 +130,7 @@ pub(super) fn checked_in_place(
     mut supports: Vec<EncodeProfileSupport>,
 ) -> Vec<EncodeProfileSupport> {
     for codec in [RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC] {
-        let of_codec = |s: &EncodeProfileSupport| wire_profile(s.profile).0 == codec;
+        let of_codec = |s: &EncodeProfileSupport| codec_of(s.profile) == Some(codec);
         let Some(first) = supports.iter().find(|s| of_codec(s)).copied() else {
             continue;
         };
@@ -209,7 +167,7 @@ pub(super) fn encode_caps(
     if codec.direction != RGFX_VIDEO_ENCODE {
         return RgfxVideoEncodeCaps::default();
     }
-    let profiles = || (supports.iter()).filter(|s| wire_profile(s.profile).0 == codec.codec);
+    let profiles = || (supports.iter()).filter(|s| codec_of(s.profile) == Some(codec.codec));
     let mut rate_controls = 1 << RGFX_VIDEO_RATE_CQP;
     if profiles().all(|s| s.constant_bit_rate) {
         rate_controls |= 1 << RGFX_VIDEO_RATE_CBR;
@@ -233,37 +191,6 @@ pub(super) fn encode_caps(
                 0
             },
         reserved_0c: 0,
-    }
-}
-
-/// The rate control `settings` asks for (module doc).
-fn rate_of(settings: &RgfxVideoEncodeSettings) -> EncodeRateControl {
-    let qp = |qp: u32| qp.min(51);
-    match settings.rate_control {
-        RGFX_VIDEO_RATE_CQP => EncodeRateControl::ConstantQp {
-            intra: qp(settings.qp_i),
-            predicted: qp(settings.qp_p),
-            bidirectional: qp(settings.qp_b),
-        },
-        RGFX_VIDEO_RATE_CBR => EncodeRateControl::ConstantBitRate {
-            bits_per_second: rate_bits(settings.average_bitrate),
-        },
-        _ => {
-            let (average, peak) = variable_rates(settings);
-            EncodeRateControl::VariableBitRate {
-                average_bits_per_second: average,
-                peak_bits_per_second: peak,
-                target_quality: None,
-            }
-        }
-    }
-}
-
-/// The frame rate `settings` asks for; [`DEFAULT_FRAME_RATE`] where it says none.
-fn frame_rate_of(settings: &RgfxVideoEncodeSettings) -> (u32, u32) {
-    match (settings.frame_rate_num, settings.frame_rate_den) {
-        (0, _) | (_, 0) => DEFAULT_FRAME_RATE,
-        rate => rate,
     }
 }
 
@@ -515,7 +442,7 @@ pub(super) struct NvencHostEncoder<P: Platform> {
     fills: Arc<Mutex<Fills<P>>>,
     /// The profiles NVENC encodes of the codec, which [`HostEncoder::check`] holds settings to.
     /// They code frames in place where `encode` says so.
-    profiles: Vec<EncodeProfile>,
+    profiles: Vec<Profile>,
     /// What the codec's entry says it takes.
     limits: Limits,
 }
@@ -547,7 +474,7 @@ impl<P: Platform> NvencHostEncoder<P> {
             fills: Arc::new(Mutex::new(Fills { filler })),
             profiles: (supports.iter())
                 .map(|s| s.profile)
-                .filter(|p| wire_profile(*p).0 == codec)
+                .filter(|p| codec_of(*p) == Some(codec))
                 .collect(),
             limits: Limits::of(entry, encode),
         }

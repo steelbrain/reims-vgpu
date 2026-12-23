@@ -39,10 +39,11 @@ use reims_vgpu_graphics::ops::video::{
     RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
-    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
-    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12,
+    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
+    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
+use reims_vgpu_video::codec::encode::{FrameRate, Profile, RateControl};
 use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Handle as _;
@@ -56,8 +57,8 @@ use zerocopy::IntoBytes;
 
 use super::super::decode::{Decoded, GraphicsVideoSession, VideoDecode, VideoEncode, op_fault};
 use super::{
-    BackendError, FAILURES_LOGGED, OutputPlane, SourcePlane, Stage, Staged,
-    TEARDOWN_WAIT, output_plane_of, plane_end,
+    BackendError, FAILURES_LOGGED, H264_TOP_LEVEL, HEVC_TOP_LEVEL, OutputPlane, SourcePlane, Stage,
+    Staged, TEARDOWN_WAIT, output_plane_of, plane_end,
 };
 
 /// One frame a backend's encoder takes ([`HostEncoder::encode`]).
@@ -285,9 +286,123 @@ pub(crate) fn check_settings(codec: u32, settings: &RgfxVideoEncodeSettings) -> 
     Ok(())
 }
 
+/// The profiles the wire names, each by its codec and its bit: HEVC Main 4:2:2 10, which
+/// VideoToolbox's paravirtual encoders alone take, has none.
+const PROFILES: [(Profile, u32, u32); 5] = [
+    (
+        Profile::H264ConstrainedBaseline,
+        RGFX_VIDEO_CODEC_H264,
+        RGFX_VIDEO_H264_BASELINE,
+    ),
+    (
+        Profile::H264Main,
+        RGFX_VIDEO_CODEC_H264,
+        RGFX_VIDEO_H264_MAIN,
+    ),
+    (
+        Profile::H264High,
+        RGFX_VIDEO_CODEC_H264,
+        RGFX_VIDEO_H264_HIGH,
+    ),
+    (
+        Profile::HevcMain,
+        RGFX_VIDEO_CODEC_HEVC,
+        RGFX_VIDEO_HEVC_MAIN,
+    ),
+    (
+        Profile::HevcMain10,
+        RGFX_VIDEO_CODEC_HEVC,
+        RGFX_VIDEO_HEVC_MAIN_10,
+    ),
+];
+
+/// The wire's codec and profile bit of an encode profile, where it names one ([`PROFILES`]).
+pub(crate) fn wire_profile(profile: Profile) -> Option<(u32, u32)> {
+    (PROFILES.iter())
+        .find(|(p, ..)| *p == profile)
+        .map(|&(_, codec, bit)| (codec, bit))
+}
+
+/// The encode profile of the wire's `profile` bit of `codec`.
+pub(crate) fn encode_profile(codec: u32, profile: u32) -> Option<Profile> {
+    (PROFILES.iter())
+        .find(|&&(_, c, bit)| (c, bit) == (codec, profile))
+        .map(|&(p, ..)| p)
+}
+
+/// The encode entry of `codec` in `entries`, made where there is none yet: to the codec's top
+/// level, from `min_size` by `min_size`, its most sizes, references and pictures not yet bounded,
+/// which the caller holds to each profile's.
+pub(crate) fn encode_entry(
+    entries: &mut Vec<RgfxVideoCodecCaps>,
+    codec: u32,
+    min_size: u32,
+) -> &mut RgfxVideoCodecCaps {
+    let index = (entries.iter().position(|e| e.codec == codec)).unwrap_or_else(|| {
+        entries.push(RgfxVideoCodecCaps {
+            codec,
+            direction: RGFX_VIDEO_ENCODE,
+            max_level: if codec == RGFX_VIDEO_CODEC_H264 {
+                H264_TOP_LEVEL
+            } else {
+                HEVC_TOP_LEVEL
+            },
+            min_size: [min_size; 2],
+            max_size: [u32::MAX; 2],
+            max_dpb_pictures: u32::MAX,
+            max_references: u32::MAX,
+            ..RgfxVideoCodecCaps::default()
+        });
+        entries.len() - 1
+    });
+    &mut entries[index]
+}
+
+/// The wire's source format of an encode profile, by its bit depth.
+pub(crate) fn source_format(profile: Profile) -> u32 {
+    if profile.bit_depth() > 8 {
+        RGFX_VIDEO_FORMAT_P010
+    } else {
+        RGFX_VIDEO_FORMAT_NV12
+    }
+}
+
+/// Ours: the frame rate where the guest says none.
+const DEFAULT_FRAME_RATE: FrameRate = FrameRate::new(30, 1);
+
+/// The frame rate `settings` asks for; [`DEFAULT_FRAME_RATE`] where it says none.
+pub(crate) fn frame_rate_of(settings: &RgfxVideoEncodeSettings) -> FrameRate {
+    match (settings.frame_rate_num, settings.frame_rate_den) {
+        (0, _) | (_, 0) => DEFAULT_FRAME_RATE,
+        (num, den) => FrameRate::new(num, den),
+    }
+}
+
+/// The rate control `settings` asks for.
+pub(crate) fn rate_of(settings: &RgfxVideoEncodeSettings) -> RateControl {
+    let qp = |qp: u32| u8::try_from(qp.min(51)).unwrap_or(51);
+    match settings.rate_control {
+        RGFX_VIDEO_RATE_CQP => RateControl::ConstantQp {
+            intra: qp(settings.qp_i),
+            predicted: qp(settings.qp_p),
+            bidirectional: qp(settings.qp_b),
+        },
+        RGFX_VIDEO_RATE_CBR => RateControl::ConstantBitRate {
+            bits_per_second: rate_bits(settings.average_bitrate),
+        },
+        _ => {
+            let (average, peak) = variable_rates(settings);
+            RateControl::VariableBitRate {
+                average_bits_per_second: average,
+                peak_bits_per_second: peak,
+            }
+        }
+    }
+}
+
 /// A rate in bits a second as the arms' encoders take one: a u32's largest past one, and at least
 /// one.
-pub(crate) fn rate_bits(rate: u64) -> u32 {
+fn rate_bits(rate: u64) -> u32 {
     u32::try_from(rate).unwrap_or(u32::MAX).max(1)
 }
 
@@ -350,7 +465,7 @@ impl Limits {
 
 /// The average and the peak of `settings`' VBR, in bits a second, the peak no less than the
 /// average.
-pub(crate) fn variable_rates(settings: &RgfxVideoEncodeSettings) -> (u32, u32) {
+fn variable_rates(settings: &RgfxVideoEncodeSettings) -> (u32, u32) {
     let average = rate_bits(settings.average_bitrate);
     let peak = match settings.max_bitrate {
         0 => (u64::from(average).checked_mul(PEAK_NUMERATOR))

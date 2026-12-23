@@ -198,8 +198,9 @@ use super::gather::{Unzeroed, gather_pipeline};
 #[cfg(unix)]
 use super::video_host::Failed;
 use super::video_host::{
-    BackendError, CONVERTED_CODE, DecodeOutput, Extent, HostDecoder, HostEncodeSession,
-    HostPicture, HostPlane, HostVideoSession, Landing, OutputPlane, PassedPicture, picture_error,
+    BackendError, CONVERTED_CODE, DecodeOutput, Extent, H264_TOP_LEVEL, HEVC_TOP_LEVEL,
+    HostDecoder, HostEncodeSession, HostPicture, HostPlane, HostVideoSession, Landing, OutputPlane,
+    PassedPicture, picture_error,
 };
 #[cfg(unix)]
 use super::video_pass::Pipeline;
@@ -229,16 +230,12 @@ const RT_YUV420_10: u32 = 0x0000_0100;
 /// The smallest picture a decode answers where its configs' surfaces give no minimum.
 const MIN_SIZE: u32 = 16;
 
-/// H.264's top level, 6.2 (`level_idc` 62), and HEVC's, 6.2 (`general_level_idc` 186).
-const H264_TOP_LEVEL: u32 = 62;
-
 /// The widest H.264 picture answered where the driver's largest size holds more than
 /// `H264_MAX_MACROBLOCKS`: the widest either driver decodes. radeonsi answers 4096; iHD answers
 /// 8192 in `VAConfigAttribMaxPictureWidth`, but its surfaces' bound is 4096x4096 and it refuses
 /// every wider picture, from 4112x2160 to 8192x1024 (measured, Iris Xe of an i9-13900H, iHD
 /// 26.3.5, 2026-11-08).
 const H264_WIDEST: u32 = 4096;
-const HEVC_TOP_LEVEL: u32 = 186;
 
 /// What the platform's device lets the VA-API arm do ([`open`]).
 #[derive(Clone, Copy, Debug)]

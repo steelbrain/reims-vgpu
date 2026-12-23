@@ -62,14 +62,12 @@ use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE,
-    RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_ENCODE_CAP_REORDERED, RGFX_VIDEO_FORMAT_NV12,
-    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
-    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE, RGFX_VIDEO_ENCODE_CAP_IN_PLACE,
+    RGFX_VIDEO_ENCODE_CAP_REORDERED, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{
-    Coded, ColourDescription, EncoderSettings, Entropy, FailedSample, FrameRate, FrameType,
-    InputFrame, Plane, Profile as EncodeProfile, RateControl,
+    Coded, ColourDescription, EncoderSettings, Entropy, FailedSample, FrameType, InputFrame, Plane,
+    Profile, RateControl,
 };
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::surfaces::PlaneLayout;
@@ -83,13 +81,13 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame, same_rate_mode};
 use super::super::video_host::{
     BackendError, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodedFrame, HostEncoder,
-    Limits, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, new_sequence, rate_bits,
-    variable_rates,
+    Limits, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, encode_entry, encode_profile,
+    frame_rate_of, new_sequence, rate_of, source_format, wire_profile,
 };
 use super::super::vt_encode::{
     buffer_planes, encoders_of, host_planes, quality_percent, source_planes,
 };
-use super::{Filled, GpuFiller, H264_TOP_LEVEL, HEVC_TOP_LEVEL, MIN_SIZE, NAME};
+use super::{Filled, GpuFiller, MIN_SIZE, NAME};
 
 /// `VA_RC_CBR`, `VA_RC_VBR` and `VA_RC_CQP` (va.h): rate control bits of
 /// `VAConfigAttribRateControl`.
@@ -97,36 +95,8 @@ const VA_RC_CBR: u32 = 0x0000_0002;
 const VA_RC_VBR: u32 = 0x0000_0004;
 const VA_RC_CQP: u32 = 0x0000_0010;
 
-/// Ours: the frame rate where the guest says none, as `EncoderSettings::new` assumes.
-const DEFAULT_FRAME_RATE: FrameRate = FrameRate::new(30, 1);
-
 /// The four-byte start code each NAL unit of an Annex-B access unit follows.
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
-
-/// The wire's profile bit and codec of an encode profile; `None` for HEVC Main 4:2:2 10, which the
-/// wire names no bit for: it is VideoToolbox's paravirtual encoders' alone.
-fn wire_profile(profile: EncodeProfile) -> Option<(u32, u32)> {
-    Some(match profile {
-        EncodeProfile::H264ConstrainedBaseline => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_BASELINE),
-        EncodeProfile::H264Main => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_MAIN),
-        EncodeProfile::H264High => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH),
-        EncodeProfile::HevcMain => (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN),
-        EncodeProfile::HevcMain10 => (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN_10),
-        EncodeProfile::HevcMain42210 => return None,
-    })
-}
-
-/// The encode profile of the wire's `profile` bit of `codec`.
-fn encode_profile(codec: u32, profile: u32) -> Option<EncodeProfile> {
-    Some(match (codec, profile) {
-        (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_BASELINE) => EncodeProfile::H264ConstrainedBaseline,
-        (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_MAIN) => EncodeProfile::H264Main,
-        (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH) => EncodeProfile::H264High,
-        (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN) => EncodeProfile::HevcMain,
-        (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN_10) => EncodeProfile::HevcMain10,
-        _ => return None,
-    })
-}
 
 /// The caps of H.264 and HEVC encode `supports` gives, with the surface sizes `caps` lists for
 /// each profile's config (module doc): an entry for each codec of which it encodes a profile.
@@ -139,33 +109,9 @@ pub(super) fn encode_caps_of(
         let Some((codec, bit)) = wire_profile(support.profile) else {
             continue;
         };
-        let index = match entries.iter().position(|e| e.codec == codec) {
-            Some(index) => index,
-            None => {
-                entries.push(RgfxVideoCodecCaps {
-                    codec,
-                    direction: RGFX_VIDEO_ENCODE,
-                    max_level: if codec == RGFX_VIDEO_CODEC_H264 {
-                        H264_TOP_LEVEL
-                    } else {
-                        HEVC_TOP_LEVEL
-                    },
-                    min_size: [MIN_SIZE; 2],
-                    max_size: [u32::MAX; 2],
-                    max_dpb_pictures: u32::MAX,
-                    max_references: u32::MAX,
-                    ..RgfxVideoCodecCaps::default()
-                });
-                entries.len() - 1
-            }
-        };
-        let entry = &mut entries[index];
+        let entry = encode_entry(&mut entries, codec, MIN_SIZE);
         entry.profiles |= bit;
-        entry.formats |= if support.profile == EncodeProfile::HevcMain10 {
-            RGFX_VIDEO_FORMAT_P010
-        } else {
-            RGFX_VIDEO_FORMAT_NV12
-        };
+        entry.formats |= source_format(support.profile);
         let va = &support.capabilities;
         let surfaces =
             (caps.find(va.profile, va.entrypoint)).and_then(|c| c.surfaces.as_ref().ok());
@@ -229,7 +175,7 @@ pub(super) fn encode_caps(
 /// a config that codes at a constant QP, whose QP the VA crate's own rate control picks then.
 fn profile_takes_rate(
     supports: &[EncoderSupport],
-    profile: EncodeProfile,
+    profile: Profile,
     settings: &RgfxVideoEncodeSettings,
 ) -> Result<(), String> {
     let listed = (supports.iter())
@@ -252,36 +198,6 @@ fn profile_takes_rate(
         ));
     }
     Ok(())
-}
-
-/// The rate control `settings` asks for (module doc).
-fn rate_of(settings: &RgfxVideoEncodeSettings) -> RateControl {
-    let qp = |qp: u32| u8::try_from(qp.min(51)).unwrap_or(51);
-    match settings.rate_control {
-        RGFX_VIDEO_RATE_CQP => RateControl::ConstantQp {
-            intra: qp(settings.qp_i),
-            predicted: qp(settings.qp_p),
-            bidirectional: qp(settings.qp_b),
-        },
-        RGFX_VIDEO_RATE_CBR => RateControl::ConstantBitRate {
-            bits_per_second: rate_bits(settings.average_bitrate),
-        },
-        _ => {
-            let (average, peak) = variable_rates(settings);
-            RateControl::VariableBitRate {
-                average_bits_per_second: average,
-                peak_bits_per_second: peak,
-            }
-        }
-    }
-}
-
-/// The frame rate `settings` asks for; [`DEFAULT_FRAME_RATE`] where it says none.
-fn frame_rate_of(settings: &RgfxVideoEncodeSettings) -> FrameRate {
-    match (settings.frame_rate_num, settings.frame_rate_den) {
-        (0, _) | (_, 0) => DEFAULT_FRAME_RATE,
-        (num, den) => FrameRate::new(num, den),
-    }
 }
 
 /// VA's quality level of `quality`, 0 the fastest to 100 the best, onto `range` levels, 1 the
@@ -890,7 +806,7 @@ fn said_quality(encoder: &VideoEncoder, said: &mut bool) {
 /// A profile a guest encoder codes, as the driver answers it.
 #[derive(Clone, Copy, Debug)]
 struct GuestProfile {
-    profile: EncodeProfile,
+    profile: Profile,
     /// `VAConfigAttribEncQualityRange`.
     quality_range: Option<u32>,
     /// Whether its rate controls take a constant QP (`VA_RC_CQP`).

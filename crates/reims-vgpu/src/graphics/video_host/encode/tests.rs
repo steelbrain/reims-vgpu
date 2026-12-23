@@ -646,3 +646,82 @@ fn the_settings_every_backend_takes() {
         assert!(check_settings(RGFX_VIDEO_CODEC_H264, &s).is_err());
     }
 }
+
+/// The rate controls the wire's settings ask for: CQP's QPs at most 51, CBR's rate within a u32
+/// and at least one, and a VBR's peak 1.05 times its average where it names none, and never
+/// below its average.
+#[test]
+fn the_rate_control_of_each_mode() {
+    let s = RgfxVideoEncodeSettings {
+        rate_control: RGFX_VIDEO_RATE_CQP,
+        qp_i: 20,
+        qp_p: 60,
+        qp_b: 51,
+        ..RgfxVideoEncodeSettings::default()
+    };
+    assert_eq!(
+        rate_of(&s),
+        RateControl::ConstantQp {
+            intra: 20,
+            predicted: 51,
+            bidirectional: 51
+        }
+    );
+    let cbr = |average| RgfxVideoEncodeSettings {
+        rate_control: RGFX_VIDEO_RATE_CBR,
+        average_bitrate: average,
+        ..RgfxVideoEncodeSettings::default()
+    };
+    assert_eq!(
+        rate_of(&cbr(1 << 40)),
+        RateControl::ConstantBitRate {
+            bits_per_second: u32::MAX
+        }
+    );
+    assert_eq!(
+        rate_of(&cbr(0)),
+        RateControl::ConstantBitRate { bits_per_second: 1 }
+    );
+    let vbr = |average, max_bitrate| RgfxVideoEncodeSettings {
+        rate_control: RGFX_VIDEO_RATE_VBR,
+        average_bitrate: average,
+        max_bitrate,
+        ..RgfxVideoEncodeSettings::default()
+    };
+    assert_eq!(
+        rate_of(&vbr(4_000_000, 0)),
+        RateControl::VariableBitRate {
+            average_bits_per_second: 4_000_000,
+            peak_bits_per_second: 4_200_000
+        }
+    );
+    assert_eq!(
+        rate_of(&vbr(4_000_000, 6_000_000)),
+        RateControl::VariableBitRate {
+            average_bits_per_second: 4_000_000,
+            peak_bits_per_second: 6_000_000
+        }
+    );
+    assert_eq!(
+        rate_of(&vbr(4_000_000, 1_000_000)),
+        RateControl::VariableBitRate {
+            average_bits_per_second: 4_000_000,
+            peak_bits_per_second: 4_000_000
+        }
+    );
+}
+
+/// Each profile the wire names is the encode profile of its codec and bit, and HEVC Main 4:2:2 10
+/// has none.
+#[test]
+fn the_wire_s_profiles_are_the_encoders() {
+    for (profile, codec, bit) in PROFILES {
+        assert_eq!(wire_profile(profile), Some((codec, bit)));
+        assert_eq!(encode_profile(codec, bit), Some(profile));
+    }
+    assert_eq!(wire_profile(Profile::HevcMain42210), None);
+    assert_eq!(
+        encode_profile(RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_H264_HIGH),
+        None
+    );
+}

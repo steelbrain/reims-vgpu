@@ -3,7 +3,9 @@
 //! copied by the GPU code alike and decode back.
 
 use reims_vgpu_video::codec::encode::nal::{self, START_CODE};
-use reims_vgpu_video::codec::encode::{ColourDescription, EncoderSettings, FrameRate};
+use reims_vgpu_video::codec::encode::{
+    ColourDescription, EncoderSettings, FrameRate, Profile, RateControl,
+};
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
@@ -15,7 +17,7 @@ use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
 
 /// NVENC's answer for `profile` up to `max_width` by `max_height`.
-fn support(profile: EncodeProfile, max_width: u32, max_height: u32) -> EncodeProfileSupport {
+fn support(profile: Profile, max_width: u32, max_height: u32) -> EncodeProfileSupport {
     EncodeProfileSupport {
         profile,
         min_width: 145,
@@ -35,10 +37,10 @@ fn support(profile: EncodeProfile, max_width: u32, max_height: u32) -> EncodePro
 #[test]
 fn the_guest_encoders_are_nvencs_codecs() {
     let supports = [
-        support(EncodeProfile::H264Baseline, 4096, 4096),
-        support(EncodeProfile::H264High, 4096, 4096),
-        support(EncodeProfile::HevcMain, 8192, 8192),
-        support(EncodeProfile::HevcMain10, 4096, 8192),
+        support(Profile::H264ConstrainedBaseline, 4096, 4096),
+        support(Profile::H264High, 4096, 4096),
+        support(Profile::HevcMain, 8192, 8192),
+        support(Profile::HevcMain10, 4096, 8192),
     ];
     assert_eq!(
         guest_encoders(&supports),
@@ -70,9 +72,9 @@ fn config(profile: Profile, quality: Option<f32>) -> EncoderConfig {
 
 /// The NVIDIA crate's settings of a guest's: the profile, size, frame rate, level, colour, range
 /// and VBV buffer as given; CABAC for H.264 Main and High unless CAVLC is asked, CAVLC for
-/// Constrained Baseline, none for HEVC; no GOP and no B-frames; each rate control as NVENC's,
-/// a QVBR as a VBR at its target quality, QPs held to 51; and `Quality` onto the preset and
-/// tuning the device's quality takes, the middle where the guest sets none.
+/// Constrained Baseline, none for HEVC; no GOP and no B-frames; the rate control as given; and
+/// `Quality` onto the preset and tuning the device's quality takes, the middle where the guest
+/// sets none.
 #[test]
 fn the_nvenc_settings_of_a_guests() {
     let mut c = config(Profile::H264High, None);
@@ -89,16 +91,15 @@ fn the_nvenc_settings_of_a_guests() {
     c.settings.sample_aspect_ratio = Some((4, 3));
     let (preset, tuning) = speed_of(DEFAULT_QUALITY);
     assert_eq!(
-        params_of(&c).unwrap(),
+        params_of(&c),
         EncodeParams {
-            profile: EncodeProfile::H264High,
+            profile: Profile::H264High,
             width: 1920,
             height: 1080,
-            frame_rate: (60_000, 1001),
-            rate_control: EncodeRateControl::VariableBitRate {
+            frame_rate: FrameRate::new(60_000, 1001),
+            rate_control: RateControl::VariableBitRate {
                 average_bits_per_second: 5_000_000,
                 peak_bits_per_second: 7_500_000,
-                target_quality: None,
             },
             buffer_milliseconds: 500,
             gop_length: None,
@@ -114,17 +115,14 @@ fn the_nvenc_settings_of_a_guests() {
         }
     );
     c.settings.entropy = Some(Entropy::Cavlc);
-    assert_eq!(params_of(&c).unwrap().cabac, Some(false));
-    let baseline = params_of(&config(Profile::H264ConstrainedBaseline, None)).unwrap();
+    assert_eq!(params_of(&c).cabac, Some(false));
+    let baseline = params_of(&config(Profile::H264ConstrainedBaseline, None));
     assert_eq!(
         (baseline.profile, baseline.cabac),
-        (EncodeProfile::H264Baseline, Some(false))
+        (Profile::H264ConstrainedBaseline, Some(false))
     );
-    let hevc = params_of(&config(Profile::HevcMain10, None)).unwrap();
-    assert_eq!(
-        (hevc.profile, hevc.cabac),
-        (EncodeProfile::HevcMain10, None)
-    );
+    let hevc = params_of(&config(Profile::HevcMain10, None));
+    assert_eq!((hevc.profile, hevc.cabac), (Profile::HevcMain10, None));
     for (quality, percent) in [
         (Some(0.0), 0),
         (Some(0.25), 25),
@@ -132,70 +130,19 @@ fn the_nvenc_settings_of_a_guests() {
         (None, 50),
     ] {
         assert_eq!(
-            params_of(&config(Profile::HevcMain, quality))
-                .unwrap()
-                .preset,
+            params_of(&config(Profile::HevcMain, quality)).preset,
             speed_of(percent).0,
             "{quality:?}"
         );
     }
     assert_eq!(
-        params_of(&config(Profile::HevcMain, Some(0.0)))
-            .unwrap()
-            .preset,
+        params_of(&config(Profile::HevcMain, Some(0.0))).preset,
         1
     );
     assert_eq!(
-        params_of(&config(Profile::HevcMain, Some(1.0)))
-            .unwrap()
-            .preset,
+        params_of(&config(Profile::HevcMain, Some(1.0))).preset,
         7
     );
-    for (rate, nvenc) in [
-        (
-            RateControl::ConstantQp {
-                intra: 20,
-                predicted: 52,
-                bidirectional: 60,
-            },
-            EncodeRateControl::ConstantQp {
-                intra: 20,
-                predicted: 51,
-                bidirectional: 51,
-            },
-        ),
-        (
-            RateControl::ConstantBitRate { bits_per_second: 0 },
-            EncodeRateControl::ConstantBitRate { bits_per_second: 1 },
-        ),
-        (
-            RateControl::VariableBitRate {
-                average_bits_per_second: 4_000_000,
-                peak_bits_per_second: 3_000_000,
-            },
-            EncodeRateControl::VariableBitRate {
-                average_bits_per_second: 4_000_000,
-                peak_bits_per_second: 4_000_000,
-                target_quality: None,
-            },
-        ),
-        (
-            RateControl::QualityVariableBitRate {
-                average_bits_per_second: 4_000_000,
-                peak_bits_per_second: 6_000_000,
-                quality: 23,
-            },
-            EncodeRateControl::VariableBitRate {
-                average_bits_per_second: 4_000_000,
-                peak_bits_per_second: 6_000_000,
-                target_quality: Some(23),
-            },
-        ),
-    ] {
-        let mut c = config(Profile::H264Main, None);
-        c.settings.rate_control = rate;
-        assert_eq!(params_of(&c).unwrap().rate_control, nvenc, "{rate:?}");
-    }
 }
 
 /// An H.264 SPS's first bytes, of Main at `level_idc`: all the record reads of it.

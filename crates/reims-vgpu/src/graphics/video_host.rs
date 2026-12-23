@@ -171,6 +171,12 @@ pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(15);
 /// work has 15 s from its first wait to finish. Ours. Past it, the process dies.
 pub(crate) const STALL_HOLD: Duration = Duration::from_secs(10);
 
+/// H.264's top level, 6.2 (`level_idc`), which the arms' entries give.
+pub(crate) const H264_TOP_LEVEL: u32 = 62;
+
+/// HEVC's top level, 6.2 (`general_level_idc`, 30 times the level).
+pub(crate) const HEVC_TOP_LEVEL: u32 = 186;
+
 /// `MTLResourceStorageModeShared`: the staging buffers' storage, host bytes the GPU reads.
 const STORAGE_SHARED: u64 = 0;
 
@@ -2234,7 +2240,8 @@ mod encode;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use encode::{
     EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodeSession, HostEncodedFrame,
-    HostEncoder, Limits, new_sequence, rate_bits, variable_rates,
+    HostEncoder, Limits, encode_entry, encode_profile, frame_rate_of, new_sequence, rate_of,
+    source_format, wire_profile,
 };
 
 #[cfg(test)]

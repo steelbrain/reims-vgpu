@@ -2,7 +2,11 @@ use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_ENCODE_OK, RGFX_VIDEO_ENCODE_OVERFLOW, RGFX_VIDEO_ENCODED_KEYFRAME,
     RGFX_VIDEO_ENCODED_PARAMETER_SETS, RgfxVideoEncodeResult,
 };
-use reims_vgpu_graphics::wire::RGFX_VIDEO_DECODE;
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_HIGH,
+    RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
+};
+use reims_vgpu_video::codec::encode::{FrameRate, RateControl};
 use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
 use reims_vgpu_video::nvidia::{AnnexBCodec, AnnexBDecoder, GpuSelector, Packet, encode_profiles};
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -14,7 +18,7 @@ use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use zerocopy::FromBytes;
 
 use super::super::super::decode::{GraphicsVideoSession, VideoEncode, VideoPlane};
-use super::super::super::video_host::HostEncodeSession;
+use super::super::super::video_host::{H264_TOP_LEVEL, HEVC_TOP_LEVEL, HostEncodeSession};
 use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
 
@@ -41,7 +45,7 @@ fn settings(codec: u32, profile: u32, width: u32, height: u32) -> RgfxVideoEncod
 
 /// NVENC's answer for `profile`: `min` to `max` pictures, CBR and VBR as given, several
 /// references, and frames coded without advancing its state.
-fn support(profile: EncodeProfile, min: u32, max: u32, cbr: bool) -> EncodeProfileSupport {
+fn support(profile: Profile, min: u32, max: u32, cbr: bool) -> EncodeProfileSupport {
     EncodeProfileSupport {
         profile,
         min_width: min,
@@ -61,12 +65,12 @@ fn support(profile: EncodeProfile, min: u32, max: u32, cbr: bool) -> EncodeProfi
 /// off, and the device answers no frame coded in place for it.
 #[test]
 fn frames_are_coded_in_place_where_every_profile_of_the_codec_is() {
-    let mut main10 = support(EncodeProfile::HevcMain10, 129, 8192, true);
+    let mut main10 = support(Profile::HevcMain10, 129, 8192, true);
     main10.in_place = false;
     let supports = [
-        support(EncodeProfile::H264Main, 145, 4096, true),
-        support(EncodeProfile::H264High, 145, 4096, true),
-        support(EncodeProfile::HevcMain, 129, 8192, true),
+        support(Profile::H264Main, 145, 4096, true),
+        support(Profile::H264High, 145, 4096, true),
+        support(Profile::HevcMain, 129, 8192, true),
         main10,
     ];
     let entries = encode_caps_of(&supports);
@@ -136,12 +140,12 @@ fn a_frame_after_one_the_guest_did_not_get_starts_afresh() {
 /// references, and the codec's top level.
 #[test]
 fn an_entry_for_each_codec_nvenc_encodes() {
-    let mut main10 = support(EncodeProfile::HevcMain10, 129, 8192, true);
+    let mut main10 = support(Profile::HevcMain10, 129, 8192, true);
     main10.max_references = 1;
     let supports = [
-        support(EncodeProfile::H264Main, 33, 4096, true),
-        support(EncodeProfile::H264High, 145, 4096, true),
-        support(EncodeProfile::HevcMain, 65, 8192, true),
+        support(Profile::H264Main, 33, 4096, true),
+        support(Profile::H264High, 145, 4096, true),
+        support(Profile::HevcMain, 65, 8192, true),
         main10,
     ];
     let entries = encode_caps_of(&supports);
@@ -177,8 +181,8 @@ fn an_entry_for_each_codec_nvenc_encodes() {
 #[test]
 fn an_entry_s_rate_controls_are_cqp_and_what_nvenc_lists() {
     let supports = [
-        support(EncodeProfile::H264High, 145, 4096, true),
-        support(EncodeProfile::HevcMain, 129, 8192, false),
+        support(Profile::H264High, 145, 4096, true),
+        support(Profile::HevcMain, 129, 8192, false),
     ];
     let entries = encode_caps_of(&supports);
     let all = (1 << RGFX_VIDEO_RATE_CQP) | (1 << RGFX_VIDEO_RATE_CBR) | (1 << RGFX_VIDEO_RATE_VBR);
@@ -204,12 +208,12 @@ fn an_entry_s_rate_controls_are_cqp_and_what_nvenc_lists() {
 fn the_nvenc_settings_of_the_wire_s() {
     let base = settings(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH, 1920, 1080);
     let made = params_of(RGFX_VIDEO_CODEC_H264, &base).unwrap();
-    assert_eq!(made.profile, EncodeProfile::H264High);
+    assert_eq!(made.profile, Profile::H264High);
     assert_eq!((made.width, made.height), (1920, 1080));
-    assert_eq!(made.frame_rate, (30, 1));
+    assert_eq!(made.frame_rate, FrameRate::new(30, 1));
     assert_eq!(
         made.rate_control,
-        EncodeRateControl::ConstantQp {
+        RateControl::ConstantQp {
             intra: 22,
             predicted: 24,
             bidirectional: 26
@@ -254,13 +258,12 @@ fn the_nvenc_settings_of_the_wire_s() {
     .unwrap();
     assert_eq!(
         made.rate_control,
-        EncodeRateControl::VariableBitRate {
+        RateControl::VariableBitRate {
             average_bits_per_second: 8_000_000,
-            peak_bits_per_second: 8_400_000,
-            target_quality: None
+            peak_bits_per_second: 8_400_000
         }
     );
-    assert_eq!(made.frame_rate, (30, 1));
+    assert_eq!(made.frame_rate, FrameRate::new(30, 1));
     assert_eq!(made.buffer_milliseconds, 500);
     assert_eq!((made.gop_length, made.level), (Some(60), Some(40)));
     assert_eq!(made.cabac, Some(false));
@@ -279,14 +282,14 @@ fn the_nvenc_settings_of_the_wire_s() {
     .unwrap();
     assert_eq!(
         made.rate_control,
-        EncodeRateControl::ConstantBitRate {
+        RateControl::ConstantBitRate {
             bits_per_second: u32::MAX
         }
     );
     assert_eq!((made.cabac, made.preset), (Some(true), 7));
     let hevc = settings(RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN_10, 1920, 1080);
     let made = params_of(RGFX_VIDEO_CODEC_HEVC, &hevc).unwrap();
-    assert_eq!(made.profile, EncodeProfile::HevcMain10);
+    assert_eq!(made.profile, Profile::HevcMain10);
     assert!(params_of(RGFX_VIDEO_CODEC_HEVC, &base).is_err());
     assert_eq!(
         [0, 25, 50, 54, 55, 62, 63, 91, 95, 96, 100, 1000].map(preset_of),

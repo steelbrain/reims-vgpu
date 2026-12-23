@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::codec::encode::Profile;
 use crate::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
 use crate::core::runtime::Runtime;
 use crate::core::surfaces::SurfaceError;
@@ -12,7 +13,7 @@ use crate::core::test_memory::{PAGE, Pages, PagesMemory};
 use super::*;
 use crate::nvidia::cuda::GpuSelector;
 use crate::nvidia::nvenc::encoder::tests::{noise, params};
-use crate::nvidia::nvenc::encoder::{EncodeParams, EncodeProfile, NvencEncoder, RawFrame};
+use crate::nvidia::nvenc::encoder::{EncodeParams, NvencEncoder, RawFrame};
 use crate::vaapi::gated::GatedRuntime;
 
 /// What the GPU's writes must leave as it was: the bytes past each row.
@@ -61,8 +62,8 @@ fn access_units_decode_in_place_and_land_by_the_gpu_as_they_read_back() {
     let chroma_at = pitch * rows;
     let len = (chroma_at + pitch * rows / 2).next_multiple_of(PAGE);
     for (profile, codec) in [
-        (EncodeProfile::H264High, AnnexBCodec::H264),
-        (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
+        (Profile::H264High, AnnexBCodec::H264),
+        (Profile::HevcMain, AnnexBCodec::Hevc),
     ] {
         let params = EncodeParams {
             width,
@@ -163,7 +164,7 @@ fn a_plane_past_its_registration_is_never_copied() {
         height,
         b_frames: 0,
         coding_order: false,
-        ..params(EncodeProfile::H264High)
+        ..params(Profile::H264High)
     };
     let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params).expect("an NVENC session");
     let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime);
@@ -235,8 +236,8 @@ fn a_stream_started_at_a_p_picture_answers_picture_errors_until_its_idr_picture(
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
     let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
     for (profile, codec) in [
-        (EncodeProfile::H264High, AnnexBCodec::H264),
-        (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
+        (Profile::H264High, AnnexBCodec::H264),
+        (Profile::HevcMain, AnnexBCodec::Hevc),
     ] {
         let params = EncodeParams {
             width: 1920,
@@ -299,8 +300,8 @@ fn a_failed_picture_is_copied_and_decoded_on_from_or_refused() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
     let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
     for (profile, codec) in [
-        (EncodeProfile::H264High, AnnexBCodec::H264),
-        (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
+        (Profile::H264High, AnnexBCodec::H264),
+        (Profile::HevcMain, AnnexBCodec::Hevc),
     ] {
         let params = EncodeParams {
             width: 1920,
@@ -394,7 +395,7 @@ fn the_pictures_after_one_that_does_not_decode_come_out() {
         height: 1080,
         b_frames: 0,
         coding_order: false,
-        ..params(EncodeProfile::H264High)
+        ..params(Profile::H264High)
     };
     let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params).expect("an NVENC session");
     let mut units = Vec::new();
@@ -505,13 +506,9 @@ fn a_smaller_stream_on_a_kept_larger_decoder_decodes_as_on_its_own() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
     let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
     for (profile, codec, nvdec) in [
-        (EncodeProfile::H264High, AnnexBCodec::H264, NvdecCodec::H264),
-        (EncodeProfile::HevcMain, AnnexBCodec::Hevc, NvdecCodec::Hevc),
-        (
-            EncodeProfile::HevcMain10,
-            AnnexBCodec::Hevc,
-            NvdecCodec::Hevc,
-        ),
+        (Profile::H264High, AnnexBCodec::H264, NvdecCodec::H264),
+        (Profile::HevcMain, AnnexBCodec::Hevc, NvdecCodec::Hevc),
+        (Profile::HevcMain10, AnnexBCodec::Hevc, NvdecCodec::Hevc),
     ] {
         let sized = |width, height| EncodeParams {
             width,
@@ -530,7 +527,7 @@ fn a_smaller_stream_on_a_kept_larger_decoder_decodes_as_on_its_own() {
         let kept = DecoderSpec {
             codec: nvdec,
             chroma: ChromaFormat::Yuv420,
-            bit_depth: profile.bit_depth(),
+            bit_depth: u32::from(profile.bit_depth()),
             width: 1920,
             height: 1088,
             surfaces: MAX_SURFACES,
@@ -697,13 +694,9 @@ fn a_kept_decoder_short_of_surfaces_is_given_more_and_decodes_as_one_made() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
     let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
     for (profile, codec, nvdec) in [
-        (EncodeProfile::H264High, AnnexBCodec::H264, NvdecCodec::H264),
-        (EncodeProfile::HevcMain, AnnexBCodec::Hevc, NvdecCodec::Hevc),
-        (
-            EncodeProfile::HevcMain10,
-            AnnexBCodec::Hevc,
-            NvdecCodec::Hevc,
-        ),
+        (Profile::H264High, AnnexBCodec::H264, NvdecCodec::H264),
+        (Profile::HevcMain, AnnexBCodec::Hevc, NvdecCodec::Hevc),
+        (Profile::HevcMain10, AnnexBCodec::Hevc, NvdecCodec::Hevc),
     ] {
         let params = EncodeParams {
             width: 400,
@@ -718,7 +711,7 @@ fn a_kept_decoder_short_of_surfaces_is_given_more_and_decodes_as_one_made() {
             decoder.parameter_sets(&sets).expect("the parameter sets");
             held_md5s(&mut decoder, &units)
         };
-        let bit_depth = profile.bit_depth();
+        let bit_depth = u32::from(profile.bit_depth());
         let what = format!("{profile:?}");
         let pictures = held_on_a_kept_decoder_of_2_surfaces(&gpu, nvdec, bit_depth, &held, &what);
         assert!(pictures > 2, "{what}: {pictures} pictures held");
@@ -770,7 +763,7 @@ fn a_decode_reaches_nvdec_while_the_picture_before_it_is_copied() {
         height: 1080,
         b_frames: 0,
         coding_order: false,
-        ..params(EncodeProfile::H264High)
+        ..params(Profile::H264High)
     };
     let (sets, units) = encoded(&gpu, &params, 2);
     let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime);
@@ -843,7 +836,7 @@ fn a_decoder_maps_one_picture_at_a_time() {
         height: 1080,
         b_frames: 0,
         coding_order: false,
-        ..params(EncodeProfile::H264High)
+        ..params(Profile::H264High)
     };
     let (sets, units) = encoded(&gpu, &params, 2);
     let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime);

@@ -7,6 +7,7 @@
 use std::panic::Location;
 use std::sync::Arc;
 
+use reims_vgpu_video::codec::encode::{FrameRate, Profile, RateControl};
 use reims_vgpu_video::core::backend::{Chroma, PixelFormat};
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::fourcc::FourCc;
@@ -14,9 +15,7 @@ use reims_vgpu_video::core::runtime::{ExitStep, MonoTime, Rings, TimedOut};
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::core::sync::{Condvar, MutexGuard};
 use reims_vgpu_video::core::test_memory::{PAGE, Pages, PagesMemory};
-use reims_vgpu_video::nvidia::{
-    EncodeParams, EncodeProfile, EncodeRateControl, NvencEncoder, RawFrame, Tuning,
-};
+use reims_vgpu_video::nvidia::{EncodeParams, NvencEncoder, RawFrame, Tuning};
 use reims_vgpu_video::paravirt::TileRegion;
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -53,13 +52,13 @@ fn frame(width: usize, height: usize, n: u64) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// NVENC's settings for `profile` at `width` by `height`: constant QP, low latency, no B-frames.
-fn params(profile: EncodeProfile, width: u32, height: u32) -> EncodeParams {
+fn params(profile: Profile, width: u32, height: u32) -> EncodeParams {
     EncodeParams {
         profile,
         width,
         height,
-        frame_rate: (30, 1),
-        rate_control: EncodeRateControl::ConstantQp {
+        frame_rate: FrameRate::new(30, 1),
+        rate_control: RateControl::ConstantQp {
             intra: 22,
             predicted: 24,
             bidirectional: 26,
@@ -251,8 +250,8 @@ fn lands_in_an_imported_device_cache<P: Platform>(
     unsafe { std::ptr::write_bytes(fill.contents().as_ptr::<u8>(), UNTOUCHED, length) };
     let queue = device.new_command_queue().expect("a command queue");
     for (profile, codec) in [
-        (EncodeProfile::H264High, AnnexBCodec::H264),
-        (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
+        (Profile::H264High, AnnexBCodec::H264),
+        (Profile::HevcMain, AnnexBCodec::Hevc),
     ] {
         let params = params(profile, width, 1080);
         let mut encoder =
@@ -410,7 +409,7 @@ fn an_encode_first_processs_waits_run_on_the_arms_runtime() {
             let gpu = super::super::video_choice::rt_nvidia_gpu(&device);
             let video = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
                 .expect("NVDEC on the device's GPU");
-            let params = params(EncodeProfile::H264High, 1920, 1080);
+            let params = params(Profile::H264High, 1920, 1080);
             let mut encoder =
                 NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
             let (luma, chroma) = frame(1920, 1080, 0);
@@ -518,8 +517,8 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
             let wide = surface_layout(*b"x420", (width, height), luma_at, 2 * pitch);
             let len = (wide.planes[1].offset + pitch * rows).next_multiple_of(PAGE);
             for (profile, codec) in [
-                (EncodeProfile::H264High, AnnexBCodec::H264),
-                (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
+                (Profile::H264High, AnnexBCodec::H264),
+                (Profile::HevcMain, AnnexBCodec::Hevc),
             ] {
                 let at = format!("{codec:?} at {width}x{height}, {pitch}-byte rows");
                 let params = params(profile, width, height);
@@ -768,8 +767,8 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
         let columns = usize::try_from(width).expect("columns");
         let rows = usize::try_from(height).expect("rows");
         for (profile, codec) in [
-            (EncodeProfile::H264High, AnnexBCodec::H264),
-            (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
+            (Profile::H264High, AnnexBCodec::H264),
+            (Profile::HevcMain, AnnexBCodec::Hevc),
         ] {
             let at = format!("{codec:?}");
             let params = params(profile, width, height);
