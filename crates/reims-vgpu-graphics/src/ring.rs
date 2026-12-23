@@ -471,7 +471,7 @@ impl Consumer {
         pending
     }
 
-    /// After a take, where the guest took `SUBMIT_ROOM`: a full fence, then whether the guest's
+    /// After a take: a full fence, then whether the guest's
     /// producer waits for room (`producer_waiting` 1), the flag cleared. The guest stores the flag,
     /// fences and looks for room once more, so either its look sees the take or this sees the
     /// flag, and the caller posts the ring's `SUBMIT_ROOM` record.

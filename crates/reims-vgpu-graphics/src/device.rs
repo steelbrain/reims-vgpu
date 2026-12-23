@@ -927,9 +927,9 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// Hands a `SCHEDULED_ASK` from a command queue's own submission ring to the host, on the
-    /// queue's service thread, where the guest took `SCHEDULED_ASK`: a thread of the queue's
-    /// process waits for the queue's command buffer the ask names, which the service thread
-    /// handed over before it ([`Host::command_buffer`]), to be scheduled. The host posts the
+    /// queue's service thread: a thread of the queue's process waits for the queue's command
+    /// buffer the ask names, which the service thread handed over before it
+    /// ([`Host::command_buffer`]), to be scheduled. The host posts the
     /// buffer's `CB_SCHEDULED` through `completion` where the buffer may be scheduled now, and
     /// otherwise changes nothing; the device posts nothing for the ask. It waits for nothing of
     /// ring 0's: the buffer it names was begun after what it waited for. The default does
@@ -5364,7 +5364,7 @@ impl Shared {
             };
             // A guest post waiting for room, told with no ring held: after this take, or
             // after the last, where the ring is empty.
-            let room = next.is_ok() && self.room_wanted(&submit.consumer);
+            let room = next.is_ok() && submit.consumer.room_wanted(&self.region);
             if let Ok(Some(message)) = &next {
                 let through = submit.consumer.consumed();
                 submit.backlog.took(message, through);
@@ -5510,13 +5510,6 @@ impl Shared {
             let shared = self.weak_self.get().cloned().unwrap_or_default();
             serve_lane(&self.lanes, &shared, key, None);
         }
-    }
-
-    /// After a take of a submission ring: whether the guest took `SUBMIT_ROOM` and a producer
-    /// waits for room on it ([`Consumer::room_wanted`], which clears the flag).
-    fn room_wanted(&self, consumer: &Consumer) -> bool {
-        self.driver_features.load(Ordering::Acquire) & u64::from(RGFX_FEATURE_SUBMIT_ROOM) != 0
-            && consumer.room_wanted(&self.region)
     }
 
     /// Posts ring 0's `SUBMIT_ROOM` record on the control completion ring, for work begun at reset
@@ -6745,7 +6738,7 @@ impl Shared {
                 let taken_ns = if guest_times || timed { now_ns() } else { 0 };
                 // A commit waiting for room: after this take, a doorbell's thread's before it, or
                 // the last, where the ring is empty.
-                let room = next.is_ok() && self.room_wanted(&submit.consumer);
+                let room = next.is_ok() && submit.consumer.room_wanted(&self.region);
                 if let Ok(Some(message)) = &next {
                     queue.took(message.header.seqno, message.header.r#type);
                 }
@@ -6772,12 +6765,7 @@ impl Shared {
                 // A thread waits for a buffer of the queue handed over before it to be
                 // scheduled: handed to the host at once, with the queue's claim held, as the
                 // buffer it names is begun.
-                Ok(Some(message))
-                    if message.header.r#type == RGFX_CMD_SCHEDULED_ASK
-                        && self.driver_features.load(Ordering::Acquire)
-                            & RGFX_FEATURE_SCHEDULED_ASK
-                            != 0 =>
-                {
+                Ok(Some(message)) if message.header.r#type == RGFX_CMD_SCHEDULED_ASK => {
                     self.host.scheduled_ask(poster, &message.bytes);
                     continue;
                 }

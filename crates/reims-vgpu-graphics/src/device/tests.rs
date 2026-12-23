@@ -2621,59 +2621,45 @@ fn a_command_buffer_published_before_its_queue_create_completes() {
     );
 }
 
-/// A `SCHEDULED_ASK` on a queue's ring is handed to the host, after the command buffer it names,
-/// only where the guest took `SCHEDULED_ASK`; where it did not, the ring may not carry it, and
-/// it is refused, the ring going on to the next buffer
+/// A `SCHEDULED_ASK` on a queue's ring is handed to the host, after the command buffer it names
 #[test]
-fn a_scheduled_ask_reaches_the_host_only_where_the_guest_took_it() {
+fn a_scheduled_ask_reaches_the_host() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
-    let ask = |cb_obj_id: u64, cb_seqno: u64| {
-        RgfxScheduledAsk {
-            header: RgfxMsgHeader::of(RGFX_CMD_SCHEDULED_ASK, size_of::<RgfxScheduledAsk>(), 0),
-            cb_obj_id,
-            cb_seqno,
-        }
-        .as_bytes()
-        .to_vec()
+    let ask = RgfxScheduledAsk {
+        header: RgfxMsgHeader::of(RGFX_CMD_SCHEDULED_ASK, size_of::<RgfxScheduledAsk>(), 0),
+        cb_obj_id: 100,
+        cb_seqno: 1,
     };
-    for took in [false, true] {
-        let seen = QueueTestSeen::new();
-        let mut rig = Rig::with_host(seen.host());
-        if took {
-            rig.device.mmio_write(
-                RGFX_REG_DRIVER_FEATURES_HI.into(),
-                (RGFX_FEATURE_SCHEDULED_ASK >> 32) as u32,
-            );
-        }
-        rig.start();
-        let seqno = send_queue_create(&mut rig, QUEUE);
-        assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
-        wait_queue_idle(&rig);
-        let mut at = publish_queue_message(&rig, 0, 1, command_buffer(QUEUE, 100, 1));
-        at = publish_queue_message(&rig, at, 2, ask(100, 1));
-        publish_queue_message(&rig, at, 3, command_buffer(QUEUE, 101, 3));
-        let events = queue_events(&rig, 2);
-        assert_eq!(
-            events.iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(),
-            [(1, 100), (3, 101)],
-            "took {took}"
-        );
-        wait_queue_idle(&rig);
-        let mut handed = vec![RGFX_CMD_QUEUE_CREATE, RGFX_CMD_COMMAND_BUFFER];
-        if took {
-            handed.push(RGFX_CMD_SCHEDULED_ASK);
-        }
-        handed.push(RGFX_CMD_COMMAND_BUFFER);
-        assert_eq!(*seen.handed.lock(), handed, "took {took}");
-        if took {
-            let asked = seen.buffers.lock()[1].clone();
-            let (asked, _) = RgfxScheduledAsk::read_from_prefix(&asked).unwrap();
-            assert_eq!(
-                (asked.header.seqno, asked.cb_obj_id, asked.cb_seqno),
-                (2, 100, 1)
-            );
-        }
-    }
+    let seen = QueueTestSeen::new();
+    let mut rig = Rig::with_host(seen.host());
+    rig.start();
+    let seqno = send_queue_create(&mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    wait_queue_idle(&rig);
+    let mut at = publish_queue_message(&rig, 0, 1, command_buffer(QUEUE, 100, 1));
+    at = publish_queue_message(&rig, at, 2, ask.as_bytes().to_vec());
+    publish_queue_message(&rig, at, 3, command_buffer(QUEUE, 101, 3));
+    let events = queue_events(&rig, 2);
+    assert_eq!(
+        events.iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(),
+        [(1, 100), (3, 101)]
+    );
+    wait_queue_idle(&rig);
+    assert_eq!(
+        *seen.handed.lock(),
+        [
+            RGFX_CMD_QUEUE_CREATE,
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_CMD_SCHEDULED_ASK,
+            RGFX_CMD_COMMAND_BUFFER
+        ]
+    );
+    let asked = seen.buffers.lock()[1].clone();
+    let (asked, _) = RgfxScheduledAsk::read_from_prefix(&asked).unwrap();
+    assert_eq!(
+        (asked.header.seqno, asked.cb_obj_id, asked.cb_seqno),
+        (2, 100, 1)
+    );
 }
 
 /// The host is told of a queue the device makes before its create is answered, so a buffer of
@@ -7535,26 +7521,6 @@ fn a_refused_private_take_reads_no_block() {
         let status = rig.complete();
         assert_eq!(status.0, seqno);
     }
-}
-
-/// Where the driver did not take `PRIVATE_BLOCKS`, a `PRIVATE_TAKE` and a `PRIVATE_GIVE` go to the
-/// host's decoder, as messages it does not know, and the host's Private blocks see neither.
-#[test]
-fn private_messages_go_to_the_decoder_where_the_driver_did_not_take_private_blocks() {
-    let host = PrivateHost::default();
-    let mut rig = Rig::with_host(Box::new(host.clone()));
-    rig.start();
-    rig.send(private_take(5, 0x1_0000));
-    rig.send(private_give(5, PRIVATE_GPU_ADDRESS, 0x1_0000));
-    assert!(
-        eventually(|| host.seen.lock().len() == 2),
-        "{:?}",
-        host.seen.lock()
-    );
-    assert_eq!(
-        *host.seen.lock(),
-        [(RGFX_CMD_PRIVATE_TAKE, 0, 0), (RGFX_CMD_PRIVATE_GIVE, 0, 0)]
-    );
 }
 
 /// A host that records what the device tells it of the guest's drivers: how many drivers left at

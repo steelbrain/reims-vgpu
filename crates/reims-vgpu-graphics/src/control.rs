@@ -245,7 +245,7 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
                 None => Some(complete(seqno, RGFX_STATUS_INVALID_ARGUMENT)),
             }
         }
-        RGFX_CMD_PRIVATE_TAKE if shared.driver_took(RGFX_FEATURE_PRIVATE_BLOCKS) => {
+        RGFX_CMD_PRIVATE_TAKE => {
             match read::<RgfxPrivateTake>(message) {
                 Some(take) => {
                     shared
@@ -256,7 +256,7 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
                 None => Some(private_block(seqno, RGFX_STATUS_INVALID_ARGUMENT, 0, 0)),
             }
         }
-        RGFX_CMD_PRIVATE_GIVE if shared.driver_took(RGFX_FEATURE_PRIVATE_BLOCKS) => {
+        RGFX_CMD_PRIVATE_GIVE => {
             match read::<RgfxPrivateGive>(message) {
                 Some(give) => {
                     let answer = shared.complete_answer(seqno, epoch, RGFX_CMD_PRIVATE_GIVE);
