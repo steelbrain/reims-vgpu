@@ -23,6 +23,7 @@ static constexpr const char *kRwlnKernels[] = {
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)
     "xnu-12377.161.15.702.20~3", // macOS 26.7.5 (25G450)
 #else
+    "xnu-11417.140.69.711.44~1", // macOS 15.7.9 (24G830)
     "xnu-11417.140.69.713.47~2", // macOS 15.8.2 (24H232)
 #endif
 };
