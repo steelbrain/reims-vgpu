@@ -326,6 +326,16 @@ pub fn resume(vm: &Vm) -> Result<String> {
     })
 }
 
+/// How long a resume of `vm` waits for each answer of its QEMU: as long as a suspend does where it
+/// first finishes a load, or ends a save, that was cut off.
+fn resume_wait(vm: &Vm) -> Duration {
+    if crate::suspend::saved(vm) || crate::suspend::cut_off(vm) {
+        crate::suspend::QMP_WAIT
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
 /// [`resume`], where `start` starts the VM, headless where told.
 fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
     let name = vm.name();
@@ -339,7 +349,7 @@ fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
         bail!("{name} is being suspended, and turns off by itself once it is saved");
     }
     let held = crate::hold::of(vm, "resuming it")?;
-    let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(10))?;
+    let mut q = qmp::Qmp::connect(&vm.qmp_socket(), resume_wait(vm))?;
     let status = q.execute("query-status", None)?;
     if status["running"] == true {
         bail!("{name} is not paused: it runs");
@@ -7491,6 +7501,7 @@ mod tests {
         assert!(e.starts_with(&format!("{name} is busy: ")), "{e}");
         assert!(f.commands().is_empty());
         drop(other);
+        assert_eq!(resume_wait(&f.vm), crate::suspend::QMP_WAIT);
         let said = resume(&f.vm).unwrap();
         assert_eq!(
             said,
@@ -7576,7 +7587,9 @@ mod tests {
 
         f.migrating.store(true, Ordering::SeqCst);
         let before = f.commands().len();
+        assert_eq!(resume_wait(&f.vm), crate::suspend::QMP_WAIT);
         resume(&f.vm).unwrap();
+        assert_eq!(resume_wait(&f.vm), Duration::from_secs(10));
         let commands = &f.commands()[before..];
         let at = |c: &str| commands.iter().position(|a| a == c);
         assert!(at("migrate_cancel") < at("cont"), "{commands:?}");

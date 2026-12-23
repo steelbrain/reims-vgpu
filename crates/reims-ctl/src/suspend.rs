@@ -106,7 +106,7 @@ const SNAPSHOT_REFUSAL: &str = "snapshot-refusal";
 
 /// How long QEMU has to answer QMP while it saves or loads: it answers nothing while the device
 /// writes or reads the GPU's memory, gigabytes of it on a slow disk.
-const QMP_WAIT: Duration = Duration::from_secs(900);
+pub(crate) const QMP_WAIT: Duration = Duration::from_secs(900);
 
 /// How often a save or a load asks QEMU how it stands.
 const LOOK: Duration = Duration::from_millis(100);

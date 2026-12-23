@@ -22,6 +22,8 @@ pub struct Qmp {
     writer: UnixStream,
     socket: PathBuf,
     timeout: Duration,
+    /// How many commands it sent, the last one's `id`.
+    sent: u64,
 }
 
 /// Whether `e`, a client's error, says that QEMU took nothing from it: it did not answer
@@ -87,6 +89,7 @@ impl Qmp {
             writer: s,
             socket: socket.to_path_buf(),
             timeout,
+            sent: 0,
         };
         let greeting = q.read()?;
         if greeting.get("QMP").is_none() {
@@ -148,8 +151,11 @@ impl Qmp {
         }
     }
 
+    /// Runs `command`: its answer, by the `id` QEMU gives back with it. One that comes after its
+    /// own command's timeout is the next command's no more, and is left out.
     pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value> {
-        let mut msg = json!({ "execute": command });
+        self.sent += 1;
+        let mut msg = json!({ "execute": command, "id": self.sent });
         if let Some(a) = arguments {
             msg["arguments"] = a;
         }
@@ -163,6 +169,9 @@ impl Qmp {
         }
         loop {
             let v = self.read()?;
+            if v.get("id").is_some_and(|id| *id != self.sent) {
+                continue;
+            }
             if let Some(r) = v.get("return") {
                 return Ok(r.clone());
             }
@@ -275,6 +284,32 @@ mod tests {
         );
         answered.unwrap();
         after.unwrap();
+    }
+
+    /// An answer that comes after its command's timeout is not the next command's.
+    #[test]
+    fn a_late_answer_is_not_the_next_commands() {
+        let dir = crate::testenv::SocketDir::new("qmp-late");
+        let sock = dir.0.join("qmp.sock");
+        let listener = crate::os::UnixListener::bind(&sock).unwrap();
+        let (given_up, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut conn = listener.incoming().next().unwrap().unwrap();
+            conn.write_all(b"{\"QMP\": {}}\n").unwrap();
+            let lines = BufReader::new(conn.try_clone().unwrap()).lines();
+            for line in lines.map_while(Result::ok) {
+                let asked: Value = serde_json::from_str(&line).unwrap();
+                if asked["execute"] == "slow" {
+                    wait.recv().unwrap();
+                }
+                let answer = json!({ "return": { "to": asked["execute"] }, "id": asked["id"] });
+                conn.write_all(format!("{answer}\n").as_bytes()).unwrap();
+            }
+        });
+        let mut q = Qmp::connect(&sock, Duration::from_secs(2)).unwrap();
+        assert!(q.execute("slow", None).unwrap_err().is::<Unanswered>());
+        given_up.send(()).unwrap();
+        assert_eq!(q.execute("next", None).unwrap()["to"], "next");
     }
 
     /// Every client of a QEMU that stands still, and so accepts none, ends at its timeout, however
