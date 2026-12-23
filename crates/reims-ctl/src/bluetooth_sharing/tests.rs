@@ -43,6 +43,41 @@ fn an_adapter_is_a_real_controller() {
     assert!(!none.has_adapter());
 }
 
+/// The address a VM is given is the adapter's the service takes: the one it wrote down where that is
+/// there, or else the first by index, whatever a virtual controller's is; and none where an adapter
+/// that says no address may be the one written down.
+#[test]
+fn the_shared_address_is_the_adapters_the_service_takes() {
+    let env = crate::testenv::Env::new("bluetooth-shared");
+    let files = files(&env.root);
+    let node = |path: &str, name: &str| {
+        let node = env.root.join(path).join(name);
+        fs::create_dir_all(&node).unwrap();
+        symlink(node, files.controllers.join(name)).unwrap();
+    };
+    let address = |last: u16| Address::new([2, 0, 0, 0, 0, u8::try_from(last).unwrap()]);
+    let shared = || files.shared_address(&address);
+    assert_eq!(shared(), None);
+    node("devices/virtual/bluetooth", "hci1");
+    assert_eq!(shared(), None);
+    node("devices/pci/usb1", "hci10");
+    node("devices/pci/usb2", "hci2");
+    assert_eq!(shared(), address(2));
+    let taken = files.state.join(ADAPTER);
+    fs::write(&taken, "02:00:00:00:00:0a\n").unwrap();
+    assert_eq!(shared(), address(10));
+    // Gone, or the virtual one's, or none.
+    for gone in ["02:00:00:00:00:0b\n", "02:00:00:00:00:01\n", "none"] {
+        fs::write(&taken, gone).unwrap();
+        assert_eq!(shared(), address(2), "{gone}");
+    }
+    assert_eq!(files.shared_address(&|_| None), None);
+    let silent = |i| address(i).filter(|_| i != 10);
+    assert_eq!(files.shared_address(&silent), address(2));
+    fs::write(&taken, "02:00:00:00:00:0a\n").unwrap();
+    assert_eq!(files.shared_address(&silent), None);
+}
+
 /// The service is the user's by its socket: installed with its unit, and there while something
 /// listens on its path, not by a file a failed unit left, nor a connection to it.
 #[test]
@@ -167,6 +202,8 @@ fn what_is_installed_is_what_was_said() {
         "{service}"
     );
     assert!(service.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
+    // A start reads there which adapter the service shares.
+    assert!(service.contains("StateDirectoryMode=0755\n"));
     // One that crashes is not started for ever.
     assert!(service.contains("[Unit]\n") && service.contains("StartLimitBurst=5\n"));
     let limit = service.find("StartLimitIntervalSec=60\n").unwrap();

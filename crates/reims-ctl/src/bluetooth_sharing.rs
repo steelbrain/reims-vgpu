@@ -13,6 +13,7 @@
 //! Nothing here runs unless the user asks for it: [`install`] says first what it installs
 //! ([`WHAT`]) and runs one shell script through one `sudo`, and [`remove`] takes all of it out.
 
+use crate::bluetooth_address::Address;
 use crate::host::{Host, Os};
 use anyhow::{Context, Result, bail};
 use std::io::ErrorKind;
@@ -28,8 +29,12 @@ const PROGRAM: &str = "/usr/local/libexec/reims-vgpu-bt-arbiter";
 const UNITS: &str = "/etc/systemd/system";
 /// The socket a VM's adapter connects to (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`).
 const SOCKET: &str = "/run/reims-vgpu-bt-arbiter/guests";
-/// The service's state: whose each paired device's key is, the host's or a VM's.
+/// The service's state: whose each paired device's key is, the host's or a VM's, which root alone
+/// reads, and which adapter it took first ([`ADAPTER`]).
 const STATE: &str = "/var/lib/reims-vgpu-bt-arbiter";
+/// The file in the service's state with the address of the adapter it took first, which it goes on
+/// taking where the host has several, and every user may read.
+const ADAPTER: &str = "adapter";
 /// Linux's list of the UNIX sockets there are, by their paths.
 const LISTENERS: &str = "/proc/net/unix";
 /// Linux's Bluetooth controllers, and their links.
@@ -91,17 +96,43 @@ impl Files {
         }
     }
 
-    /// Whether the host has a Bluetooth adapter: a controller hciN of a device of its own, not a
-    /// virtual one, as the service gives the host's own Bluetooth.
-    pub fn has_adapter(&self) -> bool {
+    /// The host's Bluetooth adapters, by their indexes, the lowest first: each controller hciN of a
+    /// device of its own, not a virtual one, as the service gives the host's own Bluetooth.
+    fn adapters(&self) -> Vec<u16> {
         let found = std::fs::read_dir(&self.controllers);
-        found.into_iter().flatten().flatten().any(|entry| {
-            let name = entry.file_name();
-            let index = name.to_str().and_then(|n| n.strip_prefix("hci"));
-            let node = std::fs::canonicalize(entry.path());
-            index.is_some_and(|i| i.parse::<u16>().is_ok())
-                && node.is_ok_and(|n| !n.components().any(|c| c.as_os_str() == "virtual"))
-        })
+        let mut adapters: Vec<u16> = (found.into_iter().flatten().flatten())
+            .filter_map(|entry| {
+                let index = entry
+                    .file_name()
+                    .to_str()?
+                    .strip_prefix("hci")?
+                    .parse()
+                    .ok()?;
+                let node = std::fs::canonicalize(entry.path()).ok()?;
+                let real = !node.components().any(|c| c.as_os_str() == "virtual");
+                real.then_some(index)
+            })
+            .collect();
+        adapters.sort_unstable();
+        adapters
+    }
+
+    /// Whether the host has a Bluetooth adapter.
+    pub fn has_adapter(&self) -> bool {
+        !self.adapters().is_empty()
+    }
+
+    /// The address of the adapter the service shares, or will once a VM's adapter connects, by the
+    /// rule it takes one by: the one it took first of all, which it wrote down, where the host has
+    /// it, or else the first by index. What an adapter's is, `address_of` its index says. None where
+    /// that does not tell, as of an adapter that says none and may be the one written down.
+    pub fn shared_address(&self, address_of: &dyn Fn(u16) -> Option<Address>) -> Option<Address> {
+        let there: Vec<_> = self.adapters().into_iter().map(address_of).collect();
+        match Address::read(&self.state.join(ADAPTER)) {
+            Some(taken) if there.contains(&Some(taken)) => Some(taken),
+            Some(_) if there.contains(&None) => None,
+            _ => there.first().copied().flatten(),
+        }
     }
 
     /// Whether a VM of this user's can use the service.
@@ -184,7 +215,7 @@ impl Files {
              Type=notify\n\
              ExecStart={}\n\
              StateDirectory={NAME}\n\
-             StateDirectoryMode=0700\n\
+             StateDirectoryMode=0755\n\
              CapabilityBoundingSet=CAP_NET_ADMIN\n\
              NoNewPrivileges=yes\n\
              DevicePolicy=closed\n\

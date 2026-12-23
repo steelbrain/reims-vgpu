@@ -1763,6 +1763,7 @@ fn context_of(
     rom: PathBuf,
 ) -> Ctx {
     let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
+    let wireless = crate::wireless::given(vm, host);
     Ctx {
         host,
         host_cpus: crate::create::host_cpus(),
@@ -1787,7 +1788,8 @@ fn context_of(
         }),
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_counts_lazily: crate::snapshot::counts_lazily(&vm.disk()),
-        wireless: crate::wireless::given(vm, host),
+        bluetooth_address: crate::wireless::address_file(vm, wireless.bluetooth, &qemu),
+        wireless,
         qemu,
     }
 }
@@ -2326,6 +2328,12 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         // The names by which macOS takes the VM's Bluetooth adapter for its own, where this start
         // gives it one.
         let given = crate::wireless::given(vm, Host::current()).bluetooth;
+        // And the address it has, which QEMU reads as it starts.
+        let qemu = crate::install::qemu_binary(vm.config.profile);
+        if given && qemu.is_ok_and(|q| crate::wireless::takes_address(&q)) {
+            let now = crate::wireless::host_address();
+            w.extend(crate::bluetooth_address::keep(vm, now, progress));
+        }
         match crate::opencore::match_bluetooth(vm, given) {
             Ok(true) if given => {
                 progress("its OpenCore image now has macOS use the VM's Bluetooth adapter")

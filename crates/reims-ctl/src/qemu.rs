@@ -255,6 +255,9 @@ pub struct Ctx {
     /// The host's Wi-Fi and Bluetooth an x86-64 VM with wireless on is given at this start
     /// ([`crate::wireless::given`]).
     pub wireless: crate::wireless::Given,
+    /// The file the VM's Bluetooth adapter has its address from
+    /// ([`crate::wireless::address_file`]).
+    pub bluetooth_address: Option<PathBuf>,
 }
 
 /// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
@@ -729,7 +732,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     if ctx.wireless.bluetooth {
         push(&["-device", BLUETOOTH_CONTROLLER]);
-        push(&["-device", &bluetooth_arg(&c.network.mac)]);
+        push(&["-device", &bluetooth_arg(&c.network.mac, ctx)]);
     }
     if c.audio.enabled {
         let sound = virtio_sound(vm, ctx, Some(("0x7", "0x8")));
@@ -933,13 +936,17 @@ const BLUETOOTH_CONTROLLER: &str =
     "qemu-xhci,id=btusb,addr=0x1d,conditional-intr-mapping=on,p2=7,p3=7";
 
 /// The guest's Bluetooth adapter on the host's ([`crate::wireless`]), in a VM whose network card
-/// has MAC `mac`.
-fn bluetooth_arg(mac: &str) -> String {
-    format!(
-        "{},id=bt,bus=btusb.0,address={}",
-        crate::wireless::BLUETOOTH_DEVICE,
-        crate::wireless::address(mac, 2)
-    )
+/// has MAC `mac`, with the address in the file `ctx` gives; where it gives none, it has one of the
+/// VM's own until it is linked to the host's.
+fn bluetooth_arg(mac: &str, ctx: &Ctx) -> String {
+    let device = crate::wireless::BLUETOOTH_DEVICE;
+    let own = crate::wireless::address(mac, 2);
+    let mut arg = format!("{device},id=bt,bus=btusb.0,address={own}");
+    if let Some(file) = &ctx.bluetooth_address {
+        let property = crate::bluetooth_address::PROPERTY;
+        arg.push_str(&format!(",{property}={}", optp(file)));
+    }
+    arg
 }
 
 fn netdev(vm: &Vm) -> String {
@@ -1350,6 +1357,7 @@ pub(crate) mod tests {
             disk_qcow2_version: Some(3),
             disk_counts_lazily: false,
             wireless: Default::default(),
+            bluetooth_address: None,
         }
     }
 
@@ -2454,6 +2462,18 @@ pub(crate) mod tests {
             .collect();
         let card = "virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:aa:bb:cc,addr=0x3";
         assert_eq!(gone, [card]);
+        // With the VM's address kept, the adapter is given the file, a comma in its path doubled.
+        let ctx = Ctx {
+            wireless: crate::wireless::Given {
+                wifi: false,
+                bluetooth: true,
+            },
+            bluetooth_address: Some("/vms/a,b/bluetooth-address".into()),
+            ..ctx(linux())
+        };
+        let kept = of(&invocation(&vm, &ctx).unwrap().args);
+        let file = ",host-address-file=/vms/a,,b/bluetooth-address";
+        assert_eq!(kept, [bluetooth[0], &format!("{}{file}", bluetooth[1])]);
         // No slot of theirs is another device's.
         for slot in ["0x1c", "0x1d"] {
             assert!(!wired.iter().any(|x| x.contains(&format!("addr={slot}"))));

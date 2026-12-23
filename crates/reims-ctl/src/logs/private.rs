@@ -10,7 +10,8 @@
 //! - the user's name (`USER` else `LOGNAME` on Unix, `USERNAME` on Windows, and the home's last
 //!   component, skipping `root` and the names of system directories) -> `<user>`, only as a whole path component after a separator, so
 //!   a bare name such as `amd`, `intel` or `mac` does not garble the log;
-//! - the VM's MAC (`vm.config.network.mac`) -> `<mac>`, ASCII case-insensitively;
+//! - the VM's MAC (`vm.config.network.mac`), its Wi-Fi card's and its Bluetooth adapter's addresses,
+//!   the host adapter's kept for it among them -> `<mac>`, ASCII case-insensitively;
 //! - each passed-through USB device's serial (`vm.config.usb[].serial`) of at least 8 bytes, as a
 //!   shorter one, such as the `1` some devices all have, is no one's and would match any number ->
 //!   `<serial>`;
@@ -70,6 +71,8 @@ struct Sources {
     homes: Vec<String>,
     env_user: Option<String>,
     mac: Option<String>,
+    /// The addresses of the VM's Wi-Fi card and Bluetooth adapter.
+    wireless: Vec<String>,
     /// The USB devices' serial numbers, and an arm64 VM's own.
     serials: Vec<String>,
     host_disks: Vec<PathBuf>,
@@ -104,6 +107,11 @@ impl Private {
             homes,
             env_user: env_user(),
             mac: Some(cfg.network.mac.clone()),
+            wireless: [1, 2]
+                .map(|n| crate::wireless::address(&cfg.network.mac, n))
+                .into_iter()
+                .chain(crate::bluetooth_address::kept_text(vm))
+                .collect(),
             serials: usb.chain(own).chain(given).collect(),
             host_disks: cfg.host_disks.iter().map(|d| d.path.clone()).collect(),
             identity: opencore.map(|c| identity(&c)).unwrap_or_default(),
@@ -140,7 +148,7 @@ impl Private {
                 p.add_user(last, src.windows);
             }
         }
-        if let Some(mac) = src.mac {
+        for mac in src.mac.into_iter().chain(src.wireless) {
             p.push_plain(mac, "<mac>", true);
         }
         for serial in src.serials {
@@ -693,6 +701,7 @@ mod tests {
     fn mac_usb_and_opencore_identity_are_replaced() {
         let p = Private::from_sources(Sources {
             mac: Some("52:54:00:ab:cd:ef".into()),
+            wireless: vec!["52:54:00:ab:cd:f1".into(), "02:00:00:ab:cd:01".into()],
             serials: vec!["00008110-001234567890001E".into()],
             identity: vec![
                 ("C02D40VEPN5T".into(), "<serial>"),
@@ -705,6 +714,10 @@ mod tests {
         assert_eq!(
             scrub_str(&p, "mac=52:54:00:AB:CD:EF and 52:54:00:Ab:cd:ef"),
             "mac=<mac> and <mac>"
+        );
+        assert_eq!(
+            scrub_str(&p, "address=52:54:00:ab:cd:f1, then 02:00:00:AB:CD:01"),
+            "address=<mac>, then <mac>"
         );
         assert_eq!(
             scrub_str(&p, "usb-hold/00008110-001234567890001E"),

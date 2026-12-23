@@ -8,7 +8,8 @@
 //!   after that ends, so a guest on no Wi-Fi network has its wired one.
 //! - **Bluetooth** is QEMU's `usb-reims-bt`, a USB adapter whose radio is the host's, through the
 //!   host's sharing service ([`crate::bluetooth_sharing`]). macOS takes it for the Mac's own by
-//!   three names of its NVRAM, which each start writes ([`crate::opencore::match_bluetooth`]).
+//!   three names of its NVRAM, which each start writes ([`crate::opencore::match_bluetooth`]). Its
+//!   address is the host adapter's, kept from one start to the next ([`bluetooth_address`]).
 //!
 //! A VM gets each half where the host has it ([`Halves`]). `create` and `set` refuse the toggle
 //! only where neither can be had ([`Refusal`]); a start never does: it leaves out what is
@@ -21,9 +22,11 @@
 //! for this session ([`NETWORK_CONTROL`], [`SCAN`]), which an active session at the host's seat
 //! has and one over SSH does not.
 
+use crate::bluetooth_address::{self, Address};
 use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
 use crate::vm::{Graphics, Vm};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -413,6 +416,29 @@ pub fn given(vm: &Vm, host: Host) -> Given {
         },
         _ => Given::default(),
     }
+}
+
+/// The address of the host's adapter that a VM's Bluetooth adapter is linked to, where the host
+/// says it.
+pub fn host_address() -> Option<Address> {
+    bluetooth_sharing::Files::host().shared_address(&bluetooth_address::of_controller)
+}
+
+/// Whether `qemu`'s Bluetooth adapter takes the address it has from a file
+/// ([`bluetooth_address`]): an older one does not, and has the host adapter's only while linked.
+pub fn takes_address(qemu: &Path) -> bool {
+    let property = bluetooth_address::PROPERTY;
+    crate::install::device_has_property(qemu, BLUETOOTH_DEVICE, property) == Some(true)
+}
+
+/// The file QEMU's Bluetooth adapter has its address from at a start of `vm` on `qemu`, which gives
+/// it one where `bluetooth`: None where `qemu`'s takes none, or none is kept and the host says
+/// none, which the start would keep ([`crate::runtime::prepare`]).
+pub fn address_file(vm: &Vm, bluetooth: bool, qemu: &Path) -> Option<PathBuf> {
+    let has = bluetooth
+        && takes_address(qemu)
+        && (bluetooth_address::kept_text(vm).is_some() || host_address().is_some());
+    has.then(|| bluetooth_address::file(vm))
 }
 
 /// Whether `vm` would have Bluetooth but for the host's sharing service.

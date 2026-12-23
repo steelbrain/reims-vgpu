@@ -406,6 +406,8 @@ With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth
   5 seconds after the guest leaves Wi-Fi.
 - When your computer moves between access points of one network, the guest's Wi-Fi drops for a moment
   and comes back.
+- The VM's Bluetooth adapter has your computer's Bluetooth address. When your computer gets another
+  Bluetooth adapter, macOS forgets the devices you paired in the VM, and you pair them again.
 - AirDrop doesn't work, as in a VM without wireless.
 
 ## Some disk files don't get smaller when you delete files in macOS

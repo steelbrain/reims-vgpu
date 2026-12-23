@@ -110,9 +110,32 @@ pub fn beside(place: &Path) -> PathBuf {
 /// The file beside it is removed where the write or the rename fails. Where `file` is a link, as
 /// to a person's own repository of settings, it stays one, and the file it leads to is written.
 pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_through(file, bytes, |tmp| std::fs::File::create(tmp))
+}
+
+/// [`replace`], with a file that its user alone may read and write.
+pub fn replace_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_through(file, bytes, private_file)
+}
+
+/// A new file at `path` that its user alone may read and write.
+pub fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+}
+
+/// [`replace`], through the file `new` makes beside `file`.
+fn replace_through(
+    file: &Path,
+    bytes: &[u8],
+    new: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
+) -> std::io::Result<()> {
     let file = &crate::paths::real(file);
     let tmp = beside(file);
-    let written = std::fs::File::create(&tmp)
+    let written = new(&tmp)
         .and_then(|mut f| {
             std::io::Write::write_all(&mut f, bytes)?;
             reims_restore::sys::synced(&f)

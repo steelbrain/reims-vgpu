@@ -41,6 +41,7 @@
 
 use crate::host::{Host, Profile};
 use crate::qmp::Qmp;
+use crate::record::private_file;
 use crate::reims_util::size;
 use crate::runtime;
 use crate::vm::Vm;
@@ -1019,15 +1020,6 @@ fn save_stopped(
     std::fs::rename(part, vm.dir.join(DIR))?;
     let _ = crate::os::sync_dir(&vm.dir);
     Ok(())
-}
-
-/// A new file at `path` that its user alone may read and write.
-fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(path)
 }
 
 /// A state QEMU writes on the VM's socket ([`Vm::state_socket`]), packed into its file on a thread

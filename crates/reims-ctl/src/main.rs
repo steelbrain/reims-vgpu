@@ -5,6 +5,7 @@
 
 mod ambrosia;
 mod awake;
+mod bluetooth_address;
 mod bluetooth_sharing;
 #[cfg(test)]
 mod build_stamp;
