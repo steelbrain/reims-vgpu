@@ -181,6 +181,7 @@ use crate::graphics::slow_answers::{
 };
 use crate::memory::{GuestMemoryLease, MemoryMap};
 use crate::platform::ApiPlatform;
+use crate::polled::polled;
 use crate::pool::{
     Give, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn, PrivateBlocks,
     PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
@@ -2016,8 +2017,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// does not wait for.
     fn answers_given(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
         let step = std::time::Duration::from_millis(1);
-        let mut left = ANSWERS_WITHIN;
-        loop {
+        polled(ANSWERS_WITHIN, step, || {
             for presented in &control.presented {
                 presented.answer_stopped();
             }
@@ -2031,19 +2031,18 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if answers == 0 && buffers == 0 && pipelines == 0 {
                 return Ok(());
             }
-            if left.is_zero() {
-                return Err(Refused::save(
-                    Error::HostResources,
-                    format!(
-                        "the VM's graphics driver still waits for {answers} answer(s) and \
-                         {buffers} command buffer(s) of this computer's, and {pipelines} \
-                         pipeline(s) of its apps are still being compiled; try again"
-                    ),
-                ));
-            }
-            std::thread::sleep(step);
-            left = left.saturating_sub(step);
-        }
+            Err((answers, buffers, pipelines))
+        })
+        .map_err(|(answers, buffers, pipelines)| {
+            Refused::save(
+                Error::HostResources,
+                format!(
+                    "the VM's graphics driver still waits for {answers} answer(s) and \
+                     {buffers} command buffer(s) of this computer's, and {pipelines} \
+                     pipeline(s) of its apps are still being compiled; try again"
+                ),
+            )
+        })
     }
 
     /// Waits for the GPU's work under way: refused, by `refused` ([`Refused::save`] or

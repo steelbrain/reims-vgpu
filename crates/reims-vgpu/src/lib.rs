@@ -32,6 +32,7 @@ mod faults;
 mod graphics;
 mod memory;
 pub mod platform;
+mod polled;
 mod pool;
 mod refused;
 /// A unit test's rt devices, let go of as the test's thread ends.
