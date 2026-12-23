@@ -634,13 +634,6 @@ typedef void (*RvgWindowKeyFn)(void *ctx, uint16_t usage, bool down);
 // nothing and asks nothing, and Quit is ignored.
 typedef void (*RvgWindowCloseFn)(void *ctx);
 
-// `resume(ctx)`: the person chose Resume in the dialog that says the host's disk is full
-// (rvg_graphics_device_disk_full): the host runs the VM again, and calls that function again
-// where it stops again.
-//
-// Thread, and what it may call: as RvgWindowPointerFn. Without it, Resume does nothing.
-typedef void (*RvgWindowResumeFn)(void *ctx);
-
 // A scroll event, smoothly and as wheel notches, for an RvgWindowScrollFn.
 typedef struct {
   // sizeof(RvgWindowScroll) as the library was compiled.
@@ -679,6 +672,13 @@ typedef struct {
 // Thread, and what it may call: as RvgWindowPointerFn. With it, scrolling comes here and not to
 // `wheel`.
 typedef void (*RvgWindowScrollFn)(void *ctx, const RvgWindowScroll *scroll);
+
+// `resume(ctx)`: the person chose Resume in the dialog that says the host's disk is full
+// (rvg_graphics_device_disk_full): the host runs the VM again, and calls that function again
+// where it stops again.
+//
+// Thread, and what it may call: as RvgWindowPointerFn. Without it, Resume does nothing.
+typedef void (*RvgWindowResumeFn)(void *ctx);
 
 // A window's callbacks.
 typedef struct {
