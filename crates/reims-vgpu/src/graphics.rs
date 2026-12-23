@@ -3392,7 +3392,7 @@ pub(crate) struct Presented<P: Platform> {
     /// The window while it is open: from its opening, at the device's start or its display's
     /// plug, to its display's unplug ([`GraphicsDevice::set_display_connected`]).
     window: Mutex<Option<Arc<Window>>>,
-    /// A surface of a format the sink cannot draw was logged.
+    /// A surface the sink could not draw was logged ([`Self::refuse_draw`]).
     refused: AtomicBool,
     /// The presents' answers, owed until the device's display shows them.
     answers: PresentAnswers<PresentAnswer>,
@@ -4095,14 +4095,15 @@ impl<P: Platform> Presented<P> {
         }
     }
 
-    /// The sink cannot draw a surface of pixel format `surface` into a drawable of `drawable`:
-    /// logged once.
-    pub(crate) fn refuse_format(&self, surface: u64, drawable: u64) {
+    /// The platform refused what a draw of a surface of pixel format `surface` into a drawable of
+    /// `drawable` takes (a pipeline, a buffer, the pass): logged once.
+    pub(crate) fn refuse_draw(&self, surface: u64, drawable: u64) {
         if !self.refused.swap(true, Ordering::AcqRel) {
             log::warn!(
                 target: "reims_vgpu::graphics",
-                "the presented IOSurface's texture (pixel format {surface}) cannot be drawn into \
-                 the window's drawable (pixel format {drawable}): the scanout shows instead"
+                "the platform refused the draw of the presented IOSurface's texture (pixel \
+                 format {surface}) into the window's drawable (pixel format {drawable}): the \
+                 scanout shows instead until a later draw goes through"
             );
         }
     }

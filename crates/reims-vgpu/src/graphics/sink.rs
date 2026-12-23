@@ -117,8 +117,8 @@
 //! made at the first draw of a scanout and again only when the guest moves the scanout or changes
 //! its size, so the region's other pages stay the guest's alone: an import pins what it covers
 //! (the Vulkan platform's does, on every driver), and the region's untouched pages then cost the
-//! host nothing (`Region`). A refused import is logged once for its pages, and the window shows
-//! nothing of that scanout. Where an import may write bytes of its pages back as it found them
+//! host nothing (`Region`). While an import is refused the window shows nothing of that scanout,
+//! and its draws ask again ("A refused make"). Where an import may write bytes of its pages back as it found them
 //! (`ApiPlatform::imports_write_pages`, a Windows host's), the pages are imported as a block the
 //! platform knows before `SET_SCANOUT` is answered, so before the guest draws into them
 //! ([`KnownScanout`]), and the buffer is a range of that block, with no import of its own, and so
@@ -151,6 +151,12 @@
 //! without its end, and the window keeps the frame it shows. The presents the draw took are
 //! answered at the next refresh, as for a draw that shows nothing, and the next draw is tried as
 //! any is. The first refusal is logged at WARN, later ones at debug.
+//!
+//! **A refused make.** What a draw makes once and keeps (the converter's buffers, the colour's
+//! functions, the scanout's ramp, the scanout's import) the platform may refuse for want of
+//! memory, which comes back as something is let go of. The refusal is kept for [`ASK_AGAIN`], so
+//! a window that draws at every refresh does not ask at each, and the first draw after it asks
+//! again: the window shows the guest's frames from then on.
 //!
 //! **A refused encode.** The platform may refuse a pass or a command of a draw with no death
 //! ([`Encoded`]; on the Vulkan platform, counted where it stopped, and the command buffer still
@@ -195,6 +201,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use reims_vgpu_graphics::Scanout;
 use reims_vgpu_graphics::region::Region;
@@ -206,6 +213,7 @@ use reims_vgpu_vulkan::core::platform::command::{
 };
 use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
@@ -318,10 +326,10 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     /// [`GpuDevice::recoveries`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::recoveries
     made_at: AtomicU64,
     /// The present shaders' pipelines and the strip's two buffers, made at the first draw that
-    /// samples what the display shows; `None` inside where the platform refused them.
+    /// samples what the display shows.
     converter: Kept<Converter<P>>,
     /// The colour's fragment functions ([`COLOR_FRAGMENTS`]), made at the first draw through a
-    /// colour; `None` inside where the platform's library holds them not.
+    /// colour.
     color_functions: Kept<[P::Function; 4]>,
     /// The colour's pipelines, by what they draw and the drawable's pixel format.
     color_pipelines: Mutex<ColorPipelines<P>>,
@@ -331,7 +339,7 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     color_table: Mutex<Option<ColorTable<P>>>,
     /// The ramps the tables of surfaces are drawn from, by pixel format, made at their first use.
     ramps: Mutex<Vec<(u64, P::Texture)>>,
-    /// The scanout's ramp, made at its first use; `None` inside where the platform refused it.
+    /// The scanout's ramp, made at its first use.
     scanout_ramp: Kept<ScanoutRead<P>>,
     /// What draws the guest's cursor where the window draws it (`cursor`): its pipelines and its
     /// glyph's texture, made at their first use.
@@ -493,27 +501,63 @@ impl ColorSource {
     }
 }
 
+/// How long a draw goes without asking again for what the platform refused it (the module doc, "A
+/// refused make").
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+/// Whether a draw asks for what the platform refused at `refused`, if it did, at `now`.
+fn asks_again(refused: Option<MonoTime>, now: impl FnOnce() -> MonoTime) -> bool {
+    refused.is_none_or(|at| now().saturating_duration_since(at) >= ASK_AGAIN)
+}
+
 /// An object a draw makes at its first use and keeps for the next draws, made again after the
-/// device's recovery ([`ScanoutDraw::forget_if_recovered`]): `None` inside where the platform
-/// refused it, not asked again until then.
-struct Kept<T>(Mutex<Option<Option<Arc<T>>>>);
+/// device's recovery ([`ScanoutDraw::forget_if_recovered`]).
+struct Kept<T>(Mutex<Held<T>>);
+
+/// What a [`Kept`] holds.
+enum Held<T> {
+    /// Nothing asked for yet.
+    Nothing,
+    /// The object.
+    Made(Arc<T>),
+    /// When the platform last refused it (the module doc, "A refused make").
+    Refused(MonoTime),
+}
 
 impl<T> Kept<T> {
     /// Nothing made yet.
     fn new() -> Kept<T> {
-        Kept(Mutex::new(None))
+        Kept(Mutex::new(Held::Nothing))
     }
 
-    /// The object, made by `make` at the first call since the last [`Kept::forget`]; `None`
-    /// where `make` answered none.
-    fn get_or_make(&self, make: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
+    /// The object, made by `make` at the first call since the last [`Kept::forget`], and at the
+    /// first [`ASK_AGAIN`] after a `make` that answered none; `None` where it is refused. `now`
+    /// is the platform's clock, read only about a refusal.
+    fn get_or_make(
+        &self,
+        now: impl Fn() -> MonoTime,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<Arc<T>> {
         let mut kept = self.0.lock();
-        kept.get_or_insert_with(|| make().map(Arc::new)).clone()
+        let refused = match &*kept {
+            Held::Made(made) => return Some(Arc::clone(made)),
+            Held::Refused(at) => Some(*at),
+            Held::Nothing => None,
+        };
+        if !asks_again(refused, &now) {
+            return None;
+        }
+        let made = make().map(Arc::new);
+        *kept = match &made {
+            Some(made) => Held::Made(Arc::clone(made)),
+            None => Held::Refused(now()),
+        };
+        made
     }
 
     /// Lets go of the object, or of the refusal: the next [`Kept::get_or_make`] makes it again.
     fn forget(&self) {
-        *self.0.lock() = None;
+        *self.0.lock() = Held::Nothing;
     }
 }
 
@@ -627,6 +671,8 @@ pub(crate) struct ScanoutImport<P: Platform> {
     pub(crate) length: u64,
     /// The pages as a no-copy buffer; `None` where the platform refused them.
     pub(crate) buffer: Option<P::Buffer>,
+    /// When it refused them, for the draw that asks again (the module doc, "A refused make").
+    refused: Option<MonoTime>,
     /// A texture over the buffer's bytes of the scanout it was made for, which a draw that
     /// samples the scanout reads (the module doc, "Sizes"); made at the first such draw.
     texture: Option<(Scanout, P::Texture)>,
@@ -955,21 +1001,29 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
     }
 
+    /// The platform's clock, which a refused make is asked again by.
+    fn now(&self) -> MonoTime {
+        self.platform.clock().now_mono()
+    }
+
     /// The buffer over `scanout`'s pages and where its first row starts in it, imported where
-    /// the last import covers other pages (the module doc); `None` where the platform refuses
-    /// them.
+    /// the last import covers other pages or was refused a while ago (the module doc); `None`
+    /// where the platform refuses them.
     pub(crate) fn scanout_buffer(&self, scanout: &Scanout) -> Option<(P::Buffer, u64)> {
         let (start, length) = scanout_pages(&self.region, self.page, scanout);
         let first = scanout.offset.min(self.region.size());
         let mut import = self.import.lock();
-        if !import
-            .as_ref()
-            .is_some_and(|i| (i.start, i.length) == (start, length))
-        {
+        let kept = import.as_ref().is_some_and(|i| {
+            (i.start, i.length) == (start, length)
+                && (i.buffer.is_some() || !asks_again(i.refused, || self.now()))
+        });
+        if !kept {
+            let buffer = self.import_pages(start, length);
             *import = Some(ScanoutImport {
                 start,
                 length,
-                buffer: self.import_pages(start, length),
+                refused: buffer.is_none().then(|| self.now()),
+                buffer,
                 texture: None,
             });
         }
@@ -1059,10 +1113,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         match &buffer {
             // A lost device's lines name it so (`fault_walk::name_role`).
             Some(buffer) => name_role::<P>(Role::ScanoutImport, HostObject::Buffer(buffer)),
+            // Once; later ones at debug (`core::logging`).
             None => log::warn!(
-                target: "reims_vgpu::graphics",
+                target: "reims_vgpu::graphics", kind:% = "the scanout's pages refused";
                 "the platform refused the scanout's pages (0x{length:x} bytes at 0x{start:x} in \
-                 the region): the window shows nothing of this scanout"
+                 the region): the window shows nothing of this scanout until a later draw is \
+                 given them"
             ),
         }
         buffer
@@ -1541,7 +1597,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             if let Some(drawn) = drawn {
                 return Some((drawn, Some(hold)));
             }
-            self.presented.refuse_format(from, to);
+            self.presented.refuse_draw(from, to);
         }
         if self.shown.black_undriven && self.shown.scanout.lock().is_none() {
             // A display the guest does not drive: black (the module doc).
@@ -1681,16 +1737,19 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         source: ColorSource,
         format: u64,
     ) -> Option<P::RenderPipeline> {
-        let functions = self.color_functions.get_or_make(|| {
-            let library = self.device.new_shader_library().ok().flatten()?;
-            let function = |name| no_catch(library.new_function(OnFault::Die, name));
-            Some([
-                function(COLOR_FRAGMENTS[0])?,
-                function(COLOR_FRAGMENTS[1])?,
-                function(COLOR_FRAGMENTS[2])?,
-                function(COLOR_FRAGMENTS[3])?,
-            ])
-        })?;
+        let functions = self.color_functions.get_or_make(
+            || self.now(),
+            || {
+                let library = self.device.new_shader_library().ok().flatten()?;
+                let function = |name| no_catch(library.new_function(OnFault::Die, name));
+                Some([
+                    function(COLOR_FRAGMENTS[0])?,
+                    function(COLOR_FRAGMENTS[1])?,
+                    function(COLOR_FRAGMENTS[2])?,
+                    function(COLOR_FRAGMENTS[3])?,
+                ])
+            },
+        )?;
         let mut pipelines = self.color_pipelines.lock();
         if let Some((_, pipeline)) = pipelines.iter().find(|(key, _)| *key == (source, format)) {
             return Some(pipeline.clone_ref());
@@ -1995,17 +2054,20 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// top left of a table as the scanout's colour function reads the scanout; made at its first
     /// use, `None` where the platform refuses its buffer.
     fn scanout_ramp(&self) -> Option<Arc<ScanoutRead<P>>> {
-        self.scanout_ramp.get_or_make(|| {
-            let bytes: Vec<u8> = (0..=u8::MAX).flat_map(|k| [k; 4]).collect();
-            let buffer = self.buffer_of(&bytes)?;
-            name_role::<P>(Role::ColorRamp, HostObject::Buffer(&buffer));
-            Some(ScanoutRead {
-                buffer,
-                origin: (0, 0),
-                stride_words: u32::try_from(SCANOUT_VALUES).ok()?,
-                first_word: 0,
-            })
-        })
+        self.scanout_ramp.get_or_make(
+            || self.now(),
+            || {
+                let bytes: Vec<u8> = (0..=u8::MAX).flat_map(|k| [k; 4]).collect();
+                let buffer = self.buffer_of(&bytes)?;
+                name_role::<P>(Role::ColorRamp, HostObject::Buffer(&buffer));
+                Some(ScanoutRead {
+                    buffer,
+                    origin: (0, 0),
+                    stride_words: u32::try_from(SCANOUT_VALUES).ok()?,
+                    first_word: 0,
+                })
+            },
+        )
     }
 
     /// Encodes into `command_buffer` a render pass that clears `texture` to black where `place`'s
@@ -2153,27 +2215,31 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// The converter, made at its first use; `None` where the platform refuses its library, a
     /// pipeline or a buffer.
     fn converter(&self) -> Option<Arc<Converter<P>>> {
-        self.converter.get_or_make(|| {
-            let pipelines = DisplayPipelineCache::new(self.device.clone_ref())?;
-            let buffer = |floats: &[f32]| -> Option<P::Buffer> {
-                let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
-                let length = u64::try_from(bytes.len()).ok()?;
-                let buffer = no_catch(self.device.new_buffer_of_length(OnFault::Die, length, 0))?;
-                let contents: *mut u8 = buffer.contents().as_ptr();
-                if contents.is_null() {
-                    return None;
-                }
-                // SAFETY: the buffer is `length` bytes of shared memory, its contents mapped
-                // while it lives, and nothing else writes it yet.
-                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), contents, bytes.len()) };
-                Some(buffer)
-            };
-            Some(Converter {
-                positions: buffer(&STRIP_POSITIONS)?,
-                coordinates: buffer(&STRIP_COORDINATES)?,
-                pipelines,
-            })
-        })
+        self.converter.get_or_make(
+            || self.now(),
+            || {
+                let pipelines = DisplayPipelineCache::new(self.device.clone_ref())?;
+                let buffer = |floats: &[f32]| -> Option<P::Buffer> {
+                    let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+                    let length = u64::try_from(bytes.len()).ok()?;
+                    let buffer =
+                        no_catch(self.device.new_buffer_of_length(OnFault::Die, length, 0))?;
+                    let contents: *mut u8 = buffer.contents().as_ptr();
+                    if contents.is_null() {
+                        return None;
+                    }
+                    // SAFETY: the buffer is `length` bytes of shared memory, its contents mapped
+                    // while it lives, and nothing else writes it yet.
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), contents, bytes.len()) };
+                    Some(buffer)
+                };
+                Some(Converter {
+                    positions: buffer(&STRIP_POSITIONS)?,
+                    coordinates: buffer(&STRIP_COORDINATES)?,
+                    pipelines,
+                })
+            },
+        )
     }
 
     /// A command buffer of the sink's queue with `surface`, a presented surface or a texture over
@@ -4851,6 +4917,54 @@ mod tests {
         let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
         assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 1);
         assert_eq!(count_since(&platform, mark, DRAW), 1);
+    }
+
+    /// What a draw of a presented surface makes once and keeps, the present shaders' strip buffers,
+    /// refused for want of memory, is asked for again by the first draw a second on, not by those
+    /// before it, and the surface is drawn from then on; the window kept showing the scanout,
+    /// under it, until the device's next recovery before
+    #[test]
+    fn a_refused_make_of_a_draw_is_asked_for_again_after_a_second() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        const NEW_BUFFER: &str = "newBufferWithLength:options:";
+        let (platform, draw, presented, drawable) = rig();
+        let surface = texture(&draw, 80);
+        show_held(&presented, &surface, true);
+        let drawn = |platform: &FakePlatform| {
+            let mark = platform.call_log().mark();
+            let drawn = draw.encode(&drawable, WHOLE, None, None).is_some();
+            (drawn, count_since(platform, mark, NEW_BUFFER))
+        };
+        *draw.shown.scanout.lock() = None;
+        platform.script().push(NEW_BUFFER, Step::Nil);
+        assert_eq!(drawn(&platform), (false, 1), "refused");
+        platform.virtual_clock().advance(Duration::from_millis(999));
+        assert_eq!(drawn(&platform), (false, 0), "not asked again yet");
+        platform.virtual_clock().advance(Duration::from_millis(1));
+        assert_eq!(drawn(&platform), (true, 2), "both made");
+        assert_eq!(drawn(&platform), (true, 0), "and kept");
+    }
+
+    /// A scanout whose pages the platform refuses to import is asked for again by the first draw a
+    /// second on, not by those before it, though the guest moved nothing, and is drawn from then
+    /// on; the window showed nothing of it until the guest changed its mode before
+    #[test]
+    fn a_refused_import_of_the_scanout_is_asked_for_again_after_a_second() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        const IMPORT: &str = "newBufferWithBytesNoCopy:length:options:deallocator:";
+        let (platform, draw, _presented, drawable) = rig();
+        let drawn = |platform: &FakePlatform| {
+            let mark = platform.call_log().mark();
+            let drawn = draw.encode(&drawable, WHOLE, None, None).is_some();
+            (drawn, count_since(platform, mark, IMPORT))
+        };
+        platform.script().push(IMPORT, Step::Nil);
+        assert_eq!(drawn(&platform), (false, 1), "refused");
+        platform.virtual_clock().advance(Duration::from_millis(999));
+        assert_eq!(drawn(&platform), (false, 0), "not asked again yet");
+        platform.virtual_clock().advance(Duration::from_millis(1));
+        assert_eq!(drawn(&platform), (true, 1), "made");
+        assert_eq!(drawn(&platform), (true, 0), "and kept");
     }
 
     /// While the display shows a presented surface the guest placed at its index, the guest lets
