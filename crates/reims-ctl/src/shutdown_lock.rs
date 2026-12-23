@@ -263,17 +263,27 @@ pub use linux::{beside, desktop, run};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     /// Runs [`hold`] with a shell for `systemd-inhibit`, which appends a line to `log` as it
     /// starts and another once its input ends: `script` first. `looks` are what QEMU answers, look
     /// by look, and the VM ends after the last. Gives the lines said, and `log` as it was at each
-    /// wait and after the end.
-    fn held(tag: &str, script: &str, looks: &[Option<bool>]) -> (Vec<String>, Vec<String>) {
+    /// wait and after the end: at a wait `log` is given 10 s to read as `logs` has it there, as a
+    /// busy computer runs a shell late.
+    fn held(
+        tag: &str,
+        script: &str,
+        looks: &[Option<bool>],
+        logs: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
         let dir = std::env::temp_dir().join(format!("reims-ctl-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("log");
-        let read = || std::fs::read_to_string(&log).unwrap_or_default();
+        let read = || {
+            let read = std::fs::read_to_string(&log).unwrap_or_default();
+            read.replace('\n', " ")
+        };
         let shell = || {
             let mut cmd = Command::new("sh");
             cmd.arg("-c")
@@ -290,9 +300,13 @@ mod tests {
             "kv-26",
             &shell,
             &mut |_| {
-                waits += 1;
                 // The shell writes, or ends, a moment after it is run.
                 std::thread::sleep(Duration::from_millis(300));
+                let end = Instant::now() + Duration::from_secs(10);
+                while logs.get(waits).is_some_and(|l| read() != *l) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                waits += 1;
                 seen.push(read());
                 waits == looks.len()
             },
@@ -301,23 +315,26 @@ mod tests {
         );
         seen.push(read());
         std::fs::remove_dir_all(&dir).unwrap();
-        (said, seen.iter().map(|s| s.replace('\n', " ")).collect())
+        (said, seen)
     }
 
     /// The lock is held while the guest runs and let go while it is paused, an answer QEMU does
     /// not give changes neither, and it is let go by the time the process ends, with the VM.
     #[test]
     fn a_lock_is_held_while_the_guest_runs_and_let_go_with_the_vm() {
-        let (said, seen) = held(
-            "lock-held",
+        let looks = [None, Some(false), None, Some(true), None, Some(false)];
+        let logs = [
             "",
-            &[None, Some(false), None, Some(true), None, Some(false)],
-        );
+            "on ",
+            "on ",
+            "on off ",
+            "on off ",
+            "on off on ",
+            "on off on off ",
+        ];
+        let (said, seen) = held("lock-held", "", &looks, &logs[..looks.len()]);
         assert_eq!(said, [""; 0]);
-        assert_eq!(
-            seen.join("|"),
-            "|on |on |on off |on off |on off on |on off on off "
-        );
+        assert_eq!(seen, logs);
     }
 
     /// A lock logind refuses, and a host without systemd-inhibit, are said in one line, and
@@ -328,6 +345,7 @@ mod tests {
             "lock-refused",
             "echo 'Failed to inhibit: Access denied' >&2; echo no >> \"$0\"; exit 1",
             &[Some(false); 4],
+            &[],
         );
         assert_eq!(
             said,
