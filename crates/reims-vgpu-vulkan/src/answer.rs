@@ -7,7 +7,7 @@
 //!   carries ([`degradation_counts`], [`write_counts`]): `reims-vgpu: degradation counts: <code>
 //!   <n>, ...`, written at a device's reset, at the process's exit ([`crate::exit_gate`]),
 //!   when the host asks (`reims-vgpu`'s `GraphicsDevice::write_counts`, the C API's
-//!   `rvg_write_counts`), and again every [`COUNTS_REWRITE`] where they changed
+//!   `rvg_write_counts`), and again as they change, less and less often while no new kind comes
 //!   ([`write_changed_counts`]). It is the line a boot's degradations are read from
 //!   (docs/conventions.md). A kind's line is its caller's to log, once per kind. A code counted at
 //!   each commit, completion or chunk of work is counted by its [`Counter`], with no lock.
@@ -488,34 +488,76 @@ pub fn write_counts() {
         crate::rt_platform::device::fold_metrics();
         crate::rt_platform::diag::write();
     }
-    write_counts_line();
+    write_counts_line(|_, written, line| written != line);
 }
 
-/// How long, at least, the library waits before it writes its counts line again where the counts
-/// changed since it last wrote it ([`write_changed_counts`], on `reims-vgpu`'s thread of them):
-/// a process killed or crashed writes nothing at its end, so the last counts in its log are at
-/// most this old then, where a reset, an ask or the exit did not write them later.
+/// How often the library looks whether to write its counts line again
+/// ([`write_changed_counts`], on `reims-vgpu`'s thread of them): a process killed or crashed
+/// writes nothing at its end, so its log holds every kind counted up to this long before it.
 pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Writes the counts line ([`counts_line`]), rt's metrics folded in first, where it changed
-/// since it was last written, and nothing else: the repeats' line and rt's diagnostic lines,
-/// which a reset, the exit and an ask write with it ([`write_counts`]), each say what came since
-/// the last of them, and stay theirs. What `reims-vgpu`'s thread of the counts writes every
-/// [`COUNTS_REWRITE`].
-pub fn write_changed_counts() {
-    crate::rt_platform::device::fold_metrics();
-    write_counts_line();
+/// The most looks ([`COUNTS_REWRITE`]) between two writes of a counts line that changed: an hour.
+const COUNTS_REWRITE_MOST: u32 = 60;
+
+/// When [`write_changed_counts`] writes a counts line that changed: at once where it holds a kind
+/// the line before did not, and else at twice as many looks after the last write as that write
+/// came after the one before it, [`COUNTS_REWRITE_MOST`] at most. The whole line is several KB
+/// and some count changes in every minute of a VM in use: written at each look, it alone grew the
+/// log of a VM left running by 6 to 14 MB a day.
+#[derive(Debug)]
+pub struct CountsPace {
+    /// The looks since the last write.
+    looks: u32,
+    /// How many of them the next write waits for.
+    wait: u32,
 }
 
-/// Writes the counts line where it changed since it was last written, after its time, in one
-/// write, so the line never interleaves with another thread's
+impl Default for CountsPace {
+    fn default() -> CountsPace {
+        CountsPace { looks: 0, wait: 1 }
+    }
+}
+
+impl CountsPace {
+    /// A look at the counts: whether to write the line now, where it `changed`, and holds a `new`
+    /// kind or not, since it was last written.
+    fn due(&mut self, changed: bool, new: bool) -> bool {
+        self.looks = self.looks.saturating_add(1);
+        let due = changed && (new || self.looks >= self.wait);
+        if due {
+            let next = if new { 1 } else { self.wait.saturating_mul(2) };
+            *self = CountsPace {
+                looks: 0,
+                wait: next.min(COUNTS_REWRITE_MOST),
+            };
+        }
+        due
+    }
+}
+
+/// Writes the counts line ([`counts_line`]), rt's metrics folded in first, where it changed
+/// since it was last written and `pace` says to, and nothing else: the repeats' line and rt's
+/// diagnostic lines, which a reset, the exit and an ask write with it ([`write_counts`]), each say
+/// what came since the last of them, and stay theirs. `reims-vgpu`'s thread of the counts asks it
+/// every [`COUNTS_REWRITE`].
+pub fn write_changed_counts(pace: &mut CountsPace) {
+    crate::rt_platform::device::fold_metrics();
+    write_counts_line(|counts, written, line| {
+        let new = (counts.iter()).any(|(code, _)| !written.contains(&format!(" {code} ")));
+        pace.due(written != line, new)
+    });
+}
+
+/// Writes the counts line where `due` says to, given the counts, the line last written and the
+/// counts' own, after its time, in one write, so the line never interleaves with another thread's
 /// (`crate::core::logging::write_stderr`).
-fn write_counts_line() {
-    let Some(line) = counts_line(&degradation_counts()) else {
+fn write_counts_line(due: impl FnOnce(&[(String, u64)], &str, &str) -> bool) {
+    let counts = degradation_counts();
+    let Some(line) = counts_line(&counts) else {
         return;
     };
     let mut written = COUNTS_WRITTEN.lock();
-    if *written == line {
+    if !due(&counts, &written, &line) {
         return;
     }
     crate::core::logging::write_stderr(&line);
@@ -555,17 +597,39 @@ mod tests {
         assert_eq!((counted(a), counted(b)), (Some((a.to_owned(), 2)), None));
     }
 
+    /// The counts line is written again a minute after the first write, and then at twice the
+    /// wait before while only its counts grow, an hour at most; one that holds a new kind is
+    /// written at the next look, and starts the waits over; one that has not changed never is.
+    #[test]
+    fn a_counts_line_with_no_new_kind_is_written_less_and_less_often() {
+        let mut pace = CountsPace::default();
+        let mut waits = |changed: bool, looks: u32| -> Vec<u32> {
+            let mut last = 0;
+            (1..=looks)
+                .filter(|_| pace.due(changed, false))
+                .map(|at| at - std::mem::replace(&mut last, at))
+                .collect()
+        };
+        assert_eq!(waits(true, 303), [1, 2, 4, 8, 16, 32, 60, 60, 60, 60]);
+        assert!(waits(false, 600).is_empty());
+        assert!(pace.due(true, true), "a new kind waited");
+        assert!(pace.due(true, false), "the waits did not start over");
+        assert!(!pace.due(true, false));
+        assert!(pace.due(true, false));
+    }
+
     /// The counts line written again where the counts changed carries the change: a kind
     /// counted since the last line is in the next one, with its count ([`write_changed_counts`]).
     #[test]
     fn a_change_of_the_counts_is_written_again() {
         let code = "test-written-again";
         let written = |n: u64| COUNTS_WRITTEN.lock().contains(&format!("{code} {n}"));
+        let mut pace = CountsPace::default();
         count_kind(code);
-        write_changed_counts();
+        write_changed_counts(&mut pace);
         let once = written(1);
         count_kind(code);
-        write_changed_counts();
+        write_changed_counts(&mut pace);
         assert_eq!((once, written(2)), (true, true));
     }
 

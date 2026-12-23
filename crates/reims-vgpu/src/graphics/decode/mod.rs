@@ -896,9 +896,8 @@ fn surface_pages_answer_took(took: u64) {
 
 /// How long the logs of what the surface views did wait after the last: the first
 /// `SURFACE_PAGES` after it logs them ([`views_log_due`]). A summary at info comes at most once a
-/// minute, however many `SURFACE_PAGES` a desktop's churn sends (docs/conventions.md); a run
-/// that reads the counts reads lines up to a minute old. The kext logs its dormant blocks on the
-/// same interval.
+/// minute, however many `SURFACE_PAGES` a desktop's churn sends (docs/conventions.md). The kext
+/// logs its dormant blocks on the same interval.
 const VIEWS_LOGGED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long a `SURFACE_PAGES` waits for a copy of a device cache into its pages still in flight

@@ -312,9 +312,11 @@ diagnostic, and always on.
 
 The library writes its degradation counts on stderr, one line of every kind it counted since the
 process began ([conventions.md](conventions.md), "Each degradation is logged once per boot, then
-counted"), at each reset of a device and at the process's exit, again every minute where the
-counts changed since it last wrote them (on a thread of its own, which runs while any of the
-process's devices lives; a host killed or crashed then has counts at most a minute old in its log),
+counted"), at each reset of a device and at the process's exit, again as they
+change (on a thread of its own, which runs while any of the process's devices lives and looks once a
+minute: a line that holds a new kind is written at the next look, one whose counts alone grew after
+twice the wait before it, from a minute to an hour; so the log of a host killed or crashed has every
+kind counted up to a minute before, with a count at most an hour old),
 and when the host asks:
 `rvg_write_counts`, on any thread, writes them before it returns, where the line changed since the
 library last wrote it. It takes no handle, since the counts are the process's, and waits for no

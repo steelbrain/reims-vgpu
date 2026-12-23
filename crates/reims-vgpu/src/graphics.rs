@@ -851,13 +851,13 @@ impl GraphicsDevice<DefaultPlatform> {
     }
 }
 
-/// A graphics device's hold of the thread that writes the process's degradation counts line every
-/// [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] where the counts changed since the line was last
-/// written (`answer::write_changed_counts`), so that a host killed or crashed, which writes
-/// nothing at its end, leaves counts in its log at most that old (docs/api.md, "The degradation
-/// counts"). Every device on the process's own platform holds one, whichever constructor made it
-/// ([`GraphicsDevice::with_platform`], [`ApiPlatform::is_process`]); a device on a test's platform
-/// holds none, and so starts no thread.
+/// A graphics device's hold of the thread that looks every
+/// [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] whether to write the process's degradation counts
+/// line again (`answer::write_changed_counts`), so that a host killed or crashed, which writes
+/// nothing at its end, leaves in its log every kind counted until then (docs/api.md, "The
+/// degradation counts"). Every device on the process's own platform holds one, whichever
+/// constructor made it ([`GraphicsDevice::with_platform`], [`ApiPlatform::is_process`]); a device
+/// on a test's platform holds none, and so starts no thread.
 ///
 /// One thread a process at most: the first hold starts it, a hold taken while it runs shares it,
 /// and the drop of the last hold stops it and waits for its end (a write in progress finishes),
@@ -974,9 +974,10 @@ impl Drop for CountsRewrite {
     }
 }
 
-/// The counts' rewrite thread ([`CountsRewrite`]): a write of the counts that changed every
+/// The counts' rewrite thread ([`CountsRewrite`]): a look at the counts every
 /// [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] until the last hold's drop stops it.
 fn rewrite_counts(stop: &RewriteStop) {
+    let mut pace = reims_vgpu_vulkan::answer::CountsPace::default();
     let mut state = stop.state.lock();
     while !state.stop {
         let waited = stop
@@ -984,7 +985,7 @@ fn rewrite_counts(stop: &RewriteStop) {
             .wait_for(&mut state, reims_vgpu_vulkan::answer::COUNTS_REWRITE);
         if waited.timed_out() && !state.stop {
             reims_vgpu_vulkan::core::sync::MutexGuard::unlocked(&mut state, || {
-                entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts());
+                entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts(&mut pace));
             });
         }
     }
