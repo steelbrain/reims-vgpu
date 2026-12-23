@@ -572,6 +572,42 @@ fn returns_at_once(post: impl FnOnce() + Send + 'static) -> bool {
     rx.recv_timeout(Duration::from_secs(2)).is_ok()
 }
 
+/// A quiesce with completions of a queue's that found no room on its ring is refused at its
+/// bound, a post that waits among them handed over with them; once the device goes on the guest
+/// gets each in its order, once, what follows each run once; then a quiesce stops the device
+#[test]
+fn a_quiesce_with_completions_waiting_for_room_is_refused_and_none_is_lost() {
+    let host = PostingHost::default();
+    let rig = queue_rig(&host);
+    *rig.device.shared.quiesce_within.lock() = Duration::from_millis(200);
+    let poster = host.poster();
+    for cb in 0..HOLDS {
+        poster.post(&record(cb));
+    }
+    let ran = Ran::default();
+    poster.post_unwaiting(&record(HOLDS), noting(&rig, &ran, 1));
+    poster.post_unwaiting(&record(HOLDS + 1), noting(&rig, &ran, 2));
+    assert!(rig.device.quiesce().is_err(), "completions held back");
+    assert!(!rig.device.is_quiesced());
+    poster.post(&record(HOLDS + 2));
+
+    let (taken, consumed) = take_all(&rig, 0);
+    assert_eq!(taken, (0..HOLDS).collect::<Vec<_>>());
+    // Past the 16 bytes of padding at the ring's end.
+    let end = consumed + 16 + 3 * 48;
+    assert!(
+        eventually(|| produced(&rig) >= end),
+        "the completions were never posted"
+    );
+    let (taken, _) = take_all(&rig, consumed);
+    assert_eq!(taken, [HOLDS, HOLDS + 1, HOLDS + 2]);
+    assert_eq!(rig.device.quiesce(), Ok(()));
+    assert_eq!(produced(&rig), end, "a completion posted twice");
+    let ran: Vec<u64> = ran.lock().iter().map(|r| r.0).collect();
+    assert_eq!(ran, [1, 2]);
+    rig.device.unquiesce();
+}
+
 /// Whether `name` is the tests' queue's service thread's.
 fn on_service_thread(name: &Option<String>) -> bool {
     name.as_deref() == Some(&*format!("reims-vgpu.graphics-queue-{QUEUE:#x}"))

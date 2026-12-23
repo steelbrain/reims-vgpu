@@ -1650,9 +1650,10 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_check(
 /// device stays stopped until [`rvg_graphics_device_unquiesce`]. Refusals:
 /// RVG_ERR_HOST_RESOURCES, the device left running if it was, where the device's work under way
 /// has not ended after 5 s (a callback of the device's may wait for a lock the host holds around
-/// this call, as QEMU's `route_doorbell` waits for the BQL), the pool's takes or the GPU's work
-/// are still busy after 5 s, the guest still waits for an answer or a completion of the device's 1 s
-/// after that, or a surface cache could not be written back.
+/// this call, as QEMU's `route_doorbell` waits for the BQL), a completion ring of the guest's has
+/// had no room for the device's answers by then, the pool's takes or the GPU's work are still busy
+/// after 5 s, the guest still waits for an answer or a completion of the device's 1 s after that, or
+/// a surface cache could not be written back.
 ///
 /// `why`, where it is not NULL, takes the reason of a refusal in words, for the host to show its
 /// user: UTF-8 with a NUL, as much of it as fits `why_length` bytes and RVG_WHY_LENGTH. It is for

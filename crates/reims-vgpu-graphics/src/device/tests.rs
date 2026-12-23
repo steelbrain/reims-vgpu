@@ -5604,6 +5604,88 @@ fn a_quiesce_after_a_reset_while_a_queue_s_route_waits_stops_the_device() {
     rig.device.unquiesce();
 }
 
+/// Gives answers of seqnos from 1 on, as the host's threads give them, until the control
+/// completion ring has no room for one, and two more: how many it gave.
+fn answers_past_the_ring_s_room(rig: &Rig) -> u64 {
+    let shared = &rig.device.shared;
+    let epoch = shared.epoch.load(Ordering::SeqCst);
+    let mut given = 0;
+    let mut give = || {
+        given += 1;
+        shared.post_unwaiting(&crate::control::complete(given, RGFX_STATUS_OK), epoch);
+    };
+    while !shared.control_handing.load(Ordering::SeqCst) {
+        give();
+    }
+    give();
+    give();
+    given
+}
+
+/// The device's quiesce, on a thread of its own: its answer, or `None` where it had not ended in
+/// 10 s, when the guest empties the control completion ring so that it ends.
+fn quiesce_in_time(rig: &Rig) -> Option<Result<(), QuiesceRefused>> {
+    std::thread::scope(|scope| {
+        let quiesce = scope.spawn(|| rig.device.quiesce());
+        let ended = (0..10_000).any(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            quiesce.is_finished()
+        });
+        while !quiesce.is_finished() {
+            let count = |at: u64| rig.region().atomic_u64(RGFX_CONTROL_COMPLETE_OFFSET + at);
+            count(0x40).store(count(0).load(Ordering::SeqCst), Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let answer = quiesce.join().unwrap();
+        ended.then_some(answer)
+    })
+}
+
+/// A quiesce while an answer waits for room on the full control completion ring, on the control
+/// thread, is refused at its bound: the answer would else reach the ring after the host wrote its
+/// page. The device goes on, and the guest gets every answer in its order, each once; then a
+/// quiesce stops the device, with the ring as the snapshot counts it
+#[test]
+fn a_quiesce_with_an_answer_waiting_for_room_is_refused_and_none_is_lost() {
+    const WITHIN: Duration = Duration::from_millis(200);
+    let mut rig = Rig::new();
+    rig.start();
+    *rig.device.shared.quiesce_within.lock() = WITHIN;
+    let given = answers_past_the_ring_s_room(&rig);
+    let refused = Err(QuiesceRefused { within: WITHIN });
+    assert_eq!(quiesce_in_time(&rig), Some(refused));
+    assert!(!rig.device.is_quiesced());
+    for seqno in 1..=given {
+        assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    }
+    assert!(rig.quiet_for(100), "an answer posted twice");
+    assert_eq!(rig.device.quiesce(), Ok(()));
+    let snap = rig.device.export_snapshot();
+    assert_eq!(snap.control_completion_count, rig.consumed);
+    rig.device.unquiesce();
+}
+
+/// A second quiesce of a stopped device, a save's, with answers given since that found no room,
+/// is refused at its bound and leaves the device stopped: its own thread, which posts them, waits
+/// for no guest. Once the device goes on the guest gets every answer in its order, each once
+#[test]
+fn a_quiesce_of_a_stopped_device_waits_for_no_room_past_its_bound() {
+    const WITHIN: Duration = Duration::from_millis(200);
+    let mut rig = Rig::new();
+    rig.start();
+    assert_eq!(rig.device.quiesce(), Ok(()));
+    *rig.device.shared.quiesce_within.lock() = WITHIN;
+    let given = answers_past_the_ring_s_room(&rig);
+    let refused = Err(QuiesceRefused { within: WITHIN });
+    assert_eq!(quiesce_in_time(&rig), Some(refused));
+    assert!(rig.device.is_quiesced());
+    rig.device.unquiesce();
+    for seqno in 1..=given {
+        assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    }
+    assert!(rig.quiet_for(100), "an answer posted twice");
+}
+
 /// `mmio_write_taking` writes every register but `DOORBELL` as `mmio_write` does.
 #[test]
 fn a_taking_write_starts_and_resets_as_a_plain_one() {
