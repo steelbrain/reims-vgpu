@@ -2108,8 +2108,7 @@
 // RgfxGate's install pass: a write or the rename of its bundle failed, with the `errno`.
 #define RGFX_GATE_FAILED 6
 
-// RgfxGate's install pass: the Data volume did not mount while it waited, about 60 s. An RgfxGate
-// gives it that was built before its wait had no end.
+// RgfxGate's install pass: the Data volume did not mount while it waited, about 60 s.
 #define RGFX_GATE_NO_DATA_VOLUME 7
 
 // RgfxGate's install pass: none, in the installer or Recovery.

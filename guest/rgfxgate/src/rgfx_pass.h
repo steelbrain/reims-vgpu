@@ -22,30 +22,42 @@
 #pragma once
 #include <stdint.h>
 
-// How often the wait for the first Data volume looks for it.
+// How often the wait for the first Data volume looks for it: in the boot's first
+// 60 s, and after them.
 static constexpr uint32_t kRgfxDataLookMs = 100;
-// The look from which on the wait says once in the log that it goes on: 60 s.
-static constexpr uint64_t kRgfxDataLookSays = 600;
+static constexpr uint32_t kRgfxDataLateLookMs = 250;
+// The look at which those 60 s are over.
+static constexpr uint64_t kRgfxDataLooks = 600;
 
 // What the wait for the first Data volume does after a look.
 enum RgfxDataWait : int {
 	// It looks again.
 	kRgfxDataWaitOn,
-	// It says that it goes on, and looks again.
-	kRgfxDataWaitSay,
-	// The volume is there: the pass runs.
+	// The 60 s are over: it publishes the pass as ended with no Data volume
+	// (RGFX_GATE_NO_DATA_VOLUME), and looks again.
+	kRgfxDataWaitEndedForNow,
+	// The volume is there: the pass runs, published as under way again where the
+	// 60 s were over.
 	kRgfxDataWaitOver,
 };
 
-// After look number `look`, from 1, which found the Data volume (`have`) or
-// not. The wait never gives up: the accelerator registers only for a bundle the
-// pass has ended with, so a boot whose Data volume mounts late, on a slow host
-// or in an update's long first boot, would be drawn in software with the right
-// bundle on its disk. launchd starts WindowServer, whose connection the pass
-// has to come before, only once that volume is mounted.
+// After look number `look`, from 1, which found the Data volume (`have`) or not.
+//
+// The accelerator registers only for a bundle the pass has ended with, and
+// WindowServer's first connection waits for a pass under way (up to 5 s). So a
+// system that never mounts a Data volume is told after 60 s that no pass runs,
+// and its WindowServer waits for none. The wait still goes on: a volume that
+// mounts later, on a slow host, in an update's long first boot or as single-user
+// mode is left, gets its pass before launchd starts WindowServer, and the boot is
+// not drawn in software with the right bundle on its disk.
 static inline RgfxDataWait rgfx_data_wait(bool have, uint64_t look) {
 	return have ? kRgfxDataWaitOver
-	            : look == kRgfxDataLookSays ? kRgfxDataWaitSay : kRgfxDataWaitOn;
+	            : look == kRgfxDataLooks ? kRgfxDataWaitEndedForNow : kRgfxDataWaitOn;
+}
+
+// How long the wait sleeps before look number `look`, from 1.
+static inline uint32_t rgfx_data_look_ms(uint64_t look) {
+	return look <= kRgfxDataLooks ? kRgfxDataLookMs : kRgfxDataLateLookMs;
 }
 
 enum RgfxPassKind : int {

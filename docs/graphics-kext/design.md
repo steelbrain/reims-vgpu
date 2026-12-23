@@ -8159,10 +8159,12 @@ registers only once its bundle is on disk:
   the pass drops the marker and rewrites the files, and WindowServer could
   then load a bundle mid-rewrite. RgfxGate publishes `RgfxGateInstallDone` on
   IOResources, false from the pass's start and true once the pass has ended,
-  on every path (the installer and Recovery, a failed write). It waits for the
-  Data volume without an end (`rgfx_data_wait`), so a volume that mounts late,
-  on a slow host or in an update's long first boot, still gets its pass before
-  launchd starts WindowServer. The check looks again while it is false. The settling
+  on every path (the installer and Recovery, a failed write). Where no Data
+  volume has mounted after 60 s it says that the pass has ended without one, so
+  a system that never mounts one makes nothing wait, and goes on looking: a
+  volume that mounts later, on a slow host, in an update's long first boot or as
+  single-user mode is left, still gets its pass before launchd starts
+  WindowServer (`rgfx_data_wait`). The check looks again while it is false. The settling
   connection waits up to 5 s for it, and leaves the accelerator unregistered
   for the boot where the pass is still under way.
 - **Only RgfxGate's own bundle counts.** RgfxGate's hooks admit the executable
@@ -8176,20 +8178,20 @@ registers only once its bundle is on disk:
   Not covered: an arm64 guest with FileVault, whose accelerator the
   BaseSystem's pass registered before the full system's pass fails.
 - **A pass that leaves another build's bundle in place** leaves the desktop
-  drawn in software for the boot, which the host is told. It does so for one of
-  two reasons, each of which it publishes as its result
-  (`RgfxGateInstallResult`, "The guest's bundle, told to the host"): a write,
-  mkdir or rename of the staged tree failed (`RGFX_GATE_FAILED`, with its errno:
-  a full disk, `ENOSPC`; an I/O error, `EIO`; a Data volume mounted read-only,
+  drawn in software for the boot, which the host is told. It does so for one
+  of three reasons, each of which it publishes as its result
+  (`RgfxGateInstallResult`, "The guest's bundle, told to the host"): no Data
+  volume had mounted by the time WindowServer opened the display, 60 s or more
+  after the pass's thread started (`RGFX_GATE_NO_DATA_VOLUME`); a write, mkdir
+  or rename of the staged tree failed (`RGFX_GATE_FAILED`, with its errno: a
+  full disk, `ENOSPC`; an I/O error, `EIO`; a Data volume mounted read-only,
   `EROFS`); or it could not start (`RGFX_GATE_REFUSED`: no thread or VFS
-  context). An RgfxGate built before the wait had no end gave up on a Data
-  volume not mounted after about 60 s (`RGFX_GATE_NO_DATA_VOLUME`). The sealed system volume
-  does not stop it, since `/Library/GPUBundles` is on the Data volume, and
-  neither does a bundle in use: the swap renames the directories, a process
-  keeps the files of the old tree it has open, and WindowServer's connection
-  waits for the pass (above). The pass runs again at every boot, so the next boot
-  replaces the bundle where the cause has passed: after a full disk, once space
-  is freed.
+  context). The sealed system volume does not stop it, since
+  `/Library/GPUBundles` is on the Data volume, and neither does a bundle in
+  use: the swap renames the directories, a process keeps the files of the old
+  tree it has open, and WindowServer's connection waits for the pass (above).
+  The pass runs again at every boot, so the next boot replaces the bundle
+  where the cause has passed: after a full disk, once space is freed.
 - **The framebuffer comes first too.** A process's context reaches the
   device only through the framebuffer's rings, so the check registers the
   accelerator only once the framebuffer has started as well: its start has
