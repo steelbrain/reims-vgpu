@@ -138,8 +138,8 @@ use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, Early, FIFO_IMAGES, FORMAT, Fences, Frame, MAILBOX_IMAGES,
-    Present, Presents, RETIRED, Refused, Remaking, TAKE_NS, Unmade, WAIT_NS, WSI, WindowSystem,
-    extent_for, image_usage, present_mode, refused, remake, take_image,
+    Present, Presents, RETIRED, Refused, Refusing, Remaking, TAKE_NS, Unmade, WAIT_NS, WSI,
+    WindowSystem, extent_for, image_usage, present_mode, refused, remake, take_image,
 };
 
 use super::RtObj;
@@ -362,6 +362,10 @@ pub struct RtSwapchain {
     lost: bool,
     /// The last making of the swapchain was refused, which was logged: the next refusal is not.
     refusing: bool,
+    /// Since when it has been refused with the surface having pixels.
+    refused: Refusing,
+    /// The surface had pixels when a swapchain was last asked for.
+    pixels: bool,
     /// The image counts the last line of its present mode gave: the images asked for and those
     /// made ([`RtSwapchain::make`]).
     told: Option<(u32, usize)>,
@@ -483,6 +487,8 @@ impl RtSwapchain {
             waiting: None,
             lost: false,
             refusing: false,
+            refused: Refusing::default(),
+            pixels: true,
             told: None,
             settling: None,
             drained: None,
@@ -581,6 +587,7 @@ impl RtSwapchain {
         match self.acquire_deferred(size) {
             Acquired::Image(early) => self.wait_ready(early),
             Acquired::Retry => Acquired::Retry,
+            Acquired::Refused => Acquired::Refused,
             Acquired::Failed => Acquired::Failed,
             Acquired::Lost => Acquired::Lost,
         }
@@ -607,7 +614,10 @@ impl RtSwapchain {
         let current = self.chain.as_ref().map(|c| c.size);
         if self.stale || current != Some(size) {
             match self.remake(size) {
-                Ok(()) => self.refusing = false,
+                Ok(()) => {
+                    self.refusing = false;
+                    self.refused.made();
+                }
                 Err(_) if self.device_lost() => return self.lost_device(),
                 Err(e) if self.lost => {
                     log::warn!(
@@ -624,6 +634,10 @@ impl RtSwapchain {
                         );
                     }
                     self.refusing = true;
+                    let now = crate::os::OsClock::new().now_mono();
+                    if self.refused.refused(self.pixels, now) {
+                        return Acquired::Refused;
+                    }
                     return Acquired::Retry;
                 }
             }
@@ -635,6 +649,7 @@ impl RtSwapchain {
             return match self.wait_for(index) {
                 Acquired::Image(frame) => Acquired::Image(Early::at(frame.index())),
                 Acquired::Retry => Acquired::Retry,
+                Acquired::Refused => Acquired::Refused,
                 Acquired::Failed => Acquired::Failed,
                 Acquired::Lost => Acquired::Lost,
             };
@@ -1375,7 +1390,9 @@ impl RtSwapchain {
         .map_err(|e| {
             Unmade::Unasked(self.refused_by("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", e))
         })?;
-        let extent = extent_for(size, &caps).ok_or_else(|| {
+        let extent = extent_for(size, &caps);
+        self.pixels = extent.is_some();
+        let extent = extent.ok_or_else(|| {
             Unmade::Unasked(Refused(
                 "the window's surface has no pixels for now".to_owned(),
             ))

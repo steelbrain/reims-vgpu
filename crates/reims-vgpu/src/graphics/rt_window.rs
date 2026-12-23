@@ -311,6 +311,7 @@ impl Presenter for RtPresenter {
             let early = match self.swapchain.acquire_deferred(drawable) {
                 Acquired::Image(early) => early,
                 Acquired::Retry => return Drawn::Retry,
+                Acquired::Refused => return Drawn::Refused,
                 // A take that ends answers Failed, or Lost where the device is lost.
                 Acquired::Failed => return Drawn::Ended,
                 Acquired::Lost => return Drawn::Lost,
@@ -330,6 +331,7 @@ impl Presenter for RtPresenter {
             let frame = match self.swapchain.wait_ready(early) {
                 Acquired::Image(frame) => frame,
                 Acquired::Retry => return Drawn::Retry,
+                Acquired::Refused => return Drawn::Refused,
                 Acquired::Failed => return Drawn::Ended,
                 Acquired::Lost => return Drawn::Lost,
             };

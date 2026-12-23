@@ -9,7 +9,7 @@
 //! ([`Presenter::draw`]): taking the image is the pacing, at the screen's own rate. Where no image
 //! came in time the render thread tries again after [`RETRY`]. A presenter that can draw no more
 //! ([`Drawn::Ended`]: its surface is lost, or a call of the window system's or the runtime's
-//! failed) is let go, and the next draw asks the sink for a new one. A window that never showed a
+//! failed; for a window that showed, [`Drawn::Refused`] too) is let go, and the next draw asks the sink for a new one. A window that never showed a
 //! frame stays empty where the sink makes none, or once its presenters ended more than [`RENEWALS`]
 //! times in a row.
 //!
@@ -94,6 +94,10 @@ pub enum Drawn {
     Unshown,
     /// No image came in time: the draw is tried again.
     Retry,
+    /// The window's surface has pixels and the window system has refused every swapchain over it for
+    /// a while. A window that showed a frame takes it for [`Drawn::Ended`], as a new surface may
+    /// get one; one that never did tries again as after [`Drawn::Retry`].
+    Refused,
     /// The presenter can draw no more: the render thread asks the sink for a new one at its next
     /// draw (the module doc).
     Ended,
@@ -343,6 +347,11 @@ impl Presenting {
             None if shown => Drawn::Ended,
             None => return None,
         };
+        let drawn = match drawn {
+            Drawn::Refused if self.shown() => Drawn::Ended,
+            Drawn::Refused => Drawn::Retry,
+            drawn => drawn,
+        };
         if drawn == Drawn::Presented && self.told.is_none() {
             self.told = Some(Told::Shown);
             told::shown(self.display);
@@ -387,7 +396,7 @@ impl Presenting {
     /// ([`Presenting::draw`]).
     fn again(&mut self, drawn: Drawn) -> Option<Duration> {
         match drawn {
-            Drawn::Retry => Some(RETRY),
+            Drawn::Retry | Drawn::Refused => Some(RETRY),
             Drawn::Ended | Drawn::Unshown => {
                 let wait = AGAIN.get(self.unshown).copied();
                 self.unshown = self.unshown.saturating_add(1);
@@ -413,7 +422,7 @@ impl Renewals {
         match drawn {
             Drawn::Presented => self.0 = 0,
             Drawn::Ended => self.0 = self.0.saturating_add(1),
-            Drawn::Nothing | Drawn::Unshown | Drawn::Retry | Drawn::Lost => {}
+            Drawn::Nothing | Drawn::Unshown | Drawn::Retry | Drawn::Refused | Drawn::Lost => {}
         }
         self.0 <= RENEWALS
     }
@@ -595,6 +604,23 @@ mod tests {
             }
             assert_eq!(p.told, Some(Told::Shown));
         }
+    }
+
+    /// A surface that the window system refuses every swapchain ends the presenter of a window that
+    /// showed, for a new surface, and leaves one that never did trying again on it
+    #[test]
+    fn a_surface_refused_for_long_is_let_go_by_a_window_that_showed() {
+        let mut p = Presenting::new(0);
+        let draw = |p: &mut Presenting| p.draw((4, 4), 1.0, REGION, None, None);
+        p.make(
+            || scripted(&[Drawn::Refused, Drawn::Presented, Drawn::Refused]),
+            || None,
+        );
+        assert_eq!(draw(&mut p), Some(RETRY));
+        assert!(!p.needs_presenter(), "the same surface");
+        assert_eq!(draw(&mut p), None, "it shows");
+        assert_eq!(draw(&mut p), Some(AGAIN[0]));
+        assert!(p.needs_presenter(), "a new surface");
     }
 
     /// A device lost while a window that showed has no presenter is told the person too: the sink's

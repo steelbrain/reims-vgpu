@@ -69,8 +69,9 @@
 //! `oldSwapchain` while the window has a swapchain, and a retired one is the window's until it
 //! is destroyed (`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`, read from the specification of
 //! `vkCreateSwapchainKHR` and `VkSwapchainCreateInfoKHR`). A swapchain the surface refuses for
-//! now is tried again at the next draw ([`remake`]); only a lost surface ends the swapchain's
-//! draws ([`Acquired::Failed`]), or a lost device, which ends every Vulkan call of the swapchain's
+//! now is tried again at the next draw ([`remake`]), and one with pixels that is refused for a
+//! second is said to be ([`Acquired::Refused`]); only a lost surface ends the swapchain's draws
+//! ([`Acquired::Failed`]), or a lost device, which ends every Vulkan call of the swapchain's
 //! on it but its end's destroys ([`Acquired::Lost`], the rt platform's swapchain's module doc, "A
 //! lost device").
 //!
@@ -106,6 +107,7 @@
 
 use std::collections::VecDeque;
 
+use crate::core::platform::os::MonoTime;
 use crate::core::sync::Mutex;
 use ash::vk;
 
@@ -162,6 +164,10 @@ pub enum Acquired<T = Frame> {
     /// No image yet: the compositor has not given one back in time, or the swapchain was made
     /// again. The draw is tried again.
     Retry,
+    /// No image: the surface has pixels, and the window system has refused every swapchain over it
+    /// for [`REFUSED_FOR`] ([`Refusing`]). A draw tried again may still get one, and a new surface
+    /// may too.
+    Refused,
     /// No image, nor will there be: the surface is lost, or a call of the window system's or rt's
     /// failed. A new swapchain over a new surface may draw again.
     Failed,
@@ -364,6 +370,34 @@ impl std::fmt::Display for Refused {
     }
 }
 
+/// How long a surface with pixels is refused a swapchain before its draws say so
+/// ([`Acquired::Refused`]): longer than a resize or a mode change refuses one.
+const REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Since when a surface with pixels has been refused every swapchain asked for over it. One without
+/// pixels, a minimized window's, is refused for as long as it stays so, which says nothing of the
+/// surface: the time begins again after it.
+#[derive(Debug, Default)]
+pub(crate) struct Refusing(Option<MonoTime>);
+
+impl Refusing {
+    /// A swapchain was refused at `now`, the surface with `pixels` or none: whether it has been for
+    /// [`REFUSED_FOR`].
+    pub(crate) fn refused(&mut self, pixels: bool, now: MonoTime) -> bool {
+        if !pixels {
+            self.0 = None;
+            return false;
+        }
+        let since = *self.0.get_or_insert(now);
+        now.saturating_duration_since(since) >= REFUSED_FOR
+    }
+
+    /// A swapchain was made.
+    pub(crate) fn made(&mut self) {
+        self.0 = None;
+    }
+}
+
 /// Why a swapchain's make made none, by whether Vulkan was asked for one with the old
 /// swapchain as its `oldSwapchain`, which retires the old one whatever the answer.
 #[derive(Debug)]
@@ -506,6 +540,22 @@ pub(crate) fn extent_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A surface with pixels that is refused swapchains for a second says so, and goes on saying it
+    /// until one is made; a minimized window's says nothing however long it lasts, and its second
+    /// begins as it has pixels again
+    #[test]
+    fn a_surface_refused_for_a_second_says_so_and_a_minimized_window_s_never() {
+        let at = |ms: u64| MonoTime::from_nanos(ms * 1_000_000);
+        let mut r = Refusing::default();
+        assert!(!r.refused(true, at(0)) && !r.refused(true, at(999)));
+        assert!(r.refused(true, at(1000)) && r.refused(true, at(1008)));
+        r.made();
+        assert!(!r.refused(true, at(1016)), "one was made between");
+        assert!(!r.refused(false, at(1500)) && !r.refused(false, at(60_000)));
+        assert!(!r.refused(true, at(60_008)) && !r.refused(true, at(61_007)));
+        assert!(r.refused(true, at(61_008)));
+    }
 
     /// A surface's capabilities: its own size (`u32::MAX` wide where it has none) and its limits.
     fn caps(current: (u32, u32), min: (u32, u32), max: (u32, u32)) -> vk::SurfaceCapabilitiesKHR {
