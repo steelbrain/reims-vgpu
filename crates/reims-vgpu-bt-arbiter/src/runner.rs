@@ -40,8 +40,10 @@
 //! whole and counted. One read takes at most [`READ_BYTES`].
 //!
 //! The runner ends, A dying, where:
-//! - the stop end closes or is written to ([`Death::Stopped`]): A was told to die, or whoever
-//!   held the stop end died;
+//! - the stop end closes or is written to ([`Death::Stopped`]): A was told to stop, or whoever
+//!   held the stop end died. A first ends every link R has and takes R off the air
+//!   ([`Arbiter::end`]), for at most [`END_MS`], so that each peer hears its link end; past it,
+//!   counted ([`LINKS_LEFT`]), the links left end with R's close, unannounced;
 //! - R's end closes or fails ([`Death::RealGone`]): R is gone;
 //! - the arbiter's init finds R cannot be shared ([`Death::Refused`]).
 //!
@@ -92,6 +94,14 @@ pub const GUEST_NOT_OWNER: &str = "a guest not of the socket's owner, refused: i
 
 /// The kind counted for each guest that connects while another is attached, its stream closed.
 pub const GUEST_REFUSED: &str = "a guest past the one attached, refused: its stream closed";
+
+/// The longest A's end waits for R to close its links, in milliseconds (INFERRED: a peer
+/// answers a disconnect within its latency, some tenths of a second; one out of range never
+/// does).
+pub const END_MS: u64 = 2000;
+
+/// The kind counted where A's end did not see every link of R's closed in time.
+pub const LINKS_LEFT: &str = "R's links not all ended in time: left to R's close";
 
 /// The kernel's random source, which the runner reads the arbiter's random bytes from.
 pub const RANDOM_SOURCE: &str = "/dev/urandom";
@@ -246,6 +256,8 @@ fn turns(
         Port::new(End::Guest, None)?,
     ];
     let mut buf = vec![0u8; READ_BYTES];
+    // Why A ends and until when it waits for its links' ends, once it was told to stop.
+    let mut ending: Option<(Death, u64)> = None;
     loop {
         if let Some(why) = a.refused() {
             return Ok(Death::Refused(why));
@@ -268,15 +280,25 @@ fn turns(
             }
         }
         let now = millis(start);
-        let timeout = a.deadline().map_or(-1, |at| {
+        if let Some((death, by)) = ending {
+            let all = a.ended();
+            if !all && now >= by {
+                a.note(LINKS_LEFT);
+            }
+            if all || now >= by {
+                return Ok(death);
+            }
+        }
+        let deadline = a.deadline().into_iter().chain(ending.map(|(_, by)| by));
+        let timeout = deadline.min().map_or(-1, |at| {
             let ms = at.saturating_sub(now);
             libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
         });
         let [r, h, g] = &ports;
         // A guest is taken where it may attach, or to be refused while another is attached.
-        let taking = g.file.is_some() || a.guest_may_attach();
+        let taking = ending.is_none() && (g.file.is_some() || a.guest_may_attach());
         let mut fds = [
-            readable(stop.as_raw_fd(), true),
+            readable(stop.as_raw_fd(), ending.is_none()),
             poll_fd(r),
             poll_fd(h),
             poll_fd(g),
@@ -285,7 +307,8 @@ fn turns(
         wait(&mut fds, timeout)?;
         let [stopped, ready @ .., arrived] = fds.map(|f| f.revents != 0);
         if stopped {
-            return Ok(Death::Stopped);
+            a.end();
+            ending = Some((Death::Stopped, millis(start).saturating_add(END_MS)));
         }
         for (port, ready) in ports.iter_mut().zip(ready) {
             if !ready {
@@ -298,7 +321,7 @@ fn turns(
                 Err(_) => closed(a, port),
             }
         }
-        if arrived {
+        if arrived && ending.is_none() {
             let [_, _, g] = &mut ports;
             take(a, g, &guests, owner)?;
         }

@@ -727,3 +727,46 @@ fn a_guests_classic_create_while_the_host_sleeps_is_refused() {
     a.input(End::Guest, &create);
     assert_eq!(answer_r(&mut a), vec![create]);
 }
+
+/// A's end resets both views unheard: each stack's link is disconnected, its scan, set and list
+/// entries go, R itself is not reset, and nothing is taken from either stack or sent to it after.
+#[test]
+fn as_end_takes_both_stacks_off_r_unheard() {
+    let (mut rig, host, guest) = linked();
+    for stack in [Stack::Host, Stack::Guest] {
+        scan_and_advertise(&mut rig, stack);
+    }
+    assert_eq!(rig.send(Stack::Guest, 0x2011, &entry(PHONE)), vec![0]);
+    assert_eq!(rig.a.host_links(), 1);
+    rig.take_all(Stack::Host);
+    rig.take_all(Stack::Guest);
+    let before = rig.r.commands.len();
+    rig.a.end();
+    assert!(!rig.a.ended() && !rig.a.guest_may_attach());
+    rig.settle();
+    rig.tick();
+    assert!(rig.a.ended() && !rig.a.guest_may_attach());
+    assert_eq!(rig.a.host_links(), 0);
+    let sent = rig.r.commands[before..].to_vec();
+    assert!(!sent.contains(&hci::RESET), "{sent:04x?}");
+    assert!(!rig.r.links.contains_key(&host) && !rig.r.links.contains_key(&guest));
+    assert!(!rig.r.scanning());
+    for stack in [Stack::Host, Stack::Guest] {
+        assert!(rig.a.sets.of(stack).is_empty());
+        rig.put(stack, &command(0x1001, &[]));
+        let heard = rig.take_all(stack);
+        assert!(heard.is_empty(), "{stack:?} hears nothing: {heard:02x?}");
+    }
+    assert_eq!(rig.r.commands.len(), before + sent.len());
+    rig.a.end();
+    assert!(rig.a.ended(), "a second end changes nothing");
+}
+
+/// An arbiter told to end before its init of R has no link to end.
+#[test]
+fn as_end_before_rs_init_waits_for_nothing() {
+    let mut a = Arbiter::new(Config::default());
+    assert!(!a.ended());
+    a.end();
+    assert!(a.ended());
+}

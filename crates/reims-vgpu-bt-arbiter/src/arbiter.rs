@@ -564,6 +564,10 @@ pub struct Arbiter {
     /// Whether the guest went and its view still resets ([`reset`]): nothing goes to G, and no
     /// guest attaches, until the Reset ends.
     detached: bool,
+    /// Whether A ends ([`Arbiter::end`]): neither stack is heard or told anything.
+    ending: bool,
+    /// Whether the host's view is still to be reset for A's end.
+    host_leaves: bool,
     /// Whether the attached guest's first command is still to come, which may name its identity
     /// ([`Arbiter::attach_guest`]).
     hello_due: bool,
@@ -632,6 +636,8 @@ impl Arbiter {
             held: Table::new(0),
             ended_first: Table::new(0),
             detached: false,
+            ending: false,
+            host_leaves: false,
             hello_due: false,
             named: None,
             resets: PerStack::both(None),
@@ -695,6 +701,9 @@ impl Arbiter {
     /// another as if each came alone (R takes a command as soon as it can, before the next packet
     /// is read), and what they make waits for [`Arbiter::next_packet`].
     pub fn input(&mut self, end: End, bytes: &[u8]) {
+        if self.ending && end != End::Real {
+            return;
+        }
         if end == End::Guest && self.detached {
             return self.counts.note(GUEST_GONE);
         }
@@ -759,6 +768,7 @@ impl Arbiter {
     fn send(&mut self, end: End, packet: Vec<u8>) -> bool {
         let unheard = match end {
             End::Real => false,
+            _ if self.ending => true,
             End::Host => self.resetting(Stack::Host) || !self.mask_allows(Stack::Host, &packet),
             End::Guest => {
                 self.resetting(Stack::Guest)
@@ -1078,7 +1088,7 @@ impl Arbiter {
                 self.reset_step(stack);
                 return true;
             }
-            if stack == Stack::Guest && self.detached {
+            if self.leaving(stack) {
                 self.start_reset(stack);
                 return true;
             }

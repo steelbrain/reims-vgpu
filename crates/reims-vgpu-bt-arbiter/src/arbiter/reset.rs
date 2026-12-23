@@ -37,6 +37,11 @@
 //! Reset follows. No guest attaches until that Reset ends ([`Arbiter::guest_may_attach`]), so
 //! the next guest finds the view as at power-on and hears nothing of the last.
 //!
+//! A that is told to stop ends both views so ([`Arbiter::end`]): each peer hears its link end at
+//! once, where it would else wait out its supervision timeout, and R scans and advertises for no
+//! one. Neither stack is heard or told anything after, and once R has closed each link
+//! ([`Arbiter::ended`]), R can go back to the kernel.
+//!
 //! The host's sleep entry ends the guest's classic links too ([`Arbiter::classic_sleep_entry`]):
 //! each is disconnected with reason 0x15, its synchronous links before the ACL links they ride
 //! on, by a command of the guest's own whose answer it never hears. Unlike at its Reset, the
@@ -170,9 +175,46 @@ impl Arbiter {
         self.pump();
     }
 
-    /// Whether a guest may attach: no guest that went still has its view reset.
+    /// Whether a guest may attach: no guest that went still has its view reset, and A does not
+    /// end.
     pub fn guest_may_attach(&self) -> bool {
-        !self.detached
+        !self.detached && !self.ending
+    }
+
+    /// A is to stop: both stacks' views reset, their links disconnected among them, and nothing
+    /// is taken from either stack or sent to it after.
+    pub fn end(&mut self) {
+        if self.ending {
+            return;
+        }
+        self.ending = true;
+        self.host_leaves = true;
+        self.queued.host.clear();
+        self.waiting.host = None;
+        self.detach_guest();
+    }
+
+    /// Whether A's end, once it began ([`Arbiter::end`]), is done: both views are reset and R has
+    /// no link and no create of either stack's. An R whose init has not ended has none.
+    pub fn ended(&self) -> bool {
+        let resets = self.detached || self.host_leaves;
+        let links = self.buffers.is_empty() && self.sco.is_empty() && self.creating.is_none();
+        self.ending && (self.claims.is_none() || (!resets && links))
+    }
+
+    /// Whether `stack` went and its view is still to be reset: a guest that detached, or either
+    /// stack once A ends.
+    pub(super) fn leaving(&self, stack: Stack) -> bool {
+        match stack {
+            Stack::Host => self.host_leaves,
+            Stack::Guest => self.detached,
+        }
+    }
+
+    /// The host's live links on R.
+    pub fn host_links(&self) -> usize {
+        let hosts = |h: &u16| self.to_of(*h) == Some(Stack::Host);
+        self.buffers.handles().filter(hosts).count()
     }
 
     /// `stack` sent Reset: its links are forgotten, its creates that wait here end, its scan
@@ -226,10 +268,14 @@ impl Arbiter {
         if stack == Stack::Guest {
             self.guest_random = None;
             self.guest_legacy_own = 0;
-            if std::mem::take(&mut self.detached) {
-                // Its guest went: no one hears its end.
-                return;
-            }
+        }
+        let went = match stack {
+            Stack::Host => std::mem::take(&mut self.host_leaves),
+            Stack::Guest => std::mem::take(&mut self.detached),
+        };
+        if went {
+            // No one hears its end.
+            return;
         }
         let done = hci::command_complete(hci::RESET, &[hci::SUCCESS]);
         self.send(stack.end(), done);

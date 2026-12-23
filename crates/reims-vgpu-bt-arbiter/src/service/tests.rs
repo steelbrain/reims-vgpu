@@ -145,3 +145,20 @@ fn the_ready_datagram_reaches_an_abstract_notify_socket() {
     let n = systemd.recv(&mut heard).unwrap();
     assert_eq!(&heard[..n], READY);
 }
+
+/// SIGTERM, as systemd stops a service, is read from the stop end and does not end the process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_signal_is_read_and_ends_nothing() {
+    let mut stop = std::fs::File::from(super::stop_signals().unwrap());
+    let mut told = [0u8; 128];
+    let none = stop.read(&mut told).unwrap_err();
+    assert_eq!(none.kind(), std::io::ErrorKind::WouldBlock);
+    // SAFETY: pthread_self is this thread, which lives; the signal is blocked in it, so it waits
+    // for the descriptor's read.
+    let sent = unsafe { libc::pthread_kill(libc::pthread_self(), libc::SIGTERM) };
+    assert_eq!(sent, 0);
+    assert_eq!(stop.read(&mut told).unwrap(), told.len());
+    // struct signalfd_siginfo begins with the signal's number.
+    assert_eq!(told[..4], libc::SIGTERM.to_ne_bytes());
+}

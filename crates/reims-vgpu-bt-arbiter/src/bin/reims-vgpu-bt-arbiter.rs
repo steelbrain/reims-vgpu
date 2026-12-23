@@ -11,13 +11,13 @@
 //! service, where systemd passes it sockets, it takes the one named guests in place of PATH, and
 //! tells systemd it is ready once its ends are open (`reims_vgpu_bt_arbiter::service`). Either
 //! way it takes only the guests of the user that owns the socket's file. It then runs until A
-//! dies (R8): R gone or refused, or a signal, whose default action ends the process and so
-//! closes its ends. It needs CAP_NET_ADMIN, for R's bind, and read and write on /dev/vhci.
-//! It keeps the records of whose each classic peer's key is in the file `classic-keys` in its
-//! state directory, the first that STATE_DIRECTORY names (systemd's StateDirectory=), and
-//! where it is given none, for the run alone (`reims_vgpu_bt_arbiter::runner`). Its lines go to
-//! stderr: what it took, the first of each kind of degradation, and every count at its end. It
-//! runs on Linux hosts alone.
+//! dies (R8): R gone or refused, or SIGTERM or SIGINT, on which it ends every link first; any
+//! other signal ends the process, and so closes its ends. It needs CAP_NET_ADMIN, for R's bind,
+//! and read and write on /dev/vhci. It keeps the records of whose each classic peer's key is in
+//! the file `classic-keys` in its state directory, the first that STATE_DIRECTORY names
+//! (systemd's StateDirectory=), and where it is given none, for the run alone
+//! (`reims_vgpu_bt_arbiter::runner`). Its lines go to stderr: what it took, the first of each
+//! kind of degradation, and every count at its end. It runs on Linux hosts alone.
 
 #![cfg_attr(
     not(test),
@@ -46,7 +46,7 @@ mod linux {
     use std::fs;
     use std::io::{self, ErrorKind, Write};
     use std::os::unix::fs::FileTypeExt;
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
 
@@ -146,8 +146,7 @@ mod linux {
             None => "the socket systemd passed".to_owned(),
         };
         log::info!("R is hci{index}, H is hci{h}, guests connect at {at}");
-        // The stop end's other side lives as long as A runs: a signal or R ends it.
-        let (stop, _held) = UnixStream::pair()?;
+        let stop = service::stop_signals()?;
         let records = records_file();
         if records.is_none() {
             log::info!("no state directory: key records kept for this run alone");
@@ -164,7 +163,7 @@ mod linux {
         if let Err(e) = service::notify_ready(notify.as_deref()) {
             log::warn!("systemd was not told the service is ready: {e}");
         }
-        let death = runner::run(&mut a, ends, stop.into());
+        let death = runner::run(&mut a, ends, stop);
         if let Some(path) = bound {
             let _ = fs::remove_file(path);
         }

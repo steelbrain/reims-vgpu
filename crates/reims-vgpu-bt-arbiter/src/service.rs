@@ -11,6 +11,10 @@
 //!   socket NOTIFY_SOCKET names: a path, or where it starts with '@', a name in Linux's
 //!   abstract namespace (sd_notify(3)). Without NOTIFY_SOCKET it sends nothing.
 //!
+//! - **Stop.** systemd ends the service with SIGTERM, a user at a terminal with SIGINT.
+//!   [`stop_signals`] turns both into a descriptor that is readable once one came, the runner's
+//!   stop end, so that A ends its links before it goes ([`crate::runner`]).
+//!
 //! The variables' values come from the caller, so the parsing is tested without them.
 
 use std::ffi::OsStr;
@@ -125,6 +129,32 @@ fn send_abstract(out: &UnixDatagram, name: &[u8]) -> io::Result<()> {
 #[cfg(not(target_os = "linux"))]
 fn send_abstract(_: &UnixDatagram, _: &[u8]) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+/// A descriptor readable once SIGTERM or SIGINT came, neither of which ends the process from
+/// here on: they are blocked in the calling thread and in every thread it starts after, so the
+/// process's first thread calls it before it starts one.
+#[cfg(target_os = "linux")]
+pub fn stop_signals() -> io::Result<OwnedFd> {
+    // SAFETY: an all-zero sigset_t is valid memory for sigemptyset to make an empty set of.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `set` is a live sigset_t for each call, which sigemptyset and sigaddset write and
+    // the others read; the null pointer asks for no old mask, and -1 for a new descriptor.
+    let raw = unsafe {
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, libc::SIGTERM);
+        libc::sigaddset(&raw mut set, libc::SIGINT);
+        let blocked = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
+        if blocked != 0 {
+            return Err(io::Error::from_raw_os_error(blocked));
+        }
+        libc::signalfd(-1, &raw const set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK)
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the descriptor signalfd just made, which nothing else owns or closes.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
 #[cfg(test)]

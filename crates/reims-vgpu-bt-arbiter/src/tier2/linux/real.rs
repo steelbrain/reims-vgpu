@@ -4,7 +4,8 @@
 //!   back, once ended by SIGTERM and once by SIGKILL.
 //! - `share --arbiter PATH --dir DIR --token HEX`: it takes the adapter; the host's stack links to
 //!   an LE device through it and keeps the link while a scripted guest finds a BR/EDR device,
-//!   pairs with it, and links to it again by the key; then the arbiter is killed.
+//!   pairs with it, and links to it again by the key; then the arbiter is told to stop, and each
+//!   device hears its link end.
 //! - `peer --token HEX`: those two devices, on another machine's adapter ([`super::peer`]).
 //!
 //! The process that is started holds the adapter's state and nothing else: it reads the state,
@@ -543,7 +544,7 @@ fn share(args: &Args, r: u16) -> Result<String, String> {
         .control
         .call(Op::GetConnections, shared.h, &[], ANSWER_MS)
         .map(|c| mgmt::connections(&c).len())?;
-    let given_back = shared.end(libc::SIGKILL, args.service)?;
+    let given_back = shared.end(libc::SIGTERM, args.service)?;
     let guest_ended = guest.ends_within(5000);
     say(format!(
         "GIVEN BACK {given_back}; the guest's stream ended {guest_ended}"

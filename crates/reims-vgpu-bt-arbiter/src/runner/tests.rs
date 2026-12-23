@@ -20,8 +20,9 @@ use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 use reims_vgpu_wireless::bluetooth::sharing;
 
 use super::{
-    Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, RANDOM_UNREAD,
-    RECORDS_REPLACED, RECORDS_UNSAVED, load_records, run, save_records, socket_owner, write_out,
+    Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, LINKS_LEFT,
+    RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, load_records, run, save_records,
+    socket_owner, write_out,
 };
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci::{self, Command, Event};
@@ -220,8 +221,14 @@ impl Running {
 }
 
 /// R's side: `virt` over `stream`, its radio a round each read's wait, until R's end closes;
-/// R is then released, as the kernel releases it.
-fn r_side(mut stream: UnixStream, mut virt: Virt, ended: mpsc::Sender<(usize, usize)>) {
+/// R is then released, as the kernel releases it. A command of the opcode `deaf` never reaches
+/// it, where one is given.
+fn r_side(
+    mut stream: UnixStream,
+    mut virt: Virt,
+    ended: mpsc::Sender<(usize, usize)>,
+    deaf: Option<u16>,
+) {
     stream
         .set_read_timeout(Some(Duration::from_millis(5)))
         .unwrap();
@@ -229,6 +236,7 @@ fn r_side(mut stream: UnixStream, mut virt: Virt, ended: mpsc::Sender<(usize, us
     'run: loop {
         match stream.read(&mut buf) {
             Ok(0) => break,
+            Ok(n) if buf[0] == hci::COMMAND && deaf == Some(hci::u16_at(&buf[..n], 1)) => {}
             Ok(n) => virt.input(&buf[..n]),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(_) => break,
@@ -253,6 +261,16 @@ fn start(virt: Virt) -> Running {
 /// A over R, `virt`, running, its records kept in the file at `records` where one is given, and
 /// only the guests of the user `guest_uid` taken where one is given.
 fn start_with(virt: Virt, records: Option<PathBuf>, guest_uid: Option<u32>) -> Running {
+    start_deaf(virt, records, guest_uid, None)
+}
+
+/// [`start_with`], over an R that never hears a command of the opcode `deaf` where one is given.
+fn start_deaf(
+    virt: Virt,
+    records: Option<PathBuf>,
+    guest_uid: Option<u32>,
+    deaf: Option<u16>,
+) -> Running {
     let (a_real, r_real) = UnixStream::pair().unwrap();
     let (a_host, host) = UnixStream::pair().unwrap();
     let guests = Socket::new();
@@ -262,7 +280,7 @@ fn start_with(virt: Virt, records: Option<PathBuf>, guest_uid: Option<u32>) -> R
     let r = r_real.try_clone().unwrap();
     Builder::new()
         .name("r".into())
-        .spawn(move || r_side(r_real, virt, ended))
+        .spawn(move || r_side(r_real, virt, ended, deaf))
         .unwrap();
     let runner = Builder::new()
         .name("a".into())
@@ -310,14 +328,27 @@ fn ext_create(peer: [u8; 6]) -> Vec<u8> {
     p
 }
 
-/// R8, tier 1: A dies while the host has a link. H's end and G's end close, and R's end
-/// closes within a bounded wait, the kernel then releasing R, whose links end.
+/// A told to stop while the host has a link: the link is disconnected before R's end closes, so
+/// that its peer hears it end, and H's end and G's end close.
 #[test]
-fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
+fn a_told_to_stop_ends_its_links_first() {
     let mut virt = r();
     virt.air.peers.push(Peer::connectable(0, KEYBOARD));
     let mut t = start(virt);
+    host_links(&mut t);
     let mut guest = t.attached();
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(LINKS_LEFT), 0);
+    t.host.closes("H's end");
+    guest.closes("G's end");
+    let links = t.r_ended.recv_timeout(PATIENCE);
+    assert_eq!(links, Ok((0, 0)), "the link ended before R's end closed");
+}
+
+/// The host links to the keyboard.
+fn host_links(t: &mut Running) {
     t.host.send(0x2001, &[0xff; 8]);
     t.host.answer(0x2001);
     t.host.send(0x2043, &ext_create(KEYBOARD));
@@ -325,9 +356,22 @@ fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
         let sub = hci::u8_at(&e.params, 0);
         e.code == hci::LE_META && matches!(sub, 0x01 | 0x0a | 0x29) && e.params[1] == 0
     });
+}
+
+/// R8, tier 1: A dies while the host has a link that R does not end, its Disconnect unanswered.
+/// A's end is bounded all the same: R's end closes, counted, the kernel then releasing R, whose
+/// links end; and H's end and G's end close.
+#[test]
+fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
+    let mut virt = r();
+    virt.air.peers.push(Peer::connectable(0, KEYBOARD));
+    let mut t = start_deaf(virt, None, None, Some(0x0406));
+    host_links(&mut t);
+    let mut guest = t.attached();
     drop(t.stop);
-    let (death, _) = t.runner.join().unwrap();
+    let (death, a) = t.runner.join().unwrap();
     assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(LINKS_LEFT), 1);
     t.host.closes("H's end");
     guest.closes("G's end");
     let links = t.r_ended.recv_timeout(PATIENCE);
