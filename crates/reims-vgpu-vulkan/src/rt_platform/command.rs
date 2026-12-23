@@ -34,6 +34,14 @@
 //!   `OutOfMemory` (8), the code Metal names for it. Each command buffer's answer is made as it
 //!   completes, by a completed handler its commit adds ahead of core's ([`Failure`]), and kept:
 //!   its handlers and `error` read the same one.
+//! - **The signals of one ended out of memory.** rt never runs a command buffer whose submission
+//!   ran out of memory, and withdraws its event signals: each event keeps its value, and the
+//!   command buffers that wait for a withdrawn one would be held until something signals past it,
+//!   which nothing may. Its device lives, so nothing ends them either. So the first completed
+//!   handler of such a command buffer raises each event it was to signal to its value
+//!   ([`signal_unrun`]), before core's handlers tell the guest of the signals and of the error, as
+//!   a stand-in signals for a command buffer whose commit is refused. The work that waited goes
+//!   on, over what the command buffer did not write. Counted ([`SIGNALS_UNRUN`]).
 //! - **A lost device's line.** rt writes nothing at a loss, and nothing makes the device again:
 //!   the first of its command buffers that fails with the device lost writes one line on stderr
 //!   for the device, naming its GPU (name, PCI vendor and device IDs), the Vulkan call the device
@@ -240,6 +248,10 @@ const DEVICE_LOST_IN_FLIGHT: &str = "rt-device-lost-in-flight";
 /// module's docs, "A lost device's line"): the first few, of a loss that ends every command buffer
 /// in flight, and the next writes that the rest are counted only.
 const IN_FLIGHT_NAMED: usize = 8;
+
+/// The degradation code of an event signal the platform makes for a command buffer rt never ran,
+/// its submission out of memory (the module's docs, "The signals of one ended out of memory").
+const SIGNALS_UNRUN: &str = "rt-signals-of-unrun";
 
 /// `MTLCommandBufferErrorOutOfMemory`.
 const ERROR_OUT_OF_MEMORY: i64 = 8;
@@ -565,6 +577,28 @@ fn hand_on(
     }
 }
 
+/// Raises each of `signals`, the events a command buffer was to signal and their values, where rt
+/// ended it with `error` as its submission ran out of memory, which withdrew them (the module's
+/// docs, "The signals of one ended out of memory"). Nothing for any other end: the signals of one
+/// that ran were made, and a lost or quiesced device ends whatever waits for one.
+fn signal_unrun(error: Option<rt::CommandBufferError>, signals: Vec<(rt::Event, u64)>) {
+    if error != Some(rt::CommandBufferError::OutOfMemory) {
+        return;
+    }
+    let count = signals.len();
+    for (event, value) in signals {
+        // A value the event has passed, one an earlier part signalled among them, changes nothing.
+        event.restore_signaled_value(value);
+        crate::answer::count_kind(SIGNALS_UNRUN);
+    }
+    // Once per boot; later ones at debug, counted (`core::logging`).
+    log::warn!(
+        target: "reims_vgpu_vulkan::rt_platform", kind:% = SIGNALS_UNRUN;
+        "a command buffer's submission ran out of memory twice and never ran: its {count} event \
+         signals are made here, so what waits for them goes on ({SIGNALS_UNRUN})"
+    );
+}
+
 /// Whether rt's command buffer `cb` completed or ended.
 fn finished(cb: &rt::CommandBuffer) -> bool {
     matches!(
@@ -607,6 +641,11 @@ pub struct RtCommandBuffer {
     /// The code of Metal's error it ended with where rt refused its commit: it runs no work and no
     /// handler, and rt never completes it.
     refused: OnceLock<i64>,
+    /// For the tests: it is one rt ends as its submission ran out of memory. rt is given none of
+    /// its event signals, as rt withdraws them, and its first completed handler reads that error
+    /// (rt's own stand-in for a failed submission is its tests' alone).
+    #[cfg(test)]
+    unrun: AtomicBool,
 }
 
 /// A command buffer's error as Metal's (the module's docs, "What a completed handler learns"):
@@ -883,6 +922,9 @@ struct Held {
     protected_encoder: bool,
     /// Whether it signals an event as it is scheduled.
     scheduled_signal: bool,
+    /// The event signals rt took for it, each with its value, for where rt never runs it
+    /// ([`signal_unrun`]).
+    signals: Vec<(rt::Event, u64)>,
     /// Core's submission handlers.
     submission: Vec<Handler>,
     /// Core's scheduled handlers, and the scheduled signals.
@@ -941,7 +983,18 @@ impl RtCommandBuffer {
             parts: Arc::default(),
             cut: AtomicBool::new(false),
             refused: OnceLock::new(),
+            #[cfg(test)]
+            unrun: AtomicBool::new(false),
         }
+    }
+
+    /// Hands rt the signal of `event` to `value`.
+    fn rt_signal(&self, event: &rt::Event, value: u64) -> Result<(), rt::Error> {
+        #[cfg(test)]
+        if self.unrun.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.rt.encode_signal_event(event, value)
     }
 
     /// rt's command buffer.
@@ -1446,7 +1499,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             }
             // Before the handlers are taken: the recorder's hook joins them (`rec_on_seen`).
             crate::recorder::before_commit(&recorded_call, self);
-            let (mut submission, scheduled, mut seen, completed, recorder) = {
+            let (mut submission, scheduled, mut seen, completed, recorder, signals) = {
                 let mut held = self.held.lock();
                 if held.committed {
                     drop(held);
@@ -1461,6 +1514,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     take(&mut held.seen),
                     take(&mut held.completed),
                     held.recorder.take(),
+                    std::mem::take(&mut held.signals),
                 )
             };
             submission.extend(scheduled);
@@ -1478,11 +1532,17 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             // device's hang is the first it ends in flight (the module's docs). Its GPU times join
             // the pacing line's GPU time (`crate::pacing`).
             let failure = Arc::clone(&self.failure);
+            #[cfg(test)]
+            let unrun = self.unrun.load(Ordering::SeqCst);
             seen.insert(
                 0,
                 Box::new(move |made: &rt::CommandBuffer| {
                     crate::pacing::gpu_ran(made.gpu_start_time(), made.gpu_end_time());
-                    failure.completed(made.error());
+                    let error = made.error();
+                    #[cfg(test)]
+                    let error = error.or(unrun.then_some(rt::CommandBufferError::OutOfMemory));
+                    failure.completed(error);
+                    signal_unrun(error, signals);
                 }),
             );
             let (reads_unbound, writes_unbound) =
@@ -1629,7 +1689,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         Some(self.device.clone_ref())
     }
 
-    /// rt's signal; nothing, counted, for a nil event or one rt refuses (an encoder open, the
+    /// rt's signal, kept until the commit, which hands it to the first completed handler
+    /// ([`signal_unrun`]); nothing, counted, for a nil event or one rt refuses (an encoder open, the
     /// command buffer committed).
     fn encode_signal(
         &self,
@@ -1641,8 +1702,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
             let sel = "encodeSignalEvent:value:";
             if let Some(event) = rt_event(sel, event) {
-                match self.rt.encode_signal_event(event, value) {
-                    Ok(()) => trace_event_op("evsignal", &self.rt, event, value),
+                match self.rt_signal(event, value) {
+                    Ok(()) => {
+                        self.held.lock().signals.push((event.clone(), value));
+                        trace_event_op("evsignal", &self.rt, event, value);
+                    }
                     Err(error) => {
                         rt_refused(sel, &error);
                     }
@@ -2842,6 +2906,80 @@ mod tests {
         // Whatever it answers, rt takes no commit after it.
         let _ = device.rt().quiesce(std::time::Duration::from_secs(10));
         refused(made);
+    }
+
+    /// On the GPU the test holds: rt ends a command buffer whose submission ran out of memory
+    /// without its event signals, on a device that lives, so the platform makes them: the command
+    /// buffers of another queue that wait for an event and a shared event it was to signal run,
+    /// both events at its values as its own handlers run, with no other command buffer
+    /// signalling them. An event another command buffer took past its value keeps the higher one.
+    /// rt's own failed submission is its tests' alone, so the end is stood in for
+    /// ([`RtCommandBuffer::unrun`]).
+    #[test]
+    fn a_command_buffer_unrun_for_want_of_memory_signals_its_events_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let (queue, other) = (device.new_command_queue(), device.new_command_queue());
+        let queue = queue.expect("a command queue");
+        let other = other.expect("another command queue");
+        let made = |queue: &RtObj<RtQueue>| {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        let event = device.new_event(on).expect("never a raise");
+        let event = event.expect("an event");
+        let shared = device.new_shared_event().expect("a shared event");
+        let past = device.new_shared_event().expect("a shared event");
+        past.set_signaled_value(9).expect("never a raise");
+        let (ran, waited) = std::sync::mpsc::channel();
+        let waits = made(&other);
+        assert_eq!(waits.encode_wait(Some(EventRef::Event(&event)), 3), Ok(()));
+        assert_eq!(
+            waits.encode_wait(Some(EventRef::Shared(&shared)), 5),
+            Ok(())
+        );
+        let see: CompletedHandler = Box::new(move |info: CompletedInfo| {
+            ran.send(info.status).expect("the test waits");
+        });
+        assert_eq!(waits.add_completed_handler(on, see), Ok(()));
+        assert_eq!(waits.commit(on), Ok(()));
+        let before = counted(SIGNALS_UNRUN);
+        let unrun = made(&queue);
+        unrun.unrun.store(true, Ordering::SeqCst);
+        for (event, value) in [
+            (EventRef::Event(&event), 3),
+            (EventRef::Shared(&shared), 5),
+            (EventRef::Shared(&past), 4),
+        ] {
+            assert_eq!(unrun.encode_signal(Some(event), value), Ok(()));
+        }
+        let (seen, at_handler) = (Arc::new(AtomicU64::new(0)), shared.clone_ref());
+        let saw = Arc::clone(&seen);
+        let see: CompletedHandler = Box::new(move |_: CompletedInfo| {
+            saw.store(at_handler.signaled_value(), Ordering::SeqCst);
+        });
+        assert_eq!(unrun.add_completion_seen_handler(on, see), Ok(()));
+        assert_eq!(unrun.commit(on), Ok(()));
+        assert_eq!(unrun.wait_until_completed(on), Ok(()));
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            5,
+            "signalled before its handlers"
+        );
+        assert_eq!(counted(SIGNALS_UNRUN), before + 3);
+        let ended = waited.recv_timeout(std::time::Duration::from_secs(20));
+        if ended.is_err() {
+            // Let go of, so the failure is this assert's and not a hang at the device's end.
+            event.restore_signaled_value(3);
+            shared.set_signaled_value(5).expect("never a raise");
+        }
+        assert_eq!(
+            ended,
+            Ok(CommandBufferStatus::COMPLETED),
+            "what waited for the unrun command buffer's signals runs"
+        );
+        assert_eq!(past.signaled_value(), 9);
     }
 
     /// On the GPU the test holds: a command buffer a dispatch of which its stage's fill skipped

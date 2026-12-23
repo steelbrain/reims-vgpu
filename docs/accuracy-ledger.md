@@ -415,11 +415,15 @@ does not say why, its buffers fail with 9 even where memory was the cause: a buf
 pages, a resource placed in a heap, a texture over a buffer or an IOSurface, an event, fence,
 sampler, depth/stencil state, video session or pipeline
 (`crates/reims-vgpu/src/graphics/decode/refused.rs`).
-The guest's bundle takes a completion with `RGFX_CB_INTERNAL` and code 8, which a buffer the
-platform itself failed with `MTLCommandBufferErrorOutOfMemory` also carries, as one whose signals
-the host ran, and notes the plain events it signalled at their values, so a later buffer that
-waits on one is not held at its post, where it would otherwise be held, its accesses named only at
-its scheduling.
+The guest's bundle takes a completion with `RGFX_CB_INTERNAL` and code 8 as one whose signals the
+host made, and notes the plain events it signalled at their values, so a later buffer that waits
+on one is not held at its post, where it would otherwise be held, its accesses named only at its
+scheduling. A buffer the platform itself failed with `MTLCommandBufferErrorOutOfMemory` carries the
+same. Where it ran but for the work refused, its signals ran with it. Where its submission ran out
+of memory twice, rt never runs it and withdraws its signals, so the platform makes them as it
+completes, before the guest is told (`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, "The
+signals of one ended out of memory"): what waited for them runs, over what the buffer did not
+write.
 A texture whose create was refused, named by its resource id inside an argument buffer, reads as
 zeros, and such a sampler samples as rt's default sampler, the elements rt writes at every index
 no object holds.
