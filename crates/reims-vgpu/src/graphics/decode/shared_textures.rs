@@ -41,6 +41,7 @@ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromZeros as _, IntoBytes as _};
 
+use super::view::own_swizzle;
 use super::{DecodeError, Entry, GraphicsDecoder, ObjHandle, read};
 
 /// `MTLResourceStorageModePrivate`, in a texture's options.
