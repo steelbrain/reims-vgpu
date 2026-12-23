@@ -755,9 +755,8 @@ mod tests {
     fn a_timed_code_carries_how_many_their_sum_and_the_longest() {
         static TOOK: Timed = Timed::new("test-timed", "test-timed-ns", "test-timed-max-ns");
         static HELD: Most = Most::new("test-most");
-        let count_of = |code: &str| {
-            (counts().into_iter()).find_map(|(c, n)| (c == code).then_some(n))
-        };
+        let count_of =
+            |code: &str| (counts().into_iter()).find_map(|(c, n)| (c == code).then_some(n));
         let rose = [3, 7, 5, 7, 0].map(|ns| TOOK.took(ns));
         assert_eq!(rose, [true, true, false, false, false]);
         assert!(!HELD.told(0), "none is no most");
