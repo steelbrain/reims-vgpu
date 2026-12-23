@@ -136,9 +136,7 @@ impl DiskFull {
         )
     }
 
-    /// What a stop with no timeout says as it ends with an error on a VM QEMU paused so
-    /// ([`stop`]): its guest cannot shut down, and such a stop powers nothing off; then the ways
-    /// out.
+    /// [`Paused::unstopped`] of a VM QEMU paused so, with what a forced stop loses.
     fn unstopped(&self, vm: &Vm) -> String {
         let (what, free) = self.what();
         format!(
@@ -200,6 +198,20 @@ impl Paused {
             Paused::DiskFull(_) => "paused: disk full",
             Paused::Failed => "failed",
             Paused::CutOff | Paused::Asked => "paused",
+        }
+    }
+
+    /// What a stop with no timeout says as it ends with an error on a VM that stands still so
+    /// ([`stop`]): its guest cannot shut down, and such a stop powers nothing off; then the ways on.
+    fn unstopped(&self, vm: &Vm) -> String {
+        match self {
+            Paused::DiskFull(full) => full.unstopped(vm),
+            _ => format!(
+                "{}'s guest stands still, so it cannot shut down, and a stop with no timeout \
+                 powers nothing off: {}",
+                vm.name(),
+                self.explain(vm)
+            ),
         }
     }
 
@@ -3410,12 +3422,12 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// once waited out its timeout in Ambrosia, where an older reims-ctl's QEMU stays after that
 /// boot's reset, and blamed a question in the guest ([`NO_SHUTDOWN`]).
 ///
-/// So does a stop with no `timeout` of a VM QEMU paused because the host's disk is full
-/// ([`DiskFull`]), whose guest does not run to shut down: it asks QMP first, sending no keys,
-/// which the guest would read once resumed, and every [`PAUSE_LOOK`] while it waits, and ends
-/// with an error naming the disk and the ways out where QEMU paused it. A stop with a `timeout`
-/// waits it out as for any guest that does not shut down, then powers the VM off, saying what
-/// that loses.
+/// So does a stop with no `timeout` of a VM whose guest stands still ([`paused`]), as where the
+/// host's disk is full or its hypervisor failed on it, and does not run to shut down: it asks QMP
+/// first, sending no keys, which the guest would read once resumed, and every [`PAUSE_LOOK`] while
+/// it waits, and ends with an error saying why, and the ways on. A stop with a `timeout` waits it
+/// out as for any guest that does not shut down, then powers the VM off, saying that it stood still
+/// ([`STOOD_STILL`]) or, on a full disk, what that loses.
 ///
 /// A stop of a VM that is being suspended waits for the suspend, which ends the VM once it is saved,
 /// whatever its `timeout` ([`crate::suspend::end_with`]); with `force` it gives the save up and ends
@@ -3491,13 +3503,11 @@ fn stop_qemu(
     }
     // Whether neither the keys nor the button reached the guest.
     let mut unasked = false;
-    // A stop with no timeout ends where QEMU paused the VM for a full disk, as it would wait
-    // for good: no guest runs to shut down, and it powers nothing off. A QMP socket that does
-    // not answer says nothing of a pause.
+    // A stop with no timeout ends where the guest stands still, as it would wait for good: no guest
+    // runs to shut down, and it powers nothing off. A QMP socket that does not answer says nothing
+    // of a pause.
     let unpaused = || match paused(vm, PAUSE_WAIT) {
-        Ok(Some(Paused::DiskFull(f))) if timeout.is_none() => {
-            Err(anyhow::Error::msg(f.unstopped(vm)))
-        }
+        Ok(Some(why)) => Err(anyhow::Error::msg(why.unstopped(vm))),
         _ => Ok(()),
     };
     if !force && !first_boot && timeout.is_none() {
@@ -3578,6 +3588,7 @@ fn stop_qemu(
             first_boot_stop(vm),
             vm.name()
         )),
+        Ok(Some(_)) if !force => progress(STOOD_STILL),
         _ if unasked => progress(UNASKED),
         _ if !force => progress(NO_SHUTDOWN),
         _ => {}
@@ -3646,6 +3657,10 @@ pub const NO_SHUTDOWN: &str = "the guest did not shut down in time (a question a
      document, a locked screen, or Setup Assistant, which macOS opens once on a new Mac, can hold \
      it up: look in the VM's window; macOS's installer and Recovery may not take the request at \
      all): powering off";
+
+/// What a stop says as it powers off a guest that stands still ([`paused`]): no question in it held
+/// the shutdown up, as [`NO_SHUTDOWN`] has it.
+pub const STOOD_STILL: &str = "the guest stands still, so it could not shut down: powering off";
 
 /// What a stop says as it powers off a guest that neither its keys nor its power button reached:
 /// nothing in the guest held a shutdown up, as [`NO_SHUTDOWN`] has it, since none was asked for.
@@ -7271,6 +7286,18 @@ mod tests {
         assert_eq!(f.commands(), ["query-status", "query-block", "quit"]);
     }
 
+    /// A stop of `vm` with no timeout, on a thread of its own, within 10 s: a stop that waits for
+    /// good would hold the test (its test QEMU, a child not reaped, never leaves the process table).
+    fn bounded(vm: &Vm) -> Result<(), String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let vm = vm.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(stop(&vm, false, None, |_| {}).map_err(|e| format!("{e:#}")));
+        });
+        let ended = rx.recv_timeout(Duration::from_secs(10));
+        ended.expect("the stop ended within 10 s")
+    }
+
     /// A stop with no timeout of a VM QEMU paused because the host's disk is full ends at once
     /// with an error naming the disk and the ways out, as its guest cannot shut down while it is
     /// paused and such a stop powers nothing off: it sends no keys, which the guest would read
@@ -7290,18 +7317,6 @@ mod tests {
                 vm.name()
             )
         };
-        // The stop, on a thread of its own, within 10 s: a stop that waits for good would hold
-        // the test (its test QEMU, a child not reaped, never leaves the process table).
-        let bounded = |vm: &Vm| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let vm = vm.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(stop(&vm, false, None, |_| {}).map_err(|e| format!("{e:#}")));
-            });
-            let ended = rx.recv_timeout(Duration::from_secs(10));
-            ended.expect("the stop ended within 10 s")
-        };
-
         let f = FakeQemu::new("pausednolimit", "io-error", false);
         let paused = bounded(&f.vm);
         assert_eq!(paused, Err(said(&f.vm)));
@@ -7325,6 +7340,55 @@ mod tests {
             "{commands:?}"
         );
         assert!(!commands.contains(&"quit".to_string()), "{commands:?}");
+    }
+
+    /// A stop with no timeout of a VM that stands still for another reason, its hypervisor's failure
+    /// or a pause over QMP, ends with an error too, which names the way on, and sends the guest
+    /// nothing: as the stop begins, or as it waits.
+    #[test]
+    fn a_stop_with_no_timeout_of_a_vm_that_stands_still_ends_with_an_error() {
+        for (status, why) in [
+            ("internal-error", Paused::Failed),
+            ("paused", Paused::Asked),
+        ] {
+            let said = |vm: &Vm| {
+                format!(
+                    "{}'s guest stands still, so it cannot shut down, and a stop with no timeout \
+                     powers nothing off: {}",
+                    vm.name(),
+                    why.explain(vm)
+                )
+            };
+            let f = FakeQemu::new("stillnolimit", status, false);
+            assert_eq!(bounded(&f.vm), Err(said(&f.vm)));
+            assert_eq!(f.commands(), ["query-status"]);
+            assert!(pid(&f.vm).is_some(), "the VM is not powered off");
+            drop(f);
+
+            let f = FakeQemu::new("stillsnolimit", "running", false);
+            let now = f.status.clone();
+            let stands = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                *now.lock().unwrap() = status;
+            });
+            let ended = bounded(&f.vm);
+            stands.join().unwrap();
+            assert_eq!(ended, Err(said(&f.vm)));
+            assert!(pid(&f.vm).is_some(), "the VM is not powered off");
+        }
+    }
+
+    /// A stop that powers off a VM that stands still at its timeout says so, and blames no question
+    /// in the guest ([`NO_SHUTDOWN`]).
+    #[test]
+    fn a_stop_that_powers_off_a_vm_that_stands_still_says_so() {
+        for status in ["internal-error", "paused"] {
+            let f = FakeQemu::new("stilllimit", status, false);
+            let mut steps = Vec::new();
+            let timeout = Some(Duration::from_millis(400));
+            stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+            assert_eq!(steps[steps.len() - 2..], [STOOD_STILL, "powered off"]);
+        }
     }
 
     /// A stop says of each request to shut down that did not reach the guest what QMP answered,
