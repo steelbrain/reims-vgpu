@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::core::host::{HostPtr, PhysRange};
 use crate::core::memory::descriptor::MemoryMapDescriptor;
-use crate::core::memory::mapping::{Mapping, Teardown};
+use crate::core::memory::mapping::Mapping;
 use crate::core::memory::{DeathKind, PAGE_SIZE};
 use crate::core::num::{ToU64, ToUsize};
 use crate::core::platform::Platform;
@@ -55,16 +55,14 @@ fn ptr_u64(x: u64) -> HostPtr {
 /// The pieces of one mapping, gathered in request order and remapped (shared, overwrite) one
 /// after another from their target in one call of the platform's
 /// ([`HostVm::remap_runs_shared_overwrite`]), whose default is one `mach_vm_remap` a piece, in
-/// order. The mapping loops remap what they gathered before each of their refusals and at their
-/// end, so the platform's calls come in the order one remap a piece made them, and a platform
-/// that maps a view in fewer kernel mappings (Linux) gets the whole view at once.
+/// order. The mapping loop remaps what it gathered before each of its refusals and at its end, so
+/// the platform's calls come in the order one remap a piece made them, and a platform that maps a
+/// view in fewer kernel mappings (Linux) gets the whole view at once.
 struct Pieces {
-    /// Where the first piece not yet remapped goes.
+    /// Where the first piece goes.
     target: u64,
     /// Each gathered piece's host memory and length.
     runs: Vec<(HostPtr, u64)>,
-    /// Each gathered piece's guest physical address.
-    guest: Vec<u64>,
 }
 
 impl Pieces {
@@ -73,7 +71,6 @@ impl Pieces {
         Pieces {
             target,
             runs: Vec::new(),
-            guest: Vec::new(),
         }
     }
 
@@ -85,31 +82,13 @@ impl Pieces {
             .wrapping_add(piece_address)
             .wrapping_sub(map_range.physical_address);
         self.runs.push((ptr_u64(source), piece_length));
-        self.guest.push(piece_address);
     }
 
-    /// Remaps the pieces gathered, then gathers afresh after them; only `KERN_SUCCESS` is
-    /// tested. A refused piece answers its guest physical address and length, the pieces before
-    /// it left mapped.
-    fn remap(&mut self, vm: &dyn HostVm) -> Result<(), (u64, u64)> {
-        let refused = vm
-            .remap_runs_shared_overwrite(ptr_u64(self.target), &self.runs)
-            .err()
-            .map(|(index, _)| index);
-        let mapped = refused.unwrap_or(self.runs.len());
-        for &(_, length) in self.runs.iter().take(mapped) {
-            self.target = self.target.wrapping_add(length);
-        }
-        let answer = match refused {
-            Some(index) => Err((
-                self.guest.get(index).copied().unwrap_or(0),
-                self.runs.get(index).map_or(0, |&(_, length)| length),
-            )),
-            None => Ok(()),
-        };
-        self.runs.clear();
-        self.guest.clear();
-        answer
+    /// Remaps the pieces gathered: whether every one was, only `KERN_SUCCESS` tested. The pieces
+    /// before a refused one are left mapped.
+    fn remap(self, vm: &dyn HostVm) -> bool {
+        vm.remap_runs_shared_overwrite(ptr_u64(self.target), &self.runs)
+            .is_ok()
     }
 }
 
@@ -187,121 +166,6 @@ impl<P: Platform> MemoryMap<P> {
         &self.ranges
     }
 
-    /// Remaps each request range into the caller's region at `address`, in request order, then
-    /// protects the region; pieces remapped before a failure stay.
-    pub fn map_memory_at_virtual_address(
-        &self,
-        address: HostPtr,
-        ranges: &[PhysRange],
-        read_only: bool,
-    ) -> bool {
-        let p = &*self.platform;
-        let mut mapped: u64 = 0;
-        let mut pieces = Pieces::at(addr_u64(address));
-        // The pieces gathered remapped, a refused one logged: false when one is.
-        let remapped = |pieces: &mut Pieces| match pieces.remap(p.vm()) {
-            Ok(()) => true,
-            Err((at, length)) => {
-                log::error!(
-                    "mapping failed: {length:#x} bytes of guest memory at {at:#x} not remapped"
-                );
-                false
-            }
-        };
-        for request in ranges {
-            let mut range = *request;
-            // Guest physical 0 is refused, even with length 0.
-            if range.physical_address == 0 {
-                remapped(&mut pieces);
-                return false;
-            }
-            let Some(m) = mapped.checked_add(range.physical_length) else {
-                if remapped(&mut pieces) {
-                    log::warn!(
-                        "mapping refused: the ranges' total length overflows at the range at \
-                         {:#x} of {:#x} bytes",
-                        range.physical_address,
-                        range.physical_length
-                    );
-                }
-                return false;
-            };
-            mapped = m;
-            if range.physical_length == 0 {
-                continue;
-            }
-            let Some(end) = range.physical_address.checked_add(range.physical_length) else {
-                if remapped(&mut pieces) {
-                    log::warn!(
-                        "mapping refused: the range at {:#x} of {:#x} bytes overflows",
-                        range.physical_address,
-                        range.physical_length
-                    );
-                }
-                return false;
-            };
-            for map_range in &self.ranges {
-                if range.physical_address < map_range.physical_address
-                    || range.physical_address >= map_range.physical_end
-                {
-                    continue;
-                }
-                if map_range.physical_end >= end {
-                    pieces.push(map_range, range.physical_address, range.physical_length);
-                    range.physical_length = 0;
-                    break;
-                }
-                let length = map_range.physical_end.wrapping_sub(range.physical_address);
-                pieces.push(map_range, range.physical_address, length);
-                range.physical_length = range.physical_length.wrapping_sub(length);
-                range.physical_address = map_range.physical_end;
-            }
-            if range.physical_length != 0 {
-                if remapped(&mut pieces) {
-                    log::warn!(
-                        "mapping refused: {:#x} bytes from {:#x} are not in guest memory",
-                        range.physical_length,
-                        range.physical_address
-                    );
-                }
-                return false;
-            }
-        }
-        if !remapped(&mut pieces) {
-            return false;
-        }
-
-        let prot = if read_only {
-            VmProt::READ
-        } else {
-            VmProt::READ | VmProt::WRITE
-        };
-        if let Err(kr) = p.vm().protect_max(address, mapped, prot) {
-            log::error!(
-                "mapping failed: protecting {mapped:#x} bytes at {:#x} returned {:#x}",
-                addr_u64(address),
-                kr.0
-            );
-            return false;
-        }
-        true
-    }
-
-    /// A mapping of `length` bytes from `physical_address`, as [`MemoryMap::new_range_mapping`]
-    /// of the one range. `read_only` is the host's `uint32_t`.
-    pub fn new_contiguous_mapping(
-        &self,
-        physical_address: u64,
-        length: u64,
-        read_only: u32,
-    ) -> Option<Arc<Mapping<P>>> {
-        let range = PhysRange {
-            physical_address,
-            physical_length: length,
-        };
-        self.new_range_mapping(&[range], length, read_only)
-    }
-
     /// A fresh VM allocation with each request range remapped into it, in request order; every
     /// refusal after the allocation deallocates it, a failed protect among them. A length that is
     /// not whole pages dies.
@@ -329,7 +193,7 @@ impl<P: Platform> MemoryMap<P> {
         let mut pieces = Pieces::at(addr_u64(address));
         // A refusal remaps the pieces gathered before it first, as one remap a piece had, then
         // frees the whole allocation: a refused piece among them refuses the same way.
-        let refuse = |pieces: &mut Pieces| {
+        let refuse = |pieces: Pieces| {
             let _ = pieces.remap(vm);
             free_all();
         };
@@ -337,16 +201,16 @@ impl<P: Platform> MemoryMap<P> {
             let mut range = *request;
             // Guest physical 0 is refused, even with length 0.
             if range.physical_address == 0 {
-                refuse(&mut pieces);
+                refuse(pieces);
                 return None;
             }
             let Some(m) = mapped.checked_add(range.physical_length) else {
-                refuse(&mut pieces);
+                refuse(pieces);
                 return None;
             };
             mapped = m;
             if mapped > total_length {
-                refuse(&mut pieces);
+                refuse(pieces);
                 return None;
             }
             if range.physical_length == 0 {
@@ -354,7 +218,7 @@ impl<P: Platform> MemoryMap<P> {
             }
             // `end` stays the request's original end
             let Some(end) = range.physical_address.checked_add(range.physical_length) else {
-                refuse(&mut pieces);
+                refuse(pieces);
                 return None;
             };
             // Pieces split across contiguous map ranges, in stored order.
@@ -376,11 +240,11 @@ impl<P: Platform> MemoryMap<P> {
                 break;
             }
             if range.physical_length != 0 {
-                refuse(&mut pieces);
+                refuse(pieces);
                 return None;
             }
         }
-        if pieces.remap(vm).is_err() {
+        if !pieces.remap(vm) {
             free_all();
             return None;
         }
@@ -400,12 +264,10 @@ impl<P: Platform> MemoryMap<P> {
         }
         // Writable unless read-only; making the mapping never fails.
         Some(Mapping::new(
+            self.platform.clone(),
             address,
             total_length,
             read_only == 0,
-            Teardown::Vm {
-                platform: self.platform.clone(),
-            },
         ))
     }
 
@@ -1124,7 +986,7 @@ mod tests {
             };
             let mut pieces = Pieces::at(0x7000);
             pieces.push(&r, 0x4000, 0x10);
-            assert_eq!(pieces.remap(p.vm()), Err((0x4000, 0x10)));
+            assert!(!pieces.remap(p.vm()));
             let c = vm_calls(&p);
             assert_eq!(
                 c[0].args,
@@ -1134,205 +996,6 @@ mod tests {
                     Arg::U64(0x10)
                 ]
             );
-        }
-    }
-
-    #[test]
-    fn new_contiguous_mapping_is_one_range() {
-        let p = plat();
-        let (ram, m) = ram_map(&p, &[(0x4000, 0x8000)]);
-        let mp = m.new_contiguous_mapping(0x8000, PAGE, 0).unwrap();
-        assert!(mp.writable());
-        let c = vm_calls(&p);
-        assert_eq!(c[0].args[0], Arg::U64(PAGE));
-        assert_eq!(
-            c[1].args[1],
-            Arg::Ptr(ram.host_addr(0x8000).unwrap().addr())
-        );
-        assert_eq!(c[2].args[3], Arg::I32(RW));
-        let mp2 = m.new_contiguous_mapping(0x4000, PAGE, 1).unwrap();
-        assert!(!mp2.writable());
-        let e = catch_death(|| m.new_contiguous_mapping(0x4000, 1, 0));
-        assert_eq!(e.unwrap_err(), DeathKind::MappingLengthUnaligned.site());
-    }
-
-    mod map_memory_at_virtual_address {
-        use super::*;
-        use crate::core::platform::os::vm::HostVm;
-
-        fn region(p: &FakePlatform, len: u64) -> HostPtr {
-            p.fake_vm().unlogged().allocate_anywhere(len).unwrap()
-        }
-
-        #[test]
-        fn maps_in_order_then_protects_what_was_mapped() {
-            let p = plat();
-            let (ram, m) = ram_map(&p, &[(0x4000, 0x4000), (0x8000, 0x4000)]);
-            let a = pattern(0x8000, 4);
-            assert!(ram.write(0x4000, &a[..0x4000]));
-            assert!(ram.write(0x8000, &a[0x4000..]));
-            let dst = region(&p, 0xc000);
-            assert!(m.map_memory_at_virtual_address(
-                dst,
-                &[pr(0x4000, 0x8000), pr(0x4000, 0)],
-                false
-            ));
-            assert_eq!(p.fake_vm().read(dst, 0x8000).unwrap(), a);
-            let c = vm_calls(&p);
-            assert_eq!(
-                c.iter().map(|c| c.sel).collect::<Vec<_>>(),
-                vec!["mach_vm_remap", "mach_vm_remap", "mach_vm_protect"]
-            );
-            assert_eq!(c[1].args[0], Arg::Ptr(dst.addr() + 0x4000));
-            assert_eq!(
-                c[2].args,
-                vec![
-                    Arg::Ptr(dst.addr()),
-                    Arg::U64(0x8000),
-                    Arg::Bool(true),
-                    Arg::I32(RW)
-                ]
-            );
-        }
-
-        #[test]
-        fn read_only_protects_read() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, PAGE);
-            assert!(m.map_memory_at_virtual_address(dst, &[pr(0x4000, PAGE)], true));
-            assert_eq!(vm_calls(&p)[1].args[3], Arg::I32(RO));
-        }
-
-        /// `newRangeMapping` and `mapMemoryAtVirtualAddress` refuse any request range whose guest
-        /// physical address is 0, even a zero-length one
-        #[test]
-        fn physical_zero_is_refused_silently() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, PAGE);
-            let logs = crate::core::testkit::logs::capture();
-            assert!(!m.map_memory_at_virtual_address(dst, &[pr(0, 0)], false));
-            assert!(vm_calls(&p).is_empty());
-            assert!(memory_lines(&logs).is_empty());
-        }
-
-        #[test]
-        fn an_accumulation_overflow_logs_after_earlier_pieces() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, PAGE);
-            let logs = crate::core::testkit::logs::capture();
-            assert!(!m.map_memory_at_virtual_address(
-                dst,
-                &[pr(0x4000, PAGE), pr(0x4000, u64::MAX)],
-                false
-            ));
-            assert_eq!(
-                memory_lines(&logs),
-                vec![
-                    "mapping refused: the ranges' total length overflows at the range at 0x4000 \
-                     of 0xffffffffffffffff bytes"
-                        .to_owned()
-                ]
-            );
-            // No cleanup of the piece already remapped.
-            assert_eq!(sels(&p), vec!["mach_vm_remap"]);
-        }
-
-        #[test]
-        fn an_end_overflow_logs() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, PAGE);
-            let logs = crate::core::testkit::logs::capture();
-            assert!(!m.map_memory_at_virtual_address(dst, &[pr(u64::MAX, 1)], false));
-            assert_eq!(
-                memory_lines(&logs),
-                vec![
-                    "mapping refused: the range at 0xffffffffffffffff of 0x1 bytes overflows"
-                        .to_owned()
-                ]
-            );
-        }
-
-        #[test]
-        fn a_failed_whole_remap_logs() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, PAGE);
-            p.script().push("mach_vm_remap", Step::value(KernReturn(1)));
-            let logs = crate::core::testkit::logs::capture();
-            assert!(!m.map_memory_at_virtual_address(dst, &[pr(0x4000, PAGE)], false));
-            assert_eq!(memory_lines(&logs), vec![NOT_REMAPPED.to_owned()]);
-            assert_eq!(sels(&p), vec!["mach_vm_remap"]);
-        }
-
-        #[test]
-        fn a_failed_piece_remap_logs() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000), (0x8000, 0x4000)]);
-            let dst = region(&p, 2 * PAGE);
-            p.script().push("mach_vm_remap", Step::value(KernReturn(1)));
-            let logs = crate::core::testkit::logs::capture();
-            assert!(!m.map_memory_at_virtual_address(dst, &[pr(0x4000, 2 * PAGE)], false));
-            assert_eq!(memory_lines(&logs), vec![NOT_REMAPPED.to_owned()]);
-        }
-
-        /// The error for the first page of guest memory at 0x4000, not remapped.
-        const NOT_REMAPPED: &str =
-            "mapping failed: 0x4000 bytes of guest memory at 0x4000 not remapped";
-
-        #[test]
-        fn an_incomplete_range_logs_and_keeps_its_pieces() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, 2 * PAGE);
-            let logs = crate::core::testkit::logs::capture();
-            assert!(!m.map_memory_at_virtual_address(dst, &[pr(0x4000, 2 * PAGE)], false));
-            assert_eq!(
-                memory_lines(&logs),
-                vec![
-                    "mapping refused: 0x4000 bytes from 0x8000 are not in guest memory".to_owned()
-                ]
-            );
-            assert_eq!(sels(&p), vec!["mach_vm_remap"]);
-            // Outside every range: nothing mapped at all.
-            assert!(!m.map_memory_at_virtual_address(dst, &[pr(0x10_0000, 0x10)], false));
-            assert_eq!(
-                memory_lines(&logs),
-                vec![
-                    "mapping refused: 0x10 bytes from 0x100000 are not in guest memory".to_owned()
-                ]
-            );
-        }
-
-        #[test]
-        fn a_failed_protect_logs_the_kern_return() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, PAGE);
-            p.script()
-                .push("mach_vm_protect", Step::value(KernReturn(-1)));
-            let logs = crate::core::testkit::logs::capture();
-            assert!(!m.map_memory_at_virtual_address(dst, &[pr(0x4000, PAGE)], false));
-            // `kr` is an `int`, printed in hex as its bits.
-            assert_eq!(
-                memory_lines(&logs),
-                vec![format!(
-                    "mapping failed: protecting 0x4000 bytes at {:#x} returned 0xffffffff",
-                    dst.addr()
-                )]
-            );
-        }
-
-        #[test]
-        fn no_ranges_protects_zero_bytes() {
-            let p = plat();
-            let (_ram, m) = ram_map(&p, &[(0x4000, 0x4000)]);
-            let dst = region(&p, PAGE);
-            assert!(m.map_memory_at_virtual_address(dst, &[], false));
-            assert_eq!(vm_calls(&p)[0].args[1], Arg::U64(0));
         }
     }
 }

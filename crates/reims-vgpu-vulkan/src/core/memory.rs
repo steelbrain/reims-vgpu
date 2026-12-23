@@ -2,8 +2,9 @@
 //!
 //! - [`descriptor`]: the host's ranges, in the order the host added them.
 //! - [`map`]: [`MemoryMap`](map::MemoryMap), the guest's physical ranges sorted at init, and the
-//!   mappings it makes (`mach_vm_remap` of each piece into a fresh or given region).
-//! - [`mapping`]: [`Mapping`](mapping::Mapping), a host range over guest memory, and its teardown.
+//!   mappings it makes (`mach_vm_remap` of each piece into a fresh region).
+//! - [`mapping`]: [`Mapping`](mapping::Mapping), a host range over guest memory, unmapped at its
+//!   last release.
 //!
 //! # Edges the host sees
 //!
@@ -16,7 +17,7 @@
 //! - **Lookups** (`map`): the first containing range decides and a straddle is refused, while a
 //!   range mapping splits across contiguous ranges. Guest physical 0 is refused even with
 //!   length 0. A length of 0 passes the page assert.
-//! - **Mappings** (`mapping`): the last release runs the teardown.
+//! - **Mappings** (`mapping`): the last release unmaps the range.
 //!
 //! # Outcomes
 //!
