@@ -1,6 +1,6 @@
 //! A local HTTP/1.1 server for the tests of what the tool fetches (http.rs, catalog.rs,
 //! download.rs, signed.rs): each request is answered by a handler, one connection per request, and the
-//! requests are recorded.
+//! requests are recorded. The `testkit` feature gives it to reims-ctl's tests of its updates.
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};

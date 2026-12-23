@@ -38,8 +38,8 @@ pub mod xml_plist;
 pub const USER_AGENT: &str = "InetURL/1.0";
 
 /// The headers each of the tool's HTTP clients sends, read off a local listener.
-#[cfg(test)]
-mod test_server;
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_server;
 
 #[cfg(test)]
 pub(crate) mod sent_headers {
