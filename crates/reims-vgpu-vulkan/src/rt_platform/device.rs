@@ -3198,7 +3198,6 @@ fn facts(
         driver: String::new(),
         pipeline_cache_uuid: properties.pipeline_cache_uuid,
         limits: properties.limits,
-        float16: floor.float16,
         unified_memory: device.has_unified_memory(),
         sample_counts: SAMPLE_COUNTS.map(sampled),
         bc: features.texture_compression_bc == vk::TRUE,
@@ -6066,7 +6065,6 @@ mod tests {
             .fold(16, u64::max);
         assert_eq!(caps.limits.linear_texture_alignment_bytes, largest);
         assert_eq!(caps.limits.device_linear_texture_alignment_bytes, largest);
-        assert_eq!(caps.limits.iosurface_texture_alignment_bytes, largest);
         assert_eq!(
             caps.min_linear_alignment_bgra8(),
             Ok(device.linear_row_alignment())

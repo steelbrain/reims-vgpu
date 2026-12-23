@@ -12,16 +12,10 @@ pub mod stand_in {
     /// `supportsFamily:` of each of core's `FAMILIES`: Apple5 to Apple9 yes, Apple10 and -1009
     /// no.
     pub const FAMILIES: [bool; 7] = [true, true, true, true, true, false, false];
-    /// `supportsExtendedXR10Formats`.
-    pub const EXTENDED_XR10_FORMATS: bool = true;
     /// `supportsTileShaders` and `supportsNonSquareTileShaders` (private).
     pub const TILE_SHADERS: bool = true;
     /// `supportsImageBlocks` (private).
     pub const IMAGE_BLOCKS: bool = true;
-    /// `isRGB10A2GammaSupported`.
-    pub const RGB10A2_GAMMA: bool = true;
-    /// `supportsFloat16BCubicFiltering`: undocumented, unmeasured.
-    pub const FLOAT16_BCUBIC_FILTERING: bool = true;
     /// `supportsTexture2DMultisampleArray`: undocumented.
     pub const TEXTURE_2D_MULTISAMPLE_ARRAY: bool = true;
 }

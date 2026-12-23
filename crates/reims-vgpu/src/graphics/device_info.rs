@@ -349,7 +349,7 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// | `supportsCounterSampling:` | no, at every point | counter sample buffers |
 /// | `supportsFeatureSet:` of `macOS_ReadWriteTextureTier2` (10002) | for an x86-64 guest yes where `readWriteTextureSupport` answers tier 2 and no where it answers less, the pair each x86 Mac answers; for an arm64 guest the platform's no, as the M3 Max answers ([`lane_feature_sets`]) | nothing: the pairs real Macs answer |
 /// | `supportsTextureWriteRoundingMode:` | no, for modes 1 and 2, as the AMD Radeon Pro 5300M and the Intel UHD 630 answer (macOS 26.7.1, `oracle_caps`), where the M3 Max answers yes for both: no pipeline create carries a rounding mode, so the host's pipelines round as the runtime's default, toward zero, whatever the descriptor asks, and a pipeline asked for mode 2, to nearest even, would round toward zero | a render, mesh and compute pipeline create's rounding mode on the wire, which the runtime takes |
-/// | `maximumConcurrentCompilationTaskCount` | the guest's own logical processor count, its `hw.logicalcpu`, at either state of `shouldMaximizeConcurrentCompilation`, which the guest's device reads in the guest (the bundle's `rgfxConcurrentCompilationTaskCount`): the blob's field still carries the driver compiles the device's pool runs at once, so it follows the pool's size: the host's cores on 4 or fewer, 2 at the least, 4 on 5 to 7, and 3 fewer than the cores on 8 or more, 8 at the most, so 5 to 8 (`super::compile`'s `CompilePool::new`); the guest reads nothing of it | nothing: a choice, the one count both Macs measured answer at YES, and the M3 Max's at NO, where the 2019 MacBook Pro's GPUs answer 2 |
+/// | `maximumConcurrentCompilationTaskCount` | the guest's own logical processor count, its `hw.logicalcpu`, at either state of `shouldMaximizeConcurrentCompilation`, which the guest's device reads in the guest (the bundle's `rgfxConcurrentCompilationTaskCount`) | nothing: a choice, the one count both Macs measured answer at YES, and the M3 Max's at NO, where the 2019 MacBook Pro's GPUs answer 2 |
 /// | `recommendedMaxWorkingSetSize` | on a GPU that shares the CPU's memory, three quarters of the guest's RAM rounded down to 16 KiB, or the platform's where that is less or the host maps no RAM; on a GPU of its own memory the platform's ([`lane_working_set`]) | nothing: a choice |
 /// | `maxBufferLength` | the platform's, but at most three quarters of `recommendedMaxWorkingSetSize`, rounded down to 16 KiB, and at most 2 GiB ([`lane_max_buffer_length`], [`BUFFER_LENGTH_CAP`]) | nothing: a choice, under the most the platform's shaders address in a buffer |
 /// | `isFramebufferReadSupported` (SPI) | no for an x86-64 guest; the platform's for an arm64 guest ([`lane_flags`]) | nothing: a choice |
@@ -420,7 +420,7 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// at a pitch that is not the GPU's is the runtime's shadow. metal2vulkan measured a macOS 26.7.2
 /// guest's surfaces on RADV at 4032 bytes for 1001 `BGRA` pixels, 7360 for 1831 and 14656 for
 /// 3662, IOSurface's 64-byte rows, before the kext raised them.
-fn lane(mut identity: IdentityCaps, compile_threads: u64, guest_ram: Option<u64>) -> IdentityCaps {
+fn lane(mut identity: IdentityCaps, guest_ram: Option<u64>) -> IdentityCaps {
     cap_apple_families(&mut identity, WIRED);
     identity.families[at(MTL_GPU_FAMILY_METAL4)] = Some(false);
     let f = &mut identity.flags;
@@ -428,14 +428,12 @@ fn lane(mut identity: IdentityCaps, compile_threads: u64, guest_ram: Option<u64>
         &mut f.supports_raytracing,
         &mut f.supports_raytracing_from_render,
         &mut f.supports_primitive_motion_blur,
-        &mut f.supports_function_pointers_from_render,
         &mut f.supports_render_dynamic_libraries,
         &mut f.supports_placement_sparse,
     ] {
         *no = Some(false);
     }
     identity.counter_sampling = [Some(false); 5];
-    identity.sizes.maximum_concurrent_compilation_task_count = Some(compile_threads);
     let unified = identity.flags.has_unified_memory == Some(true);
     let z = &mut identity.sizes;
     z.recommended_max_working_set_size =
@@ -608,18 +606,17 @@ fn lane_feature_sets(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCa
     identity
 }
 
-/// The device-info caps blob for `caps` and `identity`, of a device that runs `compile_threads`
-/// pipeline compiles at once for a guest of `guest`'s architecture with `guest_ram` bytes of RAM
-/// where the host maps it: every value the guest bundle reads once at init, the host device's
-/// answers but where the lane's own differ ([`lane`], [`lane_feature_sets`], [`lane_flags`]).
+/// The device-info caps blob for `caps` and `identity`, for a guest of `guest`'s architecture with
+/// `guest_ram` bytes of RAM where the host maps it: every value the guest bundle reads once at
+/// init, the host device's answers but where the lane's own differ ([`lane`],
+/// [`lane_feature_sets`], [`lane_flags`]).
 pub fn device_info(
     caps: &DeviceCaps,
     identity: IdentityCaps,
-    compile_threads: u64,
     guest: GuestArch,
     guest_ram: Option<u64>,
 ) -> RgfxDeviceInfo {
-    let identity = lane_feature_sets(lane(identity, compile_threads, guest_ram), guest);
+    let identity = lane_feature_sets(lane(identity, guest_ram), guest);
     let mut info = RgfxDeviceInfo {
         version: RGFX_DEVICE_INFO_VERSION,
         registry_id: caps.registry_id,
@@ -641,38 +638,38 @@ pub fn device_info(
     info.max_threads_per_threadgroup = [t.width, t.height, t.depth];
 
     let l = &lane_limits(caps.limits, guest);
-    // In the host `Limits` field order; the bundle reads them in this order.
+    // In the order of the guest's `RgfxCaps.hpp`, as the three arrays below: 0 for an answer no
+    // guest reads.
     info.limits = [
         l.device_linear_texture_alignment_bytes,
-        l.iosurface_read_only_texture_alignment_bytes,
-        l.iosurface_texture_alignment_bytes,
+        0,
+        0,
         l.linear_texture_alignment_bytes,
-        l.max_compute_buffers,
-        l.max_compute_local_memory_sizes,
-        l.max_compute_samplers,
+        0,
+        0,
+        0,
         l.max_compute_textures,
         l.max_compute_threadgroup_memory,
-        l.max_compute_threadgroup_memory_alignment_bytes,
-        l.max_fragment_buffers,
-        l.max_fragment_samplers,
+        0,
+        0,
+        0,
         l.max_fragment_textures,
-        l.max_predicated_nesting_depth,
-        l.max_rasterization_rate_layer_count,
+        0,
+        0,
         l.max_texture_height_2d,
-        l.max_texture_layers,
+        0,
         l.max_texture_width_2d,
         l.max_threadgroup_memory_length,
-        l.max_tile_buffers,
-        l.max_tile_samplers,
-        l.max_tile_textures,
-        l.max_total_compute_threads_per_threadgroup,
-        l.max_vertex_buffers,
+        0,
+        0,
+        0,
+        0,
+        0,
         l.max_vertex_samplers,
-        l.max_vertex_textures,
-        l.max_viewport_count,
+        0,
+        0,
     ];
     let z = &identity.sizes;
-    // In the host `IdentitySizes` field order; the bundle reads them in this order.
     let sizes: [Option<u64>; RGFX_DEVICE_INFO_SIZES] = [
         z.recommended_max_working_set_size,
         z.location,
@@ -686,10 +683,10 @@ pub fn device_info(
         z.argument_buffers_support,
         z.read_write_texture_support,
         z.sparse_tile_size_in_bytes,
-        z.maximum_concurrent_compilation_task_count,
+        None,
         z.largest_vertex_amplification_count,
         z.largest_rasterization_rate_map_layer_count,
-        z.feature_profile,
+        None,
         z.half_fp_config,
         z.single_fp_config,
         z.double_fp_config,
@@ -721,38 +718,36 @@ pub fn device_info(
     // The lane's no for every mode, whatever the platform answers ([`lane`]'s table).
     info.write_rounding_modes = [0; 2];
     let f = &lane_flags(caps.flags, guest);
-    // In the host `Flags` field order; the bundle reads them in this order.
     info.flags = [
         f.are_raster_order_groups_supported,
         f.is_depth24_stencil8_pixel_format_supported,
         f.is_framebuffer_read_supported,
-        f.is_large_mrt_supported,
-        f.is_rgb10a2_gamma_supported,
-        f.supports_buffer_with_address_ranges,
-        f.supports_buffer_with_iosurface,
-        f.supports_command_buffer_jump,
-        f.supports_compute_compressed_texture_write,
-        f.supports_conditional_load_store,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
         f.supports_dynamic_attribute_stride,
-        f.supports_extended_xr10_formats,
-        f.supports_float16_bcubic_filtering,
-        f.supports_heap_with_address_ranges,
+        false,
+        false,
+        false,
         f.supports_image_blocks,
-        f.supports_memory_order_atomics,
-        f.supports_native_hardware_fp16,
+        false,
+        false,
         f.supports_non_square_tile_shaders,
         f.supports_programmable_sample_positions,
-        f.supports_resource_detach_backing,
-        f.supports_shared_texture_handles,
+        false,
+        false,
         f.supports_simd_reduction,
-        f.supports_simd_shuffle_and_fill,
+        false,
         f.supports_texture_2d_multisample_array,
         f.supports_tile_shaders,
     ]
     .map(u8::from);
     let g = &identity.flags;
-    // In the host `IdentityFlags` field order; the bundle reads them in this order. The one after
-    // them, `supports_mesh_shaders`, is the feature word's (`makes_mesh_pipelines`).
+    // `supports_mesh_shaders` is the feature word's (`makes_mesh_pipelines`).
     let identity_flags: [Option<bool>; RGFX_DEVICE_INFO_IDENTITY_FLAGS] = [
         g.is_low_power,
         g.is_headless,
@@ -769,7 +764,7 @@ pub fn device_info(
         g.supports_render_dynamic_libraries,
         g.supports_raytracing,
         g.supports_function_pointers,
-        g.supports_function_pointers_from_render,
+        None,
         g.supports_raytracing_from_render,
         g.supports_primitive_motion_blur,
         g.supports_placement_sparse,
@@ -837,7 +832,6 @@ mod tests {
         let info = device_info(
             &caps,
             p.device().identity_caps(),
-            4,
             GuestArch::X86_64,
             None,
         );
@@ -849,8 +843,8 @@ mod tests {
             caps.name.as_deref().unwrap().as_bytes()
         );
         assert_eq!(info.gpu_core_count, caps.gpu_core_count.unwrap());
-        // The last limit by position is max_viewport_count.
-        assert_eq!(info.limits[26], caps.limits.max_viewport_count);
+        // The last limit a guest reads, by position, is max_vertex_samplers.
+        assert_eq!(info.limits[24], caps.limits.max_vertex_samplers);
         // The first flag by position is are_raster_order_groups_supported.
         assert_eq!(
             info.flags[0],
@@ -870,7 +864,6 @@ mod tests {
         let info = device_info(
             &caps,
             p.device().identity_caps(),
-            4,
             GuestArch::X86_64,
             None,
         );
@@ -931,7 +924,6 @@ mod tests {
         let info = device_info(
             &p.device().caps(),
             p.device().identity_caps(),
-            4,
             GuestArch::X86_64,
             None,
         );
@@ -958,7 +950,7 @@ mod tests {
         let answers = |tier: Option<u64>, guest: GuestArch| {
             let mut identity = p.device().identity_caps();
             identity.sizes.read_write_texture_support = tier;
-            let info = device_info(&caps, identity, 4, guest, None);
+            let info = device_info(&caps, identity, guest, None);
             // readWriteTextureSupport, the eleventh of the sizes.
             (info.sizes[10], feature_set(&info, 10002))
         };
@@ -1125,7 +1117,7 @@ mod tests {
         let mut identity = p.device().identity_caps();
         identity.flags.has_unified_memory = Some(false);
         identity.flags.is_low_power = Some(true);
-        let info = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        let info = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
         assert_eq!(
             &info.name[..info.name_len as usize],
             b"NVIDIA GeForce RTX 5080 Laptop GPU"
@@ -1138,18 +1130,16 @@ mod tests {
         assert_eq!(info.identity_flags[..4], [1, 0, 0, 0]);
         // supports_bc_texture_compression is the platform's yes; dynamic libraries (11) the
         // platform's yes, but a render pipeline's (12) the lane's no; raytracing (13) the lane's
-        // no; function pointers (14) the platform's yes, but from a render pipeline (15) the
-        // lane's no.
+        // no; function pointers (14) the platform's yes.
         assert_eq!(info.identity_flags[7], 1);
         assert_eq!(info.identity_flags[11], 1);
         assert_eq!(info.identity_flags[12], 0);
         assert_eq!(info.identity_flags[13], 0);
         assert_eq!(info.identity_flags[14], 1);
-        assert_eq!(info.identity_flags[15], 0);
         assert_eq!(info.identity_flags[18], 0);
         assert_eq!(info.counter_sampling, [0; 5]);
         // recommended_max_working_set_size first, the rate maps' layers at 14 (the platform's 2),
-        // the driver's feature profile and FP configs last, the platform's.
+        // the driver's FP configs last, the platform's.
         assert_eq!(
             info.sizes[0],
             identity.sizes.recommended_max_working_set_size.unwrap()
@@ -1161,11 +1151,9 @@ mod tests {
             info.sizes[reims_vgpu_graphics::wire::RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH],
             BUFFER_LENGTH_CAP
         );
-        // maximum_concurrent_compilation_task_count is the device's compile threads.
-        assert_eq!(info.sizes[12], 4);
         assert_eq!(info.sizes[13], 8);
         assert_eq!(info.sizes[14], 2);
-        assert_eq!(info.sizes[15..], [10, 0xe, 0x54, 0]);
+        assert_eq!(info.sizes[16..], [0xe, 0x54, 0]);
         // Every SDK format, each the platform's: BGRA8Unorm (80) 16-byte texture buffers and
         // linear textures and 64x64 tiles; BC1_RGBA (130) neither texture buffers nor linear
         // textures.
@@ -1231,7 +1219,7 @@ mod tests {
         identity.sizes.max_buffer_length = Some(1 << 40);
         identity.sizes.recommended_max_working_set_size = Some(17_094_934_528);
         // The fake answers 16 for both alignments, and yes for every SPI flag.
-        let info = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        let info = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
         assert_eq!(info.sizes[7], CAP);
         // device_linear_texture_alignment_bytes first, linear_texture_alignment_bytes fourth: the
         // fake's 16, as an M3 Max answers.
@@ -1239,21 +1227,22 @@ mod tests {
         assert_eq!(info.limits[3], 16);
         // is_framebuffer_read_supported (2), supports_image_blocks (14),
         // supports_non_square_tile_shaders (17) and supports_tile_shaders (24) no; the others
-        // the platform's, all yes on the fake but is_depth24_stencil8_pixel_format_supported (1).
+        // the platform's, all yes on the fake but is_depth24_stencil8_pixel_format_supported (1),
+        // where a guest reads them.
         for (k, &flag) in info.flags.iter().enumerate() {
-            let want = !matches!(k, 1 | 2 | 14 | 17 | 24);
+            let want = matches!(k, 0 | 10 | 18 | 21 | 23);
             assert_eq!(flag, u8::from(want), "flag {k}");
         }
         // NVIDIA's driver's 128 stays 128, not the 5300M's 256; a platform that needs more than
         // 256 bytes keeps its own as well.
         caps.limits.linear_texture_alignment_bytes = 128;
         caps.limits.device_linear_texture_alignment_bytes = 128;
-        let info = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        let info = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
         assert_eq!(info.limits[0], 128);
         assert_eq!(info.limits[3], 128);
         caps.limits.linear_texture_alignment_bytes = 512;
         caps.limits.device_linear_texture_alignment_bytes = 1024;
-        let info = device_info(&caps, identity, 4, GuestArch::X86_64, None);
+        let info = device_info(&caps, identity, GuestArch::X86_64, None);
         assert_eq!(info.limits[0], 1024);
         assert_eq!(info.limits[3], 512);
     }
@@ -1276,7 +1265,7 @@ mod tests {
         set(70, Some(256)); // RGBA8Unorm
         set(125, Some(1024)); // RGBA32Float
         set(80, Some(1 << 16)); // BGRA8Unorm, past the blob's field
-        let info = device_info(&caps, identity, 4, GuestArch::X86_64, None);
+        let info = device_info(&caps, identity, GuestArch::X86_64, None);
         let at = |f: u32| info.formats.iter().find(|a| a.format == f).unwrap();
         assert_eq!(at(70).linear_alignment, 256);
         assert_eq!(at(125).linear_alignment, 1024);
@@ -1328,20 +1317,20 @@ mod tests {
         identity.sizes.recommended_max_working_set_size = radeon;
         identity.sizes.max_buffer_length = Some(1 << 40);
         for guest in [GuestArch::X86_64, GuestArch::Arm64] {
-            let info = device_info(&caps, identity.clone(), 4, guest, Some(8 * GIB));
+            let info = device_info(&caps, identity.clone(), guest, Some(8 * GIB));
             assert_eq!(info.sizes[0], 6 * GIB, "{guest:?}");
             assert_eq!(info.sizes[MAX_BUFFER_LENGTH], 2_147_483_648, "{guest:?}");
         }
         identity.flags.has_unified_memory = Some(false);
         identity.sizes.recommended_max_working_set_size = geforce;
-        let info = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, Some(8 * GIB));
+        let info = device_info(&caps, identity.clone(), GuestArch::X86_64, Some(8 * GIB));
         assert_eq!(info.sizes[0], 17_094_934_528);
         assert_eq!(info.sizes[MAX_BUFFER_LENGTH], 2_147_483_648);
         // A guest of 3 GiB on a GPU that shares the CPU's memory: three quarters of its 2.25 GiB,
         // below the cap.
         identity.flags.has_unified_memory = Some(true);
         identity.sizes.recommended_max_working_set_size = radeon;
-        let info = device_info(&caps, identity, 4, GuestArch::X86_64, Some(3 * GIB));
+        let info = device_info(&caps, identity, GuestArch::X86_64, Some(3 * GIB));
         assert_eq!(info.sizes[0], 2_415_919_104);
         assert_eq!(info.sizes[MAX_BUFFER_LENGTH], 1_811_939_328);
     }
@@ -1355,8 +1344,8 @@ mod tests {
         let mut caps = (*p.device().caps()).clone();
         let identity = p.device().identity_caps();
         caps.sample_counts = [Ok(true), Ok(true), Ok(true), Ok(true)];
-        let x86 = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
-        let arm64 = device_info(&caps, identity, 4, GuestArch::Arm64, None);
+        let x86 = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
+        let arm64 = device_info(&caps, identity, GuestArch::Arm64, None);
         assert_eq!(x86.sample_counts, [1, 1, 1, 1]);
         assert_eq!(arm64.sample_counts, [1, 1, 1, 0]);
     }
@@ -1374,8 +1363,8 @@ mod tests {
         let mut caps = (*p.device().caps()).clone();
         let identity = p.device().identity_caps();
         assert!(caps.flags.is_framebuffer_read_supported);
-        let x86 = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
-        let arm64 = device_info(&caps, identity.clone(), 4, GuestArch::Arm64, None);
+        let x86 = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
+        let arm64 = device_info(&caps, identity.clone(), GuestArch::Arm64, None);
         assert_eq!(x86.flags[FRAMEBUFFER_READ], 0);
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 1);
         let at = std::mem::offset_of!(RgfxDeviceInfo, flags) + FRAMEBUFFER_READ;
@@ -1395,7 +1384,7 @@ mod tests {
         }
 
         caps.flags.is_framebuffer_read_supported = false;
-        let arm64 = device_info(&caps, identity, 4, GuestArch::Arm64, None);
+        let arm64 = device_info(&caps, identity, GuestArch::Arm64, None);
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 0);
 
         assert_eq!(GuestArch::default(), GuestArch::X86_64);
@@ -1414,7 +1403,7 @@ mod tests {
                 .all(|m| matches!(m, Ok(true)))
         );
         for guest in [GuestArch::X86_64, GuestArch::Arm64] {
-            let info = device_info(&caps, p.device().identity_caps(), 4, guest, None);
+            let info = device_info(&caps, p.device().identity_caps(), guest, None);
             assert_eq!(info.write_rounding_modes, [0, 0], "{guest:?}");
         }
     }
@@ -1434,9 +1423,9 @@ mod tests {
         caps.limits.max_compute_threadgroup_memory = 65536;
         caps.limits.max_threadgroup_memory_length = 32752;
         let identity = p.device().identity_caps();
-        let x86 = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        let x86 = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
         assert_eq!((x86.limits[COMPUTE], x86.limits[LENGTH]), (32752, 32752));
-        let arm64 = device_info(&caps, identity, 4, GuestArch::Arm64, None);
+        let arm64 = device_info(&caps, identity, GuestArch::Arm64, None);
         assert_eq!(
             (arm64.limits[COMPUTE], arm64.limits[LENGTH]),
             (65536, 32752)
@@ -1460,7 +1449,7 @@ mod tests {
         let mut identity = p.device().identity_caps();
         // The fake answers sample count 8 (index 3) with a present no.
         assert_eq!(
-            device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None).sample_counts[3],
+            device_info(&caps, identity.clone(), GuestArch::X86_64, None).sample_counts[3],
             0
         );
         // A family the platform could not answer at all (a gap) also reads 0.
@@ -1469,7 +1458,7 @@ mod tests {
         identity.feature_sets[0] = None;
         identity.flags.is_low_power = None;
         identity.sizes.location = None;
-        let info = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        let info = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
         assert_eq!(family(&info, -1009), Some(0));
         assert_eq!(family(&info, 1009), Some(0));
         assert_eq!(feature_set(&info, 0), Some(0));
@@ -1479,14 +1468,14 @@ mod tests {
         caps.families[6] = Ok(true);
         assert_eq!(
             family(
-                &device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None),
+                &device_info(&caps, identity.clone(), GuestArch::X86_64, None),
                 -1009
             ),
             Some(1)
         );
         // 255 ASCII bytes and a two-byte character: the character does not fit, and is left out.
         caps.name = Some(format!("{}\u{e9}", "a".repeat(255)));
-        let info = device_info(&caps, identity, 4, GuestArch::X86_64, None);
+        let info = device_info(&caps, identity, GuestArch::X86_64, None);
         assert_eq!(info.name_len, 255);
     }
 }

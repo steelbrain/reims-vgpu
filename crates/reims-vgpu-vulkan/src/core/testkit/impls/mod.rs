@@ -496,10 +496,10 @@ mod tests {
         let d = p.device();
         let read = d.caps();
         assert_eq!(*read, device::fake_caps());
-        assert_eq!(read.limits.max_viewport_count, 16);
+        assert_eq!(read.limits.max_vertex_samplers, 16);
         assert_eq!(read.registry_id, super::super::platform::FAKE_REGISTRY_ID);
         let mut caps = DeviceCaps::clone(&read);
-        caps.limits.max_viewport_count = 3;
+        caps.limits.max_vertex_samplers = 3;
         caps.flags.supports_tile_shaders = false;
         caps.families[0] = Err(crate::core::raise::Raise::foreign("supportsFamily:"));
         caps.gpu_core_count = None;

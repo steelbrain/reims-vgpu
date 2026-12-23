@@ -172,24 +172,24 @@ pub(crate) fn architecture_name(
     format!("vulkan_{vendor:04x}_{device:04x}_{key}_g00x")
 }
 
-/// `featureProfile`, `halfFPConfig`, `singleFPConfig` and `doubleFPConfig` measured on the M3 Max
-/// (macOS 27), the one device they are measured on.
-const M3_MAX_DRIVER_SIZES: [u64; 4] = [10, 0xe, 0x54, 0];
+/// `halfFPConfig`, `singleFPConfig` and `doubleFPConfig` measured on the M3 Max (macOS 27), the one
+/// device they are measured on.
+const M3_MAX_DRIVER_SIZES: [u64; 3] = [0xe, 0x54, 0];
 
-/// `featureProfile`, `halfFPConfig`, `singleFPConfig` and `doubleFPConfig` (private; SkyLight asks
-/// them) of the device this platform answers registry ID `registry_id` for:
+/// `halfFPConfig`, `singleFPConfig` and `doubleFPConfig` (private; SkyLight asks them) of the
+/// device this platform answers registry ID `registry_id` for:
 /// - on macOS, for the device this platform answers Metal's registry ID for, Metal's own answers
 ///   for that GPU ([`crate::os::default_driver_sizes`]);
 /// - else the M3 Max's ([`M3_MAX_DRIVER_SIZES`]). No Vulkan query reports them, and what Metal
 ///   answers for a family other than the M3 Max's is not measured, so every other device answers
 ///   the one measured device's values (a gap, in the graphics lane's selector sweep).
-pub(crate) fn driver_sizes(registry_id: u64) -> [Option<u64>; 4] {
+pub(crate) fn driver_sizes(registry_id: u64) -> [Option<u64>; 3] {
     let metals = if crate::os::default_registry_id() == Some(registry_id) {
         crate::os::default_driver_sizes()
     } else {
-        [None; 4]
+        [None; 3]
     };
-    let mut sizes = [None; 4];
+    let mut sizes = [None; 3];
     for ((size, metal), m3) in sizes.iter_mut().zip(metals).zip(M3_MAX_DRIVER_SIZES) {
         *size = Some(metal.unwrap_or(m3));
     }
@@ -201,7 +201,7 @@ mod tests {
     use super::*;
     use crate::core::platform::caps::FEATURE_SETS;
 
-    /// A device no Metal device stands for answers the M3 Max's feature profile and FP configs;
+    /// A device no Metal device stands for answers the M3 Max's FP configs;
     /// the one Metal's registry ID names, Metal's own (on macOS)
     #[test]
     fn driver_sizes_are_metals_or_the_m3_maxs() {

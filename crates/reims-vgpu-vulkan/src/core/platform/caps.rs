@@ -1,8 +1,8 @@
 //! `DeviceCaps`: everything core asks a device that does not change while the device lives,
 //! read once per device by the platform ([`GpuDevice::caps`](super::device::GpuDevice::caps)).
 //!
-//! [`Limits`] and [`Flags`] hold one field per `NSUInteger` and `BOOL` property the device is
-//! asked, named after its selector (`registryID` and `maxVertexAmplificationCount` are
+//! [`Limits`] and [`Flags`] hold one field per `NSUInteger` and `BOOL` property a guest reads of
+//! its device, named after its selector (`registryID` and `maxVertexAmplificationCount` are
 //! [`DeviceCaps`]'s own fields). A query that can raise is kept as the `RaiseResult` it answered:
 //! its accessor raises it again at the site that uses it, with the same identity and origin.
 
@@ -33,32 +33,14 @@ caps_struct! {
     /// The device's `NSUInteger` properties, one field per selector.
     Limits: u64;
     device_linear_texture_alignment_bytes,
-    iosurface_read_only_texture_alignment_bytes,
-    iosurface_texture_alignment_bytes,
     linear_texture_alignment_bytes,
-    max_compute_buffers,
-    max_compute_local_memory_sizes,
-    max_compute_samplers,
     max_compute_textures,
     max_compute_threadgroup_memory,
-    max_compute_threadgroup_memory_alignment_bytes,
-    max_fragment_buffers,
-    max_fragment_samplers,
     max_fragment_textures,
-    max_predicated_nesting_depth,
-    max_rasterization_rate_layer_count,
     max_texture_height_2d,
-    max_texture_layers,
     max_texture_width_2d,
     max_threadgroup_memory_length,
-    max_tile_buffers,
-    max_tile_samplers,
-    max_tile_textures,
-    max_total_compute_threads_per_threadgroup,
-    max_vertex_buffers,
     max_vertex_samplers,
-    max_vertex_textures,
-    max_viewport_count,
 }
 
 caps_struct! {
@@ -67,26 +49,11 @@ caps_struct! {
     are_raster_order_groups_supported,
     is_depth24_stencil8_pixel_format_supported,
     is_framebuffer_read_supported,
-    is_large_mrt_supported,
-    is_rgb10a2_gamma_supported,
-    supports_buffer_with_address_ranges,
-    supports_buffer_with_iosurface,
-    supports_command_buffer_jump,
-    supports_compute_compressed_texture_write,
-    supports_conditional_load_store,
     supports_dynamic_attribute_stride,
-    supports_extended_xr10_formats,
-    supports_float16_bcubic_filtering,
-    supports_heap_with_address_ranges,
     supports_image_blocks,
-    supports_memory_order_atomics,
-    supports_native_hardware_fp16,
     supports_non_square_tile_shaders,
     supports_programmable_sample_positions,
-    supports_resource_detach_backing,
-    supports_shared_texture_handles,
     supports_simd_reduction,
-    supports_simd_shuffle_and_fill,
     supports_texture_2d_multisample_array,
     supports_tile_shaders,
 }
@@ -220,9 +187,9 @@ pub struct FormatAnswers {
 
 caps_struct! {
     /// The device's identity and size answers [`IdentityCaps`] holds, one field per selector:
-    /// `None` where the platform has no answer of its own. The last four are `MTLDeviceSPI`'s
-    /// `featureProfile`, `halfFPConfig`, `singleFPConfig` and `doubleFPConfig`, which SkyLight
-    /// asks (measured on the M3 Max, macOS 27: 10, 0xe, 0x54 and 0).
+    /// `None` where the platform has no answer of its own. The last three are `MTLDeviceSPI`'s
+    /// `halfFPConfig`, `singleFPConfig` and `doubleFPConfig`, which SkyLight asks (measured on the
+    /// M3 Max, macOS 27: 0xe, 0x54 and 0).
     IdentitySizes: Option<u64>;
     recommended_max_working_set_size,
     location,
@@ -236,10 +203,8 @@ caps_struct! {
     argument_buffers_support,
     read_write_texture_support,
     sparse_tile_size_in_bytes,
-    maximum_concurrent_compilation_task_count,
     largest_vertex_amplification_count,
     largest_rasterization_rate_map_layer_count,
-    feature_profile,
     half_fp_config,
     single_fp_config,
     double_fp_config,
@@ -264,7 +229,6 @@ caps_struct! {
     supports_render_dynamic_libraries,
     supports_raytracing,
     supports_function_pointers,
-    supports_function_pointers_from_render,
     supports_raytracing_from_render,
     supports_primitive_motion_blur,
     supports_placement_sparse,

@@ -262,8 +262,8 @@ It was built in stages, which the sections are named after:
    fences and events. The host derives the Vulkan barriers. Shared-event
    values sit on a page the guest reads, so `signaledValue` needs no round
    trip.
-10. **Device answers.** One versioned blob at device open holds every answer,
-   taken from the host GPU, and the bundle caches it.
+10. **Device answers.** One versioned blob at device open holds every answer
+   the guest reads, taken from the host GPU, and the bundle caches it.
    - The device shows the host GPU's real name, and claims the Apple GPU
      families the host platform claims, with every family and feature set
      those contain, as an Apple-silicon Mac of that generation answers. It

@@ -85,19 +85,16 @@ fn device_spi<R>(
     msg::get("respondsToSelector:", || d.respondsToSelector(getter)).then(|| msg::get(name, get))
 }
 
-/// `featureProfile`, `halfFPConfig`, `singleFPConfig` and `doubleFPConfig` of the system default
+/// `halfFPConfig`, `singleFPConfig` and `doubleFPConfig` of the system default
 /// `MTLDevice`, asked of Metal once: the answers of the GPU's own driver for the device
 /// [`default_registry_id`] names, which no Vulkan query reports. `None` for each where Metal has
 /// no device, or its device does not respond to it.
-pub fn default_driver_sizes() -> [Option<u64>; 4] {
-    static SIZES: std::sync::OnceLock<[Option<u64>; 4]> = std::sync::OnceLock::new();
+pub fn default_driver_sizes() -> [Option<u64>; 3] {
+    static SIZES: std::sync::OnceLock<[Option<u64>; 3]> = std::sync::OnceLock::new();
     *SIZES.get_or_init(|| {
-        default_device().map_or([None; 4], |d| {
+        default_device().map_or([None; 3], |d| {
             // SAFETY: each is a `Q@:` getter of `MTLDeviceSPI`, sent only where `d` responds.
             [
-                device_spi(&d, sel!(featureProfile), "featureProfile", || unsafe {
-                    msg_send![&*d, featureProfile]
-                }),
                 device_spi(&d, sel!(halfFPConfig), "halfFPConfig", || unsafe {
                     msg_send![&*d, halfFPConfig]
                 }),

@@ -805,8 +805,6 @@ fn beside(running: usize, begun: u64, begun_at_end: u64) -> u64 {
 /// The device's compile threads, which serve the contexts in turns (the module doc, "Turns").
 pub(crate) struct CompilePool {
     shared: Arc<Shared>,
-    /// The driver threads of those that started ([`driver_threads`]), 0 where none did.
-    drivers: usize,
     /// Holds the threads before each compile while shut (tests only).
     #[cfg(test)]
     gate: Arc<Gate>,
@@ -886,16 +884,9 @@ impl CompilePool {
         drop(state);
         CompilePool {
             shared,
-            drivers: drivers.min(started),
             #[cfg(test)]
             gate,
         }
-    }
-
-    /// The driver compiles the pool runs at once: its threads but the one no driver compile takes
-    /// ([`driver_threads`]), or 1 where none started and each compile runs where it is handed over.
-    pub(crate) fn driver_threads(&self) -> usize {
-        self.drivers.max(1)
     }
 
     /// Hands `job`, the compile of `of`, to the threads, or gives it back where the pool has
@@ -1043,6 +1034,12 @@ impl CompilePool {
             .filter(|of| of.kind == CompileKind::Finish)
             .map(|of| (of.obj_id, of.creates_compute()))
             .collect()
+    }
+
+    /// The driver compiles the pool runs at once ([`driver_threads`]; tests only).
+    #[cfg(test)]
+    pub(crate) fn driver_threads(&self) -> usize {
+        self.shared.state.lock().drivers_most
     }
 
     /// Shuts the gate: the threads hold before their next compile (tests only).
