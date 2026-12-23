@@ -20253,6 +20253,31 @@ void test_binds_note_shadow_writes()
 	CHECK(!RgfxMemoryShadow::anyLive());
 }
 
+// A block log that notes the objects destroyed on `ring` by the time a block is let go.
+struct DestroysAtRelease {
+	BlockLog blocks;
+	TestRing *ring;
+	std::vector<uint64_t> seenAtRelease; // the objects destroyed on the ring by each release
+	static bool alloc(void *c, uint64_t size, uint64_t align, uint64_t *offset)
+	{
+		return BlockLog::alloc(&static_cast<DestroysAtRelease *>(c)->blocks, size, align, offset);
+	}
+	static void release(void *c, uint64_t offset)
+	{
+		DestroysAtRelease *log = static_cast<DestroysAtRelease *>(c);
+		BlockLog::release(&log->blocks, offset);
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		while (log->ring->next(&h, &bytes)) {
+			RgfxObjectDestroy d = {};
+			if (h.type == RGFX_CMD_OBJECT_DESTROY && bytes.size() >= sizeof(d)) {
+				std::memcpy(&d, bytes.data(), sizeof(d));
+				log->seenAtRelease.push_back(d.obj_id);
+			}
+		}
+	}
+};
+
 // A Managed texture's CPU copy goes with it: the texture's destroy, then its copy's buffer's,
 // then the copy's block goes back.
 void test_managed_texture_copy_block_after_destroys()
@@ -20260,31 +20285,9 @@ void test_managed_texture_copy_block_after_destroys()
 	Fixture fx;
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
-	struct Log {
-		BlockLog blocks;
-		TestRing *ring;
-		std::vector<uint64_t> seenAtRelease; // the objects destroyed on the ring by each release
-		static bool alloc(void *c, uint64_t size, uint64_t align, uint64_t *offset)
-		{
-			return BlockLog::alloc(&static_cast<Log *>(c)->blocks, size, align, offset);
-		}
-		static void release(void *c, uint64_t offset)
-		{
-			Log *log = static_cast<Log *>(c);
-			BlockLog::release(&log->blocks, offset);
-			RgfxMsgHeader h = {};
-			std::vector<uint8_t> bytes;
-			while (log->ring->next(&h, &bytes)) {
-				RgfxObjectDestroy d = {};
-				if (h.type == RGFX_CMD_OBJECT_DESTROY && bytes.size() >= sizeof(d)) {
-					std::memcpy(&d, bytes.data(), sizeof(d));
-					log->seenAtRelease.push_back(d.obj_id);
-				}
-			}
-		}
-	} log;
+	DestroysAtRelease log;
 	log.ring = &fx.ring;
-	region.setBlockSource(&Log::alloc, &Log::release, &log);
+	region.setBlockSource(&DestroysAtRelease::alloc, &DestroysAtRelease::release, &log);
 	uint64_t texId = 0, bufId = 0;
 	@autoreleasepool {
 		MTLTextureDescriptor *td =
@@ -21952,31 +21955,9 @@ void test_iosurface_copy_block_after_destroys()
 	fx.ids.setResourceIdSource(&oneChunk, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
-	struct Log {
-		BlockLog blocks;
-		TestRing *ring;
-		std::vector<uint64_t> seenAtRelease; // the objects destroyed on the ring by each release
-		static bool alloc(void *c, uint64_t size, uint64_t align, uint64_t *offset)
-		{
-			return BlockLog::alloc(&static_cast<Log *>(c)->blocks, size, align, offset);
-		}
-		static void release(void *c, uint64_t offset)
-		{
-			Log *log = static_cast<Log *>(c);
-			BlockLog::release(&log->blocks, offset);
-			RgfxMsgHeader h = {};
-			std::vector<uint8_t> bytes;
-			while (log->ring->next(&h, &bytes)) {
-				RgfxObjectDestroy d = {};
-				if (h.type == RGFX_CMD_OBJECT_DESTROY && bytes.size() >= sizeof(d)) {
-					std::memcpy(&d, bytes.data(), sizeof(d));
-					log->seenAtRelease.push_back(d.obj_id);
-				}
-			}
-		}
-	} log;
+	DestroysAtRelease log;
 	log.ring = &fx.ring;
-	region.setBlockSource(&Log::alloc, &Log::release, &log);
+	region.setBlockSource(&DestroysAtRelease::alloc, &DestroysAtRelease::release, &log);
 	NSDictionary *props = @{
 		(id)kIOSurfaceWidth : @16,
 		(id)kIOSurfaceHeight : @16,
@@ -23166,42 +23147,31 @@ void test_iosurface_block_compressed_textures_are_made()
 	CFRelease(planar);
 }
 
-// A surface copy's writers (RgfxIOSurface.h): a block made for this process starts with none
-// whatever it held, and its texture names them to the host; each commit of a buffer that draws
-// the copy names its queue and seqno there, in the queue's own slot, raised; another queue takes
-// an empty slot, never one another process holds, or one of ours whose queue is gone; with none
-// left, nothing is named; and the slots of ours go empty as the copy goes.
-void test_iosurface_writers()
-{
-	// Never freed, as Fixture's: the queues and their buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
-	struct Source {
-		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
-		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
-		                    uint64_t *serial, bool *fresh)
-		{
-			*offset = static_cast<Source *>(c)->offset;
-			*serial = 7;
-			*fresh = true;
-			return true;
-		}
-		static void release(void *, uint64_t) {}
-	} &src = *new Source();
-	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
-	auto queueMade = [&]() {
+// A context's control ring and a queue's, with the serializer, the ids and the region over them:
+// what a test of a queue's buffers, or of its surfaces, runs over. Never freed, as Fixture's: the
+// queues and their buffers may go after the test.
+struct QueueRig {
+	TestRing control{0x8000}, submit{0x8000}, completion{0x8000};
+	RgfxRingWriter controlWriter{control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
+	                             TestRing::doorbell, nullptr};
+	RgfxRingWriter submitWriter{submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr};
+	RgfxIdSpace ids;
+	int calls = 0;
+	RgfxSerializer ser{controlWriter, ids};
+	RgfxReplyReader reader{completion.base(), completion.dataSize};
+	std::vector<uint8_t> mem = std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region{mem.data(), mem.size()};
+
+	QueueRig()
+	{
+		control.setConsumerIdle(1);
+		submit.setConsumerIdle(1);
+		ids.setResourceIdSource(&oneChunk, &calls);
+	}
+	// A queue over the submit ring, its create taken off the control ring, whose completions the
+	// reader takes where `replies`.
+	RgfxCommandQueue *queueMade(bool replies = false)
+	{
 		drainRing(control); // a queue let go before has its destroys there
 		RgfxCommandQueue *q = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
 		                                              submitOffset:0
@@ -23212,9 +23182,75 @@ void test_iosurface_writers()
 		                                                    device:nil
 		                                                serializer:&ser];
 		CHECK(q != nil);
+		if (replies)
+			q.replyReader = &reader;
 		(void)expectQueueCreate(control);
 		return q;
-	};
+	}
+};
+
+// A region's surfaces, each given the one block at `offset`, new.
+struct OneBlock {
+	uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+	static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
+	                    uint64_t *serial, bool *fresh)
+	{
+		*offset = static_cast<OneBlock *>(c)->offset;
+		*serial = 7;
+		*fresh = true;
+		return true;
+	}
+	static void release(void *, uint64_t) {}
+};
+
+// A buffer of `q` that reads `t`, 16 x 16 of 4 bytes, by a blit from it into `to`.
+id<MTLCommandBuffer> readingBuffer(RgfxCommandQueue *q, id<MTLTexture> t, id<MTLBuffer> to)
+{
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+	[be copyFromTexture:t
+	             sourceSlice:0
+	             sourceLevel:0
+	            sourceOrigin:MTLOriginMake(0, 0, 0)
+	              sourceSize:MTLSizeMake(16, 16, 1)
+	                toBuffer:to
+	       destinationOffset:0
+	  destinationBytesPerRow:64
+	destinationBytesPerImage:64 * 16];
+	[be endEncoding];
+	return cb;
+}
+
+// A buffer of `q` that writes `t`, an attachment of it, waiting first on `event` at `value` where
+// one is given.
+id<MTLCommandBuffer> writingBuffer(RgfxCommandQueue *q, id<MTLTexture> t,
+                                   id<MTLEvent> event = nil, uint64_t value = 0)
+{
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	if (event != nil)
+		[cb encodeWaitForEvent:event value:value];
+	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+	rp.colorAttachments[0].texture = t;
+	rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+	rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+	[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+	return cb;
+}
+
+// A surface copy's writers (RgfxIOSurface.h): a block made for this process starts with none
+// whatever it held, and its texture names them to the host; each commit of a buffer that draws
+// the copy names its queue and seqno there, in the queue's own slot, raised; another queue takes
+// an empty slot, never one another process holds, or one of ours whose queue is gone; with none
+// left, nothing is named; and the slots of ours go empty as the copy goes.
+void test_iosurface_writers()
+{
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit;
+	RgfxSerializer &ser = rig.ser;
+	std::vector<uint8_t> &mem = rig.mem;
+	RgfxRegion &region = rig.region;
+	OneBlock &src = *new OneBlock();
+	region.setSurfaceSource(&OneBlock::acquire, &OneBlock::release, &src);
 	// 16 x 16 BGRA: rows 256 bytes apart, the header at 4096, the writers after it.
 	const uint64_t kWriters = 4096 + kSurfaceHeader;
 	auto *writers = reinterpret_cast<RgfxSurfaceWriters *>(mem.data() + src.offset + kWriters);
@@ -23248,7 +23284,7 @@ void test_iosurface_writers()
 	};
 	using Slot = std::pair<uint64_t, uint64_t>;
 	const Slot kEmpty = {0, 0}, kOther = {0x6000000000 + 3, 12};
-	RgfxCommandQueue *first = queueMade();
+	RgfxCommandQueue *first = rig.queueMade();
 	@autoreleasepool {
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -23279,18 +23315,18 @@ void test_iosurface_writers()
 		// Another process holds slot 1: a second queue takes slot 2.
 		writers->writers[1] = {kOther.first, kOther.second};
 		@autoreleasepool {
-			RgfxCommandQueue *second = queueMade();
+			RgfxCommandQueue *second = rig.queueMade();
 			uint64_t c = draw(second, t);
 			CHECK(slot(1) == kOther && slot(2) == Slot(second.rgfxObjId, c));
 			second = nil;
 		}
 		// Once the second queue is gone, a third takes its slot again.
-		RgfxCommandQueue *third = queueMade();
+		RgfxCommandQueue *third = rig.queueMade();
 		uint64_t d = draw(third, t);
 		CHECK(slot(2) == Slot(third.rgfxObjId, d) && slot(3) == kEmpty);
 		// Another process takes the last; a fourth queue finds none, and names nothing.
 		writers->writers[3] = {kOther.first + 1, kOther.second};
-		RgfxCommandQueue *fourth = queueMade();
+		RgfxCommandQueue *fourth = rig.queueMade();
 		(void)draw(fourth, t);
 		CHECK(slot(0) == Slot(first.rgfxObjId, b) && slot(1) == kOther &&
 		      slot(2) == Slot(third.rgfxObjId, d) && slot(3) == Slot(kOther.first + 1, 12));
@@ -23310,32 +23346,11 @@ void test_iosurface_writers()
 // none.
 void test_guest_times_where_the_queue_stamps()
 {
-	// Never freed, as Fixture's: the queues and their buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit;
 	auto order = std::make_shared<RgfxCommitOrder>();
 	auto queueMade = [&](bool stamps) {
-		drainRing(control);
-		RgfxCommandQueue *q = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-		                                              submitOffset:0
-		                                            completeOffset:0
-		                                          completeDataSize:0
-		                                                       ids:&ids
-		                                                  maxCount:0
-		                                                    device:nil
-		                                                serializer:&ser];
-		CHECK(q != nil);
-		(void)expectQueueCreate(control);
+		RgfxCommandQueue *q = rig.queueMade();
 		[q rgfxJoinCommitOrder:order];
 		q.stampsGuestTimes = stamps ? YES : NO;
 		return q;
@@ -23395,32 +23410,11 @@ void test_guest_times_where_the_queue_stamps()
 // that put nothing on its ring since. A buffer that finds nothing new carries no op.
 void test_commit_order()
 {
-	// Never freed, as Fixture's: the queues and their buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit;
 	auto order = std::make_shared<RgfxCommitOrder>();
 	auto queueMade = [&](bool joins) {
-		drainRing(control);
-		RgfxCommandQueue *q = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-		                                              submitOffset:0
-		                                            completeOffset:0
-		                                          completeDataSize:0
-		                                                       ids:&ids
-		                                                  maxCount:0
-		                                                    device:nil
-		                                                serializer:&ser];
-		CHECK(q != nil);
-		(void)expectQueueCreate(control);
+		RgfxCommandQueue *q = rig.queueMade();
 		if (joins)
 			[q rgfxJoinCommitOrder:order];
 		return q;
@@ -23638,21 +23632,11 @@ void test_commit_order_names_no_cycle()
 // A block made for this process starts with no readers, whatever it held.
 void test_iosurface_order()
 {
-	// Never freed, as Fixture's: the queues and their buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit;
+	RgfxSerializer &ser = rig.ser;
+	std::vector<uint8_t> &mem = rig.mem;
+	RgfxRegion &region = rig.region;
 	struct Source {
 		uint64_t next = RGFX_ALLOCATIONS_OFFSET + 0x40000;
 		static bool acquire(void *c, const void *, uint64_t, uint64_t size, uint64_t *offset,
@@ -23668,20 +23652,6 @@ void test_iosurface_order()
 		static void release(void *, uint64_t) {}
 	} &src = *new Source();
 	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
-	auto queueMade = [&]() {
-		drainRing(control);
-		RgfxCommandQueue *q = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-		                                              submitOffset:0
-		                                            completeOffset:0
-		                                          completeDataSize:0
-		                                                       ids:&ids
-		                                                  maxCount:0
-		                                                    device:nil
-		                                                serializer:&ser];
-		CHECK(q != nil);
-		(void)expectQueueCreate(control);
-		return q;
-	};
 	using Slot = std::pair<uint64_t, uint64_t>;
 	using Waits = std::vector<Slot>;
 	// What a commit carried: its seqno, whether it named its order, and the waits it named.
@@ -23778,33 +23748,11 @@ void test_iosurface_order()
 	CHECK(buffer != nil);
 	drainRing(control);
 	// A buffer of `q` that reads `t` (a blit from it), and one that writes it (an attachment).
-	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-		[be copyFromTexture:t
-		             sourceSlice:0
-		             sourceLevel:0
-		            sourceOrigin:MTLOriginMake(0, 0, 0)
-		              sourceSize:MTLSizeMake(16, 16, 1)
-		                toBuffer:buffer
-		       destinationOffset:0
-		  destinationBytesPerRow:64
-		destinationBytesPerImage:64 * 16];
-		[be endEncoding];
-		return cb;
-	};
+	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return readingBuffer(q, t, buffer); };
 	auto read = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return commit(reading(q, t)); };
-	auto write = [&](RgfxCommandQueue *q, id<MTLTexture> t) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-		rp.colorAttachments[0].texture = t;
-		rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-		[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
-		return commit(cb);
-	};
+	auto write = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return commit(writingBuffer(q, t)); };
 	rgfxIOSurfaceSetOrder(true);
-	RgfxCommandQueue *a = queueMade(), *b = queueMade();
+	RgfxCommandQueue *a = rig.queueMade(), *b = rig.queueMade();
 	@autoreleasepool {
 		RgfxIOSurfaceTexture *t = texture(surface);
 		RgfxIOSurfaceTexture *u = texture(unrelated);
@@ -23911,51 +23859,14 @@ void test_iosurface_order()
 // it finishes; its next read takes the reader slot the first leaves.
 void test_iosurface_slots_free_at_completion()
 {
-	// Never freed, as Fixture's: the queues and their buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing &completion = *new TestRing(0x8000);
-	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
-	struct Source {
-		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
-		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
-		                    uint64_t *serial, bool *fresh)
-		{
-			*offset = static_cast<Source *>(c)->offset;
-			*serial = 7;
-			*fresh = true;
-			return true;
-		}
-		static void release(void *, uint64_t) {}
-	} &src = *new Source();
-	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
-	auto queueMade = [&]() {
-		drainRing(control);
-		RgfxCommandQueue *q = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-		                                              submitOffset:0
-		                                            completeOffset:0
-		                                          completeDataSize:0
-		                                                       ids:&ids
-		                                                  maxCount:0
-		                                                    device:nil
-		                                                serializer:&ser];
-		CHECK(q != nil);
-		q.replyReader = &reader;
-		(void)expectQueueCreate(control);
-		return q;
-	};
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit, &completion = rig.completion;
+	RgfxSerializer &ser = rig.ser;
+	RgfxReplyReader &reader = rig.reader;
+	std::vector<uint8_t> &mem = rig.mem;
+	RgfxRegion &region = rig.region;
+	OneBlock &src = *new OneBlock();
+	region.setSurfaceSource(&OneBlock::acquire, &OneBlock::release, &src);
 	using Slot = std::pair<uint64_t, uint64_t>;
 	using Waits = std::vector<Slot>;
 	struct Committed {
@@ -24027,32 +23938,10 @@ void test_iosurface_slots_free_at_completion()
 	CHECK(buffer != nil);
 	drainRing(control);
 	// A buffer of `q` that reads `t` (a blit from it), and one that writes it (an attachment).
-	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-		[be copyFromTexture:t
-		             sourceSlice:0
-		             sourceLevel:0
-		            sourceOrigin:MTLOriginMake(0, 0, 0)
-		              sourceSize:MTLSizeMake(16, 16, 1)
-		                toBuffer:buffer
-		       destinationOffset:0
-		  destinationBytesPerRow:64
-		destinationBytesPerImage:64 * 16];
-		[be endEncoding];
-		return cb;
-	};
-	auto writing = [&](RgfxCommandQueue *q, id<MTLTexture> t) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-		rp.colorAttachments[0].texture = t;
-		rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-		[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
-		return cb;
-	};
+	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return readingBuffer(q, t, buffer); };
+	auto writing = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return writingBuffer(q, t); };
 	rgfxIOSurfaceSetOrder(true);
-	RgfxCommandQueue *a = queueMade(), *b = queueMade(), *c = queueMade();
+	RgfxCommandQueue *a = rig.queueMade(true), *b = rig.queueMade(true), *c = rig.queueMade(true);
 	@autoreleasepool {
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -24144,51 +24033,14 @@ void test_iosurface_slots_free_at_completion()
 // another process's is an access not named.
 void test_iosurface_full_records_take_this_process_s_slots()
 {
-	// Never freed, as Fixture's: the queues and their buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing &completion = *new TestRing(0x8000);
-	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
-	struct Source {
-		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
-		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
-		                    uint64_t *serial, bool *fresh)
-		{
-			*offset = static_cast<Source *>(c)->offset;
-			*serial = 7;
-			*fresh = true;
-			return true;
-		}
-		static void release(void *, uint64_t) {}
-	} &src = *new Source();
-	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
-	auto queueMade = [&]() {
-		drainRing(control);
-		RgfxCommandQueue *q = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-		                                              submitOffset:0
-		                                            completeOffset:0
-		                                          completeDataSize:0
-		                                                       ids:&ids
-		                                                  maxCount:0
-		                                                    device:nil
-		                                                serializer:&ser];
-		CHECK(q != nil);
-		q.replyReader = &reader;
-		(void)expectQueueCreate(control);
-		return q;
-	};
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit, &completion = rig.completion;
+	RgfxSerializer &ser = rig.ser;
+	RgfxReplyReader &reader = rig.reader;
+	std::vector<uint8_t> &mem = rig.mem;
+	RgfxRegion &region = rig.region;
+	OneBlock &src = *new OneBlock();
+	region.setSurfaceSource(&OneBlock::acquire, &OneBlock::release, &src);
 	using Slot = std::pair<uint64_t, uint64_t>;
 	using Waits = std::vector<Slot>;
 	struct Committed {
@@ -24264,35 +24116,14 @@ void test_iosurface_full_records_take_this_process_s_slots()
 	CHECK(buffer != nil);
 	drainRing(control);
 	// A buffer of `q` that reads `t` (a blit from it), and one that writes it (an attachment).
-	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-		[be copyFromTexture:t
-		             sourceSlice:0
-		             sourceLevel:0
-		            sourceOrigin:MTLOriginMake(0, 0, 0)
-		              sourceSize:MTLSizeMake(16, 16, 1)
-		                toBuffer:buffer
-		       destinationOffset:0
-		  destinationBytesPerRow:64
-		destinationBytesPerImage:64 * 16];
-		[be endEncoding];
-		return cb;
-	};
-	auto writing = [&](RgfxCommandQueue *q, id<MTLTexture> t) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-		rp.colorAttachments[0].texture = t;
-		rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-		[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
-		return cb;
-	};
+	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return readingBuffer(q, t, buffer); };
+	auto writing = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return writingBuffer(q, t); };
 	auto named = [](const Committed &c, Slot s) {
 		return std::find(c.waits.begin(), c.waits.end(), s) != c.waits.end();
 	};
 	rgfxIOSurfaceSetOrder(true);
-	RgfxCommandQueue *a = queueMade(), *b = queueMade(), *c = queueMade(), *d = queueMade();
+	RgfxCommandQueue *a = rig.queueMade(true), *b = rig.queueMade(true),
+	                 *c = rig.queueMade(true), *d = rig.queueMade(true);
 	@autoreleasepool {
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -24402,58 +24233,23 @@ void test_iosurface_full_records_take_this_process_s_slots()
 // signalled, a shared event at its value) holds nothing.
 void test_iosurface_held_buffer_names_at_scheduling()
 {
-	// Never freed, as Fixture's: the queues and their buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing &completion = *new TestRing(0x8000);
-	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
-	struct Source {
-		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit, &completion = rig.completion;
+	RgfxSerializer &ser = rig.ser;
+	RgfxReplyReader &reader = rig.reader;
+	std::vector<uint8_t> &mem = rig.mem;
+	RgfxRegion &region = rig.region;
+	struct Source : OneBlock {
 		std::vector<std::pair<uint64_t, uint64_t>> named; // the writes named to the kext
-		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
-		                    uint64_t *serial, bool *fresh)
-		{
-			*offset = static_cast<Source *>(c)->offset;
-			*serial = 7;
-			*fresh = true;
-			return true;
-		}
-		static void release(void *, uint64_t) {}
 		static void writes(void *c, uint64_t queue, uint64_t seqno, const uint64_t *, uint32_t)
 		{
 			static_cast<Source *>(c)->named.emplace_back(queue, seqno);
 		}
 		static void retire(void *, uint64_t, uint64_t) {}
 	} &src = *new Source();
-	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
+	region.setSurfaceSource(&OneBlock::acquire, &OneBlock::release,
+	                        static_cast<OneBlock *>(&src));
 	region.setSurfaceWriteSource(&Source::writes, &Source::retire, &src);
-	auto queueMade = [&]() {
-		drainRing(control);
-		RgfxCommandQueue *q = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-		                                              submitOffset:0
-		                                            completeOffset:0
-		                                          completeDataSize:0
-		                                                       ids:&ids
-		                                                  maxCount:0
-		                                                    device:nil
-		                                                serializer:&ser];
-		CHECK(q != nil);
-		q.replyReader = &reader;
-		(void)expectQueueCreate(control);
-		return q;
-	};
 	using Slot = std::pair<uint64_t, uint64_t>;
 	using Waits = std::vector<Slot>;
 	struct Committed {
@@ -24526,34 +24322,9 @@ void test_iosurface_held_buffer_names_at_scheduling()
 	drainRing(control);
 	// A buffer of `q` that reads `t` (a blit from it), and one that writes it (an attachment),
 	// each waiting first on `event` at `value` where one is given.
-	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-		[be copyFromTexture:t
-		             sourceSlice:0
-		             sourceLevel:0
-		            sourceOrigin:MTLOriginMake(0, 0, 0)
-		              sourceSize:MTLSizeMake(16, 16, 1)
-		                toBuffer:buffer
-		       destinationOffset:0
-		  destinationBytesPerRow:64
-		destinationBytesPerImage:64 * 16];
-		[be endEncoding];
-		return cb;
-	};
-	auto writing = [&](RgfxCommandQueue *q, id<MTLTexture> t, id<MTLEvent> event, uint64_t value) {
-		id<MTLCommandBuffer> cb = [q commandBuffer];
-		if (event != nil)
-			[cb encodeWaitForEvent:event value:value];
-		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-		rp.colorAttachments[0].texture = t;
-		rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-		[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
-		return cb;
-	};
+	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return readingBuffer(q, t, buffer); };
 	rgfxIOSurfaceSetOrder(true);
-	RgfxCommandQueue *a = queueMade(), *b = queueMade();
+	RgfxCommandQueue *a = rig.queueMade(true), *b = rig.queueMade(true);
 	@autoreleasepool {
 		RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&ser];
 		RgfxSharedEvent *shared = [RgfxSharedEvent sharedEventWithInitialValue:5
@@ -24580,13 +24351,13 @@ void test_iosurface_held_buffer_names_at_scheduling()
 		// slot and the kext's writes naming none of it, so a read of another queue waits for
 		// nothing; a write posted behind it on its queue, which waits for nothing itself, is held
 		// as well.
-		id<MTLCommandBuffer> w1 = writing(a, t, event, 1);
+		id<MTLCommandBuffer> w1 = writingBuffer(a, t, event, 1);
 		Committed c1 = commit(w1);
 		CHECK(slot(writers, 0) == kEmpty && src.named.empty());
 		id<MTLCommandBuffer> r1 = reading(b, t);
 		Committed c2 = commit(r1);
 		CHECK(c2.waits.empty());
-		id<MTLCommandBuffer> w2 = writing(a, t, nil, 0);
+		id<MTLCommandBuffer> w2 = writingBuffer(a, t, nil, 0);
 		Committed c3 = commit(w2);
 		CHECK(slot(writers, 0) == kEmpty && src.named.empty());
 
@@ -24613,10 +24384,10 @@ void test_iosurface_held_buffer_names_at_scheduling()
 		[signal encodeSignalEvent:event value:2];
 		Committed c5 = commit(signal);
 		completed(signal, c5.seqno);
-		id<MTLCommandBuffer> w3 = writing(a, t, event, 2);
+		id<MTLCommandBuffer> w3 = writingBuffer(a, t, event, 2);
 		Committed c6 = commit(w3);
 		CHECK(slot(writers, 0) == Slot(a.rgfxObjId, c6.seqno));
-		id<MTLCommandBuffer> w4 = writing(a, t, shared, 5);
+		id<MTLCommandBuffer> w4 = writingBuffer(a, t, shared, 5);
 		Committed c7 = commit(w4);
 		CHECK(slot(writers, 0) == Slot(a.rgfxObjId, c7.seqno));
 		completed(w3, c6.seqno);
@@ -24624,7 +24395,7 @@ void test_iosurface_held_buffer_names_at_scheduling()
 
 		// A shared event below its value holds the write until it is scheduled, though the CPU
 		// sets the value meanwhile; then a write that waits for nothing names at its post.
-		id<MTLCommandBuffer> w5 = writing(a, t, shared, 6);
+		id<MTLCommandBuffer> w5 = writingBuffer(a, t, shared, 6);
 		Committed c8 = commit(w5);
 		CHECK(slot(writers, 0) == kEmpty);
 		shared.signaledValue = 6;
@@ -24633,7 +24404,7 @@ void test_iosurface_held_buffer_names_at_scheduling()
 		scheduled(w5, c8.seqno);
 		CHECK(slot(writers, 0) == Slot(a.rgfxObjId, c8.seqno));
 		completed(w5, c8.seqno);
-		id<MTLCommandBuffer> w6 = writing(a, t, nil, 0);
+		id<MTLCommandBuffer> w6 = writingBuffer(a, t, nil, 0);
 		Committed c9 = commit(w6);
 		CHECK(slot(writers, 0) == Slot(a.rgfxObjId, c9.seqno));
 		completed(w6, c9.seqno);
@@ -24754,40 +24525,19 @@ void test_plain_signals_noted_where_the_host_ran_them()
 // stays), and then retires the queue's writes up to its seqno.
 void test_iosurface_writes_named()
 {
-	// Never freed, as Fixture's: the queue and its buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing &completion = *new TestRing(0x8000);
-	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit, &completion = rig.completion;
+	RgfxSerializer &ser = rig.ser;
+	RgfxReplyReader &reader = rig.reader;
+	std::vector<uint8_t> &mem = rig.mem;
+	RgfxRegion &region = rig.region;
 	struct Named {
 		uint64_t queue, seqno;
 		std::vector<uint64_t> words;
 	};
-	struct Source {
-		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+	struct Source : OneBlock {
 		std::vector<Named> named;
 		std::vector<std::pair<uint64_t, uint64_t>> retired;
-		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
-		                    uint64_t *serial, bool *fresh)
-		{
-			*offset = static_cast<Source *>(c)->offset;
-			*serial = 7;
-			*fresh = true;
-			return true;
-		}
-		static void release(void *, uint64_t) {}
 		static void writes(void *c, uint64_t queue, uint64_t seqno, const uint64_t *words,
 		                   uint32_t count)
 		{
@@ -24799,19 +24549,10 @@ void test_iosurface_writes_named()
 			static_cast<Source *>(c)->retired.emplace_back(queue, seqno);
 		}
 	} &src = *new Source();
-	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
+	region.setSurfaceSource(&OneBlock::acquire, &OneBlock::release,
+	                        static_cast<OneBlock *>(&src));
 	region.setSurfaceWriteSource(&Source::writes, &Source::retire, &src);
-	RgfxCommandQueue *queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-	                                                  submitOffset:0
-	                                                completeOffset:0
-	                                              completeDataSize:0
-	                                                           ids:&ids
-	                                                      maxCount:0
-	                                                        device:nil
-	                                                    serializer:&ser];
-	CHECK(queue != nil);
-	queue.replyReader = &reader;
-	(void)expectQueueCreate(control);
+	RgfxCommandQueue *queue = rig.queueMade(true);
 	// 16 x 16 BGRA: rows 256 bytes apart, the header at 4096: its serial, then its seed.
 	const uint8_t *header = mem.data() + src.offset + 4096;
 	auto headerSerial = [&]() { return *reinterpret_cast<const uint64_t *>(header); };
@@ -24902,54 +24643,23 @@ void test_iosurface_writes_named()
 // for them.
 void test_iosurface_writes_by_function()
 {
-	// Never freed, as Fixture's: the queue and its buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing &completion = *new TestRing(0x8000);
-	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
-	struct Source {
-		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit, &completion = rig.completion;
+	RgfxSerializer &ser = rig.ser;
+	RgfxReplyReader &reader = rig.reader;
+	RgfxRegion &region = rig.region;
+	struct Source : OneBlock {
 		int named = 0;
-		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
-		                    uint64_t *serial, bool *fresh)
-		{
-			*offset = static_cast<Source *>(c)->offset;
-			*serial = 7;
-			*fresh = true;
-			return true;
-		}
-		static void release(void *, uint64_t) {}
 		static void writes(void *c, uint64_t, uint64_t, const uint64_t *, uint32_t count)
 		{
 			static_cast<Source *>(c)->named += static_cast<int>(count);
 		}
 		static void retire(void *, uint64_t, uint64_t) {}
 	} &src = *new Source();
-	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
+	region.setSurfaceSource(&OneBlock::acquire, &OneBlock::release,
+	                        static_cast<OneBlock *>(&src));
 	region.setSurfaceWriteSource(&Source::writes, &Source::retire, &src);
-	RgfxCommandQueue *queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-	                                                  submitOffset:0
-	                                                completeOffset:0
-	                                              completeDataSize:0
-	                                                           ids:&ids
-	                                                      maxCount:0
-	                                                        device:nil
-	                                                    serializer:&ser];
-	CHECK(queue != nil);
-	queue.replyReader = &reader;
-	(void)expectQueueCreate(control);
+	RgfxCommandQueue *queue = rig.queueMade(true);
 	NSDictionary *props = @{
 		(id)kIOSurfaceWidth : @16,
 		(id)kIOSurfaceHeight : @16,
@@ -26558,23 +26268,12 @@ void test_iosurface_in_place_core_image_set()
 // surface committed to a residency set the buffer uses or its queue holds is named as one it uses.
 void test_iosurface_cached()
 {
-	// Never freed, as Fixture's: the queue and its buffers may go after the test.
-	TestRing &control = *new TestRing(0x8000);
-	control.setConsumerIdle(1);
-	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
-	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
-	RgfxIdSpace &ids = *new RgfxIdSpace();
-	int &calls = *new int(0);
-	ids.setResourceIdSource(&oneChunk, &calls);
-	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	TestRing &submit = *new TestRing(0x8000);
-	submit.setConsumerIdle(1);
-	RgfxRingWriter &submitWriter =
-	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing &completion = *new TestRing(0x8000);
-	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
-	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit, &completion = rig.completion;
+	RgfxSerializer &ser = rig.ser;
+	RgfxReplyReader &reader = rig.reader;
+	std::vector<uint8_t> &mem = rig.mem;
+	RgfxRegion &region = rig.region;
 	struct Source {
 		uint64_t next = RGFX_ALLOCATIONS_OFFSET + 0x40000;
 		bool answerCached = true;
@@ -26610,17 +26309,7 @@ void test_iosurface_cached()
 	} &src = *new Source();
 	region.setSurfaceSource(nullptr, &Source::release, &src);
 	region.setSurfacePagesSource(&Source::pages, 16, &src);
-	RgfxCommandQueue *queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
-	                                                  submitOffset:0
-	                                                completeOffset:0
-	                                              completeDataSize:0
-	                                                           ids:&ids
-	                                                      maxCount:0
-	                                                        device:nil
-	                                                    serializer:&ser];
-	CHECK(queue != nil);
-	queue.replyReader = &reader;
-	(void)expectQueueCreate(control);
+	RgfxCommandQueue *queue = rig.queueMade(true);
 	// Commits `cb`, completes it, and answers its SURFACE_USE ops, which must all come before its
 	// first other op.
 	auto uses = [&](id<MTLCommandBuffer> cb) {
