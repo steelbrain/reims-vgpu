@@ -380,7 +380,8 @@ timeout in, stop presses the VM's power button and asks macOS to shut down throu
 drivers, which run macOS's own shutdown -h now: that shuts down a guest that ignores the keys and \
 the button, as Setup Assistant does. At the timeout stop powers the VM off. With no timeout it \
 asks nothing of the drivers, and waits for the guest; where the guest stands still, as on a full \
-disk, it powers nothing off and says why.
+disk, it powers nothing off and says why. A VM that this computer's hypervisor could not go on with \
+can't run on, so stop powers it off at once, whatever the timeout.
 
 A VM that is being suspended turns off by itself once it is saved, and stop waits for that. \
 --force gives the save up and turns the VM off at once.
@@ -1134,7 +1135,8 @@ pub struct SetArgs {
     #[arg(long, value_name = "SERIAL|new")]
     pub serial: Option<String>,
     /// Seconds stop waits for the guest to shut down before it powers the VM off; 0 for no
-    /// limit: stop waits until the guest shuts down, and only stop --force powers it off
+    /// limit: stop waits until the guest shuts down, and powers it off by itself only where this
+    /// computer's hypervisor could not go on with it
     #[arg(long)]
     pub stop_timeout: Option<u64>,
     /// More QEMU arguments, as one shell-quoted string; empty for none. Quote an argument with a
