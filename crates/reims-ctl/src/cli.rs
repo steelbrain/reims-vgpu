@@ -3484,8 +3484,8 @@ mod tests {
         use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
         let env = Env::new("list-first-boot");
         let vm = Vm {
-            dir: env.path("t"),
-            ..screenless_vm("t", "", &[])
+            dir: env.root.join("t"),
+            config: vm::tests::x86_64_config(),
         };
         std::fs::create_dir_all(vm.logs_dir()).unwrap();
         let log = "exec qemu -trace qemu_system_shutdown_request\n----\n";
