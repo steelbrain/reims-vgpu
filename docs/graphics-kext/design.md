@@ -1,9 +1,9 @@
 # reims-graphics: design
 
 All three stages below ship. "Decided" holds what the design rests on, "Stage 2
-wire protocol" the transport and the display, "Stage 3 wire protocol" the
-Metal calls, and "Open" what is not settled. The research's notes, with
-sources and measured, read or inferred tags, are kept outside the repository.
+wire protocol" the transport and the display, and "Stage 3 wire protocol" the
+Metal calls. The research's notes, with sources and measured, read or inferred
+tags, are kept outside the repository.
 
 ## Goal
 
@@ -28,14 +28,8 @@ It was built in stages, which the sections are named after:
 ## Decided
 
 1. **Device identity.** The device has its own PCI vendor:device ID, so
-   Apple's paravirt kext never matches it and nothing of the guest OS is
-   patched. The two lanes live side by side, and QEMU picks one by the device
-   a VM is given. The lane serves x86-64 guests: Apple says third-party kexts
-   are not supported in macOS VMs on Apple silicon, and vmapple guests boot
-   the same way, so arm64 guests stay on the Apple lane.
-   Superseded 2026-11-08: one lane. Apple's paravirt lane is deleted
-   (2026-11-07), and arm64 guests from macOS 14 take this device's arm64e set
-   on Ambrosia (Decided 13).
+   Apple's paravirt kext never matches it. It is the library's one device:
+   arm64 guests from macOS 14 take its arm64e set on Ambrosia (Decided 13).
 2. **The cut: Metal-level calls.** The guest bundle streams Metal's calls,
    and the host decodes them into the library's `Platform`, which
    metal2vulkan's runtime implements on every host. A Vulkan-level cut would
@@ -520,8 +514,7 @@ It was built in stages, which the sections are named after:
     copies synced at lock and unlock, as Managed textures are. A texture over
     host memory (over a Shared buffer, or a CPU-locked surface) follows
     metal2vulkan's host-page rules: in place where only sampled, otherwise a
-    shadow copy that is announced. Stage 2 needs none of this, since its
-    compositor is software.
+    shadow copy that is announced.
     - **Today:** the GPU works on a surface's own guest pages in place, and
       copies them only where the host cannot use them. Where the device has
       `RGFX_FEATURE_SURFACE_PAGES` and the host's linear textures can lie
@@ -573,9 +566,7 @@ It was built in stages, which the sections are named after:
       a commit where the surface's seed moved since any holder synced it, and
       back to the pages, with no lock of the surface, at the completion of
       each command buffer that writes it. The block's header holds the seed
-      every holder agrees on (`guest/bundle/src/RgfxIOSurface.h`). Moving the
-      copy's write-back to the CPU's lock (the device cache's op 0) is what is
-      left of this item.
+      every holder agrees on (`guest/bundle/src/RgfxIOSurface.h`).
     - **CPU locks** wait for the GPU's pending writes, as Metal's do on the
       x86-64 Macs (measured on a MacBook Pro's AMD Radeon Pro 5300M and Intel
       UHD 630 under macOS 26.7, `guest/bundle/tools/lock_probe.m`). Where the
@@ -1031,439 +1022,28 @@ It was built in stages, which the sections are named after:
       32768). Left at IOSurface's own INT_MAX, Safari 16.6 under macOS 13
       drew no tiles of a page that scrolls only vertically at 1x
       (**measured**, 13.7.8; docs/lessons.md).
-    - **Measured, 2026-11-13: surfaces in place first on a GPU of its own
-      memory.** A host whose GPU has memory of its own caches every surface
-      (*The device cache*, above). The unlanded branch `steelbrain/routeb`
-      has such a host offer what a GPU that shares the CPU's memory offers
-      (`SURFACE_CACHE_REFUSED`, `SURFACE_DEFERRED_ASK` and
-      `SURFACE_DEFERRED_CARRY`, never `SURFACE_CACHE` or
-      `SURFACE_DEFERRED`), so every surface lies in place first and takes a
-      device cache only where its pages cannot serve (*Device caches on a
-      GPU that shares the CPU's memory*, above). One walk per GPU, the same
-      in each run: the desktop, Finder, Launchpad, Mission Control, Safari
-      (a page's scroll and autoscroll, WebGL, a GL 3D page, a video) and
-      Maps. Each GPU ran it on development at b615cec64 and on the branch
-      over the same base, and the runs counted the compositor's presents,
-      the GPU's busy time per present, and the bytes on the GPU's link
-      (`nvidia-smi dmon`). In place first laid 3800 to 6900 textures in
-      place where the base laid 240 to 590, and on the NVIDIA GPUs the link
-      then carried 100 to 560 MB a present where the base's carried 1 to
-      44 MB: the GPU reads the layers it composites from guest RAM at each
-      present, changed or not.
-      - RTX 5080 (laptop, PCIe 5.0 x16): presents 6839 to 6415 (-6%), GPU
-        time 2.6 to 7.8 ms a present. Safari's scroll fell from 636
-        presents to 543, its longest gaps (p99) from 92 to 309 ms. The link
-        carried 130 MB/s to 6.6 GB/s over the walk, 16 GB/s at Launchpad.
-      - RX 7900 XTX (PCIe 4.0 x16): level, 5468 presents to 5503, 3.4 to
-        3.8 ms a present; the GL 3D page's GPU time 2.0 to 4.5 ms a present.
-        Its link's bytes were not read: amdgpu gives this GPU no `pcie_bw`.
-      - RTX 3090 (PCIe 3.0, the link trained at x4): presents 4818 to 1236
-        (-74%), GPU time 19.9 to 109 ms a present, and a present shown
-        3.5 to 110 ms (median) after its take. Launchpad fell from 197
-        presents to 30 with 559 MB a present at 2.1 GB/s, Mission Control
-        from 602 to 203 with the GPU 99% busy, Safari's scroll from 369 to
-        90 with its longest gaps (p99) from 0.4 to 6.3 s.
-      - RTX 2080 (Thunderbolt 3), the steps up to the GL 3D page: the GPU
-        fell off its bus (Xid 79) in the in-place run's video step, as it
-        had once before that day with neither run going. Launchpad fell
-        from 219 presents to 30 with 429 MB a present at 1.6 GB/s, Mission
-        Control from 607 to 200 with the GPU 99% busy, Safari's scroll from
-        374 to 91 with its longest gaps (p99) from 0.6 to 6.4 s, the GL 3D
-        page from 498 to 56; a present was shown 3.5 to 84 ms (median)
-        after its take.
-      The cost is the reads, and the link sets how much it is. At 16 GB/s
-      (the 5080) the GPU's time per present triples and the presents fall
-      6%; at the x4 links' 1.6 to 2.4 GB/s the GPU waits on them, and the
-      steps' presents fall three- to ninefold. The path's other work did
-      not grow: the runtime's first copies into its shadows over host pages
-      fell (10.1 to 9.8 GB on the XTX, 2.8 to 2.7 GB on the 5080, 1.7 to
-      0.4 GB on the 3090). On the XTX, in place first also took the
-      runtime's shadows off most of the video's frames: in the walk's 57 s
-      of 1080p video the runtime copied 74.0 million texels into shadow
-      images with every surface cached and 1.6 million in place first
-      (shadow copies 2230 to 977), the decoder's NV12 frames taking device
-      caches through the ask, whose textures are images over the caches'
-      own memory. A host whose GPU has memory of its own keeps caching
-      every surface until a cache can follow measured use (below).
-    - **Proposed, not built: in place first, caches by measured use.** In
-      place first (above) keeps a surface in place for its whole life, so
-      the GPU reads every layer it composites across its link at each
-      present. The proposal keeps every surface in place first and gives
-      one a device cache only once the guest's own use shows it re-read
-      unchanged, from guest behaviour alone, never from a table of hosts or
-      drivers:
-      - *Counting, on the host.* For each block in place, the decoder counts
-        the command buffers that read the surface (a texture over it
-        sampled or read, a blit from it, a render pass that loads it) since
-        its last write. A write is a command that writes it (a render
-        pass's store, a shader's write, a blit into it), or a CPU write by
-        the guest. The host sees a CPU write as the surface's CPU generation
-        moving in the block's header (`surface_cache::cpu_generation`), the
-        count the kext moves at each read-write lock in its op 2. IOSurface
-        calls op 2 only for a surface with a device cache, and a block the
-        kext names in place, not cached (on a host that offers no
-        `SURFACE_CACHE`), has none, so the proposal gives each block in place a
-        device cache that copies nothing, for op 2's count alone. Whether
-        such a cache changes IOSurface's lock path in any other way is to
-        be checked (`RgfxIOSurfaceKPI.hpp`). A block read by N command
-        buffers with no write between them is promoted. N is measured, not
-        guessed: from the walks' counts of reads between writes per
-        surface, the least N at which the copy a promotion costs (the
-        surface's bytes across the link once, and back once at the next CPU
-        lock where the GPU wrote it) is below the reads it saves.
-      - *The step.* The host posts the kext a notice naming the block. The
-        kext names the block again, cached (`SURFACE_PAGES` with
-        `RGFX_SURFACE_PAGES_CACHED`, the naming a block takes today only
-        before any process holds it), once no submitted command buffer
-        holds it, and makes the surface's IOSurface device cache with it.
-        The host fills the cache from the pages and moves every buffer and
-        texture over the block onto it. From then on the block is a cached
-        block as any other: its command buffers name it in `SURFACE_USE`,
-        and its locks download as a cached block's do. A surface written by
-        the guest's CPU, or written between its reads, never leaves its
-        pages. Whether IOSurface takes a device cache for a surface that is
-        already in use is the first thing to check (`RgfxIOSurfaceKPI.hpp`).
-      - *The reverse.* A CPU write ends a promotion. IOSurface calls the
-        kext's op 2 at every read-write lock of a surface with a device
-        cache. There the kext asks `SURFACE_DOWNLOAD` where the GPU wrote
-        the surface since the pages last took the cache, as it does today,
-        and then names the block in place again. The host moves the block's
-        buffers and textures back over the pages, which by then hold every
-        GPU write, and lets the cache go once the command buffers that use
-        it finish. The CPU then writes the pages, and the block's count
-        starts over. A read-only lock leaves the promotion as it is.
-      - *The contract.* Every value that reached the guest stays: object
-        ids, GPU addresses, resource ids, and every texture's contents and
-        layout. CPU locks wait as they do now. The notice is a new event
-        behind a new `FEATURES` bit: a host whose GPU has memory of its own
-        offers in place first only with it, and a kext without it keeps
-        every surface cached, as now. Where the host can't promote (no room
-        in the GPU's memory, a texture the GPU can't place there) the block
-        stays in place: the fallback is at the refusal, on every driver.
-      - *What it needs.* The host can't move live objects today: each
-        `BUFFER_OVER_SURFACE_PAGES` buffer is made over either the view or
-        the cache when it is created (`decode::surface_pages`), and
-        metal2vulkan's runtime rebinds a no-copy buffer only to other host
-        pages (`Buffer::detach_backing`, `rebind_bytes_no_copy`, both
-        since deleted). It needs
-        the runtime to move a no-copy buffer, and the textures over it,
-        into device memory at the same GPU address and back (asked of
-        metal2vulkan 2026-11-13), then the event, the kext's naming, the
-        host's counting, and the offer of in place first from
-        `steelbrain/routeb`.
-    - **Measured, 2026-11-13: what crosses a GPU's link at each present
-      with every surface cached.** On development at 459e76e6a, the walk
-      above, the link of a GPU whose compositor runs on another GPU
-      carries the window's presents, and little else:
-      - RTX 3090 on PCIe 3.0 x4, its host's one screen (3840 x 2160, scale
-        2.1) on a Radeon 780M, which KWin composites on: the window's
-        swapchain (3648 x 2039) handed KWin four LINEAR XRGB8888 buffers
-        of 29.75 MB, and each of its 4010 presents moved one across the
-        link, 0.93 to each of the guest's 4324. nvidia-smi counted 34.8 MB
-        from the GPU a window present and 2.3 MB to it a guest present,
-        and the GPU was busy 20.2 ms a present (Mission Control: 43 window
-        presents a second, the GPU 96% busy, in P2).
-      - RTX 5080 Laptop GPU, which drives its panel: the window's buffers
-        are the GPU's own tiled images, and nothing crosses: 5985 window
-        presents to 5984 of the guest's, 0.8 MB from the GPU and 1.4 MB
-        to it a present, the GPU busy 2.8 ms a present.
-      - On the host of the RX 7900 XTX and the RTX 2080 the screen is the
-        XTX's: the XTX's presents cross nothing, and the 2080's cross its
-        Thunderbolt link (28.4 MB from the GPU a present, the base runs
-        above).
-      - The link is the limit, not the GPU's engines. The 3090's carries
-        1.83 GB/s from the GPU to the host: a 3648 x 2060 image (30.1 MB)
-        copied into host memory takes 16.4 ms from its graphics family,
-        its compute family and its family of transfers alone alike, and
-        a bare swapchain of that size presenting a cleared image to the
-        780M's compositor reaches 61 presents a second, 1.84 GB/s. Only
-        the graphics family presents to the window's surface. Smaller
-        copies keep the rate: 16 regions of 256 x 256 (4.2 MB) in 2.4 ms,
-        64 of 64 x 64 (1.05 MB) in 0.63 to 0.69 ms.
-      - The compositor's GPU does its part fast: the 780M copies a 30.1 MB
-        image from host memory in 1.25 to 1.44 ms, and presents a cleared
-        image of the window's size 4656 times a second.
-    - **The window shown by the compositor's GPU**, built on the platform
-      before rt and deleted with it: rt makes one device for everything,
-      and the window presents from it, each image crossing to the
-      compositor's GPU through the window system (reims-vgpu's
-      `graphics/rt_window.rs`, "The compositor's GPU"). Where the
-      compositor ran on another GPU, the window's swapchain was made on
-      that GPU, whose buffers are its own, and only what changed of each
-      frame crossed the runtime's GPU's link. Two routes were weighed.
-      Route 2 was measured and rejected (below); route 1 was built:
-      - *Which device, either route.* The GPU the compositor composites on
-        is the main device of the window's surface's dma-buf feedback
-        (`zwp_linux_dmabuf_feedback_v1`), matched to a physical device by
-        its DRM nodes (`VK_EXT_physical_device_drm`). Where it is the
-        runtime's own GPU, the window stays as it is. Otherwise the window
-        makes a second `VkDevice` there (one graphics queue,
-        `VK_KHR_swapchain`, `VK_EXT_external_memory_host`), apart from the
-        runtime's, and its swapchain over the window's surface.
-      - *Route 1, built and since deleted: a mirror of the changed tiles*
-        (reims-vgpu's `graphics::mirror`). The window's mirror is a frame-sized buffer
-        of host memory of its own. The runtime's device and the window's
-        device each make a buffer over it. At each draw of a presented
-        surface on the compositor's GPU:
-        - The runtime's GPU copies the presented texture into a buffer of
-          its own memory, as rows of the mirror's pitch.
-        - It compares that copy with the frame it sent last, in 64 x 64
-          tiles (`displayMirrorTile`, a kernel of the display's shaders,
-          since deleted). It copies each tile that differs into the mirror,
-          and a tile that changed nothing crosses no link. The copy then
-          stands for the frame sent. A mirror made again (its first sync,
-          a frame of another format or size) sends every tile.
-        - The compositor's GPU draws from a linear texture over its import
-          of the mirror, through the draw the runtime's device would make:
-          the same bytes, so the same pixels.
-        - The compositor's GPU waits for the sync. The sync's command
-          buffer exports its completion as a sync file (metal2vulkan's
-          `add_completion_sync_file`, since deleted), which the draw that
-          reads the mirror imports and waits for before its work, so the window's
-          thread waits for no GPU work of the sync's. The next sync waits
-          on the host for that draw and for the sync before it. Where the
-          runtime exports no sync file (MoltenVK), the sync finished
-          before the export looked, or the compositor's device imports
-          none, the window's thread waits for the sync before it encodes
-          the draw.
-        - A present drawn this way is answered, and its surface's block let
-          go of, once the sync has copied the surface: the draw reads only
-          the mirror, which the next sync writes only after the draw has
-          finished. On a Radeon 780M, with the compositor on an RTX 3090
-          beside it, the draws there ran 16.5 ms on the GPU on average and up to
-          228 ms, the syncs 3.35 ms (a traced boot, 2026-11-15).
-        - It touches the window's path alone: no guest, kext or placement
-          change. Its fallback, at each refusal on every driver, is the
-          window's present from the runtime's GPU, as before: no feedback,
-          the runtime's own GPU, no second device or swapchain, a surface
-          the mirror does not carry (not 4 or 8 bytes a pixel), or a
-          mirror, sync, import or texture refused.
-        - *The compositor of the 780M and 3090 host.* Since 2026-11-15 its
-          KWin composites on its RTX 3090 (DRM 226:129, `renderD129`,
-          0000:67:00.0), not on its Radeon 780M as in the measurements of
-          2026-11-13 and 11-14 below.
-        - *Measured 2026-11-13: route 1 against today.* The walk above on
-          an RTX 3090, whose compositor composites on its Radeon 780M,
-          with every GPU's driver listed to QEMU and the 3090 picked: route
-          1 (`steelbrain/x4route`) against development at fe56cae17, on the
-          same runtime, both mostly in P2. For each guest present: the
-          megabytes the 3090's link carried from and to the GPU
-          (nvidia-smi), the window's presents, the 3090's busy time, and
-          the time from a present's take to its show (median / 99th
-          percentile):
+    - **Why every surface is cached on a GPU of its own memory** (measured
+      2026-11-13, one walk of the desktop's apps, Safari and Maps per GPU,
+      with the device caches and with every surface in place first). In
+      place, the GPU reads the layers it composites from guest RAM at each
+      present, changed or not: 100 to 560 MB a present over an NVIDIA GPU's
+      link, where the caches' walk carried 1 to 44 MB. What that costs is
+      the link's rate:
+      - RTX 5080 laptop, PCIe 5.0 x16: 6% fewer presents, and 7.8 ms of GPU
+        time a present for 2.6;
+      - RX 7900 XTX, PCIe 4.0 x16: level;
+      - RTX 3090, PCIe 3.0 x4: 74% fewer presents, 109 ms of GPU time a
+        present for 19.9.
 
-          | step | build | link MB, from / to the GPU | window presents | busy ms | take to show, ms |
-          |---|---|---|---|---|---|
-          | Mission Control | today | 28.3 / 2.2 | 0.92 | 20.1 | 2.2 / 55.5 |
-          | | route 1 | 1.2 / 2.7 | 1.00 | 6.7 | 14.4 / 45.7 |
-          | autoscroll | today | 28.7 / 0.3 | 0.88 | 17.0 | 5.1 / 15.0 |
-          | | route 1 | 9.9 / 0.6 | 1.00 | 8.9 | 3.3 / 7.1 |
-          | GL 3D | today | 23.8 / 0.4 | 0.84 | 17.0 | 5.7 / 8.4 |
-          | | route 1 | 16.6 / 0.3 | 1.00 | 12.9 | 3.6 / 4.3 |
-          | the walk | today | 31.2 / 2.0 | 0.93 | 21.0 | |
-          | | route 1 | 6.1 / 2.5 | 1.00 | 9.5 | |
-
-          - The guest's presents a second held: 47.8 and 57.7 in Mission
-            Control, 45.7 and 45.0 in the autoscroll, 40.9 and 40.5 in GL
-            3D. The pages' own rates were 60, 59.8 and 60 both times.
-          - The window presents every guest present.
-          - Ordered on the CPU, as route 1 was first built, each sync
-            cost the render thread a wait for the 3090's copy of the
-            changed tiles over its link: 1.6 ms a present in Mission
-            Control (1.0 MB of tiles at most), 7.3 ms in the autoscroll
-            (11.8 MB) and 10.8 ms in GL 3D (18.5 MB). The guest does not
-            wait for it.
-          - Mission Control's median from take to show rose from 2.2 to
-            14.4 ms, while its mean fell from 18.2 to 10.0 ms. Its presents
-            fall in two groups: those whose writers had finished by their
-            take, shown within 4 ms (55% of them, then 46%), and those whose
-            writers still ran, shown at a median of 39.1 ms, then 15.2 ms.
-            Route 1 makes the second group faster and, at 57.7 presents a
-            second against 47.8, larger, so the median moves from the first
-            group into the second. From take to answer, the mean fell from
-            29.1 to 23.3 ms (1.94 to 1.61 refreshes). The XTX, whose
-            compositor composites on the runtime's own GPU, shows the same
-            two groups: 37% within 4 ms, the rest at a median of 12.0 ms.
-          - The runtime's memory log shows the mirror's host pages
-            imported by their pointer on both devices.
-        - *Measured 2026-11-13: the sync waited for on the compositor's
-          GPU.* The same walk on metal2vulkan's pin 83, with each sync
-          waited for by the render thread (development at 36b382f9e) and
-          by the compositor's GPU (`steelbrain/x4route`), each after a walk
-          that filled the caches the pin left cold: an RTX 3090, whose
-          compositor composites on the Radeon 780M beside it, and another
-          host's Radeon 780M, whose compositor composites on its RX 7900 XTX.
-          The render thread's wait for the syncs:
-
-          | runtime's GPU | sync waited for by | syncs | on the compositor's GPU | render thread's wait a sync |
-          |---|---|---|---|---|
-          | 3090 | the render thread | 6447 | 0 | 4.63 ms |
-          | | the compositor's GPU | 6416 | 6416 | 0.45 ms |
-          | 780M | the render thread | 6709 | 0 | 4.25 ms |
-          | | the compositor's GPU | 6746 | 6746 | 0.99 ms |
-
-          - On the 3090, by step: Mission Control 1.61 ms a sync, then
-            0.38 ms; the autoscroll 7.27, then 0.37 ms; GL 3D 10.79, then
-            0.34 ms.
-          - The runtime exported a sync file for each sync, none of them
-            after host copies (its work counts then, `sync_files_exported`
-            and `sync_files_after_host_copies`), and neither compositor's
-            device refused one.
-          - The guest's presents a second, the 3090's link and busy time,
-            and the times from take to show stayed as they were. On the
-            3090: 57.7 and 57.6 presents a second in Mission Control, 44.9
-            and 45.2 in the autoscroll, 40.3 and 40.6 in GL 3D. On the
-            780M: 59.7 and 59.1, 45.8 and 45.5, 37.3 and 36.6.
-          - Mission Control's take to show on the 3090, median / 99th
-            percentile: 14.7 / 59.1 ms in the walk that filled the caches,
-            14.2 / 48.6 ms with the render thread's wait, 14.1 / 52.4 ms
-            with the GPU's. Its two groups stayed as they were: 46% of the
-            presents within 4 ms, the rest at a median of 15.6, 15.1 and
-            15.1 ms. The render thread's wait did not hold the shows, and
-            the median above is where the two groups split.
-          - What the render thread still spends on a sync is its encoding,
-            commit and export, and its wait for the last draw and the sync
-            before it.
-        - *Measured 2026-11-14: route 1 under a GPU-bound guest.* The walk's
-          applesample step (a GPU-bound guest app, 125 s) on an RTX 3090
-          on PCIe 3.0 x4, whose compositor composites on its Radeon
-          780M, the guest at 3648 x 2038, metal2vulkan's pin 92, at
-          d2e5a7d46 (`steelbrain/gpupick`): with NVIDIA's driver alone
-          listed to QEMU or every GPU's, and with no window or a Wayland
-          one. The 3090 was in P2 throughout every arm:
-
-          | drivers listed | window | frames | frame, median ms | guest's GPU time a frame, median ms | link MB/s from the GPU |
-          |---|---|---|---|---|---|
-          | NVIDIA's alone | none | 1631 | 33.5 | 37.8 | 300 |
-          | every GPU's | none | 1627 | 38.3 | 38.2 | 307 |
-          | NVIDIA's alone | presents from the 3090 | 1149 | 50.1 | 53.2 | 798 |
-          | every GPU's | route 1 | 1025 | 83.2 | 68.1 | 643 |
-
-          - Listing every driver cost the guest no frames. A window
-            presenting from the 3090 cost it 30% of them, about the 20.2 ms
-            the 3090 is busy at each of its 15.0 window presents a second
-            (measured 2026-11-13, above). Route 1 cost another 11%: 1025
-            frames against 1149.
-          - Route 1 made 13.5 syncs a second, each sending 1651 of the
-            frame's 1824 tiles (27.1 MB), every one waited for on the 780M.
-            The render thread waited 71.4 ms a sync, for the sync before it.
-          - The tile kernel writes the changed tiles into host memory
-            itself. Those writes hold the engine every queue of the 3090's
-            graphics family runs on for as long as they take to cross the
-            link, at least 14.8 ms for 27.1 MB at 1.83 GB/s. No other queue
-            of that family runs meanwhile: in metal2vulkan's measure, a
-            readback on another queue of the family waited 1.88 s behind a
-            2 s kernel, and one on the copy engine took 7.8 to 13.5 ms beside
-            it (its `src/device/staging.rs`). Each sync also waits behind
-            the guest's command buffers.
-          - The arms without a window had none at all: with
-            `WAYLAND_DISPLAY` left out and no `XAUTHORITY`, Xwayland
-            refused SDL's connection.
-        - *Built: the copies on a copy engine.* Where the platform gives a
-          queue whose copies run on a copy engine of the runtime's GPU
-          (`GpuDevice::new_command_queue_for_copies`, since deleted):
-          - The sync's command buffer copies the presented texture into
-            the runtime's buffer and compares it with the frame sent last,
-            as above, but only lists the tiles that differ
-            (`displayMirrorTileList`, since deleted). It writes nothing into
-            host memory.
-          - The render thread commits it at once, then waits for it, for
-            the last draw that read the mirror and for the last copy into
-            it. Then it copies the listed tiles into the mirror on the copy
-            engine: a run of tiles side by side is one copy in each of its
-            pixel rows, a run of whole rows of tiles one copy.
-          - The draw waits for that copy as it waited for the sync. No tile
-            changed means no copy, and the draw waits for nothing.
-          - The bytes that cross the link are the changed tiles' bytes, as
-            before. The compositor's GPU still waits for the compare, which
-            runs on the engine the guest's work runs on.
-          - Where the platform gives no such queue, each sync is the one
-            command buffer above. That is the case on the Vulkan platform
-            until metal2vulkan's runtime gives a program a queue on a copy
-            engine (asked 2026-11-14). It is also the case where the
-            runtime refuses the list's kernel.
-      - *Route 2: the presented surfaces in place.* The surfaces the
-        display pipe presents lie in place in guest RAM (route B's
-        placement for them alone; every other surface keeps its device
-        cache), and the compositor's GPU imports their pages and copies
-        from them into its image. Nothing computes damage: the runtime's
-        GPU writes into guest RAM what the guest's composite draws,
-        through the runtime's shadow of the surface, whose copies in and
-        back cover only the rectangle a pass loads and writes inside its
-        draws' scissors (metal2vulkan's `shadow.rs` at 522a8245e2, read
-        from its code). The link carries the composite's passes over the
-        surface, its loads as well as its writes, and each of the
-        compositor's two or three surfaces catches up on the frames it was
-        not drawn in. It is in place: the runtime's GPU writes the guest's
-        pages, and the compositor's GPU reads them.
-        - It touches placement and the window: the kext names the
-          presented surfaces' blocks in place on a host whose GPU has
-          memory of its own (route B's offer, for those blocks alone), and
-          the window's second device imports the pages of the surface each
-          present shows. The window part is route 1's but the copy.
-        - Its fallback: a presented surface whose pages the compositor's
-          GPU cannot import, or no second device, keeps today's device
-          cache and the window's present from the runtime's GPU, at the
-          refusal, on every driver.
-      - *Route 2, measured 2026-11-13: rejected.* A prototype placed the
-        presented surfaces alone in place. The kext named WindowServer's
-        single-plane surfaces of the scanout's shape in place, not route B
-        wholesale. The window stayed as today. The build was
-        `steelbrain/x4route-proto` on development at 9cb5693ab. It ran
-        the walk above on the RTX 3090, against the same walk on
-        development at 459e76e6a, both mostly in P2. Megabytes a guest
-        present (route 2's are the prototype's, less today's 34.8 MB
-        window copy):
-
-        | step | today, from / to the GPU | route 2, from + to the GPU | what changed (below) |
-        |---|---|---|---|
-        | Finder | 48.3 / 4.4 | 54.8 + 304.6 | 2.7 |
-        | Apps | 34.5 / 5.0 | 99.6 + 257.1 | 0.65 |
-        | Mission Control | 30.2 / 2.0 | 28.6 + 63.6 | 1.6 |
-        | Safari's scroll | 41.6 / 4.9 | 132.7 + 107.5 | 6.1 |
-        | autoscroll | 26.2 / 0.3 | 91.9 + 93.3 | 12.1 |
-        | the WebGL page | 34.6 / 0.1 | 9.4 + 37.4 | 0.3 |
-        | GL 3D | 23.9 / 0.4 | 93.2 + 66.0 | 18.2 |
-        | video | 31.0 / 0.8 | 122.3 + 44.3 | 6.2 |
-        | Maps | 31.1 / 11.3 | 77.0 + 203.6 | 1.6 |
-        | the walk | 30.8 / 2.2 | 90.5 + 78.8 | 6.27 |
-
-        - About 169 MB crossed the link a present, five times today's
-          copy, and the guest slowed to match. Its presents over the walk
-          fell from 4324 to 1735, and the GPU's busy time went from 20.2 to
-          80.0 ms a present.
-        - Rates fell in Mission Control from 47 to 20 presents a second,
-          in the autoscroll from 45 to 9, and in GL 3D from 41 to 7.
-        - The median from a present's take to its show went from 23 to
-          147 ms in Finder, and from 5.6 to 182 ms in GL 3D.
-        - The runtime's shadow counts barely moved: the texels it copied
-          into shadows from host pages stayed under 1.3 MB a present. The
-          bytes are the composite's own passes. The runtime's GPU renders
-          and blends WindowServer's frame straight into guest RAM over the
-          link, its loads as well as its writes, several passes a frame:
-          an in-place display surface puts the whole composite on the
-          link, not one write of the frame.
-        - So the presented surfaces keep their device caches, as every
-          surface does on a GPU with memory of its own (route B's
-          decision holds for them too).
-        - Route 1's bytes are the change measured below.
-      - *What the guest's frames change.* The same walk on the RX 7900 XTX,
-        with a measuring build (`steelbrain/x4link-damage` at 32bfa734c,
-        not landed: a thread that reads what the display shows as
-        `read_display` does, about once a present, 8 ms a read, and
-        compares each read with the one before in 64 x 64 tiles): 6.27 MB
-        of the 29.7 MB frame changed a present on average, 136 MB/s over
-        the walk, where the 3090's link carried 599 MB/s. By step: the
-        GL 3D page 18.2 MB a present, the autoscroll 12.1, the video 6.2,
-        Safari's scroll 6.1, Finder 2.7, Maps 1.6, Mission Control 1.6,
-        Apps 0.65, the WebGL page 0.3. Presents that come closer together
-        than a read are compared as one, so where presents come fast the
-        figure a present is low. At the 3090's rate that change is 3.5 ms
-        of its link a present on average, where the window's copy takes
-        16.4 ms now (the GL 3D page 10 ms, Mission Control 0.9 ms).
-      - *The contract, either route.* Nothing the guest sees changes:
-        presents are taken, shown and answered as now, and the window
-        shows the same pixels.
+      The presented surfaces alone in place cost as much on the 3090:
+      WindowServer blends its frame in several passes, loads as well as
+      writes, so about 169 MB crossed a present, and the walk's presents
+      fell from 4324 to 1735.
+    - **What a window costs on another GPU than the compositor's.** Each
+      image presented crosses the link once (`graphics/rt_window.rs`, "The
+      compositor's GPU"): 29.75 MB for a 3648 x 2039 window, 16.4 ms of a
+      PCIe 3.0 x4 link, from any of the 3090's queue families alike. On the
+      GPU that drives the screen nothing crosses.
 
 15. **The stage 3 stack is IOGPUFamily.** x86-64 macOS 26 carries IOGPUFamily
     and IOGPU.framework, and the x86-64 port runs Metal compositing on them:
@@ -2254,16 +1834,6 @@ It was built in stages, which the sections are named after:
       a device cache of it is filled from its pages at its next use, after
       the host's picture is there. Nothing uses the surface on the GPU while
       VideoToolbox holds it lent.
-
-## What metal2vulkan adds in stage 3
-
-- No-copy Managed heaps over our host blocks, whose VRAM copy syncs at
-  `didModifyRange:` and `synchronizeResource:`, as a no-copy Managed buffer's
-  does on a GPU of its own memory since metal2vulkan's runtime 2050.
-- Two-copy Managed textures, whose host copy is one of our blocks.
-- Per-context address and texture-ID tables. Today one device has one
-  address space and one texture table of up to 2^16 entries.
-- A completion hook on its waiter thread, saving a thread hop.
 
 ## Stage 2 wire protocol
 
@@ -8630,7 +8200,7 @@ commit. Each outcome the new design allows is one of those two:
   doorbell is a wake, and two posts that both find the consumer asleep ring
   twice, as they did under the lock.
 
-## Stage 3 guest stack (from the prior-art study)
+## Stage 3 guest stack
 
 How a Metal bundle plugs into macOS, in Apple's own terms (notes:
 `stage3-apple-metal-iface.md`):
@@ -8639,9 +8209,9 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   does not scan that directory; it loads the bundle from two properties on the
   accelerator service's registry entry — `MetalPluginName` (the path) and
   `MetalPluginClassName` (the Obj-C class Metal instantiates as the
-  `MTLDevice`) — under `IOMatchCategory IOAccelerator`. So stage 3 needs a
-  guest **accelerator kext** that matches our PCI device and publishes those
-  two keys; the bundle ships beside it.
+  `MTLDevice`) — under `IOMatchCategory IOAccelerator`. Our
+  **accelerator kext** matches our PCI device and publishes those two keys;
+  the bundle ships beside it.
 - **Trusted-bundle gate (with SIP on).** Before it loads a GPU bundle from
   `/Library/GPUBundles`, Metal asks the system whether that path is trusted,
   and the answer is yes only for a path carrying the particular SIP "rootless"
@@ -8869,18 +8439,6 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   own through `newLibraryWithData:`, so the kernel's pipeline is made on the
   host like any other (measured: macOS 27, and 26.6.1 in the guest;
   `tools/ci_probe.m` renders through it).
-- **Kernel family — the fork.** The prior art builds its accelerator on the
-  older `IOAcceleratorFamily2`, but our guest already runs the **ported
-  IOGPUFamily stack**, and IOAccel2 cannot start in a kernel where IOGPU runs.
-  So our accelerator aligns with **IOGPU** (owner's correction, 2026-10-30),
-  and the IOAccel2 user-client selectors do not transfer; our accelerator
-  exposes the alloc/map + submit + completion-stamp + IOSurface-sharing
-  boundary over our own protocol, not Apple's IOGPU user client.
-- **Compositor/present.** WindowServer composites into IOSurfaces and presents
-  through a display pipe. Our ported IOGPU stack already runs Metal compositing
-  through its IOSurface display pipe (type-4 adapter), and we already have the
-  framebuffer/display kext; stage 3's display work is making the accelerator and
-  the framebuffer agree on the IOSurface scanout (flip, else copy).
 - **Load policy.** Loading our unsigned bundle into WindowServer, the Metal
   compiler helpers and sandboxed apps is done with SIP and library validation
   left on, by the install kext's two gates above — the rootless storage-class
@@ -8888,7 +8446,7 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   library-validation and signature MAC checks. It is a concern of our kext, not
   a boot-args relaxation.
 
-## Stage 3 accelerator kext (scaffold)
+## Stage 3 accelerator kext
 
 `RgfxAccelerator` (`guest/kext/src/RgfxAccelerator.{hpp,cpp}`) is a second
 IOService in the one kext, on the same PCI device as the Stage-2 framebuffer:
@@ -9340,24 +8898,3 @@ the names and vtable order the KDK's x86_64 binary exports. The control
 answers attributes 1 (its description), 3 (what it makes), 0x301 (the
 wrangler's GPU index), 0x921 and 0x980 (which IOPresentment reads before it
 builds a pipe), and refuses the rest.
-
-## Open
-
-- **Stage 3 bundle placement — RESOLVED:** the bundle sits in
-  `/Library/GPUBundles` and our accelerator's registry entry carries
-  `MetalPluginName`/`MetalPluginClassName`. The library-validation boot state
-  is settled: the install kext gives the bundle the rootless storage class so
-  Metal trusts its path, and answers the library-validation, mmap and signature
-  MAC checks for it by its code-directory hash, so WindowServer composites on
-  our Metal device and Safari WebGL renders with SIP fully on and no boot-arg
-  for the gate ("Trusted-bundle gate", above; measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1). Open:
-  the exact IOGPU accelerator user-client ABI our kext exposes, settled by a
-  guest experiment.
-- **IOSurface details:** whether the device-cache sync runs on every CPU
-  access path and on unlock (window buffers wrapped no-copy are written
-  without a lock); whether IOGPU accepts a device cache that holds a host
-  handle and no guest pages; and which surfaces the guest CPU touches
-  (probe on the Apple lane: KVM's dirty bits per mapped surface).
-- **The PCI vendor:device ID** the device ships with (owner call).
-- **Owner calls**, each with a recommendation once the evidence is in:
-  - whether host device addresses are ever exposed.
