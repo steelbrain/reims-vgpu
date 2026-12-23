@@ -583,9 +583,8 @@ fn judge(profile: Profile, frames: &[Frame], outputs: &[Output]) -> (Vec<usize>,
 ///
 /// The samples' bytes and sizes are not held to, as VideoToolbox promises no two sessions the same
 /// samples. An M3 Max with nothing else encoding gives them again but for one byte of the first
-/// (m3-max-85262); beside another test's session, a second HEVC session of the same frames gave
-/// other sizes late in the stream, at 8 bits and at 10, and the 10-bit pictures were right
-/// (m3-max-112989).
+/// (m3-max-85262); beside another session the same frames come out at other sizes, in H.264 and in
+/// HEVC, with every picture as right as alone (m3-max-113075).
 #[test]
 #[ignore = "needs VideoToolbox's hardware encoder and decoder: run on a Mac host"]
 fn a_round_trip_decodes_back_to_the_frames_encoded() {
