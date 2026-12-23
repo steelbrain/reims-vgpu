@@ -25,6 +25,7 @@ pub mod figures;
 pub mod guest;
 pub mod mgmt;
 pub mod monitor;
+pub mod mouse;
 pub mod peers;
 pub mod product;
 

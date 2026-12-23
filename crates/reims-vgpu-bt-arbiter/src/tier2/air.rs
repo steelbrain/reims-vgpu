@@ -41,6 +41,12 @@ impl Token {
         [a, b, c, d, e, f | 0xc0]
     }
 
+    /// The guest's mouse's LE address: another static random one.
+    pub fn mouse(self) -> [u8; 6] {
+        let [a, b, c, d, _, _, g, h] = self.0;
+        [h, g, d, c, b, a | 0xc0]
+    }
+
     /// Write Extended Inquiry Response's parameters, the token as manufacturer data of the
     /// company number kept for tests (0xFFFF).
     pub fn eir(self) -> Vec<u8> {
@@ -251,6 +257,9 @@ mod tests {
     fn an_inquiry_finds_this_runs_device_alone() {
         let ours = Token::parse(TOKEN).unwrap();
         let other = Token::parse("0123456789abcdee").unwrap();
+        let (host, mouse) = (ours.address(), ours.mouse());
+        assert_ne!(host, mouse);
+        assert_eq!((host[5] & 0xc0, mouse[5] & 0xc0), (0xc0, 0xc0));
         let result = |eir: &[u8]| {
             let mut params = vec![1, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0, 0, 0x34, 0x12, 0xc0];
             params.extend_from_slice(eir);

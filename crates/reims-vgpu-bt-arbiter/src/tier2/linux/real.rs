@@ -7,6 +7,10 @@
 //!   pairs with it, and links to it again by the key; then the arbiter is told to stop, and each
 //!   device hears its link end.
 //! - `peer --token HEX`: those two devices, on another machine's adapter ([`super::peer`]).
+//! - `serve --arbiter PATH --dir DIR --token HEX --user UID`: the arbiter as the service a virtual
+//!   machine of the user's starts, the host keeping its LE device ([`super::serve`]).
+//! - `mouse --token HEX`: that device and the LE mouse the virtual machine pairs, on another
+//!   machine's adapter ([`super::mouse`]).
 //!
 //! The process that is started holds the adapter's state and nothing else: it reads the state,
 //! runs the role in a process of its own, and once that has ended puts the state back and reads it
@@ -31,7 +35,7 @@ use std::time::Duration;
 
 use super::control::{ANSWER_MS, Control};
 use super::stream::Stream;
-use super::{peer, sys};
+use super::{mouse, peer, serve, sys};
 use crate::ends;
 use crate::hci::{self, Event as Hci, u8_at};
 use crate::tier2::air::{self, Found, Key, Token};
@@ -42,9 +46,9 @@ use crate::tier2::peers;
 
 /// How the command line goes.
 const USAGE: &str = "usage: reims-vgpu-bt-tier2 real --seconds N [--unblock] \
-     take|share|peer [--arbiter PATH --dir DIR] [--token HEX]";
+     take|share|peer|serve|mouse [--arbiter PATH --dir DIR] [--token HEX] [--user UID]";
 /// A second, in nanoseconds.
-const SECOND: u64 = 1_000_000_000;
+pub(super) const SECOND: u64 = 1_000_000_000;
 /// How long the host's device is looked for: the other machine's job may start later, in
 /// nanoseconds.
 const PEER_NS: u64 = 300 * SECOND;
@@ -65,13 +69,15 @@ fn ms(a: u64, b: u64) -> u64 {
 
 /// What the command line gives.
 #[derive(Clone, Debug, Default)]
-struct Args {
+pub(super) struct Args {
     role: String,
     seconds: u64,
     unblock: bool,
-    arbiter: PathBuf,
-    dir: PathBuf,
-    token: Option<Token>,
+    pub(super) arbiter: PathBuf,
+    pub(super) dir: PathBuf,
+    pub(super) token: Option<Token>,
+    /// The user whose virtual machine is served.
+    pub(super) user: Option<u32>,
     /// The adapter: the role's process alone is given it.
     index: Option<u16>,
     /// Whether the host's Bluetooth service runs, as the role's process is told.
@@ -89,9 +95,10 @@ fn read_args(given: &[String]) -> Option<Args> {
             "--arbiter" => args.arbiter = PathBuf::from(given.next()?),
             "--dir" => args.dir = PathBuf::from(given.next()?),
             "--token" => args.token = Some(Token::parse(given.next()?)?),
+            "--user" => args.user = Some(given.next()?.parse().ok()?),
             "--index" => args.index = Some(given.next()?.parse().ok()?),
             "--service" => args.service = true,
-            role @ ("take" | "share" | "peer") => args.role = role.to_owned(),
+            role @ ("take" | "share" | "peer" | "serve" | "mouse") => args.role = role.to_owned(),
             _ => return None,
         }
     }
@@ -99,7 +106,8 @@ fn read_args(given: &[String]) -> Option<Args> {
     let whole = match args.role.as_str() {
         "take" => files,
         "share" => files && args.token.is_some(),
-        "peer" => args.token.is_some(),
+        "serve" => files && args.token.is_some() && args.user.is_some(),
+        "peer" | "mouse" => args.token.is_some(),
         _ => false,
     };
     (whole && (args.seconds > 0 || args.index.is_some())).then_some(args)
@@ -117,10 +125,14 @@ pub fn main(given: &[String]) -> ExitCode {
             let ran = match args.role.as_str() {
                 "take" => take(&args, index),
                 "share" => share(&args, index),
-                _ => args
+                "serve" => serve::run(&args, index),
+                role => args
                     .token
                     .ok_or_else(|| "no token".to_owned())
-                    .and_then(|t| peer::run(index, t)),
+                    .and_then(|t| match role {
+                        "mouse" => mouse::run(index, t),
+                        _ => peer::run(index, t),
+                    }),
             };
             let word = if ran.is_ok() { "PASS" } else { "FAIL" };
             say(format!(
@@ -199,7 +211,7 @@ fn state(index: u16) -> Result<State, String> {
 }
 
 /// Controller `index`'s information.
-fn read_info(control: &mut Control, index: u16) -> Result<Info, String> {
+pub(super) fn read_info(control: &mut Control, index: u16) -> Result<Info, String> {
     let returns = control.call(Op::ReadInfo, index, &[], ANSWER_MS)?;
     mgmt::info(&returns).ok_or_else(|| format!("hci{index}: its information is short"))
 }
@@ -224,10 +236,18 @@ fn hold(args: &Args, given: &[String]) -> bool {
         say(format!("NOT RUN {}: {why}", args.role));
         return false;
     }
+    if args.role == "serve" {
+        let there = serve::there();
+        if !there.is_empty() {
+            say(format!("NOT RUN serve: there already: {there:?}"));
+            return false;
+        }
+    }
     if before.blocked[0] {
         say(format!("unblocking hci{index}: {:?}", block(index, false)));
     }
     let passed = run_role(args, given, index, before.service, start);
+    let cleared = args.role != "serve" || serve::clear();
     // The arbiter's own files: the records of the run's keys, and the socket.
     let _ = fs::remove_dir_all(args.dir.join("state"));
     let _ = fs::remove_file(args.dir.join("guests"));
@@ -240,7 +260,7 @@ fn hold(args: &Args, given: &[String]) -> bool {
     {
         say(format!("KERNEL {line}"));
     }
-    passed && back
+    passed && cleared && back
 }
 
 /// Why the machine is not one to run on, where it is not.
@@ -255,7 +275,7 @@ fn unfit(before: &State, index: u16, args: &Args) -> Option<&'static str> {
         Some("the adapter is switched off by software, and --unblock is not given")
     } else if before.service && args.role != "take" {
         Some("the host's Bluetooth service runs, and would keep what it hears")
-    } else if before.powered && args.role == "peer" {
+    } else if before.powered && matches!(args.role.as_str(), "peer" | "mouse") {
         Some("the adapter is powered")
     } else {
         None
@@ -563,7 +583,7 @@ fn share(args: &Args, r: u16) -> Result<String, String> {
 }
 
 /// A stretch of reports in words.
-fn text(r: &air::Reports) -> String {
+pub(super) fn text(r: &air::Reports) -> String {
     format!(
         "{} reports, {} lost, at most {} ms with none",
         r.came,
@@ -589,7 +609,7 @@ fn link(local: [u8; 6], token: Token) -> Result<(fs::File, u32), String> {
 }
 
 /// The reports that come on `device`, each with when, until the link ends.
-fn listen(mut device: fs::File) -> Result<Receiver<(u64, u32)>, String> {
+pub(super) fn listen(mut device: fs::File) -> Result<Receiver<(u64, u32)>, String> {
     let (tx, rx) = mpsc::channel();
     #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
     std::thread::Builder::new()
