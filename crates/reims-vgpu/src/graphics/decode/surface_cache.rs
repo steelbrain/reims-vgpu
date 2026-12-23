@@ -19593,15 +19593,17 @@ pub(super) mod tests {
         );
         let written: Vec<u8> = (0..4 * page).map(|i| (i * 3 + 1) as u8).collect();
         scatter(&downloads[0], &written);
+        // The copy lands before a view of its pages is asked: a `SURFACE_PAGES` over pages a copy
+        // is still to land in waits for it (`GraphicsDecoder::wait_copies_into`), up to 10 s.
+        assert!(!done.load(Ordering::SeqCst));
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst));
         // The fake's views copy the RAM at their mapping, and take its writes at a sync.
         r.p.fake_vm().sync();
         assert!(
             written == view_bytes(&mut r, BLOCK + 0x8000),
             "what the view holds"
         );
-        assert!(!done.load(Ordering::SeqCst));
-        r.p.world().complete_all(CompleteOn::Caller);
-        assert!(done.load(Ordering::SeqCst));
         let counts = r.dec.caches().counts();
         assert_eq!(
             (counts.fills, counts.downloads, counts.runs_refused),
