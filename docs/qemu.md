@@ -216,6 +216,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | the iotests' `check`, with no `SOCK_DIR` set, makes its socket directory as `/tmp/s-xxxxxxxx` where `/tmp` exists, so a test's socket paths stay within the 107 bytes a UNIX socket's path holds (`tests/qemu-iotests/testenv.py`) | `cdca5bf3` |
 | on macOS each QEMU binary carries an Info.plist (`pc-bios/qemu-Info.plist`) with a bundle identifier, which gives it a cache of compiled Metal shaders of its own ("Mac hosts: Metal's cache of compiled shaders", below), and the texts macOS shows where it asks the user for the local network or for a folder or volume a VM's disk is in. It has none for the microphone, which macOS wants of a program that opens it: `coreaudio` has no input voice. The binary stays a plain executable, signed as before | `06418378`, `6e6ad40e` |
 | each NVMe write error qtest runs on a QEMU of its own (`tests/qtest/nvme-test.c`), as the drive fails one write in its life | `d3882c2b` |
+| `usb-tablet` asks for a read each 2 ms, not each 1 ms, as a 1000 Hz mouse's reports cost a busy guest frames; a press takes over an unread move and goes with the next read, a release stays behind the drag's last move, and no later move joins either, so each change of the buttons comes at its own place (`hw/input/hid.c`, `tests/qtest/usb-hcd-xhci-test.c`) | `6db65fc9`, `0c6af6b5`, `ffa29e5a` |
 
 The branch's other commits are the apple-gfx work `96e1b470` removes, and
 `cfaadbfa09`, an HVF workaround that `478c28ff70` reverts, upstream having
