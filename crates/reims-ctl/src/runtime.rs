@@ -262,11 +262,20 @@ const RESUME_WATCH: Duration = Duration::from_secs(2);
 ///
 /// A suspended VM whose start was cut off as it brought it back stands still in its QEMU, its
 /// state there still. Its guest runs on from that state only once it is out of the next start's
-/// reach ([`crate::suspend::Saved::finish_load`]). One whose suspend was cut off first has what is
-/// left of it ended, and then has the host's USB devices the suspend took out of it back. The VM
-/// is held meanwhile ([`crate::hold`]), so
-/// one whose start still brings it back is refused.
+/// reach ([`crate::suspend::Saved::finish_load`]). Where that start went before QEMU had it all,
+/// that QEMU, which takes a state once, is ended and the VM started again. One whose suspend was
+/// cut off first has what is left of it ended, and then has the host's USB devices the suspend took
+/// out of it back. The VM is held meanwhile ([`crate::hold`]), so one whose start still brings it
+/// back is refused.
 pub fn resume(vm: &Vm) -> Result<String> {
+    resume_by(vm, &|headless| {
+        let extras = StartExtras::default();
+        start(vm, Host::current(), headless, &extras, &mut |_| {}).map(drop)
+    })
+}
+
+/// [`resume`], where `start` starts the VM, headless where told.
+fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
     let name = vm.name();
     if !running(vm) {
         if crate::suspend::saved(vm) {
@@ -277,21 +286,29 @@ pub fn resume(vm: &Vm) -> Result<String> {
     if crate::suspend::under_way(vm) {
         bail!("{name} is being suspended, and turns off by itself once it is saved");
     }
-    let _held = crate::hold::of(vm, "resuming it")?;
+    let held = crate::hold::of(vm, "resuming it")?;
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(10))?;
     if q.execute("query-status", None)?["running"] == true {
         bail!("{name} is not paused: it runs");
     }
     if crate::suspend::saved(vm) {
-        crate::suspend::open(vm)
-            .and_then(|s| s.finish_load(vm, &mut q))
-            .map_err(|e| {
-                anyhow!(
-                    "the start that was bringing {name} back was cut off, and could not be \
-                     finished: {e:#}. Turn it off first, reims-ctl stop {name} --force: its \
-                     suspended state is kept"
-                )
-            })?;
+        let cut = |e: anyhow::Error| {
+            anyhow!(
+                "the start that was bringing {name} back was cut off, and could not be finished: \
+                 {e:#}. Turn it off first, reims-ctl stop {name} --force: its suspended state is \
+                 kept"
+            )
+        };
+        let saved = crate::suspend::open(vm).map_err(cut)?;
+        if saved.finish_load(vm, &mut q).is_err() {
+            drop(q);
+            if let Some(p) = pid(vm) {
+                power_off(vm, p, &mut |_: &str| {}).map_err(cut)?;
+            }
+            // The start holds the VM itself.
+            drop(held);
+            start(saved.headless())?;
+        }
         return Ok(format!("{name}: back where it was when it was suspended"));
     }
     let cut_off = crate::suspend::cut_off(vm);
@@ -6352,6 +6369,40 @@ mod tests {
         );
         assert!(!crate::suspend::saved(&f.vm));
         assert_eq!(*f.status.lock().unwrap(), "running");
+    }
+
+    /// A start killed before QEMU had the whole state leaves a QEMU that can take it no more: a resume
+    /// ends that one and starts the VM again, as it ran, held by nobody, its state still there. What
+    /// that start says where it fails is what the resume says.
+    #[test]
+    fn a_resume_starts_a_vm_again_whose_start_was_killed_midway() {
+        for fails in [false, true] {
+            let tag = if fails { "midway-no" } else { "midway-yes" };
+            let f = FakeQemu::refusing(tag, "inmigrate", false, &["query-migrate"]);
+            crate::suspend::tests::leave_suspended(&f.vm);
+            let ran_headless = crate::suspend::open(&f.vm).unwrap().headless();
+            let started = std::cell::Cell::new(None);
+            let said = resume_by(&f.vm, &|headless| {
+                assert_eq!(pid(&f.vm), None, "the old QEMU runs");
+                drop(crate::hold::of(&f.vm, "starting it").expect("held by the resume"));
+                assert!(crate::suspend::saved(&f.vm));
+                started.set(Some(headless));
+                if fails {
+                    bail!("the start's own words");
+                }
+                Ok(())
+            });
+            assert_eq!(started.get(), Some(ran_headless));
+            let name = f.vm.name();
+            let back = format!("{name}: back where it was when it was suspended");
+            match said {
+                Ok(said) => assert_eq!((said, fails), (back, false)),
+                Err(e) => assert_eq!(
+                    (e.to_string().as_str(), fails),
+                    ("the start's own words", true)
+                ),
+            }
+        }
     }
 
     /// A suspend that was killed part way leaves the VM's guest standing still, its state not whole:
