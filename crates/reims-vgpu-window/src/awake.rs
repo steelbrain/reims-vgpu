@@ -173,6 +173,7 @@ mod tests {
     /// once where the window hides, and where the video stops; with no video nothing is asked
     #[test]
     fn the_screen_is_held_while_a_video_shows() {
+        const NOTHING: [bool; 0] = [];
         let asked = Cell::new(Vec::new());
         let look = |shown: bool| {
             follow(
@@ -185,16 +186,16 @@ mod tests {
             );
             asked.take()
         };
-        assert_eq!(look(true), [], "no video");
+        assert_eq!(look(true), NOTHING, "no video");
         decoded();
-        assert_eq!(look(false), [], "no window shows it");
+        assert_eq!(look(false), NOTHING, "no window shows it");
         assert_eq!(look(true), [true]);
-        assert_eq!(look(true), [], "held once");
+        assert_eq!(look(true), NOTHING, "held once");
         assert_eq!(look(false), [false], "the window hid");
         assert_eq!(look(true), [true]);
         decoded_ago(PLAYS_FOR);
         assert_eq!(look(true), [false], "the video stopped");
-        assert_eq!(look(true), []);
+        assert_eq!(look(true), NOTHING);
     }
 
     /// With no window open a decode starts no thread to watch, and with one it does, once

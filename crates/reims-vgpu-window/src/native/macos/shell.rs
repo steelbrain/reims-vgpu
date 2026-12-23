@@ -1149,7 +1149,7 @@ pub(crate) fn close(id: u64, mtm: MainThreadMarker) {
 pub(crate) fn follow_video(mtm: MainThreadMarker) {
     crate::awake::follow(
         || OPEN.get(mtm).borrow().iter().any(|s| s.view.is_visible()),
-        |keep| app::keep_screen_on(keep, mtm),
+        |keep| super::app::keep_screen_on(keep, mtm),
     );
 }
 
