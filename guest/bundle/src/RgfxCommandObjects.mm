@@ -60,7 +60,6 @@
 #include <memory>
 #include <mutex>
 #include <os/lock.h>
-#include <time.h>
 #include <vector>
 
 // The GPU time of the process's command buffers completed and not yet handed to the kext, in
@@ -84,10 +83,6 @@ std::atomic<uint64_t> gRgfxGpuNsPending{0};
 #include "RgfxLog.hpp"
 
 namespace {
-
-// The process's counts of the command buffers' waits for their submission in the kext
-// (RgfxCmdBuffer's rgfxWaitSubmittedInKext, RgfxSubmittedWaits.hpp).
-RgfxSubmittedWaits g_submittedWaits;
 
 // The guest's host time in seconds, the clock CACurrentMediaTime reads (mach_absolute_time).
 CFTimeInterval rgfxHostTime()
@@ -3664,7 +3659,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	RgfxReplyReader *const reader = _reader;
 	const std::atomic<bool> &reached = _submittedReached;
 	const uint64_t seqno = _seqno;
-	const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+	const bool found = rgfxWaitSubmitted(
 	    *kext.asleepAt, RgfxCompletionThread::kAwake,
 	    [&] { return reached.load(std::memory_order_acquire) || !reader->driven(); },
 	    [&] {
@@ -3689,21 +3684,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 		    }
 		    return RgfxSubmittedWoke::kStop;
 	    });
-	if (end.found)
+	if (found)
 		[self rgfxReachSubmitted];
-	const uint64_t wakes = end.wakes;
-	const bool found = end.found;
-	RgfxSubmittedWaitCounts c;
-	if (g_submittedWaits.note(wakes, found, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), &c)) {
-		struct timespec at = {};
-		clock_gettime(CLOCK_REALTIME, &at);
-		rgfxLogLine(@"RGFX submitted waits at %lld.%03ld s: %llu waits, %llu wakes in the kext (%.2f "
-		            @"a wait), %llu found their record themselves",
-		            static_cast<long long>(at.tv_sec), at.tv_nsec / 1000000,
-		            (unsigned long long)c.waits, (unsigned long long)c.wakes,
-		            c.waits != 0 ? static_cast<double>(c.wakes) / static_cast<double>(c.waits) : 0.0,
-		            (unsigned long long)c.found);
-	}
 }
 
 // The event of a command buffer's event op, which the buffer keeps while it runs: its id, or 0

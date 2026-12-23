@@ -16278,44 +16278,6 @@ void test_a_submitted_wait_pumps_once_its_thread_ends()
 	}
 }
 
-// The process's counts of its submitted waits (RgfxSubmittedWaits): every wait counted, its wakes
-// and whether it found its record summed, and a line due at the first wait, then once a minute
-// (kLogNs) has passed since the last, to one caller.
-void test_submitted_waits_count_and_say_so_once_a_minute()
-{
-	RgfxSubmittedWaits waits;
-	RgfxSubmittedWaitCounts c;
-	const uint64_t t0 = 5ull * 1000 * 1000 * 1000;
-	CHECK(waits.note(2, true, t0, &c));
-	CHECK(c.waits == 1 && c.wakes == 2 && c.found == 1);
-	c = RgfxSubmittedWaitCounts();
-	CHECK(!waits.note(1, false, t0 + 1, &c));
-	CHECK(c.waits == 0); // untouched where no line is due
-	CHECK(!waits.note(0, true, t0 + RgfxSubmittedWaits::kLogNs - 1, &c));
-	CHECK(waits.note(3, false, t0 + RgfxSubmittedWaits::kLogNs, &c));
-	CHECK(c.waits == 4 && c.wakes == 6 && c.found == 2);
-	CHECK(!waits.note(0, false, t0 + RgfxSubmittedWaits::kLogNs + 1, &c));
-	// From many threads at once: every wait counted, and one line among them.
-	RgfxSubmittedWaits shared;
-	std::atomic<int> lines{0};
-	std::vector<std::thread> threads;
-	for (int t = 0; t < 8; t++) {
-		threads.emplace_back([&shared, &lines] {
-			for (int i = 0; i < 1000; i++) {
-				RgfxSubmittedWaitCounts out;
-				if (shared.note(1, (i & 1) == 0, t0, &out))
-					lines.fetch_add(1);
-			}
-		});
-	}
-	for (std::thread &t : threads)
-		t.join();
-	CHECK(lines.load() == 1);
-	RgfxSubmittedWaitCounts last;
-	CHECK(shared.note(0, false, t0 + RgfxSubmittedWaits::kLogNs, &last));
-	CHECK(last.waits == 8001 && last.wakes == 8000 && last.found == 4000);
-}
-
 // A submitted wait reads where the completion thread sleeps before its look for the record, never
 // after it (rgfxWaitSubmitted), so it never sleeps in the kext with its buffer submitted. The
 // order such a sleep needs: the wait and the thread woken together at count M by another record,
@@ -16339,7 +16301,7 @@ void test_a_submitted_wait_reads_the_threads_count_before_its_look()
 		bool sleptSubmitted = false;
 		int looks = 0;
 		std::vector<uint64_t> waitsAt;
-		const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+		const bool found = rgfxWaitSubmitted(
 		    asleepAt, kAwake, [&] { return submitted; },
 		    [&] {
 			    if (++looks == 2) {
@@ -16365,14 +16327,14 @@ void test_a_submitted_wait_reads_the_threads_count_before_its_look()
 		CHECK(!sleptSubmitted);
 		CHECK(waitsAt.size() == 1 && waitsAt[0] == kC);
 		CHECK(looks == 2);
-		CHECK(end.wakes == 1 && !end.found);
+		CHECK(!found);
 	}
 	{
 		std::atomic<uint64_t> asleepAt{kC};
 		bool published = false;
 		int looks = 0;
 		std::vector<uint64_t> waitsAt;
-		const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+		const bool found = rgfxWaitSubmitted(
 		    asleepAt, kAwake, [] { return false; },
 		    [&] {
 			    looks++;
@@ -16398,7 +16360,7 @@ void test_a_submitted_wait_reads_the_threads_count_before_its_look()
 		    });
 		CHECK(waitsAt.size() == 2 && waitsAt[0] == kC && waitsAt[1] == kM);
 		CHECK(looks == 3);
-		CHECK(end.wakes == 2 && end.found);
+		CHECK(found);
 	}
 }
 
@@ -26836,7 +26798,6 @@ int main(int argc, char **argv)
 		test_the_buffer_after_one_with_no_region_block_names_its_orders();
 		test_a_submitted_wait_in_the_kext_ends_at_the_device_stop();
 		test_a_submitted_wait_pumps_once_its_thread_ends();
-		test_submitted_waits_count_and_say_so_once_a_minute();
 		test_a_submitted_wait_reads_the_threads_count_before_its_look();
 		test_wait_until_scheduled_pumps();
 		test_completion_thread_stops();
