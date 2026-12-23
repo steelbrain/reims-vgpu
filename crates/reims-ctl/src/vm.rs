@@ -1619,49 +1619,41 @@ impl Vm {
     /// [`qmp_socket_outside`] the VM's directory, in the runtime directory, for every VM: Windows
     /// makes a Unix socket a reparse point, which exFAT and FAT32 do not hold, so QEMU could not
     /// listen in a VM's directory on such a drive. Elsewhere it is there too for a VM whose
-    /// directory's file system holds no sockets ([`holds_no_sockets`]), and otherwise
-    /// [`qmp_socket_in`] the VM's directory where that path fits, and the same socket outside it
-    /// where it does not.
+    /// directory takes no socket ([`refuses_sockets`]), and otherwise [`qmp_socket_in`] the VM's
+    /// directory where that path fits, and the same socket outside it where it does not.
     pub fn qmp_socket_made(&self) -> PathBuf {
         let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
-        let outside =
-            || crate::create::file_system(&self.dir).is_some_and(|f| holds_no_sockets(&f));
-        if cfg!(windows) || outside() {
+        if cfg!(windows) || refuses_sockets(&self.dir) {
             qmp_socket_outside(&self.dir, &runtime, &short)
         } else {
             qmp_socket_in(&self.dir, &runtime, &short)
         }
     }
 
-    /// The QMP socket of the VM's QEMU: the one a start makes ([`Vm::qmp_socket_made`]), or
-    /// `qmp.sock` in the VM's directory where only that one is there ([`found_socket`]), which
-    /// reims-ctl before 2026-12-06 made QEMU listen on on Windows: a VM it started, still running
-    /// after an update, is reached there, and a stop shuts it down rather than powering it off.
-    /// That fallback is for those VMs alone, started before the update: it goes at the first
-    /// cleanup after a weekly release has carried the new path.
+    /// The QMP socket of the VM's QEMU: the one that is there ([`found_socket`]), outside the VM's
+    /// directory or in it, and where none is, the one a start makes ([`Vm::qmp_socket_made`]). On
+    /// Windows only a VM that a reims-ctl before 2026-12-06 started has it in the directory: still
+    /// running after an update, it is reached there, and a stop shuts it down rather than powering
+    /// it off.
     pub fn qmp_socket(&self) -> PathBuf {
-        found_socket(self.qmp_socket_made(), self.dir.join(OWN_QMP_SOCKET), |p| {
-            std::fs::symlink_metadata(p).is_ok()
-        })
+        let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
+        let outside = qmp_socket_outside(&self.dir, &runtime, &short);
+        let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+        found_socket(outside, self.dir.join(OWN_QMP_SOCKET), there)
+            .unwrap_or_else(|| self.qmp_socket_made())
     }
 }
 
-/// Whether the file system `fs`, as Linux or macOS names it ([`crate::copy::file_system_of`]),
-/// holds no Unix socket, so that a bind in it fails: exFAT and FAT32 (measured on macOS), and an
-/// SMB or an sshfs share (not measured). `fuseblk` is FUSE's driver of exFAT or of NTFS, whose
-/// name does not tell which.
-fn holds_no_sockets(fs: &str) -> bool {
-    let none = [
-        "exfat",
-        "vfat",
-        "msdos",
-        "smbfs",
-        "cifs",
-        "smb3",
-        "fuse.sshfs",
-        "fuseblk",
-    ];
-    none.contains(&fs)
+/// Whether `dir`'s file system holds no Unix socket, as the bind of one there says, which goes at
+/// once: exFAT's and FAT32's do not (measured on macOS), nor do some network shares'. False where
+/// `dir` is not there, which says nothing.
+fn refuses_sockets(dir: &Path) -> bool {
+    // No longer than the VM's own, whose length is judged apart.
+    let tried = dir.join("qmp.try");
+    let bound = crate::os::UnixListener::bind(&tried);
+    let _ = std::fs::remove_file(&tried);
+    use std::io::ErrorKind::{AddrInUse, NotFound};
+    bound.is_err_and(|e| !matches!(e.kind(), AddrInUse | NotFound))
 }
 
 /// The pid file QEMU writes in a VM's directory while it runs.
@@ -1736,14 +1728,14 @@ pub fn qmp_socket_outside(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
     short.join(name)
 }
 
-/// `made`, the socket a start makes, unless `present` finds nothing there and finds `earlier`,
-/// where an earlier reims-ctl made one: then `earlier`.
-fn found_socket(made: PathBuf, earlier: PathBuf, present: impl Fn(&Path) -> bool) -> PathBuf {
-    if made != earlier && !present(&made) && present(&earlier) {
-        earlier
-    } else {
-        made
-    }
+/// The one of a VM's two QMP sockets that is `present`: the one `outside` its directory before its
+/// `own` there, which can be what a crash of an earlier run left.
+fn found_socket(
+    outside: PathBuf,
+    own: PathBuf,
+    present: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    [outside, own].into_iter().find(|p| present(p))
 }
 
 // ---------------------------------------------------------------- the registry
@@ -2203,45 +2195,47 @@ pub(crate) mod tests {
         bound.unwrap_or_else(|e| panic!("{}: {e}", s.display()));
     }
 
-    /// On Linux and macOS a VM on a drive or a share whose file system holds no sockets has its QMP
-    /// socket outside its directory, in the private directory a start makes for it, and two VMs of
-    /// one name there have two; on any other file system it stays in the VM's directory, where
-    /// the tools of earlier VMs look for it.
+    /// On Linux and macOS a VM whose directory takes no socket, as one on an exFAT drive, here one
+    /// its user may not write into, has its QMP socket outside it, in the private directory a start
+    /// makes for it, and it is found there. In any other directory it stays the VM's own, and
+    /// the socket tried there is gone.
     #[cfg(unix)]
     #[test]
-    fn a_vm_whose_file_system_holds_no_sockets_has_its_qmp_socket_outside() {
+    fn a_vm_whose_directory_takes_no_socket_has_its_qmp_socket_outside() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root may write into any.
+        if crate::os::uid() == 0 {
+            return;
+        }
         let _env = crate::testenv::Env::new("no-sockets");
-        // Short, so that `qmp.sock` fits in it under a long `$TMPDIR` too.
-        let drive = Path::new("/media/u/stick");
-        let vm = |dir: &str| Vm {
-            dir: drive.join(dir),
+        // Short, so that `qmp.sock` fits in it where `$TMPDIR` is long.
+        let dir = PathBuf::from(format!("/tmp/rctl-no-sock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        let vm = Vm {
+            dir: dir.clone(),
             config: x86_64_config(),
         };
-        let (a, b) = (vm("a"), vm("b"));
-        for fs in [
-            "exfat",
-            "vfat",
-            "msdos",
-            "smbfs",
-            "cifs",
-            "smb3",
-            "fuse.sshfs",
-            "fuseblk",
-        ] {
-            let _given = crate::create::tests::on_file_system(&[(drive, fs)]);
-            let s = a.qmp_socket_made();
-            let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
-            assert_eq!(s, qmp_socket_outside(&a.dir, &runtime, &short), "{fs}");
-            assert_eq!(a.qmp_socket(), s, "{fs}");
-            assert_ne!(b.qmp_socket_made(), s, "{fs}");
-            let made = crate::qemu::run_dirs(&a);
-            let of = made.iter().find(|d| Some(d.path.as_path()) == s.parent());
-            assert!(of.is_some_and(|d| d.private), "{fs}");
-        }
-        for fs in ["ext4", "btrfs", "xfs", "tmpfs", "nfs4", "apfs", "hfs"] {
-            let _given = crate::create::tests::on_file_system(&[(drive, fs)]);
-            assert_eq!(a.qmp_socket_made(), a.dir.join(OWN_QMP_SOCKET), "{fs}");
-        }
+        let own = vm.qmp_socket_made();
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        mode(0o500);
+        let outside = vm.qmp_socket_made();
+        let made = crate::qemu::run_dirs(&vm);
+        mode(0o700);
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        std::fs::write(&outside, "").unwrap();
+        let found = vm.qmp_socket();
+        std::fs::remove_file(&outside).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!((own, left), (dir.join(OWN_QMP_SOCKET), 0));
+        assert_ne!(outside.parent(), Some(dir.as_path()));
+        assert_eq!(outside.extension(), Some("qmp".as_ref()));
+        assert_eq!(found, outside);
+        let of = made
+            .iter()
+            .find(|d| Some(d.path.as_path()) == outside.parent());
+        assert!(of.is_some_and(|d| d.private));
     }
 
     /// Two VMs of one name, in two lists of VMs, in directories too long for their own sockets,
@@ -2392,11 +2386,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The socket a reader asks is the one a start makes; where nothing is there and an earlier
-    /// reims-ctl's is, as a VM started before an update has it, that one; never one that is
-    /// there over the one a start made.
+    /// The socket a reader asks is the one that is there: the one outside the VM's directory
+    /// before one in it, as a VM a reims-ctl from before an update started has it. Where none is
+    /// there it is the one a start makes.
     #[test]
-    fn a_reader_finds_a_socket_an_earlier_reims_ctl_made_where_alone() {
+    fn a_reader_finds_the_socket_that_is_there() {
         let (made, earlier) = (
             PathBuf::from("/run/m.qmp"),
             PathBuf::from("/vms/a/qmp.sock"),
@@ -2406,11 +2400,10 @@ pub(crate) mod tests {
                 there.iter().any(|t| t.as_path() == p)
             })
         };
-        assert_eq!(found(&[]), made);
-        assert_eq!(found(&[&made]), made);
-        assert_eq!(found(&[&made, &earlier]), made);
-        assert_eq!(found(&[&earlier]), earlier);
-        assert_eq!(found_socket(made.clone(), made.clone(), |_| false), made);
+        assert_eq!(found(&[]), None);
+        assert_eq!(found(&[&made]).as_ref(), Some(&made));
+        assert_eq!(found(&[&made, &earlier]).as_ref(), Some(&made));
+        assert_eq!(found(&[&earlier]).as_ref(), Some(&earlier));
         // A VM's own, with no socket where a start makes it: a directory too long for a socket
         // of its own here, so that one is outside it on every host.
         let id = std::process::id();
