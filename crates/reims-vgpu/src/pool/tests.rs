@@ -2545,8 +2545,8 @@ fn a_quiesce_that_finds_the_pool_still_busy_after_5_s_fails() {
     let host = Arc::new(Host::default());
     let hand = Arc::new(Hand::default());
     let (pool, _blocks) = pool_at(range(64), &host, LONG, hand.clock());
-    // The zeroer runs, as far as the pool knows, and the clock passes the 5 s.
-    pool.shared.state.lock().zeroer = true;
+    // The source makes a block, as far as the pool knows, and the clock passes the 5 s.
+    pool.shared.state.lock().serving = BLOCK_LEN;
     let mover = {
         let hand = Arc::clone(&hand);
         std::thread::spawn(move || {
@@ -2556,6 +2556,29 @@ fn a_quiesce_that_finds_the_pool_still_busy_after_5_s_fails() {
     };
     assert_eq!(kind(pool.quiesce()), Err(Error::HostResources));
     mover.join().unwrap();
-    pool.shared.state.lock().zeroer = false;
+    pool.shared.state.lock().serving = 0;
     assert_eq!(pool.quiesce(), Ok(()));
+}
+
+/// A quiesce waits for a take under way and for the zeroer's bytes, not for their threads to go:
+/// on a clock that stands still, where a take's worker never goes, it returns
+#[test]
+fn a_quiesce_returns_while_a_take_s_worker_waits_for_its_next() {
+    let host = Arc::new(Host::default());
+    let hand = Arc::new(Hand::default());
+    let (pool, _blocks, ledger) = live_pool_at(&host, LONG, hand.clock());
+    assert_eq!(answer(&take(&ledger, 1, TAKE_ALIGN)), Some((0, TAKE_ALIGN)));
+    // Where the quiesce waits for the threads, the clock moves past its 5 s, and it fails.
+    let (returned, waits) = std::sync::mpsc::channel::<()>();
+    let mover = std::thread::spawn(move || {
+        if waits.recv_timeout(Duration::from_secs(5)).is_err() {
+            hand.on(Duration::from_secs(6));
+        }
+    });
+    let quiesced = pool.quiesce();
+    let workers = pool.shared.state.lock().workers;
+    let _ = returned.send(());
+    mover.join().unwrap();
+    assert_eq!(quiesced, Ok(()));
+    assert!(workers > 0, "the take's worker still runs");
 }

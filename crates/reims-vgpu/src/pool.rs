@@ -1326,15 +1326,15 @@ impl Pool {
             .collect()
     }
 
-    /// Waits until in-flight pool take workers and zeroer are idle. Still busy after 5 s, it
-    /// is refused, with an error line, so no snapshot reads a pool its workers still
-    /// change.
+    /// Waits until no take is under way, no bytes wait for the zeroer ([`State::takes_busy`]) and
+    /// no block is asked of the source ahead of the takes. Still busy after 5 s, it is refused,
+    /// with an error line, so no snapshot reads a pool its workers still change.
     pub(crate) fn quiesce(&self) -> Result<(), Refused> {
         let deadline = (self.shared.now)().saturating_add(Duration::from_secs(5));
         loop {
             let busy = {
                 let st = self.shared.state.lock();
-                st.workers > 0 || st.zeroer || st.serving > 0 || !st.asks.is_empty()
+                st.takes_busy() || st.serving > 0 || !st.asks.is_empty()
             };
             if !busy {
                 return Ok(());

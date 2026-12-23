@@ -430,6 +430,8 @@ pub(super) struct Taker {
     jobs: VecDeque<Job>,
     /// Whether its worker runs.
     working: bool,
+    /// Whether its worker carries a take out.
+    busy: bool,
 }
 
 /// What came of a carve that waited for the pool to grow.
@@ -552,6 +554,7 @@ impl PoolLedger {
                     life,
                     jobs: VecDeque::new(),
                     working: false,
+                    busy: false,
                 },
             );
         }
@@ -928,6 +931,14 @@ impl State {
             .map(|(at, _, _)| at)
     }
 
+    /// Whether a take is carried out or waits for its worker, or the zeroer writes a chunk or has
+    /// one to claim. A worker or a zeroer that waits for its next work changes nothing.
+    pub(super) fn takes_busy(&self) -> bool {
+        self.takers.values().any(|t| t.busy || !t.jobs.is_empty())
+            || self.claim.is_some()
+            || (self.zeroer && self.zero_waiting())
+    }
+
     /// Whether bytes may wait for the zeroer: a piece it zeroes has some pending.
     fn zero_waiting(&self) -> bool {
         let top = self.headroom_top();
@@ -1058,7 +1069,11 @@ impl Shared {
             if st.closed {
                 break;
             }
-            let job = st.takers.get_mut(&context).and_then(|t| t.jobs.pop_front());
+            let job = st.takers.get_mut(&context).and_then(|t| {
+                let job = t.jobs.pop_front();
+                t.busy = job.is_some();
+                job
+            });
             let Some(job) = job else {
                 let idle = (self.now)().saturating_duration_since(idle_since);
                 match WORKER_IDLE.checked_sub(idle).filter(|left| !left.is_zero()) {
