@@ -1618,11 +1618,15 @@ impl Vm {
     /// The QMP socket a start makes the VM's QEMU listen on. On Windows it is
     /// [`qmp_socket_outside`] the VM's directory, in the runtime directory, for every VM: Windows
     /// makes a Unix socket a reparse point, which exFAT and FAT32 do not hold, so QEMU could not
-    /// listen in a VM's directory on such a drive. Elsewhere it is [`qmp_socket_in`] the VM's
-    /// directory where that path fits, and the same socket outside it where it does not.
+    /// listen in a VM's directory on such a drive. Elsewhere it is there too for a VM whose
+    /// directory's file system holds no sockets ([`holds_no_sockets`]), and otherwise
+    /// [`qmp_socket_in`] the VM's directory where that path fits, and the same socket outside it
+    /// where it does not.
     pub fn qmp_socket_made(&self) -> PathBuf {
         let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
-        if cfg!(windows) {
+        let outside =
+            || crate::create::file_system(&self.dir).is_some_and(|f| holds_no_sockets(&f));
+        if cfg!(windows) || outside() {
             qmp_socket_outside(&self.dir, &runtime, &short)
         } else {
             qmp_socket_in(&self.dir, &runtime, &short)
@@ -1640,6 +1644,24 @@ impl Vm {
             std::fs::symlink_metadata(p).is_ok()
         })
     }
+}
+
+/// Whether the file system `fs`, as Linux or macOS names it ([`crate::copy::file_system_of`]),
+/// holds no Unix socket, so that a bind in it fails: exFAT and FAT32 (measured on macOS), and an
+/// SMB or an sshfs share (not measured). `fuseblk` is FUSE's driver of exFAT or of NTFS, whose
+/// name does not tell which.
+fn holds_no_sockets(fs: &str) -> bool {
+    let none = [
+        "exfat",
+        "vfat",
+        "msdos",
+        "smbfs",
+        "cifs",
+        "smb3",
+        "fuse.sshfs",
+        "fuseblk",
+    ];
+    none.contains(&fs)
 }
 
 /// The pid file QEMU writes in a VM's directory while it runs.
@@ -2179,6 +2201,47 @@ pub(crate) mod tests {
         }
         assert!(s.as_os_str().len() <= SOCKET_PATH_MAX, "{}", s.display());
         bound.unwrap_or_else(|e| panic!("{}: {e}", s.display()));
+    }
+
+    /// On Linux and macOS a VM on a drive or a share whose file system holds no sockets has its QMP
+    /// socket outside its directory, in the private directory a start makes for it, and two VMs of
+    /// one name there have two; on any other file system it stays in the VM's directory, where
+    /// the tools of earlier VMs look for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_whose_file_system_holds_no_sockets_has_its_qmp_socket_outside() {
+        let _env = crate::testenv::Env::new("no-sockets");
+        // Short, so that `qmp.sock` fits in it under a long `$TMPDIR` too.
+        let drive = Path::new("/media/u/stick");
+        let vm = |dir: &str| Vm {
+            dir: drive.join(dir),
+            config: x86_64_config(),
+        };
+        let (a, b) = (vm("a"), vm("b"));
+        for fs in [
+            "exfat",
+            "vfat",
+            "msdos",
+            "smbfs",
+            "cifs",
+            "smb3",
+            "fuse.sshfs",
+            "fuseblk",
+        ] {
+            let _given = crate::create::tests::on_file_system(&[(drive, fs)]);
+            let s = a.qmp_socket_made();
+            let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
+            assert_eq!(s, qmp_socket_outside(&a.dir, &runtime, &short), "{fs}");
+            assert_eq!(a.qmp_socket(), s, "{fs}");
+            assert_ne!(b.qmp_socket_made(), s, "{fs}");
+            let made = crate::qemu::run_dirs(&a);
+            let of = made.iter().find(|d| Some(d.path.as_path()) == s.parent());
+            assert!(of.is_some_and(|d| d.private), "{fs}");
+        }
+        for fs in ["ext4", "btrfs", "xfs", "tmpfs", "nfs4", "apfs", "hfs"] {
+            let _given = crate::create::tests::on_file_system(&[(drive, fs)]);
+            assert_eq!(a.qmp_socket_made(), a.dir.join(OWN_QMP_SOCKET), "{fs}");
+        }
     }
 
     /// Two VMs of one name, in two lists of VMs, in directories too long for their own sockets,

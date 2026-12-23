@@ -9,7 +9,8 @@
 //! - `$XDG_CACHE_HOME/reims-ctl` (`~/.cache/reims-ctl`): builds, scripts/install-ctl.sh's and
 //!   reims-util's (reims_util.rs);
 //! - the runtime directory, for a QMP socket whose path in the VM's directory would be too long
-//!   for a Unix socket: `$XDG_RUNTIME_DIR/reims-ctl`, else `$TMPDIR/reims-ctl-<uid>`; where even
+//!   for a Unix socket, or whose VM is on a file system that holds none, as an exFAT drive's:
+//!   `$XDG_RUNTIME_DIR/reims-ctl`, else `$TMPDIR/reims-ctl-<uid>`; where even
 //!   a short socket name does not fit there, `/tmp/reims-ctl-<uid>` (`short_runtime_dir`).
 //!
 //! `REIMS_CTL_CONFIG_DIR` and `REIMS_CTL_DATA_DIR` replace the first two (tests use them).

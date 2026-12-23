@@ -858,7 +858,7 @@ fn check_fits(dir: &Path, size: u64, what: &str, then: &str) -> Result<()> {
 
 /// The file system `dir` is on, or the nearest directory above it that exists, as the host names
 /// it ([`copy::file_system_of`]); in a test, as the test gives it where it gives one.
-fn file_system(dir: &Path) -> Option<String> {
+pub(crate) fn file_system(dir: &Path) -> Option<String> {
     #[cfg(test)]
     if let Some(fs) = tests::given_file_system(dir) {
         return Some(fs);
@@ -2056,7 +2056,7 @@ fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A sysfs topology for [`HybridCores::of_sysfs`]: each online CPU's package and core id,
@@ -2339,14 +2339,14 @@ mod tests {
 
     /// Has each directory of `dirs`, and every one below it, on the file system the host names
     /// as given, for [`file_system`], until the guard returned drops.
-    fn on_file_system(dirs: &[(&Path, &str)]) -> GivenFileSystems {
+    pub(crate) fn on_file_system(dirs: &[(&Path, &str)]) -> GivenFileSystems {
         let given = dirs.iter().map(|(d, fs)| (d.to_path_buf(), fs.to_string()));
         FILE_SYSTEMS.with(|g| *g.borrow_mut() = given.collect());
         GivenFileSystems
     }
 
     /// Ends what [`on_file_system`] gave as it drops.
-    struct GivenFileSystems;
+    pub(crate) struct GivenFileSystems;
 
     impl Drop for GivenFileSystems {
         fn drop(&mut self) {
