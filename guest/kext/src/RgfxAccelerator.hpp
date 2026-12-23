@@ -12,8 +12,9 @@
  * the MTLDevice, RgfxMetalDevice) — which it finds because the service matches
  * IOServiceMatching("IOAccelerator") under IOMatchCategory IOAccelerator. start sets
  * those two keys, with the accelerator's other driver keys, on the entry before it
- * registers the service (RgfxAccelerator.cpp, setDriverKeys). This service
- * then exposes, over OUR protocol (not Apple's IOGPU user-client ABI), the two things the bundle's transport needs:
+ * registers the service (RgfxAccelerator.cpp, setDriverKeys). This service then exposes,
+ * over OUR protocol (not Apple's IOGPU user-client ABI), the two things the bundle's
+ * transport needs:
  *   - the process's part of the device's BAR-2 region, mapped into the Metal client's
  *     task in its window (RgfxAcceleratorUserClient.hpp), so the bundle's RgfxRegion /
  *     RgfxRingWriter write into real device memory, and
@@ -23,8 +24,8 @@
  *
  * ========================= BOOT-GATED DECISION (UNKNOWN #1) =========================
  * BASE CLASS / KERNEL FAMILY. docs/graphics-kext/design.md Decided 15 records that our
- * guest runs the ported IOGPUFamily stack, that IOAcceleratorFamily2 cannot start in a kernel where
- * IOGPUFamily runs, and that our accelerator therefore aligns with IOGPU. The exact
+ * guest runs the ported IOGPUFamily stack, that IOAcceleratorFamily2 cannot start in a
+ * kernel where IOGPUFamily runs, and that our accelerator therefore aligns with IOGPU. The exact
  * IOGPU kernel base class (an IOGPU, itself an IOAccelerator) and its submission /
  * allocation user-client ABI are Apple-private and are NOT in the macOS SDK or the
  * KDK, so they cannot be subclassed off the guest — only a guest boot + IORegistry +
