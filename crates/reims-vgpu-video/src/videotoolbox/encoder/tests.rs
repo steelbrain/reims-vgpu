@@ -610,7 +610,11 @@ fn a_round_trip_decodes_back_to_the_frames_encoded() {
         let at_once = std::thread::scope(|scope| {
             let session = |frames| {
                 let (config, made) = (&config, &made);
-                scope.spawn(move || encode_from(config, frames, || drop(made.wait())))
+                scope.spawn(move || {
+                    encode_from(config, frames, || {
+                        made.wait();
+                    })
+                })
             };
             [session(&frames), session(&others)].map(|t| t.join().expect("a session's thread"))
         });
