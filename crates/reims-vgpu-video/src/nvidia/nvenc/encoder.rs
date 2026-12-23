@@ -509,12 +509,13 @@ impl NvencEncoder {
     /// [`Self::encode`] of `frame` in place of the last frame coded, whose
     /// packet the caller drops (module doc): the same frame again, its index
     /// the last one's, coded from NVENC's state before the last one, at the
-    /// rate control's settings now. `Err` is a frame not taken: where the session codes no frame in place or
-    /// holds none to code again, the index is not the last frame's, or it
-    /// asks an IDR picture in place of a frame that is not one, the last
-    /// frame is gone with it, and the next frame is coded from NVENC's state
-    /// before it; where the frame does not reach NVENC, or NVENC does not
-    /// take it, the last frame stays, to code again in place.
+    /// rate control's settings now. `Err` is a frame not taken: where the
+    /// session codes no frame in place or holds none to code again, the
+    /// index is not the last frame's, or it asks an IDR picture in place of
+    /// a frame that is not one, the last frame is gone with it, and the next
+    /// frame is coded from NVENC's state before it; where the frame does not
+    /// reach NVENC, or NVENC does not take it, the last frame stays, to code
+    /// again in place.
     pub fn encode_in_place(&mut self, frame: &RawFrame<'_>) -> Result<Bitstream, Error> {
         let unkept = self.unkept_for(frame.index, frame.force_idr)?;
         let pitch = self.upload(frame)?;

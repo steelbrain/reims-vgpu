@@ -589,10 +589,10 @@ impl<P: Platform> NvencFrame<P> {
         finish_frame(&mut state.key_next, bitstream, out)
     }
 
-    /// What came of the frame, encoded from `source`'s planes where they lie, copied by the GPU into
-    /// memory NVENC reads (module doc); `None` where the copy or NVENC's read of it was declined,
-    /// nothing encoded, which is said once a process. `Err` where the copy failed once on the
-    /// GPU, or NVENC did not take the frame it read.
+    /// What came of the frame, encoded from `source`'s planes where they lie, copied by the GPU
+    /// into memory NVENC reads (module doc); `None` where the copy or NVENC's read of it was
+    /// declined, nothing encoded, which is said once a process. `Err` where the copy failed once
+    /// on the GPU, or NVENC did not take the frame it read.
     fn filled(
         &self,
         state: &mut State,
