@@ -296,74 +296,58 @@ pub fn qemu_img(profile: Profile) -> Result<PathBuf> {
     Ok(img)
 }
 
-/// A QEMU's binary as what it answered is kept by: its path and its modification time, which an
-/// update, or a build over it, changes.
-type Binary = (PathBuf, Option<std::time::SystemTime>);
-
-fn binary(qemu: &Path) -> Binary {
-    let mtime = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
-    (qemu.to_path_buf(), mtime)
+/// What `qemu ARGS` printed on its standard output and whether it ended well; None where QEMU does
+/// not run. A process asks each QEMU a question once: an answer is kept by the binary's path and
+/// modification time, which an update, or a build over it, changes, and by `args`.
+fn asked(qemu: &Path, args: &[&str]) -> Option<(bool, String)> {
+    type Question = (PathBuf, Option<std::time::SystemTime>, Vec<String>);
+    type Answers = HashMap<Question, Option<(bool, String)>>;
+    static ASKED: OnceLock<Mutex<Answers>> = OnceLock::new();
+    let answers = ASKED.get_or_init(Default::default);
+    let built = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let question = (qemu.to_path_buf(), built, args);
+    if let Some(answer) = answers.lock().unwrap().get(&question) {
+        return answer.clone();
+    }
+    let answer = std::process::Command::new(qemu)
+        .args(&question.2)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            (o.status.success(), text)
+        });
+    answers.lock().unwrap().insert(question, answer.clone());
+    answer
 }
 
-/// The audio backends `qemu` was built with (`-audiodev help`), cached per binary.
+/// The audio backends `qemu` was built with (`-audiodev help`).
 pub fn audio_backends(qemu: &Path) -> Vec<String> {
     backends(qemu, "-audiodev")
 }
 
-/// The display backends `qemu` was built with (`-display help`), cached per binary.
+/// The display backends `qemu` was built with (`-display help`).
 pub fn display_backends(qemu: &Path) -> Vec<String> {
     backends(qemu, "-display")
 }
 
-/// What `qemu <option> help` listed, by binary and option.
-type Lists = HashMap<(Binary, &'static str), Vec<String>>;
-
 /// What `qemu <option> help` lists, a name to a line.
-fn backends(qemu: &Path, option: &'static str) -> Vec<String> {
-    static CACHE: OnceLock<Mutex<Lists>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let key = (binary(qemu), option);
-    if let Some(v) = cache.lock().unwrap().get(&key) {
-        return v.clone();
-    }
-    let out = std::process::Command::new(qemu)
-        .args([option, "help"])
-        .output();
-    let list: Vec<String> = match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.contains(' ') && !l.ends_with(':'))
-            .map(String::from)
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    cache.lock().unwrap().insert(key, list.clone());
-    list
+fn backends(qemu: &Path, option: &str) -> Vec<String> {
+    let (_, text) = asked(qemu, &[option, "help"]).unwrap_or_default();
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains(' ') && !l.ends_with(':'))
+        .map(String::from)
+        .collect()
 }
 
-/// What `qemu -device NAME,help` answered, by binary and device.
-type Probes = HashMap<(Binary, &'static str), Option<bool>>;
-
 /// Whether `qemu` was built with the device `name` (`-device NAME,help` lists its properties,
-/// and fails for a device it does not have), cached per binary; None where it does not run.
-pub fn has_device(qemu: &Path, name: &'static str) -> Option<bool> {
-    static CACHE: OnceLock<Mutex<Probes>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let key = (binary(qemu), name);
-    if let Some(v) = cache.lock().unwrap().get(&key) {
-        return *v;
-    }
-    let has = std::process::Command::new(qemu)
-        .args(["-device", &format!("{name},help")])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .ok()
-        .map(|s| s.success());
-    cache.lock().unwrap().insert(key, has);
-    has
+/// and fails for a device it does not have); None where it does not run.
+pub fn has_device(qemu: &Path, name: &str) -> Option<bool> {
+    asked(qemu, &["-device", &format!("{name},help")]).map(|(ok, _)| ok)
 }
 
 /// Whether `qemu`'s x86-64 CPUs have the property `name`, which `-device qemu64-x86_64-cpu,help`
@@ -378,45 +362,20 @@ pub fn cpu_has_property(qemu: &Path, name: &str) -> Option<bool> {
 /// QEMU does not run or has no such type. A QEMU ends at its start on an accelerator property it
 /// does not know.
 ///
-/// A process asks once per type ([`help_lists`]), so a VM's start pays one more start of QEMU.
+/// A process asks once per type ([`asked`]), so a VM's start pays one more start of QEMU.
 /// Measured on the Windows host (an i7-8700B, 2026-12-07): `-object whpx-accel,help` took 140 ms
 /// (median of 15), and `reims-ctl command` 756 ms with `whpx-accel`'s probe against 625 ms without
 /// it (medians of 11, debug builds), 131 ms more.
-pub fn object_has_property(qemu: &Path, typename: &'static str, name: &str) -> Option<bool> {
+pub fn object_has_property(qemu: &Path, typename: &str, name: &str) -> Option<bool> {
     help_lists(qemu, "-object", typename, name)
 }
 
-/// What `qemu OPTION TYPE,help` printed, by binary, the option and the type; None where QEMU did not
-/// run or ended with an error.
-type HelpProbes = HashMap<(Binary, &'static str, &'static str), Option<String>>;
-
 /// Whether `qemu OPTION TYPE,help` lists the property `name` ([`lists_property`]): the
-/// properties QEMU's `-device` and `-object` print for a type. QEMU runs once per binary, option and
-/// type in a process, which asks about several properties of one type and starts several VMs; None
-/// where it does not run.
-fn help_lists(
-    qemu: &Path,
-    option: &'static str,
-    typename: &'static str,
-    name: &str,
-) -> Option<bool> {
-    static CACHE: OnceLock<Mutex<HelpProbes>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let key = (binary(qemu), option, typename);
-    let cached = cache.lock().unwrap().get(&key).cloned();
-    let out = cached.unwrap_or_else(|| {
-        let out = std::process::Command::new(qemu)
-            .args([option, &format!("{typename},help")])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-        cache.lock().unwrap().insert(key, out.clone());
-        out
-    });
-    out.map(|o| lists_property(&o, name))
+/// properties QEMU's `-device` and `-object` print for a type. None where QEMU does not run or ends
+/// with an error.
+fn help_lists(qemu: &Path, option: &str, typename: &str, name: &str) -> Option<bool> {
+    let (ok, text) = asked(qemu, &[option, &format!("{typename},help")])?;
+    ok.then(|| lists_property(&text, name))
 }
 
 /// Whether `-device TYPE,help` or `-object TYPE,help`'s output lists the property `name`, on a line
@@ -428,9 +387,6 @@ fn lists_property(out: &str, name: &str) -> bool {
             .is_some_and(|r| r.starts_with("=<"))
     })
 }
-
-/// What `qemu -smbios OPTION... -version` answered, by binary and the options.
-type SmbiosProbes = HashMap<(Binary, &'static [&'static str]), bool>;
 
 /// All the `-smbios` options a start asks about ([`smbios_takes`]), as one QEMU takes them.
 const SMBIOS: &[&str] = &[
@@ -461,32 +417,18 @@ pub fn smbios_takes_memory_slots(qemu: &Path) -> bool {
 /// Whether `qemu` takes `-smbios` with each of `options`. One run asks about all a start needs
 /// ([`SMBIOS`]), which every QEMU the installer builds takes; only where it refuses one is QEMU run
 /// for these alone.
-fn smbios_takes(qemu: &Path, options: &'static [&'static str]) -> bool {
+fn smbios_takes(qemu: &Path, options: &[&str]) -> bool {
     smbios_answers(qemu, SMBIOS) || smbios_answers(qemu, options)
 }
 
 /// Whether a run of `qemu` with `-smbios` for each of `options` ends well. A QEMU without one,
 /// upstream's or one built from an older tree (`REIMS_CTL_QEMU` names any), ends at its start on
 /// the option. QEMU takes its options in order, so it checks `-smbios` and exits with an error
-/// before `-version` prints and exits with 0. Cached per binary and options; false where QEMU does
-/// not run.
-fn smbios_answers(qemu: &Path, options: &'static [&'static str]) -> bool {
-    static CACHE: OnceLock<Mutex<SmbiosProbes>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let key = (binary(qemu), options);
-    if let Some(v) = cache.lock().unwrap().get(&key) {
-        return *v;
-    }
-    let takes = std::process::Command::new(qemu)
-        .args(options.iter().flat_map(|o| ["-smbios", o]))
-        .arg("-version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    cache.lock().unwrap().insert(key, takes);
-    takes
+/// before `-version` prints and exits with 0. False where QEMU does not run.
+fn smbios_answers(qemu: &Path, options: &[&str]) -> bool {
+    let mut args: Vec<&str> = options.iter().flat_map(|o| ["-smbios", o]).collect();
+    args.push("-version");
+    asked(qemu, &args).is_some_and(|(ok, _)| ok)
 }
 
 /// The audio backends that reach a host's sound server or device, in the order a VM that names
