@@ -885,8 +885,8 @@ impl<P: Platform> fmt::Debug for FullComputePipelineDesc<'_, P> {
 ///
 /// The first nine fields are always sent; [`Default`] gives Metal's own defaults for them. The
 /// others are sent when set. Order: texture type, width, height, depth, mipmap level count, sample
-/// count, array length, usage, pixel format, resource options, protection options, swizzle,
-/// resource index and its force flag, then rotation.
+/// count, array length, usage, pixel format, resource options, swizzle, resource index and its force
+/// flag, then rotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)] // each field is its setter's argument, named after it
 pub struct TextureDesc {
@@ -903,8 +903,6 @@ pub struct TextureDesc {
     pub swizzle: Option<Swizzle>,
     /// `setResourceIndex:` then `setForceResourceIndex:` (SPI).
     pub resource_index: Option<(u64, bool)>,
-    /// `setProtectionOptions:` (SPI).
-    pub protection_options: Option<u64>,
     /// `setRotation:` (SPI).
     pub rotation: Option<u64>,
 }
@@ -933,7 +931,6 @@ impl Default for TextureDesc {
             resource_options: None,
             swizzle: None,
             resource_index: None,
-            protection_options: None,
             rotation: None,
         }
     }

@@ -70,8 +70,8 @@ const USAGE_0X8: u32 = 0x8;
 /// channel from itself without a swizzle. A usage of 0x8 alone is `ShaderRead`: Metal makes a texture
 /// of 0x8 alone as one of `ShaderRead` alone in every respect it shows, its heap size included,
 /// and not as one of `Unknown` usage, which rt takes as every usage (measured, `crate::gpu::desc`'s
-/// docs); the texture answers the guest a usage of 0 all the same. The private values (`resourceIndex`, `protectionOptions`
-/// and `rotation`) have no field in rt's descriptor and are not sent.
+/// docs); the texture answers the guest a usage of 0 all the same. The private values
+/// (`resourceIndex` and `rotation`) have no field in rt's descriptor and are not sent.
 ///
 /// Err: the first value rt's descriptor has no value of, named.
 pub fn rt_texture_descriptor(d: &TextureDesc) -> Result<rt::TextureDescriptor, String> {

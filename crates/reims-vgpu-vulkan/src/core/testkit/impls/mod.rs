@@ -505,11 +505,9 @@ mod tests {
         let t = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
         let quiet = p.call_log().mark();
         t.set_gpu_resource_id(0x77);
-        t.set_protection_options(2);
         t.set_storage_mode(3);
         assert!(p.call_log().since(quiet).is_empty());
         assert_eq!(t.gpu_resource_id(), 0x77);
-        assert_eq!(Texture::protection_options(&t), 2);
         assert_eq!(GpuResource::storage_mode(&t), 3);
         let rd = p.rate_map_descriptor(&RateMapDesc {
             screen_size: MtlSize::new(4, 4, 0),

@@ -242,8 +242,6 @@ pub struct TexDesc {
     pub swizzle: Swizzle,
     /// `rotation` (SPI).
     pub rotation: u64,
-    /// `protectionOptions` (SPI).
-    pub protection_options: u64,
     /// `resourceIndex` (SPI), if set.
     pub resource_index: Option<u64>,
     /// `forceResourceIndex` (SPI).
@@ -270,7 +268,6 @@ impl Default for TexDesc {
                 alpha: 5,
             },
             rotation: 0,
-            protection_options: 0,
             resource_index: None,
             force_resource_index: false,
         }

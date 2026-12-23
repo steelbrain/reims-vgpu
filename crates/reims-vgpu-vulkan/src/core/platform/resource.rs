@@ -437,9 +437,6 @@ pub trait Texture<P: Platform>: GpuResource<P> {
     ) -> RaiseResult<Option<P::Texture>>;
     /// sel: pixelFormat
     fn pixel_format(&self) -> u64;
-    /// sel: protectionOptions SPI
-    /// Nonzero means the texture is never paged.
-    fn protection_options(&self) -> u64;
     /// sel: replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:
     /// `pixel_bytes` covers the bytes Metal copies out of the region (`bytes_per_row` and
     /// `bytes_per_image` as the caller computed them); only its pointer is sent. Metal copies

@@ -672,10 +672,6 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         self.texture(|m| m.desc.pixel_format)
     }
 
-    fn protection_options(&self) -> u64 {
-        self.texture(|m| m.desc.protection_options)
-    }
-
     fn replace_region(
         &self,
         region: MtlRegion,
@@ -1260,11 +1256,6 @@ impl Library<FakePlatform> for Fk<kind::Library> {
 }
 
 impl Fk<kind::Texture> {
-    /// Makes `protectionOptions` answer `options`.
-    pub fn set_protection_options(&self, options: u64) {
-        self.with_model_mut(|m: &mut TextureModel| m.desc.protection_options = options);
-    }
-
     /// Makes `storageMode` answer `mode`: bits 4-7 of the resource options.
     pub fn set_storage_mode(&self, mode: u64) {
         self.with_model_mut(|m: &mut TextureModel| {

@@ -74,7 +74,6 @@ impl Fk<kind::TextureDescriptor> {
             d.usage = desc.usage;
             d.pixel_format = desc.pixel_format;
             d.resource_options = desc.resource_options.unwrap_or(d.resource_options);
-            d.protection_options = desc.protection_options.unwrap_or(d.protection_options);
             d.swizzle = desc.swizzle.unwrap_or(d.swizzle);
             if let Some((index, force)) = desc.resource_index {
                 d.resource_index = Some(index);

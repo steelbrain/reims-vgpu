@@ -284,8 +284,6 @@ pub struct RtTexture {
     options: u64,
     /// The usage it answers (the module's docs).
     usage: u64,
-    /// The descriptor's `protectionOptions`, 0 where none was set.
-    protection_options: u64,
     /// Its index where it is one of the platform's own ([`OwnIndices`]), which its drop gives
     /// back.
     own: Option<u32>,
@@ -448,7 +446,6 @@ impl RtTexture {
             device: device.clone_ref(),
             options: tracked(options),
             usage,
-            protection_options: 0,
             own,
             made,
             tiled: OnceLock::new(),
@@ -662,7 +659,6 @@ impl RtObj<RtTexture> {
             let of = Made::view(&self.made, first);
             let mut view = RtTexture::of(&self.device, texture, self.options, usage, own, of);
             view.viewed = viewed;
-            view.protection_options = self.protection_options;
             view.tiled = self.tiled.clone();
             view.copied = self.copied.clone();
             view.over = self.over.clone();
@@ -1020,9 +1016,7 @@ fn answered(
         super::unbuilt::refusal_detail(sel, error, Some(&what));
     }
     device.made(sel, made, own, |texture| {
-        let mut texture = RtTexture::of(device, texture, options, usage, own, diag(&shape));
-        texture.protection_options = desc.protection_options.unwrap_or(0);
-        texture
+        RtTexture::of(device, texture, options, usage, own, diag(&shape))
     })
 }
 
@@ -1749,11 +1743,6 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
 
     fn pixel_format(&self) -> u64 {
         u64::from(self.rt().descriptor().pixel_format.as_raw())
-    }
-
-    /// The descriptor's, 0 where none was set.
-    fn protection_options(&self) -> u64 {
-        self.protection_options
     }
 
     /// rt's, of the bytes in place or of a copy of them (the module's docs, "The bytes"): a range
