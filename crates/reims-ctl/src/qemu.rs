@@ -60,14 +60,16 @@
 //! stays dark and WindowServer waits on the GPU for good. Without S3, macOS's sleep stops at a
 //! dark wake, from which input wakes the display (docs/qemu.md).
 //!
-//! While the installer is attached, the system disk drops the guest's flushes (`cache.no-flush=on`,
-//! which with QEMU's other cache settings at their defaults is its `cache=unsafe`). An install
+//! While the installer is attached and the system disk holds no macOS yet, the disk drops the
+//! guest's flushes (`cache.no-flush=on`, which with QEMU's other cache settings at their defaults is
+//! its `cache=unsafe`). An install
 //! writes a whole system and syncs it as it goes, and each guest flush is a flush of the image file
 //! to the host's disk (`fdatasync` on Linux, `FlushFileBuffers` on Windows), which the write waits
 //! behind. The writes still reach the image file as they come, and the host's OS writes them to its
-//! disk in its own time. A host crash or power loss while the installer is attached can damage the
-//! system disk, and the install then starts over. `reims-ctl eject` takes the installer out at the
-//! VM's next start, and from that start the guest's flushes reach the host's disk again. Measured
+//! disk in its own time. A host crash or power loss in that run can damage the system disk, and the
+//! install then starts over. The restarts of an install are resets of one QEMU, so it keeps its
+//! speed to the end; from the next start the disk holds macOS ([`Ctx::disk_holds_macos`]), whose
+//! files a lost flush would cost, and its flushes reach the host's disk, ejected or not. Measured
 //! with `qemu-img bench` on a new 128 GiB qcow2 image as [`crate::create`] makes it, 512 MiB of 64
 //! KiB writes with a flush after each MiB (2026-11-22): on Windows 11's NTFS, 3.7 s with the
 //! flushes against 0.37 s without; on Linux's btrfs (`compress=zstd:1`), 2.4 s against 0.09 s.
@@ -251,6 +253,9 @@ pub struct Ctx {
     /// ([`crate::vm::qcow2_version`]): None for a raw disk or one whose header doesn't read. It
     /// decides whether the disk keeps the clusters the guest TRIMs ([`keeps_trimmed_clusters`]).
     pub disk_qcow2_version: Option<u32>,
+    /// Whether an x86-64 VM's system disk holds macOS, or may ([`crate::macos::may_hold`]), read
+    /// where an installer is attached: its flushes then reach the host's disk.
+    pub disk_holds_macos: bool,
 }
 
 /// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
@@ -591,9 +596,9 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if c.disk_format == crate::vm::ImageFormat::Qcow2 {
         disk.push_str(",l2-cache-size=32M");
     }
-    // An install's flushes, which the module's doc measures, are dropped while the installer is
-    // attached.
-    if q.installer.is_some() {
+    // An install's flushes, which the module's doc measures, are dropped; those of the macOS it
+    // made are not.
+    if q.installer.is_some() && !ctx.disk_holds_macos {
         disk.push_str(",cache.no-flush=on");
     }
     match q.controller() {
@@ -1274,6 +1279,7 @@ pub(crate) mod tests {
             graphics_rom: "/d/firmware/ReimsGraphics-0123456789abcdef.rom".into(),
             arm64: None,
             disk_qcow2_version: Some(3),
+            disk_holds_macos: false,
         }
     }
 
@@ -3164,9 +3170,9 @@ pub(crate) mod tests {
     }
 
     /// The system disk drops the guest's flushes while the installer is attached, on SATA and on
-    /// NVMe, and keeps them once it is ejected.
+    /// NVMe, and keeps them once it is ejected, and once the disk holds macOS.
     #[test]
-    fn the_disk_drops_flushes_only_while_the_installer_is_attached() {
+    fn the_disk_drops_flushes_only_until_it_holds_macos() {
         let mut vm = q35_vm();
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
         assert!(has(
@@ -3201,6 +3207,14 @@ pub(crate) mod tests {
                 "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on,discard=unmap,discard-no-unref=on"
             ]
         ));
+        // macOS is installed, and its installer never ejected.
+        let installed = Ctx {
+            disk_holds_macos: true,
+            ..ctx(linux())
+        };
+        let a = invocation(&vm, &installed).unwrap().args;
+        assert!(!a.iter().any(|x| x.contains("no-flush")), "{a:?}");
+        assert!(a.iter().any(|x| x.contains("drive=installer")), "{a:?}");
     }
 
     #[test]

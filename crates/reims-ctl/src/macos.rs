@@ -51,6 +51,12 @@ pub fn on_disk(path: &Path, format: crate::vm::ImageFormat) -> Result<Vec<Macos>
     Ok(found)
 }
 
+/// Whether `vm`'s system disk holds macOS, as far as reims-ctl can tell: a disk it can't read
+/// ([`on_disk`]) may hold one, so it counts as one that does.
+pub fn may_hold(vm: &Vm) -> bool {
+    on_disk(&vm.disk(), vm.config.disk_format).map_or(true, |found| !found.is_empty())
+}
+
 /// AppleGVA's gvaForceAMDKE as a VM's macOS keeps it, in
 /// /Library/Preferences/com.apple.AppleGVA.plist on its Data volume. RgfxGate, a kext of the
 /// guest's set, sets it true at each boot on reims-vgpu's own device where that file is absent, an
