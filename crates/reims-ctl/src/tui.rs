@@ -848,12 +848,6 @@ impl App {
         let selected = items.get(choice).map(|(s, _)| s.clone());
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => choice = (choice + 1).min(last),
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-                choice = choice.saturating_sub(1)
-            }
-            KeyCode::Home => choice = 0,
-            KeyCode::End => choice = last,
             KeyCode::Char('r') => return self.open_snapshots_of(&vm),
             KeyCode::Char('t') => {
                 if self.runs(&vm) {
@@ -953,7 +947,7 @@ impl App {
                     return;
                 }
             }
-            _ => {}
+            key => choice = moved(key, choice, last),
         }
         self.overlay = Some(Overlay::Snapshots { vm, items, choice });
     }
@@ -1649,13 +1643,7 @@ impl App {
                 });
             }
             Action::ForceStop(name) => {
-                let Some(vm) = self
-                    .rows
-                    .iter()
-                    .find(|r| r.name == name)
-                    .and_then(|r| r.vm.as_ref().ok())
-                    .cloned()
-                else {
+                let Some(vm) = self.vm_named(&name) else {
                     return;
                 };
                 self.activity.remove(&name);
@@ -2017,10 +2005,7 @@ impl App {
     /// with what of the VM's settings, as the list last read them, gives it.
     fn usb_rows(&self, vm: &str, devices: &[usb::HostDevice]) -> Vec<usb::Row> {
         let chosen = self
-            .rows
-            .iter()
-            .find(|r| r.name == vm)
-            .and_then(|r| r.vm.as_ref().ok())
+            .vm_named(vm)
             .map(|vm| vm.config.usb.clone())
             .unwrap_or_default();
         usb::rows(&chosen, devices)
@@ -2038,12 +2023,6 @@ impl App {
         let mut choice = choice.min(last);
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => choice = (choice + 1).min(last),
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-                choice = choice.saturating_sub(1)
-            }
-            KeyCode::Home => choice = 0,
-            KeyCode::End => choice = last,
             KeyCode::Char('r') => return self.open_downloads(),
             KeyCode::Char('d') | KeyCode::Delete => {
                 if let Some(i) = items.get(choice) {
@@ -2063,7 +2042,7 @@ impl App {
                     return;
                 }
             }
-            _ => {}
+            key => choice = moved(key, choice, last),
         }
         self.overlay = Some(Overlay::Downloads { items, choice });
     }
@@ -2080,12 +2059,6 @@ impl App {
         let mut choice = choice.min(last);
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => choice = (choice + 1).min(last),
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-                choice = choice.saturating_sub(1)
-            }
-            KeyCode::Home => choice = 0,
-            KeyCode::End => choice = last,
             KeyCode::Char('r') => {
                 devices = usb::host_devices();
                 self.say("rescanned this host's USB devices", Level::Info);
@@ -2101,7 +2074,7 @@ impl App {
                     self.toggle_usb(&vm, &devices, row);
                 }
             }
-            _ => {}
+            key => choice = moved(key, choice, last),
         }
         self.overlay = Some(Overlay::Usb {
             vm,
@@ -2113,13 +2086,7 @@ impl App {
     /// Gives the VM named `name` the device of `row`, or takes it back: at once while it runs
     /// (usb::apply).
     fn toggle_usb(&mut self, name: &str, devices: &[usb::HostDevice], row: &usb::Row) {
-        let Some(vm) = self
-            .rows
-            .iter()
-            .find(|r| r.name == name)
-            .and_then(|r| r.vm.as_ref().ok())
-            .cloned()
-        else {
+        let Some(vm) = self.vm_named(name) else {
             return;
         };
         match usb::apply(&vm, |cur| usb::toggle(cur, devices, row)) {
@@ -2156,10 +2123,7 @@ impl App {
     /// what of the VM's settings, as the list last read them, gives it.
     fn disks_rows(&self, vm: &str, found: &[disks::HostDisk]) -> Vec<disks::Row> {
         let chosen = self
-            .rows
-            .iter()
-            .find(|r| r.name == vm)
-            .and_then(|r| r.vm.as_ref().ok())
+            .vm_named(vm)
             .map(|vm| vm.config.host_disks.clone())
             .unwrap_or_default();
         disks::rows(&chosen, found)
@@ -2178,12 +2142,6 @@ impl App {
         let mut choice = choice.min(last);
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => choice = (choice + 1).min(last),
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-                choice = choice.saturating_sub(1)
-            }
-            KeyCode::Home => choice = 0,
-            KeyCode::End => choice = last,
             KeyCode::Char('r') => {
                 found = disks::host_disks();
                 self.say("rescanned this host's disks", Level::Info);
@@ -2193,7 +2151,7 @@ impl App {
                     self.toggle_disk(&vm, row, &own);
                 }
             }
-            _ => {}
+            key => choice = moved(key, choice, last),
         }
         self.overlay = Some(Overlay::Disks {
             vm,
@@ -2207,13 +2165,7 @@ impl App {
     /// (disks::apply): a disk the host uses is refused, saying why. `own` are the devices that
     /// hold the VM's images.
     fn toggle_disk(&mut self, name: &str, row: &disks::Row, own: &[disks::Dev]) {
-        let Some(vm) = self
-            .rows
-            .iter()
-            .find(|r| r.name == name)
-            .and_then(|r| r.vm.as_ref().ok())
-            .cloned()
-        else {
+        let Some(vm) = self.vm_named(name) else {
             return;
         };
         match disks::apply(&vm, |cur| disks::toggle(cur, row, own)) {
@@ -2334,13 +2286,7 @@ impl App {
     }
 
     fn open_log(&mut self, name: &str, serial: bool) {
-        let Some(vm) = self
-            .rows
-            .iter()
-            .find(|r| r.name == name)
-            .and_then(|r| r.vm.as_ref().ok())
-            .cloned()
-        else {
+        let Some(vm) = self.vm_named(name) else {
             return;
         };
         let file = if serial {
@@ -3501,6 +3447,18 @@ const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.9
      titled window opens on, and the rates of the screen a borderless window fills. A rate above \
      the screen's is lowered to the screen's, which the VM's logs/qemu.log says. On a headless \
      start (reims-ctl start NAME --headless) it is 60 Hz.";
+
+/// The row of a list whose last is `last` that `key` moves to from `choice`, which stays for a key
+/// that moves nowhere.
+fn moved(key: KeyCode, choice: usize, last: usize) -> usize {
+    match key {
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => (choice + 1).min(last),
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => choice.saturating_sub(1),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => choice,
+    }
+}
 
 /// The question before `row`'s drive, the row `choice` of the running VM `vm`'s USB devices, is
 /// taken back: `ask` says why ([`usb::eject_first`]). Either answer shows the devices again.
