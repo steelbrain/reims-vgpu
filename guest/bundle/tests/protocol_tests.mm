@@ -829,9 +829,10 @@ void test_each_op_s_words()
 	fx.complete(cb, seqno);
 
 	// Every op of the header has its row, here or in kHeldElsewhere, and only in one of them.
+	const std::vector<Sent> *const all[] = {&render, &compute, &blit, &h264, &h265};
 	for (const auto &[tag, name] : kWireOps) {
 		size_t rows = 0;
-		for (const std::vector<Sent> *sent : {&render, &compute, &blit, &h264, &h265})
+		for (const std::vector<Sent> *sent : all)
 			for (const Sent &s : *sent)
 				rows += s.tag == tag;
 		for (const HeldElsewhere &h : kHeldElsewhere)
