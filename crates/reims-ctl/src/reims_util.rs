@@ -704,8 +704,9 @@ fn cache_where_reims_ctl_does(cmd: &mut Command) {
 }
 
 /// The installers directory's lock, held while it lives: two VMs made from the same macOS at
-/// once share one download, rather than both writing its file. The lock goes with reims-ctl,
-/// and reims-util, which does not inherit it, ends with reims-ctl ([`end_with_parent`]).
+/// once share one download, rather than both writing its file. The lock goes with reims-ctl, and
+/// reims-util does not inherit it; on Linux reims-util ends with reims-ctl ([`end_with_parent`]),
+/// and elsewhere one may still write the file after a reims-ctl that was killed.
 struct Lock {
     _file: std::fs::File,
 }
