@@ -3708,7 +3708,7 @@ fn a_kept_present_s_table_reaches_the_next_drawn_frame() {
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
     use reims_vgpu_vulkan::core::testkit::objects::kind;
     const FRAGMENT_BUFFER: &str = "setFragmentBuffer:offset:atIndex:";
-    /// `displayPipeColorScanoutFragment`'s buffer of the post-gamma table.
+    /// `displayPipeColorFragment`'s buffer of the post-gamma table.
     const POST_TABLE: u64 = 3;
 
     let raised = Arc::new(AtomicU32::new(0));

@@ -79,58 +79,52 @@
 //!
 //! **The display's colour.** While any stage of the display pipe's colour is on (`color`: gamma
 //! tables and a colour matrix a transaction set), the draw puts what the display shows through it:
-//! a presented surface is drawn into the drawable by the colour's fragment function
-//! (`displayPipeColorFragment`), in place of the plain present shaders, and the scanout by its twin
-//! (`displayPipeColorScanoutFragment`), which reads the guest's pixels in place from the imported
-//! pages, one drawable pixel for each, where the scanout is the size of the image's place; a
-//! scanout of another size, by the surface's function over the scanout's texture ("Sizes"). The
-//! colour's buffers are made again only when a present changes it. With every stage off, the draw
-//! is as before.
+//! a presented surface and the scanout alike are drawn into the drawable by the colour's fragment
+//! function (`displayPipeColorFragment`), in place of the plain present shaders. The colour's
+//! buffers are made again only when a present changes it. With every stage off, the draw is as
+//! before.
 //!
 //! **The colour as a table.** A colour with no matrix maps each channel on its own: its output
 //! in red depends only on the input's red, and so on. Where the drawable is 8-bit unorm and what
-//! the draw reads takes only `n` values per channel (the scanout's bytes, 256; an 8-bit unorm
-//! surface, 256, an 8-bit sRGB one too, as the display's view reads it in its unorm twin's
-//! format; a 10-bit unorm one, 1024, drawn at its own size, so each drawable pixel samples one of
-//! its texels), the draw then looks each channel up in a table of every input value
-//! (`displayPipeLutFragment`, `displayPipeLutScanoutFragment`) in place of running the stages at
-//! each pixel. The table is `n` × 1 pixels of the drawable's format, which the colour's function
-//! itself draws, through the very pipeline the pass would use, from a ramp of every value in the
-//! read's format (a texture of the surface's format, or 256 scanout pixels of one byte each):
-//! entry k is what the pass draws for a pixel of value k, so the drawable's bytes are the
-//! pass's. The draw that first needs a table draws it into a new one, ahead of its own pass, in
-//! its own command buffer, and so does each draw after it until a command buffer that drew it
-//! has completed without error: a draw dropped before its commit, or failed on the GPU, never
-//! leaves a table undrawn. A new colour,
-//! another read or another drawable format makes the table again. A colour with a matrix, a
-//! surface of another format or size, or a drawable of another format, take the pass.
-//! Where the platform refuses the table's draw at encode, its pass or a command of it
-//! ([`Encoded`]; on the Vulkan platform, counted where it stopped, and the command buffer still
-//! completes), the table holds nothing drawn: that draw takes the colour's pass, and the refusal
-//! is kept in the table's place, for its colour, read and drawable format, logged once and
-//! counted (`display-table-refused`). Each draw for them takes the pass, and the table is drawn
-//! again only for another colour, read or drawable format (or after the device's recovery): no
-//! frame goes through a table whose draw was refused.
+//! the draw reads takes only `n` values per channel (an 8-bit unorm surface, 256, the scanout among
+//! them, and an 8-bit sRGB one too, as the display's view reads it in its unorm twin's format; a
+//! 10-bit unorm one, 1024) and is drawn at its own size, so each drawable pixel samples one of its
+//! texels, the draw then looks each channel up in a table of every input value
+//! (`displayPipeLutFragment`) in place of running the stages at each pixel. The table is `n` × 1
+//! pixels of the drawable's format, which the colour's function itself draws, through the very
+//! pipeline the pass would use, from a ramp of every value, a texture of the read's format: entry k
+//! is what the pass draws for a pixel of value k, so the drawable's bytes are the pass's. The draw
+//! that first needs a table draws it into a new one, ahead of its own pass, in its own command
+//! buffer, and so does each draw after it until a command buffer that drew it has completed without
+//! error: a draw dropped before its commit, or failed on the GPU, never leaves a table undrawn. A
+//! new colour, another read or another drawable format makes the table again. A colour with a
+//! matrix, a surface of another format or size, or a drawable of another format, take the pass.
+//! Where the platform refuses the table's draw at encode, its pass or a command of it ([`Encoded`];
+//! on the Vulkan platform, counted where it stopped, and the command buffer still completes), the
+//! table holds nothing drawn: that draw takes the colour's pass, and the refusal is kept in the
+//! table's place, for its colour, read and drawable format, logged once and counted
+//! (`display-table-refused`). Each draw for them takes the pass, and the table is drawn again only
+//! for another colour, read or drawable format (or after the device's recovery): no frame goes
+//! through a table whose draw was refused.
 //!
 //! **The import.** The buffer covers the scanout's pages only: the host pages from the one its
 //! first row starts in to the one `stride × height` bytes on ends in, kept to the region. It is
 //! made at the first draw of a scanout and again only when the guest moves the scanout or changes
-//! its size, so the region's other pages stay the guest's alone: an import pins what it covers
-//! (the Vulkan platform's does, on every driver), and the region's untouched pages then cost the
-//! host nothing (`Region`). While an import is refused the window shows nothing of that scanout,
-//! and its draws ask again ("A refused make"). Where an import may write bytes of its pages back as it found them
-//! (`ApiPlatform::imports_write_pages`, a Windows host's), the pages are imported as a block the
-//! platform knows before `SET_SCANOUT` is answered, so before the guest draws into them
+//! its size, so the region's other pages stay the guest's alone: an import pins what it covers (the
+//! Vulkan platform's does, on every driver), and the region's untouched pages then cost the host
+//! nothing (`Region`). While an import is refused the window shows nothing of that scanout, and its
+//! draws ask again ("A refused make"). Where an import may write bytes of its pages back as it
+//! found them (`ApiPlatform::imports_write_pages`, a Windows host's), the pages are imported as a
+//! block the platform knows before `SET_SCANOUT` is answered, so before the guest draws into them
 //! ([`KnownScanout`]), and the buffer is a range of that block, with no import of its own, and so
-//! is the one of the host's reads. A draw that samples the scanout ("Sizes"), every draw of it but
-//! the colour's twin, reads it through a texture over the import's bytes, kept with the import
-//! while the scanout keeps its shape and made again after a recovery of the device. The texture
-//! reads the bytes in place where the platform holds it so: on the Vulkan platform, on unified
-//! memory; on a discrete card the runtime copies them into an image of its own at the head of each
-//! submission that reads it, a copy into the runtime's image, not the drawable. The buffer's
-//! deallocator holds the region, which keeps the region mapped while a command buffer still reads
-//! it: Metal (or the runtime) runs it once the buffer has gone, after the sink, a later import
-//! and every command buffer that used it.
+//! is the one of the host's reads. A draw samples the scanout ("Sizes") through a texture over the
+//! import's bytes, kept with the import while the scanout keeps its shape and made again after a
+//! recovery of the device. The texture reads the bytes in place where the platform holds it so: on
+//! the Vulkan platform, on unified memory; on a discrete card the runtime copies them into an image
+//! of its own at the head of each submission that reads it, a copy into the runtime's image, not
+//! the drawable. The buffer's deallocator holds the region, which keeps the region mapped while a
+//! command buffer still reads it: Metal (or the runtime) runs it once the buffer has gone, after
+//! the sink, a later import and every command buffer that used it.
 //!
 //! **A recovered device.** Where the platform recovers the device's GPU (on the Vulkan platform,
 //! its lost `VkDevice` made again, `device-recovered`), the textures, pipelines and pooled
@@ -153,7 +147,7 @@
 //! any is. The first refusal is logged at WARN, later ones at debug.
 //!
 //! **A refused make.** What a draw makes once and keeps (the converter's buffers, the colour's
-//! functions, the scanout's ramp, the scanout's import) the platform may refuse for want of
+//! functions, the scanout's import) the platform may refuse for want of
 //! memory, which comes back as something is let go of. The refusal is kept for [`ASK_AGAIN`], so
 //! a window that draws at every refresh does not ask at each, and the first draw after it asks
 //! again: the window shows the guest's frames from then on.
@@ -326,17 +320,16 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     converter: Kept<Converter<P>>,
     /// The colour's fragment functions ([`COLOR_FRAGMENTS`]), made at the first draw through a
     /// colour.
-    color_functions: Kept<[P::Function; 4]>,
-    /// The colour's pipelines, by what they draw and the drawable's pixel format.
-    color_pipelines: Mutex<ColorPipelines<P>>,
+    color_functions: Kept<[P::Function; 2]>,
+    /// The colour's pipelines, by whether they draw through its table and the drawable's pixel
+    /// format.
+    color_pipelines: Mutex<Vec<((bool, u64), P::RenderPipeline)>>,
     /// The colour's buffers, made for the colour of that count of changes.
     color_buffers: Mutex<Option<(u64, ColorBuffers<P>)>>,
     /// The colour's table last drawn (the module doc).
     color_table: Mutex<Option<ColorTable<P>>>,
-    /// The ramps the tables of surfaces are drawn from, by pixel format, made at their first use.
+    /// The ramps the tables are drawn from, by pixel format, made at their first use.
     ramps: Mutex<Vec<(u64, P::Texture)>>,
-    /// The scanout's ramp, made at its first use.
-    scanout_ramp: Kept<ScanoutRead<P>>,
     /// What draws the guest's cursor where the window draws it (`cursor`): its pipelines and its
     /// glyph's texture, made at their first use.
     cursor: Mutex<CursorPass<P>>,
@@ -467,34 +460,6 @@ pub(super) fn end_blit<P: Platform>(encoder: &P::BlitEncoder) -> RaiseResult<()>
     (encoder.encode(OnFault::Die, BlitCmd::EndEncoding)).map(Encoded::go_on)
 }
 
-/// The colour's pipelines made so far, each with what it draws and the drawable's pixel format.
-type ColorPipelines<P> = Vec<((ColorSource, u64), <P as Platform>::RenderPipeline)>;
-
-/// What a draw through the colour reads: a presented surface's texture, or the scanout's pages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ColorSource {
-    /// `displayPipeColorFragment`.
-    Surface,
-    /// `displayPipeColorScanoutFragment`.
-    Scanout,
-    /// `displayPipeLutFragment`: a surface through the colour's table.
-    SurfaceTable,
-    /// `displayPipeLutScanoutFragment`: the scanout through the colour's table.
-    ScanoutTable,
-}
-
-impl ColorSource {
-    /// Its fragment function's place in [`COLOR_FRAGMENTS`].
-    fn function(self) -> usize {
-        match self {
-            ColorSource::Surface => 0,
-            ColorSource::Scanout => 1,
-            ColorSource::SurfaceTable => 2,
-            ColorSource::ScanoutTable => 3,
-        }
-    }
-}
-
 /// How long a draw goes without asking again for what the platform refused it (the module doc, "A
 /// refused make").
 const ASK_AGAIN: Duration = Duration::from_secs(1);
@@ -555,30 +520,13 @@ impl<T> Kept<T> {
     }
 }
 
-/// What a colour's table is drawn from: the scanout's bytes, or a surface of a pixel format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TableSource {
-    Scanout,
-    Surface(u64),
-}
-
 /// The colour's table last drawn (the module doc): what it is for, the colour's count of
-/// changes, what it reads and the drawable's pixel format; then the table and whether a command
+/// changes, and the pixel formats of what it reads and of the drawable; then the table and whether a command
 /// buffer that drew it has completed, or `None` where the platform refused its draw at encode,
 /// kept for what it is for.
 struct ColorTable<P: Platform> {
-    made_for: (u64, TableSource, u64),
+    made_for: (u64, u64, u64),
     made: Option<(P::Texture, Arc<AtomicBool>)>,
-}
-
-/// Where a draw through the colour reads the scanout (`displayPipeColorScanoutFragment`'s
-/// buffers 4 and 5): the imported pages, and the drawable pixel its top left goes to, its row's
-/// 4-byte words and its first pixel's word in the buffer.
-struct ScanoutRead<P: Platform> {
-    buffer: P::Buffer,
-    origin: (u32, u32),
-    stride_words: u32,
-    first_word: u32,
 }
 
 /// The colour's buffers (the module doc): the properties, `displayPipeColorFragment`'s buffer 0
@@ -599,35 +547,12 @@ impl<P: Platform> ColorBuffers<P> {
     }
 }
 
-/// What a draw through the colour reads (`ScanoutDraw::encode_color_pass`).
-enum Read<'a, P: Platform> {
-    /// A presented surface's texture.
-    Surface(&'a P::Texture),
-    /// The scanout's pages.
-    Scanout(&'a ScanoutRead<P>),
-}
-
-impl<P: Platform> Clone for Read<'_, P> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<P: Platform> Copy for Read<'_, P> {}
-
-/// The colour's fragment functions: a surface's and the scanout's, then their twins that look the
-/// colour up in its table.
-const COLOR_FRAGMENTS: [&str; 4] = [
-    "displayPipeColorFragment",
-    "displayPipeColorScanoutFragment",
-    "displayPipeLutFragment",
-    "displayPipeLutScanoutFragment",
-];
+/// The colour's fragment functions: the pass's, then its twin that looks the colour up in its
+/// table.
+const COLOR_FRAGMENTS: [&str; 2] = ["displayPipeColorFragment", "displayPipeLutFragment"];
 /// The drawables' pixel formats a colour's table is drawn in: `MTLPixelFormatRGBA8Unorm` and
 /// `MTLPixelFormatBGRA8Unorm`, whose bytes a draw reads back as it wrote them.
 const TABLE_DRAWABLES: [u64; 2] = [70, 80];
-/// The values each channel of the scanout takes, and so its table's entries.
-const SCANOUT_VALUES: u64 = 256;
 /// `MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget`, and storage mode private: a table.
 const TABLE_USAGE: u64 = 0x1 | 0x4;
 const PRIVATE: u64 = 0x20;
@@ -698,8 +623,6 @@ struct Strip<'a, P: Platform> {
     pipeline: &'a P::RenderPipeline,
     /// The binds of the pipeline's fragment function, in their order.
     binds: Vec<RenderCmd<'a, P>>,
-    /// Whether the pass draws at all: not where the frame's place has no pixels.
-    shows: bool,
 }
 
 /// The strip's positions and texture coordinates, as core's display draws them.
@@ -912,7 +835,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             color_buffers: Mutex::default(),
             color_table: Mutex::new(None),
             ramps: Mutex::default(),
-            scanout_ramp: Kept::new(),
             cursor: Mutex::new(CursorPass::cursor()),
             overlay: Mutex::new(CursorPass::overlay()),
             #[cfg(test)]
@@ -951,7 +873,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         *self.color_buffers.lock() = None;
         *self.color_table.lock() = None;
         self.ramps.lock().clear();
-        self.scanout_ramp.forget();
         if let Some(import) = self.import.lock().as_mut() {
             import.texture = None;
         }
@@ -1528,8 +1449,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             fold(recorded, self.clear(&command_buffer, texture));
             return Some((command_buffer, None));
         }
-        let (changes, color) = self.presented.color();
-        let color = (!color.is_identity()).then_some((changes, color));
+        let color = self.presented.color();
+        let color = (!color.1.is_identity()).then_some(&color);
         if let Some((surface, view, hold)) = self.presented.shown() {
             let (from, to) = (surface.pixel_format(), texture.pixel_format());
             self.presented.seen_format(from, to);
@@ -1545,13 +1466,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 );
                 return None;
             };
-            let drawn = match &color {
-                Some((changes, color)) => {
-                    self.encode_colored(*changes, color, read, texture, place, recorded)
-                }
-                None => self.encode_converted(read, texture, place, recorded),
-            };
-            if let Some(drawn) = drawn {
+            if let Some(drawn) = self.encode_over(color, read, texture, place, recorded) {
                 return Some((drawn, Some(hold)));
             }
             self.presented.refuse_draw(from, to);
@@ -1564,134 +1479,75 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
         let scanout = (*self.shown.scanout.lock())?;
         let frame = (u64::from(scanout.width), u64::from(scanout.height));
-        let unscaled = frame == (image.width, image.height);
-        let command_buffer = match &color {
-            // Its place's size, through its colour: the colour's twin reads its pages in place,
-            // a drawable pixel for each (the module doc, "The display's colour").
-            Some((changes, color)) if unscaled => {
-                self.note_route("the scanout, drawn through its colour", frame, image);
-                self.encode_scanout_colored(*changes, color, texture, place.region, recorded)
-            }
-            // Otherwise a pass samples it over its place, whatever its size, through a texture
-            // over its pixels (the module doc, "Sizes").
-            _ => {
-                self.note_route("the scanout, sampled", frame, image);
-                let read = self.scanout_texture(&scanout)?;
-                match &color {
-                    Some((changes, color)) => {
-                        self.encode_colored(*changes, color, &read, texture, place, recorded)
-                    }
-                    None => self.encode_converted(&read, texture, place, recorded),
-                }
-            }
-        }?;
+        // Through a texture over its pixels (the module doc, "The import").
+        self.note_route("the scanout, sampled", frame, image);
+        let read = self.scanout_texture(&scanout)?;
+        let command_buffer = self.encode_over(color, &read, texture, place, recorded)?;
         Some((command_buffer, None))
     }
 
-    /// A command buffer of the sink's queue for a draw of a presented surface.
-    fn surface_command_buffer(&self) -> Option<P::CommandBuffer> {
-        no_catch(self.queue.command_buffer(OnFault::Die))
-    }
-
-    /// A command buffer of the sink's queue with the scanout drawn into `texture` at `region`
-    /// through `color` (the module doc), a guest pixel to a drawable pixel from `region`'s top
-    /// left, clipped to `region` and the texture, after a clear of the drawable to black where
-    /// that does not cover it; not committed. `None` where the guest has no scanout, or the
-    /// platform refuses its pages, the colour's pipeline or buffers. Folds the platform's
-    /// answers into `recorded` ([`fold`]).
-    fn encode_scanout_colored(
-        &self,
-        changes: u64,
-        color: &DisplayColor,
-        texture: &P::Texture,
-        region: PixelRect,
-        recorded: &mut Encoded,
-    ) -> Option<P::CommandBuffer> {
-        let scanout = (*self.shown.scanout.lock())?;
-        let (buffer, source_offset) = self.scanout_buffer(&scanout)?;
-        let (texture_width, texture_height) = (texture.width(), texture.height());
-        let x = region.x.min(texture_width);
-        let y = region.y.min(texture_height);
-        let width = u64::from(scanout.width)
-            .min(region.width)
-            .min(texture_width - x);
-        let height = u64::from(scanout.height)
-            .min(region.height)
-            .min(texture_height - y);
-        // The scanout's offset and stride are multiples of 4 (`reims_vgpu_graphics`'s `SET_SCANOUT`),
-        // and its pages' import starts at a page.
-        let read = ScanoutRead {
-            buffer,
-            origin: (u32::try_from(x).ok()?, u32::try_from(y).ok()?),
-            stride_words: scanout.stride / 4,
-            first_word: u32::try_from(source_offset / 4).ok()?,
-        };
-        let at = PixelRect {
-            x,
-            y,
-            width,
-            height,
-        };
-        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-        self.encode_color_pass(
-            &command_buffer,
-            changes,
-            color,
-            Read::Scanout(&read),
-            texture,
-            at.into(),
-            recorded,
-        )?;
-        Some(command_buffer)
-    }
-
     /// A command buffer of the sink's queue with `surface`, a presented surface or a texture over
-    /// the scanout's pixels, drawn into `texture` at `place` through `color` (the module doc),
-    /// after a clear of the drawable to black where its region does not cover it; not committed.
-    /// `None`, with nothing committed, where the platform refuses the colour's pipeline or
-    /// buffers. Folds the platform's answers into `recorded` ([`fold`]).
-    fn encode_colored(
+    /// the scanout's pixels, drawn into `texture` at `place`, after a clear of the drawable to black
+    /// where `place`'s region does not cover it ([`pass_load`]); not committed. Through `color`, the
+    /// display's colour and its count of changes, where it is given (the module doc, "The
+    /// display's colour"), else by the display's present shaders; both convert its format to the
+    /// drawable's and scale it to its place ("Sizes"). `None`, with nothing committed, where the
+    /// platform refuses a pipeline or a buffer of it, or the pass, which with each command's answer
+    /// it folds into `recorded` ([`fold`]).
+    fn encode_over(
         &self,
-        changes: u64,
-        color: &DisplayColor,
+        color: Option<&(u64, Arc<DisplayColor>)>,
         surface: &P::Texture,
         texture: &P::Texture,
         place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
-        let command_buffer = self.surface_command_buffer()?;
-        let region = place.region;
-        let (texture_width, texture_height) = (texture.width(), texture.height());
-        let x = region.x.min(texture_width);
-        let y = region.y.min(texture_height);
-        let at = PixelRect {
-            x,
-            y,
-            width: region.width.min(texture_width - x),
-            height: region.height.min(texture_height - y),
-        };
-        self.encode_color_pass(
-            &command_buffer,
-            changes,
-            color,
-            Read::Surface(surface),
-            texture,
-            ImagePlace {
-                region: at,
-                ..place
+        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+        let (width, height) = (texture.width(), texture.height());
+        let (x, y) = (place.region.x.min(width), place.region.y.min(height));
+        let place = ImagePlace {
+            region: PixelRect {
+                x,
+                y,
+                width: place.region.width.min(width - x),
+                height: place.region.height.min(height - y),
             },
+            ..place
+        };
+        let Some(color) = color else {
+            let converter = self.converter()?;
+            let strip = Strip {
+                converter: &converter,
+                pipeline: &converter.pipelines.pipeline_for(texture.pixel_format())?,
+                binds: vec![RenderCmd::SetFragmentTexture {
+                    texture: Some(surface),
+                    index: 0,
+                }],
+            };
+            self.strip_pass(&command_buffer, texture, place, strip, recorded)?;
+            return Some(command_buffer);
+        };
+        let table = self.color_table(&command_buffer, color, surface, texture, place.image());
+        let table = table.as_ref();
+        self.encode_color_draw(
+            &command_buffer,
+            color,
+            surface,
+            table,
+            texture,
+            place,
             recorded,
         )?;
         Some(command_buffer)
     }
 
-    /// The colour's pipeline for `source` into a drawable of `format`, made and kept at its first
-    /// use; `None` where the platform's library holds not the colour's functions, or refuses the
-    /// pipeline.
+    /// The colour's pipeline into a drawable of `format`, through its table where `tabled`, made
+    /// and kept at its first use; `None` where the platform's library holds not the colour's
+    /// functions, or refuses the pipeline.
     fn color_pipeline(
         &self,
         converter: &Converter<P>,
-        source: ColorSource,
+        tabled: bool,
         format: u64,
     ) -> Option<P::RenderPipeline> {
         let functions = self.color_functions.get_or_make(
@@ -1699,31 +1555,26 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             || {
                 let library = self.device.new_shader_library().ok().flatten()?;
                 let function = |name| no_catch(library.new_function(OnFault::Die, name));
-                Some([
-                    function(COLOR_FRAGMENTS[0])?,
-                    function(COLOR_FRAGMENTS[1])?,
-                    function(COLOR_FRAGMENTS[2])?,
-                    function(COLOR_FRAGMENTS[3])?,
-                ])
+                let [pass, table] = COLOR_FRAGMENTS;
+                Some([function(pass)?, function(table)?])
             },
         )?;
         let mut pipelines = self.color_pipelines.lock();
-        if let Some((_, pipeline)) = pipelines.iter().find(|(key, _)| *key == (source, format)) {
+        if let Some((_, pipeline)) = pipelines.iter().find(|(key, _)| *key == (tabled, format)) {
             return Some(pipeline.clone_ref());
         }
-        let fragment = &functions[source.function()];
         let made = self
             .device
             .new_render_pipeline_state(&RenderPipelineDesc {
                 label: Some(COLOR_LABEL),
                 vertex: &converter.pipelines.vertex_function,
-                fragment,
+                fragment: &functions[usize::from(tabled)],
                 color0_pixel_format: format,
                 resource_index: None,
             })
             .ok()
             .flatten()?;
-        pipelines.push(((source, format), made.clone_ref()));
+        pipelines.push(((tabled, format), made.clone_ref()));
         Some(made)
     }
 
@@ -1790,41 +1641,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         Some(buffer)
     }
 
-    /// Encodes into `command_buffer` a render pass that clears `texture` to black where `place`'s
-    /// region does not cover it ([`pass_load`]) and draws `read` at `place` through `color`, the
-    /// colour of `changes` changes: through the colour's table where it has one for them (the module doc), drawn first where it is not yet, else by
-    /// the colour's pass; `None`, with no pass encoded, where the platform refuses the colour's
-    /// pipeline or buffers. Folds the platform's answers to the pass into `recorded` ([`fold`]);
-    /// the table's draw answers for itself ([`Self::color_table`]).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one pass, of the colour's or its table's, and its answer"
-    )]
-    fn encode_color_pass(
-        &self,
-        command_buffer: &P::CommandBuffer,
-        changes: u64,
-        color: &DisplayColor,
-        read: Read<'_, P>,
-        texture: &P::Texture,
-        place: ImagePlace,
-        recorded: &mut Encoded,
-    ) -> Option<()> {
-        let table = self.color_table(command_buffer, changes, color, read, texture, place.image());
-        self.encode_color_draw(
-            command_buffer,
-            changes,
-            color,
-            read,
-            table.as_ref(),
-            texture,
-            place,
-            recorded,
-        )
-    }
-
-    /// The colour's table for drawing `read` into `drawable` over `at` through `color`, the
-    /// colour of `changes` changes, drawn into `command_buffer` first where no command buffer
+    /// The colour's table for drawing `surface` into `drawable` over `at` through `color`, the
+    /// colour and its count of changes, drawn into `command_buffer` first where no command buffer
     /// that drew it has completed; `None` where the draw takes the pass (the module doc), or the
     /// platform refuses the table, its ramp or its draw. Where the platform refuses the table's
     /// draw at encode, its pass or a command of it, the refusal is kept in the table's place for
@@ -1833,9 +1651,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     fn color_table(
         &self,
         command_buffer: &P::CommandBuffer,
-        changes: u64,
-        color: &DisplayColor,
-        read: Read<'_, P>,
+        color: &(u64, Arc<DisplayColor>),
+        surface: &P::Texture,
         drawable: &P::Texture,
         at: PixelRect,
     ) -> Option<P::Texture> {
@@ -1845,20 +1662,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
         let matrix = usize::try_from(RGFX_COLOR_MATRIX).ok()?;
         let format = drawable.pixel_format();
-        if color.stages.get(matrix)?.is_some() || !TABLE_DRAWABLES.contains(&format) {
+        if color.1.stages.get(matrix)?.is_some() || !TABLE_DRAWABLES.contains(&format) {
             return None;
         }
-        let (source, values) = match read {
-            Read::Scanout(_) => (TableSource::Scanout, SCANOUT_VALUES),
-            Read::Surface(surface) => {
-                let (values, _) = table_values(surface.pixel_format())?;
-                if (surface.width(), surface.height()) != (at.width, at.height) {
-                    return None;
-                }
-                (TableSource::Surface(surface.pixel_format()), values)
-            }
-        };
-        let made_for = (changes, source, format);
+        let from = surface.pixel_format();
+        let (values, _) = table_values(from)?;
+        if (surface.width(), surface.height()) != (at.width, at.height) {
+            return None;
+        }
+        let made_for = (color.0, from, format);
         let mut kept = self.color_table.lock();
         let (texture, drawn) = match kept.as_ref() {
             Some(table) if table.made_for == made_for => match &table.made {
@@ -1888,34 +1700,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             height: 1,
         };
         let mut recorded = Encoded::RECORDED;
-        let encoded = match source {
-            TableSource::Scanout => {
-                let ramp = self.scanout_ramp()?;
-                self.encode_color_draw(
-                    command_buffer,
-                    changes,
-                    color,
-                    Read::Scanout(&*ramp),
-                    None,
-                    &texture,
-                    whole.into(),
-                    &mut recorded,
-                )
-            }
-            TableSource::Surface(surface) => {
-                let ramp = self.ramp(surface)?;
-                self.encode_color_draw(
-                    command_buffer,
-                    changes,
-                    color,
-                    Read::Surface(&ramp),
-                    None,
-                    &texture,
-                    whole.into(),
-                    &mut recorded,
-                )
-            }
-        };
+        let encoded = self.encode_color_draw(
+            command_buffer,
+            color,
+            &self.ramp(from)?,
+            None,
+            &texture,
+            whole.into(),
+            &mut recorded,
+        );
         if !recorded.recorded() {
             self.table_refused(made_for);
             return None;
@@ -1936,7 +1729,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// table's place, where no table for something else took it meanwhile, logged and counted
     /// ([`TABLE_REFUSED_CODE`]): the draws for it take the colour's pass from now on (the module
     /// doc, "The colour as a table").
-    fn table_refused(&self, made_for: (u64, TableSource, u64)) {
+    fn table_refused(&self, made_for: (u64, u64, u64)) {
         let mut kept = self.color_table.lock();
         if !kept.as_ref().is_some_and(|t| t.made_for == made_for) {
             return;
@@ -2005,32 +1798,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         Some(ramp)
     }
 
-    /// The scanout's ramp: 256 pixels whose pixel k holds byte k in every channel, read from the
-    /// top left of a table as the scanout's colour function reads the scanout; made at its first
-    /// use, `None` where the platform refuses its buffer.
-    fn scanout_ramp(&self) -> Option<Arc<ScanoutRead<P>>> {
-        self.scanout_ramp.get_or_make(
-            || self.now(),
-            || {
-                let bytes: Vec<u8> = (0..=u8::MAX).flat_map(|k| [k; 4]).collect();
-                let buffer = self.buffer_of(&bytes)?;
-                name_role::<P>(Role::ColorRamp, HostObject::Buffer(&buffer));
-                Some(ScanoutRead {
-                    buffer,
-                    origin: (0, 0),
-                    stride_words: u32::try_from(SCANOUT_VALUES).ok()?,
-                    first_word: 0,
-                })
-            },
-        )
-    }
-
     /// Encodes into `command_buffer` a render pass that clears `texture` to black where `place`'s
-    /// region does not cover it ([`pass_load`]) and draws `read` over `place`'s whole frame, which
+    /// region does not cover it ([`pass_load`]) and draws `surface` over `place`'s whole frame, which
     /// the drawable's edges cut where the layout says so ([`ImagePlace::cut`]), through `table`,
-    /// the colour's table, where it is given, else through `color`, the colour of `changes` changes, by the colour's pass; `None`, with no pass
-    /// encoded, where the platform refuses the colour's pipeline or buffers, or the pass, which
-    /// with each command's answer it folds into `recorded` ([`fold`]).
+    /// the colour's table, where it is given, else through `color`, the colour and its count of
+    /// changes, by the colour's pass; `None`, with no pass encoded, where the platform refuses the
+    /// colour's pipeline or buffers, or the pass, which with each command's answer it folds into
+    /// `recorded` ([`fold`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "one pass, of the colour's or its table's, and its answer"
@@ -2038,80 +1812,39 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     fn encode_color_draw(
         &self,
         command_buffer: &P::CommandBuffer,
-        changes: u64,
-        color: &DisplayColor,
-        read: Read<'_, P>,
+        color: &(u64, Arc<DisplayColor>),
+        surface: &P::Texture,
         table: Option<&P::Texture>,
         texture: &P::Texture,
         place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<()> {
-        let at = place.image();
         let converter = self.converter()?;
-        let source = match (read, table) {
-            (Read::Surface(_), None) => ColorSource::Surface,
-            (Read::Scanout(_), None) => ColorSource::Scanout,
-            (Read::Surface(_), Some(_)) => ColorSource::SurfaceTable,
-            (Read::Scanout(_), Some(_)) => ColorSource::ScanoutTable,
-        };
-        let pipeline = self.color_pipeline(&converter, source, texture.pixel_format())?;
+        let format = texture.pixel_format();
+        let pipeline = self.color_pipeline(&converter, table.is_some(), format)?;
         let buffers = match table {
-            None => Some(self.color_buffers(changes, color)?),
+            None => Some(self.color_buffers(color.0, &color.1)?),
             Some(_) => None,
-        };
-        let scanout_at = match read {
-            Read::Scanout(r) => {
-                let words = [r.origin.0, r.origin.1, r.stride_words, r.first_word];
-                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-                Some(self.buffer_of(&bytes)?)
-            }
-            Read::Surface(_) => None,
         };
         let mut binds = Vec::new();
         if let Some(buffers) = &buffers {
-            binds.push(RenderCmd::SetFragmentBuffer {
-                buffer: Some(&buffers.properties),
-                offset: 0,
-                index: 0,
-            });
-            for (index, table) in (1..).zip(&buffers.tables) {
+            for (index, buffer) in (0..).zip([&buffers.properties].into_iter().chain(&buffers.tables)) {
                 binds.push(RenderCmd::SetFragmentBuffer {
-                    buffer: Some(table),
+                    buffer: Some(buffer),
                     offset: 0,
                     index,
                 });
             }
         }
-        if let Some(table) = table {
-            binds.push(RenderCmd::SetFragmentTexture {
-                texture: Some(table),
-                index: 1,
-            });
-        }
-        match (read, &scanout_at) {
-            (Read::Surface(surface), _) => binds.push(RenderCmd::SetFragmentTexture {
-                texture: Some(surface),
-                index: 0,
-            }),
-            (Read::Scanout(r), Some(scanout_at)) => {
-                binds.push(RenderCmd::SetFragmentBuffer {
-                    buffer: Some(&r.buffer),
-                    offset: 0,
-                    index: 4,
-                });
-                binds.push(RenderCmd::SetFragmentBuffer {
-                    buffer: Some(scanout_at),
-                    offset: 0,
-                    index: 5,
-                });
+        for (index, texture) in [(1, table), (0, Some(surface))] {
+            if texture.is_some() {
+                binds.push(RenderCmd::SetFragmentTexture { texture, index });
             }
-            (Read::Scanout(_), None) => {}
         }
         let strip = Strip {
             converter: &converter,
             pipeline: &pipeline,
             binds,
-            shows: at.width > 0 && at.height > 0,
         };
         self.strip_pass(command_buffer, texture, place, strip, recorded)
     }
@@ -2145,7 +1878,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             znear: 0.0,
             zfar: 1.0,
         };
-        if strip.shows {
+        if place.region.width > 0 && place.region.height > 0 {
             let head = [
                 RenderCmd::SetRenderPipelineState {
                     pipeline_state: Some(strip.pipeline),
@@ -2204,51 +1937,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 })
             },
         )
-    }
-
-    /// A command buffer of the sink's queue with `surface`, a presented surface or a texture over
-    /// the scanout's pixels, drawn into `texture` at `place` by the display's present shaders,
-    /// which convert its format to the drawable's and scale it to its place (the module doc,
-    /// "Sizes"), after a clear of the drawable to black where `place`'s region does not cover it
-    /// ([`pass_load`]); not committed. `None`, with nothing committed, where the converter or a
-    /// pipeline for the drawable's format is refused, or the pass, which with each command's
-    /// answer it folds into `recorded` ([`fold`]).
-    fn encode_converted(
-        &self,
-        surface: &P::Texture,
-        texture: &P::Texture,
-        place: ImagePlace,
-        recorded: &mut Encoded,
-    ) -> Option<P::CommandBuffer> {
-        let region = place.region;
-        let converter = self.converter()?;
-        let pipeline = converter.pipelines.pipeline_for(texture.pixel_format())?;
-        let command_buffer = self.surface_command_buffer()?;
-        let (texture_width, texture_height) = (texture.width(), texture.height());
-        let x = region.x.min(texture_width);
-        let y = region.y.min(texture_height);
-        let width = region.width.min(texture_width - x);
-        let height = region.height.min(texture_height - y);
-        let place = ImagePlace {
-            region: PixelRect {
-                x,
-                y,
-                width,
-                height,
-            },
-            ..place
-        };
-        let strip = Strip {
-            converter: &converter,
-            pipeline: &pipeline,
-            binds: vec![RenderCmd::SetFragmentTexture {
-                texture: Some(surface),
-                index: 0,
-            }],
-            shows: width > 0 && height > 0,
-        };
-        self.strip_pass(&command_buffer, texture, place, strip, recorded)?;
-        Some(command_buffer)
     }
 
     /// Clears all of `texture` to opaque black, in a render pass of `command_buffer` with no
@@ -3389,18 +3077,6 @@ mod tests {
         made
     }
 
-    /// The four words of the scanout's place a draw bound at fragment buffer 5.
-    fn scanout_words(made: &Made, id: ObjId) -> Vec<u32> {
-        let made = made.lock();
-        let buffer = made
-            .iter()
-            .find(|b| b.id() == id)
-            .expect("the scanout's place");
-        let bytes = bytes_of(buffer);
-        let (words, _) = bytes.as_chunks::<4>();
-        words.iter().map(|w| u32::from_le_bytes(*w)).collect()
-    }
-
     /// A death in a draw (the platform's, at the scanout's pass, or at a draw through the
     /// display's colour) refuses that draw alone: it answers nothing, the encoder it held open is
     /// ended after the death, nothing is committed, and the next draw draws. The colour's pass,
@@ -3523,64 +3199,45 @@ mod tests {
 
     /// With every stage off, the scanout is drawn into the drawable by the present shaders'
     /// pass, through the texture over its pixels, and nothing is copied; with a stage on, it is
-    /// drawn into the drawable by the scanout's colour function, reading the
-    /// imported pages in place (no copy), with the properties at fragment buffer 0 (the matrix's
-    /// rows, each stage's entry count), the gamma tables at 1 to 3, the pages at 4 and the
-    /// scanout's place at 5 (the drawable pixel of its top left, its row and first pixel in
-    /// words); the next draw of the same colour makes no table, texture or pipeline, and a change
-    /// of the colour makes its buffers again. The colour's pass, with no table (the module doc;
+    /// drawn through the same texture by the colour's function, with the properties at fragment
+    /// buffer 0 (the matrix's rows, each stage's entry count) and the gamma tables at 1 to 3; the
+    /// next draw of the same colour makes no buffer, texture or pipeline, and a change of the
+    /// colour makes its buffers again. The colour's pass, with no table (the module doc;
     /// `a_color_with_no_matrix_draws_the_scanout_through_its_table`)
     #[test]
     fn a_color_draws_the_scanout_through_its_tables() {
         let (platform, draw, presented, drawable) = rig();
         draw.without_tables();
         let log = platform.call_log();
-        let region = PixelRect {
-            x: 0,
-            y: 0,
-            width: 64,
-            height: 32,
-        };
 
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(count_since(&platform, mark, BLIT), 0);
         assert_eq!(count_since(&platform, mark, DRAW), 1);
         let read = scanout_read(&draw);
         assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
-        let (pages, _) = draw.scanout_buffer(&SCANOUT).unwrap();
 
         let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
         set_color(&presented, 1, [None, None, None, Some(Arc::clone(&post))]);
-        let made = keep_new_buffers(&platform, 16);
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         let calls = log.since(mark);
         let named: Vec<_> = calls
             .iter()
             .filter(|c| c.sel == NAMED)
             .map(|c| c.args[0].clone())
             .collect();
-        // After the present shaders' (the converter's, made at its first use), the colour's four.
-        assert!(
-            named.ends_with(&COLOR_FRAGMENTS.map(|f| Arg::Str(f.to_owned()))),
-            "{named:?}"
-        );
-        assert_eq!(
-            calls.iter().filter(|c| c.sel == BLIT).count(),
-            0,
-            "the pages are read in place"
-        );
-        assert!(fragment_textures(&platform, mark).is_empty());
-        assert_eq!(calls.iter().filter(|c| c.sel == NEW_TEXTURE).count(), 0);
-        assert_eq!(calls.iter().filter(|c| c.sel == DRAW).count(), 1);
+        assert_eq!(named, COLOR_FRAGMENTS.map(|f| Arg::Str(f.to_owned())));
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
+        assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 0);
+        assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 0);
+        assert_eq!(count_since(&platform, mark, DRAW), 1);
+        assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
         let bound = fragment_buffers(&platform, mark);
         assert_eq!(
             bound.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5]
+            [0, 1, 2, 3]
         );
-        assert_eq!(bound[4].1, pages.id());
-        assert_eq!(scanout_words(&made, bound[5].1), [0, 0, 64, 0]);
 
         let buffers = draw.color_buffers(1, &presented.color().1).unwrap();
         assert_eq!(buffers.properties.id(), bound[0].1);
@@ -3594,27 +3251,15 @@ mod tests {
         assert_eq!(bytes_of(&buffers.tables[2]), floats(&post));
         assert_eq!(buffers.tables[2].id(), bound[3].1);
 
-        // The same colour again: only the scanout's place is made.
+        // The same colour again: nothing is made.
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
-        assert_eq!(
-            log.sels_since(mark)
-                .iter()
-                .filter(|s| **s == NEW_BUFFER)
-                .count(),
-            1
-        );
-        for made in [NEW_TEXTURE, NEW_PIPELINE, NAMED] {
-            assert_eq!(
-                log.sels_since(mark).iter().filter(|s| **s == made).count(),
-                0,
-                "{made}"
-            );
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
+        for made in [NEW_BUFFER, NEW_TEXTURE, NEW_PIPELINE, NAMED] {
+            assert_eq!(count_since(&platform, mark, made), 0, "{made}");
         }
-        assert_eq!(fragment_buffers(&platform, mark)[..5], bound[..5]);
+        assert_eq!(fragment_buffers(&platform, mark), bound);
 
-        // A matrix and a plane table, into a region off the drawable's corner: the buffers are
-        // made again, and the scanout's place names the region's corner.
+        // A matrix and a plane table: the buffers are made again.
         let rows: Table = Arc::from(vec![
             [0.0, 1.0, 0.0, 0.0],
             [1.0, 0.0, 0.0, 0.0],
@@ -3631,21 +3276,9 @@ mod tests {
                 Some(post),
             ],
         );
-        let corner = PixelRect {
-            x: 8,
-            y: 4,
-            width: 64,
-            height: 32,
-        };
         let mark = log.mark();
-        let _ = draw.encode(&drawable, corner, None, None).unwrap();
-        assert_eq!(
-            log.sels_since(mark)
-                .iter()
-                .filter(|s| **s == NEW_BUFFER)
-                .count(),
-            5
-        );
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
+        assert_eq!(count_since(&platform, mark, NEW_BUFFER), 4);
         let buffers = draw.color_buffers(2, &presented.color().1).unwrap();
         let mut properties = floats(&rows);
         for count in [2u32, 0, 3, 2] {
@@ -3653,14 +3286,15 @@ mod tests {
         }
         assert_eq!(bytes_of(&buffers.properties), properties);
         assert_eq!(bytes_of(&buffers.tables[0]), floats(&plane));
-        let bound = fragment_buffers(&platform, mark);
-        assert_eq!(bound[0].1, buffers.properties.id());
-        assert_eq!(scanout_words(&made, bound[5].1), [8, 4, 64, 0]);
+        assert_eq!(
+            fragment_buffers(&platform, mark)[0].1,
+            buffers.properties.id()
+        );
 
         // Every stage off again: the present shaders' pass, as before.
         set_color(&presented, 3, Default::default());
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(count_since(&platform, mark, DRAW), 1);
         assert_eq!(count_since(&platform, mark, BLIT), 0);
         assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
@@ -3744,36 +3378,36 @@ mod tests {
     }
 
     /// A colour with no matrix draws the scanout through its table (the module doc). The first
-    /// draw makes the table, 256 × 1 of the drawable's format, and draws it by the scanout's
-    /// colour function with the colour's buffers (0 to 3) from the ramp of every byte (its pixels
-    /// at 4, its place at 5: the table's top left, a row of 256 words); then it draws the scanout
-    /// through the table by the table's function: the pages at 4, their place at 5, the table at
-    /// texture 1, and no colour buffer. Each draw draws the table again until a command buffer
-    /// that drew it has completed, then the pass alone runs; a new colour makes a new table, and
-    /// a colour with a matrix takes the colour's pass
+    /// draw makes the table, 256 × 1 of the drawable's format, and draws it by the colour's
+    /// function with the colour's buffers (0 to 3) from the ramp of its format; then it draws the
+    /// scanout through the table by the table's function: the table at texture 1, and no colour
+    /// buffer. Each draw draws the table again until a command buffer that drew it has completed,
+    /// then the pass alone runs; a new colour makes a new table, and a colour with a matrix takes
+    /// the colour's pass
     #[test]
     fn a_color_with_no_matrix_draws_the_scanout_through_its_table() {
         let (platform, draw, presented, drawable) = rig();
         let log = platform.call_log();
-        let region = PixelRect {
-            x: 0,
-            y: 0,
-            width: 64,
-            height: 32,
+        let indices = |mark| {
+            (fragment_buffers(&platform, mark).iter())
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>()
         };
-        let (pages, _) = draw.scanout_buffer(&SCANOUT).unwrap();
         let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
         set_color(&presented, 1, [None, None, None, Some(Arc::clone(&post))]);
-        let made = keep_new_buffers(&platform, 32);
 
         let mark = log.mark();
-        let (first, _) = draw.encode(&drawable, region, None, None).unwrap();
+        let (first, _) = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(
             count_since(&platform, mark, DRAW),
             2,
             "the table, then the pass"
         );
-        assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 1);
+        assert_eq!(
+            count_since(&platform, mark, NEW_TEXTURE),
+            2,
+            "table and ramp"
+        );
         let table = (draw.color_table.lock().as_ref())
             .and_then(|t| t.made.as_ref())
             .map(|(texture, _)| texture.clone_ref())
@@ -3782,25 +3416,17 @@ mod tests {
             (table.width(), table.height(), table.pixel_format()),
             (256, 1, 80)
         );
-        let bound = fragment_buffers(&platform, mark);
+        let read = scanout_read(&draw);
+        let ramp = draw.ramps.lock()[0].1.id();
+        assert_eq!(indices(mark), [0, 1, 2, 3]);
         assert_eq!(
-            bound.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 4, 5]
+            fragment_textures(&platform, mark),
+            [(ramp, 0), (table.id(), 1), (read, 0)]
         );
-        let ramp = draw.scanout_ramp().unwrap();
-        assert_eq!(bound[4].1, ramp.buffer.id());
-        assert_eq!(
-            bytes_of(&ramp.buffer),
-            (0..=u8::MAX).flat_map(|k| [k; 4]).collect::<Vec<_>>()
-        );
-        assert_eq!(scanout_words(&made, bound[5].1), [0, 0, 256, 0]);
-        assert_eq!(bound[6].1, pages.id());
-        assert_eq!(scanout_words(&made, bound[7].1), [0, 0, 64, 0]);
-        assert_eq!(fragment_textures(&platform, mark), [(table.id(), 1)]);
 
         // Not completed yet: the next draw draws the table again, into the same texture.
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(count_since(&platform, mark, DRAW), 2);
         assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 0);
 
@@ -3808,29 +3434,22 @@ mod tests {
         platform.world().set_auto_complete(Some(CompleteOn::Caller));
         first.commit(OnFault::Die).unwrap();
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(count_since(&platform, mark, DRAW), 1);
+        for made in [NEW_BUFFER, NEW_TEXTURE, NEW_PIPELINE] {
+            assert_eq!(count_since(&platform, mark, made), 0, "{made}");
+        }
+        assert!(indices(mark).is_empty());
         assert_eq!(
-            count_since(&platform, mark, NEW_BUFFER),
-            1,
-            "the scanout's place"
+            fragment_textures(&platform, mark),
+            [(table.id(), 1), (read, 0)]
         );
-        assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 0);
-        assert_eq!(count_since(&platform, mark, NEW_PIPELINE), 0);
-        assert_eq!(
-            fragment_buffers(&platform, mark)
-                .iter()
-                .map(|(i, _)| *i)
-                .collect::<Vec<_>>(),
-            [4, 5]
-        );
-        assert_eq!(fragment_textures(&platform, mark), [(table.id(), 1)]);
 
-        // A new colour: a new table.
+        // A new colour: a new table, from the ramp kept.
         let plane: Table = Arc::from(vec![[1.0, 1.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0]]);
         set_color(&presented, 2, [Some(plane), None, None, None]);
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(count_since(&platform, mark, DRAW), 2);
         assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 1);
 
@@ -3842,17 +3461,11 @@ mod tests {
         ]);
         set_color(&presented, 3, [None, None, Some(rows), Some(post)]);
         let mark = log.mark();
-        let _ = draw.encode(&drawable, region, None, None).unwrap();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(count_since(&platform, mark, DRAW), 1);
         assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 0);
-        assert_eq!(
-            fragment_buffers(&platform, mark)
-                .iter()
-                .map(|(i, _)| *i)
-                .collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5]
-        );
-        assert!(fragment_textures(&platform, mark).is_empty());
+        assert_eq!(indices(mark), [0, 1, 2, 3]);
+        assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
     }
 
     /// Where the platform refuses the draw of the colour's table at encode (the fake's nil for
@@ -3889,11 +3502,14 @@ mod tests {
             2,
             "the table's, then the frame's"
         );
-        assert!(
-            fragment_textures(&platform, mark).is_empty(),
-            "a frame through a table whose draw was refused"
+        let read = scanout_read(&draw);
+        let ramp = draw.ramps.lock()[0].1.id();
+        assert_eq!(
+            fragment_textures(&platform, mark),
+            [(ramp, 0), (read, 0)],
+            "no frame through a table whose draw was refused"
         );
-        assert_eq!(indices(mark), [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]);
+        assert_eq!(indices(mark), [0, 1, 2, 3, 0, 1, 2, 3]);
         assert_eq!(refused(), before + 1);
 
         // Its command buffer completed: the pass alone, with no table drawn.
@@ -3904,8 +3520,8 @@ mod tests {
             let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
             assert_eq!(count_since(&platform, mark, DRAW), 1, "the pass alone");
             assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 0);
-            assert!(fragment_textures(&platform, mark).is_empty());
-            assert_eq!(indices(mark), [0, 1, 2, 3, 4, 5]);
+            assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
+            assert_eq!(indices(mark), [0, 1, 2, 3]);
         }
         assert_eq!(refused(), before + 1, "counted once for the colour");
 
@@ -3919,7 +3535,7 @@ mod tests {
         let textures = fragment_textures(&platform, mark);
         assert_eq!(
             textures.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
-            [1],
+            [0, 1, 0],
             "the frame through the new table"
         );
         assert_eq!(refused(), before + 1);
@@ -4709,12 +4325,9 @@ mod tests {
                 }),
             });
             for color in [None, Some(Arc::clone(&invert))] {
-                // The scanout's colour reads the pixel at each drawable pixel's place, so its
-                // viewport stops at the drawable's edges and nothing is scaled.
-                let by_place = color.is_some() && !surface;
                 set_color(&presented, 1, [None, None, None, color]);
                 for (place, over) in [
-                    (cut, if by_place { inside } else { WHOLE }),
+                    (cut, WHOLE),
                     (inside.into(), inside),
                     (WHOLE.into(), inside),
                 ] {
@@ -4723,7 +4336,7 @@ mod tests {
                     assert_eq!(
                         viewports(&platform, mark),
                         [viewport_over(over)],
-                        "{place:?}, a surface {surface}, by its place {by_place}"
+                        "{place:?}, a surface {surface}"
                     );
                 }
             }
