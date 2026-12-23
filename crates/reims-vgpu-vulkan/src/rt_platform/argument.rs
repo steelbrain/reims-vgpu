@@ -347,7 +347,7 @@ mod tests {
     /// `gpuResourceID`, the word above the index included, inside the texture, outside it and at a
     /// sampler's white border, for every colour format of `float` texels the device makes a texture
     /// of, but the ones shaders map by the word; those of plain textures among them,
-    /// `GBGR422`, `BGRG422`, `BGRA10_XR`, `BGR10_XR` and `BGR10_XR_sRGB`, read otherwise
+    /// `GBGR422`, `BGRG422`, `RGB10A8_2P_XR10` and the packed extended-range ones, read otherwise
     /// (`guest/bundle/src/RgfxTextureWord.hpp`). A view of another swizzle reads the same too.
     #[test]
     fn the_guest_s_bare_texture_ids_read_as_whole_ones_on_vulkan() {
@@ -372,9 +372,10 @@ mod tests {
         /// The formats a shader maps by the word that a texture over no surface may have, and
         /// whether its reads without the word are told apart here: a 10-bit plane's image is of
         /// integers, whose reads as `float` Vulkan leaves undefined.
-        const MAPPED: [(u64, bool); 7] = [
+        const MAPPED: [(u64, bool); 8] = [
             (240, true),
             (241, true),
+            (550, true),
             (552, true),
             (554, true),
             (555, true),
@@ -445,7 +446,8 @@ mod tests {
             .map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_le_bytes()[5])
             .collect();
         let region = MtlRegion::new(MtlOrigin { x: 0, y: 0, z: 0 }, MtlSize::new(SIDE, SIDE, 1));
-        let mut compared = Vec::new();
+        // The formats compared, and those whose two reads agree, or differ, where they must not.
+        let (mut compared, mut wrong) = (Vec::new(), Vec::new());
         for &format in metal2vulkan::metal::PixelFormat::ALL {
             let raw = u64::from(format.as_raw());
             let (bytes, [width, _]) = super::super::tiled::block(device.rt(), raw);
@@ -471,9 +473,12 @@ mod tests {
             let (id, index) = (texture.gpu_resource_id(), texture.resource_index());
             assert_ne!(id, index, "{raw}: rt's word");
             let same = reads(&texture, index) == reads(&texture, id);
-            match MAPPED.iter().find(|&&(mapped, _)| mapped == raw) {
-                None => assert!(same, "{raw}: read by its index and by its ID"),
-                Some(&(_, told)) => assert!(!(told && same), "{raw}: its word maps nothing"),
+            let expected = match MAPPED.iter().find(|&&(mapped, _)| mapped == raw) {
+                None => same,
+                Some(&(_, told)) => !(told && same),
+            };
+            if !expected {
+                wrong.push((raw, same));
             }
             compared.push(raw);
             if raw == 70 || raw == 10 {
@@ -495,6 +500,7 @@ mod tests {
             }
         }
         eprintln!("compared {compared:?}");
+        assert!(wrong.is_empty(), "formats, and whether both IDs read the same: {wrong:?}");
         for raw in [1, 10, 30, 40, 70, 71, 80, 90, 92, 115, 125, 552, 554] {
             assert!(compared.contains(&raw), "{raw}: no texture of it");
         }
