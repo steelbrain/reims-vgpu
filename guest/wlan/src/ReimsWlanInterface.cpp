@@ -217,6 +217,7 @@ bool ReimsWlanInterface::startDevice()
 	scanId = joinId = 0;
 	secretKept = false;
 	linkUp = false;
+	readyDue = true;
 	if (const char *what = device->start()) {
 		IOLog("ReimsWlan: the device did not start: %s\n", what);
 		return false;
@@ -530,6 +531,10 @@ void ReimsWlanInterface::service()
 		return;
 	}
 	clearSecret();
+	if (readyDue && enabled && powered) {
+		readyDue = false;
+		onReady();
+	}
 	const bool events = takeEvents();
 	if (linkUp && enabled && !told)
 		announce();
@@ -767,6 +772,8 @@ void ReimsWlanInterface::setMeasure(int now)
 	setLQM(static_cast<uint64_t>(static_cast<int64_t>(now)));
 }
 
+// The adapter is there and its firmware up. Without it macOS has an adapter with no driver: it
+// neither joins the networks it knows nor asks for the station's address.
 void ReimsWlanInterface::onReady()
 {
 	counters.readies++;
@@ -854,14 +861,19 @@ void ReimsWlanInterface::clearSecret()
 
 void ReimsWlanInterface::setPower(bool on)
 {
+	const bool came = on && !powered;
 	powered = on; // also for a device not started yet, which is told as it starts
-	gated([this, on] {
+	gated([this, on, came] {
 		if (!published)
 			return kIOReturnSuccess;
 		if (on && !device->running())
 			startDevice(); // which passes the power on
 		else
 			postPower();
+		if (came) {
+			readyDue = true;
+			serviceSoon();
+		}
 		return kIOReturnSuccess;
 	});
 }

@@ -163,6 +163,7 @@ private:
 	bool published; // registered, and the device started
 	bool enabled;   // the data path is up
 	bool powered;   // as macOS last asked
+	bool readyDue;  // macOS is still to hear that the adapter is up
 	uint8_t station[6];
 	uint32_t lastId, scanId, joinId; // 0: none runs
 	uint8_t joinAt[6];               // the access point the join asked for
