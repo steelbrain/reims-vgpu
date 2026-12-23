@@ -3633,10 +3633,14 @@ fn button_unsent(e: &anyhow::Error, asked: bool) -> String {
     }
 }
 
-/// What a stop says as it powers off a guest that did not shut down in its timeout.
+/// What a stop says as it powers off a guest that did not shut down in its timeout. It names each
+/// thing that can hold a shutdown up, as the host can't see which one did: macOS's installer and
+/// Recovery among them, where no one is logged in to take the keys and the job that carries out
+/// the stop request isn't there.
 pub const NO_SHUTDOWN: &str = "the guest did not shut down in time (a question about an unsaved \
-     document, or Setup Assistant, which macOS opens once on a new Mac, holds it up: answer it in \
-     the VM's window): powering off";
+     document, a locked screen, or Setup Assistant, which macOS opens once on a new Mac, can hold \
+     it up: look in the VM's window; macOS's installer and Recovery may not take the request at \
+     all): powering off";
 
 /// What a stop says as it powers off a guest that neither its keys nor its power button reached:
 /// nothing in the guest held a shutdown up, as [`NO_SHUTDOWN`] has it, since none was asked for.
