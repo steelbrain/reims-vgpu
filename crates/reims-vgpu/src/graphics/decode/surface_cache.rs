@@ -2012,13 +2012,12 @@ pub(crate) const COPY_REFUSED: &str = "surface-copy-refused";
 /// each kind of copy logged, the copy its line's kind, the rest at debug (the module doc,
 /// "Refused copies"; docs/conventions.md).
 fn copy_refused(block: Option<u64>, copy: std::fmt::Arguments<'_>) {
-    reims_vgpu_vulkan::answer::count_kind(COPY_REFUSED);
     let of = block.map(|block| format!("the IOSurface block at {block:#x}: "));
     let of = of.as_deref().unwrap_or_default();
-    log::warn!(
-        target: "reims_vgpu::graphics", kind:% = copy;
+    reims_vgpu_vulkan::counted_warn!(
+        COPY_REFUSED, target: "reims_vgpu::graphics", kind: copy,
         "{of}{copy}: the platform refused it, and what it was to move is left as not copied, for \
-         the guest's next use, download or release to copy again ({COPY_REFUSED})"
+         the guest's next use, download or release to copy again"
     );
 }
 
@@ -16267,34 +16266,6 @@ pub(super) mod tests {
     use super::super::surface_pages::tests::{BLOCK, RAM, Rig, rig};
     use super::super::{DecodeError, no_raise};
     use super::*;
-
-    /// Each copy of the host's own the platform refuses is counted ([`COPY_REFUSED`]), and the
-    /// first of each kind of copy is logged at WARN, whatever block it is of, the rest at debug
-    /// (the module doc, "Refused copies"; docs/conventions.md): two kinds of copy of two blocks
-    /// each make two lines.
-    #[test]
-    fn each_refused_copy_is_counted_and_logged_once_a_kind() {
-        use reims_vgpu_vulkan::core::logging;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
-        let before = crate::platform::counted(COPY_REFUSED);
-        for block in [0x1000, 0x2000] {
-            copy_refused(Some(block), format_args!("a fill of its shapes"));
-            copy_refused(Some(block), format_args!("a fill of its home"));
-        }
-        logging::clear_hook();
-        assert_eq!(crate::platform::counted(COPY_REFUSED) - before, 4);
-        let lines = lines.lock().clone();
-        let said = (lines.iter())
-            .filter(|line| line.contains("the platform refused it, and what it was to move"))
-            .count();
-        assert_eq!(said, 2, "{lines:?}");
-    }
 
     const COPY: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
     const WAIT: &str = "encodeWaitForEvent:value:";

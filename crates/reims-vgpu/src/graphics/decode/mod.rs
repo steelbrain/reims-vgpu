@@ -7774,9 +7774,8 @@ impl<P: Platform> CompiledPipeline<P> {
         let Err(error) = finished.unwrap_or_else(|raise| Err(raise.to_string())) else {
             return;
         };
-        reims_vgpu_vulkan::answer::count_kind(FINISH_FAILED);
-        log::warn!(
-            target: "reims_vgpu::graphics",
+        reims_vgpu_vulkan::counted_warn!(
+            FINISH_FAILED, target: "reims_vgpu::graphics",
             "a pipeline create (seqno {seqno}, object {:#x}) was answered made, and its make's \
              finish failed: {error}; its draws and dispatches make what it left again at their \
              encode",

@@ -361,11 +361,9 @@ pub(crate) fn source_copies(
 /// Notes `why` a frame was copied by the CPU: counted ([`CPU_COPIED`]), the first of each kind of
 /// `why` logged, whatever encoder copied it, the rest at debug (docs/conventions.md).
 pub(super) fn copied_by_cpu(why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(CPU_COPIED);
-    log::warn!(
-        kind:% = why;
-        "hardware video: a VideoToolbox source frame copied by the CPU ({CPU_COPIED}; the rest \
-         are counted): {why}"
+    reims_vgpu_vulkan::counted_warn!(
+        CPU_COPIED, kind: why,
+        "hardware video: a VideoToolbox source frame copied by the CPU: {why}"
     );
 }
 

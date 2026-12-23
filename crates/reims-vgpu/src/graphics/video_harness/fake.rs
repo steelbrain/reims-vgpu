@@ -566,8 +566,6 @@ fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done() {
 /// Audit 3406: each decode answered only once its stalled write is done is counted
 /// (`vt-decode-stall-held`), and said at WARN once for each kind of its error, the rest at debug:
 /// two sessions' stalled writes, whose decodes fail alike, make one WARN line and one at debug.
-/// The fake's stalled writes fail of one kind alone, so the kinds apart are `super::vt`'s test
-/// (`each_held_stall_is_counted_and_logged_once_a_kind`).
 #[test]
 fn each_held_stall_is_counted_and_said_once_a_kind() {
     use reims_vgpu_vulkan::core::logging;

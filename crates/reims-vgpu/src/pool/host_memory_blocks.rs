@@ -131,11 +131,10 @@ impl BlockSource for HostMemoryBlocks {
             .checked_next_multiple_of(GRANULE)
             .ok_or(BlockError::Length)?;
         self.import(len).map_err(|why| {
-            reims_vgpu_vulkan::answer::count_kind(REFUSED_CODE);
-            log::warn!(
-                kind:% = why;
+            reims_vgpu_vulkan::counted_warn!(
+                REFUSED_CODE, kind: why,
                 "pool: a block of {len} bytes of host memory was not imported into the GPU: {why}; \
-                 the take is refused, counted ({REFUSED_CODE})"
+                 the take is refused"
             );
             BlockError::OutOfMemory
         })

@@ -4122,12 +4122,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             return;
         }
         self.fail(Failure::Internal);
-        reims_vgpu_vulkan::answer::count_kind(FENCE_REFUSED);
-        // Once per boot; later ones at debug, counted (`core::logging`).
-        log::warn!(
-            target: "reims_vgpu::graphics", kind:% = FENCE_REFUSED;
+        reims_vgpu_vulkan::counted_warn!(
+            FENCE_REFUSED, target: "reims_vgpu::graphics",
             "the platform refused the writers' fence update at a guest encoder's end, which the \
-             host's copies of its writes wait for: the command buffer fails ({FENCE_REFUSED})"
+             host's copies of its writes wait for: the command buffer fails"
         );
     }
 

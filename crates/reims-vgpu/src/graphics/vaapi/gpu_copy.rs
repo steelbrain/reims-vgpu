@@ -447,12 +447,10 @@ impl<P: Platform> ScratchCopier<P> {
             if let Some((scratch, arguments)) = slot {
                 (self.scratch, self.arguments) = (scratch, arguments);
             }
-            reims_vgpu_vulkan::answer::count_kind(ENDED_CODE);
-            log::warn!(
-                kind:% = ENDED_CODE;
+            reims_vgpu_vulkan::counted_warn!(
+                ENDED_CODE,
                 "hardware video: {NAME}: a second GPU copy of a picture from its scratch whose \
-                 wait failed: the session's later pictures are copied by the CPU ({ENDED_CODE}; \
-                 the rest are counted): {ended}"
+                 wait failed: the session's later pictures are copied by the CPU: {ended}",
             );
         }
     }

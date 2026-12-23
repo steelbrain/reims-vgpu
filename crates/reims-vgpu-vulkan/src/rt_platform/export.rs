@@ -112,13 +112,10 @@ pub(super) struct Exported {
 /// Counts rt's refusal `why` of an exportable buffer for `sel` ([`EXPORT_REFUSED_CODE`]); the
 /// first of each kind of `why` writes its line, the rest at debug (docs/conventions.md).
 fn refused(sel: &'static str, why: &dyn std::fmt::Display) {
-    crate::answer::count_kind(EXPORT_REFUSED_CODE);
-    log::warn!(
-        target: TARGET,
-        kind:% = why;
-        "{sel}: metal2vulkan-runtime makes no exportable buffer ({why}); the buffer is made as \
-         any other, and the host's video lands its pictures another way \
-         ({EXPORT_REFUSED_CODE}), counted from here"
+    crate::counted_warn!(
+        EXPORT_REFUSED_CODE, target: TARGET, kind: why,
+        "{sel}: metal2vulkan-runtime makes no exportable buffer ({why}); the buffer is made as any \
+         other, and the host's video lands its pictures another way"
     );
 }
 
@@ -317,37 +314,6 @@ mod tests {
         (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
-    }
-
-    /// Each refused exportable buffer is counted ([`EXPORT_REFUSED_CODE`]), and the first of each
-    /// kind of rt's why is logged at WARN, the rest at debug (docs/conventions.md): two whys of
-    /// two kinds twice each make two lines.
-    #[test]
-    fn each_refused_export_is_counted_and_logged_once_a_kind() {
-        use std::sync::Arc;
-
-        use crate::core::logging;
-        use crate::core::sync::Mutex;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
-        let before = counted(EXPORT_REFUSED_CODE);
-        let sel = "newBufferWithLength:options:";
-        for _ in 0..2 {
-            refused(sel, &"the device exports no opaque fd");
-            refused(sel, &"no memory type holds the buffer");
-        }
-        logging::clear_hook();
-        assert_eq!(counted(EXPORT_REFUSED_CODE) - before, 4);
-        let lines = lines.lock().clone();
-        let said = (lines.iter())
-            .filter(|line| line.contains("makes no exportable buffer ("))
-            .count();
-        assert_eq!(said, 2, "{lines:?}");
     }
 
     /// rt's refusals of one class that differ by a value, the handle asked for, are one kind: the

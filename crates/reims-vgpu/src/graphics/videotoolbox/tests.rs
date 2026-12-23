@@ -36,37 +36,9 @@ use super::super::decode::GuestSource;
 use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _,
     GuestEncoder as _, GuestOutput, IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy,
-    VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, copied_by_cpu, declines, decode_error,
-    decoder_list, encode, make_error, plane_copies,
+    VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, declines, decode_error, decoder_list,
+    encode, make_error, plane_copies,
 };
-
-/// Each picture the CPU copies is counted ([`CPU_COPIED`]), and the first of each kind of why is
-/// logged at WARN, whatever decoder copied it, the rest at debug (docs/conventions.md): two whys
-/// of two kinds twice each make two lines.
-#[test]
-fn each_cpu_copy_is_counted_and_logged_once_a_kind() {
-    use reims_vgpu_vulkan::core::logging;
-    use reims_vgpu_vulkan::core::sync::Mutex;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
-    let before = crate::platform::counted(CPU_COPIED);
-    for _ in 0..2 {
-        copied_by_cpu("the session handed no buffer over the guest's surface");
-        copied_by_cpu("the pictures' copies: no command queue");
-    }
-    logging::clear_hook();
-    assert_eq!(crate::platform::counted(CPU_COPIED) - before, 4);
-    let lines = lines.lock().clone();
-    let said = (lines.iter())
-        .filter(|line| line.contains("a VideoToolbox picture copied by the CPU ("))
-        .count();
-    assert_eq!(said, 2, "{lines:?}");
-}
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
     Offer {
@@ -377,34 +349,6 @@ fn a_frame_that_does_not_fit_the_pool_buffer_is_refused() {
         copies(&guest, &pool[..1], (1920, 1080), (length, length)).is_err(),
         "one plane"
     );
-}
-
-/// Each frame the CPU copies is counted ([`encode::CPU_COPIED`]), and the first of each kind of
-/// why is logged at WARN, whatever encoder copied it, the rest at debug: two whys of two kinds
-/// twice each make two lines.
-#[test]
-fn each_frame_copied_by_the_cpu_is_counted_and_logged_once_a_kind() {
-    use reims_vgpu_vulkan::core::logging;
-    use reims_vgpu_vulkan::core::sync::Mutex;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
-    let before = crate::platform::counted(encode::CPU_COPIED);
-    for _ in 0..2 {
-        encode::copied_by_cpu("the session handed no buffer over the guest's surface");
-        encode::copied_by_cpu("the frames' copies: no command queue");
-    }
-    logging::clear_hook();
-    assert_eq!(crate::platform::counted(encode::CPU_COPIED) - before, 4);
-    let lines = lines.lock().clone();
-    let said = (lines.iter())
-        .filter(|line| line.contains("a VideoToolbox source frame copied by the CPU ("))
-        .count();
-    assert_eq!(said, 2, "{lines:?}");
 }
 
 /// A session's make that VideoToolbox refuses (-12906, -12910, -12911) is a stream the arm does

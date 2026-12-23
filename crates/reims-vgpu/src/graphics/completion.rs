@@ -111,13 +111,10 @@ fn failed_code(status: u32, code: u32) -> &'static str {
 fn posted(record: RgfxCbComplete) -> RgfxCbComplete {
     if record.status != RGFX_CB_OK {
         let code = failed_code(record.status, record.error_code);
-        reims_vgpu_vulkan::answer::count_kind(code);
-        log::warn!(
-            target: "reims_vgpu::graphics::completion", kind:% = code;
-            "a command buffer's completion tells the guest it failed, status {} and code {} \
-             ({code}; the rest are counted)",
-            record.status,
-            record.error_code
+        reims_vgpu_vulkan::counted_warn!(
+            code, target: "reims_vgpu::graphics::completion",
+            "a command buffer's completion tells the guest it failed, status {} and code {}",
+            record.status, record.error_code
         );
     }
     record
@@ -472,36 +469,5 @@ mod tests {
             one_of("command-buffers-failed-invalid-resource"),
             "a refused object named, refused for another cause"
         );
-    }
-
-    /// Each code's first failed record is logged at WARN once a boot, naming its code, and the
-    /// rest at debug: two records of one code and one of another make two lines; a record of a
-    /// buffer that completed makes none.
-    #[test]
-    fn a_failed_record_is_logged_once_for_each_code() {
-        use reims_vgpu_vulkan::core::logging;
-        use reims_vgpu_vulkan::core::sync::Mutex;
-        use std::sync::Arc;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
-        cb_failed(1, 1);
-        cb_complete(2, 2, 0, 0, Some(&cb_error(MTL_CB_ERROR_INTERNAL)));
-        cb_complete(3, 3, 0, 0, Some(&cb_error(MTL_CB_ERROR_TIMEOUT)));
-        cb_complete(4, 4, 0, 0, None);
-        logging::clear_hook();
-        let lines = lines.lock().clone();
-        let said: Vec<_> = (lines.iter())
-            .filter(|line| line.contains("tells the guest it failed"))
-            .collect();
-        assert_eq!(said.len(), 2, "{lines:?}");
-        let internal = "(command-buffers-failed-internal;";
-        let timeout = "(command-buffers-failed-timeout;";
-        assert!(said[0].contains(internal), "{said:?}");
-        assert!(said[1].contains(timeout), "{said:?}");
     }
 }

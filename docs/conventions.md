@@ -149,6 +149,9 @@ repeats the ones code cites.
     class, `; ` and its text (`classed`). A site with one cause names
     none. The logger tells apart the first 256 kinds; a line of a kind
     past them is written at debug and counted with the others past them.
+    `reims_vgpu_vulkan::counted_warn!(CODE, target: "…", kind: error,
+    "…: {error}")` counts a degradation and logs it so in one call, the
+    line ending with its code.
   - What the platform has not built and what rt refuses are answered as
     Metal's call answers where it fails, each kind's first on a line of
     stderr naming the call, and counted: `rt-unbuilt-<piece>` and

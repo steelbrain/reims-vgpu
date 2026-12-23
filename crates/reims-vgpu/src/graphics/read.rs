@@ -420,12 +420,10 @@ impl<P: ApiPlatform> DisplayRead<P> {
             draw.device.recoveries(),
         );
         let Some(buffer) = self.buffer_of(draw, made_for) else {
-            reims_vgpu_vulkan::answer::count_kind(FRAME_COPIED_CODE);
-            // Once per boot; later ones at debug, counted (`core::logging`).
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = FRAME_COPIED_CODE;
-                "the platform refused the {length} bytes a frame of the display is copied into \
-                 for the host: the CPU copies it instead ({FRAME_COPIED_CODE})"
+            reims_vgpu_vulkan::counted_warn!(
+                FRAME_COPIED_CODE, target: "reims_vgpu::graphics",
+                "the platform refused the {length} bytes a frame of the display is copied into for \
+                 the host: the CPU copies it instead"
             );
             let mut pixels = vec![0; length];
             let drawn = self.read_through(kept, draw, size, row, &mut pixels)?;

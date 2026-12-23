@@ -6945,12 +6945,10 @@ fn release_shown_code(cached: Option<bool>) -> &'static str {
 /// Counts a display's copy at a release that was not shown, for `why`
 /// ([`RELEASE_SHOWN_SCANOUT`]), and logs it once a boot (docs/conventions.md).
 fn copy_not_shown(why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(RELEASE_SHOWN_SCANOUT);
-    log::warn!(
-        target: "reims_vgpu::graphics", kind:% = RELEASE_SHOWN_SCANOUT;
+    reims_vgpu_vulkan::counted_warn!(
+        RELEASE_SHOWN_SCANOUT, target: "reims_vgpu::graphics",
         "the display's copy of a surface whose block was released was not made ({why}): the \
-         display shows the scanout until the guest's next present ({RELEASE_SHOWN_SCANOUT}; the \
-         rest are counted)"
+         display shows the scanout until the guest's next present"
     );
 }
 
@@ -6965,12 +6963,10 @@ const COPY_USAGE: u64 = 0x11;
 /// Counts a present of IOSurface `iosurface_id` on display `display` that found no live texture
 /// over it ([`PRESENT_SURFACE_NO_TEXTURE`]), and logs it once a boot (docs/conventions.md).
 fn present_without_texture(display: usize, iosurface_id: u32) {
-    reims_vgpu_vulkan::answer::count_kind(PRESENT_SURFACE_NO_TEXTURE);
-    log::warn!(
-        target: "reims_vgpu::graphics",
-        "a present of IOSurface {iosurface_id} on display {display} found no live texture over \
-         it, so it was answered INVALID_ARGUMENT with nothing shown \
-         ({PRESENT_SURFACE_NO_TEXTURE}; the rest are counted)"
+    reims_vgpu_vulkan::counted_warn!(
+        PRESENT_SURFACE_NO_TEXTURE, target: "reims_vgpu::graphics",
+        "a present of IOSurface {iosurface_id} on display {display} found no live texture over it, \
+         so it was answered INVALID_ARGUMENT with nothing shown"
     );
 }
 
@@ -7418,11 +7414,10 @@ impl paravirt::LentSurface for GuestSurface {
 impl Drop for GuestSurface {
     fn drop(&mut self) {
         if !self.1.load(Ordering::Relaxed) {
-            reims_vgpu_vulkan::answer::count_kind(VT_LENDS_DROPPED_HELD);
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = VT_LENDS_DROPPED_HELD;
+            reims_vgpu_vulkan::counted_warn!(
+                VT_LENDS_DROPPED_HELD, target: "reims_vgpu::graphics",
                 "VideoToolbox: the host dropped lend {} of the guest's surfaces with no rels: the \
-                 kext holds it to its stop ({VT_LENDS_DROPPED_HELD})",
+                 kext holds it to its stop",
                 self.0.surface.lend
             );
         }
@@ -7483,10 +7478,9 @@ const VT_MESSAGE_REFUSED: &str = "vt-message-refused";
 /// ([`VT_MESSAGE_REFUSED`]), and logs it once a boot for each kind of reason
 /// (docs/conventions.md).
 fn vt_message_refused(length: u64, why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(VT_MESSAGE_REFUSED);
-    log::warn!(
-        target: "reims_vgpu::graphics", kind:% = why;
-        "a VT_MESSAGE of {length} bytes: {why} ({VT_MESSAGE_REFUSED}; the rest are counted)"
+    reims_vgpu_vulkan::counted_warn!(
+        VT_MESSAGE_REFUSED, target: "reims_vgpu::graphics", kind: why,
+        "a VT_MESSAGE of {length} bytes: {why}"
     );
 }
 
@@ -8809,12 +8803,11 @@ fn not_ok_said(what: &str, message: &[u8], status: u32) {
 /// `status`, not `RGFX_STATUS_OK` ([`DYNAMIC_LIBRARY_CREATE_FAILED`]), and logs it once a boot
 /// for each status (docs/conventions.md).
 fn dynamic_library_failed(ty: u32, seqno: u64, obj_id: u64, status: u32) {
-    reims_vgpu_vulkan::answer::count_kind(DYNAMIC_LIBRARY_CREATE_FAILED);
     let name = status_name(status);
-    log::warn!(
-        target: "reims_vgpu::graphics", kind:% = name;
+    reims_vgpu_vulkan::counted_warn!(
+        DYNAMIC_LIBRARY_CREATE_FAILED, target: "reims_vgpu::graphics", kind: name,
         "a dynamic library create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was answered \
-         {name} ({status}) ({DYNAMIC_LIBRARY_CREATE_FAILED}; the rest are counted)"
+         {name} ({status})"
     );
 }
 

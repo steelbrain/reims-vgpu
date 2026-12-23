@@ -330,13 +330,11 @@ fn picked_two_copies(create: &RgfxManagedTextureCreate) -> bool {
 /// Counts an `UPLOADS_WRITTEN` record the host drops ([`UPLOADS_WRITTEN_DROPPED`]), and logs it
 /// once a boot for each kind of `what` it does wrong (docs/conventions.md).
 fn log_upload_dropped(w: &RgfxUploadWritten, what: &str) {
-    reims_vgpu_vulkan::answer::count_kind(UPLOADS_WRITTEN_DROPPED);
-    log::warn!(
-        target: "reims_vgpu::graphics", kind:% = what;
+    reims_vgpu_vulkan::counted_warn!(
+        UPLOADS_WRITTEN_DROPPED, target: "reims_vgpu::graphics", kind: what,
         "an UPLOADS_WRITTEN record of object {:#x}, {} bytes, {what}: dropped, and its command \
-         buffer runs ({UPLOADS_WRITTEN_DROPPED}; the rest are counted)",
-        w.buffer_obj_id,
-        w.length
+         buffer runs",
+        w.buffer_obj_id, w.length
     );
 }
 
@@ -350,33 +348,21 @@ fn log_upload_dropped(w: &RgfxUploadWritten, what: &str) {
 fn log_two_copies_on_unified_memory(create: &RgfxManagedTextureCreate) {
     let d = &create.desc;
     if d.texture_type == TEXTURE_TYPE_2D_ARRAY {
-        reims_vgpu_vulkan::answer::count_kind(MANAGED_2D_ARRAY_TWO_COPIES);
-        log::warn!(
-            target: "reims_vgpu::graphics",
+        reims_vgpu_vulkan::counted_warn!(
+            MANAGED_2D_ARRAY_TWO_COPIES, target: "reims_vgpu::graphics",
             "Managed 2D array {:#x} ({}x{}, {} slices, format {}): the platform makes no texture \
              over a 2D array's CPU copy, so on unified memory it is two copies, and the guest's \
-             getBytes: of it reads the GPU's writes only after a synchronizeTexture: \
-             ({MANAGED_2D_ARRAY_TWO_COPIES}; the rest are counted)",
-            create.obj_id,
-            d.width,
-            d.height,
-            d.array_length,
-            d.pixel_format
+             getBytes: of it reads the GPU's writes only after a synchronizeTexture:",
+            create.obj_id, d.width, d.height, d.array_length, d.pixel_format
         );
         return;
     }
-    reims_vgpu_vulkan::answer::count_kind(MANAGED_TEXTURE_TWO_COPIES);
-    log::warn!(
-        target: "reims_vgpu::graphics",
+    reims_vgpu_vulkan::counted_warn!(
+        MANAGED_TEXTURE_TWO_COPIES, target: "reims_vgpu::graphics",
         "Managed texture {:#x} ({}x{}, {} slices, format {}): the platform made no texture over \
          its CPU copy on unified memory, so it is two copies, and the guest's getBytes: of it \
-         reads the GPU's writes only after a synchronizeTexture: ({MANAGED_TEXTURE_TWO_COPIES}; \
-         the rest are counted)",
-        create.obj_id,
-        d.width,
-        d.height,
-        d.array_length,
-        d.pixel_format
+         reads the GPU's writes only after a synchronizeTexture:",
+        create.obj_id, d.width, d.height, d.array_length, d.pixel_format
     );
 }
 

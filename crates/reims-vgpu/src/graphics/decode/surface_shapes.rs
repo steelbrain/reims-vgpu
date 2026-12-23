@@ -130,12 +130,10 @@ pub(super) const PAGES_COPIED: &str = "rt-surface-pages-copied";
 /// pages in `runs` runs: the first of each kind of `why` writes its line, the rest at debug
 /// (docs/conventions.md).
 fn pages_copied(pages: &RgfxSurfacePages, runs: usize, why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(PAGES_COPIED);
-    log::warn!(
-        target: "reims_vgpu::graphics", kind:% = why;
+    reims_vgpu_vulkan::counted_warn!(
+        PAGES_COPIED, target: "reims_vgpu::graphics", kind: why,
         "the IOSurface block of {:#x} bytes at {:#x}: no view of its {:#x} bytes in {runs} runs \
-         ({why}); its device cache takes them copied, the host's CPU moving their bytes \
-         ({PAGES_COPIED}; the rest are counted)",
+         ({why}); its device cache takes them copied, the host's CPU moving their bytes",
         pages.block_size, pages.block_offset, pages.length
     );
 }
@@ -5554,36 +5552,6 @@ mod tests {
         assert!(r.dec.views_of_surfaces().view(second).is_none());
         assert!(!r.dec.caches().has(second));
         assert_eq!(r.dec.caches().counts().shapes.uncached_refused, 1);
-    }
-
-    /// Each block that takes its cache copied is counted ([`PAGES_COPIED`]), and the first of
-    /// each kind of why is logged at WARN, the rest at debug (docs/conventions.md): two whys of
-    /// two kinds twice each make two lines.
-    #[test]
-    fn each_block_taking_its_cache_copied_is_counted_and_logged_once_a_kind() {
-        use std::sync::Arc;
-
-        use reims_vgpu_vulkan::core::logging;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
-        let before = crate::platform::counted(PAGES_COPIED);
-        let pages = RgfxSurfacePages::default();
-        for _ in 0..2 {
-            pages_copied(&pages, 1, "NoBuffer");
-            pages_copied(&pages, 1, "NotMapped");
-        }
-        logging::clear_hook();
-        assert_eq!(crate::platform::counted(PAGES_COPIED) - before, 4);
-        let lines = lines.lock().clone();
-        let said = (lines.iter())
-            .filter(|line| line.contains("its device cache takes them copied"))
-            .count();
-        assert_eq!(said, 2, "{lines:?}");
     }
 
     /// In the per-shape form a block named cached whose pages the host makes no buffer over takes

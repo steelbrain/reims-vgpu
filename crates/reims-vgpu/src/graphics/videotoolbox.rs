@@ -598,11 +598,9 @@ impl<P: Platform> VtGuestDecoder<P> {
 /// Notes `why` a picture was copied by the CPU: counted ([`CPU_COPIED`]), the first of each kind
 /// of `why` logged, whatever decoder copied it, the rest at debug (docs/conventions.md).
 fn copied_by_cpu(why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(CPU_COPIED);
-    log::warn!(
-        kind:% = why;
-        "hardware video: a VideoToolbox picture copied by the CPU ({CPU_COPIED}; the rest are \
-         counted): {why}"
+    reims_vgpu_vulkan::counted_warn!(
+        CPU_COPIED, kind: why,
+        "hardware video: a VideoToolbox picture copied by the CPU: {why}"
     );
 }
 

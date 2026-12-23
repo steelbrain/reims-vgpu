@@ -13,7 +13,8 @@
 //!   reset, at the process's exit ([`crate::exit_gate`]), when the host asks (`reims-vgpu`'s
 //!   `GraphicsDevice::write_counts`, the C API's `rvg_write_counts`), and again as they change,
 //!   every ten minutes and at a new kind ([`write_changed_counts`]). A degradation's own line is
-//!   its caller's to log, once per kind.
+//!   logged once per kind, as [`counted_warn!`](crate::counted_warn) logs it with its count, or
+//!   as its caller does.
 //! - **Out of host memory** (`out_of_host_memory`, on Linux and Windows): a map, a file or
 //!   memory the host refused for want of mappings, files, memory or commit charge where Metal's
 //!   call needs none is answered as Metal's call answers when memory runs out, counted, and logged
@@ -302,6 +303,33 @@ macro_rules! first_time {
 /// per kind (docs/conventions.md).
 pub fn count_kind(code: &'static str) {
     count_kind_by(code, 1);
+}
+
+/// Counts one more of the degradation of code `$code` ([`count_kind`]) and logs its line at WARN,
+/// which ends with the code and is written once a boot for each kind, the rest at debug
+/// (`crate::core::logging`; docs/conventions.md): `counted_warn!(CODE, "text")`. The kind is the
+/// class of the reason after `kind:`, which the line's text says too, or the code where the call
+/// has one kind; the target after `target:` stands before it, the caller's module where none does.
+#[macro_export]
+macro_rules! counted_warn {
+    ($code:expr, target: $target:expr, kind: $kind:expr, $($text:tt)+) => {{
+        let code: &'static str = $code;
+        $crate::answer::count_kind(code);
+        ::log::warn!(
+            target: $target, kind:% = $kind;
+            "{} ({code}; the rest are counted)", ::core::format_args!($($text)+)
+        );
+    }};
+    ($code:expr, target: $target:expr, $($text:tt)+) => {{
+        let code: &'static str = $code;
+        $crate::counted_warn!(code, target: $target, kind: code, $($text)+);
+    }};
+    ($code:expr, kind: $kind:expr, $($text:tt)+) => {
+        $crate::counted_warn!($code, target: ::core::module_path!(), kind: $kind, $($text)+)
+    };
+    ($code:expr, $($text:tt)+) => {
+        $crate::counted_warn!($code, target: ::core::module_path!(), $($text)+)
+    };
 }
 
 /// Counts `n` more of the degradation of code `code` ([`count_kind`]). None is nothing.
@@ -868,6 +896,56 @@ mod tests {
             ["c", "b", "a", "d"]
         );
         assert_eq!(of("counter"), (line, kinds));
+    }
+
+    /// [`counted_warn!`](crate::counted_warn) counts each degradation under its code and logs it
+    /// at WARN once for each kind of its reason, the class of the reason's text, or once where it
+    /// names none, each line ending with the code; each call is a kind of its own.
+    #[test]
+    fn a_counted_warn_counts_each_and_logs_once_a_kind() {
+        use crate::core::logging;
+        use crate::core::sync::Mutex;
+        use std::sync::Arc;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, target, message| {
+                if message.contains("test-warned-") {
+                    seen.lock().push(format!("{target}: {message}"));
+                }
+            }),
+        ));
+        for n in 1..=2 {
+            for why in [format!("no memory at {n}"), "no such format".to_owned()] {
+                crate::counted_warn!(
+                    "test-warned-kinds", target: "a::target", kind: why,
+                    "make {} refused: {why}", 7
+                );
+            }
+            crate::counted_warn!("test-warned-once", "take {n} refused");
+            crate::counted_warn!("test-warned-once", "another take, {n}, refused");
+        }
+        logging::clear_hook();
+        assert_eq!(
+            (counted("test-warned-kinds"), counted("test-warned-once")),
+            (4, 4)
+        );
+        let own = module_path!();
+        assert_eq!(
+            *lines.lock(),
+            [
+                "a::target: make 7 refused: no memory at 1 (test-warned-kinds; the rest are \
+                 counted)"
+                    .to_owned(),
+                "a::target: make 7 refused: no such format (test-warned-kinds; the rest are \
+                 counted)"
+                    .to_owned(),
+                format!("{own}: take 1 refused (test-warned-once; the rest are counted)"),
+                format!("{own}: another take, 1, refused (test-warned-once; the rest are counted)"),
+            ]
+        );
     }
 
     /// A test of this crate runs strict; [`relaxed`] runs its call under the default, on its

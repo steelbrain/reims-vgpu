@@ -309,11 +309,10 @@ impl<P: Platform> Gatherer<P> {
             Ok(()) => {}
             // Its wait returned: the GPU is done with the pass, and the next takes its arguments.
             Err(Undone::Failed(why)) => {
-                reims_vgpu_vulkan::answer::count_kind(FAILED_CODE);
-                log::warn!(
-                    kind:% = why;
+                reims_vgpu_vulkan::counted_warn!(
+                    FAILED_CODE, kind: why,
                     "hardware video: a GPU pass writing a 4:4:4 picture into its surface ended in \
-                     an error, and the picture fails ({FAILED_CODE}; the rest are counted): {why}"
+                     an error, and the picture fails: {why}"
                 );
                 return Err(Ungathered::Failed(why));
             }

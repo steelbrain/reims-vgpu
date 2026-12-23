@@ -2138,11 +2138,10 @@ fn land_pictures<P: Platform>(
     }
     // The session ended with a failure no decode took: its command buffer completed as landed.
     if carried {
-        reims_vgpu_vulkan::answer::count_kind(UNTOLD_CODE);
-        log::warn!(
+        reims_vgpu_vulkan::counted_warn!(
+            UNTOLD_CODE,
             "hardware video: {name}: a session ended after a picture that did not land, whose \
-             command buffer completed at its decode as landed: the guest was never told \
-             ({UNTOLD_CODE})"
+             command buffer completed at its decode as landed: the guest was never told",
         );
     }
 }
@@ -2269,11 +2268,10 @@ pub(crate) const CACHE_ACQUIRE_REFUSED: &str = "video-cache-acquire-refused";
 /// refused for `why` ([`CACHE_ACQUIRE_REFUSED`]), and logs it once a boot for each kind of
 /// reason.
 fn cache_acquire_refused(error: &BackendError, why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(CACHE_ACQUIRE_REFUSED);
-    log::warn!(
-        kind:% = why;
+    reims_vgpu_vulkan::counted_warn!(
+        CACHE_ACQUIRE_REFUSED, kind: why,
         "hardware video: a picture that failed to land in its device cache, {error}: the cache's \
-         acquire was refused: {why} ({CACHE_ACQUIRE_REFUSED}; the rest are counted)"
+         acquire was refused: {why}"
     );
 }
 
@@ -2284,11 +2282,10 @@ const IN_CACHES: &str = "a picture's landing in its device caches";
 /// failed ([`STAGING_ENDED_CODE`]): the first of each kind of `why` logged, the rest at debug
 /// (docs/conventions.md).
 fn staging_ended(way: &str, why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(STAGING_ENDED_CODE);
-    log::warn!(
-        kind:% = why;
+    reims_vgpu_vulkan::counted_warn!(
+        STAGING_ENDED_CODE, kind: why,
         "hardware video: a second copy {way} a device cache whose wait failed: the session stages \
-         no more pictures or frames ({STAGING_ENDED_CODE}; the rest are counted): {why}"
+         no more pictures or frames: {why}"
     );
 }
 
@@ -2313,13 +2310,12 @@ fn hold_stalled_landing(clock: &dyn Runtime, since: KeptMark, error: &BackendErr
     if !kept_since(since) {
         return;
     }
-    reims_vgpu_vulkan::answer::count_kind(STALL_HELD_CODE);
-    log::warn!(
-        kind:% = error;
+    reims_vgpu_vulkan::counted_warn!(
+        STALL_HELD_CODE, kind: error,
         "hardware video: {name}: a picture failed to land ({error}) while the hardware's work, \
-         which may still write its output, ran past its deadline: its failure, and the signal \
-         its command buffer waits for, wait until the device is done, up to {STALL_HOLD:?}, and \
-         the process dies past it ({STALL_HELD_CODE})"
+         which may still write its output, ran past its deadline: its failure, and the signal its \
+         command buffer waits for, wait until the device is done, up to {STALL_HOLD:?}, and the \
+         process dies past it"
     );
     hold_while_kept(clock, since, STALL_HOLD, IN_PAGES, error);
 }

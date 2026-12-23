@@ -454,12 +454,10 @@ fn fold(recorded: &mut Encoded, encoded: Encoded) {
 /// keeping its last complete frame, counted ([`FRAME_REFUSED_CODE`]) and logged (the module doc,
 /// "A refused encode"); `None`, as a draw that shows nothing answers.
 fn frame_refused<T>() -> Option<T> {
-    reims_vgpu_vulkan::answer::count_kind(FRAME_REFUSED_CODE);
-    // Once per boot; later ones at debug, counted (`core::logging`).
-    log::warn!(
-        target: "reims_vgpu::graphics", kind:% = FRAME_REFUSED_CODE;
+    reims_vgpu_vulkan::counted_warn!(
+        FRAME_REFUSED_CODE, target: "reims_vgpu::graphics",
         "the platform refused a pass or a command of a frame of the window: the window holds its \
-         last complete frame, and draws the next afresh ({FRAME_REFUSED_CODE})"
+         last complete frame, and draws the next afresh"
     );
     None
 }
@@ -1041,15 +1039,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             u64::from(scanout.stride),
         ));
         let Some(texture) = made else {
-            reims_vgpu_vulkan::answer::count_kind(VIEW_REFUSED_CODE);
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = VIEW_REFUSED_CODE;
+            reims_vgpu_vulkan::counted_warn!(
+                VIEW_REFUSED_CODE, target: "reims_vgpu::graphics",
                 "the platform refused a texture over the scanout's pixels ({}x{}, {} bytes a row, \
-                 at 0x{:x} in the region): the window keeps the frame it shows ({VIEW_REFUSED_CODE})",
-                scanout.width,
-                scanout.height,
-                scanout.stride,
-                scanout.offset
+                 at 0x{:x} in the region): the window keeps the frame it shows",
+                scanout.width, scanout.height, scanout.stride, scanout.offset
             );
             return None;
         };
@@ -1548,12 +1542,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let frame = (surface.width(), surface.height());
             self.note_route("a presented surface, sampled", frame, image);
             let Some(read) = view.of(&surface) else {
-                reims_vgpu_vulkan::answer::count_kind(VIEW_REFUSED_CODE);
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = VIEW_REFUSED_CODE;
-                    "the platform refused the display's view of the presented IOSurface's \
-                     texture (pixel format {from}): the window keeps the frame it shows \
-                     ({VIEW_REFUSED_CODE})"
+                reims_vgpu_vulkan::counted_warn!(
+                    VIEW_REFUSED_CODE, target: "reims_vgpu::graphics",
+                    "the platform refused the display's view of the presented IOSurface's texture \
+                     (pixel format {from}): the window keeps the frame it shows"
                 );
                 return None;
             };
@@ -1958,13 +1950,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             made: None,
         });
         drop(kept);
-        reims_vgpu_vulkan::answer::count_kind(TABLE_REFUSED_CODE);
-        // Once per boot; later ones at debug, counted (`core::logging`).
-        log::warn!(
-            target: "reims_vgpu::graphics", kind:% = TABLE_REFUSED_CODE;
+        reims_vgpu_vulkan::counted_warn!(
+            TABLE_REFUSED_CODE, target: "reims_vgpu::graphics",
             "the platform refused the draw of the display colour's table: the display is drawn \
              through the colour's pass until its colour, what it shows or the window's format \
-             changes ({TABLE_REFUSED_CODE})"
+             changes"
         );
     }
 

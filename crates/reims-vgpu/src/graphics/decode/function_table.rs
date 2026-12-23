@@ -129,11 +129,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         let function = match super::linked_functions::<P>(refs)? {
             Ok(mut made) => made.functions.pop(),
             Err(reason) => {
-                reims_vgpu_vulkan::answer::count_kind(FUNCTION_HANDLE_UNMADE);
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = reason;
-                    "function handle {obj_id:#x} of pipeline state {pipeline_obj_id:#x} not \
-                     made: {reason} ({FUNCTION_HANDLE_UNMADE}; the rest are counted)"
+                reims_vgpu_vulkan::counted_warn!(
+                    FUNCTION_HANDLE_UNMADE, target: "reims_vgpu::graphics", kind: reason,
+                    "function handle {obj_id:#x} of pipeline state {pipeline_obj_id:#x} not made: \
+                     {reason}"
                 );
                 None
             }

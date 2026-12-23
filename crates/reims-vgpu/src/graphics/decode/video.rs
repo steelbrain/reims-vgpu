@@ -1528,12 +1528,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             && let Some(block) = luma_cache
             && self.surface_caches.made_for_video(block)
         {
-            reims_vgpu_vulkan::answer::count_kind(LANDING_BUFFER_CODE);
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = LANDING_BUFFER_CODE;
+            reims_vgpu_vulkan::counted_warn!(
+                LANDING_BUFFER_CODE, target: "reims_vgpu::graphics",
                 "video op {tag:#06x}: its picture lands in the buffer of the IOSurface block at \
-                 {block:#x}'s device cache, not in its surface's planes (textures over both \
-                 planes whole: {whole}; {LANDING_BUFFER_CODE}; the rest are counted)"
+                 {block:#x}'s device cache, not in its surface's planes (textures over both planes \
+                 whole: {whole})"
             );
         }
         let plane = |place: PlanePlace, buffer, cache: Option<u64>| VideoPlane {

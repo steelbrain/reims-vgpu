@@ -1247,12 +1247,10 @@ impl<P: Platform> Scratch<P> {
 /// failed ([`GATHERS_ENDED_CODE`]): the first of each kind of `why` logged, the rest at debug
 /// (docs/conventions.md).
 fn gathers_ended(why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(GATHERS_ENDED_CODE);
-    log::warn!(
-        kind:% = why;
+    reims_vgpu_vulkan::counted_warn!(
+        GATHERS_ENDED_CODE, kind: why,
         "hardware video: {NAME}: a second 4:4:4 pass whose wait failed: a VideoToolbox decoder's \
-         4:4:4 pictures are copied by the CPU from now on ({GATHERS_ENDED_CODE}; the rest are \
-         counted): {why}"
+         4:4:4 pictures are copied by the CPU from now on: {why}"
     );
 }
 
@@ -1260,12 +1258,11 @@ fn gathers_ended(why: &str) {
 /// plane ran past its registration, the first such logged, the rest at debug (docs/conventions.md).
 fn unwritten_why(unwritten: Unwritten) -> String {
     if unwritten.past_registration {
-        reims_vgpu_vulkan::answer::count_kind(PAST_REGISTRATION_CODE);
-        log::warn!(
-            kind = PAST_REGISTRATION_CODE;
+        reims_vgpu_vulkan::counted_warn!(
+            PAST_REGISTRATION_CODE,
             "hardware video: {NAME}: a picture copied by the CPU, not by the GPU past what CUDA \
-             pinned ({PAST_REGISTRATION_CODE}; the rest are counted): {}",
-            unwritten.why
+             pinned: {}",
+            unwritten.why,
         );
     }
     unwritten.why

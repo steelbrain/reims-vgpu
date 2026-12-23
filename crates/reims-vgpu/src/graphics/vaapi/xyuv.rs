@@ -158,12 +158,10 @@ pub(super) struct XyuvGathers<P: Platform> {
 /// still ([`ENDED_CODE`]): the first of each kind of `why` logged, the rest at debug
 /// (docs/conventions.md).
 fn route_ended(why: &str) {
-    reims_vgpu_vulkan::answer::count_kind(ENDED_CODE);
-    log::warn!(
-        kind:% = why;
+    reims_vgpu_vulkan::counted_warn!(
+        ENDED_CODE, kind: why,
         "hardware video: {NAME}: a second 4:4:4 picture whose write may run still: a VideoToolbox \
-         decoder's 4:4:4 pictures are split by the CPU from now on ({ENDED_CODE}; the rest are \
-         counted): {why}"
+         decoder's 4:4:4 pictures are split by the CPU from now on: {why}"
     );
 }
 

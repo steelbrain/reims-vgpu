@@ -110,14 +110,12 @@ impl Refused {
     /// Notes a use of `obj_id`, which stands for it: counted ([`REFUSED_OBJECT_NAMED`]), and
     /// logged once a boot, the rest at debug (docs/conventions.md).
     pub(crate) fn used(&self, obj_id: u64) {
-        reims_vgpu_vulkan::answer::count_kind(REFUSED_OBJECT_NAMED);
-        log::warn!(
-            target: "reims_vgpu::graphics",
-            "object {obj_id:#x}, whose create (type {:#x}) the host refused, is named: what \
-             names it is dropped, and its command buffers run the rest and fail with the error of \
-             its cause, {:?} ({REFUSED_OBJECT_NAMED}; the rest are counted)",
-            self.kind,
-            self.cause
+        reims_vgpu_vulkan::counted_warn!(
+            REFUSED_OBJECT_NAMED, target: "reims_vgpu::graphics",
+            "object {obj_id:#x}, whose create (type {:#x}) the host refused, is named: what names \
+             it is dropped, and its command buffers run the rest and fail with the error of its \
+             cause, {:?}",
+            self.kind, self.cause
         );
     }
 
@@ -437,37 +435,6 @@ mod tests {
         got: RaiseResult<Option<T>>,
     ) -> RaiseResult<Option<T>> {
         Ok(bind!(marks, slot, got))
-    }
-
-    /// Each use of a refused object is counted ([`REFUSED_OBJECT_NAMED`]), and logged at WARN
-    /// once a boot, the rest at debug: three uses of two objects make one line.
-    #[test]
-    fn each_use_of_a_refused_object_is_counted_and_logged_once() {
-        use reims_vgpu_vulkan::core::logging;
-        use reims_vgpu_vulkan::core::sync::Mutex;
-        use std::sync::Arc;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
-        let before = crate::platform::counted(REFUSED_OBJECT_NAMED);
-        let (buffer, texture) = (
-            Refused::of(RGFX_CMD_BUFFER_CREATE, Cause::Other),
-            Refused::of(RGFX_CMD_TEXTURE_CREATE, Cause::Other),
-        );
-        buffer.used(5);
-        buffer.used(5);
-        assert!(is_refused(&texture.reference(6)));
-        logging::clear_hook();
-        assert_eq!(crate::platform::counted(REFUSED_OBJECT_NAMED) - before, 3);
-        let lines = lines.lock().clone();
-        let said = (lines.iter())
-            .filter(|line| line.contains("the host refused, is named"))
-            .count();
-        assert_eq!(said, 1, "{lines:?}");
     }
 
     /// A binding of a refused object binds nil and marks its slot; a binding of another object, or
