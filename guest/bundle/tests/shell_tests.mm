@@ -22799,7 +22799,8 @@ id<MTLCommandBuffer> writingBuffer(RgfxCommandQueue *q, id<MTLTexture> t,
 // whatever it held, and its texture names them to the host; each commit of a buffer that draws
 // the copy names its queue and seqno there, in the queue's own slot, raised; another queue takes
 // an empty slot, never one another process holds, or one of ours whose queue is gone; with none
-// left, nothing is named; and the slots of ours go empty as the copy goes.
+// left, it takes one of ours whose buffer it runs after; and the slots of ours go empty as the
+// copy goes.
 void test_iosurface_writers()
 {
 	QueueRig &rig = *new QueueRig();
@@ -22882,11 +22883,12 @@ void test_iosurface_writers()
 		RgfxCommandQueue *third = rig.queueMade();
 		uint64_t d = draw(third, t);
 		CHECK(slot(2) == Slot(third.rgfxObjId, d) && slot(3) == kEmpty);
-		// Another process takes the last; a fourth queue finds none, and names nothing.
+		// Another process takes the last; a fourth queue finds none, and takes the first queue's,
+		// whose buffer its own runs after.
 		writers->writers[3] = {kOther.first + 1, kOther.second};
 		RgfxCommandQueue *fourth = rig.queueMade();
-		(void)draw(fourth, t);
-		CHECK(slot(0) == Slot(first.rgfxObjId, b) && slot(1) == kOther &&
+		uint64_t e = draw(fourth, t);
+		CHECK(slot(0) == Slot(fourth.rgfxObjId, e) && slot(1) == kOther &&
 		      slot(2) == Slot(third.rgfxObjId, d) && slot(3) == Slot(kOther.first + 1, 12));
 		drainRing(control);
 	}
@@ -25854,7 +25856,7 @@ void test_iosurface_cached()
 	region.setSurfacePagesSource(&Source::pages, 16, &src);
 	RgfxCommandQueue *queue = rig.queueMade(true);
 	// Commits `cb`, completes it, and answers its SURFACE_USE ops, which must all come before its
-	// first other op.
+	// first other op but its order's (RGFX_OP_SURFACE_ORDER), which its post puts first.
 	auto uses = [&](id<MTLCommandBuffer> cb) {
 		[cb commit];
 		RgfxMsgHeader h = {};
@@ -25873,7 +25875,7 @@ void test_iosurface_cached()
 				std::memcpy(&u, bytes.data() + at + RGFX_OP_BODY_OFFSET, sizeof(u));
 				CHECK(u.reserved_14 == 0);
 				out.push_back(u);
-			} else {
+			} else if (op.tag != RGFX_OP_SURFACE_ORDER) {
 				before = false;
 			}
 			at += op.len;
