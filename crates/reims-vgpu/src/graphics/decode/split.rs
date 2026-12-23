@@ -36,7 +36,7 @@
 //! 0.2-0.4 ms on the table.
 //!
 //! A buffer of compute encoders alone is cut too, its unit of command predication going on in the
-//! next part (`gpu/command.rs` of the Vulkan platform, "A command buffer in parts"). Measured the
+//! next part (`rt_platform/command.rs` of the Vulkan platform, "Parts"). Measured the
 //! same way by `dispatch_cost`'s `fluid` shape, a buffer shaped like Geekbench 7's Fluid
 //! Simulation's, of 2,600 encoders of one dispatch each, 6 a run, five runs: from the first
 //! message's take to its completion, the median fell from 87.0 ms whole to 34.8 ms in parts, and

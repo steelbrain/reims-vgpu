@@ -402,10 +402,11 @@ pub struct RvgGraphicsDeviceConfig {
     /// `headless_mode_width` x `headless_mode_height`) at 60 Hz and shows nothing. Otherwise the
     /// library opens a window for the display, with its input as the window's callbacks, sized
     /// for its mode (1920 x 1080 where it has none). The window keeps its size: the display
-    /// offers the guest one mode, the window's size in pixels at the refresh rate of the host
-    /// screen it opens on, and tells the guest when the person resizes it. The guest's scanout is
-    /// blitted out of the region into the window's drawables on the GPU at each of the display's
-    /// refreshes, at the screen's rate, while the display shows no presented surface.
+    /// offers the guest the window's size in pixels and smaller ones, at the refresh rates of the
+    /// host screen it is on, and tells the guest when the person resizes it. While the display
+    /// shows no presented surface, the guest's scanout is blitted out of the region into the
+    /// window's drawables on the GPU as the guest writes it (scanout_written), at most 60 times a
+    /// second.
     pub window: *const RvgWindowConfig,
     /// The guest's RAM, or NULL. With it, where the host's page is the guest's 4 KiB, or 16 KiB
     /// for a guest that lays its pages out in 16 KiB (`RGFX_FEATURE_PAGES_16K`), the GPU uses an

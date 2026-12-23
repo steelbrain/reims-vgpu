@@ -1,9 +1,9 @@
 //! The control commands (`wire`'s `RGFX_CMD_*`), as the control thread takes them: each checked,
 //! done, and answered with a `COMPLETE` carrying its `seqno` and a status, or with `DISPLAYS`
-//! for `GET_DISPLAYS`; `MOVE_CURSOR`, `DISPLAY_BOUNDS`, `CURSOR_COLOR` and `SCROLL_DEVICES` are
-//! not answered. A command that is refused changes nothing. A message of a type the device has no command for is
-//! answered [`RGFX_STATUS_UNKNOWN_COMMAND`], and one shorter than its command
-//! [`RGFX_STATUS_INVALID_ARGUMENT`]. A display command naming a display the guest does not see
+//! for `GET_DISPLAYS`; `MOVE_CURSOR`, `DISPLAY_BOUNDS`, `CURSOR_COLOR`, `SCROLL_DEVICES`,
+//! `HIDDEN_PLACES` and `DISPLAY_COLOR` are not answered. A command that is refused changes nothing.
+//! A message of a type the device has no command for is answered [`RGFX_STATUS_UNKNOWN_COMMAND`],
+//! and one shorter than its command [`RGFX_STATUS_INVALID_ARGUMENT`]. A display command naming a display the guest does not see
 //! (`Shared::seen_display`: past the device's count, or past display 0 where the guest did not
 //! take [`RGFX_FEATURE_MULTI_DISPLAY`]) is refused [`RGFX_STATUS_NO_DISPLAY`].
 

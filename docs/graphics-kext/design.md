@@ -22,8 +22,8 @@ correctness.
 Stages:
 1. Research and probes, ending in this document.
 2. The kext, unaccelerated: the device, the transport and the display.
-3. Acceleration through the library's platforms (Metal on a Mac,
-   metal2vulkan on Vulkan).
+3. Acceleration through the library's platform (metal2vulkan's runtime on
+   Vulkan).
 
 ## Decided
 
@@ -37,11 +37,10 @@ Stages:
    (2026-11-07), and arm64 guests from macOS 14 take this device's arm64e set
    on Ambrosia (Decided 13).
 2. **The cut: Metal-level calls.** The guest bundle streams Metal's calls,
-   and the host decodes them into the library's `Platform`, which has a Metal
-   and a metal2vulkan implementation, so both arms come with it. A
-   Vulkan-level cut would put the Metal-to-Vulkan runtime, its shader
-   translator and its caches in every guest process, translate on the
-   guest's vCPUs, and translate twice on a Mac host.
+   and the host decodes them into the library's `Platform`, which
+   metal2vulkan's runtime implements on every host. A Vulkan-level cut would
+   put the Metal-to-Vulkan runtime, its shader translator and its caches in
+   every guest process, and translate on the guest's vCPUs.
    - Measured on one AMD host (XDC 2023): API forwarding (virgl, Venus,
      gfxstream) runs at 37-73% of bare metal, and DRM native context at
      64-98.5%. Native context wins by its mechanics, which this protocol
@@ -1008,8 +1007,8 @@ Stages:
       the bundle gives them (each plane's offset, rows, row pitch and the
       bytes of a row's texels), and the host maps the pages and asks its
       platform whether textures over them, for any access (a read, a render,
-      a shader's write), lie in place (`GpuDevice::surface_pages_in_place`;
-      the Vulkan platform's `gpu/pages_in_place.rs`, which asks the runtime
+      a shader's write), lie in place (`GpuDevice::surface_pages_in_place`,
+      in which the Vulkan platform asks the runtime
       where a texture over each plane lies, as its making decides: the
       device's check of the pages, the rows' pitch and place, the texels'
       reach). Where they do, where the runtime's verdict is not known yet,
@@ -1225,7 +1224,8 @@ Stages:
         `BUFFER_OVER_SURFACE_PAGES` buffer is made over either the view or
         the cache when it is created (`decode::surface_pages`), and
         metal2vulkan's runtime rebinds a no-copy buffer only to other host
-        pages (`Buffer::detach_backing`, `rebind_bytes_no_copy`). It needs
+        pages (`Buffer::detach_backing`, `rebind_bytes_no_copy`, both
+        since deleted). It needs
         the runtime to move a no-copy buffer, and the textures over it,
         into device memory at the same GPU address and back (asked of
         metal2vulkan 2026-11-13), then the event, the kext's naming, the
@@ -1298,8 +1298,8 @@ Stages:
           the same bytes, so the same pixels.
         - The compositor's GPU waits for the sync. The sync's command
           buffer exports its completion as a sync file (metal2vulkan's
-          `add_completion_sync_file`), which the draw that reads the
-          mirror imports and waits for before its work, so the window's
+          `add_completion_sync_file`, since deleted), which the draw that
+          reads the mirror imports and waits for before its work, so the window's
           thread waits for no GPU work of the sync's. The next sync waits
           on the host for that draw and for the sync before it. Where the
           runtime exports no sync file (MoltenVK), the sync finished
@@ -1386,8 +1386,8 @@ Stages:
             0.38 ms; the autoscroll 7.27, then 0.37 ms; GL 3D 10.79, then
             0.34 ms.
           - The runtime exported a sync file for each sync, none of them
-            after host copies (its work counts `sync_files_exported` and
-            `sync_files_after_host_copies`), and neither compositor's
+            after host copies (its work counts then, `sync_files_exported`
+            and `sync_files_after_host_copies`), and neither compositor's
             device refused one.
           - The guest's presents a second, the 3090's link and busy time,
             and the times from take to show stayed as they were. On the
@@ -1441,7 +1441,7 @@ Stages:
             refused SDL's connection.
         - *Built: the copies on a copy engine.* Where the platform gives a
           queue whose copies run on a copy engine of the runtime's GPU
-          (`GpuDevice::new_command_queue_for_copies`):
+          (`GpuDevice::new_command_queue_for_copies`, since deleted):
           - The sync's command buffer copies the presented texture into
             the runtime's buffer and compares it with the frame sent last,
             as above, but only lists the tiles that differ
@@ -2361,7 +2361,7 @@ sit in BAR0 from 0x800.
 |---|---|---|---|
 | 0x000 | `MAGIC` | RO | 0x58464752 ("RGFX") |
 | 0x004 | `VERSION` | RO | the wire's version, `RGFX_VERSION` (below) |
-| 0x008 | `FEATURES_LO` | RO | feature bits 0-31; 0 in stage 2; the device info's `features_lo` holds its low byte for the processes |
+| 0x008 | `FEATURES_LO` | RO | feature bits 0-31 the host offers ("Negotiated features", below); the device info's `features_lo` holds its low byte for the processes |
 | 0x00c | `FEATURES_HI` | RO | feature bits 32-63 |
 | 0x010 | `STATUS` | RW | writing 0 resets the device; the guest writes 1 (driver ready) once it has read the rings' headers |
 | 0x014 | `REGION_SIZE_LO` | RO | BAR2's size, low 32 bits |
@@ -2376,8 +2376,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 9, `MANAGED_TWO_COPIES` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 9, `MANAGED_TWO_COPIES`; bit 10, `MANAGED_PLACE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 4, `DISPLAY_CONNECT` ("Displays plugged in and out"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 8, `RESUMED` ("The resume"), taken in `DRIVER_FEATURES_EXT`; bit 9, `MANAGED_TWO_COPIES` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 4, `DISPLAY_CONNECT`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 9, `MANAGED_TWO_COPIES`; bit 10, `MANAGED_PLACE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -5995,8 +5995,7 @@ completion rings.
 Our guest Metal GPU bundle is the host of Apple's Metal SPI: every Metal call
 an app makes lands in one of the bundle's objects, and the bundle serialises it
 into this stream. The host reads the stream and drives the library's `Platform`
-(Metal on the Mac, metal2vulkan on Linux), the same trait core
-already drives from the Apple-lane command stream. So the host decoder is: wire
+(metal2vulkan's runtime on Vulkan, on every host). So the host decoder is: wire
 message → handle-table lookup/insert → `Platform` call → completion. The
 bundle's serialiser is the mirror of that decoder.
 
@@ -6064,14 +6063,12 @@ too short to name its queue, a queue the process does not hold), the error
 status is posted at once. Nothing in
 this lane ends the offending context or its process on malformed input. The
 host runs each op in a refusal scope (`reims_vgpu_vulkan::core::raise::refusals`): a
-death at a platform call, where the platform refuses a create or an encode and
-the paravirt device ends the process, unwinds to the op's scope instead, and the
-op is refused there, logged once at WARN with the platform's reason. A panic in
-the lane's code, a bug, is refused there too, logged at ERROR. An assertion
-inside Metal is no death of the library's, which no scope takes on a Mac host,
-so where the lane knows Metal asserts it refuses the op before any platform
-call: a texture, a view, a heap's size for a texture, or a render or mesh
-render pipeline state's attachment, of a pixel format the device describes none
+death at a platform call, where the platform refuses a create or an encode,
+unwinds to the op's scope, and the op is refused there, logged once at WARN with
+the platform's reason. A panic in the device's code, a bug, is refused there
+too, logged at ERROR. Where Metal is known to assert, the op is refused before
+any platform call: a texture, a view, a heap's size for a texture, or a render or
+mesh render pipeline state's attachment, of a pixel format the device describes none
 for. A command buffer refused mid-stream has its open encoder ended and is never committed.
 Work an op registers to run on another thread takes the op's scope with it
 (`refusals::carry`): a command buffer's completed handler runs the platform's
@@ -6098,10 +6095,7 @@ alone, its encoder ended and nothing of it committed, and the window keeps the
 frame it shows, while the read answers that the platform refused the draw.
 What dies elsewhere off the op's thread still ends the process: a notice the
 runtime's scheduler thread announces at a host step, which names no command
-buffer, and the runtime's own releases after the platform's handlers ran. This
-is the lane's own rule: the paravirt device's rule of ending the process at the
-op (AGENTS.md, the contract) is Apple's framework's behaviour, which that
-device keeps.
+buffer, and the runtime's own releases after the platform's handlers ran.
 
 **Processes name only their own.** A process names only its own objects and
 its own memory. The accelerator kext checks, before it posts a lifecycle
@@ -7115,26 +7109,16 @@ device took the feature.
   that did not take the bit does. Slabs over the process's own pages keep
   their picks.
 - **Its address.** On metal2vulkan-runtime's device the address is the Vulkan
-  device address of the import of the block's pages. On the Vulkan platform
-  before it, the host picks it in `[2^43, 2^44)`, below the Private blocks'
-  range, where the platform places none of its own ranges: next fit, as it
-  picks the pool's (`crates/reims-vgpu/src/pool/addresses.rs`), at the
-  block's first answer that asks for one, and held until the block goes. The
-  first buffer made there is pinned there, as a buffer at the guest's own
-  pick is, and the block keeps it until the block goes. A buffer over the
-  same bytes made after it is made where the platform places it, and the
-  guest's pointers to it reach the same pages through the first. A block of
-  memory the process maps read-only is given no address there: each buffer
-  over it lies over a copy of its own. On metal2vulkan-runtime's device it is given
-  its import's address as any block is, and its buffers lie in the import,
-  where a GPU write through one reaches the pages (Metal drops it).
+  device address of the import of the block's pages. A block of memory the
+  process maps read-only is given its import's address as any block is, and
+  its buffers lie in the import, which is over a copy of the pages that takes
+  the GPU's writes in the pages' place, so none reaches them, as Metal drops
+  them.
 - **What the guest sees.** The `gpuAddress` of a no-copy Shared buffer over
-  writable memory the kext wires lies in `[2^43, 2^44)` on the Vulkan
-  platform, and at its pages' import on metal2vulkan-runtime's, rather than in the
+  memory the kext wires lies at its pages' import, rather than in the
   context's range in `[2^46, 2^47)`. Two no-copy buffers over the same bytes
   answer the same `gpuAddress`, where each had a pick of its own before.
-  Buffers over read-only memory (on the Vulkan platform), over memory the
-  bundle copies, and Managed ones keep theirs.
+  Buffers over memory the bundle copies, and Managed ones keep theirs.
 - **Addresses given later.** Where the guest also took
   `IMPORT_ADDRESSES_LATER` (feature bit 9), the host answers a pages block's
   `SURFACE_PAGES` once it has checked and kept the block's runs, with the
@@ -7648,9 +7632,8 @@ The ring's armed/interrupt handshake is the stage-2 one.
 The buffer's completion-seen handler posts it, with the values of the shared
 events it signalled ahead of it: on metal2vulkan the runtime's thread that saw
 the buffer complete runs it, in its queue's commit order, and with no
-completed handler on the buffer no handler thread is woken; on Metal, which
-tells of a completion only on its completed handlers' thread, a completed
-handler. Where a queue's completion ring has no room, the host counts each
+completed handler on the buffer no handler thread is woken. Where a queue's
+completion ring has no room, the host counts each
 spell of it (`queue-ring-full`) and each post onto it that waited for room
 (`queue-ring-post-waited`) in its degradation counts, and logs the first of
 each kind, naming the thread that waited. No handler of the buffer's waits
@@ -7685,13 +7668,11 @@ work for the GPU: the buffer's submission handler posts it. On
 metal2vulkan it runs on the thread that took the buffer's last batch for its `VkQueue`, once
 every wait of the buffer is satisfied, before the buffer reads `Scheduled`, and nothing
 committed later on the queue runs before the buffer. That thread may be any that commits, since
-the runtime takes the ready batches inside a commit (`commit_and_submit`): where it is not one
-the header names for the device's raise (the window's render thread, a paravirtualized device's,
+the runtime takes the ready batches inside a commit: where it is not one
+the header names for the device's raise (the window's render thread,
 the host's inside `rvg_graphics_device_read_display`), the handler hands the buffer's records to
 its queue's service thread, which posts them and raises, and every later post onto that ring
-goes after them (`a_foreign_commit_hands_a_decoder_buffer_s_records_to_its_queue_s_thread`); on Metal, which tells of no point before
-scheduling, it is a scheduled handler, run once every wait of the buffer is satisfied and its
-work is submitted. A buffer the platform fails before it takes its work runs no submission
+goes after them (`a_foreign_commit_hands_a_decoder_buffer_s_records_to_its_queue_s_thread`). A buffer the platform fails before it takes its work runs no submission
 handler, and its completion handler posts its `CB_SCHEDULED` first
 (`a_buffer_never_submitted_is_scheduled_ahead_of_its_completion`). The guest's
 buffer is then submitted (`commitAndWaitUntilSubmitted` returns, before the scheduled handlers
@@ -7759,8 +7740,8 @@ and a bundle sends it only where the bit is set, which it reads in the device in
   IOSurface, is ordered on the GPU by the order of IOSurface accesses ("Surface order", below),
   as a Mac orders it (Q16). metal2vulkan orders by commit across
   queues, and Metal orders behind what it has submitted, which a held queue's buffers are not,
-  hence the rule for a queue held by a wait. Tested through the decoder on both platforms
-  (`a_later_commit_on_another_queue_sees_a_submitted_buffer_s_writes`).
+  hence the rule for a queue held by a wait. Tested through the decoder on the platform
+  (`on_vulkan_a_later_commit_on_another_queue_sees_a_submitted_buffer_s_writes`).
 - Loose (they race): whether the buffer is `Scheduled`, and its scheduled handlers have run, by
   the time the call returns. Ours is the cheapest: still `Committed`, the handlers at its
   `CB_SCHEDULED`, as on an idle queue on all three.
@@ -7804,10 +7785,9 @@ buffer's queue completion ring, once for each signal, ahead of the buffer's
 `CB_COMPLETE` and whatever its outcome. Where the buffer has more work after the
 signal (an encoder, or a wait for an event), the host posts it as its own event
 reaches the value: it asks its platform for a notification at that value, on one
-listener of the device's (`notifyListener:atValue:block:` on Metal; on the
-Vulkan platform the runtime sees the value rise as the batch that ends at the
-signal finishes), which may come while the buffer runs, or while it waits to be
-scheduled. A signal at the buffer's end, and any no notification posted, go
+listener of the device's (the runtime sees the value rise as the batch that ends
+at the signal finishes), which may come while the buffer runs, or while it waits
+to be scheduled. A signal at the buffer's end, and any no notification posted, go
 with the buffer's completion; so does a signal of a shared event whose create
 the host refused, wherever it lies ("Guest input the host refuses"): the host
 holds no event to watch for it, and the walk runs ahead of the GPU, so a post
@@ -8462,9 +8442,8 @@ a status for each encoder of a failed buffer (`errorOptions`); labels and debug 
 answered guest-side; residency sets (`useResource`/`useHeap` are in);
 `MTLIOCommandQueue`; Metal 4.
 
-**Where the decoder lives.** In reims-vgpu (`graphics::decode`), generic over `P: Platform`,
-beside the Apple-lane decode it mirrors (same handle machinery, descriptor
-structs and `Platform` calls). The reims-vgpu-graphics crate stays the transport
+**Where the decoder lives.** In reims-vgpu (`graphics::decode`), generic over `P: Platform`.
+The reims-vgpu-graphics crate stays the transport
 (rings, region, registers); the decoder consumes ring bytes and drives
 `Platform`.
 
@@ -8722,7 +8701,7 @@ commit. Each outcome the new design allows is one of those two:
   `a_wait_off_the_lane_s_threads_or_inside_another_is_the_wait_alone`,
   `a_lane_with_no_budget_left_runs_its_jobs_on_its_own_thread_in_order`,
   `busy_lanes_hold_one_thread_each_and_the_budget_s`,
-  `a_burst_s_threads_go_while_jobs_come_one_at_a_time`,
+  `a_burst_s_other_threads_go_after_keep_while_one_takes_the_jobs`,
   `a_burst_after_the_threads_went_grows_the_lane_to_its_limit_again`,
   `each_thread_gives_itself_the_walk_hints_before_its_first_job`,
   `an_expected_job_starts_on_the_thread_woken_for_it`,
@@ -8795,7 +8774,7 @@ commit. Each outcome the new design allows is one of those two:
   record, so the guest sees the buffer complete at its last part's own end, as
   before (`decode/split.rs`, "Its parts' completions"). The Vulkan
   platform keeps a buffer whole where a part would answer otherwise than the
-  whole (`gpu/command.rs`, "A command buffer in parts"); a buffer of compute
+  whole (`rt_platform/command.rs`, "Parts"); a buffer of compute
   encoders alone is cut too, its unit of command predication going on in the
   next part, and a buffer shaped like Geekbench 7's Fluid Simulation's, of
   2,600 one-dispatch encoders, then completed in 34.8 ms where it took 87.0 ms
@@ -9296,9 +9275,7 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   (the runtime's `TriangleFillMode::Points`, `VK_POLYGON_MODE_POINT`), where
   the device has `fillModeNonSolid`, and `pointPolygons` on a
   portability-subset device; elsewhere, MoltenVK among them, the runtime
-  refuses the mode and the platform dies on the refusal
-  (`fill_mode_2_draws_a_triangles_vertices_as_points` in
-  `crates/reims-vgpu-vulkan/src/gpu/encode_render.rs`). A guest given Intel's
+  refuses the mode. A guest given Intel's
   settings sends it.
 - Whether texture uploads and mipmap generation take the renderer's other
   path (`gldModifyTexSubImage`, `gldGenerateTexMipmaps`): the Apple settings
