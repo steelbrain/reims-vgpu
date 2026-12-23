@@ -222,6 +222,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | the `alsa` backend prepares a stream again that the host's sleep suspended, and goes on at the guest's rate without a card that is gone, saying so once, where the guest's sound stood still | `e84adec9` |
 | `virtio-snd` refuses a stream whose `period_bytes` or `buffer_bytes` is 0 with `VIRTIO_SND_S_BAD_MSG`, where a guest's period of 0 ended QEMU by a division by zero | `e829409b` |
 | `file-posix` answers a host's reached quota (EDQUOT) as a full disk (ENOSPC) where it writes, zeroes or grows an image, so `werror=enospc`, the default, pauses the VM where its guest got a write error; `tests/unit/test-file-quota.c` | `e159d3b5` |
+| on macOS a guest's flush asks the drive for a barrier (`F_BARRIERFSYNC` in `qemu_fdatasync`), where `fsync` left the data in the drive's cache in no order; `fsync` still where a file system has no barrier (`tests/unit/test-barrier-fsync.c`). Measured on an M3 Max's own drive, 2026-12-23, four rounds of 4 s of 4 KiB writes, each flushed, in a 1 GiB file, with other jobs running: a flush's median took 24 to 30 us with `fsync`, 0.19 to 0.55 ms with the barrier and 5 to 8 ms with `F_FULLFSYNC`, which also keeps the last moments before a power cut; 1 GiB written with a flush each 16 MiB took 0.24 to 0.31, 0.45 to 0.72 and 0.81 to 1.07 s | `951797b7` |
 
 The branch's other commits are the apple-gfx work `96e1b470` removes, and
 `cfaadbfa09`, an HVF workaround that `478c28ff70` reverts, upstream having
