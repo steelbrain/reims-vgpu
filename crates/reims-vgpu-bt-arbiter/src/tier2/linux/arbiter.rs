@@ -34,12 +34,17 @@ impl log::Log for Stderr {
 /// The one logger.
 static STDERR: Stderr = Stderr;
 
-/// Runs A over controller `--index`'s user channel with the guests' socket at `--guests`, until
-/// it dies.
-pub fn main(args: &[String]) -> ExitCode {
+/// Sends the arbiter's lines to stderr.
+pub fn log_to_stderr() {
     if log::set_logger(&STDERR).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
+}
+
+/// Runs A over controller `--index`'s user channel with the guests' socket at `--guests`, until
+/// it dies.
+pub fn main(args: &[String]) -> ExitCode {
+    log_to_stderr();
     let mut index = None;
     let mut guests = None;
     let mut given = args.iter();
@@ -54,7 +59,12 @@ pub fn main(args: &[String]) -> ExitCode {
         log::error!("usage: reims-vgpu-bt-tier2 arbiter --index N --guests PATH");
         return ExitCode::from(2);
     };
-    match serve(index, Path::new(guests)) {
+    ended(serve(index, Path::new(guests)))
+}
+
+/// Says why A died where that is a failure: the process's exit code.
+pub fn ended(death: io::Result<Death>) -> ExitCode {
+    match death {
         Ok(Death::Stopped | Death::Idle | Death::SwitchedOff) => ExitCode::SUCCESS,
         Ok(Death::RealGone) => {
             log::error!("R's end closed: R is gone");

@@ -1,0 +1,55 @@
+//! `reims-vgpu-bt-tier2 scripted --guests PATH`: the arbiter over the radio in one process, with
+//! no controller of the kernel's, no /dev/vhci and no root, so that a virtual machine on the host
+//! can turn its Bluetooth on, scan and find devices with no real one near. R is the radio with
+//! [`peers::named`] on its air, H a host's stack that says nothing, and G whoever connects at
+//! PATH, as the arbiter's own binary serves it. It runs until SIGTERM, which ends it as the
+//! binary's does, and then prints what the radio saw.
+
+use std::fs;
+use std::io;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::ExitCode;
+
+use super::{arbiter, radio};
+use crate::arbiter::{Arbiter, Config};
+use crate::runner::{self, Death, Ends};
+use crate::service;
+use crate::tier2::peers;
+use crate::virt::Virt;
+
+/// Runs A over the radio with the guests' socket at `guests`, until it is stopped.
+pub fn main(guests: &str) -> ExitCode {
+    arbiter::log_to_stderr();
+    arbiter::ended(serve(guests))
+}
+
+/// Makes the ends and runs A until it dies; its counts are then logged.
+fn serve(guests: &str) -> io::Result<Death> {
+    // Before the radio's thread, which would otherwise take the signals.
+    let stop = service::stop_signals()?;
+    let listener = UnixListener::bind(guests)?;
+    let mut virt = Virt::new(peers::caps());
+    (virt.air.peers, virt.air.classic) = peers::named();
+    let (real, r) = UnixStream::pair()?;
+    let (host, _silent) = UnixStream::pair()?;
+    let radio = radio::start_with(r.into(), "radio", virt)?;
+    log::info!("R is the radio, guests connect at {guests}");
+    let mut a = Arbiter::new(Config::default());
+    let ends = Ends {
+        real: real.into(),
+        host: host.into(),
+        guest_uid: Some(runner::socket_owner(&listener)?),
+        guests: listener,
+        records: None,
+        idle_ms: None,
+        switch: None,
+    };
+    let death = runner::run(&mut a, ends, stop);
+    fs::remove_file(guests)?;
+    for (kind, n) in a.counts() {
+        log::info!("{kind}: {n}");
+    }
+    // R's end went with the runner: the radio says what it saw and ends.
+    radio.join();
+    death
+}

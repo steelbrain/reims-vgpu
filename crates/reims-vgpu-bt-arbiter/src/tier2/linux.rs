@@ -4,6 +4,8 @@
 //!   drives on /dev/vhci ([`arbiter`]).
 //! - `radio --socket PATH`, on the host: the radio behind the guest's second 16550, its bytes on
 //!   the UNIX socket QEMU's serial port connects to ([`radio`]).
+//! - `scripted --guests PATH`, on a host whose adapter it leaves alone: the arbiter over the
+//!   radio, for a virtual machine's Bluetooth to find scripted devices with ([`machine`]).
 //! - `real ...`, on a machine with a real adapter: tier 3 ([`real`]).
 
 use std::fs;
@@ -16,6 +18,7 @@ mod arbiter;
 mod att;
 mod control;
 mod init;
+mod machine;
 mod peer;
 mod radio;
 mod real;
@@ -26,7 +29,7 @@ mod watch;
 
 /// How the command line goes.
 const USAGE: &str = "usage: reims-vgpu-bt-tier2 arbiter --index N --guests PATH | \
-     radio --socket PATH | real ...";
+     radio --socket PATH | scripted --guests PATH | real ...";
 
 /// Runs the role the command line, or being PID 1, names.
 pub fn main() -> ExitCode {
@@ -38,6 +41,13 @@ pub fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("arbiter") => arbiter::main(rest),
         Some("real") => real::main(rest),
+        Some("scripted") => match rest {
+            [flag, path] if flag == "--guests" => machine::main(path),
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         Some("radio") => match rest {
             [flag, path] if flag == "--socket" => serve_radio(path),
             _ => {

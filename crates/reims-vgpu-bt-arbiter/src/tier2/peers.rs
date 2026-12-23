@@ -4,6 +4,7 @@
 //!
 //! Every address here is made up for the run; none is a device's, and none is printed.
 
+use crate::virt::bredr::Classic;
 use crate::virt::{Caps, Peer};
 
 /// R's public address: the radio's, which H also takes through the arbiter.
@@ -69,6 +70,29 @@ pub fn peers() -> Vec<Peer> {
         .into_iter()
         .map(|a| Peer::connectable(0, a))
         .collect()
+}
+
+/// The name of [`named`]'s LE keyboard.
+pub const KEYBOARD_NAME: &[u8] = b"Scripted keyboard";
+
+/// The name of [`named`]'s classic headset.
+pub const HEADSET_NAME: &[u8] = b"Scripted headset";
+
+/// What a virtual machine's scan finds on the air: an LE keyboard that advertises what one
+/// waiting to be paired does (general discoverable, its appearance, the HID service and its
+/// name), and a classic headset in its pairing mode, which answers inquiries with its name.
+pub fn named() -> (Vec<Peer>, Vec<Classic>) {
+    let mut keyboard = Peer::connectable(0, KEYBOARD);
+    keyboard.data = vec![2, 0x01, 0x06, 3, 0x19, 0xc1, 0x03, 3, 0x03, 0x12, 0x18];
+    keyboard
+        .data
+        .push(u8::try_from(KEYBOARD_NAME.len().saturating_add(1)).unwrap_or(u8::MAX));
+    keyboard.data.push(0x09);
+    keyboard.data.extend_from_slice(KEYBOARD_NAME);
+    let mut headset = Classic::sink(SINK);
+    headset.name = HEADSET_NAME.to_vec();
+    headset.pairing_mode();
+    (vec![keyboard], vec![headset])
 }
 
 /// An ATT PDU: `opcode`, `handle`, then the number `seq` and zeros to `len` bytes in all.

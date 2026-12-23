@@ -105,14 +105,22 @@ impl Drop for Radio {
 }
 
 /// A radio on `end`, a controller's descriptor: one R made on /dev/vhci, or the stream behind a
-/// 16550. `say` prints each new opcode it answers Unknown and each Reset, prefixed.
+/// 16550, with tier 2's peers on its air. `say` prints each new opcode it answers Unknown and
+/// each Reset, prefixed.
 pub fn start(end: OwnedFd, say: &'static str) -> io::Result<Radio> {
+    let mut virt = Virt::new(peers::caps());
+    virt.air.peers = peers::peers();
+    start_with(end, say, virt)
+}
+
+/// As [`start`], the radio being `virt`, with what it has on its air.
+pub fn start_with(end: OwnedFd, say: &'static str, virt: Virt) -> io::Result<Radio> {
     let (tx, rx) = mpsc::channel();
     let file = File::from(end);
     #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
     let thread = std::thread::Builder::new()
         .name("t2-radio".into())
-        .spawn(move || run(file, &rx, say))?;
+        .spawn(move || run(file, &rx, say, virt))?;
     Ok(Radio {
         ctl: tx,
         thread: Some(thread),
@@ -170,9 +178,7 @@ impl Air {
 /// The radio's thread: until R's descriptor fails or the radio is dropped; then its last line:
 /// why it stopped, R's Resets, the opcodes it answered Unknown and what R was sent that a
 /// controller does not allow.
-fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str) {
-    let mut virt = Virt::new(peers::caps());
-    virt.air.peers = peers::peers();
+fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str, virt: Virt) {
     let mut air = Air {
         virt,
         reports_on: false,

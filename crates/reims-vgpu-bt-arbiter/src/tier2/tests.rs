@@ -423,6 +423,32 @@ fn the_radio_answers_the_kernel_and_records_the_rest() {
     assert_eq!(r.held_on(0x0040), 0);
 }
 
+/// What a virtual machine's scan finds says what it is: the keyboard's advertisement fits a
+/// legacy PDU's 31 bytes, each structure whole, and ends in its name; the headset answers
+/// inquiries, takes a pairing and gives its name.
+#[test]
+fn the_named_peers_say_their_names() {
+    let (le, classic) = peers::named();
+    let [keyboard] = le.as_slice() else {
+        panic!("one LE peer");
+    };
+    assert!(keyboard.advertising && keyboard.connectable);
+    assert!(keyboard.data.len() <= 31, "{} bytes", keyboard.data.len());
+    let (mut rest, mut kinds) = (keyboard.data.as_slice(), vec![]);
+    while let Some((&len, after)) = rest.split_first() {
+        let (structure, next) = after.split_at(usize::from(len));
+        kinds.push((structure[0], structure[1..].to_vec()));
+        rest = next;
+    }
+    assert_eq!(kinds.len(), 4);
+    assert_eq!(kinds[3], (0x09, peers::KEYBOARD_NAME.to_vec()));
+    let [headset] = classic.as_slice() else {
+        panic!("one classic peer");
+    };
+    assert!(headset.discoverable && headset.pairable && headset.connectable);
+    assert_eq!(headset.eir()[2..18], *peers::HEADSET_NAME);
+}
+
 /// A tier-1 controller keeps its answers: the kernel's commands stay Unknown there, unrecorded.
 #[test]
 fn a_tier_1_radio_keeps_its_answers() {
