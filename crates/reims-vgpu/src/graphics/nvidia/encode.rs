@@ -37,10 +37,10 @@
 //!   NVENC does not make fails its frame, and each later frame that carries no settings makes it
 //!   again until one is made, as the guest sends its settings once: a refusal that passes (the
 //!   GPU's encode sessions taken elsewhere on the host) fails the frames up to its end alone.
-//! - **A frame** ([`NvencFrame`]) reaches NVENC on the session's encode thread one of two ways.
-//!   By the runtime device's GPU, where CUDA imports the device's exportable buffers
-//!   (`super::imports_caches`): a copy of the source's planes, where they lie, in the surface's
-//!   pages or its device caches, into memory NVENC registers as input ([`fill`]), so that no CPU
+//! - **A frame** ([`NvencHostEncoder::encode_into`]) reaches NVENC on the session's encode thread
+//!   one of two ways. By the runtime device's GPU, where CUDA imports the device's exportable
+//!   buffers (`super::imports_caches`): a copy of the source's planes, where they lie, in the
+//!   surface's pages or its device caches, into memory NVENC registers as input ([`fill`]), so that no CPU
 //!   copies the frame. Else, and where the copy or NVENC's read of it is declined, or the
 //!   platform refuses a command of the copy (said once a process, with why, at info), from the
 //!   source's host bytes, which NVENC's input buffer takes by the CPU's copy. NVENC encodes the
@@ -73,11 +73,10 @@ use reims_vgpu_video::nvidia::{
     RawFrame, Tuning, codes_in_place,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::super::video_host::{
-    BackendError, EncodeFrame, Encoded, FrameSource, HostEncodedFrame, HostEncoder, Limits,
-    OutputPlane, encode_entry, encode_profile, frame_rate_of, new_sequence, rate_of, source_format,
+    BackendError, EncodeChecks, EncodeFrame, Encoded, FrameSource, HostEncoder, Limits,
+    MadeEncoder, OutputPlane, encode_entry, encode_profile, frame_rate_of, rate_of, source_format,
     wire_profile,
 };
 use super::ENCODE_NAME;
@@ -289,73 +288,7 @@ pub(super) fn params_of(
     })
 }
 
-/// A session's encoder, as its frames share it.
-struct State {
-    gpu: Arc<Gpu>,
-    codec: u32,
-    encoder: Option<NvencEncoder>,
-    settings: Option<RgfxVideoEncodeSettings>,
-    /// Settings a frame carried whose encoder was not made: each later frame that carries none
-    /// makes it again, until one is made (module doc). Set only while `encoder` is `None`.
-    unmade: Option<RgfxVideoEncodeSettings>,
-    /// Whether the next frame is made an IDR picture: the guest did not get the last one, which
-    /// did not fit or whose access unit could not be read.
-    key_next: bool,
-    /// Whether its encoders code frames in place (module doc).
-    in_place: bool,
-    /// The makes the test fails before they reach NVENC.
-    #[cfg(test)]
-    fail_makes: usize,
-}
-
-impl State {
-    /// Takes the settings a frame carries, `settings`, from it on; where it carries none and the
-    /// encoder of the last settings was not made, makes it again (module doc).
-    fn take(&mut self, settings: Option<&RgfxVideoEncodeSettings>) -> Result<(), BackendError> {
-        match settings.copied().or(self.unmade) {
-            Some(settings) => self.apply(&settings),
-            None => Ok(()),
-        }
-    }
-
-    /// Takes `settings` from the next frame on (module doc).
-    fn apply(&mut self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
-        match (self.encoder.as_mut(), self.settings.as_ref()) {
-            (Some(encoder), Some(old)) if !new_sequence(old, settings) => {
-                let (rate, frame_rate) = (rate_of(settings), frame_rate_of(settings));
-                if rate_of(old) != rate || frame_rate_of(old) != frame_rate {
-                    encoder.reconfigure(rate, frame_rate)?;
-                }
-            }
-            _ => {
-                self.encoder = None;
-                self.unmade = Some(*settings);
-                let params = params_of(self.codec, settings)?;
-                #[cfg(test)]
-                if self.fail_makes > 0 {
-                    self.fail_makes -= 1;
-                    return Err("a make the test fails".into());
-                }
-                let gpu = Arc::clone(&self.gpu);
-                self.encoder = Some(if settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0 {
-                    NvencEncoder::new_interactive(gpu, &params)?
-                } else if self.in_place {
-                    NvencEncoder::new_in_place(gpu, &params)?
-                } else {
-                    NvencEncoder::new(gpu, &params)?
-                });
-                self.unmade = None;
-            }
-        }
-        if let Some(encoder) = self.encoder.as_mut() {
-            encoder.set_disposable(settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0);
-        }
-        self.settings = Some(*settings);
-        Ok(())
-    }
-}
-
-/// A session's GPU filler, its frames' to share, or why it has none, as one whose copy failed.
+/// A session's GPU filler, or why it has none, as one whose copy failed.
 struct Fills<P: Platform> {
     filler: Result<Filler<P>, String>,
 }
@@ -434,16 +367,50 @@ impl<P: Platform> Fills<P> {
     }
 }
 
-/// A session's encoder on NVENC ([`HostEncoder`]).
-pub(super) struct NvencHostEncoder<P: Platform> {
-    state: Arc<Mutex<State>>,
-    /// What writes its frames into memory NVENC reads, on the GPU (module doc).
-    fills: Arc<Mutex<Fills<P>>>,
-    /// The profiles NVENC encodes of the codec, which [`HostEncoder::check`] holds settings to.
-    /// They code frames in place where `encode` says so.
+/// What NVENC takes of a session's settings.
+#[derive(Clone)]
+struct NvencChecks {
+    codec: u32,
+    /// The profiles NVENC encodes of the codec.
     profiles: Vec<Profile>,
     /// What the codec's entry says it takes.
     limits: Limits,
+}
+
+impl EncodeChecks for NvencChecks {
+    fn check(&self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
+        let interactive = settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0;
+        if (interactive
+            && (self.codec != RGFX_VIDEO_CODEC_H264
+                || settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0))
+            || (!interactive && settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0)
+        {
+            return Err("invalid interactive H.264 settings".into());
+        }
+        let profile = encode_profile(self.codec, settings.profile)
+            .filter(|p| self.profiles.contains(p))
+            .ok_or_else(|| {
+                format!(
+                    "profile {:#x}, which NVENC does not encode",
+                    settings.profile
+                )
+            })?;
+        self.limits.take(settings, profile, "NVENC")
+    }
+}
+
+/// A session's encoder on NVENC ([`HostEncoder`]).
+pub(super) struct NvencHostEncoder<P: Platform> {
+    gpu: Arc<Gpu>,
+    checks: NvencChecks,
+    made: MadeEncoder<NvencEncoder>,
+    /// Whether the next frame is made an IDR picture: the guest did not get the last one, which
+    /// did not fit or whose access unit could not be read.
+    key_next: bool,
+    /// Whether its encoders code frames in place (module doc).
+    in_place: bool,
+    /// What writes its frames into memory NVENC reads, on the GPU (module doc).
+    fills: Fills<P>,
 }
 
 impl<P: Platform> NvencHostEncoder<P> {
@@ -459,99 +426,35 @@ impl<P: Platform> NvencHostEncoder<P> {
         filler: Result<Filler<P>, String>,
     ) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State {
-                gpu: Arc::clone(gpu),
+            gpu: Arc::clone(gpu),
+            checks: NvencChecks {
                 codec,
-                encoder: None,
-                settings: None,
-                unmade: None,
-                key_next: false,
-                in_place: encode.flags & RGFX_VIDEO_ENCODE_CAP_IN_PLACE != 0,
-                #[cfg(test)]
-                fail_makes: 0,
-            })),
-            fills: Arc::new(Mutex::new(Fills { filler })),
-            profiles: (supports.iter())
-                .map(|s| s.profile)
-                .filter(|p| codec_of(*p) == Some(codec))
-                .collect(),
-            limits: Limits::of(entry, encode),
+                profiles: (supports.iter())
+                    .map(|s| s.profile)
+                    .filter(|p| codec_of(*p) == Some(codec))
+                    .collect(),
+                limits: Limits::of(entry, encode),
+            },
+            made: MadeEncoder::default(),
+            key_next: false,
+            in_place: encode.flags & RGFX_VIDEO_ENCODE_CAP_IN_PLACE != 0,
+            fills: Fills { filler },
         }
     }
-}
 
-impl<P: Platform> HostEncoder<P> for NvencHostEncoder<P> {
-    fn check(&self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
-        let codec = self.state.lock().codec;
-        let interactive = settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0;
-        if (interactive
-            && (codec != RGFX_VIDEO_CODEC_H264
-                || settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0))
-            || (!interactive && settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0)
-        {
-            return Err("invalid interactive H.264 settings".into());
-        }
-        let profile = encode_profile(codec, settings.profile)
-            .filter(|p| self.profiles.contains(p))
-            .ok_or_else(|| {
-                format!(
-                    "profile {:#x}, which NVENC does not encode",
-                    settings.profile
-                )
-            })?;
-        self.limits.take(settings, profile, "NVENC")
-    }
-
-    fn encode(&mut self, frame: EncodeFrame) -> Result<Box<dyn HostEncodedFrame<P>>, BackendError> {
-        Ok(Box::new(NvencFrame {
-            state: Arc::clone(&self.state),
-            fills: Arc::clone(&self.fills),
-            frame,
-        }))
-    }
-}
-
-/// One frame's encode on NVENC, which the session's encode thread finishes (module doc).
-struct NvencFrame<P: Platform> {
-    state: Arc<Mutex<State>>,
-    fills: Arc<Mutex<Fills<P>>>,
-    frame: EncodeFrame,
-}
-
-impl<P: Platform> HostEncodedFrame<P> for NvencFrame<P> {
-    fn finish(
-        self: Box<Self>,
-        source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
-    ) -> Result<Encoded, BackendError> {
-        let mut state = self.state.lock();
-        let encoded = self.encode_into(&mut state, source, out);
-        // The guest dropped the frame this one was to replace: the next frame is coded from
-        // NVENC's state before it.
-        if self.frame.in_place
-            && encoded.is_err()
-            && let Some(encoder) = state.encoder.as_mut()
-        {
-            encoder.drop_last();
-        }
-        encoded
-    }
-}
-
-impl<P: Platform> NvencFrame<P> {
-    /// [`HostEncodedFrame::finish`] on the locked `state`. A new frame first takes the last one
-    /// as the stream's, before its settings change NVENC's (module doc); a frame coded in place
-    /// replaces the last one, which may be one that did not fit, and one NVENC cannot code in its
-    /// place fails before any copy of it (module doc).
+    /// [`HostEncoder::encode`]. A new frame first takes the last one as the stream's, before its
+    /// settings change NVENC's (module doc); a frame coded in place replaces the last one, which
+    /// may be one that did not fit, and one NVENC cannot code in its place fails before any copy
+    /// of it (module doc).
     fn encode_into(
-        &self,
-        state: &mut State,
+        &mut self,
+        frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
         out: &mut [u8],
     ) -> Result<Encoded, BackendError> {
-        let in_place = self.frame.in_place;
+        let (index, in_place) = (frame.frame_index, frame.in_place);
         if !in_place
-            && let Some(encoder) = state.encoder.as_mut()
+            && let Ok(encoder) = self.made.get()
             && let Err(e) = encoder.keep()
         {
             log::warn!(
@@ -560,25 +463,28 @@ impl<P: Platform> NvencFrame<P> {
                  is an IDR picture"
             );
         }
-        state.take(self.frame.settings.as_ref())?;
-        let force_idr = self.frame.force_keyframe || (state.key_next && !in_place);
+        let encoder = self.made.take(
+            frame.settings.as_ref(),
+            |settings| made(&self.gpu, self.checks.codec, self.in_place, settings),
+            change,
+        )?;
+        let force_idr = frame.force_keyframe || (self.key_next && !in_place);
         if in_place {
-            let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
-            encoder.check_in_place(self.frame.frame_index, force_idr)?;
+            encoder.check_in_place(index, force_idr)?;
         }
         // Before any copy of the frame, which a session a late frame stopped does not take.
-        if let Some(encoder) = state.encoder.as_mut() {
-            encoder.renew()?;
-        }
-        if let Some(bitstream) = self.filled(state, source, force_idr)? {
-            return finish_frame(&mut state.key_next, bitstream, out);
+        encoder.renew()?;
+        let of_frame = (index, force_idr, in_place);
+        let filled =
+            (self.fills).encode_filled(encoder, source.planes(), source.size(), of_frame)?;
+        if let Some(bitstream) = filled {
+            return finish_frame(&mut self.key_next, bitstream, out);
         }
         let source = source.host()?;
-        let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
         let raw = RawFrame {
             luma: (source.luma.bytes()?, source.luma.bytes_per_row),
             chroma: (source.chroma.bytes()?, source.chroma.bytes_per_row),
-            index: self.frame.frame_index,
+            index,
             force_idr,
         };
         let bitstream = if in_place {
@@ -586,31 +492,72 @@ impl<P: Platform> NvencFrame<P> {
         } else {
             encoder.encode(&raw)?
         };
-        finish_frame(&mut state.key_next, bitstream, out)
+        finish_frame(&mut self.key_next, bitstream, out)
+    }
+}
+
+/// An encoder of `codec` on `gpu` for `settings`, one that codes frames in place where `in_place`
+/// (module doc).
+fn made(
+    gpu: &Arc<Gpu>,
+    codec: u32,
+    in_place: bool,
+    settings: &RgfxVideoEncodeSettings,
+) -> Result<NvencEncoder, BackendError> {
+    let params = params_of(codec, settings)?;
+    let gpu = Arc::clone(gpu);
+    let mut encoder = if settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0 {
+        NvencEncoder::new_interactive(gpu, &params)?
+    } else if in_place {
+        NvencEncoder::new_in_place(gpu, &params)?
+    } else {
+        NvencEncoder::new(gpu, &params)?
+    };
+    encoder.set_disposable(settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0);
+    Ok(encoder)
+}
+
+/// Takes `encoder` from the settings `old` to `new`, of the same sequence, from the next frame on
+/// (module doc).
+fn change(
+    encoder: &mut NvencEncoder,
+    old: &RgfxVideoEncodeSettings,
+    new: &RgfxVideoEncodeSettings,
+) -> Result<(), BackendError> {
+    let (rate, frame_rate) = (rate_of(new), frame_rate_of(new));
+    if rate_of(old) != rate || frame_rate_of(old) != frame_rate {
+        encoder.reconfigure(rate, frame_rate)?;
+    }
+    encoder.set_disposable(new.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0);
+    Ok(())
+}
+
+impl<P: Platform> HostEncoder<P> for NvencHostEncoder<P> {
+    fn checks(&self) -> Box<dyn EncodeChecks> {
+        Box::new(self.checks.clone())
     }
 
-    /// What came of the frame, encoded from `source`'s planes where they lie, copied by the GPU
-    /// into memory NVENC reads (module doc); `None` where the copy or NVENC's read of it was
-    /// declined, nothing encoded, which is said once a process. `Err` where the copy failed once
-    /// on the GPU, or NVENC did not take the frame it read.
-    fn filled(
-        &self,
-        state: &mut State,
-        source: &FrameSource<'_, P>,
-        force_idr: bool,
-    ) -> Result<Option<Bitstream>, BackendError> {
-        let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
-        (self.fills.lock()).encode_filled(
-            encoder,
-            source.planes(),
-            source.size(),
-            (self.frame.frame_index, force_idr, self.frame.in_place),
-        )
+    fn encode(
+        &mut self,
+        frame: &EncodeFrame,
+        source: &mut FrameSource<'_, P>,
+        out: &mut [u8],
+    ) -> Result<Encoded, BackendError> {
+        let encoded = self.encode_into(frame, source, out);
+        // The guest dropped the frame this one was to replace: the next frame is coded from
+        // NVENC's state before it.
+        if frame.in_place
+            && encoded.is_err()
+            && let Ok(encoder) = self.made.get()
+        {
+            encoder.drop_last();
+        }
+        encoded
     }
 }
 
 /// Writes the frame's access unit, `bitstream`, into `out` where it fits (module doc), and answers
-/// what came of it, and in `key_next` ([`State`]) whether the next frame starts afresh.
+/// what came of it, and in `key_next` ([`NvencHostEncoder`]) whether the next frame starts afresh.
 fn finish_frame(
     key_next: &mut bool,
     bitstream: Bitstream,

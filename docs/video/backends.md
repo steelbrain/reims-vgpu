@@ -44,11 +44,12 @@ reims-vgpu's `graphics` module holds the arms themselves: `graphics/nvidia.rs`,
   device cache on a runtime queue, and signals each decode's value once its picture is there. It holds no
   more pictures unlanded than the decoder spares (`HostDecoder::most_unlanded`).
 - **`HostEncodeSession`** (`graphics/video_host/encode.rs`) is both arms' encode session. The
-  arm gives a `HostEncoder`, which checks the settings and takes each frame, and a
-  `HostEncodedFrame` for each, which encodes it from the source's host bytes into the
-  bitstream buffer. The session finishes the frames in order on a thread of its own
-  (`reims-vgpu.graphics-video-encode`), stages a source plane in a device cache in host bytes
-  first, writes each frame's result, and signals its encode's value.
+  arm gives a `HostEncoder`, which encodes a frame from the source's planes into the bitstream
+  buffer, and its `EncodeChecks`, which the thread that takes the command buffer asks what the
+  hardware takes of an encode's settings. A thread of the session's own
+  (`reims-vgpu.graphics-video-encode`) has the encoder and encodes the frames in order. It
+  stages a source plane in a device cache in host bytes where the encoder asks for them, writes
+  each frame's result, and signals its encode's value.
 
 ## Picking an arm
 

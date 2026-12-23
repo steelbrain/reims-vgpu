@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
 
-use reims_vgpu_graphics::ops::video::{RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P};
+use reims_vgpu_graphics::ops::video::{
+    RGFX_VIDEO_ENCODE_HARD_LIMIT, RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_PICTURE_I,
+    RGFX_VIDEO_PICTURE_P,
+};
 use reims_vgpu_graphics::wire::RGFX_VIDEO_CODEC_H264;
 use reims_vgpu_video::core::runtime::StdRuntime;
 use reims_vgpu_vulkan::core::raise::OnFault;
@@ -55,20 +58,20 @@ fn settings() -> RgfxVideoEncodeSettings {
     }
 }
 
-/// What the encoder and its frames saw, in order.
+/// What the encoder saw, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
     /// A frame taken: its index, whether it carried settings, whether it was forced a keyframe,
     /// and whether it is coded in place of the last.
     Took(u64, bool, bool, bool),
-    /// A frame finished: its index, its source's first luma byte and chroma byte, and the
+    /// A frame encoded: its index, its source's first luma byte and chroma byte, and the
     /// capacity it had.
     Finished(u64, u8, u8, usize),
 }
 
 type Log = Arc<Mutex<Vec<Seen>>>;
 
-/// How a frame of the test's finishes.
+/// How a frame of the test's comes out.
 #[derive(Clone, Copy, Debug)]
 enum Answer {
     /// An access unit of this many bytes, each the frame's index.
@@ -84,60 +87,55 @@ struct Encoder {
     answers: VecDeque<Answer>,
 }
 
-impl HostEncoder<P> for Encoder {
+/// Checks that refuse a frame wider than `0`.
+struct Widest(u32);
+
+impl EncodeChecks for Widest {
     fn check(&self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
-        if settings.width > 4096 {
+        if settings.width > self.0 {
             return Err("past the test's largest".into());
         }
         Ok(())
     }
+}
 
-    fn encode(&mut self, frame: EncodeFrame) -> Result<Box<dyn HostEncodedFrame<P>>, BackendError> {
+impl HostEncoder<P> for Encoder {
+    fn checks(&self) -> Box<dyn EncodeChecks> {
+        Box::new(Widest(4096))
+    }
+
+    fn encode(
+        &mut self,
+        frame: &EncodeFrame,
+        source: &mut FrameSource<'_, P>,
+        out: &mut [u8],
+    ) -> Result<Encoded, BackendError> {
+        let index = frame.frame_index;
         self.log.lock().push(Seen::Took(
-            frame.frame_index,
+            index,
             frame.settings.is_some(),
             frame.force_keyframe,
             frame.in_place,
         ));
         let answer = self.answers.pop_front().unwrap_or(Answer::Unit(10));
-        Ok(Box::new(Frame {
-            log: Arc::clone(&self.log),
-            index: frame.frame_index,
-            answer,
-        }))
-    }
-}
-
-struct Frame {
-    log: Log,
-    index: u64,
-    answer: Answer,
-}
-
-impl HostEncodedFrame<P> for Frame {
-    fn finish(
-        self: Box<Self>,
-        source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
-    ) -> Result<Encoded, BackendError> {
         let source = source.host()?;
         // SAFETY: each plane's first row lies in the source's host bytes.
         let (luma, chroma) = unsafe { (*source.luma.at, *source.chroma.at) };
-        (self.log.lock()).push(Seen::Finished(self.index, luma, chroma, out.len()));
-        let Answer::Unit(len) = self.answer else {
+        (self.log.lock()).push(Seen::Finished(index, luma, chroma, out.len()));
+        let Answer::Unit(len) = answer else {
             return Err("the hardware failed".into());
         };
         let fits = len <= out.len();
         if fits {
-            out[..len].fill(self.index as u8);
+            out[..len].fill(index as u8);
         }
         Ok(Encoded {
             size: len as u64,
             overflow: !fits,
-            keyframe: self.index == 0,
-            parameter_sets: self.index == 0,
-            frame_index: self.index,
-            picture_type: if self.index == 0 {
+            keyframe: index == 0,
+            parameter_sets: index == 0,
+            frame_index: index,
+            picture_type: if index == 0 {
                 RGFX_VIDEO_PICTURE_I
             } else {
                 RGFX_VIDEO_PICTURE_P
@@ -287,22 +285,14 @@ fn an_encode_writes_its_access_unit_then_its_result_then_signals() {
         (result.frame_index, result.picture_type),
         (1, RGFX_VIDEO_PICTURE_P)
     );
-    // The frames finish on the encode thread, beside the next encode: each kind is in order.
-    let (took, finished): (Vec<Seen>, Vec<Seen>) =
-        (log.lock().iter().cloned()).partition(|seen| matches!(seen, Seen::Took(..)));
     assert_eq!(
-        took,
+        *log.lock(),
         [
             Seen::Took(0, true, false, false),
-            Seen::Took(1, false, false, false),
-            Seen::Took(1, false, false, true),
-        ]
-    );
-    assert_eq!(
-        finished,
-        [
             Seen::Finished(0, 0x11, 0x22, 512),
+            Seen::Took(1, false, false, false),
             Seen::Finished(1, 0x11, 0x22, 512),
+            Seen::Took(1, false, false, true),
             Seen::Finished(1, 0x11, 0x22, 512),
         ]
     );
@@ -317,39 +307,20 @@ struct Timed {
     frames: VecDeque<(Duration, mpsc::Receiver<()>)>,
 }
 
-struct TimedFrame {
-    platform: Arc<FakePlatform>,
-    takes: Duration,
-    go: mpsc::Receiver<()>,
-}
-
 impl HostEncoder<P> for Timed {
-    fn check(&self, _settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
-        Ok(())
+    fn checks(&self) -> Box<dyn EncodeChecks> {
+        Box::new(Widest(u32::MAX))
     }
 
     fn encode(
         &mut self,
-        _frame: EncodeFrame,
-    ) -> Result<Box<dyn HostEncodedFrame<P>>, BackendError> {
-        let (takes, go) = self.frames.pop_front().ok_or("a frame past the test's")?;
-        let platform = Arc::clone(&self.platform);
-        Ok(Box::new(TimedFrame {
-            platform,
-            takes,
-            go,
-        }))
-    }
-}
-
-impl HostEncodedFrame<P> for TimedFrame {
-    fn finish(
-        self: Box<Self>,
+        _frame: &EncodeFrame,
         _source: &mut FrameSource<'_, P>,
         _out: &mut [u8],
     ) -> Result<Encoded, BackendError> {
-        self.go.recv().map_err(|_| "the test is gone")?;
-        self.platform.virtual_clock().advance(self.takes);
+        let (takes, go) = self.frames.pop_front().ok_or("a frame past the test's")?;
+        go.recv().map_err(|_| "the test is gone")?;
+        self.platform.virtual_clock().advance(takes);
         Ok(Encoded::default())
     }
 }
@@ -603,6 +574,56 @@ fn a_source_whose_copy_out_has_no_blit_encoder_fails_its_frame() {
     );
     assert_eq!(result_in(&bytes(&next)).status, RGFX_VIDEO_ENCODE_OK);
     drop(s);
+}
+
+/// A change of the size, profile, level, keyframe interval, colour, entropy coder, or frame order
+/// starts a new sequence; a change of the bitrate, QPs, quality or frame rate, or of a hint of the
+/// frame's, does not.
+#[test]
+fn what_starts_a_new_sequence() {
+    let old = settings();
+    let flags = |flags| RgfxVideoEncodeSettings { flags, ..old };
+    for new in [
+        RgfxVideoEncodeSettings { width: 640, ..old },
+        RgfxVideoEncodeSettings {
+            profile: RGFX_VIDEO_H264_MAIN,
+            ..old
+        },
+        RgfxVideoEncodeSettings { level: 40, ..old },
+        RgfxVideoEncodeSettings {
+            key_frame_interval: 30,
+            ..old
+        },
+        RgfxVideoEncodeSettings { matrix: 9, ..old },
+        RgfxVideoEncodeSettings {
+            entropy: RGFX_VIDEO_ENTROPY_CAVLC,
+            ..old
+        },
+        flags(RGFX_VIDEO_ENCODE_REORDERED),
+        flags(RGFX_VIDEO_ENCODE_INTERACTIVE),
+    ] {
+        assert!(new_sequence(&old, &new), "{new:?}");
+    }
+    for new in [
+        RgfxVideoEncodeSettings { qp_p: 30, ..old },
+        RgfxVideoEncodeSettings { quality: 80, ..old },
+        RgfxVideoEncodeSettings {
+            frame_rate_num: 60,
+            ..old
+        },
+        RgfxVideoEncodeSettings {
+            rate_control: RGFX_VIDEO_RATE_CBR,
+            average_bitrate: 1_000_000,
+            ..old
+        },
+        flags(RGFX_VIDEO_ENCODE_HARD_LIMIT),
+    ] {
+        assert!(!new_sequence(&old, &new), "{new:?}");
+    }
+    let interactive = flags(RGFX_VIDEO_ENCODE_INTERACTIVE);
+    let disposable = flags(RGFX_VIDEO_ENCODE_INTERACTIVE | RGFX_VIDEO_ENCODE_NON_REFERENCE);
+    assert!(!new_sequence(&interactive, &disposable));
+    assert!(!new_sequence(&disposable, &interactive));
 }
 
 /// The settings every backend takes: each H.264 and HEVC profile with its format, and H.264's

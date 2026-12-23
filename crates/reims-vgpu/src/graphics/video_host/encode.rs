@@ -1,16 +1,15 @@
 //! The host's own encode sessions on the reims-graphics device ([`HostEncodeSession`]): hardware
 //! encode on a host API whose work no runtime queue carries (VA-API, NVENC), whose access units
 //! the host writes into the guest's buffers, and whose session event the host signals. A backend
-//! gives the encoder ([`HostEncoder`]) and each frame's encode ([`HostEncodedFrame`]); the rest,
-//! here, is the same for every backend:
+//! gives the encoder ([`HostEncoder`]); the rest, here, is the same for every backend:
 //!
 //! - **An encode** ([`GraphicsVideoSession::encode`]) checks the op on the thread that takes the
 //!   command buffer: the settings it carries (the session's first encode carries them, and each
 //!   change after), the source's size against them, and the buffers the access unit and its
-//!   result go in. It hands the encoder the frame, and sends it to the session's encode thread
+//!   result go in, and sends the frame to the session's encode thread
 //!   (`reims-vgpu.graphics-video-encode`). A refusal faults the command buffer and spends no value
 //!   of the event.
-//! - **The encode thread** finishes each frame in the order the encodes were taken: the backend
+//! - **The encode thread** has the encoder, and encodes each frame in the order taken: the backend
 //!   reads the source's planes where they lie, in the surface's pages or its device caches, by a
 //!   device of its own ([`FrameSource::planes`]), or as host bytes ([`FrameSource::host`]): in the
 //!   surface's pages, or, for a plane in the surface's device cache, in a staging buffer the GPU
@@ -77,34 +76,122 @@ pub(crate) struct EncodeFrame {
     pub(crate) in_place: bool,
 }
 
-/// A backend's encoder of one codec, whose session is a [`HostEncodeSession`]. Its calls run on
-/// the thread that takes each encode's command buffer, in the order the encodes were taken.
-pub(crate) trait HostEncoder<P: Platform>: Send + 'static {
-    /// Checks settings an encode carries, beyond what the session checks of every backend's
-    /// (their size, format, profile, rate control and entropy): what the hardware takes of them.
-    /// `Err` faults the encode's command buffer.
+/// What a backend's hardware takes of the settings an encode carries, asked on the thread that
+/// takes the encode's command buffer.
+pub(crate) trait EncodeChecks: Send + Sync + 'static {
+    /// Checks `settings` beyond what the session checks of every backend's (their size, format,
+    /// profile, rate control and entropy). `Err` faults the encode's command buffer.
     fn check(&self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError>;
-
-    /// Takes the next frame, in display order, with the settings it carries applied from it on,
-    /// and answers its encode, which the session's encode thread finishes, in the order taken.
-    /// `Err` faults the encode's command buffer.
-    fn encode(&mut self, frame: EncodeFrame) -> Result<Box<dyn HostEncodedFrame<P>>, BackendError>;
 }
 
-/// One frame's encode, which the session's encode thread finishes.
-pub(crate) trait HostEncodedFrame<P: Platform>: Send {
-    /// Encodes the frame from `source`'s planes, and writes its access unit, NAL units in
-    /// Annex-B form, its keyframe's parameter sets before its slices, at the front of `out`
-    /// where it fits there; where it does not, writes nothing of it. Answers what came of it;
-    /// `Err` where the hardware did not encode it, which the session logs.
-    fn finish(
-        self: Box<Self>,
+/// A backend's encoder of one codec, which its session's encode thread has
+/// ([`HostEncodeSession`]).
+pub(crate) trait HostEncoder<P: Platform>: Send + 'static {
+    /// What its hardware takes of the settings, as it answers for as long as the session lives.
+    fn checks(&self) -> Box<dyn EncodeChecks>;
+
+    /// Encodes the next frame taken, in display order, from `source`'s planes, with the settings
+    /// it carries applied from it on, and writes its access unit, NAL units in Annex-B form, its
+    /// keyframe's parameter sets before its slices, at the front of `out` where it fits there;
+    /// where it does not, writes nothing of it. Answers what came of it; `Err` where the hardware
+    /// did not encode it, which the session logs.
+    fn encode(
+        &mut self,
+        frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
         out: &mut [u8],
     ) -> Result<Encoded, BackendError>;
 }
 
-/// One frame's source as a backend's encode reads it ([`HostEncodedFrame::finish`]): its planes
+/// An encoder a test reaches into while its session has it.
+#[cfg(test)]
+impl<P: Platform, E: HostEncoder<P>> HostEncoder<P> for Arc<Mutex<E>> {
+    fn checks(&self) -> Box<dyn EncodeChecks> {
+        self.lock().checks()
+    }
+
+    fn encode(
+        &mut self,
+        frame: &EncodeFrame,
+        source: &mut FrameSource<'_, P>,
+        out: &mut [u8],
+    ) -> Result<Encoded, BackendError> {
+        self.lock().encode(frame, source, out)
+    }
+}
+
+/// An encoder `E` of a backend's API as its frames' settings make it and make it again.
+pub(crate) struct MadeEncoder<E> {
+    encoder: Option<E>,
+    /// The settings in force: the last ones `encoder` took.
+    settings: Option<RgfxVideoEncodeSettings>,
+    /// Settings a frame carried whose encoder was not made: each later frame that carries none
+    /// makes it again, until one is made, as the guest sends its settings once. Set only while
+    /// `encoder` is `None`.
+    unmade: Option<RgfxVideoEncodeSettings>,
+    /// The makes the test fails before they reach the backend.
+    #[cfg(test)]
+    pub(crate) fail_makes: usize,
+}
+
+impl<E> Default for MadeEncoder<E> {
+    fn default() -> Self {
+        Self {
+            encoder: None,
+            settings: None,
+            unmade: None,
+            #[cfg(test)]
+            fail_makes: 0,
+        }
+    }
+}
+
+impl<E> MadeEncoder<E> {
+    /// The encoder; `Err` where none is made.
+    pub(crate) fn get(&mut self) -> Result<&mut E, BackendError> {
+        let encoder = self.encoder.as_mut();
+        encoder.ok_or_else(|| "an encode with no settings".into())
+    }
+
+    /// Takes the settings a frame carries, `carried`, from it on, and answers the encoder: `make`
+    /// makes one where they start a new sequence ([`new_sequence`]) or none is made, else `change`
+    /// takes them from the old ones, its second argument, to the new. Where the frame carries none
+    /// and the encoder of the last settings was not made, makes it again.
+    pub(crate) fn take(
+        &mut self,
+        carried: Option<&RgfxVideoEncodeSettings>,
+        make: impl FnOnce(&RgfxVideoEncodeSettings) -> Result<E, BackendError>,
+        change: impl FnOnce(
+            &mut E,
+            &RgfxVideoEncodeSettings,
+            &RgfxVideoEncodeSettings,
+        ) -> Result<(), BackendError>,
+    ) -> Result<&mut E, BackendError> {
+        let Some(settings) = carried.copied().or(self.unmade) else {
+            return self.get();
+        };
+        match (self.encoder.as_mut(), self.settings.as_ref()) {
+            (Some(encoder), Some(old)) if !new_sequence(old, &settings) => {
+                change(encoder, old, &settings)?;
+            }
+            _ => {
+                self.encoder = None;
+                self.unmade = Some(settings);
+                #[cfg(test)]
+                if self.fail_makes > 0 {
+                    self.fail_makes -= 1;
+                    return Err("a make the test fails".into());
+                }
+                self.encoder = Some(make(&settings)?);
+                self.unmade = None;
+            }
+        }
+        self.settings = Some(settings);
+        self.get()
+    }
+}
+
+/// One frame's source as a backend's encode reads it ([`HostEncoder::encode`]): its planes
 /// where they lie, or their host bytes. Either way they hold the frame until its value is
 /// signalled (the module docs).
 pub(crate) struct FrameSource<'a, P: Platform> {
@@ -191,7 +278,7 @@ pub(crate) struct EncodeSource {
     pub(crate) height: u32,
 }
 
-/// What came of one frame's encode ([`HostEncodedFrame::finish`]).
+/// What came of one frame's encode ([`HostEncoder::encode`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Encoded {
     /// The access unit's bytes: written at the front of `out`, or, where `overflow`, the bytes
@@ -410,7 +497,7 @@ fn rate_bits(rate: u64) -> u32 {
 const PEAK_NUMERATOR: u64 = 21;
 const PEAK_DENOMINATOR: u64 = 20;
 
-/// What a codec's entry and its encode caps say its sessions take, which [`HostEncoder::check`]
+/// What a codec's entry and its encode caps say its sessions take, which [`EncodeChecks::check`]
 /// holds settings to.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
@@ -479,7 +566,7 @@ fn variable_rates(settings: &RgfxVideoEncodeSettings) -> (u32, u32) {
 /// format, profile, level, entropy coder, B-frames, keyframe interval, colour or frame order
 /// ([`RGFX_VIDEO_ENCODE_REORDERED`], and [`RGFX_VIDEO_ENCODE_INTERACTIVE`], which the caps of
 /// NVENC's arm alone offer).
-pub(crate) fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) -> bool {
+fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) -> bool {
     let sequence = |s: &RgfxVideoEncodeSettings| {
         (
             (s.width, s.height, s.format, s.profile, s.level),
@@ -576,7 +663,7 @@ impl<P: Platform> Out<P> {
 /// One encode's work for the encode thread.
 struct Job<P: Platform> {
     value: u64,
-    frame: Box<dyn HostEncodedFrame<P>>,
+    frame: EncodeFrame,
     source: Source<P>,
     out: Out<P>,
     /// When the session took the encode, on the session's clock ([`Counts::waited`]).
@@ -635,7 +722,7 @@ impl Counts {
     }
 }
 
-/// An encode session on a host API ([`HostEncoder`]): its frames finished by its encode
+/// An encode session on a host API ([`HostEncoder`]): its frames encoded by its encode
 /// thread, which signals its shared event from the host.
 pub(crate) struct HostEncodeSession<P: Platform> {
     codec: u32,
@@ -643,16 +730,15 @@ pub(crate) struct HostEncodeSession<P: Platform> {
     name: &'static str,
     /// The clock the frames' times are read on.
     clock: Arc<dyn Runtime>,
+    checks: Box<dyn EncodeChecks>,
     state: Mutex<State<P>>,
     event: P::SharedEvent,
     counts: Arc<Mutex<Counts>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// A session's encoder, the encode thread's queue, the last value an encode answered, and the
-/// settings in force.
+/// The encode thread's queue, the last value an encode answered, and the settings in force.
 struct State<P: Platform> {
-    encoder: Box<dyn HostEncoder<P>>,
     jobs: Option<mpsc::SyncSender<Job<P>>>,
     value: u64,
     settings: Option<RgfxVideoEncodeSettings>,
@@ -677,6 +763,7 @@ impl<P: Platform> HostEncodeSession<P> {
             log::warn!("hardware video: {name}: no shared event for an encode session");
             return None;
         };
+        let checks = encoder.checks();
         let (jobs, taken) = mpsc::sync_channel(QUEUED);
         let counts = Arc::new(Mutex::new(Counts::default()));
         let stage = Stage {
@@ -689,7 +776,7 @@ impl<P: Platform> HostEncodeSession<P> {
             let (event, counts, clock) =
                 (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));
             crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-encode", move || {
-                finish_frames(&taken, stage, &*clock, &event, &counts, name)
+                encode_frames(&taken, encoder, stage, &*clock, &event, &counts, name)
             })
         };
         let thread = match thread {
@@ -703,8 +790,8 @@ impl<P: Platform> HostEncodeSession<P> {
             codec,
             name,
             clock,
+            checks,
             state: Mutex::new(State {
-                encoder,
                 jobs: Some(jobs),
                 value: 0,
                 settings: None,
@@ -734,7 +821,7 @@ impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
         if let Some(settings) = &encode.settings {
             check_settings(self.codec, settings)
                 .map_err(|why| encode_fault(format_args!("its settings: {why}")))?;
-            (state.encoder.check(settings))
+            (self.checks.check(settings))
                 .map_err(|why| encode_fault(format_args!("its settings: {why}")))?;
         }
         let Some(settings) = encode.settings.or(state.settings) else {
@@ -748,7 +835,6 @@ impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
             force_keyframe: encode.force_keyframe,
             in_place: encode.in_place,
         };
-        let frame = state.encoder.encode(frame).map_err(encode_fault)?;
         let value = state.value + 1;
         let job = Job {
             value,
@@ -808,10 +894,11 @@ impl<P: Platform> Drop for HostEncodeSession<P> {
     }
 }
 
-/// The encode thread: finishes each encode, in the order taken, writes its result, and signals
-/// its value.
-fn finish_frames<P: Platform>(
+/// The encode thread: encodes each frame, in the order taken, writes its result, and signals its
+/// value.
+fn encode_frames<P: Platform>(
     jobs: &mpsc::Receiver<Job<P>>,
+    mut encoder: Box<dyn HostEncoder<P>>,
     mut stage: Stage<P>,
     clock: &dyn Runtime,
     event: &P::SharedEvent,
@@ -831,7 +918,8 @@ fn finish_frames<P: Platform>(
             taken,
         } = job;
         let began = clock.now();
-        let (outcome, result, staged) = match finish(frame, &source, &out, &mut stage) {
+        let encoded = encode_frame(&mut *encoder, &frame, &source, &out, &mut stage);
+        let (outcome, result, staged) = match encoded {
             Ok((encoded, staged)) => {
                 let outcome = if encoded.overflow {
                     Outcome::Overflowed
@@ -892,12 +980,20 @@ fn finish_frames<P: Platform>(
             );
         }
     }
+    // The encoder's end calls the driver, so it is a step too: none past the process' exit, which
+    // frees all it holds and may join this thread.
+    if let Some(_step) = reims_vgpu_vulkan::exit_gate::step() {
+        drop(encoder);
+    } else {
+        std::mem::forget(encoder);
+    }
 }
 
-/// Finishes `frame` from `source` into `out`, and answers what came of it and whether a plane
-/// was copied out of its device cache for its host bytes.
-fn finish<P: Platform>(
-    frame: Box<dyn HostEncodedFrame<P>>,
+/// Encodes `frame` from `source` into `out`, and answers what came of it and whether a plane was
+/// copied out of its device cache for its host bytes.
+fn encode_frame<P: Platform>(
+    encoder: &mut dyn HostEncoder<P>,
+    frame: &EncodeFrame,
     source: &Source<P>,
     out: &Out<P>,
     stage: &mut Stage<P>,
@@ -911,7 +1007,7 @@ fn finish<P: Platform>(
     // (the op's check), which `out` holds until the signal, and nothing else reads or writes them
     // until then: the guest's command buffer waits for the signal, and the result lies apart.
     let bytes = unsafe { std::slice::from_raw_parts_mut(out.at.as_ptr::<u8>(), out.capacity) };
-    let encoded = frame.finish(&mut source, bytes)?;
+    let encoded = encoder.encode(frame, &mut source, bytes)?;
     Ok((encoded, source.staged()))
 }
 

@@ -14,6 +14,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::raise::OnFault;
+use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use zerocopy::FromBytes;
 
@@ -292,60 +293,6 @@ fn the_nvenc_settings_of_the_wire_s() {
     );
 }
 
-#[test]
-fn what_starts_a_new_sequence() {
-    let old = settings(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH, 640, 360);
-    let interactive = RgfxVideoEncodeSettings {
-        flags: RGFX_VIDEO_ENCODE_INTERACTIVE,
-        ..old
-    };
-    let disposable = RgfxVideoEncodeSettings {
-        flags: interactive.flags | RGFX_VIDEO_ENCODE_NON_REFERENCE,
-        ..interactive
-    };
-    assert!(new_sequence(&old, &interactive));
-    assert!(!new_sequence(&interactive, &disposable));
-    assert!(!new_sequence(&disposable, &interactive));
-    for new in [
-        RgfxVideoEncodeSettings { width: 1280, ..old },
-        RgfxVideoEncodeSettings {
-            profile: RGFX_VIDEO_H264_MAIN,
-            ..old
-        },
-        RgfxVideoEncodeSettings { level: 40, ..old },
-        RgfxVideoEncodeSettings {
-            key_frame_interval: 30,
-            ..old
-        },
-        RgfxVideoEncodeSettings { matrix: 9, ..old },
-        RgfxVideoEncodeSettings {
-            entropy: RGFX_VIDEO_ENTROPY_CAVLC,
-            ..old
-        },
-        RgfxVideoEncodeSettings {
-            flags: RGFX_VIDEO_ENCODE_REORDERED,
-            ..old
-        },
-    ] {
-        assert!(new_sequence(&old, &new));
-    }
-    for new in [
-        RgfxVideoEncodeSettings { qp_p: 30, ..old },
-        RgfxVideoEncodeSettings { quality: 80, ..old },
-        RgfxVideoEncodeSettings {
-            frame_rate_num: 60,
-            ..old
-        },
-        RgfxVideoEncodeSettings {
-            rate_control: RGFX_VIDEO_RATE_CBR,
-            average_bitrate: 1_000_000,
-            ..old
-        },
-    ] {
-        assert!(!new_sequence(&old, &new));
-    }
-}
-
 /// `MTLResourceStorageModeShared`.
 const SHARED: u64 = 0;
 
@@ -532,11 +479,11 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
                 },
             ] {
                 assert!(
-                    HostEncoder::<FakePlatform>::check(&encoder, &refused).is_err(),
+                    encoder.checks.check(&refused).is_err(),
                     "{what}: {refused:?}"
                 );
             }
-            HostEncoder::<FakePlatform>::check(&encoder, &s).expect("settings NVENC takes");
+            encoder.checks.check(&s).expect("settings NVENC takes");
             let session = HostEncodeSession::<FakePlatform>::new(
                 &p.device(),
                 StdRuntime::shared(),
@@ -1067,13 +1014,13 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                     &caps,
                     filler,
                 );
-                let fills = Arc::clone(&encoder.fills);
-                let session = HostEncodeSession::new(
+                let encoder = Arc::new(Mutex::new(encoder));
+                let session = HostEncodeSession::<P>::new(
                     device,
                     Arc::clone(&video.runtime),
                     codec,
                     "NVENC",
-                    Box::new(encoder),
+                    Box::new(Arc::clone(&encoder)),
                 )
                 .expect("a session");
                 let event = match session.event() {
@@ -1143,7 +1090,7 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                     units.push(au[..r.bitstream_size as usize].to_vec());
                 }
                 drop(session);
-                let fills = fills.lock();
+                let fills = &encoder.lock().fills;
                 let count = fills.filler.as_ref().map(Filler::filled);
                 if filled {
                     assert_eq!(count, Ok(12), "{what}: frames the GPU filled");
@@ -1247,9 +1194,10 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
         &caps,
         Ok(Filler::new(device, &video.gpu, &video.runtime)),
     );
-    let fills = Arc::clone(&encoder.fills);
+    let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
-    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+    let sent = Box::new(Arc::clone(&encoder));
+    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
         .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
@@ -1293,7 +1241,7 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
         );
     }
     drop(session);
-    let fills = fills.lock();
+    let fills = &encoder.lock().fills;
     let filled = fills.filler.as_ref().map(Filler::filled);
     assert_eq!(
         filled,
@@ -1399,9 +1347,10 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
         &caps,
         Ok(Filler::new(device, &video.gpu, &video.runtime)),
     );
-    let (state, fills) = (Arc::clone(&encoder.state), Arc::clone(&encoder.fills));
+    let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
-    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+    let sent = Box::new(Arc::clone(&encoder));
+    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
         .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
@@ -1469,16 +1418,18 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
         assert_eq!((r.flags, r.picture_type), (flags, picture_type), "{what}");
         units.push((n, au[..r.bitstream_size as usize].to_vec()));
     }
-    let rate = (state.lock().encoder.as_ref()).map(|e| e.params().rate_control);
-    assert_eq!(rate, Some(rate_of(&changed)), "the settings sent meanwhile");
-    drop((session, state));
+    let rate = (encoder.lock().made.get()).map(|e| e.params().rate_control);
+    assert_eq!(rate.ok(), Some(rate_of(&changed)), "the settings sent meanwhile");
+    drop(session);
+    // NVENC's encoder goes before the filler, as in the session's own end.
+    encoder.lock().made = MadeEncoder::default();
     let (filled, input) = {
-        let fills = fills.lock();
-        let filler = fills.filler.as_ref().expect("the session's filler");
+        let encoder = encoder.lock();
+        let filler = encoder.fills.filler.as_ref().expect("the session's filler");
         (filler.filled(), filler.input().expect("its input"))
     };
     assert_eq!(filled, 5, "frame 2 alone not copied");
-    drop(fills);
+    drop(encoder);
     assert_eq!(input.strong_count(), 1, "NVENC still has frame 5's memory");
     assert!(
         within_10_s(|| input.strong_count() == 0),
@@ -1523,7 +1474,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
 /// An encoder NVENC does not make fails its frame alone: the next frame, which carries no
 /// settings, as the guest sends them once, makes it again, and it and the frames after it are
 /// encoded, the first an IDR picture with its parameter sets. The test fails the session's first
-/// make before it reaches NVENC (`State::fail_makes`).
+/// make before it reaches NVENC (`MadeEncoder::fail_makes`).
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn an_encoder_not_made_is_made_again_at_the_next_frame() {
@@ -1540,7 +1491,7 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
     let p = FakePlatform::new();
     let (width, height) = (640u32, 360u32);
     let s = settings(codec, profile, width, height);
-    let encoder = NvencHostEncoder::<FakePlatform>::new(
+    let mut encoder = NvencHostEncoder::<FakePlatform>::new(
         &gpu,
         codec,
         &supports,
@@ -1548,7 +1499,7 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
         &caps,
         Err("the fake's buffers export nothing".to_owned()),
     );
-    encoder.state.lock().fail_makes = 1;
+    encoder.made.fail_makes = 1;
     let (device, clock) = (p.device(), StdRuntime::shared());
     let session = HostEncodeSession::new(&device, clock, codec, "NVENC", Box::new(encoder))
         .expect("a session");
@@ -1688,9 +1639,10 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     filler.refuse_copies = 1;
     let encoder =
         NvencHostEncoder::<P>::new(&video.gpu, codec, &video.encoders, entry, &caps, Ok(filler));
-    let fills = Arc::clone(&encoder.fills);
+    let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
-    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+    let sent = Box::new(Arc::clone(&encoder));
+    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
         .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
@@ -1727,7 +1679,7 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
         }
     }
     drop(session);
-    let fills = fills.lock();
+    let fills = &encoder.lock().fills;
     let filled = fills.filler.as_ref().map(Filler::filled);
     assert_eq!(
         filled,
@@ -1801,9 +1753,10 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
     let filler = Filler::new(device, &video.gpu, &video.runtime);
     let encoder =
         NvencHostEncoder::<P>::new(&video.gpu, codec, &video.encoders, entry, &caps, Ok(filler));
-    let fills = Arc::clone(&encoder.fills);
+    let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
-    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+    let sent = Box::new(Arc::clone(&encoder));
+    let session = HostEncodeSession::<P>::new(device, clock, codec, "NVENC", sent)
         .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
@@ -1811,8 +1764,8 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
     };
     for n in 0..4u64 {
         if n == 1 {
-            let mut fills = fills.lock();
-            fills.filler.as_mut().expect("a filler").fail_copies = 1;
+            let mut encoder = encoder.lock();
+            encoder.fills.filler.as_mut().expect("a filler").fail_copies = 1;
         }
         write_planes::<P>(&source, &s, planes, n as usize);
         let encode = VideoEncode {
@@ -1844,7 +1797,7 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
         assert_eq!(r.status, status, "frame {n}: {r:?}");
     }
     assert!(
-        (fills.lock().filler.as_ref().err())
+        (encoder.lock().fills.filler.as_ref().err())
             .is_some_and(|why| why.starts_with("the GPU's copy failed")),
         "the session's later frames uploaded"
     );

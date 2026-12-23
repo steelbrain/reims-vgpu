@@ -123,54 +123,6 @@ fn quality_maps_onto_the_driver_s_levels() {
     assert_eq!(quality_level(30, Some(0)), None);
 }
 
-/// A change of the size, profile, keyframe interval or colour starts a new sequence; a change of
-/// the bitrate, QPs, quality or frame rate does not.
-#[test]
-fn what_starts_a_new_sequence() {
-    let old = settings(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH);
-    for new in [
-        RgfxVideoEncodeSettings { width: 640, ..old },
-        RgfxVideoEncodeSettings {
-            profile: RGFX_VIDEO_H264_MAIN,
-            ..old
-        },
-        RgfxVideoEncodeSettings {
-            key_frame_interval: 30,
-            ..old
-        },
-        RgfxVideoEncodeSettings { matrix: 9, ..old },
-        RgfxVideoEncodeSettings {
-            entropy: RGFX_VIDEO_ENTROPY_CAVLC,
-            ..old
-        },
-        RgfxVideoEncodeSettings {
-            flags: RGFX_VIDEO_ENCODE_REORDERED,
-            ..old
-        },
-    ] {
-        assert!(new_sequence(&old, &new));
-    }
-    for new in [
-        RgfxVideoEncodeSettings { qp_p: 30, ..old },
-        RgfxVideoEncodeSettings { quality: 80, ..old },
-        RgfxVideoEncodeSettings {
-            frame_rate_num: 60,
-            ..old
-        },
-        RgfxVideoEncodeSettings {
-            rate_control: RGFX_VIDEO_RATE_CBR,
-            average_bitrate: 1_000_000,
-            ..old
-        },
-        RgfxVideoEncodeSettings {
-            flags: RGFX_VIDEO_ENCODE_HARD_LIMIT,
-            ..old
-        },
-    ] {
-        assert!(!new_sequence(&old, &new));
-    }
-}
-
 /// The VA crate's settings of the wire's: the profile of each bit, the frame rate's numerator
 /// the clock (30 a second where it says none), the level, entropy, keyframe interval, colour
 /// and hard limit as given, and no B-frames of its own: frames in display order, or in the
@@ -387,7 +339,7 @@ fn each_profile_encodes_on_the_driver_and_decodes_back() {
             .filter(|b| entry.profiles & b != 0)
         {
             let s = settings(entry.codec, bit);
-            let encoder = VaEncoder::<RtPlatform>::new(
+            let mut encoder = VaEncoder::<RtPlatform>::new(
                 &display,
                 entry.codec,
                 Arc::clone(&supports),
@@ -395,7 +347,7 @@ fn each_profile_encodes_on_the_driver_and_decodes_back() {
                 &rates,
                 Err("the test copies none by the GPU".to_owned()),
             );
-            HostEncoder::<RtPlatform>::check(&encoder, &s).unwrap();
+            encoder.checks.check(&s).unwrap();
             let sets: &[u8] = if entry.codec == RGFX_VIDEO_CODEC_H264 {
                 &[7, 8]
             } else {
@@ -410,7 +362,6 @@ fn each_profile_encodes_on_the_driver_and_decodes_back() {
                     force_keyframe: false,
                     in_place: false,
                 };
-                let frame = encoder.frame(frame);
                 let (luma, chroma) = picture(&s, index);
                 let row = luma.len() / s.height as usize;
                 let source = EncodeSource {
@@ -430,7 +381,7 @@ fn each_profile_encodes_on_the_driver_and_decodes_back() {
                     height: s.height,
                 };
                 let mut out = vec![0u8; capacity(index)];
-                let encoded = frame.finish_from_host(&source, &mut out).unwrap();
+                let encoded = encoder.encode_from_host(&frame, &source, &mut out).unwrap();
                 assert_eq!(encoded.frame_index, index);
                 let au = out[..encoded.size.min(out.len() as u64) as usize].to_vec();
                 let types = nal_types(entry.codec, &au);
@@ -497,7 +448,7 @@ fn encode_frames(
     frames: &[(u64, bool, u32)],
 ) -> Vec<Result<(Encoded, Vec<u8>), BackendError>> {
     let rates = encode_caps(entry, supports);
-    let encoder = VaEncoder::<RtPlatform>::new(
+    let mut encoder = VaEncoder::<RtPlatform>::new(
         display,
         entry.codec,
         Arc::clone(supports),
@@ -522,7 +473,6 @@ fn encode_frames(
             force_keyframe: false,
             in_place,
         };
-        let frame = encoder.frame(frame);
         let (luma, chroma) = picture(s, index);
         let row = luma.len() / s.height as usize;
         let source = EncodeSource {
@@ -542,7 +492,7 @@ fn encode_frames(
             height: s.height,
         };
         let mut bytes = vec![0u8; 1 << 20];
-        let encoded = frame.finish_from_host(&source, &mut bytes);
+        let encoded = encoder.encode_from_host(&frame, &source, &mut bytes);
         out.push(encoded.map(|e| {
             bytes.truncate(e.size as usize);
             (e, bytes)
@@ -1722,7 +1672,7 @@ fn the_guest_encoders_are_the_drivers_codecs() {
 /// On the driver, an encoder it does not make fails its frame alone: the next frame, which
 /// carries no settings, as the guest sends them once, makes it again, and it and the frame after
 /// it are encoded, the first a keyframe with its parameter sets. The test fails the session's
-/// first make before it reaches the driver (`State::fail_makes`).
+/// first make before it reaches the driver (`MadeEncoder::fail_makes`).
 /// Passes with a note where the driver lists no encoder (`listed_encoders`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
@@ -1739,7 +1689,7 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
         .find(|b| entry.profiles & b != 0)
         .expect("a profile of the entry");
     let s = settings(entry.codec, bit);
-    let encoder = VaEncoder::<RtPlatform>::new(
+    let mut encoder = VaEncoder::<RtPlatform>::new(
         &display,
         entry.codec,
         Arc::clone(&supports),
@@ -1747,14 +1697,14 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
         &encode_caps(entry, &supports),
         Err("the test copies none by the GPU".to_owned()),
     );
-    encoder.state.lock().fail_makes = 1;
+    encoder.made.fail_makes = 1;
     for index in 0..3u64 {
-        let frame = encoder.frame(EncodeFrame {
+        let frame = EncodeFrame {
             settings: (index == 0).then_some(s),
             frame_index: index,
             force_keyframe: false,
             in_place: false,
-        });
+        };
         let (luma, chroma) = picture(&s, index);
         let row = luma.len() / s.height as usize;
         let source = EncodeSource {
@@ -1774,7 +1724,7 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
             height: s.height,
         };
         let mut out = vec![0u8; 1 << 20];
-        let encoded = frame.finish_from_host(&source, &mut out);
+        let encoded = encoder.encode_from_host(&frame, &source, &mut out);
         let what = format!("codec {} profile {bit:#x} frame {index}", entry.codec);
         match (index, encoded) {
             (0, encoded) => assert!(encoded.is_err(), "{what}: {encoded:?}"),
@@ -1816,7 +1766,7 @@ fn a_late_frame_starts_the_session_again_once_the_gpu_is_done() {
             .find(|b| entry.profiles & b != 0)
             .expect("a profile of the entry");
         let s = settings(entry.codec, bit);
-        let encoder = VaEncoder::<RtPlatform>::new(
+        let mut encoder = VaEncoder::<RtPlatform>::new(
             &display,
             entry.codec,
             Arc::clone(&supports),
@@ -1832,12 +1782,12 @@ fn a_late_frame_starts_the_session_again_once_the_gpu_is_done() {
                 // Frame 1's encode is answered about 1 s after its frame failed.
                 std::thread::sleep(Duration::from_secs(2));
             }
-            let frame = encoder.frame(EncodeFrame {
+            let frame = EncodeFrame {
                 settings: (index == 0).then_some(s),
                 frame_index: index,
                 force_keyframe: false,
                 in_place: false,
-            });
+            };
             let (luma, chroma) = picture(&s, index);
             let row = luma.len() / s.height as usize;
             let plane = |bytes: &[u8], rows| SourcePlane {
@@ -1854,7 +1804,7 @@ fn a_late_frame_starts_the_session_again_once_the_gpu_is_done() {
             };
             let mut out = vec![0u8; 1 << 20];
             let start = StdRuntime.now();
-            let encoded = frame.finish_from_host(&source, &mut out);
+            let encoded = encoder.encode_from_host(&frame, &source, &mut out);
             let took = StdRuntime.elapsed_since(start);
             let what = format!(
                 "codec {} profile {bit:#x} frame {index}, in {took:?}: {encoded:?}",
