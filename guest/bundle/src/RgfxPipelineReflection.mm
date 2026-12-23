@@ -1545,7 +1545,7 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
 // kernel of the system's of two void buffers).
 static std::vector<RgfxAirNode> eachBuffer(const RgfxAirNode &n)
 {
-	static const std::string kArray = "array_ref<";
+	static constexpr std::string_view kArray = "array_ref<";
 	if (n.kind != "air.buffer" || n.typeName.compare(0, kArray.size(), kArray) != 0 || n.typeName.back() != '>')
 		return {n};
 	std::vector<RgfxAirNode> each(n.count, n);
