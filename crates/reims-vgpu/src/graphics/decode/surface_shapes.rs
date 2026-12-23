@@ -8595,9 +8595,9 @@ mod tests {
 
     /// [`shaped_staged_deferred`]'s rig on a platform whose every make in place copies the pages'
     /// bytes out and back in `took`, the shape of texture 25 made before the pages, written and
-    /// downloaded, its copies untimed, and texture 26's made in place at its make: what a make
-    /// takes is known, and nothing of what texture 25's copies cost.
-    fn moves_priced(took: std::time::Duration) -> (Rig, InPlaceMade) {
+    /// downloaded, each command buffer of which took the GPU `copied`, no time given where 0, and
+    /// texture 26's made in place at its make: what a make takes is known.
+    fn moves_priced(took: std::time::Duration, copied: std::time::Duration) -> (Rig, InPlaceMade) {
         let mut r = shaped_staged_deferred();
         let p = Arc::clone(&r.p);
         let made = in_place_restoring_in(
@@ -8606,7 +8606,19 @@ mod tests {
             || {},
             move || p.virtual_clock().advance(took),
         );
-        written_before_its_pages(&mut r);
+        let complete = |r: &Rig| {
+            if !copied.is_zero() {
+                takes(r, copied);
+            }
+            complete_staged(r);
+        };
+        writable_at(&mut r, 25, 0);
+        shader_writes(&mut r, 0x100, 25);
+        complete(&r);
+        attach_pages(&mut r);
+        let done = download(&r, BLOCK);
+        complete(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
         writable_at(&mut r, 26, 2048);
         assert_eq!(*made.lock(), [(0x2, 2048, 128)], "a new shape's own make");
         (r, made)
@@ -8629,7 +8641,7 @@ mod tests {
     fn a_shape_moves_in_place_only_once_its_downloads_cost_what_a_make_does() {
         use std::time::Duration;
         let price = Duration::from_millis(5);
-        let (mut r, made) = moves_priced(price);
+        let (mut r, made) = moves_priced(price, Duration::from_micros(1));
         let copied_out = |r: &Rig| {
             let shapes = r.dec.caches().counts().shapes;
             shapes.downloaded + shapes.written_back
@@ -8637,6 +8649,7 @@ mod tests {
         let mut frames = 0;
         loop {
             shader_writes(&mut r, 0x200 + frames, 25);
+            takes(&r, Duration::from_micros(1));
             complete_staged(&r);
             let counts = r.dec.caches().counts();
             let paid = Duration::from_nanos(counts.out_gpu_ns) >= price;
@@ -8664,6 +8677,23 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.in_place_writes, 1);
     }
 
+    /// A shape whose copies the platform gives no GPU times moves in place at the first begin that
+    /// may move it, whatever a make takes, as nothing says what its copies cost (`shapes`, "What a
+    /// move costs")
+    #[test]
+    fn a_shape_whose_copies_have_no_gpu_times_moves_in_place_at_the_first_begin_that_may() {
+        use std::time::Duration;
+        for (copied, moves) in [(Duration::ZERO, 1), (Duration::from_micros(1), 0)] {
+            let (mut r, made) = moves_priced(Duration::from_millis(5), copied);
+            assert_eq!(r.dec.caches().counts().out_gpu_ns > 0, !copied.is_zero());
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+            complete_staged(&r);
+            let shapes = r.dec.caches().counts().shapes;
+            assert_eq!(shapes.moved_in_place, moves, "a copy of {copied:?}");
+            assert_eq!(made.lock().len() as u64, 1 + moves);
+        }
+    }
+
     /// A shape the guest's CPU writes each frame moves in place once its fills from the pages
     /// have cost the GPU as much as a make takes, and is filled no more; until then each begin
     /// that shows an unlock, where the shape may move, fills its own image (`shapes`, "What a move
@@ -8673,7 +8703,7 @@ mod tests {
         use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
         use std::time::Duration;
         let price = Duration::from_millis(5);
-        let (mut r, made) = moves_priced(price);
+        let (mut r, made) = moves_priced(price, Duration::from_micros(1));
         let mut frame = 0;
         loop {
             let before = r.dec.caches().counts();

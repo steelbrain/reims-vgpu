@@ -290,8 +290,9 @@
 //! them as the move costs, so the two together cost at most about twice the cheaper of them, and
 //! one that is copied a few times never does. Until a make has made an image none has a price, and
 //! the first move is made at once. A new shape's own make in place asks no price, as its image is
-//! made then either way. Where a make copies nothing back, a move costs no such wait, and is made
-//! at the first begin that may.
+//! made then either way. Where the platform gives a copy's command buffer no GPU times, what its
+//! shapes' copies cost is not known, and they move at the first begin that may, as does every shape
+//! where a make copies nothing back, so that a move costs no such wait.
 //!
 //! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
 //! copies the bytes under its image out, moves the image home and copies them back, in a
@@ -822,7 +823,16 @@ struct Tag {
     /// The GPU's time in the copies between its image and the surface's bytes, in nanoseconds,
     /// its part of each ([`Copied::took`]), counted while it is not in place for a why that may
     /// pass (the module doc, "What a move costs").
+    /// `u64::MAX` once one of them had no time given.
     copy_ns: AtomicU64,
+}
+
+impl Tag {
+    /// Adds `ns` to what the copies of its shape cost ([`Self::copy_ns`]).
+    fn cost(&self, ns: u64) {
+        let more = |cost: u64| Some(cost.saturating_add(ns));
+        let _ = (self.copy_ns).fetch_update(Ordering::Relaxed, Ordering::Relaxed, more);
+    }
 }
 
 /// The shapes one command buffer copies from or to the surface's bytes that may move in place
@@ -831,13 +841,17 @@ pub(crate) struct Copied(Vec<(Arc<Tag>, u64)>);
 
 impl Copied {
     /// The command buffer took the GPU `ns` nanoseconds: each shape's part of them, by its bytes,
-    /// is added to what its copies cost (the module doc, "What a move costs").
+    /// is added to what its copies cost (the module doc, "What a move costs"). 0 where the
+    /// platform gave the buffer no times: what its shapes' copies cost is not known, and reaches
+    /// the price of any move from then on.
     pub(crate) fn took(&self, ns: u64) {
         let whole: u128 = self.0.iter().map(|(_, bytes)| u128::from(*bytes)).sum();
         for (tag, bytes) in &self.0 {
             let part = (u128::from(ns) * u128::from(*bytes)).checked_div(whole);
-            let part = u64::try_from(part.unwrap_or(0)).unwrap_or(u64::MAX);
-            tag.copy_ns.fetch_add(part, Ordering::Relaxed);
+            tag.cost(match ns {
+                0 => u64::MAX,
+                _ => u64::try_from(part.unwrap_or(0)).unwrap_or(u64::MAX),
+            });
         }
     }
 }
@@ -1441,8 +1455,7 @@ impl<T> ShapeTable<T> {
         into.dirty |= gone.dirty;
         gone.tag.into.store(storage, Ordering::Release);
         // Its copies are the storage shape's from here on, and so is what they cost.
-        let copy_ns = gone.tag.copy_ns.load(Ordering::Relaxed);
-        into.tag.copy_ns.fetch_add(copy_ns, Ordering::Relaxed);
+        into.tag.cost(gone.tag.copy_ns.load(Ordering::Relaxed));
         into.took.push(Arc::clone(&gone.tag));
         into.took.extend(gone.took.iter().cloned());
         into.bytes += gone.bytes;
@@ -2589,6 +2602,11 @@ mod tests {
         assert_eq!(first(&table, 500), Some(a.id()));
         table.copied(|s| s.id() == c.id()).took(1_000);
         assert!(!table.any_movable(501));
+        // A copy the platform gave no time: a move of its shape has no price to reach.
+        table.copied(|s| s.id() == b.id()).took(0);
+        table.copied(|s| s.id() == b.id()).took(400);
+        assert_eq!(first(&table, 501), Some(b.id()));
+        assert_eq!(first(&table, u64::MAX), Some(b.id()));
 
         let (storage, _) = table.insert(key(32, 4), 4, true, 0);
         table.asked(storage.id(), 0x2, 80);

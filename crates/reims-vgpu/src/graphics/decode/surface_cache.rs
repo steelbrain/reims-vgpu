@@ -3695,13 +3695,11 @@ struct CopyGpu {
 
 impl CopyGpu {
     /// Adds a command buffer's GPU times, where the platform gave them, to `to`, and to what the
-    /// copies of its shapes, `copied`, cost.
+    /// copies of its shapes, `copied`, cost, which takes a buffer without them too.
     fn add(to: &AtomicU64, copied: &shapes::Copied, gpu: Option<(u64, u64)>) {
-        if let Some((start, end)) = gpu {
-            let ns = end.saturating_sub(start);
-            to.fetch_add(ns, Ordering::Relaxed);
-            copied.took(ns);
-        }
+        let ns = gpu.map_or(0, |(start, end)| end.saturating_sub(start));
+        to.fetch_add(ns, Ordering::Relaxed);
+        copied.took(ns);
     }
 }
 
