@@ -2964,7 +2964,6 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 	e.serial = pin.serial;
 	e.inPlace = inPlace;
 	e.pending = inPlace;
-	if (inPlace)
 	e.length = length;
 	e.runs = runs;
 	e.runCount = count;
