@@ -1501,7 +1501,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   holds Windows. The guest is told nothing, as the person may cancel. A VM
   with no window ends with Windows, which lets only a window hold it.
   `test: native::windows::a_window_holds_the_session_s_end_with_a_reason`,
-  `manual` (Restart in the Start menu with a guest at its desktop)
+  `manual` (Restart in the Start menu with a guest at its desktop; not walked
+  yet, so Windows' screen is as Microsoft documents it)
 - A GPU the driver reports lost, which the library makes no new device for:
   the window stays open and keeps the last frame it showed, and draws no
   more. Its swapchain makes no Vulkan call on the lost device from then on,
