@@ -366,15 +366,11 @@ IOReturn ReimsWlan::getHARDWARE_VERSION(IO80211SkywalkInterface *, apple80211_ve
 	return putVersion(data, "Reims virtual Wi-Fi");
 }
 
-// The capability bits WTLWireless reports (abi/NOTICE), which hold for any adapter: those that come
-// of a chip's or its firmware's features stay clear.
 IOReturn ReimsWlan::getCARD_CAPABILITIES(IO80211SkywalkInterface *, apple80211_capability_data *data)
 {
-	static const uint8_t kBits[0x14] = {0x6f, 0xe6, 0x73, 0x04, 0, 0x41, 0x04, 0, 0x01, 0x02};
 	if (!data)
 		return kIOReturnBadArgument;
-	rwlnPut<uint32_t>(data, 0, 1);
-	memcpy(reinterpret_cast<uint8_t *>(data) + 4, kBits, sizeof(kBits));
+	rwlnPutCapabilities(data);
 	return kIOReturnSuccess;
 }
 

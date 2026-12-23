@@ -290,6 +290,11 @@ void link()
 	uint8_t a[kRwlnAvailableSize];
 	rwlnPutAvailable(a);
 	check(a[0] == 3 && a[8] == 1 && rwlnGet<uint32_t>(a, 0x10) == 0xe0821803, "the adapter is there");
+	std::vector<uint8_t> capabilities(0x19, 0xee);
+	rwlnPutCapabilities(capabilities.data());
+	check(capabilities[0] == 1 && capabilities[4] == 0x6f && capabilities[0xd] == 0x02 &&
+	          capabilities[0x17] == 0 && capabilities[0x18] == 0xee,
+	      "what the adapter can do, in macOS 15's shorter block");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }

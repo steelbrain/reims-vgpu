@@ -17,7 +17,7 @@ the values they give macOS, written for a device of our own:
 
 - ReimsWlan.cpp: start(), with the network medium; the options of the capture pipes and streams in
   makeLogger() and makeFaultReporter(); makeInterface() and dropInterface(); the list of commands
-  the adapter takes; the capability bits, and the other answers about the adapter;
+  the adapter takes; the answers about the adapter, with the capability bits in RwlnPayloads.hpp;
 - ReimsWlanInterface.cpp and its header: withController(), makeQueues() with the sizes of the
   packet pool and its queues, publish() with the values of the registration, and unpublish();
   enable(), disable() and the data path's use of packets and queues; and the messages that tell
