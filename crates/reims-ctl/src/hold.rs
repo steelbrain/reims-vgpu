@@ -21,6 +21,12 @@
 //! apart either way. A script of `reims-ctl command` holds the VM only while its
 //! `__prepare-start` runs, since its QEMU is the shell's own.
 //!
+//! Two VMs can name one disk, used in place, and each command on them holds its own VM. So what
+//! reads or writes the disk itself, a start with its compaction, a snapshot and a copy of the
+//! disk for another VM, holds the disk too ([`with_disk`]), by its real path: a second start on it
+//! is refused before it touches the first one's compacted copy, or puts its own over a disk the
+//! first one's VM has opened.
+//!
 //! A command run by another that holds the VM, on the same thread, as the renewal of its image
 //! within a start, shares its hold. `stop` takes none: it is how a start or a suspend under way is
 //! ended.
@@ -63,10 +69,14 @@ pub struct Hold {
     /// The VM's directory, its links resolved.
     dir: PathBuf,
     thread: ThreadId,
+    /// Its disk, where the command holds that too ([`with_disk`]).
+    disk: Option<Box<Hold>>,
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
+        // The disk goes first: who waits for the VM ([`waiting`]) then finds both free.
+        drop(self.disk.take());
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         let ours = |h: &Held| h.dir == self.dir && h.thread == self.thread;
         let Some(i) = held.iter().position(ours) else {
@@ -97,7 +107,7 @@ impl Refused {
     /// The refusal of a command on the VM `name`.
     fn error(&self, name: &str) -> anyhow::Error {
         match self {
-            Refused::Held(h) => anyhow!("{}", h.refusal(name)),
+            Refused::Held(h) => anyhow!("{}", h.refusal(name, "the VM")),
             Refused::Deleted => anyhow!("{name} was deleted meanwhile, with its files"),
         }
     }
@@ -120,14 +130,15 @@ impl Holder {
         format!("{who} is {doing}")
     }
 
-    /// The refusal of a command on the VM `name` while this holds it, with the way on.
-    fn refusal(&self, name: &str) -> String {
+    /// The refusal of a command on `what`, a VM's name or its disk, while this holds it, with the
+    /// way on, which calls it `it`.
+    fn refusal(&self, what: &str, it: &str) -> String {
         let end = match self.other {
-            Some(_) => ". If it never ends, end that process: the VM is then free at once",
-            None => "",
+            Some(_) => format!(". If it never ends, end that process: {it} is then free at once"),
+            None => String::new(),
         };
         format!(
-            "{name} is busy: {}. Try again once that is done{end}",
+            "{what} is busy: {}. Try again once that is done{end}",
             self.is_doing()
         )
     }
@@ -142,6 +153,43 @@ pub fn of(vm: &Vm, doing: &str) -> Result<Hold> {
 /// [`of`] the VM `name` in `dir`, whose settings may not read.
 pub fn of_dir(name: &str, dir: &Path, doing: &str) -> Result<Hold> {
     take(dir, doing).map_err(|r| r.error(name))
+}
+
+/// [`of`], and `vm`'s disk with it, which another VM's command may hold: refused then too, saying
+/// for which VM.
+pub fn with_disk(vm: &Vm, doing: &str) -> Result<Hold> {
+    let mut hold = of(vm, doing)?;
+    hold.add_disk(vm)?;
+    Ok(hold)
+}
+
+impl Hold {
+    /// Holds `vm`'s disk too, until this hold goes ([`with_disk`]).
+    pub fn add_disk(&mut self, vm: &Vm) -> Result<()> {
+        let disk = vm.disk();
+        let dir = disk_dir(&disk);
+        // Where it can't be made, this process's threads are kept apart alone.
+        let _ = std::fs::create_dir_all(&dir);
+        let held = take(&dir, &format!("using it for {}", vm.name())).map_err(|r| {
+            let what = format!("{}'s disk, {},", vm.name(), crate::paths::tilde(&disk));
+            match r {
+                Refused::Held(h) => anyhow!("{}", h.refusal(&what, "the disk")),
+                Refused::Deleted => anyhow!("{what} was let go of just now: try again"),
+            }
+        })?;
+        self.disk = Some(Box::new(held));
+        Ok(())
+    }
+}
+
+/// The directory whose [`LOCK`] is the hold of `disk`, by its real path, so that every VM that
+/// names the disk meets there. In the data directory, not beside the disk, whose folder is the
+/// user's.
+fn disk_dir(disk: &Path) -> PathBuf {
+    let disk = std::fs::canonicalize(disk).unwrap_or_else(|_| disk.to_path_buf());
+    crate::paths::data_dir()
+        .join("disk-locks")
+        .join(crate::vm::path_hash(&disk))
 }
 
 /// [`of`], waiting while another holds it, which `progress` is told once: for the start of an arm64
@@ -178,7 +226,11 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
                 }));
             }
             h.shared += 1;
-            return Ok(Hold { dir, thread });
+            return Ok(Hold {
+                dir,
+                thread,
+                disk: None,
+            });
         }
         // Among this process's before its lock is taken, which can take a second: its other
         // threads look here first, and the other VMs' holds don't wait for it.
@@ -190,7 +242,11 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
             file: None,
         });
     }
-    let hold = Hold { dir, thread };
+    let hold = Hold {
+        dir,
+        thread,
+        disk: None,
+    };
     let path = hold.dir.join(LOCK);
     let file = loop {
         let file = std::fs::OpenOptions::new()
@@ -268,10 +324,16 @@ pub(crate) mod tests {
 
     /// `vm` held as another process holds it while it is `doing` something, until it drops.
     pub fn by_another(vm: &Vm, doing: &str) -> File {
-        let f = File::create(vm.dir.join(LOCK)).unwrap();
+        lock_by_another(&vm.dir, doing)
+    }
+
+    /// The hold in `dir` taken as another process takes it for what it is `doing`.
+    fn lock_by_another(dir: &Path, doing: &str) -> File {
+        std::fs::create_dir_all(dir).unwrap();
+        let f = File::create(dir.join(LOCK)).unwrap();
         f.lock().unwrap();
         let by = format!("4242\nreims-ctl start\n{doing}\n");
-        std::fs::write(vm.dir.join(BY), by).unwrap();
+        std::fs::write(dir.join(BY), by).unwrap();
         f
     }
 
@@ -313,6 +375,49 @@ pub(crate) mod tests {
         assert!(!vm.dir.join(BY).exists());
         let again = File::open(vm.dir.join(LOCK)).unwrap();
         assert!(reims_restore::download::try_lock_let_go(&again).unwrap());
+    }
+
+    /// Of two VMs on one disk used in place, however each names it, the second's start is refused
+    /// while the first's holds the disk, and leaves the first's unfinished compacted copy beside
+    /// it; so is a snapshot. A save of the second's settings, which touches no disk, goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_is_refused_while_another_vms_start_holds_their_disk() {
+        use crate::runtime::{StartExtras, start};
+        let env = Env::new("hold-disk");
+        let (real, link) = (env.root.join("disks"), env.root.join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let shared = real.join("shared.qcow2");
+        std::fs::write(&shared, b"QFI\xfb").unwrap();
+        let unfinished = real.join("shared.qcow2.4242.compacting");
+        std::fs::write(&unfinished, b"half").unwrap();
+        let mut b = vm(&env);
+        b.config.disk = link.join("shared.qcow2");
+        let other = lock_by_another(&disk_dir(&shared), "using it for a");
+        let linux = crate::host::Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let want = format!(
+            "t's disk, {}, is busy: another reims-ctl (pid 4242, reims-ctl start) is using it \
+             for a. Try again once that is done. If it never ends, end that process: the disk is \
+             then free at once",
+            crate::paths::tilde(&b.disk())
+        );
+        let e = start(&b, linux, true, &StartExtras::default(), &mut |_| {})
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(e.to_string(), want);
+        let go = std::sync::atomic::AtomicBool::new(false);
+        let e = crate::snapshot::take(&b, None, &mut |_| {}, &go)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(e.to_string(), want);
+        assert_eq!(std::fs::read(&unfinished).unwrap(), b"half");
+        b.save().unwrap();
+        drop(other);
+        drop(with_disk(&b, "starting it").unwrap());
     }
 
     /// What one thread runs under its hold shares it, and the VM is free once the last ends;

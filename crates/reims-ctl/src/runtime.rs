@@ -2272,13 +2272,16 @@ impl StartExtras {
 /// What a start is doing to a VM it holds ([`crate::hold`]).
 const STARTING: &str = "starting it";
 
-/// Holds `vm` for its start ([`crate::hold`]), refused at once where another command holds it. A
+/// Holds `vm` and its disk for its start ([`crate::hold::with_disk`]), refused at once where
+/// another command holds either, as the start of another VM on the same disk does. A
 /// start of an arm64 VM whose first boot is left waits for it instead ([`crate::hold::waiting`]).
 pub fn hold_to_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<crate::hold::Hold> {
     if crate::first_boot::left(vm) {
-        return crate::hold::waiting(vm, STARTING, progress);
+        let mut held = crate::hold::waiting(vm, STARTING, progress)?;
+        held.add_disk(vm)?;
+        return Ok(held);
     }
-    crate::hold::of(vm, STARTING)
+    crate::hold::with_disk(vm, STARTING)
 }
 
 /// Starts the VM, and returns QEMU's pid once QMP answers; headless, with no window, where

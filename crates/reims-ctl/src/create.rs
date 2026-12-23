@@ -1481,7 +1481,7 @@ fn hold_source(spec: &Spec) -> Result<Option<crate::hold::Hold>> {
     let Some(name) = vm_with_disk(path)? else {
         return Ok(None);
     };
-    let held = crate::hold::of(&Registry::load()?.open(&name)?, "copying its disk")?;
+    let held = crate::hold::with_disk(&Registry::load()?.open(&name)?, "copying its disk")?;
     // One started since it was looked at, before it was held.
     refuse(running()?)?;
     Ok(Some(held))

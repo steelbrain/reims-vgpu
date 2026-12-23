@@ -732,7 +732,7 @@ pub fn take(
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
     let _busy = Busy::new();
-    let _held = crate::hold::of(vm, "taking a snapshot of it")?;
+    let _held = crate::hold::with_disk(vm, "taking a snapshot of it")?;
     refuse_waiting(vm)?;
     stopped(vm, "take the snapshot")?;
     take_parts(vm, &parts(vm), name, progress, cancel)
@@ -1150,7 +1150,7 @@ pub fn restore(
     cancel: &AtomicBool,
 ) -> Result<String> {
     let _busy = Busy::new();
-    let _held = crate::hold::of(vm, "restoring a snapshot of it")?;
+    let _held = crate::hold::with_disk(vm, "restoring a snapshot of it")?;
     crate::suspend::refuse_saved(vm, "its snapshots wait")?;
     stopped(vm, "restore the snapshot")?;
     let journal = read_journal(vm)?;
@@ -1492,7 +1492,7 @@ pub fn rename(vm: &Vm, name: &str, new: &str) -> Result<String> {
 /// Deletes the stopped `vm`'s snapshot `name`, freeing the space it held: its qcow2 disks'
 /// internal snapshots and its directory. What it did, to say.
 pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<String> {
-    let _held = crate::hold::of(vm, "deleting a snapshot of it")?;
+    let _held = crate::hold::with_disk(vm, "deleting a snapshot of it")?;
     refuse_waiting(vm)?;
     stopped(vm, "delete the snapshot")?;
     let s = find(vm, name)?;

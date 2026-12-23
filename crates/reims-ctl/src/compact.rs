@@ -40,8 +40,9 @@
 //! interface quitting) is removed too, and the start ends ([`Stopped`]). A copy a crash left is
 //! removed at the next start ([`left_copies`]).
 //!
-//! A start holds the VM ([`crate::hold`]), so no two compact one disk at once. Where a VM's file
-//! system takes no lock, two can: each writes a copy of its own name, and renames it only over the
+//! A start holds the VM and its disk ([`crate::hold::with_disk`]), so no two compact one disk at
+//! once, whether of one VM or of two on it. Where the file system those locks are on takes none,
+//! two can: each writes a copy of its own name, and renames it only over the
 //! file it copied, so the disk is never one's unfinished copy, nor an older one of the other's.
 
 use crate::paths;

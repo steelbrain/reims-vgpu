@@ -1673,12 +1673,13 @@ pub fn check_socket_path(socket: &Path) -> Result<()> {
 /// The name of a QMP socket in the VM's own directory.
 const OWN_QMP_SOCKET: &str = "qmp.sock";
 
-/// 16 hex digits of the FNV-1a hash of `bytes`, a socket's name in the runtime directory.
-fn hashed_name(bytes: &[u8]) -> String {
+/// 16 hex digits of the FNV-1a hash of `path`, a name for what belongs to it kept elsewhere.
+pub(crate) fn path_hash(path: &Path) -> String {
+    let bytes = path.as_os_str().as_encoded_bytes();
     let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
-    format!("{hash:016x}.qmp")
+    format!("{hash:016x}")
 }
 
 /// The QMP socket of the VM in `dir`: `qmp.sock` in `dir` where that path is shorter than 100
@@ -1705,7 +1706,7 @@ pub fn qmp_socket_in(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
 /// path in another case, the drive letter's among them, is the same directory.
 pub fn qmp_socket_outside(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
     let spelled = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let name = hashed_name(spelled.as_os_str().as_encoded_bytes());
+    let name = format!("{}.qmp", path_hash(&spelled));
     let hashed = runtime.join(&name);
     if hashed.as_os_str().len() <= SOCKET_PATH_MAX {
         return hashed;
