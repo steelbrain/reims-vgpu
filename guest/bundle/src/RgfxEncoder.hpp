@@ -575,6 +575,11 @@ public:
 	            const std::function<void(uint64_t)> &beforePublish = {},
 	            RgfxMessageBlock *held = nullptr, RgfxPublishVia *via = nullptr);
 
+	/// Where finish() had no block for the message: drops every op but the buffer's event waits
+	/// and signals and its asks for its records, in their order, for finish() to post in its
+	/// place. False, with nothing left worth a post, where it signals no event.
+	bool leaveEvents();
+
 	/// Whether the finished message goes on the ring (RgfxRingWriter::fits), not in a block.
 	bool fitsRing() const;
 

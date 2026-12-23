@@ -434,6 +434,30 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 	                    whileWaiting, stamped, false, 0, via);
 }
 
+bool RgfxEncoder::leaveEvents()
+{
+	if (m_ring == nullptr || m_ops == nullptr || m_inBlock)
+		return false;
+	uint8_t *const ops = m_ops - m_prefix;
+	uint8_t *to = ops;
+	bool signals = false;
+	for (const uint8_t *at = ops; at < m_cur;) {
+		RgfxOpHeader op = {};
+		std::memcpy(&op, at, sizeof(op));
+		signals |= op.tag == RGFX_OP_SIGNAL_EVENT;
+		if (op.tag == RGFX_OP_SIGNAL_EVENT || op.tag == RGFX_OP_WAIT_EVENT ||
+		    op.tag == RGFX_OP_SUBMITTED || op.tag == RGFX_OP_SCHEDULED_WANTED) {
+			std::memmove(to, at, op.len);
+			to += op.len;
+		}
+		at += op.len;
+	}
+	m_ops = ops;
+	m_prefix = 0;
+	m_cur = to;
+	return signals;
+}
+
 // --- framing ----------------------------------------------------------------
 
 void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,

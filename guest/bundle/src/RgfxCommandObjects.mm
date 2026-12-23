@@ -2109,6 +2109,9 @@ enum RgfxStage : unsigned {
 	bool _uploadsFailed;
 	// It failed here, on no ring (rgfxFailUnposted:): the host ran none of it.
 	bool _failedUnposted;
+	// Its message had no region block, so its event waits and signals alone went on its ring
+	// (rgfxPost): it fails with OutOfMemory at their completion. Written before their post.
+	bool _eventsAlone;
 	uint64_t _traceId; // globalTraceObjectID
 	// What Metal's base command buffer keeps for its SPI (MTLCommandBufferSPI, below): the
 	// private data and its offset, a logging buffer it does not retain, the profiling and
@@ -2636,8 +2639,13 @@ enum RgfxStage : unsigned {
 				              here:schedulesWhereSeen || !reader->driven()];
 			});
 			reader->expectCompletion(seqno, [strongSelf, queue, reader, whereSeen](const RgfxCbComplete &m) {
-				[strongSelf rgfxHostDone:&m];
-				const RgfxCbComplete msg = m;
+				RgfxCbComplete ended = m;
+				if (strongSelf->_eventsAlone && m.status == RGFX_CB_OK) {
+					ended.status = RGFX_CB_INTERNAL;
+					ended.error_code = static_cast<uint32_t>(MTLCommandBufferErrorOutOfMemory);
+				}
+				const RgfxCbComplete msg = ended;
+				[strongSelf rgfxHostDone:&msg];
 				[queue rgfxDeliver:^{
 					@autoreleasepool {
 						[strongSelf rgfxDeliverCompletion:&msg];
@@ -2717,10 +2725,31 @@ enum RgfxStage : unsigned {
 			expectedAt = seqno;
 			expect(seqno);
 		};
-	const bool posted = heldPosted && writesPosted &&
-	                    _encoder->finish(&_seqno, whileWaiting, expectAt,
-	                                     outOfLine ? &_body : nullptr,
-	                                     via.control != nullptr ? &via : nullptr);
+	bool posted = heldPosted && writesPosted &&
+	              _encoder->finish(&_seqno, whileWaiting, expectAt, outOfLine ? &_body : nullptr,
+	                               via.control != nullptr ? &via : nullptr);
+	// No region block for its message: it fails with OutOfMemory, and what waits for an event it
+	// was to signal, on this queue or another, would wait for ever, its queue stopped behind it.
+	// So its waits and signals go in its place, which the ring takes, as the host signals for a
+	// command buffer it cannot carry out: they are made in the ring's order, and it fails at their
+	// completion. It names no surface then, and writes none back.
+	if (!posted && heldPosted && writesPosted && !via.refused &&
+	    !(_reader != nullptr && _reader->stopped()) && _encoder->leaveEvents()) {
+		static char eventsSite;
+		if (rgfxLogFirst(&eventsSite))
+			rgfxLogLine(@"RGFX: command buffer 0x%llx: no region block for its %llu bytes: its "
+			            @"events alone are signalled, and it fails with "
+			            @"MTLCommandBufferErrorOutOfMemory",
+			            (unsigned long long)[self rgfxObjId], (unsigned long long)messageBytes);
+		_eventsAlone = true;
+		_surfaceWritesRegion = nullptr;
+		writesRegion = nullptr;
+		written.clear();
+		read.clear();
+		order.clear();
+		posted = _encoder->finish(&_seqno, whileWaiting, expectAt, nullptr,
+		                          via.control != nullptr ? &via : nullptr);
+	}
 	if (via.refused) {
 		heldPosted = false;
 		if (expectedAt != 0 && _reader != nullptr)
@@ -3027,7 +3056,8 @@ static NSError *rgfxInvalidInputError()
 
 // Whether the host ran the buffer whose completion is `msg`, and so its signals of plain events:
 // completed, or failed only to tell the app of an object whose create the host refused, with
-// InvalidResource, or with OutOfMemory's code under Internal (the host's `cb_status`).
+// InvalidResource, or with OutOfMemory's code under Internal (the host's `cb_status`), the code
+// too of a buffer whose events alone it was given (`_eventsAlone`).
 static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 {
 	return msg->status == RGFX_CB_OK || msg->status == RGFX_CB_INVALID_RESOURCE ||

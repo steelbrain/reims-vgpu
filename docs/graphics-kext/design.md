@@ -7573,7 +7573,9 @@ from its queue's pool, and the ring carries a `COMMAND_BUFFER_IN_REGION`
   Windows host, nor on a discrete GPU.
 - Where the region has no block to give, the message is built on the heap and
   copied into one at the commit; where there is none then either, the buffer
-  fails with `MTLCommandBufferErrorOutOfMemory`.
+  fails with `MTLCommandBufferErrorOutOfMemory`. One that signals an event has
+  its event waits and signals posted in its place, so what waits for them goes
+  on, and fails as they complete; any other is on no ring.
 
 The queue's service thread copies the message out of the block once, as it
 does a ring's, with the reference's seqno, and the host walks and commits the

@@ -15924,6 +15924,75 @@ void test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group()
 	}
 }
 
+// A command buffer too large for its ring that finds no region block fails with OutOfMemory, and
+// its event waits and signals go on the ring in its place, in their order, with nothing of its
+// encoders: what waits for the events runs, where it waited for ever, its queue stopped behind
+// it. It fails only as the host completes them, in the ring's order, and its plain event is known
+// to be at its value then.
+void test_a_buffer_with_no_region_block_still_signals_its_events()
+{
+	QueueFixture f(0x1000);
+	@autoreleasepool {
+		RgfxEvent *ev = [RgfxEvent eventWithDevice:nil serializer:&f.ser];
+		RgfxSharedEvent *sev = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                             device:nil
+		                                                         serializer:&f.ser];
+		CHECK(ev != nil && sev != nil);
+		id<MTLCommandBuffer> large = [f.queue commandBuffer];
+		[large encodeWaitForEvent:sev value:3];
+		id<MTLBlitCommandEncoder> blit = [large blitCommandEncoder];
+		for (int i = 0; i < 200; i++)
+			[blit fillBuffer:handle(40) range:NSMakeRange(4 * i, 4) value:1];
+		[blit endEncoding];
+		[large encodeSignalEvent:ev value:4];
+		[large encodeSignalEvent:sev value:5];
+		[large commit];
+		CHECK(large.status != MTLCommandBufferStatusError); // not before its place on the ring
+
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(f.submit.next(&h, &bytes));
+		CHECK(h.type == RGFX_CMD_COMMAND_BUFFER);
+		RgfxCommandBuffer cbh = {};
+		std::memcpy(&cbh, bytes.data(), sizeof(cbh));
+		CHECK(cbh.cb_obj_id == ((RgfxResource *)large).rgfxObjId);
+		struct Want {
+			uint16_t tag;
+			uint64_t event;
+			uint64_t value;
+		};
+		const Want want[] = {
+			{ RGFX_OP_WAIT_EVENT, sev.rgfxObjId, 3 },
+			{ RGFX_OP_SIGNAL_EVENT, ev.rgfxObjId, 4 },
+			{ RGFX_OP_SIGNAL_EVENT, sev.rgfxObjId, 5 },
+		};
+		size_t i = 0;
+		OpWalk walk(bytes.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET, cbh.op_bytes);
+		while (!walk.done()) {
+			uint16_t tag = 0;
+			uint32_t len = 0;
+			const uint8_t *body = nullptr;
+			size_t bodyLen = 0;
+			CHECK(walk.next(&tag, &len, &body, &bodyLen));
+			if (tag == RGFX_OP_SUBMITTED || tag == RGFX_OP_SCHEDULED_WANTED)
+				continue;
+			CHECK(i < sizeof(want) / sizeof(want[0]) && tag == want[i].tag);
+			RgfxOpEvent op = {};
+			CHECK(bodyLen == sizeof(op));
+			std::memcpy(&op, body, sizeof(op));
+			CHECK(op.event_obj_id == want[i].event && op.value == want[i].value);
+			i++;
+		}
+		CHECK(i == sizeof(want) / sizeof(want[0]));
+		RgfxCbComplete done = cbComplete(h.seqno, ((RgfxResource *)large).rgfxObjId);
+		CHECK(f.completion.postFromHost(&done, sizeof(done)));
+		[large waitUntilCompleted];
+		CHECK(large.status == MTLCommandBufferStatusError);
+		CHECK(large.error.code == MTLCommandBufferErrorOutOfMemory);
+		CHECK([ev rgfxSignalledValue] == 4);
+	}
+}
+
 // A submitted wait asleep in the kext beside the completion thread at the device's stop: the
 // kext's close of the process's completions wakes every waiter at the count, the thread stops the
 // reader, which fails the buffers it awaits, and the wait returns at once, the buffer failed.
@@ -27164,6 +27233,7 @@ int main(int argc, char **argv)
 		test_a_submitted_wait_beside_an_awake_thread_waits_for_its_take();
 		test_a_submitted_wait_returns_when_a_signal_wakes_the_thread_alone();
 		test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group();
+		test_a_buffer_with_no_region_block_still_signals_its_events();
 		test_a_submitted_wait_in_the_kext_ends_at_the_device_stop();
 		test_a_submitted_wait_pumps_once_its_thread_ends();
 		test_submitted_waits_count_and_say_so_once_a_minute();
