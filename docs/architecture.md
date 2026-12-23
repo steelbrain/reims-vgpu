@@ -24,7 +24,8 @@ such place says what fixes it, and section 16 collects them.
 
 Where the rest is:
 - `README.md`: what the project is; [development.md](development.md): how it is laid out;
-- [api.md](api.md): the C API and the Rust API it wraps, and the thread each callback arrives on;
+- [api.md](api.md): the C API's rules across its functions, the lines the library writes, its
+  settings, and the Rust API;
 - [graphics-kext/design.md](graphics-kext/design.md): the reims-graphics device, its protocol and
   the guest's stack;
 - [testing.md](testing.md): how the code is tested, and the tags a claim about Metal carries;
@@ -450,7 +451,7 @@ std ends the process where it reaches the catch's frame. The callback types stay
 | the display thread | `reims_vgpu::platform`'s one `SerialQueue` per process (D49) | the device's cursor jobs run on it one at a time, in the order the device queued them; the library never waits for it (api.md section 5) |
 
 Which thread runs a block, and the threads' names, are not part of the contract: what crosses the
-API, and its order, is, and the header names the thread each callback arrives on (api.md section 5).
+API, and its order, is, and the header names the thread each callback arrives on.
 
 ### 7.2 Locks around the host's callbacks
 
@@ -618,7 +619,7 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
 
 ### 11.1 Conventions
 
-docs/api.md is the C API's specification; the header repeats each rule where it applies.
+The header's comments are the C API's specification; docs/api.md holds the rules across them.
 - Prefix `rvg_`. Every function is `extern "C"`, and its body runs in `ffi::export` (6.5);
   `tests/exports.rs` checks both, and that the shared library exports every function of the header.
 - The handle is opaque (`handle.rs`). A release of NULL does nothing; any other NULL handle is

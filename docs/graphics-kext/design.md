@@ -2191,10 +2191,10 @@ only where no negotiation can carry it.
   (the global offsets and dimension count at 0, then 1 and 2) with its
   arguments at their indices plus three. The bundle makes a kernel's function
   of OpenCL mode (`newFunctionWithPluginData:bitcodeType:2`) only where the
-  kext carries the bit. The Metal platform makes such pipelines where Metal's
-  compute pipeline descriptors answer `setOpenCLModeEnabled:` (the M3 Max on
-  macOS 27, the AMD 5300M and Intel 630 on macOS 26.7.1), and the Vulkan
-  platform always does, its runtime linking the kernel as Metal does.
+  kext carries the bit. The device always has it: the runtime links the kernel
+  as Metal does, whose compute pipeline descriptors answer
+  `setOpenCLModeEnabled:` (an M3 Max on macOS 27, an AMD 5300M and an Intel 630
+  on macOS 26.7.1).
 - Bit 28, `PRIVATE_RENDER_STATE`: the bundle reads the record's properties by
   key from every render pipeline descriptor where the kext took the bit. The
   renderer does alpha test, two-sided colour and the point sprite origin in its
@@ -4001,7 +4001,7 @@ send 480 `VBLANK`s a second there.
 - `rvg_graphics_device_display_frame_at(device, display, ...)` and
   `rvg_graphics_device_cursor_position(device, display)`; a display at or past
   the count is `RVG_ERR_INVALID_ARGUMENT`, and (0, 0) for the position;
-- `RVG_GRAPHICS_DISPLAYS_MAX`, 4. docs/api.md gives the threads (section 5).
+- `RVG_GRAPHICS_DISPLAYS_MAX`, 4. The header gives the threads.
 
 The Rust API mirrors it. Inside the library each display gets what display 0
 has now: its `Screen` (`reims-vgpu-graphics`' `display.rs`), its

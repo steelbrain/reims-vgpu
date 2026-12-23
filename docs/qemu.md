@@ -165,7 +165,18 @@ is its transport:
   and answers the library's `scanout_written` from the log, so the window
   draws the scanout again only at a refresh after the guest wrote it, at
   most 60 times a second; with no such watch, neither BAR logs (docs/api.md,
-  "The scanout's watch").
+  "The scanout's watch"). The main loop takes the log of each BAR once a
+  take, in whole pages of the host's size (HVF write-protects the cleared
+  range and asserts on any other), and the callback answers what the last
+  take found, one refresh behind the guest's writes. A span counts as written
+  at the take after it is new, after the log starts and after the BAR moves
+  or is mapped, where the log may have missed a write. Under KVM the guest's
+  next write to each page a take cleared faults once in the kernel; HVF
+  write-protects the whole BAR as the log starts, and exits to QEMU at each
+  page's first write. Each log's stop writes one line per BAR: how long it
+  ran, its takes, the pages they found written and the BAR's page count. It
+  reads nothing of the log: a walk of the 1 GiB BAR's bitmap there held the
+  main loop 1.5 ms (**measured** under KVM).
 - **The guest's Shared pool**: at realize the device reserves guest
   physical addresses with no RAM under them, as many as the host GPU's
   memory heaps hold, every heap summed, at most the guest's RAM (the
@@ -431,6 +442,12 @@ is its transport:
   never ended, and QMP's and HMP's `quit` left QEMU in `thread_pool_free`
   until SIGKILL (**measured**, RTX 2080 and RTX 3090, macOS 26.7.2,
   2026-11-12).
+  Where the library answers that QEMU may not call `exit`, QEMU runs its exit
+  notifiers, gives the terminal back and flushes its streams itself before
+  `_exit` (`reims_graphics_pci_end`), and an `exit` that skips the cleanup (a
+  refused realize of a later device, a failed incoming migration) ends the
+  same way, in a handler registered as the device is made. The trace event
+  `reims_graphics_end` names each end through `_exit`.
   The release itself runs with the BQL let go, and nothing else of the
   teardown does: `route_doorbell`, which the library calls on its threads as
   a command queue is made or ends, takes the BQL, and one waiting for it as
