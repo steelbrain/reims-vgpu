@@ -540,11 +540,12 @@ impl Rig {
         self.event_now()
     }
 
-    /// Whether no event comes over `polls` polls a millisecond's sleep apart: what a check that
-    /// the host posts nothing waits, a span of its own, as the device's threads may take that
-    /// long to post one.
-    fn quiet_for(&mut self, polls: u32) -> bool {
-        for _ in 0..polls {
+    /// Whether no event comes for `ms` milliseconds of the clock: what a check that the host
+    /// posts nothing waits, a span of its own, as the device's threads may take that long to
+    /// post one.
+    fn quiet_for(&mut self, ms: u64) -> bool {
+        let end = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
             if self.event_now().is_some() {
                 return false;
             }
@@ -1143,7 +1144,7 @@ fn a_record_taken_before_the_clear_leaves_the_ring_armed() {
 fn commands_wait_for_the_driver_s_start() {
     let mut rig = Rig::new();
     rig.send(get_displays());
-    assert!(rig.quiet_for(2000));
+    assert!(rig.quiet_for(200));
     rig.start();
     assert!(rig.event().is_some());
 }
@@ -1508,7 +1509,7 @@ fn a_refresh_presents_the_scanout_and_sends_vblank() {
     rig.send(vblank(0));
     rig.complete();
     rig.refresh();
-    assert!(rig.quiet_for(2000));
+    assert!(rig.quiet_for(200));
     assert_eq!(rig.refreshes.load(Ordering::SeqCst), 4);
 }
 
@@ -1606,7 +1607,7 @@ fn a_new_mode_is_told_with_display_changed() {
     rig.start();
     *rig.mode.lock() = Mode { width: 800, ..MODE };
     rig.refresh();
-    assert!(rig.quiet_for(2000), "the guest was told no mode yet");
+    assert!(rig.quiet_for(200), "the guest was told no mode yet");
     rig.send(get_displays());
     rig.event().unwrap();
     *rig.mode.lock() = MODE;
@@ -1618,7 +1619,7 @@ fn a_new_mode_is_told_with_display_changed() {
         (RGFX_EVT_DISPLAY_CHANGED, 24, 0)
     );
     rig.refresh();
-    assert!(rig.quiet_for(2000), "told once");
+    assert!(rig.quiet_for(200), "told once");
     rig.send(get_displays());
     let bytes = rig.event().unwrap();
     assert_eq!(u32::from_le_bytes(bytes[36..40].try_into().unwrap()), 1280);
@@ -1641,7 +1642,7 @@ fn a_new_scale_is_told_with_display_changed() {
     let c = RgfxDisplayChanged::read_from_bytes(&bytes).unwrap();
     assert_eq!((c.header.r#type, c.display), (RGFX_EVT_DISPLAY_CHANGED, 0));
     rig.refresh();
-    assert!(rig.quiet_for(2000), "told once");
+    assert!(rig.quiet_for(200), "told once");
 }
 
 /// The modes of display 0 in a `DISPLAYS` answer with no scale, each `[width, height,
@@ -1672,7 +1673,7 @@ fn a_screen_s_new_rates_are_told_with_display_changed() {
     let c = RgfxDisplayChanged::read_from_bytes(&bytes).unwrap();
     assert_eq!((c.header.r#type, c.display), (RGFX_EVT_DISPLAY_CHANGED, 0));
     rig.refresh();
-    assert!(rig.quiet_for(2000), "told once");
+    assert!(rig.quiet_for(200), "told once");
     rig.send(get_displays());
     let modes = modes_of_display_0(&rig.event().unwrap());
     let again: Vec<[u32; 3]> = (alone.iter()).map(|m| [m[0], m[1], 60_000]).collect();
@@ -1921,7 +1922,7 @@ fn a_reset_puts_the_device_back_as_new() {
         RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0.r#type,
         RGFX_EVT_DISPLAYS
     );
-    assert!(rig.quiet_for(2000), "no VBLANK after the reset");
+    assert!(rig.quiet_for(200), "no VBLANK after the reset");
 }
 
 /// `SET_DISPLAY_POWER` turns the panel off and on: the screen is told each change, once, and
@@ -2097,9 +2098,9 @@ fn a_broken_ring_is_left_until_a_reset() {
     rig.publish(&bytes);
     rig.device
         .mmio_write(RGFX_REG_DOORBELL.into(), RGFX_CONTROL_RING_ID);
-    assert!(rig.quiet_for(2000));
+    assert!(rig.quiet_for(200));
     rig.send(get_displays());
-    assert!(rig.quiet_for(2000), "still broken");
+    assert!(rig.quiet_for(200), "still broken");
     rig.device
         .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
     (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
