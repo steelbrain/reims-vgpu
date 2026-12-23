@@ -56,9 +56,7 @@ vendor/qemu/configure:
 # binary records no path to the library; reims-graphics-pci calls its C API
 # (reims_vgpu.h). Configure runs once, out of tree, and again whenever
 # QEMU_CONFIGURE is set or config.status was made from another source or with
-# another PKG_CONFIG_PATH, or names an option vendor/qemu's configure no longer
-# takes (--enable-pvg, --apple-gfx-backend, --pvg-framework) or the
-# aarch64-softmmu target an earlier make qemu built. It also runs again when
+# another PKG_CONFIG_PATH. It also runs again when
 # reims-vgpu.pc differs from the one it last read: meson keeps the package's
 # flags from configure, so a framework the library came to need (its
 # Libs.private) would otherwise be missing from QEMU's link. And it runs again
@@ -91,7 +89,6 @@ qemu: all vendor/qemu/configure vulkan-links
 	@if [ ! -f "$(QEMU_BUILD)/build.ninja" ] || [ -n "$(QEMU_CONFIGURE)" ] \
 			|| ! grep -qF -- "exec '$(QEMU_SRC)/configure'" "$(QEMU_BUILD)/config.status" 2>/dev/null \
 			|| ! grep -qxF -- "PKG_CONFIG_PATH='$(QEMU_PKG_CONFIG)'" "$(QEMU_BUILD)/config.status" \
-			|| grep -qE -- "'--(enable-pvg|apple-gfx-backend=|pvg-framework=|target-list=aarch64-softmmu)" "$(QEMU_BUILD)/config.status" \
 			|| ! cmp -s "$(QEMU_PKG_CONFIG)/reims-vgpu.pc" "$(QEMU_PC_READ)" \
 			|| [ -n "$$(cd "$(QEMU_SRC)" && find $(QEMU_CONFIGURE_INPUTS) -newer "$(QEMU_BUILD)/config-host.mak" 2>/dev/null)" ]; then \
 		cd "$(QEMU_BUILD)" && PKG_CONFIG_PATH="$(QEMU_PKG_CONFIG)" "$(QEMU_SRC)/configure" \

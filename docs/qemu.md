@@ -55,9 +55,7 @@ PKG_CONFIG_PATH=$PWD/target/dist-vulkan/lib/pkgconfig vendor/qemu/configure \
 
 It configures once, and again whenever `QEMU_CONFIGURE` (extra configure
 options) is set, or `config.status` came from another source or another
-`PKG_CONFIG_PATH`, or names an option vendor/qemu's configure no longer
-takes (`--enable-pvg`, `--apple-gfx-backend`, `--pvg-framework`) or the
-`aarch64-softmmu` target an earlier `make qemu` built, or the dist tree's
+`PKG_CONFIG_PATH`, or the dist tree's
 `reims-vgpu.pc` differs from the copy it keeps of the one it configured
 with (`build/qemu/reims-vgpu.pc.configured`), or vendor/qemu's
 `configure`, `scripts/meson-buildoptions.sh`, `pythondeps.toml` or `VERSION`
