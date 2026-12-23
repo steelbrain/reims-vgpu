@@ -44,6 +44,8 @@ toml = "1.1.2"
 # records) over their files as they are, keeping what another build of reims-ctl wrote there in
 # its place and form (record.rs).
 toml_edit = "0.25.17"
+# The cells a terminal draws a text in (cells.rs), counted as ratatui counts them.
+unicode-width = "0.2.2"
 # Downloads that release's zip from its release page (ambrosia.rs), with rustls, as reims-restore
 # downloads from Apple; and an update from a release (release.rs).
 ureq = "3.5.1"

@@ -9,6 +9,7 @@ mod awake;
 mod build_stamp;
 #[cfg_attr(not(test), allow(dead_code))]
 mod build_version;
+mod cells;
 mod cli;
 mod compact;
 mod copy;

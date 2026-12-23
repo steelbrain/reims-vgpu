@@ -9,6 +9,7 @@
 //! Ctrl-S submits from anywhere; Esc cancels. While the work a submit started runs (`busy`), the
 //! form shows its step and takes only Esc, which closes it.
 
+use crate::cells;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -437,10 +438,13 @@ impl Form {
                     placeholder,
                     ..
                 } => {
-                    let chars: Vec<char> = text.chars().collect();
                     let w = vw.saturating_sub(1) as usize;
-                    let off = (*cursor).saturating_sub(w);
-                    let shown: String = chars.iter().skip(off).take(w).collect();
+                    let at = text.char_indices().nth(*cursor).map_or(text.len(), |(i, _)| i);
+                    // From the first letter that leaves the cursor in the field.
+                    let from = (text.char_indices().map(|(i, _)| i))
+                        .find(|&i| cells::width(&text[i..at]) <= w)
+                        .unwrap_or(at);
+                    let shown = cells::start(&text[from..], w).to_string();
                     let line = if text.is_empty() {
                         Line::from(Span::styled(
                             placeholder.clone(),
@@ -456,7 +460,7 @@ impl Form {
                     };
                     f.render_widget(Paragraph::new(line).style(style), value_area);
                     if focused {
-                        f.set_cursor_position((vx + (*cursor - off) as u16, y));
+                        f.set_cursor_position((vx + cells::width(&text[from..at]) as u16, y));
                     }
                 }
                 Value::Choice { options, index } => {
@@ -497,7 +501,7 @@ impl Form {
 fn wrap_count(s: &str, width: u16) -> usize {
     let w = width.max(10) as usize;
     s.lines()
-        .map(|l| l.chars().count().div_ceil(w).max(1))
+        .map(|l| cells::width(l).div_ceil(w).max(1))
         .sum::<usize>()
         .max(1)
 }
@@ -843,6 +847,22 @@ mod tests {
             Value::Choice { options, .. } => assert_eq!(options.len(), 2),
             _ => unreachable!(),
         }
+    }
+
+    /// A text of wide letters shows its end where the cursor is, and the cursor right after it.
+    #[test]
+    fn a_field_shows_the_end_of_wide_letters() {
+        let mut form = Form::new("t", "save", vec![Field::path("iso", "Image", "", "")]);
+        for c in "仮想マシンの複製とその他の画像一覧末".chars() {
+            form.handle_key(KeyCode::Char(c).into());
+        }
+        let backend = ratatui::backend::TestBackend::new(40, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| form.render(f, f.area())).unwrap();
+        let at = terminal.get_cursor_position().unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(at.x - 2, at.y)].symbol(), "末");
+        assert_eq!(buffer[(at.x, at.y)].symbol(), " ");
     }
 
     #[test]

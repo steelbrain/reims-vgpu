@@ -4,7 +4,7 @@ use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::host::{Host, Profile};
 use crate::runtime::State;
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
-use crate::{gpu, install, logs, opencore, paths, qemu, reims_util, runtime, update, view};
+use crate::{cells, gpu, install, logs, opencore, paths, qemu, reims_util, runtime, update, view};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
@@ -753,14 +753,14 @@ fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
             } else {
                 let w = list
                     .iter()
-                    .map(|s| s.name.chars().count())
+                    .map(|s| cells::width(&s.name))
                     .max()
                     .unwrap_or(0);
                 println!("{:<w$}  {:<19}  space", "name", "taken");
                 for s in &list {
                     println!(
-                        "{:<w$}  {:<19}  {}",
-                        s.name,
+                        "{}  {:<19}  {}",
+                        cells::pad(&s.name, w),
                         s.taken,
                         snapshot::held(&vm, s).describe()
                     );
@@ -872,15 +872,15 @@ fn downloads() {
     }
     let w = items
         .iter()
-        .map(|i| i.name().len())
+        .map(|i| cells::width(&i.name()))
         .max()
         .unwrap_or(4)
         .max(4);
     println!("{:<w$}  {:>8}  WHAT", "NAME", "SIZE");
     for i in &items {
         println!(
-            "{:<w$}  {:>8}  {}",
-            i.name(),
+            "{}  {:>8}  {}",
+            cells::pad(&i.name(), w),
             crate::downloads::size(i.bytes),
             i.what
         );

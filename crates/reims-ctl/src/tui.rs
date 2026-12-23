@@ -19,7 +19,7 @@ use crate::release::Kind;
 use crate::runtime::{StartWindow, State};
 use crate::update::Channel;
 use crate::vm::{DiskController, Graphics, Registry, Vm, format_mib, parse_size_mib};
-use crate::{disks, install, logs, opencore, paths, reims_util, runtime, update, usb};
+use crate::{cells, disks, install, logs, opencore, paths, reims_util, runtime, update, usb};
 use anyhow::{Context, Result, bail};
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
@@ -2961,7 +2961,7 @@ impl App {
         let width = area.width as usize;
         // A row each, unless the status or the hints are wider than the terminal.
         let status_rows = match &self.status {
-            Some((s, _)) if s.chars().count() + 1 > width => 2,
+            Some((s, _)) if cells::width(s) + 1 > width => 2,
             _ => 1,
         };
         let hints = key_hints();
@@ -4007,7 +4007,7 @@ fn draw_confirm(
     let body_lines = body
         .lines()
         .map(|l| {
-            (l.chars().count() as u16)
+            (cells::width(l) as u16)
                 .div_ceil(width.saturating_sub(4).max(10))
                 .max(1)
         })
@@ -4076,17 +4076,6 @@ fn moved_from(k: KeyCode, choice: Option<usize>, len: usize) -> Option<usize> {
         (None, KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab | KeyCode::End) => Some(len - 1),
         (None, _) => None,
     }
-}
-
-/// `text` in `width` characters: whole where it fits, else its start and a `…`.
-fn cut(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.into();
-    }
-    text.chars()
-        .take(width.saturating_sub(1))
-        .chain(['…'])
-        .collect()
 }
 
 /// A list's row: highlighted where it is the choice, else dim where it stands for something not
@@ -4250,14 +4239,14 @@ fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: Option<usize>) {
     let first_row = lines.len();
     lines.extend(v.none.map(Line::from));
     let name_w = (v.rows.iter())
-        .map(|r| r.name.chars().count())
+        .map(|r| cells::width(&r.name))
         .max()
         .unwrap_or(0)
         .min(inner_w.saturating_sub(24).clamp(12, 44));
     for (i, r) in v.rows.iter().enumerate() {
-        let name = cut(&r.name, name_w);
+        let name = cells::pad(&cells::cut(&r.name, name_w), name_w);
         let text = format!(
-            "{} [{}] {name:<name_w$}  {}{}",
+            "{} [{}] {name}  {}{}",
             if Some(i) == choice { "›" } else { " " },
             if r.given { "x" } else { " " },
             r.what,
@@ -4359,20 +4348,20 @@ fn draw_downloads(f: &mut Frame, area: Rect, items: &[crate::downloads::Item], c
     }
     let name_w = items
         .iter()
-        .map(|i| i.name().chars().count())
+        .map(|i| cells::width(&i.name()))
         .max()
         .unwrap_or(0)
         .min(inner_w.saturating_sub(14).max(12));
     for (n, i) in items.iter().enumerate() {
-        let name = cut(&i.name(), name_w);
+        let name = cells::pad(&cells::cut(&i.name(), name_w), name_w);
         let text = format!(
-            "{} {name:<name_w$}  {:>8}  {}",
+            "{} {name}  {:>8}  {}",
             if n == choice { "›" } else { " " },
             crate::downloads::size(i.bytes),
             i.what
         );
         // A row a line, cut where it is too long.
-        lines.push(row_line(cut(&text, inner_w), n == choice, false));
+        lines.push(row_line(cells::cut(&text, inner_w), n == choice, false));
     }
     lines.push(Line::from(""));
     let total: u64 = items.iter().map(|i| i.bytes).sum();
@@ -4413,20 +4402,20 @@ fn draw_snapshots(
         lines.push(Line::from("No snapshots yet: t takes one."));
     }
     let name_w = (items.iter())
-        .map(|(s, _)| s.name.chars().count())
+        .map(|(s, _)| cells::width(&s.name))
         .max()
         .unwrap_or(0)
         .min(inner_w.saturating_sub(40).max(12));
     for (n, (s, held)) in items.iter().enumerate() {
-        let name = cut(&s.name, name_w);
+        let name = cells::pad(&cells::cut(&s.name, name_w), name_w);
         let text = format!(
-            "{} {name:<name_w$}  {}  {}",
+            "{} {name}  {}  {}",
             if n == choice { "›" } else { " " },
             s.taken,
             held.describe()
         );
         // A row a line, cut where it is too long.
-        lines.push(row_line(cut(&text, inner_w), n == choice, false));
+        lines.push(row_line(cells::cut(&text, inner_w), n == choice, false));
     }
     lines.push(Line::from(""));
     for o in left_out {
