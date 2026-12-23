@@ -12,7 +12,7 @@
  * its answer carries its object and mesh stages' limits after the reflection.
  *
  * Our own ObjC++: it conforms to MTLRenderPipelineState but subclasses only NSObject
- * (via RgfxResource), so it instantiates and is unit-tested on the Mac.
+ * (via RgfxPipelineState), so it instantiates and is unit-tested on the Mac.
  */
 
 #ifndef RGFX_RENDER_PIPELINE_STATE_H_
@@ -20,7 +20,7 @@
 
 #import <Metal/Metal.h>
 
-#import "RgfxResource.h"
+#import "RgfxPipelineState.h"
 
 #ifdef __cplusplus
 #include <memory>
@@ -43,7 +43,7 @@ struct RgfxStageArguments {
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface RgfxRenderPipelineState : RgfxResource <MTLRenderPipelineState>
+@interface RgfxRenderPipelineState : RgfxPipelineState <MTLRenderPipelineState>
 
 /// Creates a render pipeline state from `descriptor`, mapping it into
 /// RgfxRenderPipelineParams and serialising an RGFX_CMD_RENDER_PIPELINE_CREATE.
@@ -91,37 +91,6 @@ NS_ASSUME_NONNULL_BEGIN
                                                          error:(__autoreleasing NSError *_Nullable *_Nullable)
                                                                    error;
 #endif
-
-/// Designated initialiser: wraps an already-posted create. `objId` and `seqno` are
-/// the create's; `label` is kept locally (diagnostics).
-- (instancetype)initWithObjId:(uint64_t)objId
-                        seqno:(uint64_t)seqno
-                        label:(nullable NSString *)label
-                       device:(nullable id<MTLDevice>)device
-                   serializer:(nullable RgfxSerializer *)serializer NS_DESIGNATED_INITIALIZER;
-
-- (instancetype)initWithObjId:(uint64_t)objId
-                       device:(nullable id<MTLDevice>)device
-                   serializer:(nullable RgfxSerializer *)serializer NS_UNAVAILABLE;
-
-/// The create's ring seqno, the key the host's RgfxPipelineReflection reply is
-/// matched by.
-@property(nonatomic, readonly) uint64_t rgfxSeqno;
-
-/// Registers with `reader` for the RgfxPipelineReflection the host posts for this
-/// create's seqno: when it arrives, the reflection getters below stop answering
-/// placeholders and report the host's values. The device's Pipelines slice calls this
-/// after the create; a unit test calls it directly before feeding the reply.
-- (void)rgfxRegisterWithReplyReader:(RgfxReplyReader *)reader;
-
-/// Whether the host answered the create with a refusal (RGFX_PIPELINE_REFUSED): it made no
-/// pipeline, so the device's creators answer nil and an NSError, as Metal's do. NO for a create
-/// posted without waiting (rgfxDeferred), whose answer comes after.
-@property(nonatomic, readonly) BOOL rgfxRefused;
-
-/// Whether the create was posted without waiting for its answer, its descriptor equal to one the
-/// device accepted for this process.
-@property(nonatomic, readonly) BOOL rgfxDeferred;
 
 #ifdef __cplusplus
 /// The arguments of the pipeline's vertex and fragment functions, as their library read them

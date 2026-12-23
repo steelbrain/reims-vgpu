@@ -399,52 +399,24 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	return nil;
 }
 
-// Defined in the main implementation; declared here so the lambda in
-// rgfxRegisterWithReplyReader: sees its signature.
 @interface RgfxComputePipelineState ()
-- (void)rgfxFillReflection:(const RgfxPipelineReflection *)r;
-// A create posted without waiting takes `known`, the equal create's reflection, at once, and
-// later its own answer.
-- (void)rgfxTakeKnown:(const RgfxPipelineReflection &)known;
-- (void)rgfxTakeAnswer:(const RgfxPipelineReflection *)r;
 // Keeps what the descriptor asked that the pipeline answers (rgfx*Desc ivars).
 - (void)rgfxTakeDescriptor:(MTLComputePipelineDescriptor *)descriptor flags:(uint32_t)flags;
 @end
 
 @implementation RgfxComputePipelineState {
-	uint64_t _seqno;
-	// What the create asked that the pipeline answers: its RGFX_COMPUTE_PIPELINE_* flags, the
-	// required threadgroup size and the forward-progress use (Metal's defaults for a pipeline
-	// made from a function alone).
-	uint32_t _createFlags;
+	// What the create asked that the pipeline answers: the required threadgroup size and the
+	// forward-progress use (Metal's defaults for a pipeline made from a function alone).
 	MTLSize _requiredThreadsPerThreadgroup;
 	NSInteger _forwardProgressUsage;
 	// The required size's threads, which maxTotalThreadsPerThreadgroup answers (0: none required).
 	NSUInteger _requiredThreads;
-	// The host's reflection, filled once RGFX_EVT_PIPELINE_REFLECTION for `_seqno`
-	// arrives; until then `_haveReflection` is NO and the getters answer placeholders.
-	RgfxPipelineReflection _reflection;
-	BOOL _haveReflection;
 	std::shared_ptr<const RgfxAirFunction> _air; // its function's arguments; null where unknown
-	// A keyed create's key, and the known pipelines its answer is kept in once accepted, until
-	// it registers; a create posted without waiting has its own answer to wait for.
-	std::shared_ptr<RgfxKnownPipelines> _known;
-	RgfxPipelineKey _key;
-	BOOL _deferred;
-	RgfxPipelineAnswer _answer;
-	NSInteger _textureWriteRoundingMode; // the descriptor's (MTLComputePipelineDescriptorSPI)
 	// functionHandleWithFunction:'s answers, by function (NSNull for nil), under _handlesLock.
 	std::mutex _handlesLock;
 	NSMapTable *_handles;
 	// The dynamic libraries its create named, kept with it.
 	NSArray *_libraries;
-}
-
-// The host drops the pipeline as the app lets it go, after any command buffer that names it (each
-// keeps it while it runs).
-- (void)dealloc
-{
-	[self rgfxRetireThen:nullptr];
 }
 
 // A pipeline of the function alone is one of a descriptor of it, every other field Metal's
@@ -641,29 +613,9 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 		state->_requiredThreads = threads.maxTotalThreads;
 		state->_air = [rf rgfxAirFunction];
 		state->_libraries = [heldLibraries copy];
-		if (post.deferred) {
-			[state rgfxTakeKnown:post.reflection];
-		} else if (post.keyed) {
-			state->_known = known;
-			state->_key = post.key;
-		}
+		[state rgfxTakePost:post known:known];
 	}
 	return state;
-}
-
-- (void)rgfxTakeKnown:(const RgfxPipelineReflection &)known
-{
-	_reflection = known;
-	_reflection.header.seqno = _seqno;
-	_reflection.obj_id = self.rgfxObjId;
-	_reflection.gpu_resource_id = 0; // its own, which gpuResourceID waits for
-	_haveReflection = YES;
-	_deferred = YES;
-}
-
-- (BOOL)rgfxDeferred
-{
-	return _deferred;
 }
 
 - (std::shared_ptr<const RgfxAirFunction>)rgfxAirFunction
@@ -673,7 +625,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 
 - (void)rgfxTakeDescriptor:(MTLComputePipelineDescriptor *)descriptor flags:(uint32_t)flags
 {
-	_createFlags = flags;
+	_supportIndirectCommandBuffers = (flags & RGFX_COMPUTE_PIPELINE_SUPPORT_ICB) != 0;
 	// Both are newer than some guests' Metal (macOS 26 and 27): absent, Metal's defaults stand.
 	if ([descriptor respondsToSelector:@selector(requiredThreadsPerThreadgroup)])
 		_requiredThreadsPerThreadgroup = descriptor.requiredThreadsPerThreadgroup;
@@ -684,101 +636,19 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 		if (_forwardProgressUsage == 0)
 			_forwardProgressUsage = 1;
 	}
-	// How the pipeline's texture writes round floats, which Metal's descriptor keeps (0, its
-	// default, where the guest's Metal has no such member) and its pipeline answers. The host
-	// rounds as its default.
-	SEL rounding = sel_registerName("textureWriteRoundingMode");
-	if ([descriptor respondsToSelector:rounding])
-		_textureWriteRoundingMode = ((NSInteger (*)(id, SEL))objc_msgSend)(descriptor, rounding);
-	if (_textureWriteRoundingMode != 0)
-		RgfxLogUnsupported([self class], rounding,
-		                   "a texture write rounding mode other than the default (the bundle sends "
-		                   "none: the host's pipeline rounds as its default)");
-}
-
-- (instancetype)initWithObjId:(uint64_t)objId
-                        seqno:(uint64_t)seqno
-                        label:(NSString *)label
-                       device:(id<MTLDevice>)device
-                   serializer:(RgfxSerializer *)serializer
-{
-	self = [super initWithObjId:objId device:device serializer:serializer];
-	if (self) {
-		_seqno = seqno;
-		self.label = label;
-	}
-	return self;
-}
-
-- (uint64_t)rgfxSeqno
-{
-	return _seqno;
-}
-
-- (void)rgfxRegisterWithReplyReader:(RgfxReplyReader *)reader
-{
-	if (reader == nullptr) {
-		return;
-	}
-	__weak RgfxComputePipelineState *weakSelf = self;
-	if (_deferred) {
-		// Its own answer: the resource ID gpuResourceID waits for.
-		reader->expectReflection(_seqno, [weakSelf](const RgfxPipelineReflection &r) {
-			RgfxComputePipelineState *strongSelf = weakSelf;
-			if (strongSelf != nil)
-				[strongSelf rgfxTakeAnswer:&r];
-		});
-		return;
-	}
-	// A keyed create's answer is kept once the device accepted it, so equal creates need not wait.
-	std::shared_ptr<RgfxKnownPipelines> known = std::move(_known);
-	const RgfxPipelineKey key = _key;
-	reader->expectReflection(_seqno, [weakSelf, known, key](const RgfxPipelineReflection &r) {
-		if (known)
-			known->learn(key, r);
-		RgfxComputePipelineState *strongSelf = weakSelf;
-		if (strongSelf != nil) {
-			[strongSelf rgfxFillReflection:&r];
-		}
-	});
-}
-
-// A create posted without waiting: its own answer, whose resource ID gpuResourceID answers (as
-// RgfxRenderPipelineState's).
-- (void)rgfxTakeAnswer:(const RgfxPipelineReflection *)r
-{
-	_answer.take(*r);
-	static char site;
-	if (r->status != RGFX_PIPELINE_OK && rgfxLogFirst(&site, r->status))
-		rgfxLogLine(@"RGFX: the device refused compute pipeline %llu, made as an equal one it accepted",
-		            static_cast<unsigned long long>(self.rgfxObjId));
-}
-
-- (void)rgfxFillReflection:(const RgfxPipelineReflection *)r
-{
-	_reflection = *r;
-	_haveReflection = YES;
-}
-
-- (BOOL)rgfxRefused
-{
-	return _haveReflection && _reflection.status == RGFX_PIPELINE_REFUSED;
+	[self rgfxTakeRoundingOf:descriptor];
 }
 
 // --- MTLComputePipelineState: reflection --------------------------------------
-// The host's RgfxPipelineReflection reply is read by the reply reader. Before it
-// arrives these answer documented placeholders; after it they report the host's
-// values.
+// What the host's reflection answers for a compute pipeline alone (RgfxPipelineState has the
+// rest).
 
 - (NSUInteger)maxTotalThreadsPerThreadgroup
 {
 	// A required size's threads, as Metal's pipelines of one answer (RgfxComputeThreadsVerdictOf).
 	if (_requiredThreads != 0)
 		return _requiredThreads;
-	if (_haveReflection) {
-		return static_cast<NSUInteger>(_reflection.max_total_threads_per_threadgroup);
-	}
-	return 1024; // Metal's common threadgroup floor until reflection is read
+	return [super maxTotalThreadsPerThreadgroup];
 }
 
 - (NSUInteger)threadExecutionWidth
@@ -797,30 +667,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	return 0;
 }
 
-- (MTLResourceID)gpuResourceID
-{
-	if (_deferred) {
-		RgfxSerializer *serializer = [self serializer];
-		const uint64_t seqno = _seqno;
-		return (MTLResourceID){ _answer.resourceId([serializer, seqno] {
-			if (serializer != nullptr)
-				serializer->awaitAnswer(seqno);
-		}) };
-	}
-	if (_haveReflection) {
-		return (MTLResourceID){ _reflection.gpu_resource_id };
-	}
-	return (MTLResourceID){0}; // 0 until the reflection reply carries the real id
-}
-
 // --- what the create asked ----------------------------------------------------------
-
-- (BOOL)supportIndirectCommandBuffers
-{
-	if (_haveReflection)
-		return (_reflection.flags & RGFX_PIPELINE_REFLECT_SUPPORT_ICB) != 0;
-	return (_createFlags & RGFX_COMPUTE_PIPELINE_SUPPORT_ICB) != 0;
-}
 
 - (MTLSize)requiredThreadsPerThreadgroup
 {
@@ -832,50 +679,11 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	return static_cast<MTLForwardProgressUsage>(_forwardProgressUsage);
 }
 
-// The device validates no shader, so no pipeline of it runs with validation.
-- (MTLShaderValidation)shaderValidation
-{
-	return MTLShaderValidationDisabled;
-}
-
-// Metal's answer for every pipeline a device (not a Metal 4 compiler) makes.
-- (MTLComputePipelineReflection *)reflection
-{
-	return nil;
-}
-
-// --- Metal's private members, as its pipelines answer them (measured: macOS 27, M3 Max) ---
-
-// 0 for every pipeline, one that supports indirect command buffers too.
-- (uint64_t)gpuAddress
-{
-	return 0;
-}
-
-// Unique and stable for the object while it lives: Metal's is an address inside its pipeline
-// object, ours the object's address.
-- (uint64_t)uniqueIdentifier
-{
-	return static_cast<uint64_t>(reinterpret_cast<uintptr_t>((__bridge void *)self));
-}
-
 // --- MTLComputePipelineStateSPI ------------------------------------------------------------
 // The members of Metal's compute-pipeline SPI that the AMD 5300M's and the Intel 630's pipelines
 // both answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m),
 // each as Metal's base pipeline, _MTLComputePipelineState, answers it (macOS
 // 27.0.1).
-
-// Metal's base pipeline answers gpuResourceID with gpuHandle, and gpuHandle with resourceIndex: so
-// these answer gpuResourceID's value, the one the host numbered the pipeline by.
-- (uint64_t)resourceIndex
-{
-	return [self gpuResourceID]._impl;
-}
-
-- (uint64_t)gpuHandle
-{
-	return [self resourceIndex];
-}
 
 // The low 32 bits of uniqueIdentifier.
 - (uint32_t)getComputeKernelTelemetryID
@@ -883,7 +691,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	return static_cast<uint32_t>([self uniqueIdentifier]);
 }
 
-// No debug instrumentation, global constants or binaries: the device instruments no shader, and
+// No debug instrumentation or global constants: the device instruments no shader, and
 // the base answers these for every pipeline.
 - (id)debugInstrumentationData
 {
@@ -900,23 +708,6 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	return 0;
 }
 
-- (NSDictionary *)pipelineBinaries
-{
-	return @{};
-}
-
-// MTLShaderValidationDisabled, as shaderValidation answers.
-- (NSInteger)shaderValidationState
-{
-	return MTLShaderValidationDisabled;
-}
-
-// The descriptor's rounding of floats on texture writes, as the base keeps it.
-- (NSInteger)textureWriteRoundingMode
-{
-	return _textureWriteRoundingMode;
-}
-
 // The base raises an unrecognized selector for this (it sends itself doesNotRecognizeSelector:),
 // and so does this.
 - (id)functionReflectionWithFunctionDescriptor:(id)descriptor
@@ -927,20 +718,8 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 }
 
 // --- not on the wire ------------------------------------------------------------------
-// The host answers no pipeline's memory, imageblock or persistent-threadgroup queries yet
-// (RgfxPipelineReflection carries none): 0, logged.
-
-- (NSUInteger)allocatedSize
-{
-	RGFX_UNSUPPORTED("a pipeline's allocated size (not in the host's reflection)");
-	return 0;
-}
-
-- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)imageblockDimensions
-{
-	RGFX_UNSUPPORTED("imageblock memory queries (not in the host's reflection)");
-	return 0;
-}
+// The host answers no persistent-threadgroup query yet (RgfxPipelineReflection carries none): 0,
+// logged.
 
 - (NSUInteger)recommendedPersistentThreadgroupsPerGridForThreadsPerThreadgroup:
     (MTLSize)threadsPerThreadgroup

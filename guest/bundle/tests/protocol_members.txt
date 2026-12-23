@@ -251,24 +251,18 @@ useResources:count:usage: implemented
 waitForFence: implemented
 
 [RgfxComputePipelineState]
-allocatedSize unsupported a pipeline's allocated size (not in the host's reflection)
 forwardProgressUsage implemented
 functionHandleWithBinaryFunction: unsupported function pointers
 functionHandleWithFunction: partial function pointers, where the host makes none
 functionHandleWithName: metal raises an unrecognized selector, as the AMD 5300M's pipeline does, though it answers respondsToSelector: YES (measured: macOS 26.7.1, tools/oracle/oracle_fnptr.m)
-gpuResourceID implemented
-imageblockMemoryLengthForDimensions: unsupported imageblock memory queries (not in the host's reflection)
 maxTotalThreadsPerThreadgroup implemented
 newComputePipelineStateWithAdditionalBinaryFunctions:error: partial binary functions, where the host makes no function pointers
 newComputePipelineStateWithBinaryFunctions:error: unsupported binary functions
 newIntersectionFunctionTableWithDescriptor: unsupported ray tracing
 newVisibleFunctionTableWithDescriptor: partial function pointers, where the host makes none
 recommendedPersistentThreadgroupsPerGridForThreadsPerThreadgroup: unsupported persistent threadgroup queries (not in the host's reflection)
-reflection metal %pipeline-reflection
 requiredThreadsPerThreadgroup implemented
-shaderValidation metal %no-validation
 staticThreadgroupMemoryLength implemented
-supportIndirectCommandBuffers implemented
 threadExecutionWidth implemented
 
 [RgfxDepthStencilState]
@@ -1076,6 +1070,15 @@ setLabel: implemented
 setStencilStoreAction: implemented
 setStencilStoreActionOptions: implemented
 
+[RgfxPipelineState]
+allocatedSize unsupported a pipeline's allocated size (not in the host's reflection)
+gpuResourceID implemented
+imageblockMemoryLengthForDimensions: unsupported imageblock memory queries (not in the host's reflection)
+maxTotalThreadsPerThreadgroup implemented
+reflection metal %pipeline-reflection
+shaderValidation metal %no-validation
+supportIndirectCommandBuffers implemented
+
 [RgfxRasterizationRateMap]
 copyParameterDataToBuffer:offset: implemented
 layerCount implemented
@@ -1228,17 +1231,13 @@ useResources:count:usage:stages: implemented
 waitForFence:beforeStages: implemented
 
 [RgfxRenderPipelineState]
-allocatedSize unsupported a pipeline's allocated size (not in the host's reflection)
 functionHandleWithBinaryFunction:stage: unsupported function pointers
 functionHandleWithFunction:stage: unsupported function pointers
 functionHandleWithName:stage: unsupported function pointers
-gpuResourceID implemented
-imageblockMemoryLengthForDimensions: unsupported imageblock memory queries (not in the host's reflection)
 imageblockSampleLength implemented
 maxTotalThreadgroupsPerMeshGrid implemented
 maxTotalThreadsPerMeshThreadgroup implemented
 maxTotalThreadsPerObjectThreadgroup implemented
-maxTotalThreadsPerThreadgroup implemented
 meshThreadExecutionWidth implemented
 newIntersectionFunctionTableWithDescriptor:stage: unsupported ray tracing
 newRenderPipelineDescriptorForSpecialization unsupported Metal 4 pipeline specialization
@@ -1246,12 +1245,9 @@ newRenderPipelineStateWithAdditionalBinaryFunctions:error: unsupported binary fu
 newRenderPipelineStateWithBinaryFunctions:error: unsupported binary functions
 newVisibleFunctionTableWithDescriptor:stage: unsupported function pointers
 objectThreadExecutionWidth implemented
-reflection metal %pipeline-reflection
 requiredThreadsPerMeshThreadgroup implemented
 requiredThreadsPerObjectThreadgroup implemented
 requiredThreadsPerTileThreadgroup metal the device makes no tile pipelines (their creators are RGFX_UNSUPPORTED); Metal answers 0, 0, 0 for a render pipeline with no tile function (measured: M3 Max)
-shaderValidation metal %no-validation
-supportIndirectCommandBuffers implemented
 threadgroupSizeMatchesTileSize implemented
 
 [RgfxResidencySet]
@@ -1554,14 +1550,7 @@ functionReflectionWithFunctionDescriptor: metal raises an unrecognized selector,
 getComputeKernelTelemetryID metal the low 32 bits of uniqueIdentifier, as Metal's base pipeline and the AMD 5300M's answer (unmeasured, %pipe-base; %spi-answers; the Intel 630's answers 0)
 globalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
 globalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
-gpuAddress metal 0 for every pipeline, one that supports indirect command buffers too, as Metal's answer (measured: M3 Max, macOS 27)
-gpuHandle metal resourceIndex, as Metal's base pipeline answers (unmeasured, %pipe-base; %spi-answers)
 newComputePipelineStateWithAdditionalBinaryFunctions:resourceIndices:error: implemented
-pipelineBinaries metal an empty dictionary, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
-resourceIndex metal gpuResourceID's value: Metal's base pipeline answers gpuResourceID with gpuHandle, and gpuHandle with resourceIndex (unmeasured, %pipe-base)
-shaderValidationState metal MTLShaderValidationDisabled, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers) and shaderValidation answers (%no-validation)
-textureWriteRoundingMode implemented
-uniqueIdentifier implemented
 [RgfxDepthStencilState]
 readsDepth metal YES for every descriptor, as the AMD 5300M's and the Intel 630's states answer (measured: macOS 26.7.1)
 readsStencil metal YES for every descriptor, as the AMD 5300M's and the Intel 630's states answer (measured: macOS 26.7.1)
@@ -1765,6 +1754,14 @@ insertSplit metal raises an unrecognized selector, as Metal's base parallel enco
 sampledRenderCommandEncoderWithProgramInfoBuffer:capacity: metal nil, as the buffer's sampledRenderCommandEncoderWithDescriptor:programInfoBuffer:capacity: answers: Metal's base parallel encoder makes its sampled sub-encoder with that (unmeasured, %enc-base); the device samples no counters
 separateCommits metal NO, as Metal's IOAccel parallel encoder answers (unmeasured: MTLIOAccelParallelRenderCommandEncoder, macOS 27.0.1)
 setSeparateCommits: metal does nothing, as Metal's IOAccel parallel encoder does (unmeasured: MTLIOAccelParallelRenderCommandEncoder, macOS 27.0.1)
+[RgfxPipelineState]
+gpuAddress metal 0 for every pipeline, one that supports indirect command buffers too, as Metal's answer (measured: M3 Max, macOS 27)
+gpuHandle metal resourceIndex, as Metal's base pipeline answers (unmeasured, %pipe-base; %spi-answers)
+pipelineBinaries metal an empty dictionary, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+resourceIndex metal gpuResourceID's value: Metal's base pipeline answers gpuResourceID with gpuHandle, and gpuHandle with resourceIndex (unmeasured, %pipe-base); both x86 Macs' fresh pipeline answers its uniqueIdentifier (%spi-answers)
+shaderValidationState metal MTLShaderValidationDisabled, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers) and shaderValidation answers (%no-validation)
+textureWriteRoundingMode implemented
+uniqueIdentifier implemented
 [RgfxRasterizationRateMap]
 formattedDescription: implemented
 minFactor implemented
@@ -1844,8 +1841,6 @@ fragmentGlobalConstantsSize metal 0, as Metal's base pipeline answers for every 
 functionReflectionWithFunctionDescriptor:stage: metal raises an unrecognized selector, as Metal's base pipeline does: it sends itself doesNotRecognizeSelector: (unmeasured, %pipe-base)
 getFragmentShaderTelemetryID metal the low 32 bits of uniqueIdentifier, as Metal's base pipeline and the AMD 5300M's answer (unmeasured, %pipe-base; %spi-answers; the Intel 630's answers 0)
 getVertexShaderTelemetryID metal the low 32 bits of uniqueIdentifier, as Metal's base pipeline and the AMD 5300M's answer (unmeasured, %pipe-base; %spi-answers; the Intel 630's answers 0)
-gpuAddress metal 0 for every pipeline, one that supports indirect command buffers too, as Metal's answer (measured: M3 Max, macOS 27)
-gpuHandle metal resourceIndex, as Metal's base pipeline answers (unmeasured, %pipe-base; %spi-answers)
 meshDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
 meshFunctionHandleWithFunction: unsupported function pointers
 meshGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
@@ -1868,9 +1863,7 @@ objectDebugInstrumentationData metal nil, as Metal's base pipeline answers for o
 objectFunctionHandleWithFunction: unsupported function pointers
 objectGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
 objectGlobalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
-pipelineBinaries metal an empty dictionary, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
 reflectionForFunctionDescriptor: metal raises an unrecognized selector, as Metal's base pipeline does: it sends itself doesNotRecognizeSelector: (unmeasured, %pipe-base)
-resourceIndex metal gpuResourceID's value: Metal's base pipeline answers gpuResourceID with gpuHandle, and gpuHandle with resourceIndex (unmeasured, %pipe-base); both x86 Macs' fresh pipeline answers its uniqueIdentifier (%spi-answers)
 setEmulationMeshMaxPrimitiveCount: unsupported Metal's mesh shader emulation (the host draws mesh pipelines)
 setEmulationMeshMaxVertexCount: unsupported Metal's mesh shader emulation (the host draws mesh pipelines)
 setEmulationMeshShaderIntermediateBufferSlot: unsupported Metal's mesh shader emulation (the host draws mesh pipelines)
@@ -1882,13 +1875,10 @@ setEmulationPayloadMemoryLength: unsupported Metal's mesh shader emulation (the 
 setEmulationPrimitiveTopology: unsupported Metal's mesh shader emulation (the host draws mesh pipelines)
 setEmulationVertexShaderIntermediateBufferSlot: unsupported Metal's mesh shader emulation (the host draws mesh pipelines)
 setUsesMeshShaderEmulation: metal does nothing: Metal's base pipeline stores a flag its usesMeshShaderEmulation does not read, answering from its emulation properties instead (unmeasured, %pipe-base)
-shaderValidationState metal MTLShaderValidationDisabled, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers) and shaderValidation answers (%no-validation)
-textureWriteRoundingMode implemented
 tileDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
 tileFunctionHandleWithFunction: unsupported function pointers
 tileGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
 tileGlobalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
-uniqueIdentifier implemented
 usesMeshShaderEmulation metal NO, as both x86 Macs' fresh pipeline answers (%spi-answers): the device carries mesh draws to the host, so no pipeline of it emulates mesh shaders
 vertexDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
 vertexFunctionHandleWithFunction: unsupported function pointers
