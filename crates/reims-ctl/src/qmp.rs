@@ -70,10 +70,15 @@ impl Qmp {
         #[cfg(test)]
         trace::note(socket, || trace::connected(&s));
         let s = s.map_err(|e| {
-            Unanswered::of(&e, socket, timeout).map_or_else(
-                || anyhow::Error::new(e).context(format!("connect to {}", socket.display())),
-                anyhow::Error::new,
-            )
+            let at = socket.display();
+            let why = match e.kind() {
+                ErrorKind::ConnectionRefused => {
+                    format!("QEMU takes no connection on {at}: it stands still, or has just ended")
+                }
+                _ => format!("connect to {at}"),
+            };
+            Unanswered::of(&e, socket, timeout)
+                .map_or_else(|| anyhow::Error::new(e).context(why), anyhow::Error::new)
         })?;
         s.set_read_timeout(Some(timeout))?;
         s.set_write_timeout(Some(timeout))?;
@@ -274,8 +279,8 @@ mod tests {
 
     /// Every client of a QEMU that stands still, and so accepts none, ends at its timeout, however
     /// many gave up before it: QEMU's socket has room for two on Linux, where a third's connect
-    /// waits for room.
-    #[cfg(target_os = "linux")]
+    /// waits for room; macOS refuses one there is no room for at once.
+    #[cfg(unix)]
     #[test]
     fn each_client_of_a_qemu_that_stands_still_ends_at_its_timeout() {
         use std::os::fd::AsRawFd;
@@ -294,7 +299,9 @@ mod tests {
             let e = rx.recv_timeout(Duration::from_secs(10));
             let e = e.unwrap_or_else(|_| panic!("client {n} still waits after 10 s"));
             let e = e.expect("nothing answers");
-            assert!(e.is::<Unanswered>(), "client {n}: {e:#}");
+            assert!(untaken(&e), "client {n}: {e:#}");
+            let why = format!("{e:#}");
+            assert!(why.starts_with("QEMU "), "client {n}: {why}");
         }
     }
 
