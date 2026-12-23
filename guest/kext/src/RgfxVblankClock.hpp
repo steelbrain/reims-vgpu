@@ -25,6 +25,11 @@
 //
 // Either way no mapped time lies after its receipt, and a mapped time never goes back.
 //
+// A VM that was suspended and has come back may run on a host whose monotonic clock began again,
+// at a restart, and its own clock counted none of the time away: what was learnt of the offset
+// before the suspension, by reading or by delivery, says nothing of it now. The clock forgets it at
+// the host's RESUMED (resumed), and learns it from the next reading and VBLANK.
+//
 // Where the bundle stamps its command buffers with the guest's clock (GUEST_TIMES), the kext
 // hands the host the held reading's offset (offsetAt) in ring 0's header after each reading, its
 // bound widened by its age then, so the host maps those stamps to its own clock (design.md,
@@ -91,13 +96,21 @@ public:
 		readingAt_ = before;
 	}
 
+	// The VM has come back from a suspension: the offsets held and the last VBLANK's stamp go.
+	// The last refresh's time stays, so none goes back, and so does the period.
+	void resumed()
+	{
+		haveReading_ = false;
+		fresh_ = true;
+	}
+
 	// The VBLANK of refresh `count`, stamped `hostNs` by the host, taken at `receipt` (the
 	// guest's clock): the refresh's time in the guest's clock, by the held reading's offset where
 	// one came, else by the offset with the shortest delivery.
 	uint64_t vblank(uint64_t count, uint64_t hostNs, uint64_t receipt)
 	{
 		int64_t sample = static_cast<int64_t>(receipt - hostNs);
-		if (!have_ || sample < offset_ + static_cast<int64_t>(kDriftNs))
+		if (!have_ || fresh_ || sample < offset_ + static_cast<int64_t>(kDriftNs))
 			offset_ = sample;
 		else
 			offset_ += static_cast<int64_t>(kDriftNs);
@@ -107,13 +120,14 @@ public:
 			time = receipt;
 		if (have_ && time <= time_)
 			time = time_ + 1;
-		if (have_ && count > count_ && hostNs > hostNs_) {
+		if (have_ && !fresh_ && count > count_ && hostNs > hostNs_) {
 			// A gap outside a display's rates (10 to 1000 Hz) is not taken.
 			uint64_t gap = (hostNs - hostNs_) / (count - count_);
 			if (gap >= kMinPeriodNs && gap <= kMaxPeriodNs)
 				period_ = gap;
 		}
 		have_ = true;
+		fresh_ = false;
 		count_ = count;
 		hostNs_ = hostNs;
 		time_ = time;
@@ -165,6 +179,8 @@ public:
 
 private:
 	bool have_ = false;
+	// No VBLANK came since resumed().
+	bool fresh_ = false;
 	int64_t offset_ = 0;
 	uint64_t count_ = 0;
 	uint64_t hostNs_ = 0;

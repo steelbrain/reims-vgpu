@@ -1416,7 +1416,7 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		return;
 	case RGFX_EVT_RESUMED:
 		// The VM was suspended and has come back: the guest's wall clock is set (RgfxResumed.hpp),
-		// and no glide goes on.
+		// each display's clock learns the host's anew, and no glide goes on.
 		resumed();
 #if defined(__x86_64__)
 		endPointerGlide();
@@ -1467,6 +1467,11 @@ thread_call_t gResumedCall = nullptr;
 // waits for the machine's clock.
 void ReimsGraphics::resumed()
 {
+	ReimsGraphics *fbs[RGFX_DISPLAYS_MAX];
+	const UInt32 displays = copyDisplays(fbs);
+	for (UInt32 i = 0; i < displays; i++)
+		fbs[i]->vblankClock.resumed();
+	releaseDisplays(fbs, displays);
 	if (!gResumedCall)
 		gResumedCall = thread_call_allocate(setClockResumed, nullptr);
 	if (gResumedCall)

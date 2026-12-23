@@ -3,7 +3,8 @@
 // one came (HOST_TIME), else the one with the shortest delivery, never after its receipt and never
 // going back; either offset follows a drift; the period comes from the stamps; and an answer taken
 // within a period after a VBLANK is that refresh's, one taken whole periods after it the refresh
-// that many periods on, up to kOffPeriods, and the answers' times never go back.
+// that many periods on, up to kOffPeriods, and the answers' times never go back; and after a
+// suspension the offsets are learnt anew.
 #include <cstddef>
 #include <cstdio>
 
@@ -232,6 +233,39 @@ static void readingsNeverAfterReceipt()
 	      receipt + kPeriod - 10000);
 }
 
+static void resumedElsewhere()
+{
+	// A VM suspended for a day and brought back on a host restarted since: the host's clock stands
+	// near 0 and the guest's a second on from its last refresh. The first refresh maps by the first
+	// reading taken since, however much looser than the one held before, or by its own delivery
+	// where the device has no HOST_TIME: not a nanosecond after the last one, with the next one's
+	// time in the past, until a reading as tight as the old one widened came.
+	const uint64_t before = 90000000000000ull;
+	const uint64_t restarted = 3000000000ull;
+	for (bool readings : {true, false}) {
+		RgfxVblankClock c;
+		if (readings)
+			readAt(c, before, kOffset, 1000);
+		c.vblank(1, before, before + kOffset + 20000);
+		const uint64_t last = c.vblank(2, before + kPeriod, before + kPeriod + kOffset + 20000);
+		const uint64_t offset = last + 1000000000ull - restarted;
+		c.resumed();
+		CHECK(c.last() == last && c.period() == kPeriod);
+		int64_t held = 0;
+		uint64_t bound = 0;
+		CHECK(!c.offsetAt(last, &held, &bound));
+		for (uint64_t n = 0; n < 4; n++) {
+			const uint64_t host = restarted + n * kPeriod;
+			if (readings)
+				readAt(c, host, offset, 50000);
+			const uint64_t t = c.vblank(3 + n, host, host + offset + 90000);
+			const uint64_t late = readings ? 0 : 90000;
+			CHECK(t == host + offset + late);
+			CHECK(t > last && c.period() == kPeriod && c.next() == t + kPeriod);
+		}
+	}
+}
+
 // What the framebuffer hands the host after each reading (offsetAt): nothing before one is held;
 // then the held one's offset, its bound widened by kAgePpm of its age, whichever reading holds,
 // and in the header at least 1 ns, as 0 there says none is held.
@@ -272,6 +306,7 @@ int main()
 	shortestRoundTripHolds();
 	readingsFollowADrift();
 	readingsNeverAfterReceipt();
+	resumedElsewhere();
 	offsetForTheHost();
 	if (g_failed) {
 		std::fprintf(stderr, "vblank_clock_test: %d of %d checks failed\n", g_failed, g_checks);
