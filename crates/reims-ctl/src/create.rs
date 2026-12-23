@@ -3937,7 +3937,9 @@ esac
     #[test]
     fn a_create_stops_first_where_the_list_of_vms_cannot_be_changed() {
         use crate::host::{Arch, Os};
-        let _env = crate::testenv::Env::new("create-no-lock");
+        let env = crate::testenv::Env::new("create-no-lock");
+        // No reims-util, so that a create that goes on all the same downloads nothing.
+        env.set("REIMS_CTL_UTIL", env.root.join("none").join("reims-util"));
         std::fs::create_dir_all(paths::registry_file().with_extension("lock")).unwrap();
         let host = Host {
             os: Os::Linux,
