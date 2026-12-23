@@ -1943,7 +1943,9 @@ mod tests {
             }
             crate::vm_disk_full(false);
             super::super::disk_full_changed(id);
-            until("the title is its own", || !look().0.contains("disk is full"));
+            until("the title is its own", || {
+                !look().0.contains("disk is full")
+            });
             assert!(!look().1, "a VM that runs asks nothing");
             stops();
             until("the question is open", || look().1);
