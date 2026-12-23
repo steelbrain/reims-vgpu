@@ -437,6 +437,18 @@ pub fn create_with(
              (--macos tahoe), or an installer"
         );
     }
+    if matches!(spec.disk, Some(DiskSource::New { .. })) {
+        let offline = spec.macos.as_ref().is_some_and(|d| d.offline);
+        let downloads = offline.then(paths::installers_dir);
+        if let Some(n) = room_note(
+            &dir,
+            downloads.as_deref(),
+            &room,
+            &restore::same_file_system,
+        ) {
+            progress(&n);
+        }
+    }
     if let Some(d) = spec.macos.take() {
         if d.offline {
             check_fits(
@@ -525,6 +537,62 @@ pub fn old_kernel_note(
          won't start here until you install a newer kernel",
         v.0, v.1, min.0, min.1
     ))
+}
+
+/// About what a new VM's disk takes once macOS is installed and set up, in bytes: ones measured hold 42
+/// GB (macOS 11.7.11), 50 GB (15.8.2) and 57 GB (26.7.2).
+const INSTALLED: u64 = 55_000_000_000;
+
+/// The most an offline installer's download takes ([`OFFLINE_INSTALLER`]).
+const OFFLINE_INSTALLER_MOST: u64 = 20_000_000_000;
+
+/// What a create of a new disk says before its download where there is little room for macOS, by
+/// `free`, a directory's free space: in `dir`, the VM's, and in `downloads`, where an offline
+/// installer goes, on one file system or two, as `same` tells. The VM is made all the same: a VM
+/// whose disk finds no room pauses, and goes on once there is some.
+fn room_note(
+    dir: &Path,
+    downloads: Option<&Path>,
+    free: &dyn Fn(&Path) -> Option<u64>,
+    same: &dyn Fn(&Path, &Path) -> bool,
+) -> Option<String> {
+    let size = reims_util::size;
+    let short = |at: &Path, need: u64| free(at).filter(|&f| f < need);
+    let beside = downloads.filter(|d| same(d, dir));
+    let (what, need) = match beside {
+        Some(_) => (
+            "macOS and its offline installer take",
+            INSTALLED + OFFLINE_INSTALLER_MOST,
+        ),
+        None => ("an installed macOS takes", INSTALLED),
+    };
+    if let Some(f) = short(dir, need) {
+        return Some(format!(
+            "{what} about {}, and {} has {} free: the VM pauses when that is full. Free some \
+             space, or put the VM on another disk (--dir)",
+            size(need),
+            paths::tilde(dir),
+            size(f)
+        ));
+    }
+    let at = downloads.filter(|_| beside.is_none())?;
+    short(at, OFFLINE_INSTALLER_MOST).map(|f| {
+        format!(
+            "an offline installer takes up to {}, and {} has {} free: free some space",
+            size(OFFLINE_INSTALLER_MOST),
+            paths::tilde(at),
+            size(f)
+        )
+    })
+}
+
+/// The free space where `dir` is or will be, None where the host does not tell; in a test, none
+/// told, so what it reads does not hang on the machine's.
+fn room(dir: &Path) -> Option<u64> {
+    if cfg!(test) {
+        return None;
+    }
+    reims_restore::pipeline::free_space(dir).ok()
 }
 
 /// Saves and registers the VM made in `dir`, or, where making it failed, removes what was made:
@@ -3164,6 +3232,39 @@ esac
         ] {
             assert_eq!(note(os, graphics, v), None, "{os:?}, {graphics:?}, {v:?}");
         }
+    }
+
+    /// A create of a new disk says where there is little room for macOS, and, on the same file
+    /// system or another, for an offline installer's download.
+    #[test]
+    fn a_create_with_little_room_says_so_before_the_download() {
+        let (dir, down) = (Path::new("/vms/mac"), Path::new("/down"));
+        let note = |downloads: Option<&Path>, at_vm: u64, at_down: u64, one: bool| {
+            let free = |p: &Path| Some(if p == dir { at_vm } else { at_down } * 1_000_000_000);
+            room_note(dir, downloads, &free, &|_, _| one)
+        };
+        assert_eq!(note(None, 55, 0, true), None);
+        assert_eq!(
+            note(None, 22, 0, true).as_deref(),
+            Some(
+                "an installed macOS takes about 55.0 GB, and /vms/mac has 22.0 GB free: the VM \
+                 pauses when that is full. Free some space, or put the VM on another disk (--dir)"
+            )
+        );
+        assert_eq!(note(Some(down), 75, 75, true), None);
+        let one = note(Some(down), 60, 60, true).unwrap();
+        let start = "macOS and its offline installer take about 75.0 GB, and /vms/mac has 60.0 GB";
+        assert!(one.starts_with(start), "{one}");
+        assert_eq!(note(Some(down), 60, 20, false), None);
+        assert_eq!(
+            note(Some(down), 60, 9, false).as_deref(),
+            Some(
+                "an offline installer takes up to 20.0 GB, and /down has 9.0 GB free: free some \
+                 space"
+            )
+        );
+        // A host that does not tell is no reason to warn.
+        assert_eq!(room_note(dir, Some(down), &|_| None, &|_, _| true), None);
     }
 
     /// A disk's conversion stops where the create's cancel is set, as at Ctrl-C or as the

@@ -226,7 +226,7 @@ pub fn check_download_space(
 
 /// Whether `a` and `b`, or the nearest directories above them that exist, are on one file
 /// system.
-fn same_file_system(a: &Path, b: &Path) -> bool {
+pub fn same_file_system(a: &Path, b: &Path) -> bool {
     let existing = |p: &Path| p.ancestors().find(|q| q.exists()).map(Path::to_path_buf);
     match (existing(a), existing(b)) {
         (Some(a), Some(b)) => crate::os::same_file_system(&a, &b),
