@@ -854,17 +854,6 @@ inline uint64_t rgfxCacheReadWriteLock(RgfxCacheTable &t, uint64_t key, bool see
 	return c->cpuGen;
 }
 
-// The BLOCK_RELEASE of the cached block at `offset` is to be posted: locks of its surface wait
-// for its answer. False where no cached surface has that block.
-inline bool rgfxCacheReleasing(RgfxCacheTable &t, uint64_t offset)
-{
-	RgfxCachedSurface *c = rgfxCacheAtBlock(t, offset);
-	if (c == nullptr)
-		return false;
-	c->releasing = true;
-	return true;
-}
-
 // Whether the pages of surface `object` (the IOSurface, opaque here) are still to take a
 // write-back: a cached block of it went, its BLOCK_RELEASE posted and not yet answered OK, and the
 // host copies its cache into the pages before it answers (rgfxCacheLetGo with `releasing`). A

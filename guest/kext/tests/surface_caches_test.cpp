@@ -815,7 +815,7 @@ void attachRetry()
 	// The release, where the surface lives on: named again too, the locks waiting.
 	c->deferral = kRgfxCacheDeferred;
 	c->copied = 0;
-	check(rgfxCacheReleasing(t, kBlock), "its release is posted");
+	c->releasing = true; // its release is posted
 	for (int i = 0; i < 2; i++) {
 		check(rgfxCacheReleaseNext(t, kBlock, 1, kRgfxSurfaceKextRefs) ==
 		          kRgfxCacheReleaseAttach,
@@ -1271,9 +1271,8 @@ int main()
 	downloaded(t, kSurface, mark, true);
 
 	// The block goes: locks wait for its release's answer, and the surface leaves the table.
-	check(!rgfxCacheReleasing(t, 0x123000), "a block of no cached surface");
 	check(rgfxCacheOfSurface(t, kId) == rgfxCacheFind(t, kSurface), "found by IOSurfaceID");
-	check(rgfxCacheReleasing(t, kBlock), "the cached block's release is posted");
+	rgfxCacheAtBlock(t, kBlock)->releasing = true; // the cached block's release is posted
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheWait,
 	      "a lock waits for the release");
 	check(rgfxCacheOfSurface(t, kId) == nullptr, "a surface whose block goes has no generation");

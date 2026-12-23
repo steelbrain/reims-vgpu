@@ -40,9 +40,6 @@ constexpr uint32_t kRgfxMobileMatrixRows = 3;
 constexpr uint32_t kRgfxMobileMatrixFirstWord = 3;
 constexpr uint32_t kRgfxMobileMatrixWords = 15;
 
-// The function QuartzCore sets its accessibility matrix with (read).
-constexpr uint32_t kRgfxMobileAccessibilityMatrix = 2;
-
 // The colour filter scale. WindowServer follows its accessibility matrix with
 // IOMobileFramebufferSetParameter(fb, 3, &scale, 1): parameter 3 with one value, the matrix's
 // scale in 16.16 fixed point, and logs "IOMFB was not able to set accessibility matrix." where
