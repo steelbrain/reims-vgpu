@@ -371,6 +371,14 @@ pub fn create(spec: Spec, host: Host, progress: &mut dyn FnMut(&str)) -> Result<
     )
 }
 
+/// [`create`] for a command: Ctrl-C and SIGTERM stop an x86-64 VM's create while it copies or
+/// converts its disk or its installer, which removes what it made ([`restore::stop_at_interrupt`]).
+/// Before that, as during a download, which the next one continues, they end the command.
+pub fn create_at_terminal(spec: Spec, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Vm> {
+    let cancel = restore::cancel_flag();
+    create_until(spec, host, progress, &restore::Pipeline, cancel, true)
+}
+
 /// [`create`], restoring an arm64 VM's macOS with `restorer`, which stops when `cancel` is set.
 pub fn create_with(
     spec: Spec,
@@ -378,6 +386,18 @@ pub fn create_with(
     progress: &mut dyn FnMut(&str),
     restorer: &dyn Restorer,
     cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vm> {
+    create_until(spec, host, progress, restorer, cancel, false)
+}
+
+/// [`create_with`], or, `at_terminal`, [`create_at_terminal`].
+fn create_until(
+    spec: Spec,
+    host: Host,
+    progress: &mut dyn FnMut(&str),
+    restorer: &dyn Restorer,
+    cancel: &std::sync::atomic::AtomicBool,
+    at_terminal: bool,
 ) -> Result<Vm> {
     // A reims-ctl updated since it started would make the VM with its own build's kexts, after
     // a download that can take long: refused before it.
@@ -523,9 +543,8 @@ pub fn create_with(
         spec.installer = Some(i.image);
         macos = Some(i.version);
     }
-    let taken = claim(&dir, progress)?;
-    // A disk's conversion or copy stops at Ctrl-C (cli.rs) and as the interface quits, which waits
-    // while what the create made is removed.
+    // A disk's conversion or copy, and a DMG installer's conversion, stop at Ctrl-C and as the
+    // interface quits, which waits while what the create made is removed.
     let copies = matches!(
         spec.disk,
         Some(DiskSource::Existing {
@@ -533,26 +552,32 @@ pub fn create_with(
             ..
         })
     );
-    let stops = copies || foreign.is_some();
+    let disk = match &foreign {
+        Some(f) if !f.over => Some("disk's conversion"),
+        Some(_) => Some("disk's copy"),
+        None => copies.then_some("disk's copy"),
+    };
+    // One that can't be read is refused as it is converted, after the directory is found free.
+    let dmg = (spec.installer.as_ref()).is_some_and(|i| is_dmg(i).unwrap_or(false));
+    let stops = disk.is_some() || dmg;
+    let _until_made = (at_terminal && stops).then(restore::stop_at_interrupt);
     let _busy = stops.then(|| restore::RUNNING.one());
+    let taken = claim(&dir, progress)?;
     let made = Made {
         macos: macos.as_deref(),
         copy_of: copy_of.as_deref(),
         foreign: foreign.as_ref(),
         cancel,
+        doing: std::cell::Cell::new(disk.unwrap_or(INSTALLER_CONVERSION)),
     };
     let result = hold_source(&spec, progress)
         .and_then(|_held| make_q35(&spec, graphics, &dir, &made, progress));
     let result = result.map_err(|e| {
         // Stopped, it is no failure to report.
         if stops && cancel.load(std::sync::atomic::Ordering::SeqCst) {
-            let what = if foreign.as_ref().is_some_and(|f| !f.over) {
-                "conversion"
-            } else {
-                "copy"
-            };
             anyhow::anyhow!(
-                "the disk's {what} was stopped, and {} was not made",
+                "the {} was stopped, and {} was not made",
+                made.doing.get(),
                 spec.name
             )
         } else {
@@ -1188,15 +1213,6 @@ fn qemu_img_json(img: &Path, args: &[&str], path: &Path) -> Option<serde_json::V
     serde_json::from_slice(&out.stdout).ok()
 }
 
-/// Whether QEMU's probe reads the disk image at `path` as neither qcow2 nor raw, which a create
-/// converts ([`foreign_disk`]), with the qemu-img of `profile`'s QEMU.
-fn is_foreign(path: &Path, profile: Profile) -> bool {
-    let Ok(img) = install::qemu_img(profile) else {
-        return false;
-    };
-    probe(&img, path).is_some_and(|p| p.format != "qcow2" && p.format != "raw")
-}
-
 /// A disk image a create writes anew as a qcow2 disk in the VM's directory: one QEMU's probe reads
 /// as neither qcow2 nor raw, or one to copy over a backing file ([`foreign_disk`]).
 pub struct Foreign {
@@ -1671,18 +1687,6 @@ fn copy_of_a_vm(spec: &Spec) -> Result<Option<String>> {
     }
 }
 
-/// Whether the create of a VM of `profile` copies or converts a disk's image, which stops at
-/// Ctrl-C and as the interface quits, and then removes what it made.
-pub fn stops(spec: &Spec, profile: Profile) -> bool {
-    match &spec.disk {
-        // One a VM doesn't run on is converted, whichever was asked ([`foreign_disk`]).
-        Some(DiskSource::Existing { path, mode }) => {
-            *mode == ImportMode::Copy || is_foreign(path, profile)
-        }
-        _ => false,
-    }
-}
-
 /// Holds the VM whose disk the spec's copied disk is ([`crate::hold`]), so that it does not start
 /// while its disk is copied; none for any other disk. Refused while a VM runs on the disk: QEMU
 /// holds a part of the image's tables, and the guest of its files, in memory, and a full copy
@@ -1757,14 +1761,18 @@ fn mac_of_rom(rom: &str) -> Option<String> {
 
 /// What [`make_q35`] is given beside the spec: the macOS version, where an installer was
 /// downloaded for it; the VM whose disk the spec's copied disk is ([`copy_of_a_vm`]); a disk of
-/// another format than qcow2 or raw, which is converted ([`foreign_disk`]); and the flag that
-/// stops a conversion or a copy.
+/// another format than qcow2 or raw, which is converted ([`foreign_disk`]); the flag that
+/// stops a conversion or a copy; and which of them a stop says it stopped.
 struct Made<'a> {
     macos: Option<&'a str>,
     copy_of: Option<&'a str>,
     foreign: Option<&'a Foreign>,
     cancel: &'a std::sync::atomic::AtomicBool,
+    doing: std::cell::Cell<&'static str>,
 }
+
+/// A DMG installer's conversion, as [`Made::doing`] names it.
+const INSTALLER_CONVERSION: &str = "installer's conversion";
 
 /// Makes an x86-64 VM on `graphics`, which its settings save by name.
 fn make_q35(
@@ -1888,7 +1896,10 @@ fn make_q35(
     let _ = crate::os::make_writable(&dir.join("OVMF_VARS.fd"));
 
     let installer = match spec.installer.clone() {
-        Some(i) => Some(installer_media(&i, dir, progress)?),
+        Some(i) => {
+            made.doing.set(INSTALLER_CONVERSION);
+            Some(installer_media_until(&i, dir, progress, made.cancel)?)
+        }
         None => None,
     };
     let mut c = base_config(spec, Profile::Q35X86_64, disk, disk_format);
@@ -3400,6 +3411,118 @@ esac
         assert!(Registry::load().unwrap().find("t").is_none());
         assert_eq!(restore::RUNNING.now(), 0);
         assert_eq!(std::fs::read(&disk).unwrap(), b"a VDI");
+    }
+
+    /// A DMG installer's conversion, as of the one `--macos` downloads, stops where the create's
+    /// cancel is set too, and the create leaves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_create_s_installer_conversion_stops_at_cancel_and_leaves_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let env = crate::testenv::Env::new("create-installer-cancel");
+        let q = fake_qemu_img(&env);
+        std::fs::write(&q.info, info("qcow2")).unwrap();
+        let dmg = env.root.join("Install.dmg");
+        let mut udif = vec![0u8; 4096];
+        udif[4096 - 512..4096 - 508].copy_from_slice(b"koly");
+        std::fs::write(&dmg, &udif).unwrap();
+        // A qcow2 disk is used in place, so that the installer's is the only conversion.
+        let disk = env.root.join("disk.qcow2");
+        std::fs::write(&disk, b"QFI\xfb").unwrap();
+        let dir = env.root.join("vms/t");
+        let spec = Spec {
+            opencore: Some(given_opencore(&env)),
+            installer: Some(dmg.clone()),
+            ..existing("t", &dir, &disk, ImportMode::InPlace)
+        };
+        let cancel = AtomicBool::new(false);
+        let mut busy = 0;
+        let e = create_with(
+            spec,
+            linux_x86_64(),
+            &mut |s| {
+                if s.starts_with("converting Install.dmg") {
+                    busy = restore::RUNNING.now();
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+            &restore::Pipeline,
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            "the installer's conversion was stopped, and t was not made"
+        );
+        assert_eq!(busy, 1, "the interface waits for it as it quits");
+        assert_eq!(restore::RUNNING.now(), 0);
+        assert!(!dir.exists());
+        assert!(Registry::load().unwrap().find("t").is_none());
+        assert!(dmg.exists());
+    }
+
+    /// At a terminal, SIGTERM and Ctrl-C end a create while it downloads macOS, which leaves
+    /// nothing of the VM, and then stop its installer's conversion, which removes what it made.
+    #[cfg(unix)]
+    #[test]
+    fn a_create_at_a_terminal_takes_ctrl_c_once_its_download_is_done() {
+        use std::sync::atomic::Ordering;
+        let env = crate::testenv::Env::new("create-terminal");
+        let q = fake_qemu_img(&env);
+        std::fs::write(&q.info, info("qcow2")).unwrap();
+        let dmg = env.root.join("BaseSystem.dmg");
+        let mut udif = vec![0u8; 4096];
+        udif[4096 - 512..4096 - 508].copy_from_slice(b"koly");
+        std::fs::write(&dmg, &udif).unwrap();
+        let util = env.root.join("reims-util");
+        let done = format!(
+            r#"{{"event":"done","result":{{"title":"macOS Big Sur 11","image":"{}"}}}}"#,
+            dmg.display()
+        );
+        let step = r#"{"event":"step","message":"Downloading macOS"}"#;
+        crate::testenv::program(&util, &format!("#!/bin/sh\necho '{step}'\necho '{done}'\n"));
+        env.set("REIMS_CTL_UTIL", &util);
+        let disk = env.root.join("disk.qcow2");
+        std::fs::write(&disk, b"QFI\xfb").unwrap();
+        let dir = env.root.join("vms/t");
+        let spec = Spec {
+            opencore: Some(given_opencore(&env)),
+            macos: Some(reims_util::Download {
+                version: "11".into(),
+                offline: false,
+            }),
+            ..existing("t", &dir, &disk, ImportMode::InPlace)
+        };
+        let handled = || {
+            // SAFETY: a null action only reads the signal's, into a structure of its own.
+            unsafe {
+                let mut now: libc::sigaction = std::mem::zeroed();
+                assert_eq!(
+                    libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut now),
+                    0
+                );
+                ![libc::SIG_DFL, libc::SIG_IGN].contains(&now.sa_sigaction)
+            }
+        };
+        let (mut downloading, mut converting) = (None, None);
+        let e = create_at_terminal(spec, linux_x86_64(), &mut |s| {
+            if s == "downloading macOS" {
+                downloading = Some(handled());
+            } else if s.starts_with("converting BaseSystem.dmg") && converting.is_none() {
+                converting = Some(handled());
+                assert_eq!(converting, Some(true));
+                // SAFETY: the handler just seen takes it.
+                unsafe { libc::raise(libc::SIGTERM) };
+            }
+        });
+        restore::cancel_flag().store(false, Ordering::SeqCst);
+        assert_eq!(
+            format!("{:#}", e.unwrap_err()),
+            "the installer's conversion was stopped, and t was not made"
+        );
+        assert_eq!((downloading, converting), (Some(false), Some(true)));
+        assert!(!handled());
+        assert!(!dir.exists());
     }
 
     /// A start refuses a VM whose disk QEMU's probe reads as neither qcow2 nor raw, as a VM made

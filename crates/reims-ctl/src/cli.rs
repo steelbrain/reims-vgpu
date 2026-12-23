@@ -1789,9 +1789,8 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         .iter()
         .map(|f| vm::Forward::parse(f))
         .collect::<Result<Vec<_>>>()?;
-    let stops = (host.default_profile()).is_some_and(|p| create::stops(&s, p));
-    let created = stopping_at_interrupt(arm64 || stops, || {
-        create::create(s, host, &mut |p| crate::os::say(&format!("{name}: {p}")))
+    let created = stopping_at_interrupt(arm64, || {
+        create::create_at_terminal(s, host, &mut |p| crate::os::say(&format!("{name}: {p}")))
     });
     let vm = created.map_err(|e| {
         if source {
@@ -1823,9 +1822,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     Ok(())
 }
 
-/// What `create` returns, during which Ctrl-C stops the restore, or the disk's copy or conversion,
-/// which removes what it made, where the create has one, `stops`. After it Ctrl-C ends the
-/// command, as before.
+/// What `create` returns, during which Ctrl-C stops the restore, which removes what it made, where
+/// the create has one, `stops`. After it Ctrl-C ends the command, as before. An x86-64 VM's create
+/// takes Ctrl-C itself ([`create::create_at_terminal`]).
 fn stopping_at_interrupt<T>(stops: bool, create: impl FnOnce() -> T) -> T {
     let _until_made = stops.then(crate::restore::stop_at_interrupt);
     create()
