@@ -39,6 +39,7 @@
 //! (`--test-threads=1`: a test sets the process's way back), on the render
 //! node `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset).
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::core::runtime::{Runtime, StdRuntime};

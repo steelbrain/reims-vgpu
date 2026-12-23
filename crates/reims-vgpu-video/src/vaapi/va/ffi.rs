@@ -905,7 +905,7 @@ mod tests {
         );
         {
             use hevc_pic_fields as f;
-            let fields = [
+            let named = [
                 ("chroma_format_idc", f::CHROMA_FORMAT_IDC),
                 ("separate_colour_plane_flag", f::SEPARATE_COLOUR_PLANE_FLAG),
                 ("pcm_enabled_flag", f::PCM_ENABLED_FLAG),
@@ -957,12 +957,12 @@ mod tests {
             fields(
                 &mut out,
                 "VAPictureParameterBufferHEVC.pic_fields.bits",
-                &fields,
+                &named,
             );
         }
         {
             use hevc_slice_parsing_fields as f;
-            let fields = [
+            let named = [
                 (
                     "lists_modification_present_flag",
                     f::LISTS_MODIFICATION_PRESENT_FLAG,
@@ -1008,12 +1008,12 @@ mod tests {
             fields(
                 &mut out,
                 "VAPictureParameterBufferHEVC.slice_parsing_fields.bits",
-                &fields,
+                &named,
             );
         }
         {
             use hevc_long_slice_flags as f;
-            let fields = [
+            let named = [
                 ("LastSliceOfPic", f::LAST_SLICE_OF_PIC),
                 (
                     "dependent_slice_segment_flag",
@@ -1042,12 +1042,12 @@ mod tests {
             fields(
                 &mut out,
                 "VASliceParameterBufferHEVC.LongSliceFlags.fields",
-                &fields,
+                &named,
             );
         }
         {
             use hevc_range_extension_pic_fields as f;
-            let fields = [
+            let named = [
                 (
                     "transform_skip_rotation_enabled_flag",
                     f::TRANSFORM_SKIP_ROTATION_ENABLED_FLAG,
@@ -1096,7 +1096,7 @@ mod tests {
             fields(
                 &mut out,
                 "VAPictureParameterBufferHEVCRext.range_extension_pic_fields.bits",
-                &fields,
+                &named,
             );
             fields(
                 &mut out,

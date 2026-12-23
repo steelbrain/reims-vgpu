@@ -561,7 +561,7 @@ mod tests {
             type_ => "type", bit_length, has_emulation_bytes, va_reserved);
         out.push(format!(
             "VAEncMiscParameterBuffer.data {}",
-            offset_of!(VAEncMiscParameterBuffer<u32>, data)
+            core::mem::offset_of!(VAEncMiscParameterBuffer<u32>, data)
         ));
         layout!(out, VAEncMiscParameterRateControl:
             bits_per_second, target_percentage, window_size, initial_qp, min_qp, basic_unit_size,
