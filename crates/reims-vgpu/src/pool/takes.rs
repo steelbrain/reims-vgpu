@@ -108,10 +108,8 @@
 //! # Its GPU address
 //!
 //! Each carve has a GPU address from its carving, which its take's answer gives the guest
-//! (`POOL_ADDRESSES`): where its piece's block has one (metal2vulkan-runtime's), the block's
-//! address at the carve's offset in it, so a heap the guest places there is a range of the block;
-//! where it has none (`HostBlocks`), the host's pick ([`super::addresses`]), freed with the carve.
-//! A carve with no room left for its pick is not carved, as one with no room in a piece.
+//! (`POOL_ADDRESSES`): its piece's block's address at the carve's offset in it, so a heap the guest
+//! places there is a range of the block.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -186,19 +184,10 @@ pub(super) struct Carve {
     serial: u64,
     state: Carving,
     /// The GPU address of its first byte (the module doc's "Its GPU address").
-    gpu_address: GpuAddress,
+    gpu_address: u64,
     /// The bytes its worker zeroes, by offset from its first byte: those the zeroer did not zero
     /// ahead of its take (the module doc's "Zeros ahead").
     zero: Vec<Range<u64>>,
-}
-
-/// Where a carve's GPU address comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GpuAddress {
-    /// Its piece's block's address, at the carve's offset in it.
-    OfBlock(u64),
-    /// The host's pick, freed with the carve ([`super::addresses`]).
-    Picked(u64),
 }
 
 pub(super) fn export_carves(carves: &BTreeMap<u64, Carve>) -> Vec<super::PoolCarveSnapshot> {
@@ -210,23 +199,16 @@ pub(super) fn export_carves(carves: &BTreeMap<u64, Carve>) -> Vec<super::PoolCar
             context: c.context,
             len: c.len,
             serial: c.serial,
-            gpu_address: c.gpu_address.get(),
-            picked_address: matches!(c.gpu_address, GpuAddress::Picked(_)),
+            gpu_address: c.gpu_address,
         })
         .collect()
 }
 
 /// The carves of a load's snapshot `snap` in place of `carves`, each its context's as it was
-/// saved. An address the host picked is not held against a later pick: a load takes blocks that
-/// state a GPU address alone, so none of its carves has one.
+/// saved.
 pub(super) fn import_carves(carves: &mut BTreeMap<u64, Carve>, snap: &[super::PoolCarveSnapshot]) {
     carves.clear();
     for c in snap {
-        let gpu_address = if c.picked_address {
-            GpuAddress::Picked(c.gpu_address)
-        } else {
-            GpuAddress::OfBlock(c.gpu_address)
-        };
         carves.insert(
             c.gpa,
             Carve {
@@ -234,18 +216,10 @@ pub(super) fn import_carves(carves: &mut BTreeMap<u64, Carve>, snap: &[super::Po
                 len: c.len,
                 serial: c.serial,
                 state: Carving::Held,
-                gpu_address,
+                gpu_address: c.gpu_address,
                 zero: Vec::new(),
             },
         );
-    }
-}
-
-impl GpuAddress {
-    fn get(self) -> u64 {
-        match self {
-            GpuAddress::OfBlock(a) | GpuAddress::Picked(a) => a,
-        }
     }
 }
 
@@ -753,12 +727,6 @@ impl PoolLedger {
         let bytes = st.carves.values().map(|c| c.len).sum();
         (st.carves.len(), bytes)
     }
-
-    /// The GPU addresses the host picked and has not freed (for the tests).
-    #[cfg(test)]
-    pub(crate) fn picked(&self) -> usize {
-        self.shared.state.lock().addresses.held()
-    }
 }
 
 impl State {
@@ -793,13 +761,7 @@ impl State {
         if self.carves.get(&at).is_none_or(|c| c.serial != serial) {
             return;
         }
-        if let Some(Carve {
-            gpu_address: GpuAddress::Picked(address),
-            ..
-        }) = self.carves.remove(&at)
-        {
-            self.addresses.free(address);
-        }
+        self.carves.remove(&at);
         let Some((&start, p)) = self.pieces.range_mut(..=at).next_back() else {
             return;
         };
@@ -872,8 +834,8 @@ impl State {
     /// marks the piece used where it was empty: the carve's number.
     fn carve_in(&mut self, context: u32, len: u64, start: u64, at: u64) -> Option<u64> {
         let piece = self.pieces.get_mut(&start)?;
-        let block = piece.block.gpu_address;
         let offset = at.checked_sub(start)?;
+        let gpu_address = piece.block.gpu_address.checked_add(offset)?;
         let end = offset.checked_add(len)?;
         // Of the carve's bytes, those the zeroer zeroed since an earlier carve's free are zero;
         // the rest its worker zeroes. They are the carve's now, out of the record.
@@ -882,11 +844,6 @@ impl State {
             .map(|r| r.start.saturating_sub(offset)..r.end.saturating_sub(offset))
             .collect();
         remove(&mut piece.zeros, offset..end);
-        let gpu_address = if block != 0 {
-            GpuAddress::OfBlock(block.checked_add(offset)?)
-        } else {
-            GpuAddress::Picked(self.addresses.pick(len)?)
-        };
         let serial = self.next_serial();
         self.carves.insert(
             at,

@@ -304,8 +304,8 @@ pub trait ApiPlatform: Platform {
 
     /// The source of the blocks of a graphics device on `device`: the guest's Shared pool's
     /// (`crate::pool`) and its contexts' Private blocks (`pool::PrivateBlocks`). `None` by
-    /// default, where the pool's blocks are the process's own memory (`pool::HostBlocks`) and a
-    /// Private block is a range of addresses the host picks.
+    /// default, where the pool's blocks are [`Self::host_memory_block_source`]'s and a Private
+    /// block is a range of addresses the host picks.
     fn block_source(&self, device: &Self::Device) -> Option<Arc<dyn crate::pool::BlockSource>> {
         let _ = device;
         None
@@ -316,9 +316,8 @@ pub trait ApiPlatform: Platform {
     /// (`GraphicsConfig::pool_host_memory`): memory of the process's own that the GPU imports,
     /// which the host maps into the guest as it maps the guest's RAM. `Some(Err)`, with why in
     /// words, where the platform makes such blocks but the GPU refuses the first, which the source
-    /// imports as it is made. `None` by default, where the platform makes none: the pool's blocks
-    /// are then the process's own memory where [`Self::block_source`] gives none, and the device
-    /// refuses the host's word otherwise.
+    /// imports as it is made. `None` by default, where the platform makes none, and the device
+    /// refuses the host's word.
     fn host_memory_block_source(
         &self,
         device: &Self::Device,
@@ -497,7 +496,9 @@ mod fake {
     /// The testkit's platform: a process per test thread, its one device (registry ID
     /// [`FAKE_REGISTRY_ID`]), and pixels that read as zero. A process a test gave view imports
     /// (`fake_view_imports`, in tests) answers them, and one it gave a block source
-    /// (`fake_block_source`) gives its blocks.
+    /// (`fake_block_source`) gives its blocks; its host memory blocks are [`HostBlocks`]'.
+    ///
+    /// [`HostBlocks`]: crate::pool::HostBlocks
     impl ApiPlatform for FakePlatform {
         fn process() -> Arc<FakePlatform> {
             PLATFORM.with(Arc::clone)
@@ -516,6 +517,13 @@ mod fake {
             let mine =
                 (held.iter()).find(|(p, _)| p.strong_count() > 0 && std::ptr::eq(p.as_ptr(), self));
             mine.map(|(_, source)| Arc::clone(source))
+        }
+
+        fn host_memory_block_source(
+            &self,
+            _device: &<Self as Platform>::Device,
+        ) -> Option<Result<Arc<dyn crate::pool::BlockSource>, String>> {
+            Some(Ok(Arc::new(crate::pool::HostBlocks::new())))
         }
 
         fn view_imports(&self) -> Option<ViewImports<Self>> {

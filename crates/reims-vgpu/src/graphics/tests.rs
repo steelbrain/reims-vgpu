@@ -18206,16 +18206,12 @@ fn the_release_closes_the_pool_before_its_windows() {
 /// The pool's blocks are the platform's, the GPU's own memory, unless the host says its
 /// hypervisor takes no cacheable mapping of the GPU's own memory as guest memory, and a host that
 /// says nothing, as every host built before the word and every host but QEMU under Linux's KVM on
-/// arm64, keeps them so (the config's default); on a platform that gives no blocks they are the
-/// process's own memory, whatever the host says. The device's start line names the form taken.
+/// arm64, keeps them so (the config's default); on a platform that gives no blocks they are host
+/// memory, whatever the host says. The device's start line names the form taken.
 #[test]
 fn the_pool_s_blocks_are_the_gpu_s_memory_unless_the_host_s_hypervisor_maps_none() {
     assert!(!GraphicsConfig::default().pool_host_memory);
-    assert_eq!(pool_form(false, true), PoolMemory::Gpu);
-    assert_eq!(pool_form(true, true), PoolMemory::ImportedHost);
-    assert_eq!(pool_form(false, false), PoolMemory::Process);
-    assert_eq!(pool_form(true, false), PoolMemory::Process);
-    let start_lines = |host_memory| {
+    let start_lines = |host_memory, blocks: bool| {
         let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
         let config = GraphicsConfig {
             callbacks: GraphicsCallbacks {
@@ -18230,20 +18226,27 @@ fn the_pool_s_blocks_are_the_gpu_s_memory_unless_the_host_s_hypervisor_maps_none
             pool_host_memory: host_memory,
             ..GraphicsConfig::default()
         };
-        let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config);
+        let platform = Arc::new(FakePlatform::new());
+        if blocks {
+            let source = Arc::new(crate::pool::HostBlocks::new());
+            crate::platform::fake_block_source(&platform, source);
+        }
+        let device = GraphicsDevice::with_platform(platform, config);
         assert!(device.unwrap().pool_range().is_some());
         (logs.take().into_iter())
             .filter(|(_, _, line)| line.contains("its blocks are"))
             .map(|(level, _, line)| (level, line.split("; ").last().map(str::to_owned)))
             .collect::<Vec<_>>()
     };
-    for host_memory in [false, true] {
+    for (host_memory, blocks, form) in [
+        (false, true, PoolMemory::Gpu),
+        (true, true, PoolMemory::ImportedHost),
+        (false, false, PoolMemory::ImportedHost),
+        (true, false, PoolMemory::ImportedHost),
+    ] {
         assert_eq!(
-            start_lines(host_memory),
-            [(
-                log::Level::Info,
-                Some("its blocks are the process's own memory".to_owned())
-            )]
+            start_lines(host_memory, blocks),
+            [(log::Level::Info, Some(format!("its blocks are {form}")))]
         );
     }
 }
@@ -18672,10 +18675,8 @@ fn managed_places_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
     }
 }
 
-/// An x86-64 guest that took `POOL_ADDRESSES` beside `POOL` is answered each block's GPU address:
-/// on a platform whose pool blocks have none, the host's picks from 2^45 up, each block's span
-/// its pages and a guard page on the 32 KiB granule; a heap over the block at that address is
-/// pinned there
+/// An x86-64 guest that took `POOL_ADDRESSES` beside `POOL` is answered each block's GPU address,
+/// its piece's block's at its offset in it; a heap over the block at that address is pinned there
 #[test]
 fn a_guest_that_took_pool_addresses_is_answered_each_block_s_gpu_address() {
     const BASE: u64 = 52 << 30;
@@ -18708,12 +18709,12 @@ fn a_guest_that_took_pool_addresses_is_answered_each_block_s_gpu_address() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     guest.send(&device, pool_take(1, 0x1_8000));
-    let first = crate::pool::HOST_BASE;
+    let first = crate::pool::HOST_BLOCK_ADDRESSES;
     assert_eq!(pool_block(&mut guest), (RGFX_STATUS_OK, 0, 0x2_0000, first));
     guest.send(&device, pool_take(2, 0x1_0000));
     assert_eq!(
         pool_block(&mut guest),
-        (RGFX_STATUS_OK, 0x2_0000, 0x1_0000, first + 0x2_8000)
+        (RGFX_STATUS_OK, 0x2_0000, 0x1_0000, first + 0x2_0000)
     );
     let mut heap = heap_over_pool(obj(1, 1), 0, 0x2_0000);
     heap[24..32].copy_from_slice(&first.to_le_bytes());

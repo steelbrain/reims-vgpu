@@ -572,7 +572,9 @@ impl VgpuSnapshot {
                     e.u64(c.len);
                     e.u64(c.serial);
                     e.u64(c.gpu_address);
-                    e.u8(u8::from(c.picked_address));
+                    // 1 for an address the host picked for a block with none, which no GPU's
+                    // source gives.
+                    e.u8(0);
                 }
             }
         }
@@ -806,14 +808,14 @@ impl VgpuSnapshot {
                     })
                 })?;
                 let carves = d.read_vec(37, |d| {
-                    Some(PoolCarveSnapshot {
+                    let carve = PoolCarveSnapshot {
                         gpa: d.u64()?,
                         context: d.u32()?,
                         len: d.u64()?,
                         serial: d.u64()?,
                         gpu_address: d.u64()?,
-                        picked_address: d.u8()? != 0,
-                    })
+                    };
+                    (d.u8()? == 0).then_some(carve)
                 })?;
                 Some(PoolSnapshot {
                     serial,
@@ -1246,7 +1248,6 @@ mod tests {
             len: 0x4000,
             serial: 1,
             gpu_address: 0,
-            picked_address: false,
         };
         let pool = held.shared_pool.as_mut().unwrap();
         pool.carves = vec![carve];

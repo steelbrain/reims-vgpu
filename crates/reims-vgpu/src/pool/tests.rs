@@ -2205,38 +2205,10 @@ impl BlockSource for Addressed {
     }
 }
 
-/// On a source whose blocks have no GPU address, the host picks each block's from 2^45 up, next
-/// fit, each holding its pages and a guard page on the 32 KiB granule, and a freed block's
-/// address is not picked again before the picks wrap
+/// A block's GPU address is its piece's block's at the block's offset in the piece, so the guest's
+/// heap over it is a range of the source's block
 #[test]
-fn a_block_of_a_source_with_no_addresses_takes_the_hosts_next_pick() {
-    let host = Arc::new(Host::default());
-    let (_pool, _blocks, ledger) = live_pool(&host, LONG);
-    let first = taken(&take(&ledger, 1, 100 << 10)).unwrap();
-    assert_eq!((first.offset, first.gpu_address), (0, addresses::HOST_BASE));
-    let second = taken(&take(&ledger, 2, TAKE_ALIGN)).unwrap();
-    assert_eq!(second.offset, 2 * TAKE_ALIGN);
-    assert_eq!(second.gpu_address, addresses::HOST_BASE + 0x2_8000);
-    let Give::Given(carve) = ledger.give(1, 0, 2 * TAKE_ALIGN, |_, _| false) else {
-        panic!("not given");
-    };
-    ledger.free(&[carve]);
-    // The freed first block's bytes are carved again, at the next pick's address.
-    let third = taken(&take(&ledger, 3, TAKE_ALIGN)).unwrap();
-    assert_eq!(third.offset, 0);
-    assert_eq!(
-        third.gpu_address,
-        addresses::HOST_BASE + 0x2_8000 + 0x1_8000
-    );
-    // A reset frees every pick with its carve.
-    ledger.reset();
-    assert_eq!(ledger.picked(), 0);
-}
-
-/// On a source whose blocks have GPU addresses, a block's address is its piece's block's at the
-/// block's offset in the piece, so the guest's heap over it is a range of the source's block
-#[test]
-fn a_block_of_a_source_with_addresses_lies_at_its_offset_in_its_piece_s_block() {
+fn a_block_s_address_is_at_its_offset_in_its_piece_s_block() {
     let host = Arc::new(Host::default());
     let source = Arc::new(Addressed {
         blocks: HostBlocks::new(),
@@ -2264,7 +2236,6 @@ fn a_block_of_a_source_with_addresses_lies_at_its_offset_in_its_piece_s_block() 
     let next = taken(&take(&ledger, 2, TAKE_ALIGN)).unwrap();
     assert_eq!(next.offset, BLOCK_LEN);
     assert_eq!(next.gpu_address, ADDRESSED + BLOCK_LEN);
-    assert_eq!(ledger.picked(), 0);
 }
 
 /// A source whose blocks' mappings start `skew` bytes into the host blocks', with the blocks given

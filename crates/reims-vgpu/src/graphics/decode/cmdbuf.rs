@@ -12870,37 +12870,18 @@ mod tests {
         );
     }
 
-    /// The GPU addresses the host gives the Shared pool's blocks where their source has none
-    /// (`pool::addresses`, `[2^45, 2^46)`, the testkit's) lie in no block the rt platform's device
-    /// knows, whose pool's blocks lie at rt's addresses: pins of a pool block's span there, at the
-    /// first picks and at the last, are made at rt's address, counted
-    /// ([`pins_in_no_known_block_lie_at_rt_s_own`]).
-    #[test]
-    fn on_vulkan_pins_at_the_host_s_pool_addresses_lie_at_rt_s_own() {
-        use crate::pool::{HOST_BASE, HOST_END};
-        // Blocks of 64 KiB and 16 MiB, each a span of its pages and a guard page.
-        pins_in_no_known_block_lie_at_rt_s_own(&[
-            (HOST_BASE, 0x1_0000),
-            (HOST_BASE + 0x1_8000, 16 << 20),
-            (HOST_END - 0x1_8000, 0x1_0000),
-        ]);
-    }
-
     /// The GPU addresses the host gives the contexts' Private blocks where their source has none
-    /// (`pool::addresses`, `[2^44, 2^45)`) lie in no block the rt platform's device knows, as the
-    /// pool's do: pins of a block's span there, at the first picks and at the last, and one at
-    /// the pool's first pick, are made at rt's address, counted
+    /// (`pool::addresses`, `[2^44, 2^45)`) lie in no block the rt platform's device knows: pins of
+    /// a block's span there, at the first picks and at the last, are made at rt's address, counted
     /// ([`pins_in_no_known_block_lie_at_rt_s_own`]).
     #[test]
     fn on_vulkan_pins_at_the_host_s_private_addresses_lie_at_rt_s_own() {
-        use crate::pool::{HOST_BASE, PRIVATE_BASE, PRIVATE_END};
-        // Blocks of 64 KiB and 16 MiB, each a span of its pages and a guard page; the last
-        // Private block's span ends where the pool's first starts.
+        use crate::pool::{PRIVATE_BASE, PRIVATE_END};
+        // Blocks of 64 KiB and 16 MiB, each a span of its pages and a guard page.
         pins_in_no_known_block_lie_at_rt_s_own(&[
             (PRIVATE_BASE, 0x1_0000),
             (PRIVATE_BASE + 0x1_8000, 16 << 20),
             (PRIVATE_END - 0x1_8000, 0x1_0000),
-            (HOST_BASE, 0x1_0000),
         ]);
     }
 

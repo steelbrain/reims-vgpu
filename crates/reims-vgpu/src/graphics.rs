@@ -191,7 +191,7 @@ use crate::graphics::slow_answers::{
 use crate::memory::{GuestMemoryLease, MemoryMap};
 use crate::platform::ApiPlatform;
 use crate::pool::{
-    Give, HostBlocks, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
+    Give, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
     PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
 };
 use crate::refused::Refused;
@@ -630,9 +630,6 @@ enum PoolMemory {
     /// (`ApiPlatform::host_memory_block_source`), where the host's hypervisor takes no cacheable
     /// mapping of the GPU's own memory as guest memory ([`GraphicsConfig::pool_host_memory`]).
     ImportedHost,
-    /// The process's own memory ([`HostBlocks`]), on a platform that gives no blocks (the
-    /// testkit's), whatever the host says: it is host memory already.
-    Process,
 }
 
 impl std::fmt::Display for PoolMemory {
@@ -643,58 +640,43 @@ impl std::fmt::Display for PoolMemory {
                 "host memory the GPU imports as dma-bufs, as the host's hypervisor maps no cached \
                  GPU memory into the guest"
             }
-            PoolMemory::Process => "the process's own memory",
         })
     }
 }
 
-/// The form of the pool's blocks, from the host's word that its hypervisor takes no cacheable
-/// mapping of the GPU's own memory (`gpu_memory_unmapped`, [`GraphicsConfig::pool_host_memory`])
-/// and whether the platform gives blocks (`platform_blocks`): the platform's, the GPU's own
-/// memory, unless the host says so, then host memory the GPU imports; the process's own where the
-/// platform gives none.
-fn pool_form(gpu_memory_unmapped: bool, platform_blocks: bool) -> PoolMemory {
-    match (gpu_memory_unmapped, platform_blocks) {
-        (false, true) => PoolMemory::Gpu,
-        (true, true) => PoolMemory::ImportedHost,
-        (_, false) => PoolMemory::Process,
-    }
-}
-
-/// The source of the guest's Shared pool's blocks, of [`pool_form`]'s form, on `platform`'s
-/// `device`, whose platform blocks are `blocks`. Where the form is host memory the GPU imports
-/// and the platform makes none (macOS, Windows), [`Error::InvalidArgument`]; where the GPU
-/// refuses its first import, [`Error::HostResources`]: each with one line, and never the GPU's own
-/// memory, which the host's hypervisor would refuse.
+/// The source of the guest's Shared pool's blocks on `platform`'s `device`, and their form: the
+/// platform's `blocks`, the GPU's own memory, unless the host says its hypervisor takes no
+/// cacheable mapping of it (`gpu_memory_unmapped`, [`GraphicsConfig::pool_host_memory`]) or the
+/// platform gives none (the testkit's), then host memory. Where the platform makes no blocks of
+/// host memory (macOS, Windows), [`Error::InvalidArgument`]; where the GPU refuses its first
+/// import, [`Error::HostResources`]: each with one line, and never the GPU's own memory, which the
+/// host's hypervisor would refuse.
 fn pool_source<P: ApiPlatform>(
     platform: &P,
     device: &P::Device,
     gpu_memory_unmapped: bool,
     blocks: Option<Arc<dyn crate::pool::BlockSource>>,
 ) -> Result<(Arc<dyn crate::pool::BlockSource>, PoolMemory), Error> {
-    let form = pool_form(gpu_memory_unmapped, blocks.is_some());
-    let source = match (form, blocks) {
-        (PoolMemory::Gpu, Some(blocks)) => blocks,
-        (PoolMemory::ImportedHost, _) => match platform.host_memory_block_source(device) {
-            Some(Ok(source)) => source,
-            Some(Err(why)) => {
-                log::warn!(
-                    "pool: the host's hypervisor maps no cached GPU memory into the guest, and \
-                     the GPU refused host memory in its place ({why}): the device is refused"
-                );
-                return Err(Error::HostResources);
-            }
-            None => {
-                log::warn!(
-                    "pool: the host's hypervisor maps no cached GPU memory into the guest, and \
-                     this platform makes no pool blocks of host memory: the device is refused"
-                );
-                return Err(Error::InvalidArgument);
-            }
-        },
-        _ => Arc::new(HostBlocks::new()),
-    };
-    Ok((source, form))
+    if let Some(blocks) = blocks.filter(|_| !gpu_memory_unmapped) {
+        return Ok((blocks, PoolMemory::Gpu));
+    }
+    match platform.host_memory_block_source(device) {
+        Some(Ok(source)) => Ok((source, PoolMemory::ImportedHost)),
+        Some(Err(why)) => {
+            log::warn!(
+                "pool: the host's hypervisor maps no cached GPU memory into the guest, and the \
+                 GPU refused host memory in its place ({why}): the device is refused"
+            );
+            Err(Error::HostResources)
+        }
+        None => {
+            log::warn!(
+                "pool: the host's hypervisor maps no cached GPU memory into the guest, and this \
+                 platform makes no pool blocks of host memory: the device is refused"
+            );
+            Err(Error::InvalidArgument)
+        }
+    }
 }
 
 /// Why the device offers the guest no Shared pool, of a device whose host gave it addresses for
@@ -926,8 +908,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // at most the guest's RAM.
             let memory_heaps = gpu_device.memory_heaps_total();
             // The source of the guest's pool's blocks and of its contexts' Private blocks: the
-            // platform's where it gives blocks (metal2vulkan-runtime's), else the process's own
-            // memory for the pool and the host's picks of Private addresses.
+            // platform's where it gives blocks (metal2vulkan-runtime's), else its host memory for
+            // the pool and the host's picks of Private addresses.
             let block_source = platform.block_source(&gpu_device);
             // The guest's Shared pool, its blocks the source's. Its range is what the GPU's
             // memory heaps hold, at most the guest's RAM, of the addresses the host can give.

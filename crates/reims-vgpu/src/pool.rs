@@ -80,9 +80,9 @@
 //! [`BlockSource`] is metal2vulkan-runtime's block calls as its API names them
 //! (`Device::take_block`, `release_block`, [`BlockInfo`]). On the rt platform the source is the
 //! runtime's blocks ([`rt_blocks::RtBlocks`], the platform's `ApiPlatform::block_source`), each
-//! known to its device while handed out. A platform that gives none (the testkit's) takes
-//! [`HostBlocks`], blocks of the process's own memory, which hands blocks out, keeps them ready and
-//! frees them as the runtime does.
+//! known to its device while handed out. The testkit's platform gives `HostBlocks`, blocks of the
+//! process's own memory, which hands blocks out, keeps them ready and frees them as the runtime
+//! does.
 //!
 //! The host maps a block into the guest whole host pages at a time: a block whose mapping does
 //! not start at a host page, or whose length is no whole number of them, goes back to the source
@@ -92,6 +92,7 @@
 #![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 mod addresses;
+#[cfg(any(test, feature = "testkit"))]
 mod host_blocks;
 #[cfg(target_os = "linux")]
 mod host_memory_blocks;
@@ -122,8 +123,11 @@ use reims_vgpu_vulkan::first_time;
 pub(crate) use addresses::HostAddresses;
 #[cfg(test)]
 pub(crate) use addresses::{
-    HOST_BASE, HOST_END, IMPORT_BASE, IMPORT_END, PRIVATE_BASE, PRIVATE_END,
+    IMPORT_BASE, IMPORT_END, PRIVATE_BASE, PRIVATE_END,
 };
+#[cfg(test)]
+pub(crate) use host_blocks::ADDRESSES as HOST_BLOCK_ADDRESSES;
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) use host_blocks::HostBlocks;
 #[cfg(target_os = "linux")]
 pub(crate) use host_memory_blocks::HostMemoryBlocks;
@@ -236,7 +240,7 @@ pub const TAKE_WAIT_CODES: [(&str, &str); 5] = [
 ];
 
 /// The length of each piece the pool asks for as headroom (the module doc's "Headroom and giving
-/// blocks back"), and of every block [`HostBlocks`] hands out for an ask no longer:
+/// blocks back"), and of every block the testkit's source hands out for an ask no longer:
 /// metal2vulkan-runtime's unit, the length of the Shared allocations its block maker makes ahead of
 /// need ([`MemoryClass::block_len`], 16 MiB), read from rt.
 ///
@@ -270,8 +274,8 @@ pub const HEADROOM: u64 = 64 << 20;
 /// The alignment of a piece's guest physical address and of a pool's range: 2 MiB, a large page of
 /// the guest's and of the hypervisors' second-level tables. A piece's length need not be a multiple
 /// of it: it is its block's, the length asked rounded up to the source's granule (rt's 64 KiB, or
-/// the GPU's `bufferImageGranularity` where that is larger; [`HostBlocks`]' unit, or 2 MiB past
-/// one), and the next piece starts at the first multiple of it past the piece ([`first_fit`]).
+/// the GPU's `bufferImageGranularity` where that is larger), and the next piece starts at the first
+/// multiple of it past the piece ([`first_fit`]).
 pub const PIECE_ALIGN: u64 = 2 << 20;
 
 /// How long a piece stays empty, with a lower piece empty too, before its block goes back to the
@@ -311,9 +315,9 @@ pub struct BlockInfo {
     pub id: BlockId,
     /// Its class.
     pub class: MemoryClass,
-    /// Its length: at least the length asked ([`HostBlocks`]' [`BLOCK_LEN`] for a shorter ask).
+    /// Its length: at least the length asked.
     pub len: u64,
-    /// The GPU address of its first byte; 0 from a source with no GPU ([`HostBlocks`]).
+    /// The GPU address of its first byte.
     pub gpu_address: u64,
     /// Its host mapping, for a Shared block; `None` for a Private one.
     pub contents: Option<NonNull<u8>>,
@@ -367,7 +371,6 @@ pub struct PoolCarveSnapshot {
     pub len: u64,
     pub serial: u64,
     pub gpu_address: u64,
-    pub picked_address: bool,
 }
 
 /// Complete snapshot of the Shared Pool.
@@ -761,8 +764,6 @@ struct State {
     carves: BTreeMap<u64, takes::Carve>,
     /// The contexts with a take in flight or a worker, by context (`takes`).
     takers: HashMap<u32, takes::Taker>,
-    /// The GPU addresses given to the carves of pieces whose blocks have none (`addresses`).
-    addresses: addresses::HostAddresses,
     /// The last number a carve, a context's takes or an ask took.
     serial: u64,
     /// The take workers running, and the zeroer (`takes`).

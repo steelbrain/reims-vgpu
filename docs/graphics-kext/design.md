@@ -6072,18 +6072,9 @@ reads it once.
   reads the rest of the answer as before), and the bundle, where its kext
   answers the fourth output, makes the block's heap there, picking no address
   of the context's and giving none back at the heap's destroy; its buffers
-  lie at their offsets from it. On metal2vulkan-runtime's device the address is
-  the block's Vulkan device address. On a platform whose blocks have none
-  (the testkit's, whose blocks are the host's own memory), the host picks it
-  in `[2^45, 2^46)`, below the context's range, where the platform places
-  none of its own ranges: next fit, each
-  address holding the span a guest pick of the block's length holds (its
-  pages and a guard page, on the 32 KiB granule), a freed one picked again
-  only once the picks wrap (`crates/reims-vgpu/src/pool/addresses.rs`); the
-  platform pins the heap there, as it pins the guest's picks. A take that
-  finds no address left there is refused, as one that finds no room. A guest
-  that did not take the bit reads 0 there and picks its heaps' addresses
-  itself, as before.
+  lie at their offsets from it. The address is the block's Vulkan device address
+  on metal2vulkan-runtime's device. A guest that did not take the bit reads 0
+  there and picks its heaps' addresses itself, as before.
 - **A give.** When a slab goes (2 s after its last buffer at most, "Empty
   slabs kept", below), the bundle destroys its heap and gives the block back
   (selector 17, `PoolGive`); every call into the
