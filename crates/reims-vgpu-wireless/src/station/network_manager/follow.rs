@@ -23,6 +23,10 @@ const MANAGER_PATH: &str = "/org/freedesktop/NetworkManager";
 const ROOT: &str = "/org/freedesktop";
 const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const AGENTS: &str = "org.freedesktop.NetworkManager.AgentManager";
+const AGENTS_PATH: &str = "/org/freedesktop/NetworkManager/AgentManager";
+/// What NetworkManager asks for keys, by its own name and at a path of its own.
+const AGENT: &str = "org.freedesktop.NetworkManager.SecretAgent";
 
 /// A scan is answered after this long with what is known: NetworkManager starts one up to 8 s
 /// after it is asked while connected, and the guest's kext waits for 25 s.
@@ -82,6 +86,8 @@ enum Call {
     },
     Leave,
     Keep,
+    /// To be asked for keys.
+    Agent,
 }
 
 /// What polkit lets this process do without asking anybody.
@@ -180,6 +186,8 @@ pub(super) struct Follower {
     given_up: Option<Joining>,
     /// A connection made for the guest and its profile, which is saved once it is up.
     unsaved: Option<(String, String)>,
+    /// The connection last tried for a join, and whether its profile was made for it.
+    tried: Option<(String, bool)>,
 }
 
 impl Follower {
@@ -204,6 +212,7 @@ impl Follower {
             joins: 0,
             given_up: None,
             unsaved: None,
+            tried: None,
         }
     }
 
@@ -237,6 +246,10 @@ impl Follower {
             "GetManagedObjects",
             &[],
         );
+        // One user has each name once.
+        let name = format!("reims-vgpu.{}", std::process::id());
+        let args = [Arg::Text(&name)];
+        self.call(Call::Agent, AGENTS_PATH, AGENTS, "Register", &args);
     }
 
     fn read_rights(&mut self) {
@@ -270,6 +283,7 @@ impl Follower {
         self.early = None;
         self.unsaved = None;
         self.given_up = None;
+        self.tried = None;
         if self.scan.take().is_some() {
             (self.reports)(Report::ScanFailed);
         }
@@ -325,8 +339,12 @@ impl Follower {
     }
 
     fn send(&mut self, serial: u32, call: Call, message: &Secret) {
-        self.serial = serial;
         self.calls.insert(serial, call);
+        self.put(serial, message);
+    }
+
+    fn put(&mut self, serial: u32, message: &Secret) {
+        self.serial = serial;
         if let Some(bus) = &mut self.bus
             && bus.write_all(message.bytes()).is_err()
         {
@@ -348,9 +366,59 @@ impl Follower {
                 }
             }
             bus::SIGNAL => self.signal(message, now),
+            bus::CALL => self.asked(message),
             _ => {}
         }
         self.look(now);
+    }
+
+    /// NetworkManager asks this process for keys, as it does the desktop's own agents, which open
+    /// a window for them or have the user's key store. It asks an agent in the process whose
+    /// connection it is about first, and the next one after each error but one.
+    fn asked(&mut self, message: &Message) {
+        let head = &message.head;
+        if self.owner.is_none()
+            || head.sender != self.owner
+            || head.interface.as_deref() != Some(AGENT)
+        {
+            return;
+        }
+        let error = match head.member.as_deref() {
+            // After this one nobody else is asked: the guest asks for its own key again.
+            Some("GetSecrets") if self.refused_key(message) => Some("UserCanceled"),
+            Some("GetSecrets") => Some("NoSecrets"),
+            // Without an error, the key would count as saved.
+            Some("SaveSecrets") => Some("Failed"),
+            _ => None,
+        };
+        let kind = if error.is_some() {
+            bus::ERROR
+        } else {
+            bus::RETURN
+        };
+        let head = Head {
+            reply: Some(message.serial),
+            destination: head.sender.clone(),
+            error: error.map(|error| format!("{AGENT}.{error}")),
+            ..Head::default()
+        };
+        let serial = self.following();
+        self.put(serial, &bus::write(kind, serial, &head, &[]));
+    }
+
+    /// Whether `message` asks for another key for what a join tried, in place of one the network
+    /// refused.
+    fn refused_key(&self, message: &Message) -> bool {
+        const NEW: i64 = 2;
+        let args = message.args_behind_settings().unwrap_or_default();
+        let [Value::Text(profile), _, _, Value::Number(flags)] = args.as_slice() else {
+            return false;
+        };
+        self.tried.as_ref().is_some_and(|(active, made)| {
+            self.active() == Some(active.as_str())
+                && self.objects.object(active, ACTIVE, "Connection") == Some(profile.as_str())
+                && (*made || flags & NEW != 0)
+        })
     }
 
     fn answer(&mut self, serial: u32, call: Call, message: &Message, now: Instant) {
@@ -420,6 +488,13 @@ impl Follower {
                 {
                     say("the connection was not ended", error);
                     self.tell();
+                }
+            }
+            Call::Agent => {
+                if let Err(error) = answer
+                    && !self.absent
+                {
+                    say("the host may ask for a key the guest mistyped", error);
                 }
             }
             Call::Keep => {
@@ -989,6 +1064,7 @@ impl Follower {
 
     /// NetworkManager connects for the join `id`.
     fn connecting(&mut self, id: u64, active: &str, made: Option<String>) {
+        self.tried = Some((active.to_owned(), made.is_some()));
         if let Some(joining) = self.join.as_mut().filter(|joining| joining.id == id) {
             joining.step = Step::Answered;
             joining.active = Some(active.to_owned());
@@ -1025,10 +1101,10 @@ impl Follower {
                 SUPPLICANT_CONFIG_FAILED => JoinFailure::Security,
                 _ => JoinFailure::Other,
             },
-            // A key the network refuses does not end the connecting: NetworkManager asks the
-            // host's user for another. It does that where a network did not answer in time too,
-            // and for a saved profile whose key the user's own key store holds, which it asks
-            // for once before it connects.
+            // A key the network refuses does not end the connecting: NetworkManager asks for
+            // another ([`Follower::asked`]). It does that where a network did not answer in time
+            // too, and for a saved profile whose key the user's own key store holds, which it
+            // asks for once before it connects.
             NEEDS_KEY => {
                 let first = !std::mem::replace(&mut joining.asked_key, true);
                 if first && joining.made.is_none() && reason != SUPPLICANT_DISCONNECT {

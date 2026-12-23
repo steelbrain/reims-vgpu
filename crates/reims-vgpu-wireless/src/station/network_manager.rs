@@ -23,6 +23,12 @@
 //! given up, has the earlier connection made again; it has less time than one that costs no
 //! connection; and one of a network the radio does not hear is refused before it costs any.
 //!
+//! **No window of the host's.** A key the guest gives and the network refuses is asked for in the
+//! guest again. NetworkManager would ask the desktop too, by its agents for keys, each of the
+//! user's in turn and first one in the process whose connection it is. So the radio is such an
+//! agent: for what it tried it says that the user wants none, which ends that, and all else it
+//! leaves to the next. It has no keys and saves none.
+//!
 //! **Leaving** is what "Disconnect" is on the host: the radio stays off every network until
 //! somebody joins one, on the host or in the guest.
 //!

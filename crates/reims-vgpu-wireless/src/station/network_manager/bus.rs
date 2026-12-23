@@ -312,11 +312,11 @@ const SIGNATURE: u8 = 8;
 pub(super) struct Message {
     pub(super) kind: u8,
     /// Its sender's number for it.
-    #[cfg(test)]
     pub(super) serial: u32,
     pub(super) head: Head,
     signature: String,
-    body: Vec<u8>,
+    /// It may hold a key: NetworkManager's question for a new one shows the old.
+    body: Secret,
 }
 
 /// A message's bytes. They ask that no service is started for it, and that nobody is asked for a
@@ -514,11 +514,27 @@ fn type_length(signature: &[u8], depth: usize) -> Option<usize> {
 impl Message {
     /// Its values; None where they are not what its signature says.
     pub(super) fn args(&self) -> Option<Vec<Value>> {
-        let mut signature = self.signature.as_bytes();
-        let mut reader = Reader {
-            bytes: &self.body,
+        let reader = Reader {
+            bytes: self.body.bytes(),
             at: 0,
         };
+        Self::values(reader, self.signature.as_bytes())
+    }
+
+    /// Its values behind a profile's settings, which are not read: they may hold a key.
+    pub(super) fn args_behind_settings(&self) -> Option<Vec<Value>> {
+        let signature = self.signature.strip_prefix("a{sa{sv}}")?;
+        let mut reader = Reader {
+            bytes: self.body.bytes(),
+            at: 0,
+        };
+        let length = reader.word()? as usize;
+        reader.align(8)?;
+        reader.take(length)?;
+        Self::values(reader, signature.as_bytes())
+    }
+
+    fn values(mut reader: Reader<'_>, mut signature: &[u8]) -> Option<Vec<Value>> {
         let mut args = Vec::new();
         while !signature.is_empty() {
             args.push(reader.value(&mut signature, 0)?);
@@ -527,7 +543,7 @@ impl Message {
     }
 
     /// The header in `bytes`, padding and all, of a message whose body is `body`.
-    fn read(bytes: &[u8], body: Vec<u8>) -> Option<Message> {
+    fn read(bytes: &[u8], body: Secret) -> Option<Message> {
         let mut reader = Reader { bytes, at: 12 };
         let kind = *bytes.get(1)?;
         let mut head = Head::default();
@@ -551,7 +567,6 @@ impl Message {
         }
         Some(Message {
             kind,
-            #[cfg(test)]
             serial: Reader { bytes, at: 8 }.word()?,
             head,
             signature,
@@ -597,8 +612,8 @@ impl Incoming {
         }
         bytes.resize(head, 0);
         self.0.read_exact(&mut bytes[FIXED..])?;
-        let mut rest = vec![0; body];
-        self.0.read_exact(&mut rest)?;
+        let mut rest = Secret(vec![0; body]);
+        self.0.read_exact(&mut rest.0)?;
         Message::read(&bytes, rest).ok_or_else(invalid)
     }
 
@@ -722,17 +737,19 @@ mod tests {
             serial: 1,
             head: Head::default(),
             signature: signature.into(),
-            body,
+            body: Secret(body),
         };
-        for length in 0..whole.body.len() {
-            let cut = whole.body[..length].to_vec();
-            assert!(with(&whole.signature, cut).args().is_none());
+        let bytes = whole.body.bytes();
+        for length in 0..bytes.len() {
+            let cut = with(&whole.signature, bytes[..length].to_vec());
+            assert!(cut.args().is_none() && cut.args_behind_settings().is_none());
         }
-        for at in 0..whole.body.len() {
+        for at in 0..bytes.len() {
             for value in [0, 1, 0x7f, 0xff] {
-                let mut body = whole.body.clone();
+                let mut body = bytes.to_vec();
                 body[at] = value;
-                let _ = with(&whole.signature, body).args();
+                let changed = with(&whole.signature, body);
+                let _ = (changed.args(), changed.args_behind_settings());
             }
         }
         let deep = "a".repeat(255);

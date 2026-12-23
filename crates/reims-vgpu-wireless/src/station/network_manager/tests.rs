@@ -360,6 +360,44 @@ impl Played {
         self.follower.join(join, self.now);
     }
 
+    /// NetworkManager asks for the key of `profile`: the error it is answered with.
+    fn wants_key(&mut self, profile: &str, flags: u32) -> Option<String> {
+        let settings = saved("Loft");
+        let args = [
+            Arg::Groups(&settings),
+            Arg::Path(profile),
+            Arg::Text("802-11-wireless-security"),
+            Arg::Texts(&[]),
+            Arg::Word(flags),
+        ];
+        self.asks("GetSecrets", &args)
+    }
+
+    /// NetworkManager calls `member` of the radio as one that is asked for keys: the error it is
+    /// answered with.
+    fn asks(&mut self, member: &str, args: &[Arg<'_>]) -> Option<String> {
+        self.calls();
+        let agent = "org.freedesktop.NetworkManager.SecretAgent";
+        let head = |sender: &str| Head {
+            path: Some("/org/freedesktop/NetworkManager/SecretAgent".into()),
+            interface: Some(agent.into()),
+            member: Some(member.into()),
+            sender: Some(sender.into()),
+            ..Head::default()
+        };
+        self.hear(bus::CALL, head(":1.9"), args);
+        assert!(self.calls().is_empty(), "nobody else is answered");
+        self.hear(bus::CALL, head(OWNER), args);
+        let answers = self.calls();
+        let [answer] = &answers[..] else {
+            panic!("{} answers", answers.len());
+        };
+        assert_eq!(answer.head.destination.as_deref(), Some(OWNER));
+        assert_eq!(answer.head.reply, Some(1));
+        assert_eq!(answer.kind == bus::ERROR, answer.head.error.is_some());
+        answer.head.error.clone()
+    }
+
     /// Joins Loft by WPA2, with one saved profile whose settings are `settings`.
     fn join_loft(&mut self, settings: &[(&str, Group<'_>)]) {
         self.join("Loft", Security::Wpa2, Key::Pmk(Secret::new(&[0xab; 32])));
@@ -414,7 +452,8 @@ fn it_starts_with_the_connection_the_host_has() {
             "AddMatch",
             "AddMatch",
             "GetPermissions",
-            "GetManagedObjects"
+            "GetManagedObjects",
+            "Register"
         ]
     );
     for call in &calls[3..] {
@@ -603,7 +642,7 @@ fn a_refused_key_ends_the_join_and_what_was_tried() {
     let mut played = Played::on(false);
     played.join_loft(&saved("Attic"));
     played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
-    // NetworkManager asks the host's user for another key from here on.
+    // NetworkManager asks for another key from here on.
     played.state(60, 8);
     assert_eq!(played.reports(), ["join failed: key"]);
     let calls = played.calls();
@@ -612,6 +651,37 @@ fn a_refused_key_ends_the_join_and_what_was_tried() {
     assert_eq!(calls.len(), 1, "and nothing is saved");
     played.after(Duration::from_secs(60));
     assert_eq!(played.reports(), [""; 0]);
+}
+
+#[test]
+fn a_key_the_network_refuses_is_asked_for_by_no_window_of_the_hosts() {
+    const LET_ASK: u32 = 1;
+    const NEW: u32 = 2;
+    let canceled = Some("org.freedesktop.NetworkManager.SecretAgent.UserCanceled".to_owned());
+    let not_here = Some("org.freedesktop.NetworkManager.SecretAgent.NoSecrets".to_owned());
+    let failed = Some("org.freedesktop.NetworkManager.SecretAgent.Failed".to_owned());
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    played.state(60, 8);
+    // The join is over, and what it tried not yet ended.
+    assert_eq!(played.wants_key(NEW_PROFILE, LET_ASK | NEW), canceled);
+    assert_eq!(played.wants_key(NEW_PROFILE, LET_ASK), canceled);
+    assert_eq!(played.asks("SaveSecrets", &[]), failed);
+    assert_eq!(played.asks("CancelGetSecrets", &[]), None);
+    // What the user connects by hand is between them and their desktop, and so is the profile
+    // tried once the join's connection has ended.
+    assert_eq!(played.wants_key(HOME_PROFILE, LET_ASK | NEW), not_here);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+    assert_eq!(played.wants_key(NEW_PROFILE, LET_ASK | NEW), not_here);
+
+    // The key of a saved profile may be in the user's own key store, which is another agent's;
+    // a new one is not asked for.
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Loft"));
+    played.starts("ActivateConnection", JOINED, HOME_PROFILE, None);
+    assert_eq!(played.wants_key(HOME_PROFILE, LET_ASK), not_here);
+    assert_eq!(played.wants_key(HOME_PROFILE, LET_ASK | NEW), canceled);
 }
 
 #[test]
