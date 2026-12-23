@@ -4694,6 +4694,17 @@ RGFX_LOG_UNRECOGNIZED                                                           
 {                                                                                                  \
 }
 
+// Ends a member of the object or mesh stage where the host makes no mesh pipeline (`_meshes`):
+// it does nothing, and logs that it is unsupported where `asks`.
+#define RGFX_UNSUPPORTED_WITHOUT_MESHES(asks)                                                      \
+	do {                                                                                           \
+		if (!_meshes) {                                                                            \
+			if (asks)                                                                              \
+				RGFX_UNSUPPORTED(kNoMeshes);                                                       \
+			return;                                                                                \
+		}                                                                                          \
+	} while (0)
+
 // The buffer an encoder of the buffer's own is made for, which it holds until its end, and what the
 // buffer tells of it.
 #define RGFX_ENCODER_OF_BUFFER                                                                     \
@@ -5594,10 +5605,7 @@ RGFX_ENCODER_COMMON
     threadsPerObjectThreadgroup:(MTLSize)threadsPerObjectThreadgroup
       threadsPerMeshThreadgroup:(MTLSize)threadsPerMeshThreadgroup
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	[self rgfxNoteDrawWrites];
 	const uint64_t grid[3] = {threadgroupsPerGrid.width, threadgroupsPerGrid.height,
 	                          threadgroupsPerGrid.depth};
@@ -5612,10 +5620,7 @@ RGFX_ENCODER_COMMON
     threadsPerObjectThreadgroup:(MTLSize)threadsPerObjectThreadgroup
       threadsPerMeshThreadgroup:(MTLSize)threadsPerMeshThreadgroup
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	[self rgfxNoteDrawWrites];
 	const uint64_t grid[3] = {threadsPerGrid.width, threadsPerGrid.height, threadsPerGrid.depth};
 	const uint64_t object[3] = {threadsPerObjectThreadgroup.width,
@@ -5630,10 +5635,7 @@ RGFX_ENCODER_COMMON
                    threadsPerObjectThreadgroup:(MTLSize)threadsPerObjectThreadgroup
                      threadsPerMeshThreadgroup:(MTLSize)threadsPerMeshThreadgroup
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	[self rgfxNoteDrawWrites];
 	const uint64_t object[3] = {threadsPerObjectThreadgroup.width,
 	                            threadsPerObjectThreadgroup.height,
@@ -5646,38 +5648,24 @@ RGFX_ENCODER_COMMON
 
 - (void)setObjectBuffer:(nullable id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (buffer != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(buffer != nil);
 	rgfxSetBuffer(_enc, RGFX_OP_RENDER_SET_OBJECT_BUFFERS, buffer, offset, index);
 }
 - (void)setObjectBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	_enc->renderSetObjectBufferOffset(offset, index);
 }
 - (void)setObjectBuffers:(const id<MTLBuffer> __nullable[__nonnull])buffers
                 offsets:(const NSUInteger[__nonnull])offsets
               withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_OBJECT_BUFFERS, buffers, offsets, range);
 }
 - (void)setObjectBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	__unsafe_unretained id<MTLBuffer> buffer = nil;
 	uint64_t offset = 0;
 	if (rgfxPutBytes(_uploads.get(), _uploadCursor, bytes, length, &buffer, &offset))
@@ -5685,11 +5673,7 @@ RGFX_ENCODER_COMMON
 }
 - (void)setObjectSamplerState:(nullable id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (sampler != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(sampler != nil);
 	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES, sampler, index);
 }
 - (void)setObjectSamplerState:(nullable id<MTLSamplerState>)sampler
@@ -5697,11 +5681,7 @@ RGFX_ENCODER_COMMON
                   lodMaxClamp:(float)lodMaxClamp
                       atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (sampler != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(sampler != nil);
 	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS, sampler,
 	                      lodMinClamp, lodMaxClamp, index);
 }
@@ -5710,76 +5690,46 @@ RGFX_ENCODER_COMMON
                   lodMaxClamps:(const float[__nonnull])lodMaxClamps
                      withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS, samplers,
 	                       lodMinClamps, lodMaxClamps, range);
 }
 - (void)setObjectSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers
                      withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES, samplers, range);
 }
 - (void)setObjectTexture:(nullable id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (texture != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(texture != nil);
 	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_OBJECT_TEXTURES, &_objectSurfaces, texture, index);
 }
 - (void)setObjectTextures:(const id<MTLTexture> __nullable[__nonnull])textures withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_OBJECT_TEXTURES, &_objectSurfaces, textures, range);
 }
 - (void)setMeshBuffer:(nullable id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (buffer != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(buffer != nil);
 	rgfxSetBuffer(_enc, RGFX_OP_RENDER_SET_MESH_BUFFERS, buffer, offset, index);
 }
 - (void)setMeshBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	_enc->renderSetMeshBufferOffset(offset, index);
 }
 - (void)setMeshBuffers:(const id<MTLBuffer> __nullable[__nonnull])buffers
                 offsets:(const NSUInteger[__nonnull])offsets
               withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_MESH_BUFFERS, buffers, offsets, range);
 }
 - (void)setMeshBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	__unsafe_unretained id<MTLBuffer> buffer = nil;
 	uint64_t offset = 0;
 	if (rgfxPutBytes(_uploads.get(), _uploadCursor, bytes, length, &buffer, &offset))
@@ -5787,11 +5737,7 @@ RGFX_ENCODER_COMMON
 }
 - (void)setMeshSamplerState:(nullable id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (sampler != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(sampler != nil);
 	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES, sampler, index);
 }
 - (void)setMeshSamplerState:(nullable id<MTLSamplerState>)sampler
@@ -5799,11 +5745,7 @@ RGFX_ENCODER_COMMON
                   lodMaxClamp:(float)lodMaxClamp
                       atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (sampler != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(sampler != nil);
 	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS, sampler,
 	                      lodMinClamp, lodMaxClamp, index);
 }
@@ -5812,49 +5754,30 @@ RGFX_ENCODER_COMMON
                   lodMaxClamps:(const float[__nonnull])lodMaxClamps
                      withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS, samplers,
 	                       lodMinClamps, lodMaxClamps, range);
 }
 - (void)setMeshSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers
                      withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES, samplers, range);
 }
 - (void)setMeshTexture:(nullable id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		if (texture != nil)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(texture != nil);
 	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_MESH_TEXTURES, &_meshSurfaces, texture, index);
 }
 - (void)setMeshTextures:(const id<MTLTexture> __nullable[__nonnull])textures withRange:(NSRange)range
 {
-	if (!_meshes) {
-		if (range.length != 0)
-			RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(range.length != 0);
 	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_MESH_TEXTURES, &_meshSurfaces, textures, range);
 }
 
 - (void)setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
 {
-	if (!_meshes) {
-		RGFX_UNSUPPORTED(kNoMeshes);
-		return;
-	}
+	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
 	_enc->renderSetObjectThreadgroupMemoryLength(length, index);
 }
 

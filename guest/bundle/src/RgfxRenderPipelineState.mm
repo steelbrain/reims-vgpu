@@ -1188,75 +1188,24 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 
 // A stage's function tables, which the base asks its device for, as these do
 // (RgfxDeviceFunctionTables).
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromVertexStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLIntersectionFunctionTable>)newVertexIntersectionFunctionTableWithDescriptor:
-    (MTLIntersectionFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromFragmentStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLIntersectionFunctionTable>)newFragmentIntersectionFunctionTableWithDescriptor:
-    (MTLIntersectionFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromTileStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLIntersectionFunctionTable>)newTileIntersectionFunctionTableWithDescriptor:
-    (MTLIntersectionFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromMeshStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLIntersectionFunctionTable>)newMeshIntersectionFunctionTableWithDescriptor:
-    (MTLIntersectionFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromObjectStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
-}
-
-- (id<MTLIntersectionFunctionTable>)newObjectIntersectionFunctionTableWithDescriptor:
-    (MTLIntersectionFunctionTableDescriptor *)descriptor
-{
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
-}
+#define RGFX_STAGE_FUNCTION_TABLES(Stage)                                                          \
+	-(id<MTLVisibleFunctionTable>)newVisibleFunctionTableFrom##Stage##StageWithDescriptor          \
+	    : (MTLVisibleFunctionTableDescriptor *)descriptor                                          \
+	{                                                                                              \
+		return [(id<RgfxDeviceFunctionTables>)self.device                                          \
+		    newVisibleFunctionTableWithDescriptor:descriptor];                                     \
+	}                                                                                              \
+	-(id<MTLIntersectionFunctionTable>)new##Stage##IntersectionFunctionTableWithDescriptor         \
+	    : (MTLIntersectionFunctionTableDescriptor *)descriptor                                     \
+	{                                                                                              \
+		return [(id<RgfxDeviceFunctionTables>)self.device                                          \
+		    newIntersectionFunctionTableWithDescriptor:descriptor];                                \
+	}
+RGFX_STAGE_FUNCTION_TABLES(Vertex)
+RGFX_STAGE_FUNCTION_TABLES(Fragment)
+RGFX_STAGE_FUNCTION_TABLES(Tile)
+RGFX_STAGE_FUNCTION_TABLES(Mesh)
+RGFX_STAGE_FUNCTION_TABLES(Object)
 
 // A tile pipeline with more binary functions: binary functions, as
 // newRenderPipelineStateWithAdditionalBinaryFunctions:error:.
