@@ -12,7 +12,7 @@
 //! ```
 
 use crate::core::testkit::script::Policy;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::calllog::{Arg, CallLog};
 use super::clock::VirtualClock;
@@ -28,6 +28,7 @@ use crate::core::platform::types::MtlSize;
 use crate::core::platform::values::{RateMapDesc, TextureDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::rt::SerialQueue;
 
 /// The fake's device registry ID (`-[MTLDevice registryID]`).
 pub const FAKE_REGISTRY_ID: u64 = 0x1_0000_0f00;
@@ -58,6 +59,8 @@ pub struct FakePlatform {
     world: Arc<World>,
     device: Fk<kind::Device>,
     threads: FakeThreads,
+    /// Its serial queue ([`Self::serial_queue`]).
+    queue: OnceLock<SerialQueue>,
     registry_id: u64,
 }
 
@@ -82,10 +85,16 @@ impl FakePlatform {
         let device = world.new_obj(Model::Device(DeviceModel::default()));
         FakePlatform {
             threads: FakeThreads::default(),
+            queue: OnceLock::new(),
             registry_id: FAKE_REGISTRY_ID,
             device,
             world,
         }
+    }
+
+    /// The process's one serial queue, `label`, made at the first call: another handle to it.
+    pub fn serial_queue(&self, label: &'static str) -> SerialQueue {
+        (self.queue.get_or_init(|| SerialQueue::new(&self.threads, label))).clone()
     }
 
     /// The shared world (models, completion, lookups).

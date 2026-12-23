@@ -3,6 +3,8 @@
 //! typed refusal there. A graphics device's start makes the process's rt device and answers the
 //! guest's device info from it; the guest's work is refused at each unbuilt piece it reaches.
 
+use std::sync::OnceLock;
+
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use reims_vgpu_vulkan::os::GuestRamFile;
@@ -60,6 +62,11 @@ impl ApiPlatform for RtPlatform {
 
     fn process() -> Arc<RtPlatform> {
         crate::singleton::platform()
+    }
+
+    fn display_thread(&self) -> SerialQueue {
+        static DISPLAY: OnceLock<SerialQueue> = OnceLock::new();
+        (DISPLAY.get_or_init(|| SerialQueue::new(self.threads(), DISPLAY_THREAD_LABEL))).clone()
     }
 
     /// The process's platform is the one [`crate::singleton::platform`] made: a platform of a

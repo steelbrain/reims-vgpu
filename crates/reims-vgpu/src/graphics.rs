@@ -189,7 +189,7 @@ use crate::graphics::slow_answers::{
     CloseFrees, CloseMarks, Freed, ReleaseMarks, Split, answering, writing_back,
 };
 use crate::memory::{GuestMemoryLease, MemoryMap};
-use crate::platform::{ApiPlatform, api_state};
+use crate::platform::ApiPlatform;
 use crate::pool::{
     Give, HostBlocks, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
     PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
@@ -8010,7 +8010,7 @@ impl HostCursor {
             glyph,
             show,
             moved,
-            queue: takes.then(|| api_state(platform).display_thread(platform)),
+            queue: takes.then(|| platform.display_thread()),
             state: Mutex::new(CursorState {
                 image: false,
                 visible: true,

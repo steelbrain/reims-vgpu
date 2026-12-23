@@ -1,6 +1,5 @@
-//! What the API needs of a platform beyond core's [`Platform`] ([`ApiPlatform`]), and the state
-//! it keeps once per platform instance, which in the product is once per process: the display
-//! thread.
+//! What the API needs of a platform beyond core's [`Platform`] ([`ApiPlatform`]), the
+//! process's display thread among it.
 //!
 //! **The display thread.** A graphics device queues its host's cursor callbacks onto one core
 //! [`SerialQueue`], made at the process's first device whose host takes them (`graphics`'
@@ -12,7 +11,7 @@
 //! of host memory mapped from files, which a device imports, are `platform/dma_buf.rs`.
 
 use std::any::Any;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::Arc;
 
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -150,6 +149,10 @@ pub trait ApiPlatform: Platform {
 
     /// The process's platform, made on first use.
     fn process() -> Arc<Self>;
+
+    /// The display thread, made at the first device whose host takes the cursor: another handle to
+    /// the process's one queue ([`DISPLAY_THREAD_LABEL`]).
+    fn display_thread(&self) -> SerialQueue;
 
     /// Whether `platform` is the process's own ([`ApiPlatform::process`]) rather than one a test
     /// made: a graphics device on the process's platform has the process's degradation counts
@@ -407,54 +410,6 @@ pub(crate) fn counted(code: &str) -> u64 {
         .map_or(0, |(_, n)| n)
 }
 
-/// The API's state for one platform instance.
-pub(crate) struct ApiState<P: Platform> {
-    /// The display thread, made at the first device whose host takes the cursor.
-    display_thread: Mutex<Option<SerialQueue>>,
-    /// The platform the state is of.
-    platform: std::marker::PhantomData<fn() -> P>,
-}
-
-/// A platform instance's state, found by the platform's identity: the platform, held weakly,
-/// and its [`ApiState`].
-type Entry = (Weak<dyn Any + Send + Sync>, Arc<dyn Any + Send + Sync>);
-
-/// Every live platform instance's state (one in the product; one per test platform).
-static STATES: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
-
-/// The state of `platform`, made on first use. Entries of platforms that are gone are dropped
-/// here, so an address is never matched to a platform it no longer holds.
-pub(crate) fn api_state<P: Platform>(platform: &Arc<P>) -> Arc<ApiState<P>> {
-    let states = STATES.get_or_init(|| Mutex::new(Vec::new()));
-    let mut states = states.lock();
-    states.retain(|(weak, _)| weak.strong_count() > 0);
-    let me = Arc::as_ptr(platform).cast::<()>();
-    for (weak, state) in states.iter() {
-        if weak.as_ptr().cast::<()>() == me
-            && let Ok(state) = Arc::clone(state).downcast::<ApiState<P>>()
-        {
-            return state;
-        }
-    }
-    let state = Arc::new(ApiState::<P> {
-        display_thread: Mutex::new(None),
-        platform: std::marker::PhantomData,
-    });
-    let weak: Weak<dyn Any + Send + Sync> = Arc::downgrade(platform) as Weak<dyn Any + Send + Sync>;
-    states.push((weak, state.clone() as Arc<dyn Any + Send + Sync>));
-    state
-}
-
-impl<P: Platform> ApiState<P> {
-    /// The display thread, made now if this is the process's first graphics device whose host
-    /// takes the cursor: another handle to the process's one queue.
-    pub(crate) fn display_thread(&self, platform: &P) -> SerialQueue {
-        let mut slot = self.display_thread.lock();
-        slot.get_or_insert_with(|| SerialQueue::new(platform.threads(), DISPLAY_THREAD_LABEL))
-            .clone()
-    }
-}
-
 /// The display thread's label: a diagnostic.
 pub const DISPLAY_THREAD_LABEL: &str = "reims-vgpu.display";
 
@@ -546,6 +501,11 @@ mod fake {
     impl ApiPlatform for FakePlatform {
         fn process() -> Arc<FakePlatform> {
             PLATFORM.with(Arc::clone)
+        }
+
+        /// The fake process's own.
+        fn display_thread(&self) -> SerialQueue {
+            self.serial_queue(DISPLAY_THREAD_LABEL)
         }
 
         fn block_source(
@@ -663,27 +623,13 @@ mod tests {
 
     use super::*;
 
-    /// One state per platform instance; a platform that is gone leaves no entry to match
-    #[test]
-    fn one_state_per_platform() {
-        let a = Arc::new(FakePlatform::new());
-        let b = Arc::new(FakePlatform::new());
-        let sa = api_state(&a);
-        assert!(Arc::ptr_eq(&sa, &api_state(&a)));
-        assert!(!Arc::ptr_eq(&sa, &api_state(&b)));
-        drop(b);
-        let c = Arc::new(FakePlatform::new());
-        assert!(!Arc::ptr_eq(&sa, &api_state(&c)));
-    }
-
     /// Every display gets the same thread: jobs through two handles run in one order, on the
     /// queue's worker
     #[test]
     fn one_display_thread() {
         let p = Arc::new(FakePlatform::new());
-        let s = api_state(&p);
-        let a = s.display_thread(&p);
-        let b = s.display_thread(&p);
+        let a = p.display_thread();
+        let b = p.display_thread();
         let (tx, rx) = mpsc::channel();
         for i in 0..8 {
             let tx = tx.clone();
