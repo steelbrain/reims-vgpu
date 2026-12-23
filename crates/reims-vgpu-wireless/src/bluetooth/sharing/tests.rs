@@ -336,7 +336,8 @@ fn the_guests_address_is_the_host_adapters_while_linked() {
 /// The arbiter takes one guest, and closes another's link at once. The command that guest sent
 /// on it, unanswered, is the model's to answer, and the host is told: a guest's stack left
 /// without an answer would reset its adapter and ask again for ever. The model then answers
-/// alone, at the VM's own address. A command the arbiter answered is not answered twice.
+/// alone, at the VM's own address. A command the arbiter answered is not answered twice; the guest
+/// is told instead that its controller failed, as the links it had are gone, and resets it.
 #[test]
 fn a_command_a_closed_link_left_is_answered_by_the_model() {
     let a = Arbiter::new();
@@ -372,6 +373,8 @@ fn a_command_a_closed_link_left_is_answered_by_the_model() {
         let before = count(&d, "sharing", ended);
         drop(link);
         counted(&d, "sharing", ended, before + 1);
+        let failed = h4::event(commands::HARDWARE_ERROR, &[0]);
+        assert_eq!(take(&d, failed.len()), failed);
         assert_eq!(d.pending(), 0, "{opcode:#06x} answered once");
         d.reset();
     }

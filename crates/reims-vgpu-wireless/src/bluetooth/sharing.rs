@@ -26,6 +26,12 @@
 //! reads of them go to the arbiter, and its answer is merged with the model's on the way back.
 //! A command the arbiter leaves unanswered as the link ends, as it does another guest's while it
 //! has one, the model answers.
+//!
+//! Where a link ends that the arbiter had served the guest on, its process having died say, the
+//! guest's devices are gone and no one told the guest. The model then sends it Hardware Error,
+//! which a controller that failed sends: its stack is to drop its links and reset it, and that
+//! reset links again. An arbiter that closes a link before it answered anything, as one that has
+//! another guest or no adapter does, brings no such event, so a guest never resets in a loop.
 
 use std::path::PathBuf;
 use std::sync::Arc;

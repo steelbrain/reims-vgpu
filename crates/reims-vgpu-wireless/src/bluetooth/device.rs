@@ -103,6 +103,8 @@ struct Shared {
     /// The guest's command the arbiter has not answered yet, its opcode and parameters: one at a
     /// time too. Where the link ends first, the model answers it.
     asked: Option<(u16, Vec<u8>)>,
+    /// Whether the guest had anything from the arbiter on this link.
+    served: bool,
     /// The last link's thread: one at a time, as a new link waits for the last one's thread
     /// first, and so does the device's release.
     reader: Option<JoinHandle<()>>,
@@ -140,6 +142,7 @@ impl Device {
                 generation: 0,
                 merging: None,
                 asked: None,
+                served: false,
                 reader: None,
             });
         }
@@ -281,6 +284,7 @@ impl Device {
         shared.link = Some(stream);
         shared.merging = None;
         shared.asked = None;
+        shared.served = false;
         let hello = sharing::hello(shared.sharing.identity);
         if inner.send_to_arbiter(&hello) {
             inner.counts.sharing.note("linked", 0);
@@ -535,7 +539,8 @@ impl Inner {
 
     /// The link to the arbiter goes, counted as `why` where one was up; the model answers alone
     /// until it links again, and where the link failed or ended (`why`), first the command the
-    /// arbiter left unanswered.
+    /// arbiter left unanswered. Where the arbiter had served the guest on it, the guest's links
+    /// went with it, and the guest is told that its controller failed, with Hardware Error.
     fn unlink(&mut self, why: Option<&str>) {
         let Some(shared) = self.shared.as_mut() else {
             return;
@@ -547,6 +552,7 @@ impl Inner {
         shared.generation = shared.generation.wrapping_add(1);
         shared.merging = None;
         let asked = shared.asked.take();
+        let served = shared.served;
         let Some(why) = why else {
             return;
         };
@@ -555,6 +561,9 @@ impl Inner {
             // Counted as it went to the arbiter.
             let (returns, _) = self.controller.command(opcode, &params);
             self.answer(&commands::complete(opcode, &returns));
+        }
+        if served {
+            self.answer(&h4::event(commands::HARDWARE_ERROR, &[0]));
         }
     }
 
@@ -593,6 +602,9 @@ impl Inner {
                 }
             };
             came |= self.answer(&packet);
+        }
+        if came && let Some(shared) = self.shared.as_mut() {
+            shared.served = true;
         }
         Some(came)
     }

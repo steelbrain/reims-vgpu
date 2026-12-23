@@ -33,6 +33,10 @@ pub const COMMAND_COMPLETE: u8 = 0x0e;
 /// The code of the Command Status event.
 pub const COMMAND_STATUS: u8 = 0x0f;
 
+/// Hardware Error: the controller failed, and its stack is to reset it (volume 4, part E,
+/// 7.7.16).
+pub const HARDWARE_ERROR: u8 = 0x10;
+
 /// HCI Reset.
 pub const RESET: u16 = 0x0c03;
 
