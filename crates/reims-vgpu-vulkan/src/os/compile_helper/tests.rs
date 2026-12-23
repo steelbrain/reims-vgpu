@@ -2,6 +2,7 @@
 //! itself again with [`STAND_IN`] naming what the stand-in does ([`stand_in`]). No GPU.
 
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
@@ -10,8 +11,8 @@ use std::time::Duration;
 
 use super::{
     Awake, Beside, Footprints, GAP_MOST, GUEST_RAM, Helper, HelperEnd, HelperRun, Limits,
-    MEMORY_MOST, POLL, SERVED_NONE, Seats, TIME_MOST, admits, end_with_parent, hold_guest_ram,
-    host, room_of, seat_cap,
+    MEMORY_MOST, POLL, Place, SERVED_NONE, Seats, TIME_MOST, Tried, admits, end_with_parent,
+    hold_guest_ram, host, room_of, seat_cap, try_seat,
 };
 use crate::core::platform::os::{Clock, MonoTime};
 use crate::os::OsClock;
@@ -554,6 +555,52 @@ fn a_helper_alone_always_runs_at_a_cap_no_larger_than_the_room() {
         ours: GIB,
     };
     assert_eq!(seat_cap(ceiling, beside), ceiling);
+}
+
+/// A file that takes no lock, as one of an NFS home without its lock service.
+#[cfg(target_os = "linux")]
+fn no_lock() -> File {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut path_alone = File::options();
+    path_alone.read(true).custom_flags(libc::O_PATH);
+    path_alone.open(std::env::temp_dir()).unwrap()
+}
+
+/// A file that takes no lock: a pipe, which Linux alone locks.
+#[cfg(not(target_os = "linux"))]
+fn no_lock() -> File {
+    #[cfg(unix)]
+    use std::os::fd::OwnedFd as Owned;
+    #[cfg(windows)]
+    use std::os::windows::io::OwnedHandle as Owned;
+    let (read, _) = io::pipe().unwrap();
+    File::from(Owned::from(read))
+}
+
+/// Where the seats' file system takes no lock, on the guard or on a seat, a process's helpers still
+/// run, one at a time, each capped as a helper alone.
+#[test]
+fn seats_that_take_no_lock_run_one_helper_of_a_process_at_a_time() {
+    const ROOM: u64 = 2 << 30;
+    let seats = seats_of("no-lock", 1, || Some(ROOM));
+    let guard = guard_of(std::process::id(), "no-lock-guard");
+    let locks = || File::create(&guard).unwrap();
+    for (guard, seat) in [(no_lock(), no_lock()), (locks(), no_lock())] {
+        assert!(matches!(seat.try_lock(), Err(TryLockError::Error(_))));
+        let files = [seat];
+        let try_for = |place: &Place| try_seat(&seats, 3 << 30, place, &guard, &files, true);
+        let first = Place::join(&seats.guard);
+        let second = Place::join(&seats.guard);
+        match try_for(&first) {
+            Tried::Seated(0, beside) => assert_eq!(seat_cap(3 << 30, beside), ROOM),
+            tried => panic!("{tried:?}"),
+        }
+        assert!(second.first());
+        assert!(matches!(try_for(&second), Tried::Full));
+        drop(first);
+        assert!(matches!(try_for(&second), Tried::Seated(0, _)));
+    }
+    std::fs::remove_file(guard).unwrap();
 }
 
 /// The guest's RAM is named to the room while its hold lives, and no longer once it drops.

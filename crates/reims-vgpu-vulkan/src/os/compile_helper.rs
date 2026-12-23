@@ -24,7 +24,9 @@
 //! memory; with no helper running it always takes one, so one helper always runs, at a cap no
 //! larger than the room read then ([`seat_cap`]), and nothing waits on the room for it. A helper
 //! counts the seats held and takes one under one more lock file, the seats' guard, so no two
-//! processes count the same room at once.
+//! processes count the same room at once. Where their file system takes no lock, as an NFS home
+//! without its lock service, no process can count another's helpers: each process then runs one
+//! helper at a time, at a helper's cap alone ([`seat_without_locks`]).
 //!
 //! **In request order.** A process's helpers take seats in the order they were started
 //! ([`Helper::start`]), which is the order of the stages' requests: only the first of its helpers
@@ -447,10 +449,24 @@ impl Place {
 
     /// It took a seat.
     fn seated(&self) {
+        self.with(|line| self.seat_in(line));
+    }
+
+    /// It took a seat, if none of its process's helpers holds one on its guard: whether it did.
+    fn seated_alone(&self) -> bool {
         self.with(|line| {
-            line.waiting.retain(|&id| id != self.id);
-            line.running.push((self.id, 0));
-        });
+            let alone = line.running.is_empty();
+            if alone {
+                self.seat_in(line);
+            }
+            alone
+        })
+    }
+
+    /// Moves it, in its `line`, from those that wait to those that run.
+    fn seat_in(&self, line: &mut Line) {
+        line.waiting.retain(|&id| id != self.id);
+        line.running.push((self.id, 0));
     }
 
     /// Its process's footprint read `bytes`.
@@ -724,7 +740,7 @@ fn take_seat(
             let ceiling = run.limits.memory;
             let tried = MutexGuard::unlocked(&mut state, || {
                 try_seat(seats, ceiling, place, &guard, &files, may_read)
-            })?;
+            });
             match tried {
                 Tried::Seated(n, beside) => {
                     let cap = seat_cap(ceiling, beside);
@@ -800,8 +816,45 @@ fn open_lock(path: &Path) -> io::Result<File> {
 /// One try for a seat of `seats`, whose lock files are `files`, under their guard, `guard`: the
 /// seats held counted, and one taken where one is free and [`admits`] lets a helper whose cap is
 /// `cap` start beside them, the room read beside them only where `may_read` says so, and always
-/// where none is held, for the cap of a helper alone ([`seat_cap`]).
+/// where none is held, for the cap of a helper alone ([`seat_cap`]). Files that take no lock leave
+/// it to [`seat_without_locks`].
 fn try_seat(
+    seats: &Seats,
+    cap: u64,
+    place: &Place,
+    guard: &File,
+    files: &[File],
+    may_read: bool,
+) -> Tried {
+    try_locked_seat(seats, cap, place, guard, files, may_read)
+        .unwrap_or_else(|e| seat_without_locks(seats, place, &e))
+}
+
+/// Counts the helpers that took a seat without its lock ([`seat_without_locks`]).
+const NO_LOCKS: &str = "compile-helper-without-locks";
+
+/// A seat where the seats' files take no lock, as `e` says: the first one, for one helper of this
+/// process at a time, as other processes' are not known of.
+fn seat_without_locks(seats: &Seats, place: &Place, e: &io::Error) -> Tried {
+    if !place.seated_alone() {
+        return Tried::Full;
+    }
+    crate::counted_warn!(
+        NO_LOCKS,
+        "{} takes no lock ({e}): this VM's long pipeline compiles run one at a time, not knowing \
+         of other VMs'",
+        seats.guard.display()
+    );
+    let beside = Beside {
+        held: 0,
+        room: (seats.room)(),
+        ours: 0,
+    };
+    Tried::Seated(0, beside)
+}
+
+/// [`try_seat`], whose error is a lock's.
+fn try_locked_seat(
     seats: &Seats,
     cap: u64,
     place: &Place,
@@ -820,7 +873,7 @@ fn try_seat(
     tried
 }
 
-/// [`try_seat`]'s work under the guard.
+/// [`try_locked_seat`]'s work under the guard.
 fn count_and_take(
     seats: &Seats,
     cap: u64,
