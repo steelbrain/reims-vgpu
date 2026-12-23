@@ -2285,10 +2285,17 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
 /// without it was read). A start logs which (`scope_weight_line`).
 pub const SCOPE_CPU_WEIGHT: u32 = 100;
 
+/// The first systemd that knows `ManagedOOMPreference=` (systemd.resource-control(5)); an older
+/// `systemd-run` refuses it, and the start with it.
+const OOM_PREFERENCE_FROM: u32 = 248;
+
 /// `inv` run as `launch` says: in a scope, through `systemd-run --user --scope`, which moves
 /// itself into the new unit and then executes QEMU in its own process, with the environment it
 /// was given, so QEMU keeps its pid, its environment and its detachment. The scope asks the
-/// CPU weight [`SCOPE_CPU_WEIGHT`].
+/// CPU weight [`SCOPE_CPU_WEIGHT`], and that systemd-oomd choose it last (`ManagedOOMPreference=`,
+/// from [`OOM_PREFERENCE_FROM`]): Ubuntu's and Fedora's desktops have it end a whole cgroup of the
+/// user's when memory gets short, and the one that holds a guest's RAM is the likely one, with
+/// what is unsaved in it.
 ///
 /// QEMU's program and arguments reach it as written, a path holding `$` among them, as a VM's
 /// directory may: a `systemd-run` of systemd `systemd_run` that takes `--expand-environment=`
@@ -2298,15 +2305,15 @@ pub fn launched(inv: Invocation, name: &str, launch: &Launch, systemd_run: u32) 
     let Launch::Scope(unit) = launch else {
         return inv;
     };
-    in_scope(
-        inv,
-        vec![
-            format!("--unit={unit}"),
-            format!("--description=reims-ctl: {name}'s QEMU"),
-            format!("--property=CPUWeight={SCOPE_CPU_WEIGHT}"),
-        ],
-        systemd_run,
-    )
+    let mut options = vec![
+        format!("--unit={unit}"),
+        format!("--description=reims-ctl: {name}'s QEMU"),
+        format!("--property=CPUWeight={SCOPE_CPU_WEIGHT}"),
+    ];
+    if systemd_run >= OOM_PREFERENCE_FROM {
+        options.push("--property=ManagedOOMPreference=avoid".to_owned());
+    }
+    in_scope(inv, options, systemd_run)
 }
 
 /// `inv` in a systemd user scope of its own that `options` describe, its program and arguments
@@ -5439,6 +5446,7 @@ mod tests {
             "--unit=reims-ctl-kv-26.scope",
             "--description=reims-ctl: kv-26's QEMU",
             "--property=CPUWeight=100",
+            "--property=ManagedOOMPreference=avoid",
             "--expand-environment=no",
             "--",
             "/opt/qemu/bin/qemu-system-x86_64",
@@ -5453,6 +5461,18 @@ mod tests {
                 command_of(&launched(qemu_invocation(), "kv-26", &no_scope, 262)),
                 plain
             );
+        }
+    }
+
+    /// The scope asks systemd-oomd to choose the VM last, of a systemd that knows how.
+    #[test]
+    fn a_scope_asks_to_be_the_last_ended_for_memory() {
+        let scope = Launch::Scope(scope_unit("kv-26"));
+        for (systemd, asks) in [(262, true), (248, true), (247, false), (0, false)] {
+            let (_, args, _) = command_of(&launched(qemu_invocation(), "kv-26", &scope, systemd));
+            let dashes = args.iter().position(|a| a == "--").unwrap();
+            let avoid = "--property=ManagedOOMPreference=avoid".to_owned();
+            assert_eq!(args[..dashes].contains(&avoid), asks, "systemd {systemd}");
         }
     }
 
