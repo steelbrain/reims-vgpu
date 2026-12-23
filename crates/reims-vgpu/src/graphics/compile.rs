@@ -1528,7 +1528,9 @@ impl Pending {
             if open.sleep(&self.done, &mut ids) {
                 MutexGuard::unlocked(&mut ids, || {
                     let place = pool.place(id);
-                    open.say(format!("a command buffer waits for pipeline {id:#x}: {place}"));
+                    open.say(format!(
+                        "a command buffer waits for pipeline {id:#x}: {place}"
+                    ));
                 });
             }
         }

@@ -212,7 +212,9 @@ impl Sequencer {
                 *open.waiting.entry(context).or_default() += 1;
             }
             stands.wait(&self.given_back, &mut open, |open| {
-                let before = open.out_through(mark).filter(|&holder| orders(context, holder));
+                let before = open
+                    .out_through(mark)
+                    .filter(|&holder| orders(context, holder));
                 format!(
                     "a command buffer of {} waits to commit after {} begun before it",
                     context.map_or("no context".to_owned(), |c| format!("context {c}")),

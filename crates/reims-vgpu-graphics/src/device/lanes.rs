@@ -413,7 +413,10 @@ impl State {
             [] => "the command a queue's thread carries out for it".to_owned(),
             _ => waits_for.join("; "),
         };
-        format!("{key}, at a command of type {:#x}, waits for {waits_for}", note.r#type)
+        format!(
+            "{key}, at a command of type {:#x}, waits for {waits_for}",
+            note.r#type
+        )
     }
 
     /// Every lane's wake.
