@@ -1,0 +1,142 @@
+#!/bin/bash
+#
+# Reims OS's repository of its own packages, [reimsos]: reims-vgpu's GitHub releases, each of
+# which carries reims-vgpu, reimsos and reimsos-settings with a pacman database (os/build-pkgs.sh,
+# .github/release.sh). It follows the weekly releases, or the nightly ones.
+#
+#   reimsos-channel show                  prints the channel followed: stable or nightly
+#   reimsos-channel update stable         follows the weekly releases, and updates the system
+#   reimsos-channel update nightly TAG    follows the nightly releases, TAG the newest one's tag,
+#                                         and updates the system: `reims-ctl update` finds TAG
+#   reimsos-channel refresh               writes the repository's files again as this version of
+#                                         the script has them, on the channel followed: the
+#                                         installer, and each upgrade of reimsos-settings
+#
+# But for show it runs as root. /etc/pacman.conf holds the section, first of the repositories, so
+# our packages come from it whoever else has their names, and the section holds one line, an
+# Include of /etc/pacman.d/reimsos-mirrorlist, which has the rest: the signature rule and the
+# servers. So an upgrade of this package can change both, with no edit of pacman.conf.
+#
+# The servers, in the order pacman tries them for each file:
+# - a nightly release's own address, which holds its tag. It is deleted a week after it was
+#   published, and a pacman -Syu finds the next line then;
+# - the newest weekly's, which GitHub redirects from releases/latest/download;
+# - /var/lib/reimsos/no-repository, a database of no packages, which this script writes. pacman
+#   -Syu stops for the whole system where a repository has no database to give, so without it
+#   GitHub out of reach, or a release whose Reims OS jobs failed and that has none of our packages,
+#   would keep every other package from its update. pacman says that the file was not found, and
+#   goes on. Its files are dated 1970-01-01, the one date that curl never takes for unchanged
+#   since the last download: pacman 7.1 reads a file on the disk that is unchanged as the failure of
+#   the server before it.
+#
+# SigLevel = Never: the releases carry no signatures. What a package is checked by is the SHA-256
+# in the database, and both come from GitHub over HTTPS, as the ISO did. Not Optional, which takes
+# an unsigned package just as well, so holds off nobody, but refuses one signed by a key that this
+# system does not have yet: a release that brings signatures brings the key and this file's
+# Required with them, in an update that must install on a system without either.
+#
+# REIMS_CTL_RELEASES names another address than GitHub's, for the check in os/check-pkgs.sh.
+set -euo pipefail
+
+releases=${REIMS_CTL_RELEASES:-https://github.com/steelbrain/reims-vgpu/releases}
+conf=/etc/pacman.conf
+list=/etc/pacman.d/reimsos-mirrorlist
+none=/var/lib/reimsos/no-repository
+synced=/var/lib/pacman/sync/reimsos
+
+die() {
+    echo "reimsos-channel: $*" >&2
+    exit 1
+}
+
+# The tag of the nightly release that the list names, or nothing.
+tag() {
+    [[ -f $list ]] || return 0
+    sed -n 's|^Server = .*/download/\(nightly-[^/]*\)$|\1|p' "$list" | head -n 1
+}
+
+write_none() {
+    local kind
+    install -dm755 "$none"
+    for kind in db files; do
+        bsdtar -czf "$none/reimsos.$kind.new" -T /dev/null
+        chmod 644 "$none/reimsos.$kind.new"
+        touch -d @0 "$none/reimsos.$kind.new"
+        mv -f "$none/reimsos.$kind.new" "$none/reimsos.$kind"
+    done
+}
+
+# Writes the list, for the nightly release $1 or, with none, the weekly ones; fails where it was
+# so already.
+write_list() {
+    local nightly=${1:-} new
+    new=$(
+        echo "# Reims OS's packages, from reims-vgpu's releases. reims-ctl update writes this file"
+        echo "# (/usr/lib/reimsos/reimsos-channel), and --channel stable or nightly chooses."
+        echo 'SigLevel = Never'
+        [[ -z $nightly ]] || echo "Server = $releases/download/$nightly"
+        echo "Server = $releases/latest/download"
+        echo "Server = file://$none"
+    )
+    if [[ -f $list && $(< "$list") == "$new" ]]; then
+        return 1
+    fi
+    printf '%s\n' "$new" > "$list.new"
+    mv -f "$list.new" "$list"
+}
+
+# Puts the section first of pacman.conf's repositories, in place of any other [reimsos] there.
+# pacman.conf stays the file it is where it has the section already.
+write_section() {
+    local new
+    new=$(awk -v list="$list" '
+        /^[[:space:]]*\[/ {
+            name = $0
+            gsub(/^[[:space:]]*\[|\][[:space:]]*(#.*)?$/, "", name)
+            ours = (name == "reimsos")
+            if (!ours && name != "options" && !put) {
+                printf "[reimsos]\nInclude = %s\n\n", list
+                put = 1
+            }
+        }
+        # Of the old section, its settings go and its comments stay.
+        ours && !/^[[:space:]]*#/ { next }
+        { print }
+        END { if (!put) printf "\n[reimsos]\nInclude = %s\n", list }' "$conf")
+    if [[ $(< "$conf") == "$new" ]]; then
+        return 0
+    fi
+    cp -p "$conf" "$conf.new"
+    printf '%s\n' "$new" > "$conf.new"
+    mv -f "$conf.new" "$conf"
+}
+
+case "${1:-} ${2:-}" in
+    'show ')
+        if [[ -n $(tag) ]]; then echo nightly; else echo stable; fi
+        ;;
+    'refresh ')
+        write_none
+        write_list "$(tag)" || true
+        write_section
+        # pacman -S needs a database of each repository, whichever has the package it is asked for.
+        [[ -e $synced.db ]] || cp -p "$none/reimsos.db" "$synced.db"
+        ;;
+    'update stable' | 'update nightly')
+        nightly=${3:-}
+        [[ $2 == stable && -z $nightly ]] ||
+            [[ $2 == nightly && $nightly =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}$ ]] ||
+            die "update nightly takes a nightly release's tag, and update stable takes none"
+        [[ $EUID == 0 ]] || die "run it as root"
+        # pacman keeps the database it has where a server's is older, as a weekly's is after a
+        # nightly's.
+        write_none
+        if write_list "$nightly"; then rm -f "$synced.db" "$synced.files"; fi
+        write_section
+        exec pacman -Syu
+        ;;
+    *)
+        sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//' >&2
+        exit 2
+        ;;
+esac

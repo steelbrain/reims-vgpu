@@ -10,6 +10,10 @@
 # - reimsos-migrate.service, which runs them at the start after an update, before any login,
 #   enabled by its link in /usr/lib/systemd/system/multi-user.target.wants, and the pacman hook
 #   that queues them;
+# - /usr/lib/reimsos/reimsos-channel, which has pacman take Reims OS's packages from reims-vgpu's
+#   releases, the weekly or the nightly ones: [reimsos] in /etc/pacman.conf, its servers in
+#   /etc/pacman.d/reimsos-mirrorlist, and the last of those servers, a repository of no packages
+#   in /var/lib/reimsos/no-repository, which it writes and no package owns;
 # - /usr/lib/reimsos/version, Reims OS's version, which reimsos-version prints;
 # - the system's name: /usr/lib/reimsos/os-release, Reims OS's os-release with that version, and
 #   the pacman hook that copies it to /etc/os-release and names Reims OS in /etc/lsb-release and
@@ -70,6 +74,8 @@ package() {
     ln -s ../reimsos-migrate.service "$lib/systemd/system/multi-user.target.wants/"
     install -Dm644 "$here/reimsos-migrate.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-migrate.hook"
     install -dm755 "$pkgdir/var/lib/reimsos"
+
+    install -Dm755 "$here/reimsos-channel" "$lib/reimsos/reimsos-channel"
 
     printf '%s\n' "$REIMSOS_VERSION" > "$lib/reimsos/version"
     chmod 644 "$lib/reimsos/version"
