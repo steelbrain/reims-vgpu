@@ -9,7 +9,8 @@
 //! (`fit_offered`).
 //!
 //! **Windowed**: decorated and resizable, centred on its screen where the window system lets it
-//! be placed (X11, Windows), its content shrunk to fit the screen's usable area less
+//! be placed (X11, Windows), 24 points right and down of another of ours that is there already
+//! ([`Units::cascaded`]), its content shrunk to fit the screen's usable area less
 //! [`TITLE_ROOM`] for the title bar and a panel, which Wayland does not tell a client. Its size
 //! and its smallest are asked for in SDL's sizes (`crate::sdl::units`): points on Wayland, and on
 //! X11 and Windows pixels, the desktop's content scale of them to the point.
@@ -97,13 +98,28 @@ use crate::told;
 /// the task bar but not a window's title bar.
 pub(crate) const TITLE_ROOM: f64 = 48.0;
 
-/// Where an open window is, for placing others: nothing here, where each window is centred on its
-/// screen or placed by the window system.
-pub(crate) type Frame = std::convert::Infallible;
+/// Where an open window's content starts, in SDL's sizes, for placing others.
+pub(crate) type Frame = (i32, i32);
 
-/// Where `shell`'s window is: nothing here.
-pub(crate) fn frame_of(_shell: &Shell) -> Option<Frame> {
-    None
+/// Where `shell`'s titled window is; `None` for one that fills its screen, and on Wayland, whose
+/// compositor places the windows and says where none is.
+pub(crate) fn frame_of(shell: &Shell) -> Option<Frame> {
+    #[cfg(target_os = "linux")]
+    if !shell.os.x11 {
+        return None;
+    }
+    if shell.fills {
+        return None;
+    }
+    position(shell.sdl)
+}
+
+/// Where the content of SDL's window `sdl` starts, or, of one not shown yet, where it was last
+/// placed; `None` where SDL does not answer.
+fn position(sdl: *mut SDL_Window) -> Option<Frame> {
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: the window is SDL's, on this thread.
+    unsafe { SDL_GetWindowPosition(sdl, &raw mut x, &raw mut y) }.then_some((x, y))
 }
 
 /// What this side keeps of a window.
@@ -289,9 +305,10 @@ fn windowed_size(display: SDL_DisplayID, mode: (u16, u16), shape: Option<Shape>)
 }
 
 /// Makes and shows `window`'s SDL window (the module doc), and hands its render thread SDL's
-/// window.
-pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> Option<Opened> {
-    open_for(window, borderless, SDL_WINDOW_VULKAN)
+/// window. A titled one opens apart from the windows open where `taken` says
+/// ([`Units::cascaded`]).
+pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> Option<Opened> {
+    open_for(window, borderless, taken, SDL_WINDOW_VULKAN)
 }
 
 /// [`open`], the window made for what `surface` says its surface is: Vulkan's, or in a test that
@@ -299,6 +316,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
 pub(super) fn open_for(
     window: &Arc<Window>,
     borderless: bool,
+    taken: &[Frame],
     surface: SDL_WindowFlags,
 ) -> Option<Opened> {
     // SAFETY: SDL's video runs on this thread.
@@ -346,6 +364,14 @@ pub(super) fn open_for(
     unsafe {
         SDL_SetWindowMinimumSize(sdl, min.0, min.1);
         SDL_SetWindowPosition(sdl, centered, centered);
+    }
+    let at = position(sdl).filter(|_| !borderless);
+    let apart = at.map(|at| units.cascaded(at, taken));
+    // SAFETY: as above.
+    unsafe {
+        if let Some((x, y)) = apart.filter(|_| apart != at) {
+            SDL_SetWindowPosition(sdl, x, y);
+        }
         if borderless {
             SDL_SetWindowFullscreen(sdl, true);
         }
@@ -531,13 +557,10 @@ fn set_icon(sdl: *mut SDL_Window) {
 /// neither.
 #[cfg(windows)]
 fn place(sdl: *mut SDL_Window) -> Option<((i32, i32), (i32, i32))> {
-    let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+    let (mut w, mut h) = (0, 0);
     // SAFETY: the window is SDL's, on this thread.
-    let known = unsafe {
-        SDL_GetWindowPosition(sdl, &raw mut x, &raw mut y)
-            && SDL_GetWindowSize(sdl, &raw mut w, &raw mut h)
-    };
-    known.then_some(((x, y), (w, h)))
+    let known = unsafe { SDL_GetWindowSize(sdl, &raw mut w, &raw mut h) };
+    Some((position(sdl)?, known.then_some((w, h))?))
 }
 
 /// The window moved. Where its content's size is still the one last known, the whole window

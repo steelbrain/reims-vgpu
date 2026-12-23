@@ -1345,7 +1345,7 @@ mod tests {
             let sdl_id = on_ui(move || {
                 // Made with no Vulkan surface: nothing is drawn.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 // SAFETY: the window SDL just made, on this thread.
                 let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
                 shell::keep(&opening, false, opened);
@@ -1426,7 +1426,7 @@ mod tests {
             let sdl_id = on_ui(move || {
                 // Made with no Vulkan surface: nothing is drawn.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 // SAFETY: the window SDL just made, on this thread.
                 let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
                 shell::keep(&opening, false, opened);
@@ -1649,7 +1649,7 @@ mod tests {
                 assert_eq!(opening.screen(), None);
                 // Made with no Vulkan surface: nothing is drawn.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 shell::keep(&opening, false, opened);
                 let on = opening.screen().expect("the screen it opens on");
                 assert_eq!(on.refresh_hz, 144.0);
@@ -1687,7 +1687,7 @@ mod tests {
             on_ui(move || {
                 // Made with no Vulkan surface: nothing is drawn.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 // Kept as a window that fills its screen.
                 shell::keep(&opening, true, opened);
                 let id = opening.id();
@@ -1753,7 +1753,7 @@ mod tests {
             let sdl_id = on_ui(move || {
                 // Made with no Vulkan surface: nothing is drawn.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 // SAFETY: the window SDL just made, on this thread.
                 let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
                 shell::keep(&opening, false, opened);
@@ -1884,7 +1884,7 @@ mod tests {
             on_ui(move || {
                 // Made with no Vulkan surface: the presenter draws nothing.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 shell::keep(&opening, false, opened);
             });
             super::super::render::start(Arc::clone(&window));
@@ -2041,7 +2041,7 @@ mod tests {
             let sdl_id = on_ui(move || {
                 // Made with no Vulkan surface: nothing is drawn.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 // SAFETY: the window SDL just made, on this thread.
                 let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
                 shell::keep(&opening, false, opened);

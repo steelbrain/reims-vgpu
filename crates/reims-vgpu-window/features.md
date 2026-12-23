@@ -971,6 +971,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   why and the window opens without it.
   `test: icon::the_icon_decodes_at_its_size`, `manual` (the task bar on a
   boot: KWin on Wayland and through XWayland, and a Windows host)
+- On X11 and a Windows host a titled window that would open exactly over
+  another of the VM's opens 24 points right and down of it, as on macOS, but
+  keeps its size: one as large as the screen can pass its edge by that much.
+  `test: sdl::units::windows_on_one_screen_open_apart`, `manual` (two displays
+  on one screen, on X11 and on a Windows host)
 - Wayland lets no client place a windowed window: the compositor does.
   Borderless windows fill the screen named, over its panels. At a
   fractional scale a borderless window is the compositor's points for the

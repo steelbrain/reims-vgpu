@@ -62,7 +62,7 @@ use super::alert;
 use super::main_thread::{MainOnly, responds, shared_app};
 use super::view::{DisplayView, key_view};
 use crate::close::{self, Answer, Step};
-use crate::geometry::{self, Insets, Shape};
+use crate::geometry::{self, CASCADE, Insets, Shape};
 use crate::handle::Window;
 use crate::screens;
 
@@ -439,9 +439,6 @@ fn windowed_style() -> NSWindowStyleMask {
 pub(crate) fn borderless_style() -> NSWindowStyleMask {
     NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView
 }
-
-/// How far a window that would open exactly over another moves, right and down, in points.
-const CASCADE: f64 = 24.0;
 
 /// How a windowed window is sized for a guest mode on a screen.
 #[derive(Clone, Copy, Debug, PartialEq)]

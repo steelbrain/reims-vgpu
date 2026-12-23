@@ -84,6 +84,20 @@ impl Units {
         (f64::from(size) * self.pixels + 1e-6).round() as i64
     }
 
+    /// Where a window centred at `at` opens beside those `taken`, each where its content starts:
+    /// there, or moved right and down by [`geometry::CASCADE`] points for each it would lie over,
+    /// so that two windows on one screen do not show as one. One less than half a step off, as a
+    /// window manager may have placed it, counts as there.
+    pub(crate) fn cascaded(self, at: (i32, i32), taken: &[(i32, i32)]) -> (i32, i32) {
+        let step = self.whole(geometry::CASCADE).max(1);
+        let near = |a: i32, b: i32| (i64::from(a) - i64::from(b)).abs() * 2 < i64::from(step);
+        let (mut x, mut y) = at;
+        while taken.iter().any(|t| near(t.0, x) && near(t.1, y)) {
+            (x, y) = (x + step, y + step);
+        }
+        (x, y)
+    }
+
     /// The largest of SDL's sizes up to `size`, and not below `min`, whose pixels are a multiple
     /// of `step`: at a fractional scale few sizes in points come to such a number of pixels (at
     /// 2.1, 971 points are 2039 pixels, and the ten sizes from 965 to 974 points all come out
@@ -376,6 +390,24 @@ mod tests {
         assert_eq!(
             offered_size((2575, 1401), Units::new(1.0, 1.5)),
             (2560, 1400)
+        );
+    }
+
+    /// A second window centred on one screen opens below and right of the first, not over it, and a
+    /// third past both, in points at any scale; a window elsewhere moves none
+    #[test]
+    fn windows_on_one_screen_open_apart() {
+        let units = Units::new(1.0, 1.0);
+        let first = (100, 50);
+        assert_eq!(units.cascaded(first, &[]), first);
+        assert_eq!(units.cascaded(first, &[first]), (124, 74));
+        assert_eq!(units.cascaded(first, &[(124, 74), first]), (148, 98));
+        // Placed a few pixels off by the window manager.
+        assert_eq!(units.cascaded(first, &[(103, 41)]), (124, 74));
+        assert_eq!(units.cascaded(first, &[(100, 300), (400, 50)]), first);
+        assert_eq!(
+            Units::new(1.0, 2.0).cascaded(first, &[first]),
+            (148, 98)
         );
     }
 

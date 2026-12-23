@@ -87,7 +87,7 @@ pub(crate) struct Shell {
     sdl_id: u32,
     /// Whether it fills its screen: opened borderless, or on Linux and Windows full screen, as SDL
     /// last said ([`os::full_screen_changed`]).
-    fills: bool,
+    pub(crate) fills: bool,
     /// The layout, once laid out.
     pub(crate) layout: Layout,
     /// The window's pixels per point.

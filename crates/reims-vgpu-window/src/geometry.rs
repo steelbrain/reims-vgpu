@@ -61,6 +61,9 @@ pub struct Insets {
     pub right: f64,
 }
 
+/// How far a window that would open exactly over another of ours moves, right and down, in points.
+pub(crate) const CASCADE: f64 = 24.0;
+
 /// Where a view's drawable and image are, for one size, scale and guest mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Layout {
