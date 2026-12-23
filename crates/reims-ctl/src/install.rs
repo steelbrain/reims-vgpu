@@ -952,6 +952,34 @@ mod tests {
         }
     }
 
+    /// The installer builds QEMU in an empty directory where the QEMU built there before no longer
+    /// runs, and keeps the directory of one that runs, and one with no QEMU in it.
+    #[cfg(unix)]
+    #[test]
+    fn the_installer_drops_a_build_whose_qemu_no_longer_runs() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let script = Path::new(&dir).join("../../scripts/install-ctl.sh");
+        let text = std::fs::read_to_string(&script).unwrap();
+        assert!(text.contains("\n  drop_dead_build \"$BUILD\"\n"));
+        let function = script_function(&text, "drop_dead_build");
+        let env = crate::testenv::Env::new("dead-build");
+        let build = env.root.join("qemu-build");
+        let kept = || {
+            let run = format!("set -euo pipefail\n{function}drop_dead_build \"$1\"");
+            let out = bash().args(["-c", &run, "drop"]).arg(&build).status();
+            assert!(out.unwrap().success());
+            build.is_dir()
+        };
+        std::fs::create_dir_all(&build).unwrap();
+        assert!(kept());
+        let qemu = build.join("qemu-system-x86_64");
+        crate::testenv::program(&qemu, "#!/bin/sh\n[ \"$1\" = --version ]\n");
+        assert!(kept());
+        crate::testenv::program(&qemu, "#!/bin/sh\nexit 127\n");
+        assert!(!kept());
+    }
+
     /// The installer's prune keeps a build older than the newest three while a QEMU runs from
     /// it, started as reims-ctl starts it, through `qemu/current`, which a newer build then
     /// took; and removes the old builds nothing runs. The test runs on Linux alone, whose /proc

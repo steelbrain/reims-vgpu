@@ -934,6 +934,16 @@ mac_vulkan_links() {
   fi
 }
 
+# drop_dead_build DIR: removes DIR, where QEMU builds, if a QEMU built in it no longer runs: a
+# system update took a library it loads. ninja would keep that QEMU, where the package's new
+# library is older than the build.
+drop_dead_build() {
+  local bin
+  for bin in "$1"/qemu-system-*; do
+    [[ ! -f $bin || ! -x $bin ]] || "$bin" --version >/dev/null 2>&1 || rm -rf "$1"
+  done
+}
+
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 DIST="$TARGET/dist-vulkan"
@@ -968,11 +978,7 @@ if [[ $SKIP_QEMU == 0 ]]; then
   # stopped on the missing header (docs/lessons.md).
   QEMU_SOURCE=$(git -C "$ROOT/vendor/qemu" rev-parse HEAD) || die "could not read vendor/qemu's commit"
   [[ "$(cat "$BUILD/qemu-source" 2>/dev/null)" == "$QEMU_SOURCE" ]] || rm -rf "$BUILD"
-  # A QEMU built here that no longer runs lost a library to a system update. ninja would keep it,
-  # where the package's new library is older than the build, so it builds in an empty directory too.
-  for bin in "${QEMU_BINARIES[@]}"; do
-    [[ ! -x $BUILD/$bin ]] || "$BUILD/$bin" --version >/dev/null 2>&1 || rm -rf "$BUILD"
-  done
+  drop_dead_build "$BUILD"
   mkdir -p "$BUILD"
   # No docs and no test suite: users run QEMU, not its tests. No containers
   # either, which QEMU uses only to cross-build its TCG tests and, through
