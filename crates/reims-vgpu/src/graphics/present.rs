@@ -433,7 +433,8 @@ impl<P: Platform> PresentQueue<P> {
     /// device's reset ended counts for nothing: the rebooted guest's queue may take the same id,
     /// its seqnos from the start. The poster is looked at with the state held, which the reset
     /// takes once the queue has ended ([`Self::reset`]), so no buffer of the queue counts after
-    /// the reset.
+    /// the reset. Nor does one of a queue already gone ([`Self::queue_gone`],
+    /// [`Self::context_gone`]), which no present waits for: its mark would stay until the reset.
     pub(crate) fn finished(&self, queue: u64, seqno: u64, poster: &CompletionPoster) {
         self.finished_ran(queue, seqno, poster, None);
     }
@@ -448,7 +449,7 @@ impl<P: Platform> PresentQueue<P> {
         ran: Option<Ran>,
     ) {
         let mut state = self.state.lock();
-        if poster.stale() {
+        if poster.stale() || !state.queues.contains_key(&queue) {
             return;
         }
         let done = state.finished.entry(queue).or_insert(0);
@@ -490,7 +491,7 @@ impl<P: Platform> PresentQueue<P> {
     /// present waiting for one of them still waits ([`Self::finished`] for the rest).
     pub(crate) fn failed_at_once(&self, queue: u64, seqno: u64, poster: &CompletionPoster) {
         let mut state = self.state.lock();
-        if poster.stale() {
+        if poster.stale() || !state.queues.contains_key(&queue) {
             return;
         }
         if state
@@ -570,14 +571,14 @@ impl<P: Platform> PresentQueue<P> {
     }
 
     /// Queue `queue` is gone: no present waits for it from now on. A buffer of it begun before may
-    /// still finish ([`Self::finished`]), and its mark then stays until the queue's context closes
-    /// or the device resets.
+    /// still finish, and counts for nothing ([`Self::finished`]).
     pub(crate) fn queue_gone(&self, queue: u64) {
         self.state.lock().queues.remove(&queue);
         self.forget(|q| q == queue);
     }
 
-    /// Context `context` closed: none of its queues' command buffers finish.
+    /// Context `context` closed: no present waits for its queues from now on, whose buffers count
+    /// for nothing as they finish ([`Self::finished`]).
     pub(crate) fn context_gone(&self, context: u32) {
         let gone = |q: u64| q >> RGFX_CONTEXT_OBJ_ID_SHIFT == u64::from(context);
         self.state.lock().queues.retain(|&q, _| !gone(q));
@@ -691,6 +692,13 @@ impl<P: Platform> PresentQueue<P> {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.state.lock().waiting.iter().map(VecDeque::len).sum()
+    }
+
+    /// The queues whose buffers' progress is kept (for the tests).
+    #[cfg(test)]
+    pub(crate) fn marked(&self) -> usize {
+        let state = self.state.lock();
+        state.finished.len() + state.apart.len()
     }
 }
 

@@ -12213,6 +12213,31 @@ fn a_present_does_not_wait_for_a_finished_writer_whose_queue_went() {
     assert_eq!(shown_width(&device), Some(64));
 }
 
+/// A command buffer that finishes, or whose failure is posted, once its queue is gone, by its
+/// destroy or its context's close, leaves nothing behind it: no present waits for the queue, and
+/// its mark would stay until the device's reset.
+#[test]
+fn a_buffer_that_finishes_after_its_queue_went_leaves_no_mark() {
+    let gone: [fn(&PresentQueue<FakePlatform>); 2] = [
+        |presents| presents.queue_gone(obj(1, 1)),
+        |presents| presents.context_gone(1),
+    ];
+    for gone in gone {
+        let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+        let (_guest, _ring) = surface_and_queue(&device);
+        let (queue, presents) = (obj(1, 1), &device.control.presents);
+        let poster = presents.queue_poster(queue).expect("the queue's poster");
+        presents.finished(queue, 4, &poster);
+        presents.failed_at_once(queue, 6, &poster);
+        assert_eq!(presents.marked(), 2, "while the host holds the queue");
+        gone(presents);
+        assert_eq!(presents.marked(), 0, "gone with the queue");
+        presents.finished(queue, 5, &poster);
+        presents.failed_at_once(queue, 7, &poster);
+        assert_eq!(presents.marked(), 0, "none for a queue gone");
+    }
+}
+
 /// A present that has read a writer's ring loses the writer on its context's close too.
 #[test]
 fn a_present_loses_a_writer_as_its_context_closes() {
