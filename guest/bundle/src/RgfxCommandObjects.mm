@@ -1795,6 +1795,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // At a draw: each stage's bound textures over IOSurfaces its function writes, as written. Direct:
 // a draw calls it with no message.
 - (void)rgfxNoteDrawWrites __attribute__((objc_direct));
+// At an execute of an indirect command buffer: what its commands may write
+// (RgfxSurfaceBindings::noteIndirectWrites).
+- (void)rgfxNoteIndirectWrites __attribute__((objc_direct));
 // The command buffer that made it (commandBuffer).
 - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
@@ -4384,6 +4387,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	_meshSurfaces.noteWrites(_enc, _air.mesh);
 }
 
+- (void)rgfxNoteIndirectWrites
+{
+	_vertexSurfaces.noteIndirectWrites(_enc);
+	_fragmentSurfaces.noteIndirectWrites(_enc);
+	_objectSurfaces.noteIndirectWrites(_enc);
+	_meshSurfaces.noteIndirectWrites(_enc);
+}
+
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads
 {
 	_uploads = std::move(uploads);
@@ -5208,6 +5219,7 @@ RGFX_LOG_UNRECOGNIZED
                       withRange:(NSRange)executionRange
 {
 	executionRange = RgfxIcbClamp(indirectCommandBuffer, executionRange);
+	[self rgfxNoteIndirectWrites];
 	_enc->renderExecuteCommandsInBuffer(rgfxNamed(_enc, indirectCommandBuffer), executionRange.location,
 	                                    executionRange.length);
 }
@@ -5215,6 +5227,7 @@ RGFX_LOG_UNRECOGNIZED
                  indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer
            indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
+	[self rgfxNoteIndirectWrites];
 	_enc->renderExecuteCommandsIndirect(rgfxNamed(_enc, indirectCommandbuffer), rgfxReads(_enc, indirectRangeBuffer),
 	                                    indirectBufferOffset);
 }
@@ -6372,6 +6385,7 @@ RGFX_LOG_UNRECOGNIZED
                       withRange:(NSRange)executionRange
 {
 	executionRange = RgfxIcbClamp(indirectCommandBuffer, executionRange);
+	_surfaces.noteIndirectWrites(_enc);
 	_enc->computeExecuteCommandsInBuffer(rgfxNamed(_enc, indirectCommandBuffer), executionRange.location,
 	                                     executionRange.length);
 }
@@ -6379,6 +6393,7 @@ RGFX_LOG_UNRECOGNIZED
                  indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer
            indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
+	_surfaces.noteIndirectWrites(_enc);
 	_enc->computeExecuteCommandsIndirect(rgfxNamed(_enc, indirectCommandbuffer), rgfxReads(_enc, indirectRangeBuffer),
 	                                     indirectBufferOffset);
 }

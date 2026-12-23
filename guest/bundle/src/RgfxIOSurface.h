@@ -404,6 +404,13 @@ public:
 		if (m_changed || fn != m_lastFn)
 			noteChangedWrites(enc, fn);
 	}
+	/// At an execute of an indirect command buffer, whose commands' functions the encoder does not
+	/// know: records on `enc` as written, once each while it stays resident, each resident
+	/// texture whose usage has ShaderWrite or is MTLTextureUsageUnknown, and each resident
+	/// buffer over app memory, and that a texture may be written through an argument buffer
+	/// (RgfxEncoder::noteIndirectTextureWrites). A bound texture is not: an indirect command
+	/// uses no texture the encoder binds.
+	void noteIndirectWrites(RgfxEncoder *_Nullable enc);
 	/// The encoder's pipeline changed: the next draw looks at every binding again, the
 	/// function's arguments being another's.
 	void pipelineChanged() { m_changed = true; }
@@ -418,6 +425,7 @@ public:
 private:
 	void rebind(NSUInteger index, __unsafe_unretained id _Nullable texture, bool overSurface);
 	void noteChangedWrites(RgfxEncoder *_Nullable enc, const RgfxAirFunction *_Nullable fn);
+	void noteResident(RgfxEncoder *_Nullable enc, size_t i);
 
 	struct Bound {
 		NSUInteger index;

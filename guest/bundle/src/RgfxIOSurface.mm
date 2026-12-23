@@ -2292,6 +2292,37 @@ void RgfxSurfaceBindings::resident(__unsafe_unretained id resource)
 	m_changed = true;
 }
 
+/// Whether the usage `texture` was made with lets a shader write it: ShaderWrite, or Unknown,
+/// which allows every use.
+static bool rgfxUsageMayWrite(id texture)
+{
+	const MTLTextureUsage usage = [(id<MTLTexture>)texture usage];
+	return usage == MTLTextureUsageUnknown || (usage & MTLTextureUsageShaderWrite) != 0;
+}
+
+/// Records on `enc` as written the resident resource at `i`.
+void RgfxSurfaceBindings::noteResident(RgfxEncoder *enc, size_t i)
+{
+	Resident &r = m_resident[i];
+	rgfxIOSurfaceNoteWrite(enc, r.resource);
+	if (enc != nullptr && RgfxMemoryShadow::anyLive()) {
+		if (std::shared_ptr<RgfxMemoryShadow> shadow = rgfxShadowOf(r.resource))
+			enc->noteShadowUse(shadow, true);
+	}
+	r.noted = true;
+}
+
+void RgfxSurfaceBindings::noteIndirectWrites(RgfxEncoder *enc)
+{
+	if (enc != nullptr)
+		enc->noteIndirectTextureWrites();
+	for (size_t i = 0; i < m_resident.size(); i++) {
+		const Resident &r = m_resident[i];
+		if (!r.noted && (!r.texture || rgfxUsageMayWrite(r.resource)))
+			noteResident(enc, i);
+	}
+}
+
 void RgfxSurfaceBindings::noteChangedWrites(RgfxEncoder *enc, const RgfxAirFunction *fn)
 {
 	m_changed = false;
@@ -2313,10 +2344,8 @@ void RgfxSurfaceBindings::noteChangedWrites(RgfxEncoder *enc, const RgfxAirFunct
 			continue;
 		}
 		bool writes = fn != nullptr && rgfxAirWritesTexture(*fn, static_cast<uint32_t>(b.index));
-		if (!writes && (fn == nullptr || anywhere)) {
-			const MTLTextureUsage usage = [(id<MTLTexture>)b.texture usage];
-			writes = usage == MTLTextureUsageUnknown || (usage & MTLTextureUsageShaderWrite) != 0;
-		}
+		if (!writes && (fn == nullptr || anywhere))
+			writes = rgfxUsageMayWrite(b.texture);
 		if (writes) {
 			rgfxIOSurfaceNoteWrite(enc, b.texture);
 			b.noted = true;
@@ -2333,15 +2362,10 @@ void RgfxSurfaceBindings::noteChangedWrites(RgfxEncoder *enc, const RgfxAirFunct
 			}
 		}
 	}
-	for (Resident &r : m_resident) {
-		if (r.noted || !(r.texture ? textures : buffers))
-			continue;
-		rgfxIOSurfaceNoteWrite(enc, r.resource);
-		if (enc != nullptr && RgfxMemoryShadow::anyLive()) {
-			if (std::shared_ptr<RgfxMemoryShadow> shadow = rgfxShadowOf(r.resource))
-				enc->noteShadowUse(shadow, true);
-		}
-		r.noted = true;
+	for (size_t i = 0; i < m_resident.size(); i++) {
+		const Resident &r = m_resident[i];
+		if (!r.noted && (r.texture ? textures : buffers))
+			noteResident(enc, i);
 	}
 }
 

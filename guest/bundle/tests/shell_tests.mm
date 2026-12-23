@@ -24414,6 +24414,47 @@ void test_iosurface_writes_by_function()
 			[re endEncoding];
 			CHECK(named(cb) == want);
 		}
+
+		// An indirect command buffer's functions, which the encoder does not know, reach a
+		// texture through an argument buffer alone. One used to read whose usage has ShaderWrite
+		// is named at an execute, one whose usage has not is not, and neither is one only bound,
+		// which no indirect command uses.
+		id<MTLIndirectCommandBuffer> icb = handle(901);
+		id<MTLBuffer> range = handle(902);
+		for (const bool indirect : {false, true}) {
+			for (const auto &[used, bound, want] :
+			     {std::tuple<id<MTLTexture>, id<MTLTexture>, int>{t, nil, 1},
+			      {readOnly, nil, 0},
+			      {nil, t, 0}}) {
+				cb = [queue commandBuffer];
+				ce = [cb computeCommandEncoder];
+				[ce setComputePipelineState:samples];
+				if (used != nil)
+					[ce useResource:used usage:MTLResourceUsageRead];
+				[ce setTexture:bound atIndex:0];
+				if (indirect)
+					[ce executeCommandsInBuffer:icb indirectBuffer:range indirectBufferOffset:0];
+				else
+					[ce executeCommandsInBuffer:icb withRange:NSMakeRange(0, 1)];
+				[ce endEncoding];
+				CHECK(named(cb) == want);
+
+				cb = [queue commandBuffer];
+				re = [cb renderCommandEncoderWithDescriptor:rp];
+				[re setRenderPipelineState:sampling];
+				if (used != nil)
+					[re useResource:used
+					          usage:MTLResourceUsageRead
+					         stages:MTLRenderStageFragment];
+				[re setFragmentTexture:bound atIndex:0];
+				if (indirect)
+					[re executeCommandsInBuffer:icb indirectBuffer:range indirectBufferOffset:0];
+				else
+					[re executeCommandsInBuffer:icb withRange:NSMakeRange(0, 1)];
+				[re endEncoding];
+				CHECK(named(cb) == want);
+			}
+		}
 	}
 	drainRing(control);
 	CFRelease(surface);
@@ -26128,6 +26169,13 @@ void test_iosurface_cached()
 		[set commit];
 		CHECK(is(throughSet(), block, 18, 0));
 		CHECK(is(dispatchesThroughSet(), block, 18, RGFX_SURFACE_USE_WRITES));
+		// An indirect command buffer's kernel reaches it the same way.
+		cb = [queue commandBuffer];
+		[cb useResidencySet:set];
+		ce = [cb computeCommandEncoder];
+		[ce executeCommandsInBuffer:handle(901) withRange:NSMakeRange(0, 1)];
+		[ce endEncoding];
+		CHECK(is(uses(cb), block, 18, RGFX_SURFACE_USE_WRITES));
 		// One a shader may not write is read only, the dispatch's all the same.
 		[set removeAllocation:w];
 		[set addAllocation:view];
