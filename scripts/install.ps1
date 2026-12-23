@@ -292,7 +292,9 @@ $env:CHERE_INVOKING = "1"
 Step "bring MSYS2's packages up to date: pacman -Syuu, twice" {
     foreach ($i in 1, 2) { & $bash -lc "pacman -Syuu --noconfirm" }
 }
-$unix = if ($DryRun) { $Checkout } else { (& $bash -lc "cygpath -u '$Checkout'").Trim() }
+# As bash reads it between single quotes: a user's folder may hold an apostrophe, as O'Brien's does.
+$unix = if ($DryRun) { $Checkout } else { (& $bash -lc "cygpath -u '$($Checkout.Replace("'", "'\''"))'").Trim() }
+$unix = $unix.Replace("'", "'\''")
 $flags = if ($Yes) { " --yes" } else { "" }
 if ($update) { $flags += " --update" }
 Step "run scripts/install-ctl.sh$flags in MSYS2's CLANG64 shell, in $Checkout" {
