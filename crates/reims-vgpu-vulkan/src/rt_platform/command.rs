@@ -140,6 +140,14 @@
 //!   buffers in flight says which part it is, by its number among the parts
 //!   committed, and how many there are, or have been so far while the last is to come
 //!   (`super::fault::CbParts`): a `split` or `commit_part` commits a part that is not the last.
+//! - **A pass cut** (`split_pass`): the open render pass ends in the part so far, every attachment
+//!   stored, and goes on in the next part, which loads them (rt's
+//!   `RenderCommandEncoder::continue_in`, which carries every binding, inline byte, state,
+//!   declaration and fence of the encoder). The encoder's mark of itself open, the pipeline state
+//!   it keeps, its attachments' uses and its names go on in the next part
+//!   (`super::render`'s `RtRenderEncoder::continue_in`). A tiled texture's bytes are taken once, at
+//!   the earlier part's commit. The pass stays whole where rt keeps it so, where it has more than
+//!   one sample (so where it resolves), where the part uses a copy of host pages, and under the recorder.
 //! - **Its tag**: each commit gives rt's command buffer the guest's command buffer's object id
 //!   as its tag, by which rt's record of its queue's last command buffers names it
 //!   (`super::fault`'s docs, "rt's record of the last command buffers"); one of the host's own
@@ -175,8 +183,8 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::collections::hasher::KeyBuild;
 use crate::core::platform::command::{
-    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, ScheduledHandler, WorkNames,
-    run_completed,
+    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, PassWhole, ScheduledHandler,
+    WorkNames, run_completed,
 };
 use crate::core::platform::event::EventRef;
 use crate::core::platform::os::Clock as _;
@@ -1038,10 +1046,10 @@ impl RtCommandBuffer {
         }
     }
 
-    /// Why it may not be cut into parts now, as rt refuses a commit: an encoder is open, or it
-    /// was committed.
-    fn uncuttable(&self) -> Option<rt::Refusal> {
-        if self.open.load(Ordering::SeqCst) != 0 {
+    /// Why it may not be cut into parts now, as rt refuses a commit: an encoder is open but
+    /// `may_open` of them, 1 for the one whose pass is cut, or it was committed.
+    fn uncuttable(&self, may_open: usize) -> Option<rt::Refusal> {
+        if self.open.load(Ordering::SeqCst) != may_open {
             return Some(rt::Refusal::EncoderOpen);
         }
         (self.held.lock().committed).then_some(rt::Refusal::Committed)
@@ -1209,6 +1217,11 @@ pub struct OpenMark {
 }
 
 impl OpenMark {
+    /// Whether it marks an encoder not yet ended of the command buffer whose count is `open`.
+    pub(super) fn is_of(&self, open: &Arc<AtomicUsize>) -> bool {
+        Arc::ptr_eq(&self.open, open) && !self.ended.load(Ordering::SeqCst)
+    }
+
     /// One more open encoder of `open`.
     fn new(open: &Arc<AtomicUsize>) -> OpenMark {
         open.fetch_add(1, Ordering::SeqCst);
@@ -1893,7 +1906,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         let recorded_call = crate::recorder::rec_call!("m2v.split", self);
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-                if self.uncuttable().is_some() {
+                if self.uncuttable(0).is_some() {
                     return Ok(None);
                 }
                 let Some(next) = self.next_part() else {
@@ -1908,6 +1921,43 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         recorded_answer
     }
 
+    /// Whole under the recorder, whose player knows no cut of a pass; else as the command buffer
+    /// and the pass ([`RtRenderEncoder::kept_whole`]) say (the module's docs, "A pass cut").
+    fn pass_kept_whole(
+        &self,
+        encoder: &<RtPlatform as Platform>::RenderEncoder,
+    ) -> Option<PassWhole> {
+        if crate::recorder::on() {
+            return Some(PassWhole::Unbuilt);
+        }
+        if self.uncuttable(1).is_some() {
+            return Some(PassWhole::CommandBuffer);
+        }
+        encoder.kept_whole(&self.open)
+    }
+
+    /// The pass so far ended in this one, which is committed as a part, `encoder` going on with
+    /// it in the part answered (the module's docs, "A pass cut"); `None` where it is kept whole,
+    /// or where rt refuses the next part or the cut, counted.
+    fn split_pass(
+        &self,
+        on: OnFault,
+        encoder: &<RtPlatform as Platform>::RenderEncoder,
+    ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        if self.pass_kept_whole(encoder).is_some() {
+            return Ok(None);
+        }
+        let Some(next) = self.next_part() else {
+            return Ok(None);
+        };
+        if !encoder.continue_in(&next.rt, next.opened(), next.kept.clone()) {
+            return Ok(None);
+        }
+        self.cut.store(true, Ordering::Relaxed);
+        self.commit(on)?;
+        Ok(Some(next))
+    }
+
     /// A part made now and not committed, where it may be cut (the module's docs); `None`
     /// otherwise, or where rt refuses it, counted.
     fn part(&self, on: OnFault) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
@@ -1915,7 +1965,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 let _ = on;
-                if self.uncuttable().is_some() {
+                if self.uncuttable(0).is_some() {
                     return Ok(None);
                 }
                 Ok(self.next_part())
@@ -1931,7 +1981,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         let sel = "m2v.commitPart";
         let mut recorded_call = crate::recorder::rec_call!(sel, self);
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
-            if let Some(refusal) = self.uncuttable() {
+            if let Some(refusal) = self.uncuttable(0) {
                 return Err(rt_raise(sel, &rt::Error::Refused(refusal)));
             }
             self.cut.store(true, Ordering::Relaxed);
@@ -3115,6 +3165,8 @@ mod tests {
         assert!(matches!(first.part(on), Ok(None)));
         assert!(matches!(first.split(on), Ok(None)));
         assert!(first.commit_part(on).is_err());
+        // The one encoder a cut of its pass may leave open.
+        assert!(first.uncuttable(1).is_none());
         assert_eq!(
             encoder.encode(on, BlitCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
@@ -3127,6 +3179,7 @@ mod tests {
         );
         assert_eq!(first.commit_part(on), Ok(()));
         assert!(first.commit_part(on).is_err());
+        assert!(first.uncuttable(1).is_some());
         let third = second
             .split(on)
             .expect("never a raise")

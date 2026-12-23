@@ -147,6 +147,8 @@
 //! z or w) is named as a draw.
 
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use metal2vulkan::metal::{
     CullMode, DepthClipMode, IndexType, PrimitiveType, TriangleFillMode, Winding,
@@ -154,6 +156,7 @@ use metal2vulkan::metal::{
 use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToUsize as _, bit32};
+use crate::core::platform::command::PassWhole;
 use crate::core::platform::render::{
     Instances, RenderCmd, RenderEncoder, RenderStage, RunCmd, VertexDraw, Vertices, encode_each,
 };
@@ -183,10 +186,6 @@ pub struct RtRenderEncoder {
     /// it again on the thread that holds it, with no atomic operation. A command another thread
     /// sends meanwhile waits for the run to end.
     open: ReentrantMutex<RefCell<Open>>,
-    /// Its command buffer's mark of it open, until it ends.
-    mark: OpenMark,
-    /// What its command buffer keeps until it completes.
-    kept: Kept,
     /// Its pass's targets, for the first line of rt's refusals of a draw of a state of other
     /// formats ([`FormatsDetail`]).
     targets: Vec<Target>,
@@ -195,10 +194,16 @@ pub struct RtRenderEncoder {
     default_samples: u32,
 }
 
-/// An encoder's rt encoder, until `endEncoding` ends it, and its pipeline state.
+/// An encoder's rt encoder, until `endEncoding` ends it, its pipeline state, and what of the
+/// command buffer that holds its pass it notes: another's from a cut on
+/// ([`RtRenderEncoder::continue_in`]).
 struct Open {
     /// rt's encoder.
     rt: Option<rt::RenderCommandEncoder>,
+    /// Its command buffer's mark of it open, until it ends.
+    mark: OpenMark,
+    /// What its command buffer keeps until it completes.
+    kept: Kept,
     /// The pipeline state set last, which the command buffer keeps: none before one is set, or
     /// once nil is.
     pipeline: Option<RtObj<RtRenderPipeline>>,
@@ -273,6 +278,14 @@ impl CopiedSlots {
     }
 }
 
+/// The names of an encoder of a pass of `targets`, its operands among them where `operands`.
+fn pass_names(targets: &[Target], operands: bool) -> EncoderNames {
+    EncoderNames {
+        attachments: targets.iter().map(|t| (t.point, t.name)).collect(),
+        ..EncoderNames::new(EncoderKind::Render).naming_operands(operands)
+    }
+}
+
 impl RtRenderEncoder {
     /// The encoder over rt's `encoder`, open as `mark` marks it, its pipeline states kept in
     /// `kept`, of a pass of `targets` and of `default_samples`, its `defaultRasterSampleCount`,
@@ -285,22 +298,81 @@ impl RtRenderEncoder {
         operands: bool,
         default_samples: u32,
     ) -> RtRenderEncoder {
-        let names = EncoderNames {
-            attachments: targets.iter().map(|t| (t.point, t.name)).collect(),
-            ..EncoderNames::new(EncoderKind::Render).naming_operands(operands)
-        };
+        let names = pass_names(&targets, operands);
         RtRenderEncoder {
             open: ReentrantMutex::new(RefCell::new(Open {
                 rt: Some(encoder),
                 pipeline: None,
                 naming: Naming::new(kept.encoded(), names),
                 copied_buffers: CopiedBuffers::default(),
+                mark,
+                kept,
             })),
-            mark,
-            kept,
             targets,
             default_samples,
         }
+    }
+
+    /// Why [`Self::continue_in`] would keep the pass whole now, the pass open in the command
+    /// buffer whose open encoders `open` counts; `None` where it would cut it.
+    pub(super) fn kept_whole(&self, open: &Arc<AtomicUsize>) -> Option<PassWhole> {
+        let held = self.open.lock();
+        let of = held.borrow();
+        let Some(rt) = &of.rt else {
+            return Some(PassWhole::CommandBuffer);
+        };
+        if !of.mark.is_of(open) {
+            return Some(PassWhole::CommandBuffer);
+        }
+        if self.default_samples > 1 || self.targets.iter().any(|t| t.samples > 1) {
+            return Some(PassWhole::Samples);
+        }
+        // The later piece would note none of the copies the slots bound and the pass's
+        // attachments lie over, which its commit and its completion sync.
+        if !of.kept.copies().is_empty() {
+            return Some(PassWhole::Copies);
+        }
+        Some(match rt.pass_kept_whole()? {
+            rt::KeptWhole::Memoryless => PassWhole::Memoryless,
+            rt::KeptWhole::Visibility => PassWhole::Visibility,
+            rt::KeptWhole::AttachmentRead => PassWhole::AttachmentRead,
+            rt::KeptWhole::Planes => PassWhole::Planes,
+            _ => PassWhole::CommandBuffer,
+        })
+    }
+
+    /// Ends the pass so far in the command buffer that holds it, and goes on with it in the one
+    /// of `next`, rt's, with `mark` its mark of the encoder open and `kept` what it keeps
+    /// (`rt::RenderCommandEncoder::continue_in`): every binding, state and declaration stays, and
+    /// the encoder notes what it uses from here on in the other's. Whether it did: nothing
+    /// changed where rt refused it, counted, or keeps the pass whole.
+    pub(super) fn continue_in(&self, next: &rt::CommandBuffer, mark: OpenMark, kept: Kept) -> bool {
+        let held = self.open.lock();
+        let mut of = held.borrow_mut();
+        let Some(encoder) = &mut of.rt else {
+            return false;
+        };
+        match encoder.continue_in(next) {
+            Ok(rt::PassCut::Cut) => {}
+            Ok(_) => return false,
+            Err(error) => {
+                super::unbuilt::rt_refused("m2v.splitPass", &error);
+                return false;
+            }
+        }
+        // The state set last is the later command buffer's to keep too.
+        if let Some(state) = &of.pipeline {
+            kept.keep(state.id(), || Box::new(state.clone_ref()));
+        }
+        for target in &self.targets {
+            kept.uses().add_made(&target.made, Use::Rendered);
+        }
+        let operands = (of.naming.names()).is_some_and(|names| names.operands.is_some());
+        // The earlier one's names join its list, and its mark ends, as they go.
+        of.naming = Naming::new(kept.encoded(), pass_names(&self.targets, operands));
+        of.mark = mark;
+        of.kept = kept;
+        true
     }
 
     /// What a draw of the state `pipeline` asked of the pass's attachments, for the first line of
@@ -319,17 +391,17 @@ impl RtRenderEncoder {
     /// ([`Kept`]), where it is not the `pipeline` set.
     #[inline]
     fn set_pipeline(
-        &self,
         encoder: &mut rt::RenderCommandEncoder,
         pipeline: &mut Option<RtObj<RtRenderPipeline>>,
         copied_buffers: &mut CopiedBuffers,
+        kept: &Kept,
         state: &RtObj<RtRenderPipeline>,
     ) -> Result<(), Stop> {
         encoder.set_render_pipeline_state(state.rt())?;
         let id = state.id();
         if pipeline.as_ref().is_none_or(|set| set.id() != id) {
             copied_buffers.writable = state.writable_buffers();
-            self.kept.keep(id, || Box::new(state.clone_ref()));
+            kept.keep(id, || Box::new(state.clone_ref()));
             *pipeline = Some(state.clone_ref());
         }
         Ok(())
@@ -337,9 +409,9 @@ impl RtRenderEncoder {
 
     /// Notes `texture`, bound to a slot of a stage, as a use of it ([`Kept::used`]), a tiled
     /// texture's take among them (`super::tiled`).
-    fn bound(&self, texture: Option<&RtObj<RtTexture>>) {
+    fn bound(kept: &Kept, texture: Option<&RtObj<RtTexture>>) {
         if let Some(t) = texture {
-            self.kept.used(t, Use::Slot);
+            kept.used(t, Use::Slot);
         }
     }
 
@@ -405,8 +477,10 @@ impl RtRenderEncoder {
             rt: encoder,
             pipeline,
             copied_buffers,
+            kept,
             ..
         } = open;
+        let kept = &*kept;
         let Some(e) = encoder.as_mut() else {
             return Err(Stop::Metal("a command after endEncoding"));
         };
@@ -696,7 +770,7 @@ impl RtRenderEncoder {
             } => {
                 if let Some(usage) = resource_usage(usage)? {
                     for resource in resources.iter().flatten() {
-                        e.use_resource(declared(&self.kept, resource), usage)?;
+                        e.use_resource(declared(kept, resource), usage)?;
                     }
                 }
             }
@@ -797,7 +871,7 @@ impl RtRenderEncoder {
                     copied_buffers.writable = StageMasks::default();
                     return Ok(());
                 };
-                self.set_pipeline(e, pipeline, copied_buffers, state)?;
+                Self::set_pipeline(e, pipeline, copied_buffers, kept, state)?;
             }
             RenderCmd::SetScissorRect { rect } => e.set_scissor_rect(scissor(rect)),
             RenderCmd::SetScissorRects { scissor_rects } => {
@@ -827,9 +901,7 @@ impl RtRenderEncoder {
             } => {
                 let index = small(index)?;
                 e.set_vertex_buffer(buffer.map(|b| b.rt()), offset, index)?;
-                copied_buffers
-                    .vertex
-                    .bind(index, buffer, self.kept.copies());
+                copied_buffers.vertex.bind(index, buffer, kept.copies());
             }
             RenderCmd::SetFragmentBuffer {
                 buffer,
@@ -838,9 +910,7 @@ impl RtRenderEncoder {
             } => {
                 let index = small(index)?;
                 e.set_fragment_buffer(buffer.map(|b| b.rt()), offset, index)?;
-                copied_buffers
-                    .fragment
-                    .bind(index, buffer, self.kept.copies());
+                copied_buffers.fragment.bind(index, buffer, kept.copies());
             }
             RenderCmd::SetBufferOffset {
                 stage,
@@ -889,7 +959,7 @@ impl RtRenderEncoder {
                         }
                         RenderStage::Tile => break,
                     };
-                    copied.bind(index, *buffer, self.kept.copies());
+                    copied.bind(index, *buffer, kept.copies());
                 }
             }
             RenderCmd::SetVertexBuffersAttributeStrides {
@@ -907,15 +977,13 @@ impl RtRenderEncoder {
                         stride,
                         index,
                     )?;
-                    copied_buffers
-                        .vertex
-                        .bind(index, *buffer, self.kept.copies());
+                    copied_buffers.vertex.bind(index, *buffer, kept.copies());
                 }
             }
             RenderCmd::SetFragmentTexture { texture, index } => {
                 let index = small(index)?;
                 e.set_fragment_texture(texture.map(|t| t.rt()), index)?;
-                self.bound(texture);
+                Self::bound(kept, texture);
             }
             RenderCmd::SetTextures {
                 stage,
@@ -932,7 +1000,7 @@ impl RtRenderEncoder {
                         RenderStage::Mesh => e.set_mesh_texture(bound, index)?,
                         RenderStage::Tile => break,
                     }
-                    self.bound(*texture);
+                    Self::bound(kept, *texture);
                 }
             }
             RenderCmd::SetSamplerStates {
@@ -1422,11 +1490,14 @@ impl RtObj<RtRenderEncoder> {
             pipeline,
             naming,
             copied_buffers,
+            kept,
+            ..
         } = &mut *open;
+        let kept = &*kept;
         let (Some(encoder), Some(names)) = (rt, naming.names()) else {
             return None;
         };
-        let used = self.kept.copies();
+        let used = kept.copies();
         let has_copies = super::copied::any();
         // The vertex buffer a draw of the run bound last, and rt's of it.
         let (mut last, mut last_rt) = (None, None);
@@ -1480,7 +1551,7 @@ impl RtObj<RtRenderEncoder> {
                     set(pipeline).and_then(|()| draw(encoder, primitive_type, vertices, instances))
                 }
                 RunCmd::Pipeline(state) => {
-                    self.set_pipeline(encoder, pipeline, copied_buffers, state)
+                    RtRenderEncoder::set_pipeline(encoder, pipeline, copied_buffers, kept, state)
                 }
                 RunCmd::VertexBuffer {
                     buffer,
@@ -1528,7 +1599,7 @@ impl RtObj<RtRenderEncoder> {
                     }
                     small(index).and_then(|index| {
                         encoder.set_fragment_texture(texture.map(|t| t.rt()), index)?;
-                        self.bound(texture);
+                        RtRenderEncoder::bound(kept, texture);
                         Ok(())
                     })
                 }
@@ -1549,9 +1620,9 @@ impl RtObj<RtRenderEncoder> {
                     .filter(|_| binding)
                     .unwrap_or_else(|| entry.command());
                 let (sel, functions) = self.refusal(pipeline.as_ref(), &cmd, &stop);
+                kept.stopped(&stop);
                 drop(open);
                 drop(held);
-                self.kept.stopped(&stop);
                 naming_functions(functions, || report(sel, stop));
                 if binding && let Err(raise) = self.encode(on, entry.command()) {
                     return Some(Err(raise));
@@ -1633,7 +1704,8 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
             let ending = matches!(cmd, RenderCmd::EndEncoding);
             let held = self.open.lock();
             let mut open = held.borrow_mut();
-            note_copies(&mut open.copied_buffers, self.kept.copies(), &cmd);
+            let of = &mut *open;
+            note_copies(&mut of.copied_buffers, of.kept.copies(), &cmd);
             if let Some(names) = open.naming.names() {
                 note_names(names, &cmd);
             }
@@ -1641,16 +1713,18 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
                 .map(|stop| (self.refusal(open.pipeline.as_ref(), &cmd, &stop), stop));
             if ending && let Some(e) = open.rt.take() {
                 e.end_encoding();
-                self.mark.end();
+                open.mark.end();
                 open.copied_buffers = CopiedBuffers::default();
                 open.naming.end();
+            }
+            if let Some((_, stop)) = &refused {
+                open.kept.stopped(stop);
             }
             drop(open);
             drop(held);
             let Some(((sel, functions), stop)) = refused else {
                 return Ok(Encoded::RECORDED);
             };
-            self.kept.stopped(&stop);
             naming_functions(functions, || report(sel, stop));
             Ok(Encoded::REFUSED)
         });
@@ -2106,6 +2180,16 @@ mod tests {
         fragment: &RtObj<RtFunction>,
         stride: u64,
     ) -> RtObj<RtRenderPipeline> {
+        vdesc_state_with(device, fragment, stride, |_| {})
+    }
+
+    /// [`vdesc_state_strided`] of the descriptor as `change` leaves it.
+    fn vdesc_state_with(
+        device: &RtObj<RtDevice>,
+        fragment: &RtObj<RtFunction>,
+        stride: u64,
+        change: impl FnOnce(&mut FullRenderPipelineDesc<'_, RtPlatform>),
+    ) -> RtObj<RtRenderPipeline> {
         let vdesc = function(device, VDESC, "render_vdesc");
         let mut desc = FullRenderPipelineDesc::new(&vdesc, Some(fragment));
         desc.vertex_descriptor = Some(VertexDesc {
@@ -2137,6 +2221,7 @@ mod tests {
                 ..ColorAttachmentDesc::default()
             },
         )];
+        change(&mut desc);
         let state = device.new_render_pipeline_state_full(&desc);
         state.expect("a render state").expect("a render state")
     }
@@ -2176,6 +2261,173 @@ mod tests {
     /// `words`' little-endian bytes.
     fn words(words: &[u32]) -> Vec<u8> {
         words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// On the GPU the test holds: a render pass cut in two and in three draws what it draws whole,
+    /// byte for byte, over a colour and a depth attachment, both cleared and both loaded, each
+    /// draw blended over those before it and tested against their depths, and the depth
+    /// attachment's `DontCare` store kept across each cut. What was set before a cut (the pipeline
+    /// state, the depth state, the scissor and the vertex buffer, whose offset alone changes after
+    /// it) holds after it, and the visibility result of a mode ended before a cut is the whole's.
+    /// The earlier part completes with the later one uncommitted; the later one has the encoder
+    /// open, keeps the pipeline state set last, and is cut and committed as any part once it ends.
+    #[test]
+    fn a_pass_cut_draws_as_the_whole_on_vulkan() {
+        const SIDE: u64 = 64;
+        const DRAWS: usize = 60;
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().expect("a Vulkan device");
+        let queue = device.new_command_queue().expect("a command queue");
+        let on = OnFault::Return;
+        let color = function(&device, COLOR, "render_color");
+        // Source over with the source's alpha, in 8 bits: each blend rounds, so their order shows.
+        let state = vdesc_state_with(&device, &color, 12, |desc| {
+            desc.colors[0].1 = ColorAttachmentDesc {
+                blending_enabled: true,
+                source_rgb_blend_factor: 4,
+                destination_rgb_blend_factor: 5,
+                destination_alpha_blend_factor: 5,
+                ..desc.colors[0].1
+            };
+            desc.depth_pixel_format = 252;
+        });
+        let depth_state = device.new_depth_stencil_state(&DepthStencilDesc {
+            depth_compare_function: Some(1),
+            depth_write_enabled: Some(true),
+            ..DepthStencilDesc::default()
+        });
+        let depth_state = depth_state.expect("never a raise").expect("a depth state");
+        let texture = |pixel_format| {
+            let desc = platform.texture_descriptor(&TextureDesc {
+                pixel_format,
+                width: SIDE,
+                height: SIDE,
+                usage: 5,
+                // The depth attachment `Private`, as every device makes one.
+                resource_options: (pixel_format == 252).then_some(2 << 4),
+                ..TextureDesc::default()
+            });
+            let made = device.new_texture(on, &desc).expect("never a raise");
+            made.expect("a target")
+        };
+        let colours: Vec<[u8; 4]> = (0..DRAWS)
+            .map(|n| {
+                [
+                    (n * 41) as u8,
+                    (n * 97) as u8,
+                    (n * 13) as u8,
+                    (40 + n * 3) as u8,
+                ]
+            })
+            .collect();
+        let vertices = shared(&device, &vertices(&colours));
+        let zero = [0; 8];
+        // The pixels and the visibility result of a pass of `load`, cut before each draw of
+        // `cuts`, over the attachments a first pass drew into.
+        let draw = |load: u32, cuts: &[usize]| {
+            let (target, depth) = (texture(70), texture(252));
+            let results = shared(&device, &zero);
+            let render = |load: u32, store: u32, cuts: &[usize], draws: std::ops::Range<usize>| {
+                let pass = RenderPassDesc {
+                    depth: Some(AttachmentDesc {
+                        load_action: load,
+                        store_action: store,
+                        ..AttachmentDesc::depth(&depth)
+                    }),
+                    visibility_result_buffer: Some(&results),
+                    ..pass(&target, load)
+                };
+                let mut cb = queue.command_buffer(on).unwrap().expect("a command buffer");
+                let encoder = cb.render_encoder(on, &pass).unwrap().expect("an encoder");
+                let encode = |cmd| assert_eq!(encoder.encode(on, cmd), Ok(Encoded::RECORDED));
+                encode(RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&state),
+                });
+                encode(RenderCmd::SetDepthStencilState {
+                    depth_stencil_state: Some(&depth_state),
+                });
+                encode(RenderCmd::SetVertexBuffer {
+                    buffer: Some(&vertices),
+                    offset: 0,
+                    index: 0,
+                });
+                encode(RenderCmd::SetScissorRect {
+                    rect: MtlScissorRect {
+                        x: 3,
+                        y: 5,
+                        width: SIDE - 9,
+                        height: SIDE - 7,
+                    },
+                });
+                encode(RenderCmd::SetVisibilityResultMode { mode: 2, offset: 0 });
+                for n in draws.clone() {
+                    if n == draws.start + 5 {
+                        assert_eq!(cb.pass_kept_whole(&encoder), Some(PassWhole::Visibility));
+                        encode(RenderCmd::SetVisibilityResultMode { mode: 0, offset: 0 });
+                    }
+                    if cuts.contains(&n) {
+                        assert_eq!(cb.pass_kept_whole(&encoder), None);
+                        let next = cb.split_pass(on, &encoder).unwrap().expect("a cut");
+                        assert_eq!(cb.wait_until_completed(on), Ok(()));
+                        assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+                        // The encoder is the later one's alone.
+                        assert_eq!(cb.pass_kept_whole(&encoder), Some(PassWhole::CommandBuffer));
+                        // Nor is the later one committed as a part with the pass open.
+                        assert!(next.commit_part(on).is_err());
+                        let of = encoder.open.lock();
+                        of.borrow().kept.keep(state.id(), || {
+                            panic!("the later part does not keep the pipeline state set")
+                        });
+                        drop(of);
+                        cb = next;
+                    }
+                    // Each draw's depth, nearer or farther than those before it.
+                    let depth = 0.9 - (n * 37 % 60) as f64 * 0.01 - n as f64 * 0.003;
+                    encode(RenderCmd::SetViewport {
+                        viewport: MtlViewport {
+                            origin_x: (n % 7) as f64,
+                            origin_y: (n % 11) as f64,
+                            width: SIDE as f64 - (n % 13) as f64,
+                            height: SIDE as f64 - (n % 5) as f64,
+                            znear: depth,
+                            zfar: 1.0,
+                        },
+                    });
+                    encode(RenderCmd::SetBufferOffset {
+                        stage: RenderStage::Vertex,
+                        offset: n as u64 * 36,
+                        index: 0,
+                    });
+                    encode(RenderCmd::DrawPrimitives {
+                        primitive_type: TRIANGLE,
+                        vertex_start: 0,
+                        vertex_count: 3,
+                    });
+                }
+                encode(RenderCmd::EndEncoding);
+                assert_eq!(cb.commit(on), Ok(()));
+                assert_eq!(cb.wait_until_completed(on), Ok(()));
+                assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+            };
+            // Cleared and stored, then the pass under test, its depth not stored at its end.
+            render(2, 1, &[], 0..10);
+            render(load, 0, cuts, 10..DRAWS);
+            let mut pixels = vec![0; (SIDE * SIDE * 4) as usize];
+            target.read_pixels(&mut pixels, (SIDE * 4) as usize);
+            // SAFETY: the Shared buffer is mapped for eight bytes and the GPU has finished.
+            let samples = unsafe { results.contents().as_ptr::<[u8; 8]>().read() };
+            (pixels, u64::from_le_bytes(samples))
+        };
+        for load in [1, 2] {
+            let whole = draw(load, &[]);
+            assert_ne!(whole.1, 0, "the counted draws draw");
+            for cuts in [&[30][..], &[15, 31, 47], &[16, 17, 18]] {
+                let cut = draw(load, cuts);
+                assert_eq!(cut.1, whole.1, "load action {load}, cuts {cuts:?}");
+                let differ = (cut.0.iter().zip(&whole.0)).filter(|(a, b)| a != b).count();
+                assert_eq!(differ, 0, "bytes, load action {load}, cuts {cuts:?}");
+            }
+        }
     }
 
     /// Each draw, including the draw after a refused bind, uses the binding it would see
@@ -2822,6 +3074,9 @@ mod tests {
             Some(Ok(Encoded::RECORDED)),
             "taken as a batch"
         );
+        // Its pass is not cut: the later part's commit would sync no copy bound before the cut.
+        assert_eq!(commands.pass_kept_whole(&encoder), Some(PassWhole::Copies));
+        assert!(matches!(commands.split_pass(on, &encoder), Ok(None)));
         assert_eq!(
             encoder.encode(on, RenderCmd::EndEncoding),
             Ok(Encoded::RECORDED)

@@ -1,0 +1,567 @@
+//! What a frame of tens of thousands of small indexed draws costs the thread that decodes it, and
+//! the GPU: the draws a WebGL page makes of a school of fish, one mesh drawn 30,000 times, each
+//! draw after its own uniforms (WebGL Samples' aquarium at its most fish). A measurement, run by
+//! hand as [`super`]'s is (`-E 'test(fish_cost)'`).
+//!
+//! A frame is one command buffer of one pass. For each of [`SPECIES`] the pipeline, five vertex
+//! buffers, one an attribute, the fragment's constants, a texture and a sampler are set, then its
+//! fish are drawn: each a `setVertexBuffer:offset:atIndex:` of an upload chunk at its next
+//! 256-byte offset, at [`UNIFORMS`], as the bundle sends the `setVertexBytes:` of ANGLE's Metal
+//! backend, then a `drawIndexedPrimitives:` of the species' 16-bit indices. The mesh has
+//! [`VERTICES`] vertices, each indexed once, as the aquarium's small fish has. The CPU writes each
+//! frame's uniforms into the chunks before the frame, as the guest does, outside the count.
+//!
+//! The pass clears and stores a colour and a depth attachment, each [`side`] texels square.
+//!
+//! The arms ([`ARMS`]) take turns, a frame each, in one process, so what else the host does falls
+//! on all alike. They differ in where the walk cuts the pass in parts ([`cmdbuf::PASS_CUTS`]).
+//! `FISH_COST_DRAWS` sets the draws a frame (30,000), `FISH_COST_SIDE` the attachments' side
+//! (1024), and `FISH_COST_FRAMES` the frames of each arm counted (60).
+
+use reims_vgpu_graphics::ops::render::{
+    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RgfxOpDrawIndexedPrimitives,
+};
+use reims_vgpu_graphics::ops::{
+    RGFX_OP_UPLOADS_WRITTEN, RgfxRenderPassDepthAttachment, RgfxUploadWritten,
+};
+use reims_vgpu_graphics::wire::{
+    RGFX_CMD_MANAGED_BUFFER_CREATE, RgfxCbComplete, RgfxManagedBufferCreate,
+};
+use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+use reims_vgpu_vulkan::core::platform::values::{AttributeDesc, BufferLayoutDesc, VertexDesc};
+
+use zerocopy::FromBytes as _;
+
+use super::super::cmdbuf;
+use super::super::surface_pages::costs::env_u64;
+use super::*;
+
+/// The species a frame draws, one after another, of as many fish each.
+const SPECIES: u64 = 5;
+/// A mesh's vertices and indices.
+const VERTICES: u64 = 138;
+/// The vertex buffer index of a draw's uniforms, and their bytes (`draw_fish`'s `Placed`).
+const UNIFORMS: u64 = 19;
+const PLACED: usize = 208;
+/// Each attribute's `MTLVertexFormat` (`Float3`, but the texture coordinate's `Float2`) and size,
+/// in its index's order: position, normal, texture coordinate, tangent, binormal.
+const ATTRIBUTES: [(u64, u64); 5] = [(30, 12), (30, 12), (29, 8), (30, 12), (30, 12)];
+/// `MTLPixelFormatDepth32Float`.
+const DEPTH32: u64 = 252;
+/// `MTLResourceStorageModeManaged`, and `MTLVertexStepFunctionPerVertex`.
+const MANAGED: u64 = 1 << 4;
+const PER_VERTEX: u64 = 1;
+
+/// The ids: the canvas, the pipeline, then the `Managed` buffers over the chunks and the meshes'
+/// buffers, a species' attributes and then its indices.
+const CANVAS_ID: u64 = 3;
+const DEPTH_ID: u64 = 4;
+const FISH_PIPELINE_ID: u64 = 0x19;
+const MANAGED_CHUNK_ID: u64 = 0x1000;
+const MANAGED_MESH_ID: u64 = 0x2000;
+const MESH_BUFFERS: u64 = ATTRIBUTES.len() as u64 + 1;
+
+/// One way of walking a frame.
+#[derive(Debug, Clone, Copy)]
+struct Arm {
+    name: &'static str,
+    /// How many times the walk cuts the pass ([`cmdbuf::PASS_CUTS`]).
+    cuts: usize,
+}
+
+const ARMS: [Arm; 3] = [
+    Arm {
+        name: "whole",
+        cuts: 0,
+    },
+    Arm {
+        name: "one cut",
+        cuts: 1,
+    },
+    Arm {
+        name: "three cuts",
+        cuts: 3,
+    },
+];
+
+/// The attachments' side.
+fn side() -> u64 {
+    env_u64("FISH_COST_SIDE", 1024)
+}
+
+/// The ops of a frame of `shape.draws` fish.
+fn frame_ops(shape: Shape) -> Vec<u8> {
+    let mut ops = Vec::new();
+    let bytes = shape.draws as u64 * ALIGN;
+    let written: Vec<u8> = (0..shape.chunks())
+        .map(|n| RgfxUploadWritten {
+            buffer_obj_id: MANAGED_CHUNK_ID + n,
+            length: (bytes - n * CHUNK).min(CHUNK),
+        })
+        .flat_map(|w| w.as_bytes().to_vec())
+        .collect();
+    ops.extend(op(RGFX_OP_UPLOADS_WRITTEN, &written));
+    let depth = RgfxRenderPassDepthAttachment {
+        texture_obj_id: DEPTH_ID,
+        load_action: CLEAR as u32,
+        store_action: STORE as u32,
+        clear_depth_bits: 1.0f64.to_bits(),
+        ..RgfxRenderPassDepthAttachment::default()
+    };
+    let desc = RgfxRenderPassDesc {
+        color_count: 1,
+        flags: RGFX_PASS_FLAG_RT_SIZE,
+        render_target_width: side() as u32,
+        render_target_height: side() as u32,
+        depth,
+        ..RgfxRenderPassDesc::default()
+    };
+    let color = RgfxRenderPassColorAttachment {
+        texture_obj_id: CANVAS_ID,
+        load_action: CLEAR as u32,
+        store_action: STORE as u32,
+        clear_color_bits: [0, 0, 0, 1.0f64.to_bits()],
+        ..RgfxRenderPassColorAttachment::default()
+    };
+    let begin = [desc.as_bytes(), color.as_bytes()].concat();
+    ops.extend(op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin));
+    let a_species = (shape.draws as u64).div_ceil(SPECIES);
+    for fish in 0..shape.draws as u64 {
+        let mesh = MANAGED_MESH_ID + fish / a_species * MESH_BUFFERS;
+        if fish.is_multiple_of(a_species) {
+            ops.extend(step_op(Step::Pipeline(FISH_PIPELINE_ID)));
+            for index in 0..ATTRIBUTES.len() as u64 {
+                ops.extend(step_op(Step::VertexBuffer(mesh + index, 0, index)));
+            }
+            ops.extend(step_op(Step::FragmentBuffer(CONSTANTS_ID, 0, 0)));
+            let skin = TEXTURE_ID + fish / a_species;
+            ops.extend(step_op(Step::FragmentTexture(skin, 0)));
+            ops.extend(step_op(Step::FragmentSampler(SAMPLER_ID)));
+        }
+        let at = fish * ALIGN;
+        let chunk = MANAGED_CHUNK_ID + at / CHUNK;
+        ops.extend(step_op(Step::VertexBuffer(chunk, at % CHUNK, UNIFORMS)));
+        ops.extend(op(
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES,
+            RgfxOpDrawIndexedPrimitives {
+                primitive_type: TRIANGLE,
+                index_count: VERTICES,
+                index_type: 0,
+                index_buffer_obj_id: mesh + ATTRIBUTES.len() as u64,
+                index_buffer_offset: 0,
+            }
+            .as_bytes(),
+        ));
+    }
+    ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+    ops
+}
+
+/// The `COMMAND_BUFFER` of `ops`, command buffer `cb_obj_id`.
+fn message(ops: &[u8], cb_obj_id: u64) -> Vec<u8> {
+    let m = RgfxCommandBuffer {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_COMMAND_BUFFER,
+            size: u32::try_from(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()).unwrap(),
+            seqno: cb_obj_id,
+        },
+        queue_obj_id: QUEUE_ID,
+        cb_obj_id,
+        op_bytes: ops.len() as u64,
+    };
+    [m.as_bytes(), ops].concat()
+}
+
+/// The uniforms of fish `fish` of `draws` in frame `frame`: a row and a column of its own of the
+/// canvas, no perspective, turned a little further each frame.
+fn placed(fish: u64, draws: u64, frame: u64) -> [f32; PLACED / 4] {
+    let side = (draws as f32).sqrt().ceil();
+    let (row, column) = ((fish as f32 / side).floor(), fish as f32 % side);
+    let turned = frame as f32 * 0.05 + fish as f32;
+    let mut out = [0.0; PLACED / 4];
+    // The two matrices: the identity, the depth halved into the clip volume.
+    for matrix in [0, 16] {
+        for n in 0..4 {
+            out[matrix + n * 5] = 1.0;
+        }
+    }
+    out[10] = 0.25;
+    out[14] = 0.5;
+    out[32..36].copy_from_slice(&[0.0, 4.0, 4.0, 1.0]);
+    let at = |n: f32| (n + 0.5) / side * 2.0 - 1.0;
+    out[36..40].copy_from_slice(&[at(column), at(row), 0.0, 1.0]);
+    out[40..44].copy_from_slice(&[turned.sin(), 0.1, turned.cos(), 0.0]);
+    out[44..48].copy_from_slice(&[3.0, 0.1, 0.0, 0.0]);
+    out[48..52].copy_from_slice(&[1.5 / side, turned, 0.0, 0.0]);
+    out
+}
+
+/// A species' buffers' bytes, its attributes' and then its indices': [`VERTICES`] / 3 triangles
+/// along a unit's length, each vertex its own.
+fn mesh_bytes(species: u64) -> Vec<Vec<u8>> {
+    let mut out = vec![Vec::new(); MESH_BUFFERS as usize];
+    for v in 0..VERTICES {
+        let along = (v / 3) as f32 / (VERTICES / 3) as f32 * 2.0 - 1.0;
+        let around = (v % 3) as f32 * 2.1 + species as f32;
+        let (y, x) = around.sin_cos();
+        let position = [x * 0.3 * (1.0 - along.abs()), y * 0.5, along];
+        for (at, values) in [
+            &position[..],
+            &[x, y, 0.0],
+            &[along * 0.5 + 0.5, x],
+            &[0.0, 0.0, 1.0],
+            &[y, x, 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            out[at].extend(values.iter().flat_map(|f| f.to_le_bytes()));
+        }
+        out[ATTRIBUTES.len()].extend((v as u16).to_le_bytes());
+    }
+    out
+}
+
+/// A decoder on `P`'s system device holding the objects [`frame_ops`] names, and the channel its
+/// completions come on.
+struct Fish<P: ApiPlatform> {
+    shape: Shape,
+    chunks: Chunks,
+    /// Whether the GPU shares the CPU's memory.
+    unified: bool,
+    device: P::Device,
+    decoder: GraphicsDecoder<P>,
+    completed: mpsc::Receiver<(RgfxCbComplete, Instant)>,
+    /// Where the CPU writes each upload chunk's bytes.
+    bytes: Vec<*mut u8>,
+    _guest: Option<(Arc<CoreMemoryMap<P>>, Lease, Ram)>,
+}
+
+impl<P: ApiPlatform> Fish<P> {
+    #[allow(clippy::disallowed_methods)] // a measurement: real time is what it measures
+    fn new(shape: Shape) -> Fish<P> {
+        let platform = P::process();
+        let device = platform.metal_device(None).unwrap();
+        let region_size = RGFX_CONTEXT_ALLOCATIONS_OFFSET + shape.slabs() * SLAB + RGFX_CURSOR_SPAN;
+        let region = Arc::new(crate::platform::test_region(
+            &*platform,
+            region_size as usize,
+        ));
+        let mut decoder = GraphicsDecoder::<P>::new(Arc::clone(&platform), Arc::clone(&region));
+        // As the graphics device sets it (`graphics.rs`).
+        let unified = (device.identity_caps().flags.has_unified_memory).unwrap_or(false);
+        decoder.set_unified_memory(unified);
+        let (tx, completed) = mpsc::channel();
+        let tx = reims_vgpu_vulkan::core::sync::Mutex::new(tx);
+        decoder.set_completion_sink(Arc::new(move |m| {
+            let _ = tx.lock().send((m, Instant::now()));
+        }));
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: size_of::<RgfxQueueCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: QUEUE_ID,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(decoder.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+        let guest = guest_pages(&platform, &mut decoder, shape);
+        let chunks = match decoder.surface_pages_available() {
+            true => Chunks::Pages,
+            false => Chunks::Heap,
+        };
+        make_chunks(&device, &mut decoder, shape, chunks);
+        let bytes = (0..shape.chunks())
+            .map(|n| match chunks {
+                Chunks::Pages => {
+                    let run = slab_runs(n / CHUNKS_A_SLAB)[(n % CHUNKS_A_SLAB) as usize];
+                    guest.2.at.wrapping_add((run.address - RAM) as usize)
+                }
+                _ => (region.base())
+                    .wrapping_add((RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * CHUNK) as usize),
+            })
+            .collect();
+        for n in 0..shape.chunks() {
+            let managed = RgfxManagedBufferCreate {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_CMD_MANAGED_BUFFER_CREATE,
+                    size: size_of::<RgfxManagedBufferCreate>() as u32,
+                    seqno: 0,
+                },
+                obj_id: MANAGED_CHUNK_ID + n,
+                gpu_address: 0,
+                cpu_buffer_obj_id: CHUNK_ID + n,
+                length: CHUNK,
+                options: MANAGED as u32,
+                reserved_34: 0,
+            };
+            assert_eq!(decoder.decode(&device, managed.as_bytes()).unwrap(), Ok(()));
+        }
+        let handles = objects(&*platform, &device);
+        for (id, handle) in handles {
+            assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+        }
+        // Its frames are a process's, in context 0, whose objects the ids above are, so its walks
+        // may commit them in parts ([`super::super::split`]).
+        decoder.set_context(Some(0));
+        Fish {
+            shape,
+            chunks,
+            unified,
+            device,
+            decoder,
+            completed,
+            bytes,
+            _guest: Some(guest),
+        }
+    }
+
+    /// Writes frame `frame`'s uniforms into the chunks, as the guest's CPU does.
+    fn place(&self, frame: u64) {
+        let draws = self.shape.draws as u64;
+        for fish in 0..draws {
+            let at = fish * ALIGN;
+            let bytes = placed(fish, draws, frame);
+            let to = self.bytes[(at / CHUNK) as usize].wrapping_add((at % CHUNK) as usize);
+            // SAFETY: the slot lies in the fish's chunk, in memory this bench maps, and no frame
+            // that reads it is under way.
+            unsafe { to.copy_from_nonoverlapping(bytes.as_bytes().as_ptr(), PLACED) };
+        }
+    }
+}
+
+/// The objects the frames name but the queue and the chunks.
+fn objects<P: ApiPlatform>(platform: &P, device: &P::Device) -> Vec<(u64, ObjHandle<P>)> {
+    let on = OnFault::Die;
+    let mut out = Vec::new();
+    let texture = |pixel_format, side, usage| {
+        let desc = platform.texture_descriptor(&TextureDesc {
+            pixel_format,
+            width: side,
+            height: side,
+            usage,
+            ..TextureDesc::default()
+        });
+        ObjHandle::Texture(device.new_texture(on, &desc).unwrap().unwrap())
+    };
+    out.push((CANVAS_ID, texture(BGRA8, side(), TARGET_USAGE)));
+    out.push((DEPTH_ID, texture(DEPTH32, side(), TARGET_USAGE)));
+    for n in 0..SPECIES {
+        out.push((TEXTURE_ID + n, texture(BGRA8, TEXTURE_SIDE, SAMPLED_USAGE)));
+    }
+    let library = test_shaders().join("draw_fish.metallib");
+    let library = device
+        .new_library(&std::fs::read(library).unwrap())
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let function = |name| library.new_function(on, name).unwrap().unwrap();
+    let (vertex, fragment) = (function("draw_fish"), function("draw_fish_shaded"));
+    let index = |n: usize| n as u64;
+    let pipeline = device
+        .new_render_pipeline_state_full(&FullRenderPipelineDesc {
+            colors: vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: BGRA8,
+                    ..ColorAttachmentDesc::default()
+                },
+            )],
+            vertex_descriptor: Some(VertexDesc {
+                layouts: (ATTRIBUTES.iter().enumerate())
+                    .map(|(n, &(_, stride))| BufferLayoutDesc {
+                        buffer_index: index(n),
+                        stride,
+                        step_function: PER_VERTEX,
+                        step_rate: 1,
+                    })
+                    .collect(),
+                attributes: (ATTRIBUTES.iter().enumerate())
+                    .map(|(n, &(format, _))| AttributeDesc {
+                        attribute_index: index(n),
+                        format,
+                        offset: 0,
+                        buffer_index: index(n),
+                    })
+                    .collect(),
+            }),
+            depth_pixel_format: DEPTH32,
+            ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
+        })
+        .unwrap()
+        .unwrap();
+    out.push((FISH_PIPELINE_ID, ObjHandle::RenderPipeline(pipeline)));
+    let sampler = device
+        .new_sampler_state(&SamplerDesc::default())
+        .unwrap()
+        .unwrap();
+    out.push((SAMPLER_ID, ObjHandle::Sampler(sampler)));
+    let buffer = |bytes: &[u8], options| {
+        let length = bytes.len() as u64;
+        let buffer = (device.new_buffer_of_length(on, length, options))
+            .unwrap()
+            .unwrap();
+        // SAFETY: the buffer's contents are mapped, `length` long, and nothing reads them yet.
+        unsafe {
+            let to = buffer.contents().as_ptr::<u8>();
+            to.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        }
+        if options == MANAGED {
+            let range = NsRange {
+                location: 0,
+                length,
+            };
+            buffer.did_modify_range(on, range).unwrap();
+        }
+        ObjHandle::Buffer(buffer)
+    };
+    let ambient = [0.2f32, 0.3, 0.4, 1.0];
+    out.push((CONSTANTS_ID, buffer(ambient.as_bytes(), 0)));
+    for species in 0..SPECIES {
+        for (n, bytes) in mesh_bytes(species).iter().enumerate() {
+            let at = species * MESH_BUFFERS + index(n);
+            out.push((MANAGED_MESH_ID + at, buffer(bytes, MANAGED)));
+        }
+    }
+    out
+}
+
+/// Frames each arm runs before those counted.
+const WARM_FRAMES: u64 = 8;
+
+/// The figures of a frame.
+const FRAME_FIGURES: [&str; 5] = [
+    "walk CPU ms",
+    "walk ms",
+    "instructions a draw",
+    "GPU ms",
+    "begin to done ms",
+];
+
+/// Runs the arms' frames in turn and prints each one's figures, the median, lowest and highest.
+#[allow(clippy::disallowed_methods)] // a measurement: real time is what it measures
+fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
+    let frames = env_u64("FISH_COST_FRAMES", 60);
+    let shape = bench.shape;
+    let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+    let ops = frame_ops(shape);
+    let mut seen = ARMS.map(|_| FRAME_FIGURES.map(|_| Vec::new()));
+    let mut cb_obj_id = 0x10_0000;
+    for frame in 0..WARM_FRAMES + frames {
+        for (n, arm) in ARMS.iter().enumerate() {
+            cb_obj_id += 1;
+            let message = message(&ops, cb_obj_id);
+            bench.place(frame);
+            cmdbuf::PASS_CUTS.set(arm.cuts);
+            let parts = bench.decoder.parts_cut();
+            let start = Instant::now();
+            let before = counts();
+            let answer = bench.decoder.decode(&bench.device, &message).unwrap();
+            let spent = counts() - before;
+            let walked = start.elapsed();
+            cmdbuf::PASS_CUTS.set(0);
+            assert_eq!(
+                bench.decoder.parts_cut() - parts,
+                arm.cuts as u64,
+                "{arm:?}"
+            );
+            assert_eq!(answer, Ok(()));
+            let (record, at) = (bench.completed)
+                .recv_timeout(Duration::from_secs(30))
+                .expect("a frame never completed");
+            assert_eq!((record.cb_obj_id, record.status), (cb_obj_id, 0));
+            if frame < WARM_FRAMES {
+                continue;
+            }
+            let gpu_ns = record.gpu_end_ns.saturating_sub(record.gpu_start_ns);
+            for (values, value) in seen[n].iter_mut().zip([
+                spent.0[0] as f64 / 1e6,
+                walked.as_secs_f64() * 1e3,
+                spent.0[1] as f64 / shape.draws as f64,
+                gpu_ns as f64 / 1e6,
+                (at - start).as_secs_f64() * 1e3,
+            ]) {
+                values.push(value);
+            }
+        }
+    }
+    println!(
+        "{name}: {} in {frames} frames an arm, in turn, of {} indexed draws in one pass of {} square, \
+         the chunks {:?}, unified memory {}",
+        bench.device.caps().name.as_deref().unwrap_or("?"),
+        shape.draws,
+        side(),
+        bench.chunks,
+        bench.unified
+    );
+    for (arm, figures) in ARMS.iter().zip(&mut seen) {
+        println!("  {}", arm.name);
+        for (figure, values) in FRAME_FIGURES.iter().zip(figures) {
+            let [median, lowest, highest] = spread(values);
+            println!("    {figure:>20}: {median:9.3} [{lowest:.3}, {highest:.3}]");
+        }
+    }
+}
+
+/// Every frame binds each fish's uniforms 256 bytes after the fish's before it, in a new chunk
+/// every 256, and draws it with an index buffer that changes with the species alone; it names
+/// every written byte of its chunks once.
+#[test]
+fn a_frame_binds_and_draws_each_fish() {
+    let ops = frame_ops(shape(700));
+    let (mut rest, mut binds, mut draws, mut written) = (&ops[..], Vec::new(), Vec::new(), 0);
+    while !rest.is_empty() {
+        let (header, _) = RgfxOpHeader::read_from_prefix(rest).unwrap();
+        let body = &rest[8..header.len as usize];
+        match header.tag {
+            RGFX_OP_RENDER_SET_VERTEX_BUFFER => {
+                let bind = RgfxOpSetVertexBuffer::read_from_bytes(body).unwrap();
+                if bind.index == UNIFORMS {
+                    binds.push((bind.buffer_obj_id, bind.offset));
+                }
+            }
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
+                let draw = RgfxOpDrawIndexedPrimitives::read_from_bytes(body).unwrap();
+                draws.push(draw.index_buffer_obj_id);
+            }
+            RGFX_OP_UPLOADS_WRITTEN => {
+                written += (body.chunks(size_of::<RgfxUploadWritten>()))
+                    .map(|w| RgfxUploadWritten::read_from_bytes(w).unwrap().length)
+                    .sum::<u64>();
+            }
+            _ => {}
+        }
+        rest = &rest[header.len as usize..];
+    }
+    let expected: Vec<_> = (0..700)
+        .map(|n| (MANAGED_CHUNK_ID + n / 256, n % 256 * ALIGN))
+        .collect();
+    assert_eq!(binds, expected);
+    assert_eq!(draws.len(), 700);
+    draws.dedup();
+    assert_eq!(draws.len() as u64, SPECIES);
+    assert_eq!(written, 700 * ALIGN);
+}
+
+/// A frame of `draws` fish.
+fn shape(draws: usize) -> Shape {
+    Shape {
+        cbs: 1,
+        draws,
+        stream: Stream::Bytes,
+        groups: 1,
+        passes: 1,
+    }
+}
+
+/// On the rt platform.
+#[test]
+#[ignore = "a measurement, run by hand in a release build holding the GPU: prints a frame's times"]
+fn on_rt_fish_cost() {
+    let draws = env_u64("FISH_COST_DRAWS", 30_000) as usize;
+    measure_fish(
+        "rt",
+        Fish::<reims_vgpu_vulkan::RtPlatform>::new(shape(draws)),
+    );
+}

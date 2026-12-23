@@ -146,6 +146,28 @@ pub struct CompletedInfo {
     pub gpu_times_ns: Option<(u64, u64)>,
 }
 
+/// Why an open render pass may not be cut ([`CommandBuffer::pass_kept_whole`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassWhole {
+    /// The platform cuts no pass, or none now.
+    Unbuilt,
+    /// Its command buffer may not be cut (it was committed, or another of its encoders is open), or
+    /// has failed already.
+    CommandBuffer,
+    /// Its command buffer uses a copy of host pages, which each part would sync on its own.
+    Copies,
+    /// It renders more than one sample a pixel: each part would resolve what the last alone is to.
+    Samples,
+    /// An attachment's contents last for one pass (`Memoryless`).
+    Memoryless,
+    /// It counts the samples of its draws now (`setVisibilityResultMode:offset:`).
+    Visibility,
+    /// A draw of it read one of its attachments.
+    AttachmentRead,
+    /// An attachment is rendered through another image, which it takes as the pass ends.
+    Planes,
+}
+
 /// The domain of the error a command buffer completes with where the platform's read of it, as
 /// its completed handler ran, died in the refusal scope the handler's registration carried
 /// ([`crate::core::raise::refusals::carry`]): the platform failed it there, where outside every scope
@@ -355,6 +377,27 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// this call is.
     fn split(&self, on: OnFault) -> RaiseResult<Option<P::CommandBuffer>> {
         let _ = on;
+        Ok(None)
+    }
+    /// The platform's own, no Metal call: why [`Self::split_pass`] would keep the pass of
+    /// `encoder`, open in this command buffer, whole now; `None` where it would cut it. By
+    /// default, a platform that cuts none.
+    fn pass_kept_whole(&self, encoder: &P::RenderEncoder) -> Option<PassWhole> {
+        let _ = encoder;
+        Some(PassWhole::Unbuilt)
+    }
+    /// The platform's own, no Metal call: [`Self::split`] inside the render pass of `encoder`,
+    /// this command buffer's one open encoder. The pass ends in this one, its attachments stored,
+    /// and goes on in the command buffer answered, which loads them; `encoder` is the later one's
+    /// from then on, with everything set on it as it was, and every command sent it does what it
+    /// would have done in the pass whole. `None` where the platform keeps the pass whole
+    /// ([`Self::pass_kept_whole`]), nothing then changed. Its make waits as `split`'s does.
+    fn split_pass(
+        &self,
+        on: OnFault,
+        encoder: &P::RenderEncoder,
+    ) -> RaiseResult<Option<P::CommandBuffer>> {
+        let _ = (on, encoder);
         Ok(None)
     }
     /// The platform's own, no Metal call: a command buffer of the same queue, made now and not

@@ -753,6 +753,11 @@ impl Ranges {
 pub struct Used(Arc<Mutex<Vec<CopyUse>>>);
 
 impl Used {
+    /// Whether the command buffer uses no copy.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.lock().is_empty()
+    }
+
     /// The command buffer uses `copied`, where it is a copy (an object over none holds `None`), in
     /// a use that can write it where `writes`.
     pub(super) fn add(&self, copied: Option<&Arc<Copied>>, writes: bool) {

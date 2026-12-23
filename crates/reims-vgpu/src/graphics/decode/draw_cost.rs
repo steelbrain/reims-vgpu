@@ -80,6 +80,8 @@ use super::cmdbuf::{GATHERS, Gathers};
 use super::{GraphicsDecoder, ObjHandle};
 use crate::platform::ApiPlatform;
 
+mod fish;
+
 /// How a repetition's work is cut: command buffers, committed back to back and then waited for,
 /// each of `draws` draws of `stream`'s in `groups` equal runs, each run after the pipeline and
 /// the constant buffers are set, the runs in `passes` render passes.

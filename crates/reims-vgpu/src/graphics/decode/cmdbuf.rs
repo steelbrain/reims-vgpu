@@ -3374,11 +3374,34 @@ impl<P: Platform> GraphicsDecoder<P> {
         {
             return Ok(());
         }
+        let cut = self.cut_part(cb, s, walked, |cb| cb.split(ON))?;
+        if let Some(parts) = cut {
+            if s.paced && self.paces_here() {
+                s.paced = self.pace(&parts, s.context, &s.marks);
+            }
+            s.since = clock.now_mono();
+        }
+        Ok(())
+    }
+
+    /// Hands the platform the part of the buffer walked so far, `walked` long, with `cut`
+    /// ([`CommandBuffer::split`] or [`CommandBuffer::split_pass`]), and goes on in the command
+    /// buffer it answers, `cb` from then on: the buffer's parts so far, or `None` where its
+    /// context's gate is another's, or the platform keeps the buffer whole, which it then is from
+    /// here.
+    fn cut_part(
+        &self,
+        cb: &mut P::CommandBuffer,
+        s: &mut Splitting,
+        walked: Duration,
+        cut: impl FnOnce(&P::CommandBuffer) -> RaiseResult<Option<P::CommandBuffer>>,
+    ) -> RaiseResult<Option<Arc<Parts>>> {
+        let clock = self.shared.platform.clock();
         let hold = match s.hold.take() {
             Some(hold) => hold,
             None => match self.shared.split_gate.try_split(s.context) {
                 Some(hold) => hold,
-                None => return Ok(()),
+                None => return Ok(None),
             },
         };
         let first = s.parts.is_none();
@@ -3387,18 +3410,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         // The part's own place among its queue's command buffers, until its completion; the
         // buffer's goes on to its last part.
         let place = InFlight::new(&s.in_flight, &s.out).commits();
-        let cut = (walked, clock.now_mono());
-        cb.add_completion_seen_handler(ON, parts.part_handler(place, Some(cut)))?;
+        let at = (walked, clock.now_mono());
+        cb.add_completion_seen_handler(ON, parts.part_handler(place, Some(at)))?;
         self.name_firsts();
-        match cb.split(ON)? {
+        match cut(&*cb)? {
             Some(next) => {
                 *cb = next;
                 s.hold = Some(hold);
                 self.note_part_cut();
-                if s.paced && self.paces_here() {
-                    s.paced = self.pace(&parts, s.context, &s.marks);
-                }
-                s.since = clock.now_mono();
+                Ok(Some(parts))
             }
             None => {
                 // Kept whole: the handler just added sees the buffer's own completion, which
@@ -3408,7 +3428,41 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if !first {
                     s.hold = Some(hold);
                 }
+                Ok(None)
             }
+        }
+    }
+
+    /// Inside a render pass, `rest` its stream's ops left, at a look of `looks`
+    /// ([`PassLooks`]): cuts the pass of `enc` where it is to be cut now, as [`Self::split_here`]
+    /// cuts between two encoders, the pass going on in the next part
+    /// ([`CommandBuffer::split_pass`]).
+    #[cold]
+    #[inline(never)]
+    fn cut_pass_here(
+        &self,
+        looks: &mut PassLooks,
+        rest: &[u8],
+        enc: &P::RenderEncoder,
+        cb: &mut P::CommandBuffer,
+        split: &mut Option<Splitting>,
+    ) -> RaiseResult<()> {
+        let Some(s) = split.as_mut().filter(|s| !s.whole) else {
+            looks.end();
+            return Ok(());
+        };
+        let clock = self.shared.platform.clock();
+        let walked = clock.now_mono().saturating_duration_since(s.since);
+        if !looks.cuts(rest.len())
+            || s.in_flight.load(Ordering::Acquire) >= TAKE_IN_FLIGHT_MAX
+            || !self.may_commit_now()
+            || cb.pass_kept_whole(enc).is_some()
+        {
+            return Ok(());
+        }
+        let cut = self.cut_part(cb, s, walked, |cb| cb.split_pass(ON, enc))?;
+        if cut.is_some() {
+            s.since = clock.now_mono();
         }
         Ok(())
     }
@@ -4242,7 +4296,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     };
                     // This op and the render ops after it, up to the first of another group,
                     // one run of the encoder's ([`RenderEncoder::encoding`]).
-                    match enc.encoding(|| self.render_ops(ops, enc, pass))? {
+                    match enc.encoding(|| self.render_ops(ops, enc, pass, cb, split))? {
                         Ok(rest) => ops = rest,
                         Err(e) => return Ok(Err(e)),
                     }
@@ -4324,12 +4378,19 @@ impl<P: Platform> GraphicsDecoder<P> {
         mut ops: &'o [u8],
         enc: &P::RenderEncoder,
         pass: &render::PassFacts,
+        cb: &mut P::CommandBuffer,
+        split: &mut Option<Splitting>,
     ) -> RaiseResult<Result<&'o [u8], DecodeError>> {
         if pass.refused.drops_draws() {
             return self.refused_render_ops(ops, enc, pass);
         }
         let mut run = Run::new();
+        let mut looks = PassLooks::of(ops, split);
         while !ops.is_empty() {
+            if looks.due() {
+                run.send(enc)?;
+                self.cut_pass_here(&mut looks, ops, enc, cb, split)?;
+            }
             // The common ops go to the encoder together, in their order; each other op, after
             // them. While a slot holds a refused object, each op goes alone, as a bind ends its
             // slot's mark.
@@ -5266,6 +5327,73 @@ fn each_named(mut ops: &[u8], mut found: impl FnMut(u64) -> bool) {
         }
         ops = &ops[len..];
     }
+}
+
+/// How many ops of a render pass the walk carries out between two looks at whether to cut it
+/// ([`GraphicsDecoder::cut_pass_here`]).
+const PASS_LOOK_OPS: u32 = 64;
+
+/// When a run of render ops looks at whether to cut its pass.
+struct PassLooks {
+    /// The ops left until the next look.
+    left: u32,
+    /// The bytes of the run's stream left at its start, and how many cuts it took.
+    #[cfg(test)]
+    of: (usize, usize),
+}
+
+impl PassLooks {
+    /// The looks of a run that starts at `ops`: none where its buffer is not cut (`split`).
+    fn of(ops: &[u8], split: &Option<Splitting>) -> PassLooks {
+        let _ = ops;
+        PassLooks {
+            left: match split.as_ref().is_some_and(|s| !s.whole) {
+                true => PASS_LOOK_OPS,
+                false => u32::MAX,
+            },
+            #[cfg(test)]
+            of: (ops.len(), 0),
+        }
+    }
+
+    /// One more op: whether to look before it.
+    #[inline(always)]
+    fn due(&mut self) -> bool {
+        self.left -= 1;
+        if self.left != 0 {
+            return false;
+        }
+        self.left = PASS_LOOK_OPS;
+        true
+    }
+
+    /// No look any more.
+    fn end(&mut self) {
+        self.left = u32::MAX;
+    }
+
+    /// Whether the pass is to be cut here, `left` bytes of its stream left.
+    fn cuts(&mut self, left: usize) -> bool {
+        #[cfg(test)]
+        {
+            let (bytes, taken) = self.of;
+            let cuts = PASS_CUTS.get();
+            let here = taken < cuts && bytes - left >= bytes * (taken + 1) / (cuts + 1);
+            self.of.1 += usize::from(here);
+            here
+        }
+        #[cfg(not(test))]
+        {
+            let _ = left;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread's walks cut each render pass, at even places of its bytes.
+    pub(super) static PASS_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the walk sends together ([`GraphicsDecoder::gathered`]), which a test of the walk an op at
