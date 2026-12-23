@@ -216,7 +216,7 @@ bool ReimsWlanInterface::startDevice()
 {
 	scanId = joinId = 0;
 	secretKept = false;
-	linkUp = false;
+	hostLink.up = false;
 	readyDue = true;
 	if (const char *what = device->start()) {
 		IOLog("ReimsWlan: the device did not start: %s\n", what);
@@ -374,7 +374,7 @@ uint32_t ReimsWlanInterface::submit(IOSkywalkPacket *const *packets, uint32_t co
 	if (!enabled || !packets)
 		return 0;
 	RwlnProducer &ring = device->transmit;
-	const bool carries = told && device->running();
+	const bool carries = hostLink.told && device->running();
 	uint32_t n = 0;
 	for (; n < count && sentCount < kTransmitDepth; n++) {
 		IOSkywalkPacket *packet = packets[n];
@@ -434,7 +434,7 @@ void ReimsWlanInterface::restartTransmit()
 {
 	if (!stalled || !enabled || sentCount == kTransmitDepth)
 		return;
-	if (told && device->running() && device->transmit.room() == 0 &&
+	if (hostLink.told && device->running() && device->transmit.room() == 0 &&
 	    !device->transmit.waitForRoom())
 		return;
 	stalled = false;
@@ -452,7 +452,7 @@ ReimsWlanInterface::Frames ReimsWlanInterface::takeFrames()
 			break;
 		}
 		const uint32_t length = ring.length();
-		if (!enabled || !told || length < RWL_FRAME_MIN || length > RWL_FRAME_MAX) {
+		if (!enabled || !hostLink.told || length < RWL_FRAME_MIN || length > RWL_FRAME_MAX) {
 			counters.refusedFrames++;
 		} else if (!deliver(device->receiveBuffer(ring.slot()), length)) {
 			counters.dry++;
@@ -526,6 +526,9 @@ void ReimsWlanInterface::service()
 		joinAborted = false;
 		tell(kRwlnJoinAborted, nullptr, 0);
 	}
+	// Before the device's events: one may be a link that comes up.
+	if (hostLink.ends())
+		withdraw();
 	if (!device->running()) {
 		restartTransmit();
 		return;
@@ -536,7 +539,7 @@ void ReimsWlanInterface::service()
 		onReady();
 	}
 	const bool events = takeEvents();
-	if (linkUp && enabled && !told)
+	if (enabled && hostLink.due())
 		announce();
 	const Frames frames = takeFrames();
 	restartTransmit();
@@ -558,8 +561,8 @@ void ReimsWlanInterface::deviceFailed(const char *what)
 {
 	IOLog("ReimsWlan: Wi-Fi stops: %s\n", what);
 	device->stop();
-	linkUp = false;
-	if (told)
+	hostLink.up = false;
+	if (hostLink.told)
 		withdraw();
 	if (joinId != 0)
 		onJoinFailed(RWL_JOIN_FAILED_OTHER);
@@ -670,8 +673,8 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 		return;
 	}
 	if (rwlnGet<uint32_t>(record, offsetof(RwlLink, up)) == 0) {
-		linkUp = false;
-		if (told)
+		hostLink.up = false;
+		if (hostLink.told)
 			withdraw();
 		return;
 	}
@@ -690,7 +693,7 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 		counters.unasked++;
 	}
 	// Another network, or the answer to a join of the same one: macOS waits for a join's messages.
-	if (told && (answers || memcmp(now.bssid, network.bssid, 6) != 0 ||
+	if (hostLink.told && (answers || hostLink.leaving || memcmp(now.bssid, network.bssid, 6) != 0 ||
 	             now.ssid_length != network.ssid_length ||
 	             memcmp(now.ssid, network.ssid, now.ssid_length) != 0))
 		withdraw();
@@ -699,8 +702,8 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 	memcpy(elements, record + sizeof(RwlLink), now.elements_length);
 	IOLockUnlock(linkLock);
 	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
-	linkUp = true; // service() tells macOS, once the data path is up
-	if (enabled && !told)
+	hostLink.came(answers); // service() tells macOS, once the data path is up
+	if (enabled && hostLink.due())
 		announce();
 }
 
@@ -708,7 +711,7 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 // finds it, the link up, and the join's steps done. macOS then asks for the network joined.
 void ReimsWlanInterface::announce()
 {
-	told = true;
+	hostLink.told = true;
 	counters.linkUps++;
 	qualityAt = uptimeMs();
 	controller->setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
@@ -732,7 +735,7 @@ void ReimsWlanInterface::announce()
 
 void ReimsWlanInterface::withdraw()
 {
-	told = false;
+	hostLink.ended();
 	counters.linkDowns++;
 	controller->setLinkStatus(kIONetworkLinkValid, nullptr, 0);
 	setLinkState(static_cast<IO80211LinkState>(1), 0, false, 0, 0);
@@ -745,13 +748,13 @@ void ReimsWlanInterface::withdraw()
 
 void ReimsWlanInterface::onQuality(const RwlQuality &now)
 {
-	if (!linkUp)
+	if (!hostLink.up)
 		return;
 	quality = now;
 	IOLockLock(linkLock);
 	network.signal = now.signal;
 	IOLockUnlock(linkLock);
-	if (!told)
+	if (!hostLink.told)
 		return;
 	const uint64_t at = uptimeMs();
 	const uint32_t beacons = rwlnBeaconsIn(at - qualityAt, network.beacon_interval);
@@ -941,13 +944,14 @@ void ReimsWlanInterface::report()
 		return;
 	const Counters &c = counters;
 	snprintf(text, kSize, "published %u enabled %u powered %u device %u host-link %u told %u",
-	         published, enabled, powered, device->running(), linkUp, told);
+	         published, enabled, powered, device->running(), hostLink.up, hostLink.told);
 	setProperty("State", text);
 	snprintf(text, kSize,
-	         "scans %u networks %u joins %u joined %u failed %u leaves %u unasked %u ups %u downs %u "
+	         "scans %u networks %u joins %u joined %u failed %u leaves %u unasked %u hosts %u ups %u "
+	         "downs %u "
 	         "family-ups %u family-downs %u readies %u bad %u",
-	         c.scans, c.networks, c.joins, c.joined, c.joinsFailed, c.leaves, c.unasked, c.linkUps,
-	         c.linkDowns, c.familyLinkUp, c.familyLinkDown, c.readies, c.badEvents);
+	         c.scans, c.networks, c.joins, c.joined, c.joinsFailed, c.leaves, c.unasked, c.hosts,
+	         c.linkUps, c.linkDowns, c.familyLinkUp, c.familyLinkDown, c.readies, c.badEvents);
 	setProperty("Station", text);
 	snprintf(text, kSize, "sent %u dropped %u received %u refused %u dry %u interrupts %u", c.sent,
 	         c.dropped, c.received, c.refusedFrames, c.dry, c.interrupts);

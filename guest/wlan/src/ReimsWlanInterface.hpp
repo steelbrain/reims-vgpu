@@ -18,7 +18,8 @@
  * The link. The host's radio is the truth: a LINK event says whether the host is connected and to
  * what. The interface tells macOS once its data path is up, by the messages a finished join
  * causes, whether or not macOS asked for the join: a host that is already connected when the
- * guest starts, or changes its network by itself, is a link macOS learns of the same way.
+ * guest starts, or changes its network by itself, is a link macOS learns of the same way. What
+ * becomes of a link that macOS leaves is in RwlnLink.hpp.
  */
 
 #pragma once
@@ -28,6 +29,7 @@
 #include <IOKit/IOTimerEventSource.h>
 
 #include "RwlnDevice.hpp"
+#include "RwlnLink.hpp"
 #include "RwlnPayloads.hpp"
 #include "abi/IO80211InfraProtocol.h"
 #include "abi/IO80211WorkQueue.h"
@@ -172,7 +174,7 @@ private:
 	bool secretKept;
 
 	// The host's link, and what macOS knows of it.
-	bool linkUp, told;
+	RwlnLink hostLink;
 	IOLock *linkLock; // of network and elements, for the family's reads; service() alone writes them
 	RwlNetwork network;
 	uint8_t elements[RWL_ELEMENTS_MAX];
@@ -188,6 +190,7 @@ private:
 		uint32_t interrupts, sent, dropped, received, refusedFrames, dry;
 		uint32_t scans, networks, joins, joined, joinsFailed, leaves, linkUps, linkDowns, unasked;
 		uint32_t readies, badEvents, familyLinkUp, familyLinkDown;
+		uint32_t hosts; // the links of the host's own that macOS took
 		uint32_t keys[4]; // the joins by RWL_KEY_*
 		uint32_t unreadJoins, unreadSecurity, unreadCipher;
 	} counters;

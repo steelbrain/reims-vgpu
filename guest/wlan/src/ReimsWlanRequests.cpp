@@ -86,7 +86,7 @@ IOReturn ReimsWlanInterface::getOP_MODE(apple80211_opmode_data *data)
 {
 	RWLN_TAKE(getOP_MODE);
 	rwlnPut<uint32_t>(data, 0, 1);
-	rwlnPut<uint32_t>(data, 4, told ? 1 : 0); // a station
+	rwlnPut<uint32_t>(data, 4, hostLink.told ? 1 : 0); // a station
 	return kIOReturnSuccess;
 }
 
@@ -95,7 +95,7 @@ IOReturn ReimsWlanInterface::getOP_MODE(apple80211_opmode_data *data)
 IOReturn ReimsWlanInterface::getCHANNEL(apple80211_channel_data *data)
 {
 	RWLN_TAKE(getCHANNEL);
-	if (!told)
+	if (!hostLink.told)
 		return kNoChannel;
 	IOLockLock(linkLock);
 	rwlnPut<uint32_t>(data, 0, 1);
@@ -110,7 +110,7 @@ IOReturn ReimsWlanInterface::getCHANNEL(apple80211_channel_data *data)
 IOReturn ReimsWlanInterface::getRATE(apple80211_rate_data *data)
 {
 	RWLN_TAKE(getRATE);
-	if (!told)
+	if (!hostLink.told)
 		return kNotAssociated;
 	rwlnPut<uint32_t>(data, 0, 1);
 	rwlnPut<uint32_t>(data, 4, 1);
@@ -121,7 +121,7 @@ IOReturn ReimsWlanInterface::getRATE(apple80211_rate_data *data)
 IOReturn ReimsWlanInterface::getRSSI(apple80211_rssi_data *data)
 {
 	RWLN_TAKE(getRSSI);
-	if (!told)
+	if (!hostLink.told)
 		return kNotAssociated;
 	bzero(reinterpret_cast<uint8_t *>(data) + 4, 0x30);
 	rwlnPut<uint32_t>(data, 0, 1);
@@ -134,7 +134,7 @@ IOReturn ReimsWlanInterface::getRSSI(apple80211_rssi_data *data)
 IOReturn ReimsWlanInterface::getGUARD_INTERVAL(apple80211_guard_interval_data *data)
 {
 	RWLN_TAKE(getGUARD_INTERVAL);
-	if (!told)
+	if (!hostLink.told)
 		return kNotAssociated;
 	rwlnPut<uint32_t>(data, 0, 1);
 	rwlnPut<uint32_t>(data, 4, quality.short_guard ? 400 : 800);
@@ -144,7 +144,7 @@ IOReturn ReimsWlanInterface::getGUARD_INTERVAL(apple80211_guard_interval_data *d
 IOReturn ReimsWlanInterface::getMCS(apple80211_mcs_data *data)
 {
 	RWLN_TAKE(getMCS);
-	if (!told)
+	if (!hostLink.told)
 		return kNotAssociated;
 	rwlnPut<uint32_t>(data, 0, 1);
 	// 802.11n counts its indices through the streams, the later standards within one.
@@ -158,7 +158,7 @@ IOReturn ReimsWlanInterface::getMCS(apple80211_mcs_data *data)
 IOReturn ReimsWlanInterface::getMCS_VHT(apple80211_mcs_vht_data *data)
 {
 	RWLN_TAKE(getMCS_VHT);
-	if (!told)
+	if (!hostLink.told)
 		return kNotAssociated;
 	rwlnPut<uint32_t>(data, 0, 1);
 	if (quality.phy == RWL_PHY_VHT) {
@@ -173,7 +173,7 @@ IOReturn ReimsWlanInterface::getMCS_VHT(apple80211_mcs_vht_data *data)
 IOReturn ReimsWlanInterface::getWCL_BSS_INFO(apple80211_beacon_msg *data)
 {
 	RWLN_TAKE(getWCL_BSS_INFO);
-	if (!told)
+	if (!hostLink.told)
 		return kIOReturnError;
 	IOLockLock(linkLock);
 	rwlnPutBeacon(data, network, elements);
@@ -185,7 +185,7 @@ IOReturn ReimsWlanInterface::getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_in
 {
 	RWLN_TAKE(getWCL_EXTENDED_BSS_INFO);
 	IOLockLock(linkLock);
-	rwlnPutExtended(data, told ? &network : nullptr, elements);
+	rwlnPutExtended(data, hostLink.told ? &network : nullptr, elements);
 	IOLockUnlock(linkLock);
 	return kIOReturnSuccess;
 }
@@ -210,12 +210,17 @@ IOReturn ReimsWlanInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link
 {
 	if (!data)
 		return kIOReturnBadArgument;
-	if (rwlnGet<uint8_t>(data, 6))
-		counters.familyLinkUp++;
-	else
-		counters.familyLinkDown++;
-	reportSoon();
-	return kIOReturnSuccess;
+	const bool up = rwlnGet<uint8_t>(data, 6) != 0;
+	return gated([this, up] {
+		if (up)
+			counters.familyLinkUp++;
+		else
+			counters.familyLinkDown++;
+		if (up && hostLink.taken())
+			counters.hosts++;
+		reportSoon();
+		return kIOReturnSuccess;
+	});
 }
 
 // --- Scanning, joining and leaving --------------------------------------------------------------
@@ -277,9 +282,13 @@ IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 {
 	counted(kRequest_setWCL_LEAVE_NETWORK);
 	return gated([this] {
+		const bool wished = hostLink.leave(joinId != 0);
 		joinId = 0;
 		joinTimer->cancelTimeout();
 		counters.leaves++;
+		serviceSoon(); // which ends the link
+		if (!wished)
+			return kIOReturnSuccess;
 		return postBare(RWL_REQUEST_LEAVE) ? kIOReturnSuccess : kIOReturnNotReady;
 	});
 }
