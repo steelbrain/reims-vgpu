@@ -336,8 +336,8 @@ pub enum Cmd {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// What a start runs beside a VM's QEMU, the process PID, to keep the computer from turning
-    /// off while macOS runs
+    /// What a start runs beside a VM's QEMU, the process PID, to have the person asked before a
+    /// log-out or a shutdown while macOS runs, and to shut macOS down before the session ends
     #[cfg(target_os = "linux")]
     #[command(name = "__shutdown-lock", hide = true)]
     ShutdownLock { name: String, pid: i32 },

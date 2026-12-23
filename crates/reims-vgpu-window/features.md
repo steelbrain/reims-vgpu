@@ -1538,6 +1538,17 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::windows::a_window_holds_the_session_s_end_with_a_reason`,
   `manual` (Restart in the Start menu with a guest at its desktop; not walked
   yet, so Windows' screen is as Microsoft documents it)
+- On a Linux host, a log-out, restart or shutdown doesn't cut the VM's power unasked: reims-ctl,
+  beside QEMU, holds the lock the desktop heeds, whose words are "macOS is running in NAME. Shut
+  macOS down first." (GNOME's and MATE's own dialog, logind's refusal in sway and the like), and in
+  Plasma the window's own close asks. Where the session ends all the same, macOS is shut down
+  first, for up to 30 s, window or none; a VM that is paused or at its firmware is turned off at
+  once. QEMU's own end at a signal is as ever.
+  `test: reims-ctl::shutdown_lock::each_desktop_gets_the_lock_it_heeds`,
+  `test: reims-ctl::shutdown_lock::systemd_stops_the_process_before_qemu`,
+  `test: reims-ctl::runtime::a_session_s_end_shuts_macos_down_and_waits_for_no_guest_that_cannot_answer`,
+  `test: reims-ctl::runtime::a_session_s_end_beside_a_stop_under_way_ends_the_vm_once`,
+  `manual` (Log Out in GNOME with a guest at its desktop: the dialog names the VM; not walked yet)
 - A GPU the driver reports lost, which the library makes no new device for:
   the window stays open and keeps the last frame it showed, and draws no
   more. Its swapchain makes no Vulkan call on the lost device from then on,

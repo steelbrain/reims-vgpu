@@ -318,21 +318,30 @@ lets only a program with a window do that: it turns off with Windows. Shut it do
 `reims-ctl stop NAME`. We don't know whether a restart that Windows Update makes by itself waits for
 a VM's window, so shut your VMs down before you leave one to install.
 
-## Shutting down Linux can turn a VM off as if its power were cut
+## Logging out of Linux, or shutting it down, gives macOS half a minute to shut down
 
-A Linux host that shuts down or restarts ends each running VM at once, and what was unsaved in it
-is lost. So shut macOS down first, or run `reims-ctl stop NAME`, which asks macOS to shut down and
-waits for it. How much the host asks before it goes depends on your session:
+When your Linux session ends with a VM running, reims-ctl asks macOS to shut down, and turns the VM
+off if it hasn't after 30 s. Nobody can answer macOS by then, so a document it asks about loses its
+unsaved changes. A VM that is paused is turned off at once. So shut macOS down first, or run
+`reims-ctl stop NAME`, which waits for it. How much Linux asks before it goes depends on your
+session:
 
 - On Reims OS, the menu and the power button name the running VMs and ask you first.
 - On sway and other sessions without a desktop of their own, and for a VM started at the computer
   with no desktop, `systemctl poweroff` and `systemctl reboot` are refused while macOS runs. With
-  `-i` (`systemctl reboot -i`) they go on, and the VM is cut off. This needs systemd 257 or later.
-- A VM you started over SSH, while you aren't also logged in at the computer, is cut off without a
-  question: Linux lets only someone at the computer hold up a shutdown.
-- On KDE Plasma's Wayland session, the VM's window asks whether to turn the VM off. A VM with no
-  window (`--headless`) is cut off without a question.
-- On GNOME and the other desktops, nothing asks you.
+  `-i` (`systemctl reboot -i`) they go on. This needs systemd 257 or later.
+- On GNOME and MATE, the dialog that logs out, restarts or shuts down says which VM macOS is running
+  in. GNOME's goes on by itself when its countdown ends.
+- On KDE Plasma's Wayland session, the VM's window asks whether to turn the VM off. Nothing asks for
+  a VM with no window (`--headless`).
+- On the other desktops, and for a VM you started over SSH while you aren't also logged in at the
+  computer, nothing asks you.
+
+A VM that runs in no systemd user scope of its own gets no half minute: a shutdown cuts it off at
+once, as if its power were cut. That is a VM started from an SSH login, from a console or from a
+desktop started there, as sway often is and as Reims OS's is, unless your user lingers
+(`loginctl enable-linger`), and one on a Linux with no systemd user session. `reims-ctl start`
+says so as it starts one.
 
 ## An Apple silicon VM has sound only on an arm64 Linux host
 

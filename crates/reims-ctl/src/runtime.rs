@@ -2525,7 +2525,8 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
         Launch::Plain(Some(why)) => Some(format!(
             "{name}'s QEMU runs in the cgroup of the process that started it, not in a systemd \
              user scope of its own ({why}): CPU-heavy work in that cgroup, a build among it, \
-             takes the guest's share of the CPU"
+             takes the guest's share of the CPU, and a shutdown of this computer cuts the VM's \
+             power, where in a scope macOS would be shut down first"
         )),
         _ => None,
     }
@@ -3766,6 +3767,40 @@ fn stop_qemu(
         _ => {}
     }
     power_off(vm, p, &mut progress)
+}
+
+/// Ends `vm` as the user's session ends or the computer shuts down: macOS is shut down as a stop
+/// with the timeout `within` does it ([`stop`]), where it can answer. A guest that can't is waited
+/// for no time: one that stands still ([`paused`]), and one with no macOS up yet ([`no_macos_yet`])
+/// are powered off at once. One that is being saved ends once it is saved, as at any stop, and one
+/// whose save was cut off runs on first.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub fn end_with_session(vm: &Vm, within: Duration, progress: impl FnMut(&str)) -> Result<()> {
+    let answers = match paused(vm, PAUSE_WAIT) {
+        Ok(Some(Paused::CutOff)) | Err(_) => true,
+        Ok(Some(_)) => false,
+        Ok(None) => !no_macos_yet(vm),
+    };
+    stop(vm, !answers, Some(within), progress)
+}
+
+/// Whether the running `vm` has no macOS up that could shut down: it is at its firmware or
+/// OpenCore's picker, or macOS's kernel has not started the graphics driver yet, which takes the
+/// display changes (reims-graphics-pci's `display-changes`) as it starts, and lets them go at a
+/// reset. Drivers from before that look the same. False where the device can't tell: an arm64
+/// VM's, whose displays have no connected state, VMware SVGA's, an older QEMU's, and a QEMU that
+/// does not answer.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn no_macos_yet(vm: &Vm) -> bool {
+    let Ok(mut q) = qmp::Qmp::connect(&vm.qmp_socket(), PAUSE_WAIT) else {
+        return false;
+    };
+    let mut get = |property: &str| {
+        let at = json!({ "path": crate::logs::DISPLAY_PATH, "property": property });
+        q.execute("qom-get", Some(at)).unwrap_or_default()
+    };
+    get("connected").as_u64().is_some_and(|c| c != 0)
+        && get("display-changes").as_bool() == Some(false)
 }
 
 /// How long a stop looks for the VM's control socket: QEMU makes it a moment after its pid file as
@@ -7079,6 +7114,9 @@ mod tests {
         migrating: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// Whether the state QEMU was taking broke off.
         broke_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Whether macOS's graphics driver has started ([`no_macos_yet`]).
+        #[cfg(unix)]
+        driver: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[cfg(unix)]
@@ -7135,6 +7173,8 @@ mod tests {
             let writes = migrating.clone();
             let broke_off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let broke = broke_off.clone();
+            let driver = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let started = driver.clone();
             let asked = crate::testenv::fake_qmp(&vm.qmp_socket(), move |asked| {
                 let command = asked["execute"].as_str().unwrap_or_default();
                 if refused.contains(&command) {
@@ -7152,6 +7192,11 @@ mod tests {
                           "inserted": { "file": FULL_FILE } },
                     ]),
                     "qom-list" => json!([{ "name": "xhci", "type": "child<qemu-xhci>" }]),
+                    "qom-get" => match asked["arguments"]["property"].as_str() {
+                        Some("connected") => json!(1),
+                        Some("display-changes") => json!(started.load(Ordering::SeqCst)),
+                        _ => json!({}),
+                    },
                     "query-migrate" if writes.load(Ordering::SeqCst) => {
                         json!({ "status": "active" })
                     }
@@ -7188,6 +7233,8 @@ mod tests {
                 qemu,
                 migrating,
                 broke_off,
+                #[cfg(unix)]
+                driver,
             }
         }
 
@@ -7858,6 +7905,94 @@ mod tests {
         let timeout = Some(Duration::from_millis(400));
         stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
         assert_eq!(steps[steps.len() - 2..], [STOOD_STILL, "powered off"]);
+    }
+
+    /// At the session's end macOS is shut down as a stop with a timeout does it. A guest that can't
+    /// answer is not waited for: one that is paused, one on a full disk and one at its firmware are
+    /// powered off at once, asked nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_s_end_shuts_macos_down_and_waits_for_no_guest_that_cannot_answer() {
+        let long = Duration::from_secs(60);
+        let end = |f: &FakeQemu, within| {
+            let mut steps = Vec::new();
+            end_with_session(&f.vm, within, |s| steps.push(s.to_string())).unwrap();
+            assert_eq!(pid(&f.vm), None);
+            steps
+        };
+        let f = FakeQemu::new("leave", "running", false);
+        let steps = end(&f, Duration::from_millis(600));
+        assert_eq!(
+            steps[0],
+            "asked the guest to shut down (Control-Option-Command-Power)"
+        );
+        assert_eq!(steps[steps.len() - 2..], [NO_SHUTDOWN, "powered off"]);
+
+        for (tag, status) in [("leave-paused", "paused"), ("leave-full", "io-error")] {
+            let f = FakeQemu::new(tag, status, true);
+            let steps = end(&f, long);
+            assert_eq!(steps.last().unwrap(), "powered off", "{tag}");
+            assert!(!f.commands().contains(&"send-key".to_owned()), "{tag}");
+        }
+
+        let f = FakeQemu::new("leave-firmware", "running", false);
+        f.driver.store(false, Ordering::SeqCst);
+        assert_eq!(end(&f, long), ["powered off"]);
+        assert!(!f.commands().contains(&"send-key".to_owned()));
+    }
+
+    /// A session that ends while a stop of the VM is under way, which waits for macOS as long as it
+    /// takes: the end asks macOS too, cuts the power at its own limit, once, and the stop sees the
+    /// VM ended. Where systemd's patience ends first, it kills the process that asks and then ends
+    /// QEMU by its signal: whatever still waits for the VM ends at once, with nothing powered off a
+    /// second time.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_s_end_beside_a_stop_under_way_ends_the_vm_once() {
+        let under_way = |f: &FakeQemu| {
+            let vm = f.vm.clone();
+            let stop = std::thread::spawn(move || {
+                let mut steps = Vec::new();
+                stop(&vm, false, None, |s| steps.push(s.to_string())).unwrap();
+                steps
+            });
+            let until = Instant::now() + Duration::from_secs(20);
+            while !f.commands().contains(&"send-key".to_owned()) {
+                assert!(Instant::now() < until, "the stop asked nothing");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            stop
+        };
+        let quits = |f: &FakeQemu| f.commands().iter().filter(|c| *c == "quit").count();
+
+        let f = FakeQemu::new("leave-stop", "running", false);
+        let stop = under_way(&f);
+        let mut steps = Vec::new();
+        end_with_session(&f.vm, Duration::from_millis(600), |s| {
+            steps.push(s.to_string());
+        })
+        .unwrap();
+        assert_eq!(steps.last().unwrap(), "powered off");
+        assert_eq!(stop.join().unwrap().last().unwrap(), "shut down");
+        assert_eq!(quits(&f), 1);
+
+        let f = FakeQemu::new("leave-killed", "running", false);
+        let stop = under_way(&f);
+        let vm = f.vm.clone();
+        let leaves = std::thread::spawn(move || {
+            let mut steps = Vec::new();
+            let said = |s: &str| steps.push(s.to_string());
+            end_with_session(&vm, Duration::from_secs(60), said).unwrap();
+            steps
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let mut qemu = f.qemu.lock().unwrap().take().unwrap();
+        // SAFETY: a signal to this test's own child, not yet waited for.
+        unsafe { libc::kill(i32::try_from(qemu.id()).unwrap(), libc::SIGTERM) };
+        qemu.wait().unwrap();
+        assert_eq!(leaves.join().unwrap().last().unwrap(), "shut down");
+        assert_eq!(stop.join().unwrap().last().unwrap(), "shut down");
+        assert_eq!(quits(&f), 0);
     }
 
     /// A stop of a VM the hypervisor failed on, with a timeout and with none, powers it off at once
