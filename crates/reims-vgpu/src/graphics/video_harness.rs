@@ -171,6 +171,7 @@ impl Stream {
     }
 
     /// The stream's first `n` samples, then the stream whole from its key frame.
+    #[cfg(target_os = "linux")]
     pub(super) fn behind_its_first(mut self, n: usize) -> Stream {
         let (samples, md5s) = (self.samples[..n].to_vec(), self.md5s[..n].to_vec());
         self.samples.splice(0..0, samples);
