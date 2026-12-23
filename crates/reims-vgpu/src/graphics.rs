@@ -143,7 +143,6 @@ use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
-use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
