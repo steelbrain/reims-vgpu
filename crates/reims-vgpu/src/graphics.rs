@@ -4426,7 +4426,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // once the block's writers have finished ([`Presented::copy_for_release`],
         // [`Presented::copy_shown`]).
         let cached = decoder.cache_in_place(release.offset);
-        let copies: Vec<(Arc<Presented<P>>, Option<P::Texture>)> = (self.presented.iter())
+        let copies: Vec<_> = (self.presented.iter())
             .filter_map(|presented| {
                 let shown = presented.shows_block(release.offset, release.size)?;
                 reims_vgpu_vulkan::answer::count_kind(release_shown_code(cached));

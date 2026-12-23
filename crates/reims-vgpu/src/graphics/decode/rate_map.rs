@@ -579,8 +579,7 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        dec.insert(BUFFER, ObjHandle::Buffer(buffer))
-            .unwrap();
+        dec.insert(BUFFER, ObjHandle::Buffer(buffer)).unwrap();
         let copy = |at, buffer| {
             dec.rate_map_answer(&query(
                 RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,

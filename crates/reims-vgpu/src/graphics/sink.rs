@@ -632,6 +632,9 @@ const FRAGMENTS: [&str; 3] = [
     "displayPipeLutFragment",
 ];
 
+/// A pipeline of the display, by what it draws and the drawable's pixel format.
+type MadePipeline<P> = ((Drawn, u64), <P as Platform>::RenderPipeline);
+
 /// What the display's passes draw with: the pipelines, and the full-viewport strip they draw
 /// (positions at vertex buffer 0, texture coordinates at 1).
 struct Converter<P: Platform> {
@@ -639,8 +642,8 @@ struct Converter<P: Platform> {
     vertex: P::Function,
     /// [`FRAGMENTS`].
     fragments: [P::Function; 3],
-    /// The pipelines made so far, by what they draw and the drawable's pixel format.
-    pipelines: Mutex<Vec<((Drawn, u64), P::RenderPipeline)>>,
+    /// The pipelines made so far.
+    pipelines: Mutex<Vec<MadePipeline<P>>>,
     /// The strip's positions, float4 × 4.
     positions: P::Buffer,
     /// Its texture coordinates, float2 × 4, the surface's top row at the top.

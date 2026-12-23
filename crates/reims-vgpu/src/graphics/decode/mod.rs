@@ -5837,16 +5837,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let nil = made.nil;
                     Ok::<_, Raise>(
                         made.heap
-                        .map(|heap| {
-                            let pin = desc.pinned_gpu_address;
-                            let live = self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
-                            let mut entry = Entry::of(ObjHandle::Heap(heap))
-                                .over(Some((span, length)))
-                                .counted(live);
-                            entry.ram = Some((at, length));
-                            self.store(m.obj_id, entry);
-                        })
-                        .ok_or(nil))
+                            .map(|heap| {
+                                let pin = desc.pinned_gpu_address;
+                                let live =
+                                    self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
+                                let mut entry = Entry::of(ObjHandle::Heap(heap))
+                                    .over(Some((span, length)))
+                                    .counted(live);
+                                entry.ram = Some((at, length));
+                                self.store(m.obj_id, entry);
+                            })
+                            .ok_or(nil),
+                    )
                 });
                 match made {
                     None => Err(DecodeError::BadReference.into()),
