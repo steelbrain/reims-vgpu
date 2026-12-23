@@ -111,7 +111,7 @@ in progress; on `master` a new run waits for the one in progress to end.
 | macOS, cargo xtask check --tests | the check's tests |
 | macOS, make check-ctl | `make check-ctl`, with Homebrew's `mingw-w64` and the `qemu-img` of its `qemu` |
 | macOS, guest tests | `make -C guest test` on the `xcode-27` image, with its Xcode 27.2 and Metal compiler |
-| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu` and `reims-vgpu-c` with the tested features |
+| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu` and `reims-vgpu-c` |
 | Windows, make check-ctl | `make check-ctl` in CLANG64, with the `qemu-img` of a release of ours, kept in GitHub's cache |
 
 The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the workflow selects with

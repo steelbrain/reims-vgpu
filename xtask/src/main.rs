@@ -60,7 +60,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
+        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy and cargo nextest; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
         run: cmd_check,
     },
 ];
@@ -212,20 +212,16 @@ fn make(args: &[&str]) -> Res<bool> {
     Ok(status.success())
 }
 
-/// The features `check` tests with: the testkits. Clippy lints with every feature as well.
-const TESTED_FEATURES: &str = "reims-vgpu-vulkan/testkit,reims-vgpu/testkit";
-
 /// The Linux the library ships for, which a Mac type-checks.
 const LINUX_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// The Windows the library ships for, which every other OS type-checks.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnullvm";
 
-/// The features another OS's target is type-checked with ([`LINUX_TARGET`] on a Mac,
-/// [`WINDOWS_TARGET`] off Windows): [`TESTED_FEATURES`], and SDL's sources left unbuilt, as the
-/// host has no C toolchain for that target and nothing links.
-const CROSS_CHECK_FEATURES: &str =
-    "reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu-window/sdl-no-link";
+/// The feature another OS's target is type-checked with ([`LINUX_TARGET`] on a Mac,
+/// [`WINDOWS_TARGET`] off Windows): SDL's sources left unbuilt, as the host has no C toolchain for
+/// that target and nothing links.
+const CROSS_CHECK_FEATURES: &str = "reims-vgpu-window/sdl-no-link";
 
 /// The variable jemalloc's build script (`tikv-jemalloc-sys`, the C API's allocator on
 /// [`LINUX_TARGET`]) reads for that target as a library to link in place of the one it builds. A
@@ -281,13 +277,11 @@ fn symlink(_to: &Path, _at: &Path) -> std::io::Result<()> {
 /// `build/<crate>/<hash>/out` under it. So the paths are nextest's, from `cargo nextest list`
 /// with the run's arguments, which builds the binaries the run then takes. A file Homebrew lacks
 /// is named and not linked, as `vulkan-links` does. False where the list fails or names no binary.
-fn link_mac_test_libs(features: &str) -> Res<bool> {
+fn link_mac_test_libs() -> Res<bool> {
     let args = [
         "nextest",
         "list",
         "--workspace",
-        "--features",
-        features,
         "--list-type",
         "binaries-only",
         "--message-format",
@@ -396,20 +390,11 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         }
     }
     if !flag(args, "--no-cargo") && tests {
-        let features = TESTED_FEATURES;
         if cfg!(target_os = "macos") {
-            ok &= link_mac_test_libs(features)?;
+            ok &= link_mac_test_libs()?;
         }
-        ok &= cargo(&[
-            "nextest",
-            "run",
-            "--workspace",
-            "--features",
-            features,
-            "--no-fail-fast",
-        ])?;
-        // nextest runs no doc-tests.
-        ok &= cargo(&["test", "--workspace", "--features", features, "--doc"])?;
+        // The crates' dev-dependencies turn the testkits on.
+        ok &= cargo(&["nextest", "run", "--workspace", "--no-fail-fast"])?;
     }
     println!("check: {}", if ok { "ok" } else { "FAILED" });
     Ok(ok)

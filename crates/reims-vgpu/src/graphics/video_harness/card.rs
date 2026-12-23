@@ -5,7 +5,7 @@
 //! (`#[ignore]`): run on the VA-API host or the NVIDIA host, holding its GPU, as
 //!
 //! ```sh
-//! cargo nextest run -p reims-vgpu --features reims-vgpu/testkit --run-ignored only \
+//! cargo nextest run -p reims-vgpu --run-ignored only \
 //!   -E 'test(/video_harness::card::/)'
 //! ```
 

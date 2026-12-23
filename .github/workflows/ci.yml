@@ -36,8 +36,6 @@ concurrency:
 env:
   # The tests a runner without a GPU runs, for `cargo xtask check` and every nextest run below.
   NEXTEST_PROFILE: ci
-  # The features `cargo xtask check` tests with (xtask/src/main.rs, TESTED_FEATURES).
-  TESTED_FEATURES: reims-vgpu-vulkan/testkit,reims-vgpu/testkit
   # The cargo-nextest the lab runs.
   NEXTEST_VERSION: 0.9.151
   # The cbindgen the committed header is made with (xtask/src/header.rs, CBINDGEN_VERSION).
@@ -101,7 +99,7 @@ jobs:
           . .github/retry.sh
           retry cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
       # The lab's check: the lints, the records of the prebuilt ROM and kext sets, rustfmt, clippy
-      # (Linux and x86_64-pc-windows-gnullvm), the tests and the doc-tests. No core
+      # (Linux and x86_64-pc-windows-gnullvm) and the tests. No core
       # dumps: the death tests crash on purpose (AGENTS.md, "The video crates' checks").
       - name: cargo xtask check
         run: |
@@ -181,7 +179,7 @@ jobs:
     timeout-minutes: 120
     env:
       RUSTDOCFLAGS: -D warnings
-      # `cargo xtask check`'s CROSS_CHECK_FEATURES: the tested features, with SDL's sources unbuilt.
+      # The testkits, which rustdoc turns on for no dev-dependency, and SDL's sources unbuilt.
       DOC_FEATURES: reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu-window/sdl-no-link
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -480,7 +478,7 @@ jobs:
           path: ~/.cache/m2v-lavapipe-image
           key: ${{ steps.image.outputs.key }}
       - name: Build the tests
-        run: cargo nextest archive --workspace --features "$TESTED_FEATURES" --archive-file "$RUNNER_TEMP/tests.tar.zst"
+        run: cargo nextest archive --workspace --archive-file "$RUNNER_TEMP/tests.tar.zst"
       - name: Run the device tests on lavapipe
         env:
           IMAGE: ${{ steps.image.outputs.dir }}
@@ -645,12 +643,12 @@ jobs:
       # The clippy run of `cargo xtask check` on a Windows host.
       - name: clippy, every feature
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      # The library's crates and their tested features, as scripts/internal/windows-tests.sh runs
-      # them on the lab's Windows host.
+      # The library's crates, as scripts/internal/windows-tests.sh runs them on the lab's
+      # Windows host.
       - name: Tests
         if: ${{ !cancelled() }}
         run: |
-          cargo nextest run --target x86_64-pc-windows-gnullvm --no-fail-fast --features "$TESTED_FEATURES" \
+          cargo nextest run --target x86_64-pc-windows-gnullvm --no-fail-fast \
             -p reims-vgpu-graphics -p reims-vgpu-vulkan -p reims-vgpu-window -p reims-vgpu -p reims-vgpu-c \
             -p reims-vgpu-video
       - name: Bound the cache

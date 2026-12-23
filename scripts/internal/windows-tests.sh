@@ -49,8 +49,6 @@ set -u
 node=homelab-mac-mini-2018
 gpu=8086:3e9b
 target=x86_64-pc-windows-gnullvm
-# `cargo xtask check`'s TESTED_FEATURES (xtask/src/main.rs).
-tested_features="reims-vgpu-vulkan/testkit reims-vgpu/testkit"
 default_packages="reims-vgpu-graphics reims-vgpu-vulkan reims-vgpu-window reims-vgpu reims-vgpu-c reims-vgpu-video"
 
 job=
@@ -84,13 +82,6 @@ if [ -n "$job" ]; then
   fi
   args=()
   for p in "${packages[@]}"; do args+=(-p "$p"); done
-  features=
-  for f in $tested_features; do
-    for p in "${packages[@]}"; do
-      [ "${f%%/*}" = "$p" ] && features=${features:+$features,}$f
-    done
-  done
-  [ -n "$features" ] && args+=(--features "$features")
   # The build's mark, which the tests' job needs: it holds the GPU, and builds nothing.
   built=target/windows-tests.built
   start=$(date +%s)

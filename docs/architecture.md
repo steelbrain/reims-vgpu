@@ -848,11 +848,9 @@ reims-ctl and reims-restore workspaces' among them, checks out on Windows, with 
 Windows keeps, such as `aux.rs`, no character it refuses, no name ending in a dot or a space and no
 two paths that differ only by case), the testkit manifest check (D50), `header --check` (11.2),
 the prebuilt records' checks (the option ROM's and the guest's kext set's), `cargo fmt --check`,
-`clippy -D warnings` over every target with every feature, `cargo nextest run --workspace --no-fail-fast` (each test in its own
-process, in the order `.config/nextest.toml` sets) with the tested features, and the doc-tests
-(`cargo test --workspace --doc`). The tested features are the testkits' (`TESTED_FEATURES` in
-`xtask/src/main.rs`).
-On a Mac the check also runs clippy for
+`clippy -D warnings` over every target with every feature, and `cargo nextest run --workspace
+--no-fail-fast` (each test in its own process, in the order `.config/nextest.toml` sets), with the
+testkits, which the crates' dev-dependencies turn on. On a Mac the check also runs clippy for
 `x86_64-unknown-linux-gnu`, which type-checks every Linux file with SDL left unbuilt. On the Mac
 and on Linux it runs clippy for `x86_64-pc-windows-gnullvm` too, the Windows the library ships for,
 which type-checks every Windows file the same way.

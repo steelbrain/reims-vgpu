@@ -6,7 +6,8 @@ How the code is tested, and how a claim about Metal or the hardware says where i
 ## The tests
 
 - **Unit tests** sit beside the code, in `mod tests`, named by the behaviour they hold.
-  `cargo xtask check` runs every one with cargo-nextest, and the doc-tests.
+  `cargo xtask check` runs every one with cargo-nextest, which runs no doc-tests: an example
+  that is to run is a unit test.
 - **Core's testkit** (`core::testkit`, the Vulkan crate's `testkit` feature) is a fake `Platform`
   that models Metal's objects and logs the calls whose order Metal observes
   ([architecture.md](architecture.md) 13.2). Core's tests, and the tests of other crates that need

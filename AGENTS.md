@@ -125,7 +125,7 @@ header --check` keeps the committed header equal to cbindgen's output.
 
 Run the checks a change can reach, and no others. Measured on the M3 Max on
 2026-11-20, the workspace's tests take 13 s of GPU time after their build
-(`cargo nextest run --workspace` with the tested features, 2260 tests).
+(`cargo nextest run --workspace`, 2260 tests).
 
 | the change touches | check it with |
 |---|---|
@@ -187,13 +187,12 @@ The video crates' checks:
   the death tests crash on purpose and systemd-coredump keeps each crash:
   ```sh
   ulimit -c 0
-  cargo nextest run --workspace --no-fail-fast \
-    --features reims-vgpu-vulkan/testkit,reims-vgpu/testkit
+  cargo nextest run --workspace --no-fail-fast
   # on the NVIDIA host, the same with --profile nvidia
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^vaapi::/)'   # the VA-API host
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^nvidia::/)'  # the NVIDIA host
   ```
-  The features are `cargo xtask check`'s on Linux. The ignored tests check
+  The first is `cargo xtask check`'s own run. The ignored tests check
   the bindings against libva's and NVIDIA's headers, and the hardware's own
   answers on the GPU. The NVIDIA host's `nvidia` profile runs at most three
   tests that make a Vulkan device at a time (`.config/nextest.toml`): each
