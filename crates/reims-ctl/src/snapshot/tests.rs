@@ -954,12 +954,14 @@ fn a_disk_not_the_vms_own_is_left_out() {
         said[0].starts_with("t: took the snapshot \"s\", which takes "),
         "{said:?}"
     );
+    // Each path in the host's own form, which on Windows has no `/`.
     let place = paths::tilde(&elsewhere);
+    let disk = paths::tilde(Path::new("/dev/disk/by-id/ata-disk"));
     assert_eq!(
         said[1..],
         [
-            &*format!("not in snapshots: {place} (used in place, outside the VM's directory)"),
-            "not in snapshots: /dev/disk/by-id/ata-disk (a disk of this host's, given whole)"
+            format!("not in snapshots: {place} (used in place, outside the VM's directory)"),
+            format!("not in snapshots: {disk} (a disk of this host's, given whole)")
         ]
     );
     raw_image(&elsewhere, b'b');
