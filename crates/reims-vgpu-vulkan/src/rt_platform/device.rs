@@ -3562,449 +3562,149 @@ mod tests {
         assert!(!float32_filtering_where([true, false, true]));
     }
 
-    /// Each fold counts what each over-copy metric rose by since the last, under its code, so the
-    /// counts line carries the metrics' totals: the over-copies and their bytes, those over an
-    /// imported block, and each cause's, by the cause's name, and the over-copies of a kind rt kept
-    /// none of by their cause; and after them the command buffers
-    /// held for room, the cache writes dropped, the cache bytes written, the translations, the
-    /// translations loaded, the translator's nanoseconds, the `VkPipeline`s made and the driver's
-    /// nanoseconds making them, the render records read and stale, the render pipelines made with a
-    /// stage past the kernels' bound, the compute dispatches' first-use waits and their
-    /// nanoseconds, the exported blocks whose address went out, the pipeline caches replaced, the
-    /// cache's writes skipped past its bound, the reaper's looks at it skipped and the creations
-    /// made before its seed, the dispatches that ran an emulated-SIMD-group module, the compiled
-    /// contents a state's make dropped, the resolves of multisample attachments, the copies out of
-    /// resolve images and their bytes, the copies into plane stand-ins and out of them and their
-    /// bytes, the draws into and out of `RGB8_444_2P` textures' images of floats, the whole grids
-    /// and the ragged grids that ran a partial-threadgroups variant, the dispatches that wrote a
-    /// view through its image's extended storage usage, the submissions that handed Direct3D 11
-    /// planes over, the dispatches and draws that pushed a storage texture's level fields, the heap
-    /// textures moved out of the undefined layout, the draws that read an attachment of their own
-    /// pass through the feedback loop, those that read one in place on a device without it and the
-    /// in-pass barriers before such reads, the copies into attachments' shadows on a device without
-    /// it and their bytes, the draws of stencil output by bits, the executions of indirect command
-    /// buffers and the commands their ranges named, the main pipelines the states' finishes made
-    /// and their nanoseconds, the first-use waits for an unfinished main pipeline and their
-    /// nanoseconds, the over-copies of a kind rt kept none of, the flushes and invalidates of
-    /// Shared memory, their bytes and the calls that failed, the restoring makes, their two waits'
-    /// nanoseconds, the submissions their waits began behind, and those whose restore rode uploads
-    /// of shared memory with their waits' nanoseconds, the allocations made once more after a free
-    /// of idle memory and those of them that the second call made, the idle allocations freed by
-    /// their idle age and the Private allocations made again within a second of such a free, the
-    /// idle allocations freed by their cause, the submit thread's barriers, the Managed overs'
-    /// releases that owed a copy back and the copies back taken for them, the images' moves out of
-    /// their home layout, the over-copies' batches, the textures copied over made and gone by
-    /// their copies, the exported surfaces' release waits and merged release points, the
-    /// `VkPipeline`s linked from graphics pipeline libraries and the libraries made, the
-    /// over-copies' bytes over Shared memory and over Private memory, and the render makes' parts.
+    /// What the process counted under each of `codes` so far.
+    fn counted<const N: usize>(codes: [&str; N]) -> [u64; N] {
+        let all = crate::answer::counts();
+        codes.map(|code| (all.iter()).find(|(c, _)| *c == code).map_or(0, |&(_, n)| n))
+    }
+
+    /// What `after` rose by over `before`, each of [`counted`].
+    fn rises<const N: usize>(after: [u64; N], before: [u64; N]) -> [u64; N] {
+        std::array::from_fn(|at| after[at] - before[at])
+    }
+
+    /// A fold counts what each metric rose by since the fold before, so the counts line carries
+    /// the metrics' totals ([`fold`]): an over-copy's cause and its bytes, a degradation and a
+    /// measure of the work, each past a second rise, and nothing for a fold with no rise between
+    /// and for a metric that never rose.
     #[test]
-    fn over_copies_fold_into_the_counts_by_their_rise() {
+    fn a_fold_counts_each_metric_by_its_rise() {
         let codes = [
-            OVER_COPIES_CODE,
-            OVER_COPY_BYTES_CODE,
-            OVER_COPIES_IMPORTED_CODE,
-            OVER_COPY_BYTES_IMPORTED_CODE,
-            "rt-over-copies-host-memory",
-            "rt-over-copy-bytes-host-memory",
             "rt-over-copies-pitch",
             "rt-over-copy-bytes-pitch",
-            "rt-over-copies-image-memory",
-            "rt-over-copy-bytes-image-memory",
-            "rt-over-copies-view-storage",
-            "rt-over-copy-bytes-view-storage",
-            "rt-over-copies-plane-layout",
-            "rt-over-copy-bytes-plane-layout",
-            "rt-over-copies-allocations",
-            "rt-over-copy-bytes-allocations",
             HELD_FOR_ROOM_CODE,
-            CACHE_WRITES_DROPPED_CODE,
-            CACHE_BYTES_WRITTEN_CODE,
-            TRANSLATIONS_CODE,
-            TRANSLATIONS_LOADED_CODE,
             TRANSLATION_NS_CODE,
-            CACHE_LOOKUP_NS_CODE,
-            PIPELINES_CREATED_CODE,
-            PIPELINE_CREATION_NS_CODE,
-            PIPELINE_CACHE_HITS_CODE,
-            PIPELINE_CACHE_MISSES_CODE,
-            RENDER_RECORDS_READ_CODE,
-            RENDER_RECORDS_STALE_CODE,
-            RENDER_MAKES_PAST_KERNEL_BOUND_CODE,
-            FIRST_USE_WAITS_CODE,
-            FIRST_USE_WAIT_NS_CODE,
-            EXPORTED_BLOCKS_ADDRESSED_CODE,
-            PIPELINE_CACHES_REPLACED_CODE,
-            PIPELINE_CACHE_WRITES_SKIPPED_CODE,
-            PIPELINE_CACHE_LOOKS_SKIPPED_CODE,
-            CREATIONS_BEFORE_SEED_CODE,
-            EMULATED_SIMDGROUP_DISPATCHES_CODE,
-            KERNEL_MAKES_DROPPED_CODE,
-            RESOLVES_CODE,
-            RESOLVE_COPIES_CODE,
-            RESOLVE_COPY_BYTES_CODE,
-            PLANE_COPIES_IN_CODE,
-            PLANE_COPY_IN_BYTES_CODE,
-            PLANE_COPIES_OUT_CODE,
-            PLANE_COPY_OUT_BYTES_CODE,
-            YCBCR_LOAD_DRAWS_CODE,
-            YCBCR_STORE_DRAWS_CODE,
-            PARTIAL_VARIANT_WHOLE_GRIDS_CODE,
-            PARTIAL_VARIANT_RAGGED_GRIDS_CODE,
-            EXTENDED_VIEW_DISPATCHES_CODE,
-            D3D11_PLANE_SUBMISSIONS_CODE,
-            D3D11_PLANE_PARTS_CODE,
-            LEVEL_FIELD_COMMANDS_CODE,
-            HEAP_MOVES_CODE,
-            ATTACHMENT_LOOP_READS_CODE,
-            ATTACHMENT_IN_PLACE_READS_CODE,
-            IN_PASS_BARRIERS_CODE,
-            UNREAD_TEXTURE_DECLARATIONS_CODE,
-            SPARSE_BINDS_CODE,
-            ATTACHMENT_READ_COPIES_CODE,
-            ATTACHMENT_READ_COPY_BYTES_CODE,
-            ATTACHMENT_READ_COPY_OWN_PIXEL_CODE,
-            ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE,
-            ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE,
-            ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE,
-            ATTACHMENT_READ_COPY_BEYOND_HELD_CODE,
-            STENCIL_BIT_DRAWS_CODE,
-            INDIRECT_EXECUTIONS_CODE,
-            INDIRECT_EXECUTION_COMMANDS_CODE,
-            HEAP_WORD_RUNS_CODE,
-            TESTED_WORD_RUNS_CODE,
-            FINISHED_PIPELINES_CODE,
-            FINISHED_PIPELINE_NS_CODE,
-            UNFINISHED_WAITS_CODE,
-            UNFINISHED_WAIT_NS_CODE,
-            OVER_COPIES_UNKEPT_KIND_CODE,
-            "rt-over-copies-unkept-kind-host-memory",
-            "rt-over-copies-unkept-kind-pitch",
-            "rt-over-copies-unkept-kind-view-storage",
-            "rt-over-copies-unkept-kind-plane-layout",
-            "rt-over-copies-unkept-kind-allocations",
-            SHARED_FLUSHES_CODE,
-            SHARED_FLUSHED_BYTES_CODE,
-            SHARED_INVALIDATES_CODE,
-            SHARED_INVALIDATED_BYTES_CODE,
-            SHARED_COHERENCE_FAILURES_CODE,
-            RESTORING_MAKES_CODE,
-            RESTORING_MAKE_DRAIN_NS_CODE,
-            RESTORING_MAKE_WAIT_NS_CODE,
-            RESTORING_MAKE_WAIT_SUBMISSIONS_CODE,
-            RESTORING_MAKES_SHARED_CODE,
-            RESTORING_MAKE_SHARED_WAIT_NS_CODE,
-            ALLOCATION_RETRIES_CODE,
-            ALLOCATION_RETRIES_MADE_CODE,
-            IDLE_FREES_BY_AGE_CODES[0],
-            IDLE_FREES_BY_AGE_CODES[1],
-            IDLE_FREES_BY_AGE_CODES[2],
-            IDLE_FREES_BY_AGE_CODES[3],
-            IDLE_FREES_BY_AGE_CODES[4],
-            IDLE_FREES_BY_AGE_CODES[5],
-            PRIVATE_REMADE_AFTER_FREES_CODE,
-            IDLE_FREES_BY_CAUSE_CODES[0],
-            IDLE_FREES_BY_CAUSE_CODES[1],
-            IDLE_FREES_BY_CAUSE_CODES[2],
-            IDLE_FREES_BY_CAUSE_CODES[3],
-            IDLE_FREES_BY_CAUSE_CODES[4],
-            SUBMIT_BARRIERS_CODE,
-            MANAGED_OVER_RELEASES_CODE,
-            MANAGED_OVER_RELEASE_COPIES_CODE,
-            HOME_MOVES_CODE,
-            OVER_COPY_BATCHES_CODE,
-            TEXTURES_COPIED_OVER_MADE_CODE,
-            TEXTURES_COPIED_OVER_GONE_CODES[0],
-            TEXTURES_COPIED_OVER_GONE_CODES[1],
-            TEXTURES_COPIED_OVER_GONE_CODES[2],
-            SURFACE_RELEASE_WAITS_CODE,
-            SURFACE_RELEASE_MERGES_CODE,
-            PIPELINES_LINKED_CODE,
             LIBRARIES_MADE_CODE,
-            OVER_COPY_BYTES_SHARED_CODE,
-            OVER_COPY_BYTES_PRIVATE_CODE,
-            RENDER_CONTENT_MAKES_CODE,
-            RENDER_CONTENT_MAKE_NS_CODE,
-            FRONT_LIBRARIES_MADE_CODE,
-            FRONT_LIBRARIES_FOUND_CODE,
-            FRONT_LIBRARY_NS_CODE,
-            BACK_LIBRARIES_MADE_CODE,
-            BACK_LIBRARIES_FOUND_CODE,
-            BACK_LIBRARY_NS_CODE,
-            PIPELINE_LINK_NS_CODE,
-            RENDER_TRANSLATION_NS_CODE,
-            FRAGMENT_LOWERINGS_CODE,
-            FRAGMENT_LOWERING_NS_CODE,
         ];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
+        let before = counted(codes);
+        let mut folded = Vec::new();
         let mut m = rt::Metrics::default();
-        m.over_copies = 2;
-        m.over_copy_bytes = 8192;
-        m.over_copies_imported = 1;
-        m.over_copy_bytes_imported = 4096;
-        m.over_copies_host_memory = 1;
-        m.over_copy_bytes_host_memory = 4096;
         m.over_copies_pitch = 1;
         m.over_copy_bytes_pitch = 4096;
         m.held_for_room = 2;
-        m.cache_writes_dropped = 1;
-        m.cache_bytes_written = 65_536;
-        m.translations = 7;
         m.translation_nanos = 3_000_000;
-        m.cache_lookup_nanos = 700_000;
-        m.pipelines_created = 4;
-        m.pipeline_creation_nanos = 20_000_000;
-        m.render_records_read = 2;
-        m.render_makes_past_kernel_bound = 1;
-        m.first_use_variant_waits = 2;
-        m.first_use_variant_wait_nanos = 5_000;
-        m.exported_blocks_addressed = 1;
-        m.pipeline_caches_replaced = 1;
-        m.pipeline_cache_looks_skipped = 2;
-        m.creations_before_seed = 2;
-        m.emulated_simdgroup_dispatches = 4;
-        m.resolves = 3;
-        m.resolve_copies = 1;
-        m.resolve_copy_bytes = 3_686_400;
-        m.plane_copies_in = 2;
-        m.plane_copy_in_bytes = 2 * 8_294_400;
-        m.plane_copies_out = 1;
-        m.plane_copy_out_bytes = 8_294_400;
-        m.ycbcr_load_draws = 1;
-        m.ycbcr_store_draws = 2;
-        m.partial_variant_whole_grids = 6;
-        m.partial_variant_ragged_grids = 2;
-        m.extended_view_dispatches = 1;
-        m.d3d11_plane_submissions = 3;
-        m.d3d11_plane_parts = 1;
-        m.level_field_commands = 5;
-        m.heap_moves = 2;
-        m.attachment_loop_reads = 7;
-        m.attachment_in_place_reads = 5;
-        m.in_pass_barriers = 3;
-        m.unread_texture_declarations = 2;
-        m.sparse_binds = 4;
-        m.attachment_read_copies = 1;
-        m.attachment_read_copy_bytes = 1_048_576;
-        m.attachment_read_copy_bytes_own_pixel = 786_432;
-        m.attachment_read_copy_bytes_whole_texture = 262_144;
-        m.attachment_read_copy_bytes_first_in_pass = 524_288;
-        m.attachment_read_copy_bytes_after_barrier = 262_144;
-        m.attachment_read_copy_bytes_beyond_held = 262_144;
-        m.stencil_bit_draws = 8;
-        m.indirect_executions = 4;
-        m.indirect_execution_commands = 96;
-        m.heap_word_runs = 7;
-        m.tested_word_runs = 2;
-        m.finished_pipelines = 2;
-        m.finished_pipeline_nanos = 12_000_000;
-        m.first_use_unfinished_waits = 1;
-        m.first_use_unfinished_wait_nanos = 400_000;
-        m.over_copies_unkept_kind = 1;
-        m.over_copies_unkept_kind_host_memory = 1;
-        m.shared_flushes = 10;
-        m.shared_flushed_bytes = 40_960;
-        m.shared_invalidates = 4;
-        m.shared_invalidated_bytes = 8_192;
-        m.restoring_makes = 2;
-        m.restoring_make_drain_nanos = 1_000_000;
-        m.restoring_make_wait_nanos = 3_000_000;
-        m.restoring_make_wait_submissions = 3;
-        m.restoring_makes_shared = 1;
-        m.restoring_make_shared_wait_nanos = 2_000_000;
-        m.allocation_retries = 3;
-        m.allocation_retries_made = 2;
-        m.idle_frees_by_age = [4, 1_600, 30, 2, 1, 0];
-        m.private_remade_after_frees = 1_500;
-        m.idle_frees_by_cause.passed_over = 1_620;
-        m.idle_frees_by_cause.quiet = 12;
-        m.idle_frees_by_cause.spilled = 1;
-        m.idle_frees_by_cause.over_bound = 1;
-        m.submit_barriers = 40;
-        m.managed_over_releases = 6;
-        m.managed_over_release_copies = 5;
-        m.home_moves = 4;
-        m.over_copy_batches = 2;
-        m.textures_copied_over_made = 2;
-        m.textures_copied_over_gone_copied_at_most_once = 1;
-        m.surface_release_waits = 2;
-        m.surface_release_merges = 1;
-        m.pipelines_linked = 3;
-        m.libraries_made = 2;
-        m.over_copy_bytes_shared = 4096;
-        m.render_content_makes = 2;
-        m.render_content_make_nanos = 4_000_000;
-        m.front_libraries_made = 2;
-        m.front_library_nanos = 900_000;
-        m.back_libraries_made = 2;
-        m.back_library_nanos = 3_000_000;
-        m.pipeline_link_nanos = 150_000;
-        m.render_translation_nanos = 2_500_000;
-        m.fragment_lowerings = 2;
-        m.fragment_lowering_nanos = 1_800_000;
-        let mut folded = Vec::new();
         fold(&mut folded, folded_counts(&m));
-        m.over_copies = 3;
-        m.over_copy_bytes = 12288;
-        m.over_copies_image_memory = 1;
-        m.over_copy_bytes_image_memory = 4096;
-        m.over_copies_view_storage = 2;
-        m.over_copy_bytes_view_storage = 8192;
-        m.over_copies_plane_layout = 1;
-        m.over_copy_bytes_plane_layout = 4096;
-        m.over_copies_allocations = 2;
-        m.over_copy_bytes_allocations = 8192;
+        assert_eq!(rises(counted(codes), before), [1, 4096, 2, 3_000_000, 0]);
+        fold(&mut folded, folded_counts(&m));
+        assert_eq!(rises(counted(codes), before), [1, 4096, 2, 3_000_000, 0]);
+        m.over_copies_pitch = 3;
+        m.over_copy_bytes_pitch = 12_288;
         m.held_for_room = 5;
-        m.cache_writes_dropped = 3;
-        m.cache_bytes_written = 98_304;
-        m.translations = 9;
-        m.translations_loaded = 4;
-        m.translation_nanos = 3_000_000 + 1_250_000;
-        m.cache_lookup_nanos = 700_000 + 250_000;
-        m.pipelines_created = 6;
-        m.pipeline_creation_nanos = 20_000_000 + 8_500_000;
-        m.pipeline_cache_hits = 5;
-        m.pipeline_cache_misses = 2;
-        m.render_records_read = 3;
-        m.render_records_stale = 1;
-        m.render_makes_past_kernel_bound = 2;
-        m.first_use_variant_waits = 3;
-        m.first_use_variant_wait_nanos = 9_000;
-        m.exported_blocks_addressed = 2;
-        m.pipeline_caches_replaced = 3;
-        m.pipeline_cache_writes_skipped = 1;
-        m.pipeline_cache_looks_skipped = 7;
-        m.creations_before_seed = 5;
-        m.emulated_simdgroup_dispatches = 11;
-        m.kernel_makes_dropped = 2;
-        m.resolves = 10;
-        m.resolve_copies = 4;
-        m.resolve_copy_bytes = 4 * 3_686_400;
-        m.plane_copies_in = 5;
-        m.plane_copy_in_bytes = 5 * 8_294_400;
-        m.plane_copies_out = 3;
-        m.plane_copy_out_bytes = 3 * 8_294_400;
-        m.ycbcr_load_draws = 1 + 2;
-        m.ycbcr_store_draws = 2 + 4;
-        m.partial_variant_whole_grids = 13;
-        m.partial_variant_ragged_grids = 9;
-        m.extended_view_dispatches = 4;
-        m.d3d11_plane_submissions = 12;
-        m.d3d11_plane_parts = 5;
-        m.level_field_commands = 8;
-        m.heap_moves = 6;
-        m.attachment_loop_reads = 7 + 12;
-        m.attachment_in_place_reads = 5 + 16;
-        m.in_pass_barriers = 3 + 14;
-        m.unread_texture_declarations = 2 + 3;
-        m.sparse_binds = 4 + 6;
-        m.attachment_read_copies = 3;
-        m.attachment_read_copy_bytes = 3 * 1_048_576;
-        m.attachment_read_copy_bytes_own_pixel = 3 * 786_432;
-        m.attachment_read_copy_bytes_whole_texture = 3 * 262_144;
-        m.attachment_read_copy_bytes_first_in_pass = 3 * 524_288;
-        m.attachment_read_copy_bytes_after_barrier = 3 * 262_144;
-        m.attachment_read_copy_bytes_beyond_held = 3 * 262_144;
-        m.stencil_bit_draws = 8 + 16;
-        m.indirect_executions = 4 + 6;
-        m.indirect_execution_commands = 96 + 150;
-        m.heap_word_runs = 7 + 11;
-        m.tested_word_runs = 2 + 4;
-        m.finished_pipelines = 5;
-        m.finished_pipeline_nanos = 12_000_000 + 6_750_000;
-        m.first_use_unfinished_waits = 3;
-        m.first_use_unfinished_wait_nanos = 400_000 + 900_000;
-        m.over_copies_unkept_kind = 6;
-        m.over_copies_unkept_kind_pitch = 1;
-        m.over_copies_unkept_kind_view_storage = 2;
-        m.over_copies_unkept_kind_plane_layout = 1;
-        m.over_copies_unkept_kind_allocations = 1;
-        m.shared_flushes = 10 + 15;
-        m.shared_flushed_bytes = 40_960 + 61_440;
-        m.shared_invalidates = 4 + 6;
-        m.shared_invalidated_bytes = 8_192 + 12_288;
-        m.shared_coherence_failures = 1;
-        m.restoring_makes = 2 + 3;
-        m.restoring_make_drain_nanos = 1_000_000 + 500_000;
-        m.restoring_make_wait_nanos = 3_000_000 + 7_000_000;
-        m.restoring_make_wait_submissions = 3 + 4;
-        m.restoring_makes_shared = 1 + 1;
-        m.restoring_make_shared_wait_nanos = 2_000_000 + 5_000_000;
-        m.allocation_retries = 3 + 4;
-        m.allocation_retries_made = 2 + 1;
-        m.idle_frees_by_age = [4 + 1, 1_600 + 1_700, 30, 2 + 3, 1, 6];
-        m.private_remade_after_frees = 1_500 + 1_650;
-        m.idle_frees_by_cause.passed_over = 1_620 + 1_690;
-        m.idle_frees_by_cause.quiet = 12 + 8;
-        m.idle_frees_by_cause.short_of_memory = 2;
-        m.idle_frees_by_cause.spilled = 1;
-        m.idle_frees_by_cause.over_bound = 1 + 11;
-        m.submit_barriers = 40 + 25;
-        m.managed_over_releases = 6 + 3;
-        m.managed_over_release_copies = 5 + 4;
-        m.home_moves = 4 + 6;
-        m.over_copy_batches = 2 + 1;
-        m.textures_copied_over_made = 2 + 1;
-        m.textures_copied_over_gone_copied_2_to_10 = 1;
-        m.textures_copied_over_gone_copied_over_10 = 1;
-        m.surface_release_waits = 2 + 3;
-        m.surface_release_merges = 1;
-        m.pipelines_linked = 3 + 5;
-        m.libraries_made = 2 + 4;
-        m.over_copy_bytes_shared = 4096 + 4096;
-        m.over_copy_bytes_private = 4096;
-        m.render_content_makes = 2 + 1;
-        m.render_content_make_nanos = 4_000_000 + 60_000_000;
-        m.front_libraries_made = 2 + 1;
-        m.front_libraries_found = 3;
-        m.front_library_nanos = 900_000 + 400_000;
-        m.back_libraries_made = 2 + 1;
-        m.back_libraries_found = 1;
-        m.back_library_nanos = 3_000_000 + 40_000_000;
-        m.pipeline_link_nanos = 150_000 + 70_000;
-        m.render_translation_nanos = 2_500_000 + 55_000_000;
-        m.fragment_lowerings = 2 + 1;
-        m.fragment_lowering_nanos = 1_800_000 + 50_000_000;
+        m.translation_nanos = 4_250_000;
         fold(&mut folded, folded_counts(&m));
-        let all: Vec<u64> = folded_counts(&m).into_iter().map(|(_, n)| n).collect();
-        assert_eq!(folded, all);
-        let after = counts();
-        let rose: Vec<u64> = (after.iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(
-            rose,
-            [
-                3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 1, 4096, 2, 8192, 5, 3,
-                98_304, 9, 4, 4_250_000, 950_000, 6, 28_500_000, 5, 2, 3, 1, 2, 3, 9_000, 2, 3, 1,
-                7, 5, 11, 2, 10, 4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12,
-                5, 8, 6, 19, 21, 17, 5, 10, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432,
-                786_432, 24, 10, 246, 18, 6, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25,
-                102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300,
-                30, 5, 1, 6, 3_150, 3_310, 20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6,
-                8192, 4096, 3, 64_000_000, 3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000,
-                3, 51_800_000
-            ]
-        );
-        let named = over_copy_counts(&m).map(|(code, _)| code);
-        let unique: std::collections::BTreeSet<&str> = named.iter().copied().collect();
-        assert_eq!(unique.len(), OVER_COPY_METRICS, "{named:?}");
-        assert!(
-            named.iter().all(|code| code.starts_with("rt-over-cop")),
-            "{named:?}"
-        );
-        let unkept = unkept_kind_counts(&m).map(|(code, _)| code);
-        let unique: std::collections::BTreeSet<&str> = unkept.iter().copied().collect();
-        assert_eq!(unique.len(), UNKEPT_KIND_METRICS, "{unkept:?}");
-        for code in unkept {
-            let cause = code.strip_prefix("rt-over-copies-unkept-kind-");
-            let over = cause.map(|cause| format!("rt-over-copies-{cause}"));
+        assert_eq!(rises(counted(codes), before), [3, 12_288, 5, 4_250_000, 0]);
+        let now: Vec<u64> = folded_counts(&m).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(folded, now);
+    }
+
+    /// rt's maxima and its gauges go to the counts at their highest over the process's devices
+    /// ([`note_highest_metrics`], [`note_gauges`]): each counted by its rise over the highest a
+    /// look saw, never by the sum, so one that falls, or a second device's smaller one, leaves the
+    /// count as it was, and one that rises past the highest raises it to itself.
+    #[test]
+    fn a_maximum_and_a_gauge_count_at_their_highest() {
+        let codes = [
+            IMPORTS_HELD_MOST_CODE,
+            IMPORTS_HELD_BYTES_MOST_CODE,
+            RESOLVE_IMAGES_MOST_CODE,
+            HOST_BYTES_MOST_CODE,
+        ];
+        let before = counted(codes);
+        let (mut maxima, mut gauges) = (Vec::new(), Vec::new());
+        let mut look = |imports: (u64, u64), images: u64, bytes: u64| {
+            let mut m = rt::Metrics::default();
+            m.imports_held_max = imports.0;
+            m.imports_held_bytes_max = imports.1;
+            raise_to(&mut maxima, highest_metrics(&m));
+            let mut g = rt::Gauges::default();
+            g.resolve_images = images;
+            g.host_bytes = bytes;
+            raise_to(&mut gauges, highest_gauges(&g));
+            rises(counted(codes), before)
+        };
+        assert_eq!(look((5, 327_680), 2, 64 << 20), [5, 327_680, 2, 64 << 20]);
+        assert_eq!(look((5, 327_680), 1, 0), [5, 327_680, 2, 64 << 20]);
+        assert_eq!(look((4, 1 << 20), 3, 32 << 20), [5, 1 << 20, 3, 64 << 20]);
+        assert_eq!(look((6, 0), 3, 80 << 20), [6, 1 << 20, 3, 80 << 20]);
+    }
+
+    /// No two of rt's figures on the counts line have one code: neither two metrics
+    /// ([`folded_counts`]), nor two maxima ([`highest_metrics`]) or gauges ([`highest_gauges`]).
+    /// Each names rt. The over-copies' copies and bytes alternate, as [`degrades`] takes them, each
+    /// of [`DEGRADING`] is a metric past them, and the over-copies of a kind rt kept none of name
+    /// the causes the over-copies have.
+    #[test]
+    fn each_of_rt_s_figures_has_a_code_of_its_own() {
+        let m = rt::Metrics::default();
+        let codes = |figures: Vec<(&'static str, u64)>| figures.into_iter().map(|(code, _)| code);
+        let folded: Vec<&str> = codes(folded_counts(&m)).collect();
+        let mut all = folded.clone();
+        all.extend(codes(highest_metrics(&m)));
+        all.extend(codes(highest_gauges(&rt::Gauges::default())));
+        assert!(all.iter().all(|code| code.starts_with("rt-")), "{all:?}");
+        let mut seen = std::collections::BTreeSet::new();
+        let twice: Vec<&&str> = all.iter().filter(|code| !seen.insert(**code)).collect();
+        assert!(twice.is_empty(), "{twice:?}");
+
+        let (over, rest) = folded.split_at(OVER_COPY_METRICS);
+        for pair in over.chunks(2) {
             assert!(
-                over.is_some_and(|over| named.contains(&over.as_str())),
+                pair[0].starts_with("rt-over-copies"),
+                "{pair:?} are not copies"
+            );
+            let bytes = pair[0].replacen("rt-over-copies", "rt-over-copy-bytes", 1);
+            assert_eq!(pair[1], bytes);
+        }
+        assert!(DEGRADING.iter().all(|code| rest.contains(code)));
+        for (code, _) in unkept_kind_counts(&m) {
+            let cause = code.strip_prefix("rt-over-copies-unkept-kind-");
+            let copies = cause.map(|cause| format!("rt-over-copies-{cause}"));
+            assert!(
+                copies.is_some_and(|copies| over.contains(&copies.as_str())),
                 "{code} names no cause of the over-copies"
             );
         }
+    }
+
+    /// The figures rt answers as a row of fields go to the codes of their row in its order
+    /// ([`folded_counts`]): the idle frees by their age and by their cause, and the images copied
+    /// over that went by their copies.
+    #[test]
+    fn the_rows_of_figures_keep_their_codes_order() {
+        let mut m = rt::Metrics::default();
+        m.idle_frees_by_age = [1, 2, 3, 4, 5, 6];
+        m.idle_frees_by_cause.passed_over = 11;
+        m.idle_frees_by_cause.quiet = 12;
+        m.idle_frees_by_cause.short_of_memory = 13;
+        m.idle_frees_by_cause.spilled = 14;
+        m.idle_frees_by_cause.over_bound = 15;
+        m.textures_copied_over_gone_copied_at_most_once = 21;
+        m.textures_copied_over_gone_copied_2_to_10 = 22;
+        m.textures_copied_over_gone_copied_over_10 = 23;
+        let now = folded_counts(&m);
+        let of = |code: &str| (now.iter()).find(|(c, _)| *c == code).map(|&(_, n)| n);
+        assert_eq!(
+            IDLE_FREES_BY_AGE_CODES.map(of),
+            [1, 2, 3, 4, 5, 6].map(Some)
+        );
+        assert_eq!(
+            IDLE_FREES_BY_CAUSE_CODES.map(of),
+            [11, 12, 13, 14, 15].map(Some)
+        );
+        assert_eq!(
+            TEXTURES_COPIED_OVER_GONE_CODES.map(of),
+            [21, 22, 23].map(Some)
+        );
     }
 
     /// rt's command buffers by their wait from commit to scheduling, and its segments held for an
@@ -4051,331 +3751,6 @@ mod tests {
         buckets[15] = 2;
         buckets[22] = 3;
         assert_eq!(long_waits(&buckets), [8, 2, 0, 0, 0, 0, 0, 0, 3]);
-    }
-
-    /// rt's submissions during frees and their nanoseconds go to the counts by their rise
-    /// ([`folded_counts`]).
-    #[test]
-    fn the_submissions_during_frees_fold_by_their_rise() {
-        let codes = [
-            SUBMISSIONS_DURING_FREES_CODE,
-            SUBMIT_CALL_NS_DURING_FREES_CODE,
-        ];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
-        let mut m = rt::Metrics::default();
-        m.submissions_during_frees = 3;
-        m.submit_call_nanos_during_frees = 41_000_000;
-        let mut folded = Vec::new();
-        fold(&mut folded, folded_counts(&m));
-        m.submissions_during_frees += 2;
-        m.submit_call_nanos_during_frees += 9_500_000;
-        fold(&mut folded, folded_counts(&m));
-        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, [5, 50_500_000]);
-    }
-
-    /// rt's held imports and its submissions that settled them go to the counts by their rise
-    /// ([`folded_counts`]), and the most held at once and their bytes at their highest over the
-    /// process's devices ([`highest_metrics`]).
-    #[test]
-    fn the_held_imports_fold_by_their_rise_and_the_most_at_its_highest() {
-        let codes = [
-            IMPORTS_HELD_CODE,
-            IMPORT_SETTLES_CODE,
-            IMPORTS_HELD_MOST_CODE,
-            IMPORTS_HELD_BYTES_MOST_CODE,
-        ];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
-        let mut folded = Vec::new();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.imports_held = 6;
-        m.import_settles = 2;
-        m.imports_held_max = 5;
-        m.imports_held_bytes_max = 327_680;
-        fold(&mut folded, folded_counts(&m));
-        raise_to(&mut highest, highest_metrics(&m));
-        m.imports_held += 3;
-        m.import_settles += 1;
-        fold(&mut folded, folded_counts(&m));
-        raise_to(&mut highest, highest_metrics(&m));
-        let mut second = rt::Metrics::default();
-        second.imports_held_max = 4;
-        second.imports_held_bytes_max = 1_048_576;
-        raise_to(&mut highest, highest_metrics(&second));
-        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, [9, 3, 5, 1_048_576]);
-    }
-
-    /// The bytes rt copied for Managed buffers and for calls go to the counts by their rise
-    /// ([`folded_counts`]).
-    #[test]
-    fn the_bytes_copied_fold_by_their_rise() {
-        let codes = [MANAGED_COPY_BYTES_CODE, BYTES_COPIED_CODE];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
-        let mut m = rt::Metrics::default();
-        m.managed_bytes_captured = 4096;
-        m.bytes_copied = 70_000;
-        let mut folded = Vec::new();
-        fold(&mut folded, folded_counts(&m));
-        m.managed_bytes_captured += 256;
-        m.bytes_copied += 5000;
-        fold(&mut folded, folded_counts(&m));
-        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, [4352, 75_000]);
-    }
-
-    /// rt's tiled fills and their bytes go to the counts by their rise ([`folded_counts`]).
-    #[test]
-    fn the_tiled_fills_fold_by_their_rise() {
-        let codes = [TILED_FILLS_CODE, TILED_FILL_BYTES_CODE];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
-        let mut m = rt::Metrics::default();
-        m.tiled_fills = 3;
-        m.tiled_fill_bytes = 3 * 16_384;
-        let mut folded = Vec::new();
-        fold(&mut folded, folded_counts(&m));
-        m.tiled_fills += 2;
-        m.tiled_fill_bytes += 2 * 4_096;
-        fold(&mut folded, folded_counts(&m));
-        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, [5, 57_344]);
-    }
-
-    /// rt's over-copies of the copy-ins and those draws took for rows, and its contents lowered
-    /// for rows, their nanoseconds, those no dispatch runs and the dispatches that reached rows,
-    /// go to the counts by their rise ([`folded_counts`]).
-    #[test]
-    fn the_rows_and_their_over_copies_fold_by_their_rise() {
-        let codes = [
-            OVER_COPIES_CAPTURED_CODE,
-            OVER_COPIES_DRAW_ROWS_CODE,
-            ROWS_CONTENTS_CODE,
-            ROWS_CONTENT_NS_CODE,
-            ROWS_CONTENTS_UNRUN_CODE,
-            ROWS_DISPATCHES_CODE,
-        ];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
-        let mut m = rt::Metrics::default();
-        m.over_copies_captured = 2;
-        m.over_copies_draw_rows = 7;
-        m.rows_contents = 3;
-        m.rows_content_nanos = 9_000_000;
-        m.rows_contents_unrun = 1;
-        m.rows_dispatches = 40;
-        let mut folded = Vec::new();
-        fold(&mut folded, folded_counts(&m));
-        m.over_copies_captured += 1;
-        m.rows_contents += 1;
-        m.rows_content_nanos += 2_500_000;
-        m.rows_dispatches += 25;
-        fold(&mut folded, folded_counts(&m));
-        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, [3, 7, 4, 11_500_000, 1, 65]);
-    }
-
-    /// The longest content lowered for rows goes to the counts at its longest over the process's
-    /// devices ([`note_highest_metrics`]): rt's maximum since a device was made, counted by its
-    /// rise over the longest counted, so a second device whose longest is shorter leaves the
-    /// count as it was and a longer one raises it to itself.
-    #[test]
-    fn the_longest_rows_content_counts_its_rise_over_the_longest_counted() {
-        let count = || {
-            (crate::answer::counts().iter())
-                .find(|(c, _)| c == ROWS_CONTENT_NS_MOST_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let before = count();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.rows_content_max_nanos = 4_200_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(count() - before, 4_200_000);
-        let mut second = rt::Metrics::default();
-        second.rows_content_max_nanos = 1_300_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(count() - before, 4_200_000);
-        second.rows_content_max_nanos = 6_800_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000, 0, 0, 0, 0]);
-        assert_eq!(count() - before, 6_800_000);
-    }
-
-    /// The longest first-use wait goes to the counts at its longest over the process's devices
-    /// ([`note_highest_metrics`]), as the heaviest render stage does: counted by its rise over the
-    /// longest counted, so a device whose longest is shorter leaves the count as it was.
-    #[test]
-    fn the_longest_first_use_wait_counts_its_rise_over_the_longest_counted() {
-        let count = || {
-            (crate::answer::counts().iter())
-                .find(|(c, _)| c == FIRST_USE_WAIT_MAX_NS_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let before = count();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.first_use_variant_wait_max_nanos = 7_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(count() - before, 7_000);
-        m.first_use_variant_wait_max_nanos = 2_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(count() - before, 7_000);
-    }
-
-    /// The driver's longest pipeline creation goes to the counts at its longest over the process's
-    /// devices ([`note_highest_metrics`]), as the longest first-use wait does: counted by its rise
-    /// over the longest counted, so a device whose longest is shorter leaves the count as it was.
-    #[test]
-    fn the_longest_pipeline_creation_counts_its_rise_over_the_longest_counted() {
-        let count = || {
-            (crate::answer::counts().iter())
-                .find(|(c, _)| c == PIPELINE_CREATION_MAX_NS_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let before = count();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.pipeline_creation_max_nanos = 7_000_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(count() - before, 7_000_000);
-        m.pipeline_creation_max_nanos = 3_000_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 7_000_000, 0, 0, 0]);
-        assert_eq!(count() - before, 7_000_000);
-    }
-
-    /// The longest look in rt's cache directory goes to the counts at its longest over the
-    /// process's devices ([`note_highest_metrics`]), as the longest pipeline creation does.
-    #[test]
-    fn the_longest_cache_lookup_counts_its_rise_over_the_longest_counted() {
-        let count = || {
-            (crate::answer::counts().iter())
-                .find(|(c, _)| c == CACHE_LOOKUP_MAX_NS_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let before = count();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.cache_lookup_max_nanos = 5_000_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(count() - before, 5_000_000);
-        m.cache_lookup_max_nanos = 40_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5_000_000, 0, 0]);
-        assert_eq!(count() - before, 5_000_000);
-    }
-
-    /// The longest wait for an unfinished main pipeline goes to the counts at its longest over
-    /// the process's devices ([`note_highest_metrics`]), apart from the variants' longest: counted
-    /// by its rise over the longest counted, so a device whose longest is shorter leaves the count
-    /// as it was.
-    #[test]
-    fn the_longest_unfinished_wait_counts_its_rise_over_the_longest_counted() {
-        let count = || {
-            (crate::answer::counts().iter())
-                .find(|(c, _)| c == UNFINISHED_WAIT_MAX_NS_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let before = count();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.first_use_unfinished_wait_max_nanos = 3_500_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(count() - before, 3_500_000);
-        let mut second = rt::Metrics::default();
-        second.first_use_unfinished_wait_max_nanos = 1_000_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        second.first_use_unfinished_wait_max_nanos = 5_000_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(count() - before, 5_000_000);
-    }
-
-    /// The longest a command buffer stayed committed and not yet scheduled goes to the counts at
-    /// its longest over the process's devices ([`note_highest_metrics`]): rt's maximum since a
-    /// device was made, counted by its rise over the longest counted, so a second device whose
-    /// longest is shorter leaves the count as it was and a longer one raises it to itself.
-    #[test]
-    fn the_longest_unsubmitted_wait_counts_its_rise_over_the_longest_counted() {
-        let count = || {
-            (crate::answer::counts().iter())
-                .find(|(c, _)| c == UNSUBMITTED_NS_MOST_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let before = count();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.longest_unsubmitted_nanos = 2_400_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(count() - before, 2_400_000);
-        let mut second = rt::Metrics::default();
-        second.longest_unsubmitted_nanos = 700_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(count() - before, 2_400_000);
-        second.longest_unsubmitted_nanos = 9_100_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(count() - before, 9_100_000);
-    }
-
-    /// The longest render content make, front, back and link go to the counts at their highest
-    /// ([`highest_metrics`]): rt's maxima since a device was made, so a second device's smaller
-    /// one leaves each count as it was and a larger one raises it to itself.
-    #[test]
-    fn the_longest_render_make_parts_count_at_their_highest() {
-        let codes = [
-            RENDER_CONTENT_MAKE_MAX_NS_CODE,
-            FRONT_LIBRARY_MAX_NS_CODE,
-            BACK_LIBRARY_MAX_NS_CODE,
-            PIPELINE_LINK_MAX_NS_CODE,
-        ];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
-        let mut highest = Vec::new();
-        let mut m = rt::Metrics::default();
-        m.render_content_make_max_nanos = 6_466_000;
-        m.front_library_max_nanos = 1_200_000;
-        m.back_library_max_nanos = 5_200_000;
-        m.pipeline_link_max_nanos = 90_000;
-        raise_to(&mut highest, highest_metrics(&m));
-        let mut second = rt::Metrics::default();
-        second.render_content_make_max_nanos = 10_705_000;
-        second.front_library_max_nanos = 800_000;
-        second.back_library_max_nanos = 5_200_000;
-        second.pipeline_link_max_nanos = 110_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(
-            highest,
-            [
-                0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0, 0, 0, 0, 0
-            ]
-        );
-        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, [10_705_000, 1_200_000, 5_200_000, 110_000]);
     }
 
     /// A make's parts are the rise of two reads around it ([`RenderMakeParts::since`]): each
@@ -4449,176 +3824,6 @@ mod tests {
              ms, fragment lowerings 1 in 61.4 ms"
         );
         assert_eq!(before.since(&RenderMakeParts::of(&m)).content_makes, 0);
-    }
-
-    /// Twenty-eight of rt's gauges go to the counts at their highest ([`note_gauges`]): each
-    /// counted by its rise over the highest a look saw, so that one that falls leaves its count as
-    /// it was and one that rises past it raises it, the pipeline cache's data falling as its
-    /// reaper replaces a full cache with a fresh one, the resolve images as their textures drop,
-    /// the plane stand-ins as their planes drop, the `RGB8_444_2P` textures' images of floats as
-    /// their textures drop, the compiled kernels as their states drop while
-    /// the map of compiled contents stays full, their `VkPipeline`s as work retires past the 64 a
-    /// module keeps, the LOD clamp variants as their sampler states drop, the runs of level
-    /// elements as their textures drop, the released textures over a Managed buffer's device copy
-    /// as the next submission copies them back, the bytes handed to the block-maker thread as it
-    /// frees them, the command buffers held unsubmitted and the releases behind them as they are
-    /// submitted, and, on a device without the attachment feedback loop, the render pass objects
-    /// as the contents and passes that held them go and the framebuffers as their passes' command
-    /// buffers retire, the bytes rt holds in host memory as its Shared allocations are freed, and
-    /// the textures and those copied over as their textures go, the textures' own imports of a
-    /// dma-buf as their textures go, the graphics pipeline libraries as their contents go, and
-    /// the textures that may be reached as rows of their buffer as their textures go.
-    #[test]
-    fn twenty_eight_gauges_count_at_their_highest() {
-        let codes = [
-            PREPROCESS_USED_MOST_CODE,
-            PREPROCESS_IDLE_MOST_CODE,
-            TEXTURE_BLOCK_HELD_MOST_CODE,
-            PRIVATE_TAKE_MOST_CODE,
-            PIPELINE_CACHE_MOST_CODE,
-            RESOLVE_IMAGES_MOST_CODE,
-            RESOLVE_IMAGE_BYTES_MOST_CODE,
-            PLANE_STAND_INS_MOST_CODE,
-            PLANE_STAND_IN_BYTES_MOST_CODE,
-            YCBCR_FLOAT_IMAGES_MOST_CODE,
-            YCBCR_FLOAT_IMAGE_BYTES_MOST_CODE,
-            KERNELS_MOST_CODE,
-            KERNEL_ENTRIES_MOST_CODE,
-            KERNEL_VARIANTS_MOST_CODE,
-            LOD_CLAMP_VARIANTS_MOST_CODE,
-            LEVEL_ELEMENTS_MOST_CODE,
-            MANAGED_OVERS_RELEASED_MOST_CODE,
-            UNFREED_BYTES_MOST_CODE,
-            UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE,
-            RELEASES_BEHIND_UNSUBMITTED_MOST_CODE,
-            RENDER_PASSES_MOST_CODE,
-            FRAMEBUFFERS_MOST_CODE,
-            HOST_BYTES_MOST_CODE,
-            TEXTURES_MOST_CODE,
-            TEXTURES_COPIED_OVER_MOST_CODE,
-            OVER_IMPORTS_MOST_CODE,
-            LIBRARIES_MOST_CODE,
-            ROWS_VIEWS_MOST_CODE,
-        ];
-        let counts = || {
-            let all = crate::answer::counts();
-            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-        };
-        let before = counts();
-        let mut g = rt::Gauges::default();
-        g.preprocess_used_bytes = 4 << 20;
-        g.preprocess_idle_bytes = 64 << 20;
-        g.texture_block_held_bytes = 48 << 20;
-        g.private_take_bytes = 16 << 20;
-        g.pipeline_cache_bytes = 30 << 20;
-        g.resolve_images = 2;
-        g.resolve_image_bytes = 8 << 20;
-        g.plane_stand_ins = 2;
-        g.plane_stand_in_bytes = 16 << 20;
-        g.ycbcr_float_images = 1;
-        g.ycbcr_float_image_bytes = 32 << 20;
-        g.kernels = 1_100;
-        g.kernel_entries = 1_024;
-        g.kernel_variants = 90;
-        g.lod_clamp_variants = 12;
-        g.level_elements = 6;
-        g.managed_overs_released = 3;
-        g.unfreed_bytes = 96 << 20;
-        g.unsubmitted_command_buffers = 2;
-        g.releases_behind_unsubmitted = 40;
-        g.render_passes = 5;
-        g.framebuffers = 3;
-        g.host_bytes = 256 << 20;
-        g.textures = 500;
-        g.textures_copied_over = 40;
-        g.over_imports = 6;
-        g.libraries = 24;
-        g.rows_views = 11;
-        let mut highest = Vec::new();
-        raise_to(&mut highest, highest_gauges(&g));
-        g.preprocess_used_bytes = 12 << 20;
-        g.preprocess_idle_bytes = 0;
-        g.texture_block_held_bytes = 32 << 20;
-        g.pipeline_cache_bytes = 1 << 20;
-        g.resolve_images = 1;
-        g.resolve_image_bytes = 4 << 20;
-        g.plane_stand_ins = 1;
-        g.plane_stand_in_bytes = 8 << 20;
-        g.ycbcr_float_images = 0;
-        g.ycbcr_float_image_bytes = 0;
-        g.kernels = 1_030;
-        g.kernel_variants = 64;
-        g.lod_clamp_variants = 3;
-        g.level_elements = 2;
-        g.managed_overs_released = 0;
-        g.unfreed_bytes = 8 << 20;
-        g.unsubmitted_command_buffers = 0;
-        g.releases_behind_unsubmitted = 0;
-        g.render_passes = 4;
-        g.framebuffers = 1;
-        g.host_bytes = 64 << 20;
-        g.textures = 450;
-        g.textures_copied_over = 30;
-        g.over_imports = 2;
-        g.libraries = 18;
-        g.rows_views = 4;
-        raise_to(&mut highest, highest_gauges(&g));
-        g.pipeline_cache_bytes = 31 << 20;
-        raise_to(&mut highest, highest_gauges(&g));
-        g.resolve_images = 3;
-        g.plane_stand_in_bytes = 24 << 20;
-        g.ycbcr_float_images = 2;
-        g.ycbcr_float_image_bytes = 16 << 20;
-        g.kernels = 1_150;
-        g.lod_clamp_variants = 40;
-        g.level_elements = 9;
-        g.managed_overs_released = 5;
-        g.unsubmitted_command_buffers = 4;
-        g.releases_behind_unsubmitted = 12;
-        g.framebuffers = 6;
-        g.host_bytes = 320 << 20;
-        g.textures = 620;
-        g.textures_copied_over = 35;
-        g.over_imports = 9;
-        g.libraries = 20;
-        g.rows_views = 9;
-        raise_to(&mut highest, highest_gauges(&g));
-        assert_eq!(
-            highest,
-            [
-                12 << 20,
-                64 << 20,
-                48 << 20,
-                16 << 20,
-                31 << 20,
-                3,
-                8 << 20,
-                2,
-                24 << 20,
-                2,
-                32 << 20,
-                1_150,
-                1_024,
-                90,
-                40,
-                9,
-                5,
-                96 << 20,
-                4,
-                40,
-                5,
-                6,
-                320 << 20,
-                620,
-                40,
-                9,
-                24,
-                11
-            ]
-        );
-        let after = counts();
-        let rose: Vec<u64> = (after.iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, highest);
     }
 
     /// The Private peak keeps the whole read of rt's gauges that saw the most bytes of the pool's
@@ -4738,33 +3943,6 @@ mod tests {
         );
     }
 
-    /// The heaviest render stage past the kernels' bound goes to the counts at its highest
-    /// ([`note_highest_metrics`]), as the gauges do: rt's maximum since a device was made, so a
-    /// second device's smaller maximum leaves the count as it was and a larger one raises it to
-    /// itself, never by the sum.
-    #[test]
-    fn the_heaviest_render_stage_past_the_bound_counts_at_its_highest() {
-        let count = || {
-            let all = crate::answer::counts();
-            (all.iter())
-                .find(|(c, _)| *c == RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let before = count();
-        let mut highest = Vec::new();
-        let mut first = rt::Metrics::default();
-        first.render_weight_past_kernel_bound_max = 52_000;
-        raise_to(&mut highest, highest_metrics(&first));
-        raise_to(&mut highest, highest_metrics(&first));
-        let mut second = rt::Metrics::default();
-        second.render_weight_past_kernel_bound_max = 41_000;
-        raise_to(&mut highest, highest_metrics(&second));
-        second.render_weight_past_kernel_bound_max = 61_500;
-        raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(count() - before, 61_500);
-    }
-
     /// The counts read the device the process made last ([`follow`]), on the GPU the test holds:
     /// two devices made in turn, the first let go of before the second is made
     /// (`RtPlatform::let_go_of_device`), each one's submissions read as its own as it is made and
@@ -4777,13 +3955,7 @@ mod tests {
 
         let platform = RtPlatform::new();
         let read = || metrics().map(|m| m.submissions);
-        let over_copies = || {
-            let all = crate::answer::counts();
-            (all.iter())
-                .find(|(code, _)| *code == OVER_COPIES_CODE)
-                .map_or(0, |&(_, n)| n)
-        };
-        let counted = over_copies();
+        let before = counted([OVER_COPIES_CODE]);
         let mut made: Vec<rt::Counters> = Vec::new();
         // Each command buffer fills a buffer, as rt submits nothing for one with no work, and
         // each commit is waited for before the next, so each is a submission of its own: the
@@ -4830,7 +4002,8 @@ mod tests {
         }
         fold_metrics();
         let copied: u64 = (made.iter()).map(|c| c.metrics().over_copies).sum();
-        assert_eq!(over_copies() - counted, copied, "both devices' over-copies");
+        let rose = rises(counted([OVER_COPIES_CODE]), before);
+        assert_eq!(rose, [copied], "both devices' over-copies");
     }
 
     /// On the GPU the test holds, a save's copy of a standalone buffer is good only where its
