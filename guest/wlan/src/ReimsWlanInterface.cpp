@@ -41,7 +41,7 @@ constexpr size_t kRegistrationSize = 0x130;
 // sessions at the registry's root; the ID is all that is read of one.
 uint32_t consoleSession()
 {
-	OSObject *const property = IORegistryEntry::getRegistryRoot()->copyProperty("IOConsoleUsers");
+	OSObject *property = IORegistryEntry::getRegistryRoot()->copyProperty("IOConsoleUsers");
 	uint32_t id = 0;
 	if (auto *const users = OSDynamicCast(OSArray, property)) {
 		for (unsigned int i = 0; i < users->getCount() && id == 0; i++) {
