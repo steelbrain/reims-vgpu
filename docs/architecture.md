@@ -177,7 +177,7 @@ reims-vgpu-graphics, reims-vgpu-video  <-  reims-vgpu  <-  reims-vgpu-c  <-  QEM
     through `msg::get`, so an exception ends
     the process at its send. An event passed on to AppKit and `setPresentationOptions:` catch
     theirs (`msg::catch`) and go on. Every `define_class!` method and every block posted to the
-    main thread starts in `BlockEnv::foreign`, which marks the thread as the library's, so a panic
+    main thread starts with `rt::enter_ours`, which marks the thread as the library's, so a panic
     there aborts before it unwinds into AppKit.
 - **The device** (`reims-vgpu-graphics`) is the wire and the device's transport (9), with no platform:
   `reims-vgpu` drives the platform from what it carries.
@@ -219,7 +219,7 @@ keeps, each naming its test.
 | `trace` | the Vulkan platform's timeline of the device's work, with `REIMS_VGPU_TRACE` |
 | `num` | integer operations std has no single spelling for (17.4) |
 | `collections` | the fixed hasher of the maps keyed by the guest's IDs (8) |
-| `rt` | `SerialQueue`, `BlockEnv`, `Pool`, named threads (7) |
+| `rt` | `SerialQueue`, `Pool`, named threads (7) |
 | `sync` | `parking_lot` re-exports, `WriterPrefRwLock` (7) |
 | `platform`, `platform/*` | the `Platform` trait, handle traits, the command enums, descriptor values, device caps, `HostRange`, the OS services (4) |
 | `host` | the host's opaque values |
@@ -370,7 +370,7 @@ Never converted into one another, with no `From` between them (D8):
   caller, which decides (`raise!(on => id)`, `on.throw(r)`).
 - **A callout starts with no handler**: a queue's block, a thread's body, a Metal completion
   handler and a drop. A raise there with no handler of its own dies at the raise (an exception
-  never unwinds out of a callout, `rt/block_env.rs`).
+  never unwinds out of a callout).
 - **A handler** is a frame that takes a raise's `Err`: it ends it (`hold.land(r)`), turns it into a
   fault, a status or a reply, or passes it on with `?`. The device's decoder runs under a live
   handler: a platform raise comes out of a command for the decoder to fault the guest's command
@@ -445,11 +445,11 @@ std ends the process where it reaches the catch's frame. The callback types stay
 
 | primitive | what it is | kept |
 |---|---|---|
-| serial queues (`reims-vgpu.display`, the display thread, among them) | `rt::SerialQueue`: a `VecDeque` of blocks and sync turns under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn_worker`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. `sync` runs the block directly on the caller's thread once the blocks ahead have run ([lessons.md](lessons.md)); no exception leaves it, since every call it makes catches its own (D35). The worker is woken only when it has work, and after the lock is released |
+| serial queues (`reims-vgpu.display`, the display thread, among them) | `rt::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn_worker`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
 | mutexes and condition variables | `parking_lot::{Mutex, Condvar, ReentrantMutex}` | each mutex guards its own fields and nothing more; every timed wait goes through `Clock::wait_until` |
 | reader-writer locks | `sync::WriterPrefRwLock` (`parking_lot::RwLock`) | writer preference: a thread's first read waits behind a queued writer; a nested read on a thread that already holds one goes through at once |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
-| Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: with no handler, owning no queue, holding none of the committer's locks |
+| Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: with no handler, holding none of the committer's locks |
 | the display thread | `reims_vgpu::platform`'s one `SerialQueue` per process (D49) | the device's cursor jobs run on it one at a time, in the order the device queued them; the library never waits for it (api.md section 5) |
 
 Which thread runs a block, and the threads' names, are not part of the contract: what crosses the
@@ -460,8 +460,6 @@ API, and its order, is, and the header names the thread each callback arrives on
 The device calls `raise_interrupt` with no lock held that one of its functions waits for, directly
 or through a thread of the library's, so a host may take its own lock (QEMU's BQL) in it; api.md
 section 5, "The locks around `raise_interrupt`", lists the locks of the library's it may run under.
-No `ReentrantMutex` is held across `SerialQueue::sync`: the sync block runs on the caller's thread,
-so a block that takes a recursive lock its caller holds would re-enter it.
 
 ### 7.3 Threads
 

@@ -64,7 +64,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSNotification, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, ns_string,
 };
-use reims_vgpu_vulkan::core::rt::BlockEnv;
+use reims_vgpu_vulkan::core::rt::enter_ours;
 use reims_vgpu_vulkan::os::msg;
 
 use super::alert;
@@ -102,19 +102,19 @@ define_class!(
     impl DisplayWindow {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key_window(&self) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             true
         }
 
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main_window(&self) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             true
         }
 
         #[unsafe(method(constrainFrameRect:toScreen:))]
         fn constrain_frame_rect(&self, frame: NSRect, screen: Option<&NSScreen>) -> NSRect {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             if self.ivars().borderless {
                 return frame;
             }
@@ -192,7 +192,7 @@ define_class!(
         /// host end it, and the display's release closes the window.
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, _sender: &NSWindow) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.ivars().view.close_requested();
             false
         }
@@ -202,7 +202,7 @@ define_class!(
         /// Window ▸ Zoom.
         #[unsafe(method(windowShouldZoom:toFrame:))]
         fn window_should_zoom(&self, _window: &NSWindow, _frame: NSRect) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.person_sized("zoom");
             !self.ivars().borderless
         }
@@ -210,31 +210,31 @@ define_class!(
         /// The person started dragging an edge or a corner.
         #[unsafe(method(windowWillStartLiveResize:))]
         fn window_will_start_live_resize(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.person_sized("live resize");
         }
 
         #[unsafe(method(windowWillEnterFullScreen:))]
         fn window_will_enter_full_screen(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.person_sized("full screen");
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.ivars().view.focus_gained();
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.ivars().view.focus_lost();
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn window_did_change_occlusion_state(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.ivars().view.occlusion_changed();
         }
 
@@ -244,7 +244,7 @@ define_class!(
         /// out at the size answered. A window in full screen keeps the screen's size.
         #[unsafe(method(windowWillResize:toSize:))]
         fn window_will_resize(&self, window: &NSWindow, frame_size: NSSize) -> NSSize {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             let ivars = self.ivars();
             match ivars.shape {
                 Some(shape) if !ivars.borderless && !in_full_screen(window) => {
@@ -259,7 +259,7 @@ define_class!(
         /// at one scale need not be steps at another.
         #[unsafe(method(windowDidChangeBackingProperties:))]
         fn window_did_change_backing_properties(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             let ivars = self.ivars();
             if let Some(shape) = ivars.shape.filter(|_| !ivars.borderless)
                 && let Some(window) = msg::get("window", || ivars.view.window())
@@ -278,7 +278,7 @@ define_class!(
         /// change ([`screens_changed`]).
         #[unsafe(method(windowDidChangeScreen:))]
         fn window_did_change_screen(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             let ivars = self.ivars();
             if !ivars.borderless
                 && let Some(window) = msg::get("window", || ivars.view.window())
@@ -290,7 +290,7 @@ define_class!(
 
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             if !self.ivars().resizing.get() {
                 self.person_sized("resize");
             }

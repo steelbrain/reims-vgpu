@@ -49,7 +49,7 @@ use objc2_core_foundation::{CGFloat, CGPoint};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CAMetalLayer;
-use reims_vgpu_vulkan::core::rt::BlockEnv;
+use reims_vgpu_vulkan::core::rt::enter_ours;
 use reims_vgpu_vulkan::os::msg;
 
 use super::cursor::CursorCache;
@@ -93,32 +93,32 @@ define_class!(
     impl DisplayView {
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             true
         }
 
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             true
         }
 
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             true
         }
 
         /// The click that brings the window forward is the guest's, as any other.
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             true
         }
 
         #[unsafe(method(setFrameSize:))]
         fn set_frame_size(&self, size: NSSize) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             // SAFETY: `setFrameSize:` takes an NSSize and returns nothing.
             msg::get("setFrameSize:", || unsafe {
                 let _: () = msg_send![super(self), setFrameSize: size];
@@ -128,7 +128,7 @@ define_class!(
 
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn did_change_backing_properties(&self) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             // SAFETY: `viewDidChangeBackingProperties` takes nothing and returns nothing.
             msg::get("viewDidChangeBackingProperties", || unsafe {
                 let _: () = msg_send![super(self), viewDidChangeBackingProperties];
@@ -138,7 +138,7 @@ define_class!(
 
         #[unsafe(method(viewDidMoveToWindow))]
         fn did_move_to_window(&self) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             // SAFETY: `viewDidMoveToWindow` takes nothing and returns nothing.
             msg::get("viewDidMoveToWindow", || unsafe {
                 let _: () = msg_send![super(self), viewDidMoveToWindow];
@@ -148,91 +148,91 @@ define_class!(
 
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.add_cursor_rect();
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_down);
         }
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_down);
         }
 
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_down);
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_up);
         }
 
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_up);
         }
 
         #[unsafe(method(otherMouseUp:))]
         fn other_mouse_up(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_up);
         }
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(rightMouseDragged:))]
         fn right_mouse_dragged(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(otherMouseDragged:))]
         fn other_mouse_dragged(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.mouse(event, InputState::scroll_wheel);
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.key(event, InputState::key_down);
         }
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.key(event, InputState::key_up);
         }
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             self.key(event, InputState::flags_changed);
         }
     }

@@ -5,8 +5,9 @@
 //! Under capture, `raise::death::fatal` records its site in the thread's current [`DeathSlot`]
 //! and panics with a [`Death`] payload, so the `Drop`s a real death never runs do run. A
 //! slot follows the work: `rt::spawn_named` hands the creator's slot to the new thread, and every
-//! `SerialQueue` job carries its submitter's slot, so a death on any thread that works for a test lands in that test's slot. Fakes that
-//! run callbacks on their own threads propagate it with [`current_slot`] and [`with_slot`].
+//! `SerialQueue` block carries its submitter's (`rt::thread::TestSlot`), so a death on any thread
+//! that works for a test lands in that test's slot. Fakes that run callbacks on their own threads
+//! propagate it with [`current_slot`] and [`with_slot`].
 
 #![allow(clippy::disallowed_methods)] // catch_unwind and thread spawns are this module's job
 #![allow(clippy::panic)] // a test harness reports failure by panicking (17.4: test-only code)

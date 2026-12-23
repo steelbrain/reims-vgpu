@@ -152,9 +152,9 @@ pub const PURGEABLE_NON_VOLATILE: u64 = 2;
 /// Where [`World::complete`] runs a command buffer's completed handlers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompleteOn {
-    /// On the calling thread, as a foreign thread would run them: owning no queue
-    /// (`rt::BlockEnv::foreign`), with no handler live, as every completion handler runs, so a raise in
-    /// a handler dies as it does on Metal's completion thread. The calling thread's locks stay held,
+    /// On the calling thread, as a foreign thread would run them: marked ours
+    /// (`rt::enter_ours`), with no handler live, as every completion handler runs, so a raise in a
+    /// handler dies as it does on Metal's completion thread. The calling thread's locks stay held,
     /// though, which Metal's thread never holds: use it only where the caller holds no core lock (a
     /// test thread, or `commit` under auto-complete from code that holds none); otherwise use
     /// `Thread`.
@@ -2278,7 +2278,7 @@ pub fn complete_obj(
     };
     match on {
         CompleteOn::Caller => {
-            let _env = crate::core::rt::BlockEnv::foreign();
+            let _env = crate::core::rt::enter_ours();
             run()
         }
         CompleteOn::Thread | CompleteOn::Detached => {
@@ -2537,11 +2537,10 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    /// Caller-mode handlers run owning no queue and marked ours, as on Metal's completion thread;
+    /// Caller-mode handlers run marked ours, as on Metal's completion thread;
     /// the caller's mark is restored after
     #[test]
     fn caller_mode_handlers_run_as_foreign_thread() {
-        use crate::core::rt::block_env::current_label;
         use crate::core::rt::is_our_thread;
         let w = World::new();
         let cb: Fk<kind::CommandBuffer> =
@@ -2550,7 +2549,7 @@ mod tests {
         let s2 = seen.clone();
         if let Model::CommandBuffer(m) = &mut cb.state().model {
             m.handlers.push(Box::new(move |_| {
-                s2.lock().push((current_label(), is_our_thread()));
+                s2.lock().push(is_our_thread());
             }));
         }
         commit_obj(cb.obj());
@@ -2560,7 +2559,7 @@ mod tests {
             None,
             CompleteOn::Caller
         ));
-        assert_eq!(*seen.lock(), vec![(None, true)]);
+        assert_eq!(*seen.lock(), vec![true]);
         assert!(!is_our_thread());
     }
 

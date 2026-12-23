@@ -14,7 +14,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::Platform;
 use crate::core::platform::event::{Notification, SharedEvent};
 use crate::core::raise::RaiseResult;
-use crate::core::rt::BlockEnv;
+use crate::core::rt::enter_ours;
 
 use super::unbuilt::rt_refused;
 use super::{RtObj, RtPlatform};
@@ -89,7 +89,7 @@ impl SharedEvent<RtPlatform> for RtObj<rt::SharedEvent> {
         let recorded = crate::recorder::event_key(self);
         let notification = move |_value: u64| {
             // A callout on rt's thread: marked ours, so a panic here aborts.
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             if let Some(id) = recorded {
                 crate::recorder::event_reached(id, value);
             }

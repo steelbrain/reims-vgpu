@@ -50,7 +50,7 @@ use objc2_foundation::{
     NSActivityOptions, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObject,
     NSObjectProtocol, NSProcessInfo, NSString, NSUserDefaults, ns_string,
 };
-use reims_vgpu_vulkan::core::rt::BlockEnv;
+use reims_vgpu_vulkan::core::rt::enter_ours;
 use reims_vgpu_vulkan::os::msg;
 
 use super::main_thread::{self, MainOnly, ns_text, responds, shared_app};
@@ -92,7 +92,7 @@ define_class!(
     impl ReimsApplication {
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             if native::input_takes(event, self.mtm()) {
                 return;
             }
@@ -117,7 +117,7 @@ define_class!(
         /// The screens were added, removed, moved or resized.
         #[unsafe(method(screensChanged:))]
         fn screens_changed(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             native::screens_changed(self.mtm());
         }
     }
@@ -127,14 +127,14 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             launched(self.mtm());
         }
 
         /// Quit asks the person, and cancels AppKit's own termination (module doc).
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             native::quit_requested(self.mtm());
             NSApplicationTerminateReply::TerminateCancel
         }
@@ -436,7 +436,7 @@ fn observe_screens(delegate: &AppDelegate) {
 /// as [`ReimsApplication`]'s `sendEvent:` would.
 fn install_monitor(mtm: MainThreadMarker) {
     let block = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
-        let _env = BlockEnv::foreign();
+        let _env = enter_ours();
         let Some(mtm) = MainThreadMarker::new() else {
             return event.as_ptr();
         };

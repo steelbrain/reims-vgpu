@@ -193,7 +193,7 @@ use crate::core::platform::values::{ComputePassDesc, NilCause, RenderPassDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::raise::refusals;
 use crate::core::raise::{OnFault, RaiseId, RaiseResult};
-use crate::core::rt::{BlockEnv, SerialQueue};
+use crate::core::rt::{SerialQueue, enter_ours};
 use crate::core::sync::{Condvar, Mutex};
 use crate::core::trace;
 
@@ -1251,7 +1251,7 @@ fn scheduled(block: ScheduledHandler) -> Handler {
     let slot = crate::core::testkit::capture::current_slot();
     Box::new(move |_made: &rt::CommandBuffer| {
         // A callout on rt's thread: marked ours, so a panic here aborts.
-        let _env = BlockEnv::foreign();
+        let _env = enter_ours();
         #[cfg(test)]
         crate::core::testkit::capture::with_slot(slot, block);
         #[cfg(not(test))]
@@ -1269,7 +1269,7 @@ fn completed(block: CompletedHandler, failure: Arc<Failure>, failed: Failed) -> 
     let carried = refusals::carry();
     Box::new(move |made: &rt::CommandBuffer| {
         // A callout on rt's thread: marked ours, so a panic here aborts.
-        let _env = BlockEnv::foreign();
+        let _env = enter_ours();
         let run = || run_completed(carried, || completed_info(made, &failure, &failed), block);
         #[cfg(test)]
         crate::core::testkit::capture::with_slot(slot, run);

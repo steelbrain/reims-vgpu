@@ -1,109 +1,37 @@
 //! `SerialQueue`: a serial queue of core's own.
 //!
-//! A queue runs its async blocks one at a time, in submission order, on a worker thread the
-//! platform starts for it (`Threads::spawn_worker`); a worker idle for [`IDLE_EXIT`] ends, and
-//! the next block starts another. What every block sees, whichever thread runs it:
-//! - an async block starts with no handler, so a raise in it with no handler of its own dies at
-//!   the raise, its site labelled as having none (6.2);
-//! - a sync block runs on the caller's thread, directly, once every block submitted before it has
-//!   run, and holds the queue until it returns. It too starts with no handler, whatever handler
-//!   the caller is in, so a raise in it with no handler of its own dies at the raise, even under
-//!   the caller's. An Objective-C exception never leaves it either, since every call it makes
-//!   into Metal, Foundation or the host catches its own at the call. Its autoreleases go to the
-//!   caller's pool, and it owns the caller's queues too;
-//! - a `sync` onto a queue the thread already owns runs its block at once, as a nested call: the
-//!   thread holds the queue already, and the blocks queued behind the one it runs cannot run
-//!   before that block returns, so waiting for them would never end
-//!   (`tests::sync_onto_current_queue_runs_at_once`).
-//!
-//! Running the sync block on the caller's thread is what orders it against the caller's next
-//! step: the caller goes on the moment the block returns, with no hand-back from another thread
-//! (lessons.md, "A `dispatch_sync` block runs on the caller's thread").
+//! A queue runs its blocks one at a time, in submission order, on a worker thread the platform
+//! starts for it (`Threads::spawn_worker`); a worker idle for [`IDLE_EXIT`] ends, and the next
+//! block starts another. A block starts with no handler, so a raise in it with no handler of its
+//! own dies at the raise, its site labelled as having none (6.2).
 //!
 //! A worker pops its last-resort real pool, releasing what its blocks autoreleased outside any
-//! unit, once it has left the queue (`pool::drain_idle`): the queue ran dry, or it handed the
-//! queue to a sync caller. A release there may `sync` onto the same queue: the worker then runs
-//! the blocks queued ahead of it itself (lessons.md, "A queue worker's idle drain").
+//! unit, once the queue ran dry (`pool::drain_idle`).
 //!
 //! A worker is woken only when it has something to do, and after the queue's lock is released:
-//! a submit or a sync never waits for a worker that holds the lock but has no CPU yet.
+//! a submit never waits for a worker that holds the lock but has no CPU yet.
 
-use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::core::platform::os::Threads;
-#[cfg(test)]
-pub(crate) use crate::core::rt::block_env::current_label;
-use crate::core::rt::block_env::{Owned, Submitted, owned_chain};
 use crate::core::rt::pool;
+use crate::core::rt::thread::{TestSlot, become_ours};
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 
 /// How long a worker waits with nothing to do before it ends.
 pub const IDLE_EXIT: Duration = Duration::from_secs(5);
 
-static NEXT_QUEUE_ID: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-    /// The id of the queue this thread is the worker of (0: none).
-    static WORKER_OF: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Who holds a queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Owner {
-    /// Nobody.
-    Idle,
-    /// The worker, running an async block.
-    Worker,
-    /// A sync caller, running its block on its own thread.
-    Caller,
-}
-
-/// A sync caller's turn, which whoever gives the queue up hands over.
-#[derive(Default)]
-struct Turn {
-    given: Mutex<bool>,
-    cv: Condvar,
-    /// The caller is the queue's own worker (its idle drain), which waits on the queue's
-    /// `work` condvar rather than on `cv`.
-    on_worker: bool,
-}
-
-impl Turn {
-    fn give(&self) {
-        *self.given.lock() = true;
-        self.cv.notify_all();
-    }
-
-    fn wait(&self) {
-        let mut g = self.given.lock();
-        while !*g {
-            self.cv.wait(&mut g);
-        }
-    }
-}
-
-/// An async block, and in tests the death slot of the test that submitted it (the worker's idle
-/// drain releases what that block autoreleased under it).
+/// A block, with the test it was submitted under.
 struct Block {
     job: Box<dyn FnOnce() + Send + 'static>,
-    #[cfg(any(test, feature = "testkit"))]
-    slot: Option<Arc<crate::core::testkit::capture::DeathSlot>>,
-}
-
-/// What a queue holds, in submission order.
-enum Item {
-    Block(Block),
-    /// A sync caller waiting for its turn.
-    Caller(Arc<Turn>),
+    slot: TestSlot,
 }
 
 struct State {
-    items: VecDeque<Item>,
-    owner: Owner,
+    /// The blocks yet to run, in submission order.
+    blocks: VecDeque<Block>,
     /// A worker thread is alive for the queue.
     worker: bool,
     /// The last handle is gone: the worker ends once the queue is empty.
@@ -111,11 +39,10 @@ struct State {
 }
 
 struct Shared {
-    id: u64,
     label: &'static str,
     threads: Arc<dyn Threads>,
     state: Mutex<State>,
-    /// Wakes the worker: a block queued, the queue given back, the last handle gone.
+    /// Wakes the worker: a block queued, the last handle gone.
     work: Condvar,
 }
 
@@ -140,8 +67,7 @@ pub struct SerialQueue {
 impl std::fmt::Debug for SerialQueue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SerialQueue")
-            .field("label", &self.shared().label)
-            .field("id", &self.shared().id)
+            .field("label", &self.label())
             .finish()
     }
 }
@@ -152,12 +78,10 @@ impl SerialQueue {
     /// thread after its queue. Labels are diagnostics.
     pub fn new(threads: &dyn Threads, label: &'static str) -> SerialQueue {
         let shared = Arc::new(Shared {
-            id: NEXT_QUEUE_ID.fetch_add(1, Ordering::Relaxed),
             label,
             threads: threads.handle(),
             state: Mutex::new(State {
-                items: VecDeque::new(),
-                owner: Owner::Idle,
+                blocks: VecDeque::new(),
                 worker: true,
                 released: false,
             }),
@@ -169,59 +93,19 @@ impl SerialQueue {
         }
     }
 
-    fn shared(&self) -> &Arc<Shared> {
-        &self.handle.0
-    }
-
     /// The label the queue was created with.
     pub fn label(&self) -> &'static str {
-        self.shared().label
-    }
-
-    fn me(&self) -> Owned {
-        (self.shared().id, self.shared().label)
+        self.handle.0.label
     }
 
     /// Runs `f` after every block submitted before it, on the queue's worker, with no handler (a
-    /// raise in it with no handler of its own dies at the raise), owning only this queue.
+    /// raise in it with no handler of its own dies at the raise).
     pub fn exec_async(&self, f: impl FnOnce() + Send + 'static) {
-        let block = Submitted::new(vec![self.me()], true);
-        Shared::submit(
-            self.shared(),
-            Block {
-                job: Box::new(move || block.run(f)),
-                #[cfg(any(test, feature = "testkit"))]
-                slot: crate::core::testkit::capture::current_slot(),
-            },
-        );
-    }
-
-    /// Runs `f` on the caller's thread once every block submitted before it has run, and holds
-    /// the queue until it returns. `f` starts with no handler (a raise in it with no handler of
-    /// its own dies at the raise, whatever handler the caller has), and what it autoreleases goes
-    /// to the caller's real pool. A caller that owns the queue already runs `f` at once (module
-    /// doc).
-    /// `f` is `Send`, as a block of the queue's own is: it takes nothing that is bound to the
-    /// caller's thread.
-    pub fn sync<R>(&self, f: impl FnOnce() -> R + Send) -> R {
-        let mut owned = owned_chain();
-        let nested = owned.iter().any(|&(i, _)| i == self.shared().id);
-        owned.push(self.me());
-        let block = Submitted::new(owned, false);
-        /// Gives the queue up when the block returns, or unwinds.
-        struct Release<'a>(&'a Shared);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                self.0.give_up();
-            }
-        }
-        let release = (!nested).then(|| {
-            self.shared().take_turn();
-            Release(self.shared())
-        });
-        let out = block.run(f);
-        drop(release);
-        out
+        let block = Block {
+            job: Box::new(f),
+            slot: TestSlot::current(),
+        };
+        Shared::submit(&self.handle.0, block);
     }
 }
 
@@ -236,10 +120,10 @@ impl Shared {
     ///
     /// The worker is woken after the lock is released, as every wake of it is: woken under the
     /// lock, it would queue on the lock, and the lock could be handed to it before it runs, so
-    /// that a submitter or a sync caller waits for a thread that has no CPU yet.
+    /// that a submitter waits for a thread that has no CPU yet.
     fn submit(this: &Arc<Shared>, block: Block) {
         let mut st = this.state.lock();
-        st.items.push_back(Item::Block(block));
+        st.blocks.push_back(block);
         let start = !st.worker;
         st.worker = true;
         drop(st);
@@ -250,154 +134,34 @@ impl Shared {
         }
     }
 
-    /// With the queue idle, runs or hands over its next item; `false` when there is none, or
-    /// the queue is held.
-    fn step(
-        &self,
-        st: &mut MutexGuard<'_, State>,
-        #[cfg(any(test, feature = "testkit"))] slot: &mut Option<
-            Arc<crate::core::testkit::capture::DeathSlot>,
-        >,
-    ) -> bool {
-        if st.owner != Owner::Idle {
-            return false;
-        }
-        match st.items.pop_front() {
-            None => false,
-            Some(Item::Block(b)) => {
-                st.owner = Owner::Worker;
-                #[cfg(any(test, feature = "testkit"))]
-                {
-                    *slot = b.slot;
-                }
-                MutexGuard::unlocked(st, b.job);
-                st.owner = Owner::Idle;
-                true
-            }
-            Some(Item::Caller(turn)) => {
-                st.owner = Owner::Caller;
-                turn.give();
-                true
-            }
-        }
-    }
-
-    /// The worker: runs the queue's blocks in order, hands the queue to sync callers at their
-    /// turn, pops its last-resort pool once it has left the queue (the queue ran dry, or a sync
-    /// caller holds it), and ends once the last handle is gone or it has waited
-    /// [`IDLE_EXIT`] with nothing to do.
+    /// The worker: runs the queue's blocks in order, pops its last-resort pool once the queue ran
+    /// dry, and ends once the last handle is gone or it has waited [`IDLE_EXIT`] with nothing to
+    /// do. No block, and no pop, runs under the queue's lock: either may submit.
     fn work(this: &Arc<Shared>) {
-        crate::core::rt::thread::become_ours();
-        WORKER_OF.with(|w| w.set(this.id));
+        become_ours();
         // The first last-resort pool.
         pool::drain_idle();
-        #[cfg(any(test, feature = "testkit"))]
-        let mut slot = None;
+        // The last block's, for what it autoreleased.
+        let mut slot = TestSlot::default();
         let mut drained = true;
         let mut st = this.state.lock();
         loop {
-            #[cfg(any(test, feature = "testkit"))]
-            let stepped = this.step(&mut st, &mut slot);
-            #[cfg(not(any(test, feature = "testkit")))]
-            let stepped = this.step(&mut st);
-            if stepped {
+            if let Some(block) = st.blocks.pop_front() {
+                slot = block.slot;
+                MutexGuard::unlocked(&mut st, || slot.clone().run(block.job));
                 drained = false;
-                continue;
-            }
-            // The worker has left the queue.
-            if !drained {
+            } else if !drained {
+                MutexGuard::unlocked(&mut st, || slot.clone().run(pool::drain_idle));
                 drained = true;
-                // A release in the drain may submit or sync: not under the lock.
-                #[cfg(any(test, feature = "testkit"))]
-                {
-                    let s = slot.clone();
-                    MutexGuard::unlocked(&mut st, || {
-                        crate::core::testkit::capture::with_slot(s, pool::drain_idle)
-                    });
-                }
-                #[cfg(not(any(test, feature = "testkit")))]
-                MutexGuard::unlocked(&mut st, pool::drain_idle);
-                continue;
-            }
-            let idle = st.owner == Owner::Idle && st.items.is_empty();
-            if idle && st.released {
-                break;
-            }
-            let timed_out = this.work.wait_for(&mut st, IDLE_EXIT).timed_out();
-            if timed_out && st.owner == Owner::Idle && st.items.is_empty() {
+            } else if st.released
+                || this.work.wait_for(&mut st, IDLE_EXIT).timed_out() && st.blocks.is_empty()
+            {
                 break;
             }
         }
         st.worker = false;
         drop(st);
-        WORKER_OF.with(|w| w.set(0));
         pool::drain_thread_end();
-    }
-
-    /// Waits for the caller's turn: at once when the queue is idle and empty, else behind every
-    /// item queued before it. The queue's own worker, between blocks (its idle drain), runs the
-    /// blocks ahead of it itself, since no other thread would.
-    fn take_turn(&self) {
-        let mut st = self.state.lock();
-        if st.owner == Owner::Idle && st.items.is_empty() {
-            st.owner = Owner::Caller;
-            return;
-        }
-        let on_worker = WORKER_OF.with(Cell::get) == self.id;
-        let turn = Arc::new(Turn {
-            on_worker,
-            ..Turn::default()
-        });
-        st.items.push_back(Item::Caller(Arc::clone(&turn)));
-        if !on_worker {
-            drop(st);
-            turn.wait();
-            return;
-        }
-        #[cfg(any(test, feature = "testkit"))]
-        let mut slot = None;
-        loop {
-            // Handed over by the caller before it.
-            if *turn.given.lock() {
-                return;
-            }
-            if st.owner == Owner::Idle
-                && let Some(Item::Caller(next)) = st.items.front()
-                && Arc::ptr_eq(next, &turn)
-            {
-                st.items.pop_front();
-                st.owner = Owner::Caller;
-                return;
-            }
-            #[cfg(any(test, feature = "testkit"))]
-            let stepped = self.step(&mut st, &mut slot);
-            #[cfg(not(any(test, feature = "testkit")))]
-            let stepped = self.step(&mut st);
-            if !stepped {
-                self.work.wait(&mut st);
-            }
-        }
-    }
-
-    /// A sync caller's block is done: the next caller at the head takes the queue straight
-    /// away; else the queue is idle. Turns are given under the queue's lock. The worker is woken
-    /// only when it has something to do: a block at the head, or its own turn (in
-    /// [`Shared::take_turn`]).
-    fn give_up(&self) {
-        let mut st = self.state.lock();
-        let wake = if let Some(Item::Caller(_)) = st.items.front()
-            && let Some(Item::Caller(turn)) = st.items.pop_front()
-        {
-            turn.give();
-            turn.on_worker
-        } else {
-            st.owner = Owner::Idle;
-            !st.items.is_empty()
-        };
-        drop(st);
-        if wake {
-            self.work.notify_one();
-        }
     }
 }
 
@@ -405,15 +169,11 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::core::raise::OnFault;
-    use crate::core::raise::RaiseResult;
     use crate::core::raise::death::DeathSite;
     use crate::core::rt::thread::is_our_thread;
     use crate::core::rt::thread::test_threads::StdThreads;
     use crate::core::testkit::capture::{expect_death, raise};
-    use crate::core::testkit::threads::FakeThreads;
-    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
-    use std::time::Duration;
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -421,89 +181,32 @@ mod tests {
         SerialQueue::new(&StdThreads, label)
     }
 
-    /// What a block saw of the thread it ran on.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct Seen {
-        thread: std::thread::ThreadId,
-        label: Option<&'static str>,
-        ours: bool,
-    }
-
-    fn seen() -> Seen {
-        Seen {
-            thread: std::thread::current().id(),
-            label: current_label(),
-            ours: is_our_thread(),
-        }
-    }
-
-    /// Async blocks run in FIFO order
+    /// Blocks run in submission order
     #[test]
     fn async_fifo_order() {
         let queue = q("reims-vgpu.test-queue");
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = mpsc::channel();
         for i in 0..100u32 {
-            let l = log.clone();
-            queue.exec_async(move || l.lock().push(i));
+            let tx = tx.clone();
+            queue.exec_async(move || tx.send(i).unwrap());
         }
-        queue.sync(|| ());
-        assert_eq!(*log.lock(), (0..100).collect::<Vec<_>>());
+        drop(tx);
+        assert_eq!(rx.iter().collect::<Vec<_>>(), (0..100).collect::<Vec<_>>());
         assert_eq!(queue.label(), "reims-vgpu.test-queue");
         assert!(format!("{queue:?}").contains("reims-vgpu.test-queue"));
     }
 
-    /// A queue starts its worker through the platform, by label
+    /// A block runs on the queue's worker, not the caller, with the thread marked ours
     #[test]
-    fn a_queue_starts_its_worker() {
-        let threads = FakeThreads::default();
-        let queue = SerialQueue::new(&threads, "reims-vgpu.test-queue");
-        let _r = SerialQueue::new(&threads, "reims-vgpu.reporting");
-        assert_eq!(queue.sync(|| 7), 7);
-        assert!(threads.spawned().is_empty());
-        assert_eq!(
-            threads.queues(),
-            vec!["reims-vgpu.test-queue", "reims-vgpu.reporting"]
-        );
-    }
-
-    /// An async block runs on the queue's worker, not the caller, with the queue current and
-    /// the thread marked ours
-    #[test]
-    fn async_block_runs_on_the_worker_with_the_queue_current() {
+    fn a_block_runs_on_the_worker() {
         let queue = q("reims-vgpu.test-queue");
         let (tx, rx) = mpsc::channel();
         queue.exec_async(move || {
-            let _ = tx.send(seen());
+            let _ = tx.send((std::thread::current().id(), is_our_thread()));
         });
-        let got = rx.recv_timeout(WAIT).ok();
-        let got = got.as_ref();
-        assert_ne!(got.map(|s| s.thread), Some(std::thread::current().id()));
-        assert_eq!(got.map(|s| s.label), Some(Some("reims-vgpu.test-queue")));
-        assert_eq!(got.map(|s| s.ours), Some(true));
-    }
-
-    /// A sync block runs on the caller's thread with the queue current, the innermost queue's
-    /// through a nested sync; the caller's comes back after
-    #[test]
-    fn sync_block_has_the_queue_current() {
-        let a = q("reims-vgpu.efi-present");
-        let b = q("reims-vgpu.reporting");
-        assert_eq!(current_label(), None);
-        let me = std::thread::current().id();
-        let got = a.sync(move || {
-            let outer = (std::thread::current().id(), current_label());
-            let inner = b.sync(current_label);
-            (outer, inner, current_label())
-        });
-        assert_eq!(
-            got,
-            (
-                (me, Some("reims-vgpu.efi-present")),
-                Some("reims-vgpu.reporting"),
-                Some("reims-vgpu.efi-present")
-            )
-        );
-        assert_eq!(current_label(), None);
+        let (thread, ours) = rx.recv_timeout(WAIT).unwrap();
+        assert_ne!(thread, std::thread::current().id());
+        assert!(ours);
     }
 
     /// The worker ends once the last reference is gone and what was queued has run
@@ -532,138 +235,7 @@ mod tests {
         assert!(rx.recv_timeout(WAIT).is_ok());
     }
 
-    /// Sync returns the block's value after earlier async blocks ran
-    #[test]
-    fn sync_after_async() {
-        let queue = q("q");
-        let v = Arc::new(Mutex::new(0));
-        let v2 = v.clone();
-        queue.exec_async(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            *v2.lock() = 5;
-        });
-        let v3 = v.clone();
-        assert_eq!(queue.sync(move || *v3.lock() + 1), 6);
-    }
-
-    /// Libdispatch runs a sync block on the caller's thread, idle queue or not
-    /// (`dispatch_sync`)
-    #[test]
-    #[allow(clippy::disallowed_methods)] // test threads: no Objective-C runs here (4.5)
-    fn sync_runs_on_callers_thread() {
-        let queue = q("reims-vgpu.test-queue");
-        let me = std::thread::current().id();
-        assert_eq!(queue.sync(|| std::thread::current().id()), me);
-        let (go_tx, go_rx) = mpsc::channel::<()>();
-        queue.exec_async(move || {
-            let _ = go_rx.recv_timeout(Duration::from_secs(5));
-        });
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            let _ = go_tx.send(());
-        });
-        // Busy: the caller waits its turn, then still runs the block itself.
-        assert_eq!(queue.sync(|| std::thread::current().id()), me);
-        assert!(t.join().is_ok());
-    }
-
-    /// Sync blocks from two threads and async blocks keep one order: none overlaps
-    #[test]
-    #[allow(clippy::disallowed_methods)] // test threads: no Objective-C runs here (4.5)
-    fn sync_and_async_serialise() {
-        for queue in [q("q"), q("q2")] {
-            let inside = Arc::new(AtomicBool::new(false));
-            let mut ts = Vec::new();
-            for _ in 0..4 {
-                let queue = queue.clone();
-                let inside = inside.clone();
-                ts.push(std::thread::spawn(move || {
-                    for i in 0..200 {
-                        let i2 = inside.clone();
-                        let block = move || {
-                            assert!(!i2.swap(true, Ordering::SeqCst));
-                            std::thread::yield_now();
-                            i2.store(false, Ordering::SeqCst);
-                        };
-                        if i % 2 == 0 {
-                            queue.sync(block);
-                        } else {
-                            queue.exec_async(block);
-                        }
-                    }
-                }));
-            }
-            for t in ts {
-                assert!(t.join().is_ok());
-            }
-            queue.sync(|| ());
-            assert!(!inside.load(Ordering::SeqCst));
-        }
-    }
-
-    /// Sync inside an async block onto another queue (the reporting hop) works
-    #[test]
-    fn sync_inside_async_onto_other_queue() {
-        let first = q("reims-vgpu.test-queue");
-        let reporting = q("reims-vgpu.reporting");
-        let (tx, rx) = mpsc::channel();
-        let r2 = reporting.clone();
-        first.exec_async(move || {
-            let inner = r2.sync(|| (41, current_label())).0 + 1;
-            let _ = tx.send((inner, current_label()));
-        });
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5)).ok(),
-            Some((42, Some("reims-vgpu.test-queue")))
-        );
-    }
-
-    /// A sync onto the current queue from its own async block runs at once, on the worker, ahead
-    /// of a block queued behind the running one, which runs after
-    #[test]
-    fn sync_onto_current_queue_runs_at_once() {
-        let queue = q("q");
-        let (tx, rx) = mpsc::channel();
-        let (q2, t2, t3) = (queue.clone(), tx.clone(), tx);
-        let (hold, held) = mpsc::channel::<()>();
-        queue.exec_async(move || {
-            let _ = held.recv();
-            let label = q2.sync(current_label);
-            let _ = t2.send(("nested", label));
-        });
-        queue.exec_async(move || {
-            let _ = t3.send(("behind", current_label()));
-        });
-        drop(hold);
-        let got: Vec<_> = (0..2)
-            .map(|_| rx.recv_timeout(Duration::from_secs(5)).ok())
-            .collect();
-        assert_eq!(
-            got,
-            [Some(("nested", Some("q"))), Some(("behind", Some("q")))]
-        );
-    }
-
-    /// A nested sync back onto a queue in the ownership chain runs at once (A -> sync B -> sync
-    /// A), and the chain comes back as it was
-    #[test]
-    fn sync_back_onto_owner_chain_runs_at_once() {
-        let a = q("A");
-        let b = q("B");
-        let (a2, b2) = (a.clone(), b.clone());
-        let got = a.sync(move || {
-            b2.sync(move || {
-                let inner = a2.sync(current_label);
-                (inner, current_label())
-            })
-        });
-        assert_eq!(got, (Some("A"), Some("B")));
-        assert_eq!(current_label(), None);
-        // Both queues are free again.
-        assert_eq!(a.sync(|| 1) + b.sync(|| 1), 2);
-    }
-
-    /// A throw in an async block with no scope of its own dies at the throw
+    /// A throw in a block with no scope of its own dies at the throw
     #[test]
     fn throw_in_async_block_dies() {
         let queue = q("q");
@@ -684,47 +256,17 @@ mod tests {
         );
     }
 
-    /// A sync block starts with no handler; its fatal raise dies at the raise, whatever handler
-    /// the caller has (libdispatch, measured on macOS 26.7), and the queue is free again for the
-    /// next caller
-    #[test]
-    fn sync_block_fatal_raise_dies() {
-        let queue2 = q("q2");
-        let q3 = queue2.clone();
-        expect_death(
-            DeathSite {
-                kind: crate::core::raise::DeathKind::UnhandledRaise,
-                file: "device",
-                line: 0,
-            },
-            move || {
-                let _: RaiseResult<()> = queue2.sync(|| Err(raise(OnFault::Die, "device", "x")));
-            },
-        );
-        assert_eq!(q3.sync(|| 3), 3);
-    }
-
-    /// A sync block's raise that is `Err` comes back through the sync, and the queue keeps running
-    #[test]
-    fn sync_block_err_comes_back() {
-        let queue = q("q");
-        let r: RaiseResult<u32> = queue.sync(|| Err(raise(OnFault::Return, "device", "x")));
-        assert!(r.is_err());
-        assert_eq!(queue.sync(|| 4), 4);
-    }
-
     /// Blocks still queued when the last reference drops still run
     #[test]
     fn pending_blocks_run_after_release() {
-        let threads: &dyn Threads = &StdThreads;
         let (tx, rx) = mpsc::channel();
         {
-            let queue = SerialQueue::new(threads, "q");
+            let queue = q("q");
             queue.exec_async(|| std::thread::sleep(Duration::from_millis(20)));
             queue.exec_async(move || {
                 let _ = tx.send(());
             });
         }
-        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(rx.recv_timeout(WAIT).is_ok());
     }
 }

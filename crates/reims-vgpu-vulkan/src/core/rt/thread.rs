@@ -147,6 +147,32 @@ pub fn become_ours() {
     OURS.with(|o| o.set(true));
 }
 
+/// The death slot of the test that asked for a piece of work, which goes with the work to the
+/// thread that runs it: a death there reaches that test. Nothing outside tests.
+#[derive(Clone, Default)]
+pub(crate) struct TestSlot(
+    #[cfg(any(test, feature = "testkit"))]
+    Option<std::sync::Arc<crate::core::testkit::capture::DeathSlot>>,
+);
+
+impl TestSlot {
+    /// This thread's.
+    pub(crate) fn current() -> TestSlot {
+        TestSlot(
+            #[cfg(any(test, feature = "testkit"))]
+            crate::core::testkit::capture::current_slot(),
+        )
+    }
+
+    /// Runs `f` with it.
+    pub(crate) fn run<R>(self, f: impl FnOnce() -> R) -> R {
+        #[cfg(any(test, feature = "testkit"))]
+        return crate::core::testkit::capture::with_slot(self.0, f);
+        #[cfg(not(any(test, feature = "testkit")))]
+        f()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_threads {
     //! `Threads` over `std::thread` for this module's and its siblings' tests.

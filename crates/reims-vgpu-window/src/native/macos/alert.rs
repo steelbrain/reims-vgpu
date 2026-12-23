@@ -18,7 +18,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSModalResponse, NSWindow};
-use reims_vgpu_vulkan::core::rt::BlockEnv;
+use reims_vgpu_vulkan::core::rt::enter_ours;
 use reims_vgpu_vulkan::os::msg;
 
 use super::app::activate;
@@ -66,7 +66,7 @@ pub(crate) fn ask(window: &NSWindow, ids: Vec<u64>, mtm: MainThreadMarker) {
     let held: Cell<Option<(Retained<NSAlert>, Vec<u64>)>> =
         Cell::new(Some((alert.clone(), ids.clone())));
     let handler = RcBlock::new(move |response: NSModalResponse| {
-        let _env = BlockEnv::foreign();
+        let _env = enter_ours();
         if let Some((_alert, ids)) = held.take() {
             let answer = if response == NSAlertSecondButtonReturn {
                 Answer::TurnOff

@@ -33,7 +33,7 @@ use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{NSApp, NSApplication};
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_foundation::NSString;
-use reims_vgpu_vulkan::core::rt::BlockEnv;
+use reims_vgpu_vulkan::core::rt::enter_ours;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::os::msg;
 
@@ -68,7 +68,7 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
 /// for nothing: before the application has launched, `f` is held until it has.
 pub(crate) fn post_main(f: impl FnOnce(MainThreadMarker) + Send + 'static) {
     let job: Job = Box::new(move |mtm| {
-        let _env = BlockEnv::foreign();
+        let _env = enter_ours();
         f(mtm);
     });
     let mut queue = QUEUE.lock();
@@ -94,7 +94,7 @@ pub(crate) fn start(launch: fn(MainThreadMarker) -> Option<Retained<NSApplicatio
     }
     perform(Box::new(move |mtm| {
         let app = {
-            let _env = BlockEnv::foreign();
+            let _env = enter_ours();
             launch(mtm)
         };
         if let Some(app) = app {
