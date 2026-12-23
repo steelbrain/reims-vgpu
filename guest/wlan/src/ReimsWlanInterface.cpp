@@ -658,7 +658,7 @@ bool ReimsWlanInterface::takeEvents()
 		if (length >= sizeof(header))
 			memcpy(&header, record, sizeof(header));
 		if (header.length < sizeof(header) || header.length > length) {
-			counters.badEvents++;
+			badEvent(header.kind, "header");
 			continue;
 		}
 		length = header.length;
@@ -679,7 +679,7 @@ bool ReimsWlanInterface::takeEvents()
 		} else if (header.kind == RWL_EVENT_READY) {
 			onReady();
 		} else {
-			counters.badEvents++;
+			badEvent(header.kind, "kind or length");
 		}
 	}
 	if (ring.giveBack())
@@ -696,17 +696,28 @@ void ReimsWlanInterface::tell(uint32_t code, void *data, size_t length)
 	controller->postMessage(this, code, data, length, true);
 }
 
+void ReimsWlanInterface::badEvent(uint32_t kind, const char *why)
+{
+	counters.badEvents++;
+	counters.badKind = kind;
+	counters.badWhy = why;
+}
+
 void ReimsWlanInterface::onNetwork(const RwlHeader &header, uint32_t length)
 {
 	if (length < sizeof(RwlNetworkEvent)) {
-		counters.badEvents++;
+		badEvent(header.kind, "length");
 		return;
 	}
 	const auto found = rwlnGet<RwlNetwork>(record, offsetof(RwlNetworkEvent, network));
 	if (header.id == 0 || header.id != scanId)
 		return; // a scan that ended
-	if (!rwlnNetworkGood(found, length - static_cast<uint32_t>(sizeof(RwlNetworkEvent)))) {
-		counters.badEvents++;
+	const auto behind = length - static_cast<uint32_t>(sizeof(RwlNetworkEvent));
+	if (const char *const fault = rwlnNetworkFault(found, behind)) {
+		if (found.band == RWL_BAND_6)
+			counters.sixGhz++; // no fault of the device's: macOS is told of no such channel
+		else
+			badEvent(header.kind, fault);
 		return;
 	}
 	counters.networks++;
@@ -735,7 +746,7 @@ void ReimsWlanInterface::onJoinFailed(uint32_t reason)
 void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 {
 	if (length < sizeof(RwlLink)) {
-		counters.badEvents++;
+		badEvent(header.kind, "length");
 		return;
 	}
 	if (rwlnGet<uint32_t>(record, offsetof(RwlLink, up)) == 0) {
@@ -745,9 +756,11 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 		return;
 	}
 	const auto now = rwlnGet<RwlNetwork>(record, offsetof(RwlLink, network));
-	if (!rwlnNetworkGood(now, length - static_cast<uint32_t>(sizeof(RwlLink))) ||
-	    now.ssid_length == 0) {
-		counters.badEvents++;
+	const char *fault = rwlnNetworkFault(now, length - static_cast<uint32_t>(sizeof(RwlLink)));
+	if (!fault && now.ssid_length == 0)
+		fault = "no name";
+	if (fault) {
+		badEvent(header.kind, fault);
 		return;
 	}
 	const bool answers = header.id != 0 && header.id == joinId;
@@ -1085,9 +1098,10 @@ void ReimsWlanInterface::report()
 	snprintf(text, kSize,
 	         "scans %u networks %u joins %u joined %u failed %u leaves %u unasked %u hosts %u ups %u "
 	         "downs %u "
-	         "family-ups %u family-downs %u readies %u bad %u",
+	         "family-ups %u family-downs %u readies %u six-ghz %u bad %u (last %u: %s)",
 	         c.scans, c.networks, c.joins, c.joined, c.joinsFailed, c.leaves, c.unasked, c.hosts,
-	         c.linkUps, c.linkDowns, c.familyLinkUp, c.familyLinkDown, c.readies, c.badEvents);
+	         c.linkUps, c.linkDowns, c.familyLinkUp, c.familyLinkDown, c.readies,
+	         c.sixGhz, c.badEvents, c.badKind, c.badWhy ? c.badWhy : "none");
 	setProperty("Station", text);
 	snprintf(text, kSize, "sent %u dropped %u received %u refused %u dry %u interrupts %u", c.sent,
 	         c.dropped, c.received, c.refusedFrames, c.dry, c.interrupts);

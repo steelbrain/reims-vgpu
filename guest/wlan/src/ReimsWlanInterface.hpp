@@ -136,6 +136,7 @@ private:
 	void onNetwork(const RwlHeader &header, uint32_t length);
 	void onScanDone(uint32_t status);
 	void onJoinFailed(uint32_t reason);
+	void badEvent(uint32_t kind, const char *why);
 	void onLink(const RwlHeader &header, uint32_t length);
 	void onQuality(const RwlQuality &quality);
 	void lookAtConsole();
@@ -207,7 +208,10 @@ private:
 	struct Counters {
 		uint32_t interrupts, sent, dropped, received, refusedFrames, dry;
 		uint32_t scans, networks, joins, joined, joinsFailed, leaves, linkUps, linkDowns, unasked;
-		uint32_t readies, badEvents, familyLinkUp, familyLinkDown;
+		uint32_t readies, familyLinkUp, familyLinkDown;
+		uint32_t sixGhz; // the networks heard on a band macOS is not told of
+		uint32_t badEvents, badKind; // the events refused, and of the last its kind and what is wrong
+		const char *badWhy;
 		uint32_t hosts; // the links of the host's own that macOS took
 		uint32_t keys[4]; // the joins by RWL_KEY_*
 		uint32_t unreadJoins, unreadSecurity, unreadCipher;

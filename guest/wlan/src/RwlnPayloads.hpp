@@ -128,14 +128,24 @@ inline uint32_t rwlnPutChannels(void *data)
 
 // --- Networks -----------------------------------------------------------------------------------
 
-// Whether a network the device names is one the kext may go by: a name and elements no longer
-// than their fields, a station's address, a channel and a band macOS is told of. `behind` is how
-// many bytes follow the record's struct.
+// Why the kext cannot go by a network the device names, null where it can: a name and elements no
+// longer than their fields, a station's address, a channel and a band macOS is told of. `behind`
+// is how many bytes follow the record's struct.
+inline const char *rwlnNetworkFault(const RwlNetwork &network, uint32_t behind)
+{
+	if (network.ssid_length > RWL_SSID_MAX)
+		return "name";
+	if (network.elements_length > RWL_ELEMENTS_MAX || network.elements_length > behind)
+		return "elements";
+	if (network.bssid[0] & 1)
+		return "address";
+	if (network.channel == 0)
+		return "channel";
+	return rwlnBandKnown(network.band) ? nullptr : "band";
+}
 inline bool rwlnNetworkGood(const RwlNetwork &network, uint32_t behind)
 {
-	return network.ssid_length <= RWL_SSID_MAX && network.elements_length <= RWL_ELEMENTS_MAX &&
-	       network.elements_length <= behind && !(network.bssid[0] & 1) && network.channel != 0 &&
-	       rwlnBandKnown(network.band);
+	return !rwlnNetworkFault(network, behind);
 }
 
 // The beacon message of a good network; its length.
