@@ -38,21 +38,13 @@ pub enum DeathKind {
     Assert,
     /// `abort()`.
     Abort,
-    /// A call through a host block that is nil.
-    NilBlock,
     /// A NULL or near-NULL access.
     NullDeref,
-    /// An out-of-bounds read that faults.
-    OutOfBounds,
     /// A raise of core's own that dies at its site ([`DeathId::Raised`]): no handler is live
     /// there, or the site lets none take it ([`crate::core::raise::Raise::fatal`]).
     UnhandledRaise,
     /// A platform exception with no handler live, or at a send that no handler may take.
     UncaughtObjc,
-    /// libdispatch's own crash (`dispatch_sync` onto a queue the thread already owns).
-    DispatchMisuse,
-    /// A stamp or task completion called a second time.
-    DoubleCompletion,
     /// The host's code raised out of a call into it: `file` names the call.
     HostRaised,
 }
