@@ -4479,6 +4479,28 @@ macOS's own program shuts down:
   service it published there live on into the full system, which then shuts
   down as it starts if that stop was given up and the disk unlocked after it.
 
+## BlueTool's skip file
+
+On x86-64, RgfxGate's install thread also keeps a file for the VM's Bluetooth
+adapter, QEMU's `usb-reims-bt`. At its start bluetoothd runs macOS's
+`/usr/sbin/BlueTool` for the firmware of the Mac's internal module, and opens an
+adapter only where BlueTool ended well. A VM has no internal module: BlueTool
+waits for one for about five minutes, bluetoothd gives up before that, and
+Bluetooth stays off (measured, macOS 26.7.2). BlueTool leaves the step out where
+`/etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate` exists, whatever is in it:
+with the file, the adapter was on 4 s after bluetoothd's start (measured, macOS
+26.7.2).
+- **When it is written.** Where the boot's arguments hold
+  `bt-transport-override`, which has bluetoothd open a USB adapter, and nothing
+  is at the path. The file is one line that names RgfxGate. The thread writes it
+  as the Data volume mounts, before the bundle's install, since bluetoothd starts
+  meanwhile. Where BlueTool looked first, Bluetooth is off in that boot and on
+  from the next.
+- **When it is taken away.** In a boot without the argument, where it holds that
+  line: a disk that went to a Mac has its module's firmware updated again. A file
+  with anything else in it is not ours and is left.
+- **Where not.** The installer, Recovery and arm64.
+
 ## Stage 3 wire protocol: the Metal-call stream
 
 Stage 3 keeps the stage-2 transport unchanged — the registers, the region, the

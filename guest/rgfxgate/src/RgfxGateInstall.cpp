@@ -36,6 +36,7 @@
 #include <sys/fcntl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/dirent.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
@@ -50,6 +51,7 @@
 #include "rgfx_match.h"
 #include "rgfx_pass.h"
 #include "rgfx_alias.h"
+#include "rgfx_bluetool.h"
 #include "rgfx_tree.h"
 #include "rgfx_place.h"
 
@@ -1116,6 +1118,55 @@ static void watchDataVolumes(uint64_t last) {
 }
 #endif
 
+#if defined(__x86_64__)
+// The file that has BlueTool leave out the internal module's firmware
+// (rgfx_bluetool.h), kept as this boot's arguments ask. BlueTool looks for it
+// once, soon after the Data volume mounts, so this runs before the install. Where
+// it comes too late, Bluetooth is off in this boot and on from the next. x86-64
+// alone: an arm64 guest has no such adapter.
+static void keepBluetoolSkip() {
+	char args[1024]; // the kernel's limit, BOOT_LINE_LENGTH
+	size_t len = sizeof(args) - 1;
+	if (sysctlbyname("kern.bootargs", args, &len, nullptr, 0) != 0)
+		return;
+	args[len < sizeof(args) ? len : sizeof(args) - 1] = '\0';
+	vfs_context_t ctx = vfs_context_create(nullptr);
+	if (ctx == nullptr)
+		return;
+	vnode_t vp = nullptr;
+	// Installer/Recovery: do nothing.
+	if (vnode_lookup("/System/Installation", 0, &vp, ctx) == 0) {
+		vnode_put(vp);
+		vfs_context_rele(ctx);
+		return;
+	}
+	vp = nullptr;
+	const bool exists = vnode_lookup(RGFX_BLUETOOL_SKIP_PATH, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) == 0;
+	if (exists)
+		vnode_put(vp);
+	const bool wanted = rgfx_has_boot_arg(args, RGFX_BLUETOOL_BOOT_ARG);
+	size_t size = 0;
+	uint8_t *file = exists && !wanted ? readFile(RGFX_BLUETOOL_SKIP_PATH, size, kRgfxBluetoolSkipSize) : nullptr;
+	const RgfxBluetoolSkip verdict = rgfx_bluetool_skip_verdict(wanted, exists, file, size);
+	if (file != nullptr)
+		IOFree(file, size);
+	if (verdict == kRgfxBluetoolSkipWrite) {
+		const int err = ensureDir(RGFX_BLUETOOL_DIR, ctx)
+		                    ? writeFile(RGFX_BLUETOOL_SKIP_PATH, kRgfxBluetoolSkip, kRgfxBluetoolSkipSize,
+		                                O_CREAT | O_TRUNC | O_WRONLY | O_NOFOLLOW, 0644)
+		                    : ENOENT;
+		if (err == 0)
+			graft_client_log(kClientID, "BlueTool's skip file written");
+		else
+			graft_client_log(kClientID, "BlueTool's skip file FAILED (%d)", err);
+	} else if (verdict == kRgfxBluetoolSkipRemove) {
+		removeFile(RGFX_BLUETOOL_SKIP_PATH, ctx);
+		graft_client_log(kClientID, "BlueTool's skip file removed: no USB adapter in this boot's arguments");
+	}
+	vfs_context_rele(ctx);
+}
+#endif
+
 static void installEntry(void *, wait_result_t) {
 	// Wait for the Data volume to mount, then install. /Library/Preferences only
 	// exists once Data is up, so waiting on it (rather than /Library, a firmlink
@@ -1157,6 +1208,9 @@ static void installEntry(void *, wait_result_t) {
 	vfs_context_rele(ctx);
 	if (endedForNow)
 		publishPass(false);
+#if defined(__x86_64__)
+	keepBluetoolSkip();
+#endif
 #if defined(__arm64e__)
 	// The Data volume the first pass runs on, and whether the watch follows it.
 	uint64_t firstData = 0;
