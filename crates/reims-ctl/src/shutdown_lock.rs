@@ -154,9 +154,9 @@ mod linux {
     use crate::vm::Vm;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-    /// The desktop a start of a VM belongs to: this process's `XDG_CURRENT_DESKTOP`, or the one
-    /// the user's systemd manager has, as a start over SSH beside a desktop has none.
-    fn desktop() -> String {
+    /// The desktop a command of reims-ctl's belongs to: this process's `XDG_CURRENT_DESKTOP`, or
+    /// the one the user's systemd manager has, as a command over SSH beside a desktop has none.
+    pub fn desktop() -> String {
         if let Ok(d) = std::env::var("XDG_CURRENT_DESKTOP")
             && !d.is_empty()
         {
@@ -258,7 +258,7 @@ mod linux {
     }
 }
 #[cfg(target_os = "linux")]
-pub use linux::{beside, run};
+pub use linux::{beside, desktop, run};
 
 #[cfg(test)]
 mod tests {

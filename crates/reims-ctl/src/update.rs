@@ -194,6 +194,7 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
     let kind = channel.map(Channel::releases);
     let source = Source::here()?;
     source.keep_suspended(go_on)?;
+    let _awake = crate::awake::hold();
     let done = match source {
         Source::Checkout => from_checkout(channel),
         Source::Archive(tree) => {

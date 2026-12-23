@@ -491,6 +491,8 @@ pub fn create_with(
             progress(&n);
         }
     }
+    // The download, the disk's copy and the making of the image run by themselves.
+    let _awake = crate::awake::hold();
     if let Some(d) = spec.macos.take() {
         if d.offline {
             check_fits(
@@ -737,6 +739,8 @@ fn create_vmapple(
     // The IPSW, downloaded first where it isn't here: a download that stops leaves its part
     // for the next, and no VM.
     // The space a restore writes is checked by the restore, before it writes anything.
+    // The download and the restore run by themselves.
+    let _awake = crate::awake::hold();
     let ipsw = match restorer.ipsws().find(&want, progress)? {
         ipsw::Found::Here(p) => p,
         ipsw::Found::Download { entry, total, have } => {

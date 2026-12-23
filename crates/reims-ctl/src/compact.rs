@@ -205,6 +205,7 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Resu
         size(sizes.held),
         size(sizes.required)
     ));
+    let _awake = crate::awake::hold();
     let started = Instant::now();
     match write_copy(&img, &disk, &info.options, progress, cancel) {
         Ok(()) => {

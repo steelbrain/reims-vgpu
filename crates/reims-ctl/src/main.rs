@@ -4,6 +4,7 @@
 //! command it opens its interactive interface.
 
 mod ambrosia;
+mod awake;
 #[cfg(test)]
 mod build_stamp;
 #[cfg_attr(not(test), allow(dead_code))]
