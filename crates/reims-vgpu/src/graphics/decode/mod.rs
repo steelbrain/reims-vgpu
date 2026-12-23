@@ -2064,8 +2064,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             let platform = Arc::clone(&platform);
             Arc::new(move || platform.clock().now_mono())
         };
-        let let_go_views =
-            views_let_go::ViewsLetGo::bounded(most_jobs, most_bytes, Arc::clone(&views_now));
+        let views_let_go = Arc::new(views_let_go::ViewsLetGo::bounded(
+            most_jobs,
+            most_bytes,
+            Arc::clone(&views_now),
+        ));
         let lanes = lane::Budget::of_host(platform.threads().handle());
         let helpers = helpers::Helpers::new(Some(platform.threads().handle()));
         let shared = Arc::new(Shared {
@@ -2094,8 +2097,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             managed_at_copy: AtomicBool::new(false),
             surface_views: surface_pages::ViewsLock::new(
                 surface_pages::SurfaceViews::new(
-                    None,
-                    None,
+                    Arc::clone(&views_let_go),
                     Arc::clone(&views_resets),
                     Arc::clone(&views_now),
                 ),
@@ -2115,7 +2117,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 VIEWS_WAITING,
             )),
             let_go_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-let-go")),
-            views_let_go: Arc::new(let_go_views),
+            views_let_go,
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
             surface_caches: Arc::new(Caches::new()),
@@ -2357,11 +2359,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             );
             return;
         }
-        let teardown = Some(Arc::clone(&self.shared.views_let_go));
-        let resets = Arc::clone(&self.shared.views_resets);
-        let now = self.shared.surface_views.clock();
-        *self.shared.surface_views.lock() =
-            surface_pages::SurfaceViews::new(Some((memory, lease)), teardown, resets, now);
+        self.shared.surface_views.lock().set_memory(memory, lease);
     }
 
     /// Runs the views' cache's age bound on a timer of its own from now on, the platform's clock

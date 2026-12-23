@@ -617,11 +617,6 @@ impl<P: Platform> ViewsLock<P> {
             now: &self.now,
         }
     }
-
-    /// The platform's clock the holds are timed on.
-    pub(crate) fn clock(&self) -> Now {
-        Arc::clone(&self.now)
-    }
 }
 
 /// A hold of the views' lock ([`ViewsLock::lock`]): taken at `at`, where `by` called.
@@ -771,8 +766,8 @@ struct MappingHold<P: Platform> {
     /// The runs of guest pages it maps, which the views' let-go worker's timing of its teardown
     /// names (`views_let_go`, "Teardowns timed").
     runs: u64,
-    /// Where `held` is let go of; `None` where it goes where the hold does (the costs' runs).
-    teardown: Option<Arc<ViewsLetGo>>,
+    /// Where `held` is let go of.
+    teardown: Arc<ViewsLetGo>,
     /// Whether `held` goes where the last hold does, whatever `teardown` says: a view the cache
     /// let go of to make room, whose room a view being made waits for, never on ring 0's
     /// threads, as no ring holds such a view.
@@ -784,11 +779,10 @@ impl<P: Platform> Drop for MappingHold<P> {
         let Some(held) = self.held.take() else {
             return;
         };
-        match self.teardown.take() {
-            Some(worker) if !self.here.load(Ordering::Acquire) => {
-                worker.drop_from_release(TEARDOWN, 0, (self.length, self.runs), held);
-            }
-            _ => drop(held),
+        if self.here.load(Ordering::Acquire) {
+            drop(held);
+        } else {
+            (self.teardown).drop_from_release(TEARDOWN, 0, (self.length, self.runs), held);
         }
     }
 }
@@ -870,7 +864,7 @@ impl<P: Platform> SurfaceView<P> {
         mapping: Arc<Mapping<P>>,
         runs: usize,
         lease: Lease,
-        teardown: Option<Arc<ViewsLetGo>>,
+        teardown: Arc<ViewsLetGo>,
     ) -> Self {
         let length = mapping.length();
         SurfaceView {
@@ -1226,7 +1220,7 @@ pub(crate) struct Unmade<P: Platform> {
     memory: Arc<MemoryMap<P>>,
     lease: Lease,
     /// Where the view's mapping is let go of ([`SurfaceView`]).
-    teardown: Option<Arc<ViewsLetGo>>,
+    teardown: Arc<ViewsLetGo>,
     key: Vec<(u64, u64)>,
     length: u64,
     /// Whether the view takes a buffer over the whole of it, which holds the runtime's import of
@@ -1261,7 +1255,7 @@ impl<P: Platform> Unmade<P> {
         let view = match map_view(
             &self.memory,
             Arc::clone(&self.lease),
-            self.teardown.clone(),
+            Arc::clone(&self.teardown),
             &self.key,
             self.length,
         ) {
@@ -1287,7 +1281,7 @@ impl<P: Platform> Unmade<P> {
         map_view(
             &self.memory,
             Arc::clone(&self.lease),
-            self.teardown.clone(),
+            Arc::clone(&self.teardown),
             &self.key,
             self.length,
         )
@@ -1343,7 +1337,7 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// makes none.
     memory: Option<(Arc<MemoryMap<P>>, Lease)>,
     /// Where each view's mapping is let go of ([`SurfaceView`]): the views' let-go worker.
-    teardown: Option<Arc<ViewsLetGo>>,
+    teardown: Arc<ViewsLetGo>,
     /// Each block's view, and the size of the block's part its holders map.
     by_block: HashMap<u64, (Arc<SurfaceView<P>>, u64)>,
     /// Each block named by its runs, with no view.
@@ -1390,7 +1384,7 @@ enum Found<P: Platform> {
     Make {
         memory: Arc<MemoryMap<P>>,
         lease: Lease,
-        teardown: Option<Arc<ViewsLetGo>>,
+        teardown: Arc<ViewsLetGo>,
         key: Vec<(u64, u64)>,
         import: bool,
     },
@@ -1429,17 +1423,12 @@ impl<P: Platform> Released<P> {
 }
 
 impl<P: Platform> SurfaceViews<P> {
-    /// No views, made through `memory`, each let go of on `teardown` ([`SurfaceView`]), the
-    /// device's resets counted in `resets`, which ring 0 reads ([`Self::resets`]), the known
-    /// imports' switches timed on `now`.
-    pub(crate) fn new(
-        memory: Option<(Arc<MemoryMap<P>>, Lease)>,
-        teardown: Option<Arc<ViewsLetGo>>,
-        resets: Arc<AtomicU64>,
-        now: Now,
-    ) -> Self {
+    /// No views, each let go of on `teardown` ([`SurfaceView`]), the device's resets counted in
+    /// `resets`, which ring 0 reads ([`Self::resets`]), the known imports' switches timed on
+    /// `now`; none is made before the guest's RAM is given ([`Self::set_memory`]).
+    pub(crate) fn new(teardown: Arc<ViewsLetGo>, resets: Arc<AtomicU64>, now: Now) -> Self {
         SurfaceViews {
-            memory,
+            memory: None,
             teardown,
             by_block: HashMap::new(),
             by_runs: HashMap::new(),
@@ -1457,6 +1446,12 @@ impl<P: Platform> SurfaceViews<P> {
             age: None,
             now,
         }
+    }
+
+    /// Makes the views through `memory` from now on, the guest's RAM, each holding `lease`, the
+    /// platform's hold on it.
+    pub(crate) fn set_memory(&mut self, memory: Arc<MemoryMap<P>>, lease: Lease) {
+        self.memory = Some((memory, lease));
     }
 
     /// The cache keeps views of at most `bytes` from now on, the latest `kept` of those no block
@@ -1939,7 +1934,7 @@ impl<P: Platform> SurfaceViews<P> {
         let unmade = Unmade {
             memory: Arc::clone(memory),
             lease: Arc::clone(lease),
-            teardown: self.teardown.clone(),
+            teardown: Arc::clone(&self.teardown),
             key,
             length: pages.length,
             import: !self.staged,
@@ -2028,7 +2023,7 @@ impl<P: Platform> SurfaceViews<P> {
         Found::Make {
             memory: Arc::clone(memory),
             lease: Arc::clone(lease),
-            teardown: self.teardown.clone(),
+            teardown: Arc::clone(&self.teardown),
             key,
             import: !staged,
         }
@@ -2207,14 +2202,8 @@ impl<P: Platform> SurfaceViews<P> {
                 cached.unheld_since = None;
             }
         }
-        let teardown = v.teardown.clone();
-        let most = match &teardown {
-            Some(worker) => worker.piece(),
-            None => super::views_let_go::piece_of(
-                super::views_let_go::MOST_WAITING,
-                super::views_let_go::MOST_BYTES,
-            ),
-        };
+        let worker = Arc::clone(&v.teardown);
+        let most = worker.piece();
         loop {
             let (piece, rest) = v.aged_piece(now, most);
             // The views no block held at their release, which have been let go of since.
@@ -2226,17 +2215,12 @@ impl<P: Platform> SurfaceViews<P> {
             drop(v);
             if !piece.is_empty() || !imports.is_empty() {
                 let views_bytes = (piece.len(), piece.iter().map(|c| c.view.length()).sum());
-                match &teardown {
-                    Some(worker) => worker.drop_later(AGED, 0, views_bytes, (piece, imports)),
-                    None => super::drop_refused(0, (piece, imports)),
-                }
+                worker.drop_later(AGED, 0, views_bytes, (piece, imports));
             }
             if !rest {
                 return more;
             }
-            if let Some(worker) = &teardown {
-                worker.age_turn();
-            }
+            worker.age_turn();
             v = views.lock();
         }
     }
@@ -2731,7 +2715,11 @@ impl<P: Platform> SurfaceViews<P> {
             let Some((memory, lease)) = v.memory.as_ref() else {
                 return Err(PagesRefusal::NoMemoryMap);
             };
-            (Arc::clone(memory), Arc::clone(lease), v.teardown.clone())
+            (
+                Arc::clone(memory),
+                Arc::clone(lease),
+                Arc::clone(&v.teardown),
+            )
         };
         map_view(&memory, lease, teardown, runs, length)
     }
@@ -2834,7 +2822,11 @@ impl<P: Platform> SurfaceViews<P> {
             let Some((memory, lease)) = v.memory.as_ref() else {
                 return Err(PagesRefusal::NoMemoryMap);
             };
-            (Arc::clone(memory), Arc::clone(lease), v.teardown.clone())
+            (
+                Arc::clone(memory),
+                Arc::clone(lease),
+                Arc::clone(&v.teardown),
+            )
         };
         let page = platform.vm().page_size().max(MAPPING_PAGE).max(GUEST_PAGE);
         if !page.is_power_of_two() {
@@ -3132,7 +3124,7 @@ fn in_order<P: Platform>(memory: &MemoryMap<P>, key: &[(u64, u64)]) -> Option<Ve
 fn map_view<P: Platform>(
     memory: &MemoryMap<P>,
     lease: Lease,
-    teardown: Option<Arc<ViewsLetGo>>,
+    teardown: Arc<ViewsLetGo>,
     key: &[(u64, u64)],
     length: u64,
 ) -> Result<Arc<SurfaceView<P>>, PagesRefusal> {
@@ -3164,7 +3156,7 @@ fn make_view<P: Platform>(
     device: &P::Device,
     pages: &RgfxSurfacePages,
     runs: &[RgfxPageRun],
-    (memory, lease, teardown): (&MemoryMap<P>, Lease, Option<Arc<ViewsLetGo>>),
+    (memory, lease, teardown): (&MemoryMap<P>, Lease, Arc<ViewsLetGo>),
     key: &[(u64, u64)],
     import: bool,
 ) -> RaiseResult<Result<Made<P>, PagesRefusal>> {
