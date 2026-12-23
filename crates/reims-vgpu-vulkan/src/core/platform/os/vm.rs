@@ -58,14 +58,8 @@ impl BitOr for VmProt {
 pub trait HostVm: Send + Sync {
     /// `vm_page_size` (16 KiB on the suite's host).
     fn page_size(&self) -> u64;
-    /// `vm_page_shift` (14 on the suite's host): core reads it as its own global (and the other
-    /// page-number shifts).
-    fn page_shift(&self) -> u32;
     /// `mach_vm_allocate(task, &a, len, VM_FLAGS_ANYWHERE)`: a fresh zero-filled range.
     fn allocate_anywhere(&self, len: u64) -> Result<HostAddr, KernReturn>;
-    /// `mach_vm_allocate(task, &addr, len, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE)`: replaces
-    /// `addr..addr+len` with zero fill.
-    fn allocate_fixed_overwrite(&self, addr: HostAddr, len: u64) -> Result<(), KernReturn>;
     /// `mach_vm_remap(task, &dst, len, 0, VM_FLAGS_OVERWRITE, task, src, FALSE, &cur, &max, VM_INHERIT_COPY)`:
     /// a **shared** alias of `src` at `dst` (a write through one shows through the other); fails
     /// for an unmapped source. Returns the address the kernel wrote back (core ignores it and the

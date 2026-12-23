@@ -236,9 +236,9 @@ pub(crate) mod tests {
     }
 
     /// Each call takes whole pages as Mach's does, which this checks on macOS (measured on the M3
-    /// Max, macOS 27.0.1): a fixed overwrite and a remap take their length rounded up to whole
-    /// pages from the page of their address, a remap's source from the page of its first byte,
-    /// though the bytes run into the next page, and the remap answers the target's page; a
+    /// Max, macOS 27.0.1): a remap takes its length rounded up to whole pages from the page
+    /// of its address, its source from the page of its first byte, though the bytes run into the
+    /// next page, and answers the target's page; a
     /// protect and a deallocate take every page the bytes touch; a call of no bytes off a page's
     /// start changes nothing, a remap's refused as an invalid argument
     #[test]
@@ -271,11 +271,6 @@ pub(crate) mod tests {
         };
         let near_the_end = page - 0x80;
 
-        let zeroed = pages(0xa0);
-        vm.allocate_fixed_overwrite(zeroed.wrapping_add(near_the_end), 0x100)
-            .unwrap();
-        assert_eq!(bytes(zeroed), [0, 0xa1, 0xa2, 0xa3], "a fixed overwrite");
-
         let (source, target) = (pages(0x10), pages(0xb0));
         let into_page_1 = at(target, 1).wrapping_add(near_the_end);
         let remapped =
@@ -299,11 +294,12 @@ pub(crate) mod tests {
             .unwrap();
         let writable_pages: Vec<bool> = (0..4).map(|i| writable(at(target, i), page)).collect();
         assert_eq!(writable_pages, [false, false, true, true], "a protect");
+        let freed = pages(0xa0);
         assert!(
-            vm.deallocate(zeroed.wrapping_add(near_the_end), 0x100)
+            vm.deallocate(freed.wrapping_add(near_the_end), 0x100)
                 .is_success()
         );
-        let mapped_pages: Vec<bool> = (0..4).map(|i| mapped(at(zeroed, i))).collect();
+        let mapped_pages: Vec<bool> = (0..4).map(|i| mapped(at(freed, i))).collect();
         assert_eq!(mapped_pages, [false, false, true, true], "a deallocate");
 
         let off = at(target, 2).wrapping_add(0x80);
@@ -311,13 +307,12 @@ pub(crate) mod tests {
             vm.remap_shared_overwrite(off, source, 0),
             Err(KernReturn(4))
         );
-        vm.allocate_fixed_overwrite(off, 0).unwrap();
         vm.protect_max(off, 0, VmProt::NONE).unwrap();
         assert!(vm.deallocate(off, 0).is_success());
         assert_eq!(bytes(target)[2], 0xb2, "no bytes: the page as it was");
         assert!(mapped(at(target, 2)) && writable(at(target, 2), page));
 
-        for base in [zeroed, source, target] {
+        for base in [freed, source, target] {
             assert!(vm.deallocate(base, 4 * page).is_success());
         }
     }

@@ -25,12 +25,11 @@
 //!   on the M3 Max, macOS 27.0.1, 16 KiB pages; `crate::os`'s
 //!   `the_vm_spans_its_calls_as_mach_does` checks it there): `protect_max` and `deallocate` take
 //!   every page the range's bytes touch, from the page of its first byte to the page past its
-//!   last; `allocate_fixed_overwrite` and `remap_shared_overwrite` take the length rounded up to
-//!   whole pages from the page of the address, the remap's source from the page of its first
-//!   byte too ([`length_pages`]), so a range that starts into a page and runs into the next takes
-//!   one page fewer than its bytes touch, and the remap answers the target's page. A call of no
-//!   bytes changes nothing, wherever it starts: the remap's is `KERN_INVALID_ARGUMENT`, the
-//!   others' success.
+//!   last; `remap_shared_overwrite` takes the length rounded up to whole pages from the page of
+//!   the address, its source from the page of its first byte too ([`length_pages`]), so a range
+//!   that starts into a page and runs into the next takes one page fewer than its bytes touch,
+//!   and answers the target's page. A call of no bytes changes nothing, wherever it starts: the
+//!   remap's is `KERN_INVALID_ARGUMENT`, the others' success.
 //!
 //! **Mappings.** A run of a view mapped from its file is a VMA, so such a view of scattered pages
 //! costs one per run. The views share a budget short of `vm.max_map_count` ([`super::budget`]): a
@@ -369,8 +368,7 @@ fn pages(addr: HostAddr, len: u64) -> Option<(u64, u64)> {
 }
 
 /// The pages a call of `len` bytes at `addr` takes where Mach takes the length rounded up to
-/// whole pages from the page of the address (`allocate_fixed_overwrite`,
-/// `remap_shared_overwrite`; module docs): the first byte of that page, and the length; `None`
+/// whole pages from the page of the address (`remap_shared_overwrite`; module docs): the first byte of that page, and the length; `None`
 /// where they pass the end of the address space.
 fn length_pages(addr: HostAddr, len: u64) -> Option<(u64, u64)> {
     let mask = page_size() - 1;
@@ -1124,10 +1122,6 @@ impl HostVm for LinuxVm {
         page_size()
     }
 
-    fn page_shift(&self) -> u32 {
-        page_size().trailing_zeros()
-    }
-
     /// Anonymous memory anywhere; a length of 0 answers address 0, as Mach's does.
     fn allocate_anywhere(&self, len: u64) -> Result<HostAddr, KernReturn> {
         let Some((_, length)) = pages(HostAddr::NULL, len) else {
@@ -1139,21 +1133,6 @@ impl HostVm for LinuxVm {
         let at = reclaiming(|| anonymous(None, length, "allocate_anywhere"))?;
         files::forget(at, length);
         Ok(HostAddr::from_addr(at.to_usize()))
-    }
-
-    /// Fresh anonymous memory over the pages of the range's length from the page of its address
-    /// (module docs), which then show no file.
-    fn allocate_fixed_overwrite(&self, addr: HostAddr, len: u64) -> Result<(), KernReturn> {
-        let (first, length) = length_pages(addr, len).ok_or(NO_SPACE)?;
-        if length == 0 {
-            return Ok(());
-        }
-        reclaiming(|| {
-            let _views = views();
-            anonymous(Some(first), length, "allocate_fixed_overwrite")?;
-            files::forget(first, length);
-            Ok(())
-        })
     }
 
     /// The source's pages of the length, from the page of its first byte, mapped from their files
@@ -1711,13 +1690,12 @@ pub(crate) mod tests {
         assert!(vm().deallocate(at, p).is_success());
     }
 
-    /// The host page is 4 KiB on x86-64 Linux, its shift 12
+    /// The host page is 4 KiB on x86-64 Linux
     #[test]
     fn the_page_is_the_hosts() {
-        let v = vm();
-        assert_eq!(v.page_size(), 1 << v.page_shift());
+        assert!(vm().page_size().is_power_of_two());
         #[cfg(target_arch = "x86_64")]
-        assert_eq!((v.page_size(), v.page_shift()), (4096, 12));
+        assert_eq!(vm().page_size(), 4096);
     }
 
     /// An allocation anywhere is page-aligned and zero-filled, and no view can be made of it;
@@ -1772,8 +1750,8 @@ pub(crate) mod tests {
         assert!(v.deallocate(src, len).is_success());
     }
 
-    /// A view over another view replaces it; an overwrite or an unmap of part of a view leaves
-    /// the rest showing its pages; a source with a byte of no file maps nothing
+    /// A view over part of another view replaces it there, and it or an unmap of part of a view
+    /// leaves the rest showing its pages; a source with a byte of no file maps nothing
     #[test]
     fn views_are_overwritten_and_unmapped_in_part() {
         let v = vm();
@@ -1788,9 +1766,8 @@ pub(crate) mod tests {
         v.remap_shared_overwrite(view, a, 2 * page()).unwrap();
         v.remap_shared_overwrite(view, b, page()).unwrap();
         assert_eq!((read(view, 0), read(view, page())), (3, 2));
-        v.allocate_fixed_overwrite(view.wrapping_add(page() + 1), 1)
-            .unwrap();
-        assert_eq!((read(view, 0), read(view, page())), (3, 0));
+        assert!(v.deallocate(view.wrapping_add(page()), page()).is_success());
+        assert_eq!(read(view, 0), 3);
         let copy = v.allocate_anywhere(2 * page()).unwrap();
         assert_eq!(
             v.remap_shared_overwrite(copy, view, 2 * page()),
@@ -1799,7 +1776,7 @@ pub(crate) mod tests {
         assert_eq!(read(copy, 0), 0, "nothing was mapped");
         v.remap_shared_overwrite(copy, view, page()).unwrap();
         assert_eq!(read(copy, 0), 3);
-        for (at, len) in [(view, 2), (copy, 2), (a, 2), (b, 2)] {
+        for (at, len) in [(view, 1), (copy, 2), (a, 2), (b, 2)] {
             assert!(v.deallocate(at, len * page()).is_success());
         }
     }

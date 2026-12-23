@@ -200,19 +200,6 @@ impl RawRegion {
         self.read(off, &mut v).then_some(v)
     }
 
-    /// Zero-fills `len` bytes at offset `off`.
-    pub fn zero(&self, off: u64, len: u64) -> bool {
-        let Ok(n) = usize::try_from(len) else {
-            return false;
-        };
-        let Some(p) = self.range(off, n) else {
-            return false;
-        };
-        // SAFETY: `p..p+n` is inside the allocation (checked above).
-        unsafe { std::ptr::write_bytes(p, 0, n) };
-        true
-    }
-
     /// A little-endian `u32` at `off`.
     pub fn read_u32(&self, off: u64) -> Option<u32> {
         let mut b = [0u8; 4];
@@ -456,9 +443,6 @@ mod tests {
         assert!(r.contains(r.addr().wrapping_add(0x10), 0x7ff0));
         assert!(!r.contains(r.addr().wrapping_add(0x10), 0x7ff1));
         assert_eq!(r.offset_of(r.addr().wrapping_add(3), 1), Some(3));
-        assert!(r.zero(4, 4));
-        assert_eq!(r.read_u32(4), Some(0));
-        assert!(!r.zero(0x8000, 1));
         assert_eq!(r.read_vec(8, 1), Some(vec![7]));
         let e = RawRegion::new(0).unwrap();
         assert!(e.is_empty());

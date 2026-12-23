@@ -10,7 +10,7 @@ use mach2::traps::mach_task_self;
 use mach2::vm::{mach_vm_allocate, mach_vm_deallocate, mach_vm_protect, mach_vm_remap};
 use mach2::vm_inherit::VM_INHERIT_COPY;
 use mach2::vm_prot::vm_prot_t;
-use mach2::vm_statistics::{VM_FLAGS_ANYWHERE, VM_FLAGS_FIXED, VM_FLAGS_OVERWRITE};
+use mach2::vm_statistics::{VM_FLAGS_ANYWHERE, VM_FLAGS_OVERWRITE};
 use mach2::vm_types::mach_vm_address_t;
 
 /// Mach VM (`mach_vm_*`, `vm_page_size`).
@@ -89,12 +89,6 @@ impl crate::core::platform::os::vm::HostVm for MacVm {
         (unsafe { mach2::vm_page_size::vm_page_size }).to_u64()
     }
 
-    /// `vm_page_shift`: and the other page-number shifts
-    fn page_shift(&self) -> u32 {
-        // SAFETY: as for `vm_page_size`.
-        (unsafe { mach2::vm_page_size::vm_page_shift }).cast_unsigned()
-    }
-
     /// `mach_vm_allocate(mach_task_self(), &address, len, VM_FLAGS_ANYWHERE)` with `address = 0`.
     fn allocate_anywhere(&self, len: u64) -> Result<HostAddr, KernReturn> {
         let mut address: mach_vm_address_t = 0;
@@ -103,24 +97,6 @@ impl crate::core::platform::os::vm::HostVm for MacVm {
         let kr =
             unsafe { mach_vm_allocate(mach_task_self(), &mut address, len, VM_FLAGS_ANYWHERE) };
         check(kr).map(|()| host_addr(address))
-    }
-
-    /// `mach_vm_allocate(mach_task_self(), &address, length, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE)`:
-    /// the address the kernel writes back is the caller's own, which it then protects; a fixed
-    /// allocation leaves it unchanged.
-    fn allocate_fixed_overwrite(&self, addr: HostAddr, len: u64) -> Result<(), KernReturn> {
-        let mut address = vm_addr(addr);
-        // SAFETY: replacing `addr..addr+len` is the caller's decision: the range is the mapping
-        // task's own reservation.
-        let kr = unsafe {
-            mach_vm_allocate(
-                mach_task_self(),
-                &mut address,
-                len,
-                VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
-            )
-        };
-        check(kr)
     }
 
     /// `mach_vm_remap(task, &target, length, 0, VM_FLAGS_OVERWRITE, task, source, false, &cur,
@@ -255,20 +231,16 @@ mod tests {
     mod page_size {
         use super::*;
 
-        /// vm_page_size / vm_page_shift (16 KiB / 14 on the suite's host)
+        /// vm_page_size (16 KiB on the suite's host)
         #[test]
-        fn page_size_and_shift_agree() {
+        fn the_page_is_the_hosts() {
             let v = vm();
-            assert_eq!(v.page_size(), 1u64 << v.page_shift());
             assert_eq!(
                 v.page_size(),
                 u64::try_from(unsafe { libc::vm_page_size }).unwrap()
             );
             #[cfg(target_arch = "aarch64")]
-            {
-                assert_eq!(v.page_size(), 16384);
-                assert_eq!(v.page_shift(), 14);
-            }
+            assert_eq!(v.page_size(), 16384);
         }
     }
 
@@ -303,38 +275,6 @@ mod tests {
         fn anywhere_zero_length_measured() {
             // What a range mapping gets for totalLength 0.
             assert_eq!(vm().allocate_anywhere(0), Ok(HostAddr::NULL));
-        }
-
-        /// VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE replaces the range with zero fill
-        #[test]
-        fn fixed_overwrite_zero_fills_in_place() {
-            let v = vm();
-            let len = 3 * page();
-            let a = v.allocate_anywhere(len).unwrap();
-            write(a, 0, 1);
-            write(a, page(), 2);
-            write(a, 2 * page(), 3);
-            let mid = a.wrapping_add(page());
-            v.allocate_fixed_overwrite(mid, page()).unwrap();
-            assert_eq!(read(a, 0), 1);
-            assert_eq!(read(a, page()), 0);
-            assert_eq!(read(a, 2 * page()), 3);
-            v.deallocate(a, len);
-        }
-
-        /// A fixed overwrite the address space cannot hold is refused with the raw kr
-        #[test]
-        fn fixed_overwrite_failure_is_the_raw_kr() {
-            let v = vm();
-            let a = v.allocate_anywhere(page()).unwrap();
-            let e = v
-                .allocate_fixed_overwrite(a, u64::MAX - page())
-                .unwrap_err();
-            assert!(!e.is_success());
-            // The page is untouched by the refused call.
-            write(a, 0, 9);
-            assert_eq!(read(a, 0), 9);
-            v.deallocate(a, page());
         }
     }
 
@@ -398,10 +338,6 @@ mod tests {
         fn protect_none() {
             let v = vm();
             let a = v.allocate_anywhere(page()).unwrap();
-            v.protect_max(a, page(), VmProt::NONE).unwrap();
-            assert_eq!(region_prot(a), (0, 0));
-            // `MappingTask`'s unmap: fixed overwrite then NONE again.
-            v.allocate_fixed_overwrite(a, page()).unwrap();
             v.protect_max(a, page(), VmProt::NONE).unwrap();
             assert_eq!(region_prot(a), (0, 0));
             v.deallocate(a, page());

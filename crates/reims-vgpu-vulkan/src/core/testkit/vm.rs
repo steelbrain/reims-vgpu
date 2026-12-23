@@ -49,9 +49,6 @@ pub const VM_WRITE_FAULT: DeathSite = DeathSite {
     line: 0,
 };
 
-/// The page shift of [`PAGE_SIZE`].
-pub const PAGE_SHIFT: u32 = PAGE_SIZE.trailing_zeros();
-
 const CLASS: &str = "mach_vm";
 
 #[derive(Debug)]
@@ -399,10 +396,6 @@ impl HostVm for FakeVm {
         PAGE_SIZE
     }
 
-    fn page_shift(&self) -> u32 {
-        PAGE_SHIFT
-    }
-
     fn allocate_anywhere(&self, len: u64) -> Result<HostAddr, KernReturn> {
         let step = self.call(
             "mach_vm_allocate",
@@ -419,39 +412,6 @@ impl HostVm for FakeVm {
         let addr = region.addr();
         g.areas.push(Area::new(region));
         Ok(addr)
-    }
-
-    fn allocate_fixed_overwrite(&self, addr: HostAddr, len: u64) -> Result<(), KernReturn> {
-        let step = self.call(
-            "mach_vm_allocate",
-            vec![
-                Arg::Ptr(addr.addr()),
-                Arg::U64(len),
-                Arg::Str("FIXED|OVERWRITE".into()),
-            ],
-        );
-        step.getter("mach_vm_allocate");
-        if let Some(kr) = step.get::<KernReturn>() {
-            return Err(kr);
-        }
-        let mut g = self.state.lock();
-        g.sync();
-        let (i, off) = g.find(addr, len).ok_or(KERN_INVALID_ADDRESS)?;
-        let region = match g.areas.get(i) {
-            Some(a) => a.region.clone(),
-            None => return Err(KERN_INVALID_ADDRESS),
-        };
-        g.unmap_dst(&region, off, len);
-        if let Some(a) = g.areas.get_mut(i) {
-            let _ = a.region.zero(off, len);
-            for p in a.pages(off, len) {
-                if let (Some(m), Some(pr)) = (a.mapped.get_mut(p), a.prot.get_mut(p)) {
-                    *m = true;
-                    *pr = VmProt::READ | VmProt::WRITE;
-                }
-            }
-        }
-        Ok(())
     }
 
     fn remap_shared_overwrite(
@@ -669,11 +629,11 @@ mod tests {
         assert_eq!(log.calls_to("mach_vm_allocate")[0].args[0], Arg::U64(100));
         // The host's page: 16 KiB on arm64, 4 KiB on x86-64.
         let page = if cfg!(target_arch = "x86_64") {
-            (0x1000, 12)
+            0x1000
         } else {
-            (0x4000, 14)
+            0x4000
         };
-        assert_eq!((vm.page_size(), vm.page_shift()), page);
+        assert_eq!(vm.page_size(), page);
     }
 
     /// A scripted kern_return fails the call
@@ -714,11 +674,6 @@ mod tests {
             vm.remap_shared_overwrite(dst, HostPtr::NULL, 0x4000),
             Err(KERN_INVALID_ADDRESS)
         );
-        // overwrite breaks the alias
-        vm.allocate_fixed_overwrite(dst2, 0x4000).unwrap();
-        ram.write_u32(0x1000_4000, 1);
-        vm.sync();
-        assert_eq!(vm.read(dst2, 4).unwrap(), vec![0; 4]);
     }
 
     /// A view of runs is their remaps one after another, in order, each from the end of the
@@ -821,12 +776,5 @@ mod tests {
         assert!(vm.read(a, 1).is_none());
         assert_eq!(vm.deallocate(HostPtr::from_addr(8), 8), KernReturn::SUCCESS);
         assert!(!vm.write(HostPtr::from_addr(8), &[0]));
-        // fixed overwrite maps it again, zeroed
-        vm.allocate_fixed_overwrite(a, 0x4000).unwrap();
-        assert!(vm.is_mapped(a, 0x4000));
-        assert_eq!(
-            vm.allocate_fixed_overwrite(HostPtr::from_addr(8), 8),
-            Err(KERN_INVALID_ADDRESS)
-        );
     }
 }
