@@ -118,10 +118,15 @@ jobs:
     name: Linux, make check-ctl
     runs-on: ubuntu-26.04
     timeout-minutes: 120
+    env:
+      # reims-ctl's tests that a snapshot, a restore or a compaction loses no disk run a qemu-img,
+      # and skip where there is none. This names one, so that they fail instead where it is missing.
+      REIMS_CTL_TEST_QEMU_IMG: /usr/bin/qemu-img
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # MinGW's gcc and ar, for the C ring's build script compiles in clippy for
-      # x86_64-pc-windows-gnullvm; clang, for the Ambrosia module reims-ctl's build makes.
+      # x86_64-pc-windows-gnullvm; clang, for the Ambrosia module reims-ctl's build makes;
+      # qemu-utils, for the tests' qemu-img.
       - name: Install packages
         run: |
           set -euo pipefail
@@ -137,7 +142,7 @@ jobs:
               -o APT::Get::List-Cleanup=0 &&
               sudo apt-get install -y --no-install-recommends "$@"
           }
-          retry apt_install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang
+          retry apt_install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang qemu-utils
       - name: Install Rust
         run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -531,14 +536,17 @@ jobs:
     name: macOS, make check-ctl
     runs-on: macos-26
     timeout-minutes: 120
+    env:
+      # The tests' qemu-img, as in linux-ctl.
+      REIMS_CTL_TEST_QEMU_IMG: /opt/homebrew/bin/qemu-img
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # MinGW's gcc and ar, for the C ring's build script compiles in clippy for
-      # x86_64-pc-windows-gnullvm.
-      - name: Install mingw-w64
+      # x86_64-pc-windows-gnullvm; and QEMU, for the tests' qemu-img.
+      - name: Install mingw-w64 and QEMU
         run: |
           . .github/retry.sh
-          retry brew install mingw-w64
+          retry brew install mingw-w64 qemu
       - name: Install Rust
         run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -674,6 +682,7 @@ jobs:
           path-type: inherit
           install: >-
             make diffutils mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-qemu-image-util
       - name: Install Rust
         run: *install-rust-windows
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -685,9 +694,10 @@ jobs:
       - name: Fetch crates
         run: *fetch-ctl-crates
       # rustfmt, clippy (this host's, x86_64-pc-windows-gnullvm) and the tests, in each of
-      # reims-ctl's two workspaces.
+      # reims-ctl's two workspaces. REIMS_CTL_TEST_QEMU_IMG names the tests' qemu-img, as in
+      # linux-ctl.
       - name: make check-ctl
-        run: make check-ctl
+        run: REIMS_CTL_TEST_QEMU_IMG="$(cygpath -w /clang64/bin/qemu-img.exe)" make check-ctl
       - name: Bound the cache
         if: ${{ !cancelled() }}
         shell: bash
