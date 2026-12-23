@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use super::{Block, Chip, Mouse, SECURITY, frame, movement};
+use crate::hci;
 use crate::runner::RANDOM_SOURCE;
 use crate::virt::{Frame, Virt, aes};
 
@@ -41,6 +42,8 @@ pub struct OnRadio {
     kept: Option<[u8; 27]>,
     /// Its link's handle.
     link: Option<u16>,
+    /// The first packets of a frame of the central's that is not whole yet.
+    parts: Vec<u8>,
     rounds: u64,
     /// The movements it sent.
     pub moves: u32,
@@ -62,6 +65,7 @@ impl OnRadio {
             file,
             kept,
             link: None,
+            parts: Vec::new(),
             rounds: 0,
             moves: 0,
         }
@@ -81,6 +85,7 @@ impl OnRadio {
             return;
         }
         self.link = link;
+        self.parts.clear();
         let said = if link.is_some() {
             let asked = virt.air.log.iter().rev().find_map(|f| match f {
                 Frame::Connect { initiator, peer } if *peer == self.address => Some(*initiator),
@@ -101,9 +106,15 @@ impl OnRadio {
         }
     }
 
-    /// Answers `whole`, a frame of the central's.
-    pub fn data(&mut self, virt: &mut Virt, handle: u16, whole: &[u8]) {
-        match self.mouse.take(whole, &mut Soft) {
+    /// Answers a frame of the central's, once `packet` is its last.
+    pub fn data(&mut self, virt: &mut Virt, handle: u16, packet: &[u8]) {
+        self.parts.extend_from_slice(packet);
+        let whole = usize::from(hci::u16_at(&self.parts, 0)).saturating_add(4);
+        if self.parts.len() < whole {
+            return;
+        }
+        let all = std::mem::take(&mut self.parts);
+        match self.mouse.take(&all, &mut Soft) {
             Ok(answers) => {
                 for answer in answers {
                     virt.peer_sends(handle, &answer);

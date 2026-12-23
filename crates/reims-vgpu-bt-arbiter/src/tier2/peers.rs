@@ -64,6 +64,15 @@ pub fn caps() -> Caps {
     }
 }
 
+/// The radio as a virtual machine's: as [`caps`], with eight buffers of LE's own, as today's
+/// adapters have them.
+pub fn machine_caps() -> Caps {
+    Caps {
+        le_buffers: (251, 8),
+        ..caps()
+    }
+}
+
 /// The peers on the radio's air at the start: the keyboard, the sink and the guest's peer, each
 /// advertising connectably under its public address.
 pub fn peers() -> Vec<Peer> {

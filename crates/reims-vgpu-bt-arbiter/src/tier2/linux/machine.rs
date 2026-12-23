@@ -30,7 +30,7 @@ fn serve(guests: &str) -> io::Result<Death> {
     // Before the radio's thread, which would otherwise take the signals.
     let stop = service::stop_signals()?;
     let listener = UnixListener::bind(guests)?;
-    let mut virt = Virt::new(peers::caps());
+    let mut virt = Virt::new(peers::machine_caps());
     (virt.air.peers, virt.air.classic) = peers::named();
     let (real, r) = UnixStream::pair()?;
     let (host, _silent) = UnixStream::pair()?;
