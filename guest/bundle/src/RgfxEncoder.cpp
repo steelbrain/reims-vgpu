@@ -13,6 +13,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(__x86_64__)
+#include <emmintrin.h>
+#endif
+
 namespace {
 
 /// The f32 bits of `value`, as a float field travels on the wire.
@@ -48,9 +52,37 @@ std::atomic<uint64_t> g_nextKeepStamp{1};
 /// The storage a segment starts with: room for a few hundred ops.
 constexpr size_t kSegmentStart = 4096;
 
-/// Copies a full piece, `n` bytes at `from`, to its place in the message's block.
+/// Copies a full piece, `n` bytes at `from`, to its place in the message's block. On x86-64 with
+/// streaming stores (SSE2), which write whole lines without first fetching them: the host's CPU
+/// read these last. They are ordered as write-combined stores are, so the ring writer's storeFence
+/// orders them before the message is published, and a lock before another thread takes the builder.
 void copyPiece(uint8_t *to, const uint8_t *from, size_t n)
 {
+#if defined(__x86_64__)
+	auto word = [&to, &from, &n] {
+		long long v;
+		std::memcpy(&v, from, sizeof(v));
+		_mm_stream_si64(reinterpret_cast<long long *>(to), v);
+		to += sizeof(v);
+		from += sizeof(v);
+		n -= sizeof(v);
+	};
+	// Ops are whole words, and so is where they lie in a block (RGFX_COMMAND_BUFFER_OPS_OFFSET).
+	while (n >= 8 && (reinterpret_cast<uintptr_t>(to) & 63) != 0)
+		word();
+	for (; n >= 64; to += 64, from += 64, n -= 64) {
+		const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(from));
+		const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(from + 16));
+		const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(from + 32));
+		const __m128i d = _mm_loadu_si128(reinterpret_cast<const __m128i *>(from + 48));
+		_mm_stream_si128(reinterpret_cast<__m128i *>(to), a);
+		_mm_stream_si128(reinterpret_cast<__m128i *>(to + 16), b);
+		_mm_stream_si128(reinterpret_cast<__m128i *>(to + 32), c);
+		_mm_stream_si128(reinterpret_cast<__m128i *>(to + 48), d);
+	}
+	while (n >= 8)
+		word();
+#endif
 	std::memcpy(to, from, n);
 }
 
