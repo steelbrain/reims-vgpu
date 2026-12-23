@@ -24,7 +24,8 @@
 //! **Events.** The application's `sendEvent:` gives each event to the key window's input first
 //! ([`super::input::InputState::app_send_event`]), before AppKit dispatches it: so the input sees
 //! key-ups under ⌘ and ⌘ shortcuts, which AppKit sends to no view, and ⌘Q reaches the guest
-//! rather than the menu. In a host's application the monitor does the same for
+//! rather than the menu; ⌃⌘F alone goes on to the menu's Enter Full Screen
+//! ([`super::input::toggles_full_screen`]). In a host's application the monitor does the same for
 //! key events. SDL3's windows (`REIMS_VGPU_WINDOW_IMPL=sdl`) take every event of theirs there,
 //! their mouse and scroll events too, as SDL's view gives them no input of its own
 //! (`native/macos/sdl/input.rs`); SDL's video starts as the application launches, before the

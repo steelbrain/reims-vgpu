@@ -280,10 +280,10 @@ On Linux and Windows, **Ctrl+Alt+Enter** takes the window into full screen, with
 and out of it again, and the guest's resolution follows. It works on a window that opened
 borderless too. On a Mac, use the window's green button or ⌃⌘F.
 
-On a Mac, every ⌘ shortcut goes to the guest while its window is in front, ⌘Q among them, so quit
-the VM from the menu or by closing its window. Some keys never reach the guest, because the system
-keeps them before any app sees them: Ctrl+Alt+Del and Win+L on Windows, and on a Mac ⌘Space, ⌘Tab,
-Mission Control and the screenshot keys.
+On a Mac, every ⌘ shortcut but ⌃⌘F goes to the guest while its window is in front, ⌘Q among them,
+so quit the VM from the menu or by closing its window. Some keys never reach the guest, because
+the system keeps them before any app sees them: Ctrl+Alt+Del and Win+L on Windows, and on a Mac
+⌘Space, ⌘Tab, Mission Control and the screenshot keys.
 
 When a game hides the guest's cursor to steer by the mouse, the window holds the pointer still
 and hands the guest the mouse's motion, while the window has the keyboard and the pointer is over

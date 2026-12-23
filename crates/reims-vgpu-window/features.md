@@ -319,7 +319,9 @@ Unset or unparsable values give the defaults below.
   `test: geometry::the_layout_carries_the_screen_s_scale`, `manual`
 - Sharp on every screen: one drawable pixel per screen pixel, following the
   window across screens of different scale. `manual`
-- Native full screen (the green button, ⌃⌘F) keeps the ratio. `manual`
+- Native full screen (the green button, ⌃⌘F) keeps the ratio. The window keeps
+  ⌃⌘F for itself, the one ⌘ shortcut the guest does not get.
+  `test: native::macos::input::control_command_f_is_the_window_s`, `manual`
 - Nothing is drawn while the window is fully hidden; it redraws when it
   shows again. `test: native::macos::render::a_hidden_window_is_drawn_when_it_shows`,
   `manual` (occlusion)
@@ -682,9 +684,9 @@ Unset or unparsable values give the defaults below.
 ## The keyboard and the pointer
 
 - Every key goes to the guest while the window is key, ⌘ shortcuts included
-  (⌘Q, ⌘W, ⌘V, ⌘A among them): the application takes a ⌘ key from AppKit
-  before its menu sees it. The menu stays in the pointer's reach (Quit asks,
-  as Leaving says). With no click and no setting.
+  (⌘Q, ⌘W, ⌘V, ⌘A among them) but ⌃⌘F (Native full screen): the application
+  takes a ⌘ key from AppKit before its menu sees it. The menu stays in the
+  pointer's reach (Quit asks, as Leaving says). With no click and no setting.
   `test: native::macos::input::command_keys_reach_the_guest_not_the_menu`,
   `test: grab::the_keyboard_grab_is_held_with_no_click_but_on_macos`
 - The system's own shortcuts stay the host's: ⌘Tab, ⌘Space, Mission

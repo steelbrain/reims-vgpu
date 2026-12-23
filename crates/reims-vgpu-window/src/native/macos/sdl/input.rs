@@ -7,7 +7,8 @@
 //! Which events, and when:
 //! - **Keys** of the key window, where it is one of SDL's windows: those the input takes before
 //!   AppKit (a key with ⌘ held) and the others alike go to the input, as the view's `keyDown:`,
-//!   `keyUp:` and `flagsChanged:`, and never on to AppKit.
+//!   `keyUp:` and `flagsChanged:`, and never on to AppKit. ⌃⌘F alone goes to AppKit and not to
+//!   the input: SDL's menu has it for full screen, as AppKit's window's has.
 //! - **Clicks** over the content, as the view's, the click that makes a window key among them, as
 //!   the view takes the first mouse. Releases, drags and the wheel go to the window they are in;
 //!   moves to the key window, while the pointer is over its content, as the view's tracking area
@@ -207,9 +208,10 @@ pub(crate) fn takes(event: &NSEvent, mtm: MainThreadMarker) -> bool {
     }
 }
 
-/// A key event for `shell`'s window, the key window: true, as AppKit must not see it.
+/// A key event for `shell`'s window, the key window: true, as AppKit must not see it, but for
+/// ⌃⌘F ([`input::toggles_full_screen`]).
 fn key(shell: &mut Shell, event: &NSEvent, kind: NSEventType) -> bool {
-    if shell.closed {
+    if shell.closed || (kind == NSEventType::KeyDown && input::toggles_full_screen(event)) {
         return false;
     }
     let cx = context(shell, event, false);

@@ -83,7 +83,8 @@ use crate::grab::{self, Grab, HostOs};
 use crate::handle::Window;
 use crate::keymap;
 use crate::keys::{
-    CAPS_LOCK, FLAG_CAPS_LOCK, FLAG_COMMAND, KVK_CAPS_LOCK, KeyEvent, KeyState, Modifiers,
+    CAPS_LOCK, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_SHIFT, KVK_CAPS_LOCK,
+    KeyEvent, KeyState, Modifiers,
 };
 use crate::scroll::{self, Gesture, Scroll, ScrollInput};
 
@@ -176,6 +177,25 @@ fn guest_mode(cx: &ViewContext) -> Option<(u16, u16)> {
 /// to the menu, or a key-up, which AppKit never hands the view.
 fn app_takes(flags: u64) -> bool {
     flags & FLAG_COMMAND != 0
+}
+
+/// Whether `event`, a `keyDown:`, is ⌃⌘F, the one shortcut that is the window's: the menu's Enter
+/// Full Screen, which a window in full screen has no title bar to leave by. By the letter, as the
+/// menu matches it: the layout's own, or the one it types under ⌘ and ⌃, for a layout with no
+/// Latin letters. AppKit hands the view the key should its menu not take it.
+pub(crate) fn toggles_full_screen(event: &NSEvent) -> bool {
+    let held = modifier_flags(event) & (FLAG_COMMAND | FLAG_CONTROL | FLAG_OPTION | FLAG_SHIFT);
+    if held != FLAG_COMMAND | FLAG_CONTROL {
+        return false;
+    }
+    let own = msg::get("charactersIgnoringModifiers", || {
+        event.charactersIgnoringModifiers()
+    });
+    let typed = msg::get("characters", || event.characters());
+    [own, typed]
+        .into_iter()
+        .flatten()
+        .any(|text| matches!(text.to_string().as_str(), "f" | "F" | "\u{6}"))
 }
 
 /// A scroll event's `phase`. Stationary (fingers held still) is Changed.
@@ -1001,7 +1021,7 @@ impl InputState {
 
     /// The application's `sendEvent:` saw `event` while this window is key, before AppKit
     /// dispatches it: true when the input took it, and AppKit must not see it (a key with ⌘
-    /// held). Every other event is AppKit's to dispatch.
+    /// held, but for ⌃⌘F, [`toggles_full_screen`]). Every other event is AppKit's to dispatch.
     pub(crate) fn app_send_event(&mut self, event: &NSEvent, _cx: &ViewContext) -> bool {
         let kind = event_type(event);
         let down = match kind {
@@ -1009,7 +1029,7 @@ impl InputState {
             NSEventType::KeyUp => false,
             _ => return false,
         };
-        if !app_takes(modifier_flags(event)) {
+        if !app_takes(modifier_flags(event)) || (down && toggles_full_screen(event)) {
             return false;
         }
         self.follow_keyboard();
@@ -1050,6 +1070,9 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use reims_vgpu_vulkan::core::sync::Mutex;
+
+    use objc2_app_kit::NSEventModifierFlags;
+    use objc2_foundation::{NSPoint, NSString};
 
     use super::*;
     use crate::config::{BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT};
@@ -1552,6 +1575,54 @@ mod tests {
         assert!(!logic.app_key(true, key(KVK_A, 0)));
         assert!(!logic.app_key(false, key(KVK_A, 0)));
         assert_eq!(sent(&mut logic), vec![down(COMMAND), down(Q), up(Q)]);
+    }
+
+    /// ⌃⌘F goes on to AppKit, whose menu toggles full screen, in whatever layout it is typed; with
+    /// another modifier, and as every other ⌘ key, it is the guest's
+    #[test]
+    fn control_command_f_is_the_window_s() {
+        const KVK_F: u16 = 0x03;
+        let event = |down: bool, flags: u64, typed: &str, own: &str| {
+            let kind = if down {
+                NSEventType::KeyDown
+            } else {
+                NSEventType::KeyUp
+            };
+            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind,
+                NSPoint::new(0.0, 0.0),
+                NSEventModifierFlags(flags as usize),
+                0.0,
+                0,
+                None,
+                &NSString::from_str(typed),
+                &NSString::from_str(own),
+                false,
+                KVK_F,
+            )
+            .unwrap()
+        };
+        let window = Window::new(crate::config::WindowConfig::default(), 0, "keys".to_owned());
+        let mut input = InputState::new(window);
+        let cx = at((500.0, 300.0));
+        let both = L_COMMAND | L_CONTROL;
+        for (flags, typed, own) in [
+            (both, "\u{6}", "f"),
+            (both | FLAG_CAPS_LOCK, "\u{6}", "F"),
+            (both, "\u{6}", "\u{430}"),
+        ] {
+            assert!(!input.app_send_event(&event(true, flags, typed, own), &cx));
+        }
+        // Its up is taken, and sends the guest nothing, as its down did not.
+        assert!(input.app_send_event(&event(false, both, "\u{6}", "f"), &cx));
+        for (flags, typed, own) in [
+            (L_COMMAND, "f", "f"),
+            (both | L_SHIFT, "\u{6}", "F"),
+            (both | L_OPTION, "\u{6}", "f"),
+            (both, "\u{11}", "q"),
+        ] {
+            assert!(input.app_send_event(&event(true, flags, typed, own), &cx));
+        }
     }
 
     /// Caps Lock pressed in another of the host's windows reaches the guest as the window becomes
