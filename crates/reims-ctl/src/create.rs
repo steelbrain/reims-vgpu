@@ -1072,8 +1072,7 @@ pub struct Foreign {
 /// copy over a backing file is here too, as a copy of its file alone would still need the images
 /// under it. Refuses an encrypted one, whose key reims-ctl doesn't take, one whose backing file
 /// can't be opened, and one of another format holding snapshots, which its conversion would drop,
-/// saying why. `profile` names the QEMU whose
-/// qemu-img reads it.
+/// saying why. `profile` names the QEMU whose qemu-img reads it.
 pub fn foreign_disk(path: &Path, mode: ImportMode, profile: Profile) -> Result<Option<Foreign>> {
     let Ok(img) = install::qemu_img(profile) else {
         return Ok(None);
@@ -2845,8 +2844,8 @@ esac
     /// A create refuses a disk QEMU's probe reads as neither qcow2 nor raw whose conversion
     /// would not be the same disk, saying why, before anything runs or is made: one encrypted,
     /// whose key reims-ctl doesn't take, one over a backing file that can't be opened, and one
-    /// holding snapshots, which it would drop. It refuses one whose
-    /// qcow2 copy takes more than the VM's file system has free, as `qemu-img measure` reads it.
+    /// holding snapshots, which it would drop. It refuses one whose qcow2 copy takes more than
+    /// the VM's file system has free, as `qemu-img measure` reads it.
     #[cfg(unix)]
     #[test]
     fn a_disk_whose_conversion_would_not_be_the_same_disk_is_refused() {

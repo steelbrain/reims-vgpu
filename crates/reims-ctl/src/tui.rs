@@ -5189,6 +5189,7 @@ mod tests {
             _ => String::new(),
         };
         let log = "qemu-system-x86_64: a line of its log\n".repeat(15);
+        let _env = crate::testenv::Env::new("tui-long-error");
         let error = format!("QEMU exited:\n{log}Port 2222 of this host is in use.");
         let mut app = test_app(vec![vm_row("t")]);
         app.message(Msg::Done("t".into(), 1, Err("no such disk".into())));

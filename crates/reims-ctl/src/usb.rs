@@ -2674,8 +2674,8 @@ mod tests {
 
     /// On a host whose usbmuxd takes Apple's iOS devices, a VM given one is told what that does
     /// to the host's own tools for it, where nothing holds it now: with the install's line, that
-    /// they lose it while the VM runs; without it, that usbmuxd takes it, which another install ends.
-    /// A host without usbmuxd, a held device, which `held_line` speaks for, and every other
+    /// they lose it while the VM runs; without it, that usbmuxd takes it, which another install
+    /// ends. A host without usbmuxd, a held device, which `held_line` speaks for, and every other
     /// device get nothing.
     #[cfg(unix)]
     #[test]

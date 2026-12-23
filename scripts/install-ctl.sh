@@ -28,8 +28,8 @@
 #      was interrupted, or with --update, without QEMU's own submodules (its
 #      build fetches what it needs), and says where vendor/qemu has another
 #      commit checked out than the one this checkout names, as a git pull by
-#      hand leaves it, which QEMU then builds from; cargo fetches metal2vulkan itself, at the commit the library's
-#      Cargo.toml names;
+#      hand leaves it, which QEMU then builds from; cargo fetches metal2vulkan
+#      itself, at the commit the library's Cargo.toml names;
 #   3. builds the library (cargo xtask dist) on Vulkan and QEMU on it, in
 #      ~/.cache/reims-ctl, and installs QEMU, with the library's stage helper
 #      beside its binaries, into
@@ -80,10 +80,11 @@
 # group, vm.max_map_count, MGLRU's min_ttl_ms, the udev rule for USB
 # passthrough and the kvm group; on Windows, the Windows Hypervisor Platform. A
 # Mac has none to skip: its one check for VMs, of its macOS release, decides
-# whether mesa, a dependency, is installed. It never skips what the build needs or refuses: the host's OS and
-# architecture, the CLANG64 shell, a path with a space, the dependencies and
-# their installs, rustup, vendor/qemu, and --skip-qemu's need of an installed
-# QEMU. reims-ctl doctor checks the host whenever you run it.
+# whether mesa, a dependency, is installed. It never skips what the build needs
+# or refuses: the host's OS and architecture, the CLANG64 shell, a path with a
+# space, the dependencies and their installs, rustup, vendor/qemu, and
+# --skip-qemu's need of an installed QEMU. reims-ctl doctor checks the host
+# whenever you run it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
