@@ -4154,6 +4154,13 @@ that what it shows is the change's:
   device shares it. A boot whose timings are compared with another's takes
   the whole machine (`--exclusive --hold-line`), since a cold boot compiles
   its pipelines on the CPU and a build beside it would skew them.
+- **A guest that restarts by itself fails the boot.** macOS restarts after a
+  kernel panic and may then come up, so SSH and the desktop alone pass it.
+  QEMU runs with `-action reboot=shutdown`, which ends the VM at the guest's
+  restart (a step that restarts it on purpose sets `reboot=reset` over QMP
+  first, with `set-action`), and the reason of QEMU's `SHUTDOWN` event tells a
+  restart (`guest-reset`) from a power-off (`guest-shutdown`). The panic's text
+  is in the guest's NVRAM, the variables `AAPL,PanicInfo0000` on.
 - **Copies only.** A boot runs on an APFS clone, a copy or a `snapshot=on`
   overlay of the guest's disk, and a step that changes the guest's state (a
   `defaults write`, an app relaunched with new settings, a file written)
