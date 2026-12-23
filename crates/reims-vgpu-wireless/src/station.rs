@@ -602,9 +602,9 @@ impl State {
         if !self.powered {
             return;
         }
+        let guests = self.guests.as_ref() == Some(&connection.network.name);
         let now = now();
         self.heard(now);
-        let guests = self.guests.as_ref() == Some(&connection.network.name);
         let awake = self.awake.is_some_and(|awake| now < awake + AWAKE);
         self.untell(records::Down::Left);
         self.hidden = true;
