@@ -437,8 +437,7 @@ impl RtPlatform {
         let named = format!("{} (registry ID {:#x})", facts.name, facts.registry_id);
         let counters = device.rt().counters();
         // Its gauges to the counts line's highest while it lives: rt's teardown sets them to
-        // zero, and the exit's counts line comes after it (`device`'s docs, "Its memory at its
-        // highest").
+        // zero, and the exit's counts line comes after it.
         device::note_gauges(&counters.gauges());
         let left = until.saturating_duration_since(self.clock.now_mono());
         if !device.rt().quiesce(left) {

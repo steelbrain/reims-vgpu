@@ -8,8 +8,7 @@
 //! - **Always looking.** [`start`] makes the thread at the process's first device's open, whatever
 //!   the log, and each look gives the gauges to the counts line's highest
 //!   (`super::device::note_gauges`), so that the counts line's `rt-<gauge>-most` are the gauges'
-//!   highest at a 5 s look, not only at the counts' folds (`super::device`'s docs, "Its memory at
-//!   its highest"). A look costs the work the gauges count nothing, once every 5 s: a lock of the
+//!   highest at a 5 s look, not only at the counts' folds. A look costs the work the gauges count nothing, once every 5 s: a lock of the
 //!   library's own (the latest device's counters, `super::device::gauges`) around rt's read of
 //!   its gauges, a relaxed load of each of its counters and a read of its clock, which takes no
 //!   lock of rt's and calls no driver; a lock of the gauges' highest; and the degradation counts'
@@ -55,8 +54,8 @@
 //!   (`Metrics::idle_frees_by_cause`, each cause named for its counts line code,
 //!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory`,
 //!   `idle_frees_spilled` and `idle_frees_over_bound`). A VM's process makes one device, so a
-//!   run's frees are the last line of the run less the last line before it (`super::device`'s
-//!   docs, "Its idle frees and the Private memory made again").
+//!   run's frees are the last line of the run less the last line before it
+//!   (`super::device::IDLE_FREES_BY_AGE_CODES`).
 //! - **The Private peak's line.** Each look that writes lines also writes `rt private peak: NAME
 //!   VALUE, ...` ([`peak_line`]) where it rose since the line before: the read of rt's
 //!   gauges that saw the most bytes of the pool's Private allocations over the process's devices
