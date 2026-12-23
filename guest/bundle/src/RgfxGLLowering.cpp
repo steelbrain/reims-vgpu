@@ -167,6 +167,27 @@ std::vector<Ref> firstNode(const Libraries &l, Ref module, const char *name)
 	return ops;
 }
 
+// Writes `module` as the one function `f` names, of the AIR version the module names, into `out`.
+void writeMetallib(const Libraries &l, Ref module, RgfxMetallibFunction &f, RgfxGLLowered &out)
+{
+	// !air.version = !{i32 major, i32 minor, i32 patch}; the language version VERS names is the
+	// AIR version's, as `metal -mmacosx-version-min=11.0` writes it for AIR 2.3.
+	std::vector<Ref> v = firstNode(l, module, "air.version");
+	if (v.size() >= 2 && v[0] != nullptr && v[1] != nullptr && l.isConstantInt(v[0]) != nullptr &&
+	    l.isConstantInt(v[1]) != nullptr) {
+		f.airMajor = f.languageMajor = static_cast<uint16_t>(l.constIntValue(v[0]));
+		f.airMinor = f.languageMinor = static_cast<uint16_t>(l.constIntValue(v[1]));
+	}
+	Ref bitcode = l.writeBitcode(module);
+	size_t length = l.bufferSize(bitcode);
+	f.bitcode = RgfxUnwrapBitcode(reinterpret_cast<const uint8_t *>(l.bufferStart(bitcode)), &length);
+	f.bitcodeLength = length;
+	out.metallib = RgfxWriteMetallib(f);
+	out.entry = f.name;
+	out.stage = f.stage;
+	l.disposeBuffer(bitcode);
+}
+
 
 // LLVM-C's LLVMTypeKind values the signature names (llvm-c/Core.h; the enum only grows).
 enum : int {
@@ -1700,20 +1721,7 @@ bool RgfxGLSpecializeStageIn(const std::string &stageInText, const RgfxGLStageIn
 		const char *name = !named.empty() && named[0] != nullptr ? l.valueName(named[0], &length) : nullptr;
 		f.name = name != nullptr ? std::string(name, length) : std::string();
 		f.stage = RgfxMetallibStage::Kernel;
-		std::vector<Ref> v = firstNode(l, module, "air.version");
-		if (v.size() >= 2 && v[0] != nullptr && v[1] != nullptr && l.isConstantInt(v[0]) != nullptr &&
-		    l.isConstantInt(v[1]) != nullptr) {
-			f.airMajor = f.languageMajor = static_cast<uint16_t>(l.constIntValue(v[0]));
-			f.airMinor = f.languageMinor = static_cast<uint16_t>(l.constIntValue(v[1]));
-		}
-		Ref bitcode = l.writeBitcode(module);
-		length = l.bufferSize(bitcode);
-		f.bitcode = RgfxUnwrapBitcode(reinterpret_cast<const uint8_t *>(l.bufferStart(bitcode)), &length);
-		f.bitcodeLength = length;
-		out.metallib = RgfxWriteMetallib(f);
-		out.entry = f.name;
-		out.stage = f.stage;
-		l.disposeBuffer(bitcode);
+		writeMetallib(l, module, f, out);
 	}
 	if (module != nullptr)
 		l.disposeModule(module);
@@ -1868,24 +1876,8 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
 				l.disposeMessage(message);
 		}
 	}
-	if (ok) {
-		// !air.version = !{i32 major, i32 minor, i32 patch}; the language version VERS names is the
-		// AIR version's, as `metal -mmacosx-version-min=11.0` writes it for AIR 2.3.
-		std::vector<Ref> v = firstNode(l, module, "air.version");
-		if (v.size() >= 2 && v[0] != nullptr && v[1] != nullptr && l.isConstantInt(v[0]) != nullptr &&
-		    l.isConstantInt(v[1]) != nullptr) {
-			f.airMajor = f.languageMajor = static_cast<uint16_t>(l.constIntValue(v[0]));
-			f.airMinor = f.languageMinor = static_cast<uint16_t>(l.constIntValue(v[1]));
-		}
-		Ref buffer = l.writeBitcode(module);
-		size_t length = l.bufferSize(buffer);
-		f.bitcode = RgfxUnwrapBitcode(reinterpret_cast<const uint8_t *>(l.bufferStart(buffer)), &length);
-		f.bitcodeLength = length;
-		out.metallib = RgfxWriteMetallib(f);
-		out.entry = f.name;
-		out.stage = f.stage;
-		l.disposeBuffer(buffer);
-	}
+	if (ok)
+		writeMetallib(l, module, f, out);
 	if (module != nullptr)
 		l.disposeModule(module);
 	l.contextDispose(context);
