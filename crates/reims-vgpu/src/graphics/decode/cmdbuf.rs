@@ -3964,8 +3964,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Some((part, place)) => (Some(part), place),
                 None => (None, deal.place.take()),
             };
-            let place = (place.unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out)))
-                .commits();
+            let place =
+                (place.unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out))).commits();
             let parts = Arc::clone(
                 (s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))),
             );
