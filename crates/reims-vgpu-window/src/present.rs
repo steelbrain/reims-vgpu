@@ -337,9 +337,10 @@ impl Presenting {
         if let Some(at) = self.later {
             return Some(at.saturating_duration_since(now()));
         }
+        let shown = self.shown();
         let drawn = match self.presenter.as_mut() {
             Some(presenter) => presenter.draw(drawable, scale, place, cursor, overlay),
-            None if self.shown() => Drawn::Ended,
+            None if shown => Drawn::Ended,
             None => return None,
         };
         if drawn == Drawn::Presented && self.told.is_none() {
@@ -571,7 +572,11 @@ mod tests {
             p.make(|| scripted(&[Drawn::Presented, Drawn::Ended]), || None);
             assert_eq!(draw(&mut p), None);
             for spell in 0..2 {
-                assert_eq!(draw(&mut p), Some(AGAIN[0]), "spell {spell}: its surface is lost");
+                assert_eq!(
+                    draw(&mut p),
+                    Some(AGAIN[0]),
+                    "spell {spell}: its surface is lost"
+                );
                 for n in 1..=10 {
                     assert!(p.needs_presenter(), "{makes:?}: try {n}");
                     p.make(|| makes.and_then(|drawn| scripted(&[drawn])), || None);

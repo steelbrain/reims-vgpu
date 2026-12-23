@@ -759,7 +759,7 @@ impl Window {
     }
 
     /// Gives the window `sink`, with no opening of its own.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
     pub(crate) fn give_sink(&self, sink: Arc<dyn FrameSink>) {
         *self.sink.lock() = Some(sink);
     }
