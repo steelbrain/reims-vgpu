@@ -2228,6 +2228,47 @@ void test_trace_ids()
 	} // @autoreleasepool
 }
 
+// What an app sees of the encoders' and pipeline states' classes, which share superclasses of ours:
+// each conforms to the protocols of its own kind alone and is no other kind's subclass, and a
+// member only some kinds have is answered by those alone.
+void test_shared_superclasses_show_one_kind()
+{
+	const struct {
+		Class kind;
+		Protocol *own;
+	} kinds[] = {
+	    {[RgfxRenderCommandEncoder class], @protocol(MTLRenderCommandEncoder)},
+	    {[RgfxComputeCommandEncoder class], @protocol(MTLComputeCommandEncoder)},
+	    {[RgfxBlitCommandEncoder class], @protocol(MTLBlitCommandEncoder)},
+	    {[RgfxParallelRenderCommandEncoder class], @protocol(MTLParallelRenderCommandEncoder)},
+	    {[RgfxRenderPipelineState class], @protocol(MTLRenderPipelineState)},
+	    {[RgfxComputePipelineState class], @protocol(MTLComputePipelineState)},
+	};
+	for (const auto &a : kinds) {
+		for (const auto &b : kinds) {
+			CHECK([a.kind conformsToProtocol:b.own] == (a.kind == b.kind));
+			CHECK([a.kind isSubclassOfClass:b.kind] == (a.kind == b.kind));
+		}
+		CHECK([a.kind conformsToProtocol:@protocol(MTLCommandEncoder)] ==
+		      [a.kind isSubclassOfClass:[RgfxCommandEncoder class]]);
+		CHECK([a.kind isSubclassOfClass:[RgfxCommandEncoder class]] !=
+		      [a.kind isSubclassOfClass:[RgfxPipelineState class]]);
+		// Only the render and compute encoders take residency sets.
+		CHECK([a.kind instancesRespondToSelector:@selector(useResidencySet:)] ==
+		      (a.kind == [RgfxRenderCommandEncoder class] || a.kind == [RgfxComputeCommandEncoder class]));
+		// Only a render pipeline has mesh stages, and only a compute one a SIMD width of its own.
+		CHECK([a.kind instancesRespondToSelector:@selector(maxTotalThreadsPerMeshThreadgroup)] ==
+		      (a.kind == [RgfxRenderPipelineState class]));
+		CHECK([a.kind instancesRespondToSelector:@selector(threadExecutionWidth)] ==
+		      (a.kind == [RgfxComputePipelineState class]));
+	}
+	unsigned int adopted = 0;
+	free(class_copyProtocolList([RgfxCommandEncoder class], &adopted));
+	CHECK(adopted == 0);
+	free(class_copyProtocolList([RgfxPipelineState class], &adopted));
+	CHECK(adopted == 0);
+}
+
 // A selector a class does not answer is logged with the class, once, and then raises as
 // NSObject does.
 void test_unrecognized_selectors_logged()
@@ -4658,6 +4699,7 @@ void rgfxProtocolTests(const char *self)
 	test_blit_copy_texture_to_texture();
 	test_render_tile_size();
 	test_trace_ids();
+	test_shared_superclasses_show_one_kind();
 	test_unrecognized_selectors_logged();
 	test_framework_members();
 	test_sample_positions();
