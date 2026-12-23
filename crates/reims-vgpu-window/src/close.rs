@@ -29,6 +29,14 @@
 //! ([`title_note`]), and a line on stderr (`crate::told`). While the VM is being saved the loss
 //! asks nothing.
 //!
+//! **While the VM waits for room on the host's disk** ([`vm_disk_full`]: QEMU stops a VM whose write
+//! finds the disk full, and holds the write), the window keeps its frame too, and ending the VM
+//! would lose what it holds. So that is told as a loss of the GPU is, in the title and in the
+//! dialog, each time the VM stops for it: Resume, the default, in the place of Cancel, has the host
+//! run the VM again, and Turn Off is beside it ([`Topic::DiskFull`]). Where there is still no room
+//! the VM stops again and the dialog comes back; a dialog dismissed answers its default, so it goes
+//! only with the VM running or turned off. A lost GPU and a save are told before it.
+//!
 //! Before the question shows, the window's input lets go as a close's does: every key and button
 //! held goes up, the keys going to the guest first. A cancelled close leaves it so: nothing held
 //! in the guest, as after a loss of the keyboard. A window holding the keyboard's grab (on Linux
@@ -75,6 +83,19 @@ pub(crate) const GPU_LOST_DETAIL: &str = "The picture stands still, but the VM r
 /// The answer that keeps the VM running then, the default.
 pub(crate) const KEEP_RUNNING: &str = "Keep Running";
 
+/// What a VM stopped for want of room on the host's disk says, the dialog's title.
+pub(crate) const DISK_FULL: &str = "This computer's disk is full";
+
+/// What the person can do then.
+pub(crate) const DISK_FULL_DETAIL: &str = "The VM waits, and nothing in it is lost.\nFree some space, then choose Resume.\nTurn Off cuts its \
+     power: unsaved work in it is lost.";
+
+/// The answer that has the host run the VM again, the default.
+pub(crate) const RESUME: &str = "Resume";
+
+/// What the title says after the window's own while the VM waits for room on the host's disk.
+const DISK_FULL_NOTE: &str = " - the disk is full, the VM waits";
+
 /// What the title says after the window's own once the GPU's device is lost, in ASCII as every
 /// suffix of it (`crate::grab::held_suffix`).
 const LOST_NOTE: &str = " - the GPU has stopped, the VM runs on";
@@ -88,6 +109,8 @@ pub(crate) enum Topic {
     Saving,
     /// That the GPU's device is lost: Keep Running, the default, or Turn Off.
     GpuLost,
+    /// That the VM waits for room on the host's disk: Resume, the default, or Turn Off.
+    DiskFull,
 }
 
 impl Topic {
@@ -97,6 +120,7 @@ impl Topic {
             Topic::TurnOff => QUESTION,
             Topic::Saving => SAVING,
             Topic::GpuLost => GPU_LOST,
+            Topic::DiskFull => DISK_FULL,
         }
     }
 
@@ -106,6 +130,7 @@ impl Topic {
             Topic::TurnOff => DETAIL,
             Topic::Saving => SAVING_DETAIL,
             Topic::GpuLost => GPU_LOST_DETAIL,
+            Topic::DiskFull => DISK_FULL_DETAIL,
         }
     }
 
@@ -115,6 +140,7 @@ impl Topic {
             Topic::TurnOff => CANCEL,
             Topic::Saving => OK,
             Topic::GpuLost => KEEP_RUNNING,
+            Topic::DiskFull => RESUME,
         }
     }
 
@@ -166,10 +192,35 @@ pub(crate) fn gpu_lost(host_hears: bool) -> Step {
     }
 }
 
-/// What the title says after the window's own: nothing but once the GPU's device is lost.
+/// Whether the VM waits for room on the host's disk ([`vm_disk_full`]).
+static NO_ROOM: AtomicBool = AtomicBool::new(false);
+
+/// The host stopped the VM as its disk is full (`full`), or the VM runs again: from any thread. The
+/// windows are told after it, each by [`crate::Window::disk_full_changed`].
+pub fn vm_disk_full(full: bool) {
+    NO_ROOM.store(full, Ordering::Release);
+}
+
+/// The VM stopped for want of room on the host's disk, or runs again, on the windows' thread: what
+/// a window does, as for a close ([`gpu_lost`]): the person is told while the VM waits
+/// ([`Step::Ask`], of [`Topic::DiskFull`]).
+pub(crate) fn disk_full_changed(host_hears: bool) -> Step {
+    if topic() != Topic::DiskFull {
+        return Step::Nothing;
+    }
+    match request(host_hears) {
+        Step::Tell => Step::Nothing,
+        step => step,
+    }
+}
+
+/// What the title says after the window's own: nothing but once the GPU's device is lost, and
+/// while the VM waits for room on the host's disk.
 pub(crate) fn title_note() -> &'static str {
     if LOST.load(Ordering::Acquire) {
         LOST_NOTE
+    } else if NO_ROOM.load(Ordering::Acquire) {
+        DISK_FULL_NOTE
     } else {
         ""
     }
@@ -181,6 +232,8 @@ pub(crate) fn topic() -> Topic {
         Topic::Saving
     } else if LOST.load(Ordering::Acquire) {
         Topic::GpuLost
+    } else if NO_ROOM.load(Ordering::Acquire) {
+        Topic::DiskFull
     } else {
         Topic::TurnOff
     }
@@ -196,6 +249,8 @@ pub(crate) enum Step {
     Ask,
     /// The host is told: the person chose Turn Off.
     Tell,
+    /// The host is told to run the VM again: the person chose Resume.
+    Resume,
 }
 
 /// The person's answer to the question.
@@ -203,7 +258,8 @@ pub(crate) enum Step {
 pub(crate) enum Answer {
     /// Turn Off: the host is told.
     TurnOff,
-    /// Cancel, or the question dismissed: nothing happens.
+    /// The default ([`Topic::keep`]), or the question dismissed: nothing happens, but where the VM
+    /// waits for room on the host's disk, whose default is Resume.
     Cancel,
     /// No question could show: nothing happens, as for Cancel, and the OS's side logs why.
     Unshown,
@@ -236,9 +292,13 @@ impl Asks {
 
     /// The person answered the open question, with `topic` what a close would put to them now:
     /// Turn Off tells the host, but where the VM is being saved by then, which the person is told
-    /// instead ([`Step::Ask`]); any other answer does nothing.
+    /// instead ([`Step::Ask`]); the default has the host run a VM that waits for room on its disk;
+    /// any other answer does nothing.
     pub(crate) fn answered(&mut self, answer: Answer, topic: Topic) -> Step {
         self.open = false;
+        if answer == Answer::Cancel && topic == Topic::DiskFull {
+            return Step::Resume;
+        }
         if answer != Answer::TurnOff {
             return Step::Nothing;
         }
@@ -272,6 +332,7 @@ pub(crate) fn answered(answer: Answer) -> Step {
         (Answer::TurnOff, _) => {
             "the person chose Turn Off while the VM is being saved: the host is not told"
         }
+        (Answer::Cancel, Step::Resume) => "the person chose Resume: the host runs the VM again",
         (Answer::Cancel, _) => "the close is cancelled, or its window ended: the host is not told",
         (Answer::Unshown, _) => "no question showed: the host is not told, and the VM runs on",
     };
@@ -388,5 +449,38 @@ mod tests {
         assert_eq!(request(true), Step::Ask, "the next close");
         assert_eq!(answered(Answer::TurnOff), Step::Tell);
         assert_eq!(gpu_lost(true), Step::Nothing, "turned off already");
+    }
+
+    /// A VM that waits for room on the host's disk is told so as it stops, with no close: Resume,
+    /// the default, has the host run it again, and where it stops again the person is told again. A
+    /// question that could not show resumes nothing, and once the VM runs neither the title nor a
+    /// close says any of it
+    #[test]
+    fn a_vm_that_waits_for_room_is_told_with_resume_the_default() {
+        assert_eq!(disk_full_changed(true), Step::Nothing, "it runs");
+        vm_disk_full(true);
+        assert!(title_note().is_ascii() && title_note().contains("disk is full"));
+        assert_eq!((topic().keep(), topic().turns_off()), (RESUME, true));
+        assert_eq!(disk_full_changed(false), Step::Nothing);
+        for _ in 0..2 {
+            assert_eq!(disk_full_changed(true), Step::Ask);
+            assert_eq!(disk_full_changed(true), Step::Nothing, "a second window");
+            assert_eq!(answered(Answer::Cancel), Step::Resume);
+        }
+        assert_eq!(request(true), Step::Ask, "a close");
+        assert_eq!(answered(Answer::Unshown), Step::Nothing);
+
+        vm_saving(true);
+        assert_eq!(disk_full_changed(true), Step::Nothing, "the save goes on");
+        vm_saving(false);
+        assert_eq!(disk_full_changed(true), Step::Ask);
+        vm_disk_full(false);
+        assert_eq!(answered(Answer::Cancel), Step::Nothing, "it runs already");
+        assert_eq!((topic(), title_note()), (Topic::TurnOff, ""));
+
+        vm_disk_full(true);
+        assert_eq!(request(true), Step::Ask);
+        assert_eq!(answered(Answer::TurnOff), Step::Tell);
+        assert_eq!(disk_full_changed(true), Step::Nothing, "turned off already");
     }
 }

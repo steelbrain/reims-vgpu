@@ -636,7 +636,7 @@ impl Shell {
         self.refresh_title();
     }
 
-    /// Sets the title: the window's, then that the GPU's device is lost, where it is
+    /// Sets the title: the window's, then that the GPU's device is lost or the disk full, where it is
     /// ([`close::title_note`]), then the release chord while something holds
     /// ([`Input::title_suffix`]).
     pub(crate) fn refresh_title(&self) {
@@ -882,7 +882,7 @@ impl Closing for Shell {
 fn close_asked(c: &mut impl Closing, request: impl FnOnce(bool) -> Step) {
     let_go_for_close(c);
     match request(c.host_hears()) {
-        Step::Nothing => {}
+        Step::Nothing | Step::Resume => {}
         Step::Ask => c.ask(),
         Step::Tell => c.tell_host(),
     }
@@ -907,8 +907,19 @@ pub(crate) fn gpu_lost(id: u64) {
     });
 }
 
+/// The VM waits for room on the host's disk, or runs again: window `id`'s title follows, and the
+/// person is told while it waits, as a close asks ([`close_asked`], `crate::close`).
+pub(crate) fn disk_full_changed(id: u64) {
+    with_shell(id, |shell| {
+        if !shell.closed {
+            close_asked(shell, close::disk_full_changed);
+            shell.refresh_title();
+        }
+    });
+}
+
 /// The person answered the question a close asked ([`close_asked`]) for windows `ids`: Turn Off
-/// tells each one's host, which ends the VM; Cancel, or a question that could not show, tells
+/// tells each one's host, which ends the VM; Resume has the first one's run it again; Cancel, or a question that could not show, tells
 /// none, and the VM runs on (`crate::close::answered`). A window whose display has ended tells
 /// nothing: its host's callbacks are gone.
 pub(crate) fn answered(ids: &[u64], answer: Answer) {
@@ -916,7 +927,8 @@ pub(crate) fn answered(ids: &[u64], answer: Answer) {
 }
 
 /// Does `step` for windows `ids`: Ask over the first window for them all, cancelled where it is
-/// gone; Tell tells each one's host.
+/// gone; Tell tells each one's host; Resume has the first one's run the VM again, as they are one
+/// VM's.
 fn follow(step: Step, ids: &[u64]) {
     match step {
         Step::Nothing => {}
@@ -931,6 +943,15 @@ fn follow(step: Step, ids: &[u64]) {
         Step::Tell => {
             for &id in ids {
                 with_shell(id, |shell| shell.tell_host());
+            }
+        }
+        Step::Resume => {
+            let resume = (ids.first())
+                .and_then(|&id| with_shell(id, |shell| shell.window.callbacks()))
+                .flatten()
+                .and_then(|callbacks| callbacks.resume);
+            if let Some(resume) = resume {
+                resume();
             }
         }
     }

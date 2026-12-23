@@ -634,6 +634,13 @@ typedef void (*RvgWindowKeyFn)(void *ctx, uint16_t usage, bool down);
 // nothing and asks nothing, and Quit is ignored.
 typedef void (*RvgWindowCloseFn)(void *ctx);
 
+// `resume(ctx)`: the person chose Resume in the dialog that says the host's disk is full
+// (rvg_graphics_device_disk_full): the host runs the VM again, and calls that function again
+// where it stops again.
+//
+// Thread, and what it may call: as RvgWindowPointerFn. Without it, Resume does nothing.
+typedef void (*RvgWindowResumeFn)(void *ctx);
+
 // A scroll event, smoothly and as wheel notches, for an RvgWindowScrollFn.
 typedef struct {
   // sizeof(RvgWindowScroll) as the library was compiled.
@@ -686,6 +693,7 @@ typedef struct {
   RvgWindowKeyFn key;
   RvgWindowCloseFn close;
   RvgWindowScrollFn scroll;
+  RvgWindowResumeFn resume;
 } RvgWindowCallbacks;
 
 // The graphics device's window (RvgGraphicsDeviceConfig's `window`).
@@ -1361,6 +1369,17 @@ uint32_t rvg_graphics_device_request_stop(RvgGraphicsDevice *device);
 // # Safety
 // `device` is a live graphics device handle.
 void rvg_graphics_device_resumed(RvgGraphicsDevice *device);
+
+// Tells the device's windows that the host stopped the VM because its disk is full (`full`), and
+// holds the write that found it so, or that the VM runs again. While it waits, each window's title
+// says so, and a dialog over one of them offers Resume, the default, which calls that window's
+// `resume`, and Turn Off, which calls its `close`: a window that keeps its last picture looks like
+// a guest that hangs, and turning the VM off loses what it holds. Called again with `full` where the
+// VM stops again. On any thread, the host's lock held or not: waits for nothing. Calls back: never.
+//
+// # Safety
+// `device` is a live graphics device handle.
+void rvg_graphics_device_disk_full(RvgGraphicsDevice *device, bool full);
 
 // What display `display` of the device shows now: the guest's scanout, or the IOSurface its
 // display pipe presents, through the display's colour, drawn as the device's window draws it into

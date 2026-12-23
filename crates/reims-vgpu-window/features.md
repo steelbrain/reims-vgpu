@@ -1543,6 +1543,20 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_lost_device_s_swapchain_makes_no_vulkan_call_but_its_end_s_destroys_on_vulkan`,
   `test: reims-vgpu::graphics::rt_window::on_vulkan_a_lost_device_s_sink_asks_for_no_surface`,
   `manual` (a boot whose rt device is lost: a UHD 630 under Windows)
+- A VM the host stopped because its disk is full (QEMU holds the write that found it so): the window
+  keeps its last frame, so the person is told each time, on every host OS: the title gains " - the
+  disk is full, the VM waits", and the dialog a close asks in says "This computer's disk is full",
+  that nothing in the VM is lost, and to free some space. Resume, the default, runs the VM again, as
+  `reims-ctl resume` does; where there is still no room the VM stops again and the dialog comes
+  back. Turn Off beside it cuts the VM's power. A dialog dismissed resumes. A VM resumed from
+  elsewhere, as by reims-ctl, takes the note out of the title, and the dialog still up then does
+  nothing by Resume. With several displays the dialog is over one of their windows. While the VM is
+  being saved no dialog comes.
+  `test: close::a_vm_that_waits_for_room_is_told_with_resume_the_default`,
+  `test: native::sdl_thread::ui::a_full_disk_is_told_in_the_title_and_a_question_that_resumes`,
+  `test: native::sdl_thread::question::a_full_disk_s_question_offers_resume_and_turn_off`,
+  `manual` (a boot with the VM's disk on a small file system, filled from the host: the title and the
+  dialog, then room, Resume, and the title back)
 - A Wayland compositor that ends under the VM (a crash, or a logout that keeps
   the VM) takes the window with it, and none comes back until the VM is
   started again. The VM runs on, every key and button held goes up, the

@@ -42,6 +42,9 @@ unsafe extern "C-unwind" fn t_key(ctx: *mut c_void, usage: u16, down: bool) {
 unsafe extern "C-unwind" fn t_close(ctx: *mut c_void) {
     Rec::push(ctx, "close".to_owned());
 }
+unsafe extern "C-unwind" fn t_resume(ctx: *mut c_void) {
+    Rec::push(ctx, "resume".to_owned());
+}
 unsafe extern "C-unwind" fn t_scroll(ctx: *mut c_void, scroll: *const RvgWindowScroll) {
     // SAFETY: the library's event, live for the call.
     let s = unsafe { &*scroll };
@@ -64,6 +67,7 @@ fn window_table(rec: &Arc<Rec>) -> RvgWindowCallbacks {
         key: Some(t_key),
         close: Some(t_close),
         scroll: Some(t_scroll),
+        resume: Some(t_resume),
     }
 }
 
@@ -134,6 +138,7 @@ fn window_callbacks_forward() {
     (cb.key.as_ref().unwrap())(0x04, true);
     (cb.key.unwrap())(0x04, false);
     (cb.close.unwrap())();
+    (cb.resume.unwrap())();
     let scroll = cb.scroll.unwrap();
     let event = |dy, dx, phase, momentum, notches| ScrollEvent {
         dy,
@@ -165,6 +170,7 @@ fn window_callbacks_forward() {
             "key 0x4 true",
             "key 0x4 false",
             "close",
+            "resume",
             "scroll 28 bytes 1536,-256 phase 2 momentum 0 notches 0,0",
             "scroll 28 bytes 0,0 phase 4 momentum 0 notches 0,0",
             "scroll 28 bytes 10240,0 phase 0 momentum 2 notches 1,-2",
@@ -176,6 +182,7 @@ fn window_callbacks_forward() {
         key: None,
         close: None,
         scroll: None,
+        resume: None,
         ..window_table(&rec)
     };
     let cb = window_callbacks(&t, &none);

@@ -1864,6 +1864,98 @@ mod tests {
         assert_eq!(count("the host is told"), 0, "{stderr}");
     }
 
+    /// A VM stopped for want of room on the host's disk is told in the window's title and in the
+    /// question drawn in it, whose default has the host run the VM again and whose Turn Off ends it;
+    /// it comes back each time the VM stops for it, and the title is the window's own once the VM
+    /// runs. In a child, on SDL's offscreen driver, as SDL's video is the process's
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_disk_is_told_in_the_title_and_a_question_that_resumes() {
+        use crate::handle::{Window, title};
+        use crate::sdl::shell;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_full_disk_is_told_in_the_title_and_a_question_that_resumes";
+        const CHILD: &str = "RVG_UI_DISK_FULL_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let (resumed, closed) = (Arc::clone(&told), Arc::clone(&told));
+            let config = crate::WindowConfig {
+                callbacks: crate::WindowCallbacks {
+                    close: Some(Arc::new(move || closed.lock().push("close"))),
+                    resume: Some(Arc::new(move || resumed.lock().push("resume"))),
+                    ..crate::WindowCallbacks::default()
+                },
+                ..crate::WindowConfig::default()
+            };
+            let window = Window::new(config, 0, title(0));
+            let opening = Arc::clone(&window);
+            let sdl_id = on_ui(move || {
+                // Made with no Vulkan surface: nothing is drawn.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                // SAFETY: the window SDL just made, on this thread.
+                let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
+                shell::keep(&opening, false, opened);
+                sdl_id
+            });
+            let id = window.id();
+            // The window's title, and whether a question is open in it.
+            let look = move || {
+                on_ui(move || {
+                    shell::with_shell(id, |s| {
+                        // SAFETY: the window is SDL's, on this thread, and its title SDL's to keep.
+                        let title = unsafe { CStr::from_ptr(SDL_GetWindowTitle(s.sdl)) };
+                        let title = title.to_string_lossy().into_owned();
+                        (title, super::super::sdl::asks(s))
+                    })
+                    .unwrap()
+                })
+            };
+            let press = |scancode: SDL_Scancode| {
+                on_ui(move || {
+                    // SAFETY: an all-zero event is a valid one to fill; SDL copies it into its queue.
+                    unsafe {
+                        let mut event: SDL_Event = std::mem::zeroed();
+                        event.key.r#type = SDL_EVENT_KEY_DOWN;
+                        event.key.windowID = sdl_id;
+                        event.key.scancode = scancode;
+                        event.key.down = true;
+                        SDL_PushEvent(&mut event);
+                    }
+                });
+            };
+            let stops = || {
+                crate::vm_disk_full(true);
+                super::super::disk_full_changed(id);
+            };
+            let (own, asked) = look();
+            assert!(!asked);
+            for times in 1..=2 {
+                stops();
+                until("the question is open", || look().1);
+                assert_eq!(look().0, format!("{own} - the disk is full, the VM waits"));
+                press(SDL_SCANCODE_RETURN);
+                until("the host resumes", || told.lock().len() == times);
+                assert!(!look().1);
+            }
+            crate::vm_disk_full(false);
+            super::super::disk_full_changed(id);
+            until("the title is its own", || look().0 == own);
+            assert!(!look().1, "a VM that runs asks nothing");
+            stops();
+            until("the question is open", || look().1);
+            press(SDL_SCANCODE_TAB);
+            press(SDL_SCANCODE_SPACE);
+            until("the host is told", || told.lock().len() == 3);
+            assert_eq!(*told.lock(), ["resume", "resume", "close"]);
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        offscreen_child(TEST, CHILD);
+    }
+
     /// With no window open, the host's quit (its quiesce's close of the exit gate, QEMU's at a
     /// quit) is not held by the UI thread's wait for work, which is no step of the gate: the close
     /// answers at once, and work posted after it never runs. SDL sends no quit of its own here

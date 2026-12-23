@@ -1318,6 +1318,25 @@ pub unsafe extern "C" fn rvg_graphics_device_resumed(device: *mut RvgGraphicsDev
     })
 }
 
+/// Tells the device's windows that the host stopped the VM because its disk is full (`full`), and
+/// holds the write that found it so, or that the VM runs again. While it waits, each window's title
+/// says so, and a dialog over one of them offers Resume, the default, which calls that window's
+/// `resume`, and Turn Off, which calls its `close`: a window that keeps its last picture looks like
+/// a guest that hangs, and turning the VM off loses what it holds. Called again with `full` where the
+/// VM stops again. On any thread, the host's lock held or not: waits for nothing. Calls back: never.
+///
+/// # Safety
+/// `device` is a live graphics device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_disk_full(device: *mut RvgGraphicsDevice, full: bool) {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        unsafe { live(device, "rvg_graphics_device_disk_full") }
+            .device
+            .disk_full(full);
+    })
+}
+
 /// What a display showed at one moment, in memory the host shows and reads as it is
 /// (rvg_graphics_device_display_frame_at).
 pub struct RvgDisplayFrame {

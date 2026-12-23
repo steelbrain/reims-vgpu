@@ -88,6 +88,14 @@ fn gpu_lost(id: u64) {
     });
 }
 
+/// Posts to the main thread that the VM waits for room on the host's disk, or runs again, for window
+/// `id`.
+pub(crate) fn disk_full_changed(id: u64) {
+    post_main(move |mtm| {
+        shell::disk_full_changed(id, mtm);
+    });
+}
+
 /// Posts the close of window `id` to the main thread.
 pub(crate) fn close(id: u64) {
     post_main(move |mtm| {

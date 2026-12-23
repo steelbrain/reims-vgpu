@@ -254,6 +254,8 @@ pub(crate) struct UiPosts {
     /// Posts that window `id` puts the host's pointer over the guest's pixel `at` of `mode`, where
     /// a drag gone past another window's image's edge ended over its display.
     pointer_dropped: fn(u64, (u16, u16), (u16, u16)),
+    /// Posts that the VM waits for room on the host's disk, or runs again, to window `id`.
+    disk_full_changed: fn(u64),
     /// Posts the close of window `id`.
     close: fn(u64),
 }
@@ -264,6 +266,7 @@ static NATIVE_POSTS: UiPosts = UiPosts {
     guest_mode_changed: native::guest_mode_changed,
     cursor_changed: native::cursor_changed,
     pointer_dropped: native::pointer_dropped,
+    disk_full_changed: native::disk_full_changed,
     close: native::close,
 };
 
@@ -542,6 +545,15 @@ impl Window {
     pub fn pointer_dropped_from_beyond(&self, x: u16, y: u16, width: u16, height: u16) {
         if self.is_open() && width > 0 && height > 0 {
             (self.posts.pointer_dropped)(self.id, (x, y), (width, height));
+        }
+    }
+
+    /// The VM waits for room on the host's disk, or runs again, as
+    /// [`vm_disk_full`](crate::vm_disk_full) was told: the window's title follows, and the person is
+    /// told while it waits. Posted to the UI thread; nothing while the window is not open.
+    pub fn disk_full_changed(&self) {
+        if self.is_open() {
+            (self.posts.disk_full_changed)(self.id);
         }
     }
 
@@ -932,6 +944,7 @@ mod tests {
         guest_mode_changed: |id| post(Job::Mode(id)),
         cursor_changed: |id| post(Job::Cursor(id)),
         pointer_dropped: |id, at, mode| post(Job::Dropped(id, at, mode)),
+        disk_full_changed: |_| {},
         close: |_| {},
     };
 

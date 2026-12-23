@@ -9,8 +9,8 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use reims_vgpu::{
-    CloseFn, KeyFn, MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, Shape, WheelFn,
-    WindowCallbacks, WindowConfig,
+    CloseFn, KeyFn, MomentumPhase, PointerFn, ResumeFn, ScrollEvent, ScrollFn, ScrollPhase, Shape,
+    WheelFn, WindowCallbacks, WindowConfig,
 };
 
 use crate::ffi;
@@ -86,6 +86,13 @@ pub type RvgWindowKeyFn =
 /// Thread, and what it may call: as RvgWindowPointerFn. Without it, closing the window does
 /// nothing and asks nothing, and Quit is ignored.
 pub type RvgWindowCloseFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_void)>;
+
+/// `resume(ctx)`: the person chose Resume in the dialog that says the host's disk is full
+/// (rvg_graphics_device_disk_full): the host runs the VM again, and calls that function again
+/// where it stops again.
+///
+/// Thread, and what it may call: as RvgWindowPointerFn. Without it, Resume does nothing.
+pub type RvgWindowResumeFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_void)>;
 
 /// In an RvgWindowScroll's `phase`: the event is in no gesture (a notched wheel, a device that
 /// reports no phases, or momentum scrolling).
@@ -179,6 +186,7 @@ pub struct RvgWindowCallbacks {
     pub key: RvgWindowKeyFn,
     pub close: RvgWindowCloseFn,
     pub scroll: RvgWindowScrollFn,
+    pub resume: RvgWindowResumeFn,
 }
 
 // SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
@@ -337,6 +345,14 @@ pub(crate) fn window_callbacks(t: &Arc<Table>, c: &RvgWindowCallbacks) -> Window
         // a guest's mouse to drive: the library gives a graphics device's own windows theirs.
         beyond: None,
         motion: None,
+        resume: c.resume.map(|f| {
+            let t = t.clone();
+            let c: ResumeFn = Arc::new(move || {
+                // SAFETY: the host's function over its ctx.
+                ffi::host_call("resume", || unsafe { f(t.ctx()) });
+            });
+            c
+        }),
     }
 }
 

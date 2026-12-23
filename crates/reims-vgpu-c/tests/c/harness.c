@@ -223,6 +223,9 @@ static void check_graphics(void) {
     CHECK(rvg_graphics_device_request_stop(d) == 0);
     /* Nor is one that took no RESUMED (FEATURES_EXT) told that the host slept. */
     rvg_graphics_device_resumed(d);
+    /* A VM stopped for a full disk is told to the windows, which this device has none of. */
+    rvg_graphics_device_disk_full(d, true);
+    rvg_graphics_device_disk_full(d, false);
     /* The display read back: 1920 x 1080 with no window, and with no scanout it shows black, B,
      * G, R, A. */
     uint32_t width = 0, height = 0;

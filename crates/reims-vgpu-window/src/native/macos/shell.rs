@@ -365,8 +365,8 @@ fn view_of(id: u64, mtm: MainThreadMarker) -> Option<Retained<DisplayView>> {
 
 /// The person answered the question a close asked (`super::alert`) for windows `ids`: Turn Off
 /// tells each one's host, which ends the VM, or says over the first one that the VM is being saved;
-/// Cancel, or a question AppKit could not show, tells
-/// none, and the VM runs on (`crate::close::answered`). A window closed meanwhile tells nothing.
+/// Resume has the first one's host run the VM again; Cancel, or a question AppKit could not show,
+/// tells none, and the VM runs on (`crate::close::answered`). A window closed meanwhile tells nothing.
 pub(crate) fn answered(ids: &[u64], answer: Answer, mtm: MainThreadMarker) {
     match close::answered(answer) {
         Step::Nothing => {}
@@ -379,6 +379,11 @@ pub(crate) fn answered(ids: &[u64], answer: Answer, mtm: MainThreadMarker) {
                 if let Some(view) = view_of(id, mtm) {
                     view.tell_host();
                 }
+            }
+        }
+        Step::Resume => {
+            if let Some(view) = ids.first().and_then(|&id| view_of(id, mtm)) {
+                view.resume_vm();
             }
         }
     }
@@ -402,7 +407,7 @@ pub(crate) fn quit_requested(mtm: MainThreadMarker) {
         hears |= view.host_hears();
     }
     match close::request(hears) {
-        Step::Nothing => {}
+        Step::Nothing | Step::Resume => {}
         Step::Ask => {
             let ids: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
             match open.first() {
@@ -1186,6 +1191,14 @@ pub(crate) fn cursor_changed(id: u64, mtm: MainThreadMarker) {
 pub(crate) fn gpu_lost(id: u64, mtm: MainThreadMarker) {
     if let Some(view) = view_of(id, mtm) {
         view.gpu_lost();
+    }
+}
+
+/// The VM waits for room on the host's disk, or runs again: window `id`'s title follows, and a sheet
+/// says it while it waits ([`DisplayView::disk_full_changed`]).
+pub(crate) fn disk_full_changed(id: u64, mtm: MainThreadMarker) {
+    if let Some(view) = view_of(id, mtm) {
+        view.disk_full_changed();
     }
 }
 

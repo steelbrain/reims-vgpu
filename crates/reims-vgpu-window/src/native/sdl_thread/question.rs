@@ -14,7 +14,8 @@
 //! Cancel, the default, is filled with the accent colour, and the button with the focus has a
 //! ring, Cancel's at first. While the VM is being saved it says that instead, with OK alone in
 //! Turn Off's place, which answers Cancel ([`Topic::Saving`]). Once the GPU's device is lost it
-//! says that, with Keep Running in Cancel's place ([`Topic::GpuLost`]).
+//! says that, with Keep Running in Cancel's place ([`Topic::GpuLost`]), and while the VM waits for
+//! room on the host's disk, with Resume there ([`Topic::DiskFull`]).
 //!
 //! **The font** ([`FONT`]) is the 8 by 8 one SDL draws its debug text with, its glyphs `!` to `~`
 //! copied from SDL 3.4.22's `src/render/SDL_render_debug_font.h`: Marcel Sondaar's `font8_8`, of
@@ -199,7 +200,7 @@ pub(super) enum Button {
 /// `topic`'s buttons, left to right.
 fn buttons(topic: Topic) -> &'static [Button] {
     match topic {
-        Topic::TurnOff | Topic::GpuLost => &[Button::Cancel, Button::TurnOff],
+        Topic::TurnOff | Topic::GpuLost | Topic::DiskFull => &[Button::Cancel, Button::TurnOff],
         Topic::Saving => &[Button::Cancel],
     }
 }
@@ -600,6 +601,9 @@ mod tests {
             close::GPU_LOST,
             close::GPU_LOST_DETAIL,
             close::KEEP_RUNNING,
+            close::DISK_FULL,
+            close::DISK_FULL_DETAIL,
+            close::RESUME,
         ] {
             for c in text.chars().filter(|&c| c != ' ' && c != '\n') {
                 assert!(c.is_ascii() && glyph_of(c).is_some(), "{c:?} in {text:?}");
@@ -774,6 +778,21 @@ mod tests {
         assert_eq!(q.click(false, ok), Step::Answer(Answer::Cancel));
         assert!(q.relayout(&wayland((1280, 720), 1.0)));
         assert_eq!(q.shape.topic, Topic::Saving);
+    }
+
+    /// While the VM waits for room on the host's disk the question offers Resume, the default, and
+    /// Turn Off, and says so within the drawable of a small window
+    #[test]
+    fn a_full_disk_s_question_offers_resume_and_turn_off() {
+        assert_eq!(
+            buttons(Topic::DiskFull)
+                .iter()
+                .map(|b| b.label(Topic::DiskFull))
+                .collect::<Vec<_>>(),
+            [close::RESUME, close::TURN_OFF]
+        );
+        let (width, height) = shape((640, 480), 1.0, Topic::DiskFull).pixels();
+        assert!(width <= 640 && height <= 480, "{width} x {height}");
     }
 
     /// Once the GPU's device is lost the question offers Keep Running, the default, and Turn Off,

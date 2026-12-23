@@ -1673,6 +1673,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.device.resumed();
     }
 
+    /// The host stopped the VM as its disk is full (`full`), or the VM runs again: the device's
+    /// windows say so ([`reims_vgpu_window::vm_disk_full`]). Waits for nothing.
+    pub fn disk_full(&self, full: bool) {
+        reims_vgpu_window::vm_disk_full(full);
+        for window in self.windows.lock().iter().flatten() {
+            if let Some(window) = window.weak().upgrade() {
+                window.disk_full_changed();
+            }
+        }
+    }
+
     /// The region's first byte: BAR 2's memory, which the host maps into the guest, write-back.
     /// It stays mapped until the device and its window's GPU work have ended.
     pub fn region_base(&self) -> *mut u8 {

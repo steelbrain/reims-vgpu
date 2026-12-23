@@ -95,11 +95,11 @@ pub mod shape_checks {
     pub use crate::native::shape_checks::*;
 }
 
-pub use close::vm_saving;
+pub use close::{vm_disk_full, vm_saving};
 pub use config::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, GuestScroll,
-    KeyFn, Landed, MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ScrollEvent, ScrollFn,
-    ScrollPhase, WheelFn, WindowCallbacks, WindowConfig,
+    KeyFn, Landed, MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ResumeFn, ScrollEvent,
+    ScrollFn, ScrollPhase, WheelFn, WindowCallbacks, WindowConfig,
 };
 pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
 pub use keys::{guest_resumed, guest_started};

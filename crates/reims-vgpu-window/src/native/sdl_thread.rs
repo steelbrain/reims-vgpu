@@ -76,6 +76,12 @@ fn gpu_lost(id: u64) {
     ui::post(move || shell::gpu_lost(id));
 }
 
+/// Posts to the UI thread that the VM waits for room on the host's disk, or runs again, for window
+/// `id`.
+pub(crate) fn disk_full_changed(id: u64) {
+    ui::post(move || shell::disk_full_changed(id));
+}
+
 /// Posts the close of window `id` to the UI thread, ending first a question of its that a dialog
 /// shows on the question thread (`dialog::end_of`).
 pub(crate) fn close(id: u64) {

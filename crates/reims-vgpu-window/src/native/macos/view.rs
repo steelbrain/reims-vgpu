@@ -611,7 +611,7 @@ impl DisplayView {
         );
         self.window_closing();
         match close::request(self.host_hears()) {
-            Step::Nothing => {}
+            Step::Nothing | Step::Resume => {}
             Step::Ask => self.ask(vec![self.ivars().window.id()]),
             Step::Tell => self.tell_host(),
         }
@@ -622,6 +622,16 @@ impl DisplayView {
     pub(crate) fn gpu_lost(&self) {
         self.window_closing();
         if close::gpu_lost(self.host_hears()) == Step::Ask {
+            self.ask(vec![self.ivars().window.id()]);
+        }
+        self.refresh_title();
+    }
+
+    /// The VM waits for room on the host's disk, or runs again: the title follows, and the person is
+    /// told while it waits, as a close asks (`crate::close`), the input let go first.
+    pub(crate) fn disk_full_changed(&self) {
+        self.window_closing();
+        if close::disk_full_changed(self.host_hears()) == Step::Ask {
             self.ask(vec![self.ivars().window.id()]);
         }
         self.refresh_title();
@@ -641,6 +651,14 @@ impl DisplayView {
         let close = self.ivars().window.callbacks().and_then(|c| c.close);
         if let Some(close) = close {
             close();
+        }
+    }
+
+    /// Has the host run the VM again.
+    pub(crate) fn resume_vm(&self) {
+        let resume = self.ivars().window.callbacks().and_then(|c| c.resume);
+        if let Some(resume) = resume {
+            resume();
         }
     }
 

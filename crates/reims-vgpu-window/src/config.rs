@@ -90,6 +90,10 @@ pub type KeyFn = Arc<dyn Fn(u16, bool) + Send + Sync>;
 /// The person closed the window, or chose Quit, and chose Turn Off at the question the window asks
 /// first (`crate::close`): the host ends the VM.
 pub type CloseFn = Arc<dyn Fn() + Send + Sync>;
+/// The person chose Resume where the VM waits for room on the host's disk
+/// ([`vm_disk_full`](crate::vm_disk_full)): the host runs the VM again, and tells the library where
+/// it stops again.
+pub type ResumeFn = Arc<dyn Fn() + Send + Sync>;
 
 /// Where a drag in a window goes past its image's edges: onto the guest's other
 /// displays, as the guest arranges them, through their own windows' pointers
@@ -221,6 +225,8 @@ pub struct WindowCallbacks {
     /// ([`crate::game`]). Without it, the pointer stays the host's absolute one. Taken by the SDL
     /// window on Linux and Windows and by the macOS window.
     pub motion: Option<Arc<dyn PointerMotion>>,
+    /// The host runs the VM again. A host that says its disk is full gives it.
+    pub resume: Option<ResumeFn>,
 }
 
 impl std::fmt::Debug for WindowCallbacks {
@@ -233,6 +239,7 @@ impl std::fmt::Debug for WindowCallbacks {
             .field("scroll", &self.scroll.is_some())
             .field("beyond", &self.beyond.is_some())
             .field("motion", &self.motion.is_some())
+            .field("resume", &self.resume.is_some())
             .finish()
     }
 }
