@@ -9715,6 +9715,46 @@ fn an_encode_the_platform_refuses_fails_its_command_buffer() {
     assert_eq!(done.status, RGFX_CB_OK);
 }
 
+/// A commit the platform refuses for want of memory fails its command buffer with Metal's
+/// out-of-memory error, posted by its stand-in, and by the host itself where the stand-in's commit
+/// is refused too; one refused for anything else fails with the internal error both ways. The
+/// queue's next command buffer completes.
+#[test]
+fn a_commit_refused_for_memory_fails_its_command_buffer_out_of_memory() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let rings = (SUBMIT_OFF, COMPLETE_OFF);
+    assert_eq!(
+        create_queue(&device, &mut guest, 3, 1, rings, RING_DATA, 0),
+        RGFX_STATUS_OK
+    );
+    let mut ring = QueueRing::new(&device, SUBMIT_OFF, COMPLETE_OFF, u64::from(RING_DATA));
+    let mut next = |cb: u64| {
+        ring.send(&device, command_buffer(obj(3, 1), cb));
+        assert!(complete_until_event(&platform, &mut ring), "no completion");
+        let done = RgfxCbComplete::read_from_bytes(&ring.event().unwrap()).unwrap();
+        assert_eq!(done.cb_obj_id, cb);
+        (done.status, done.error_code)
+    };
+    let other = Step::raise("NSInternalInconsistencyException", "refused");
+    let mut cb = 100;
+    for (step, code) in [(Step::RaiseMemory, 8), (other, 1)] {
+        // Its own commit, then its stand-in's too.
+        for refused in [1, 2] {
+            platform.script().push_n("commit", refused, step.clone());
+            assert_eq!(next(cb), (RGFX_CB_INTERNAL, code), "{step:?} {refused}");
+            assert_eq!(next(cb + 1), (RGFX_CB_OK, 0), "{step:?} {refused}");
+            cb += 2;
+        }
+    }
+}
+
 /// A `SHARED_EVENT_CREATE` of shared event `obj_id`, at `initial_value`.
 fn shared_event_create(obj_id: u64, initial_value: u64) -> Vec<u8> {
     RgfxSharedEventCreate {

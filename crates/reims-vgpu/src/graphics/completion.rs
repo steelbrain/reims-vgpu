@@ -17,8 +17,9 @@
 //! submitted command buffer's work lands, [`cb_unlanded`] once a buffer whose
 //! video decode's picture did not land completes, [`cb_refused_named`] once a
 //! buffer that named an object whose create the host refused completes, and
-//! [`cb_failed`] when the host could not carry a command buffer out at all, so a
-//! guest blocked on it unblocks.
+//! [`cb_failed`] when the host could not carry a command buffer out at all
+//! ([`cb_out_of_memory`] where that was for want of memory), so a guest blocked on
+//! it unblocks.
 //!
 //! Each record with an error status is counted as it is made, under a code of its status and
 //! code ([`FAILED_CODES`]); every record made is posted to the guest. The count is a diagnostic
@@ -251,6 +252,13 @@ pub fn cb_failed(cb_obj_id: u64, seqno: u64) -> RgfxCbComplete {
         status: RGFX_CB_INTERNAL,
         error_code: MTL_CB_ERROR_INTERNAL as u32,
     })
+}
+
+/// [`cb_failed`]'s record where the platform had no memory to carry the command buffer out, as at a
+/// commit it refuses for that: Metal ends a buffer it has no memory for with
+/// `MTLCommandBufferErrorOutOfMemory`, mapped as [`cb_complete`] maps it.
+pub fn cb_out_of_memory(cb_obj_id: u64, seqno: u64) -> RgfxCbComplete {
+    cb_refused_named(cb_obj_id, seqno, 0, 0, true)
 }
 
 #[cfg(test)]

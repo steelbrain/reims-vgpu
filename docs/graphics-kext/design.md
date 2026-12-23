@@ -5992,9 +5992,12 @@ timeout. A refused command buffer completes with an error status, as a buffer
 Metal could not run does: a stand-in on its queue, holding the buffer's event
 waits and signals alone, finishes in the queue's order, and its completion
 posts the values the buffer signalled its shared events to, then the buffer's
-internal-error `CB_COMPLETE`. So a buffer that names anything the host does
-not hold fails after the buffers committed before it, and nothing waiting for
-one of its events, a later buffer on the GPU or a guest thread, waits for good.
+internal-error `CB_COMPLETE`, whose code is `MTLCommandBufferErrorOutOfMemory`
+(8) where the platform had no memory for the buffer's commit and
+`MTLCommandBufferErrorInternal` (1) otherwise. So a buffer that names anything
+the host does not hold fails after the buffers committed before it, and nothing
+waiting for one of its events, a later buffer on the GPU or a guest thread,
+waits for good.
 An object whose create the bundle answered at the call, without the host's
 answer (a buffer, heap, texture, view, depth/stencil state, event, fence, video
 session, or a pipeline equal to an accepted one), is one the guest goes on

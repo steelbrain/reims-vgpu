@@ -171,11 +171,13 @@ use reims_vgpu_vulkan::core::platform::values::{
     ColorAttachmentSet, ComputePassDesc, DepthAttachmentSet, PassSet, StencilAttachmentSet,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
+use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
 
-use super::super::completion::{cb_complete, cb_failed, cb_refused_named, cb_unlanded};
+use super::super::completion::{
+    cb_complete, cb_failed, cb_out_of_memory, cb_refused_named, cb_unlanded,
+};
 use super::super::{present, rt_now};
 use super::commit_order::Until;
 use super::completions::{CompletionTurn, Completions, Post};
@@ -2891,18 +2893,19 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// place among them, a wait for each video op's work its walk handed a session before it
     /// failed ([`video::HandOff`]), which writes or reads the guest's surfaces whatever becomes of
     /// the buffer. Its completion posts the shared event values signalled and then the buffer's
-    /// failure ([`cb_failed`]), so the failure comes in its queue's order, once the buffers
-    /// committed before it finish and the work handed off is done, and nothing waiting for one of
-    /// its values, on the GPU or in the guest, waits for good. `Ok(false)` where there is none,
-    /// and the caller posts the failure at once, once the work handed off is done
+    /// failure ([`cb_failed`], or [`cb_out_of_memory`] where [`GraphicsDecoder::failed`] says
+    /// memory ran out), so the failure comes in its queue's order, once the buffers committed
+    /// before it finish and the work handed off is done, and nothing waiting for one of its values,
+    /// on the GPU or in the guest, waits for good. `Ok(false)` where there is none, and the caller
+    /// posts the failure at once, once the work handed off is done
     /// ([`GraphicsDecoder::wait_for_hand_offs`]): a message too short to name its queue, and a
-    /// queue the process does not hold or that makes no command buffer. Where the platform
-    /// refuses the stand-in before its commit (a raise, or a death in its refusal scope, at its
-    /// make, an op's encode, its signal, a handler's add or its commit), its raise is answered,
-    /// and the caller posts the failure at once as where there is none; what a buffer of another
-    /// queue may wait for of it on the GPU is signalled all the same, as for a buffer with no
-    /// stand-in ([`Self::order_release`]): else that wait would last until a later buffer of the
-    /// queue signals, the queue ends or the device resets.
+    /// queue the process does not hold or that makes no command buffer. Where the platform refuses
+    /// the stand-in before its commit (a raise, or a death in its refusal scope, at its make, an
+    /// op's encode, its signal, a handler's add or its commit), its raise is answered, and the
+    /// caller posts the failure at once as where there is none; what a buffer of another queue may
+    /// wait for of it on the GPU is signalled all the same, as for a buffer with no stand-in
+    /// ([`Self::order_release`]): else that wait would last until a later buffer of the queue
+    /// signals, the queue ends or the device resets.
     pub(crate) fn stand_in_for_failed(
         &self,
         device: &P::Device,
@@ -3033,12 +3036,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         let signalled =
             self.order_signal(device, queue_obj_id, &counts.order, seqno, names, &cb)?;
         let signal_committed = signalled.as_ref().map(Signalled::committed);
+        let memory = self.failed.get() == Failure::OutOfMemory;
         let handler = self.completed_handler(
             m.cb_obj_id,
             m.header.seqno,
             events,
             drain,
-            (true, None),
+            (true, memory.then_some(super::refused::Cause::Memory)),
             (None, held.clone(), None),
             Ending::of(turn),
         );
@@ -3057,22 +3061,27 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// What comes before the post of the failure of `message`, a message the decoder did not carry
-    /// out (`failed`), as both of the host's failure posts take it: a stand-in where it `may` have
-    /// one, a command buffer of its process's own queue ([`Self::stand_in_for_failed`], in the
+    /// out (its `outcome`), as both of the host's failure posts take it: a stand-in where it `may`
+    /// have one, a command buffer of its process's own queue ([`Self::stand_in_for_failed`], in the
     /// lane's refusal scope), whose completion then posts the failure; and where none is made, a
     /// wait on the CPU for the video work its walk handed off ([`Self::wait_for_hand_offs`]), so
-    /// the failure the caller posts at once still comes after that work. Whether the stand-in was
-    /// made; nothing for a message carried out.
+    /// the failure the caller posts at once still comes after that work. The stand-in's failure is
+    /// Metal's out-of-memory error where the raise is memory's ([`RaiseId::Memory`]: a commit the
+    /// platform had no memory for), its internal error otherwise. Whether the stand-in was made;
+    /// nothing for a message carried out.
     pub(crate) fn stand_in_or_wait(
         &self,
         device: &P::Device,
         message: &[u8],
-        failed: bool,
+        outcome: &RaiseResult<Result<(), DecodeError>>,
         may: bool,
     ) -> bool {
-        if !failed {
-            return false;
-        }
+        let failure = match outcome {
+            Ok(Ok(())) => return false,
+            Err(raise) if raise.id() == RaiseId::Memory => Failure::OutOfMemory,
+            _ => Failure::Internal,
+        };
+        self.failed.set(failure);
         let stood_in = may
             && matches!(
                 refusing(|| self.stand_in_for_failed(device, message)),
@@ -3194,14 +3203,14 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `submitted` and its `scheduled`; then it posts the values the buffer signalled its shared
     /// events to that no notification posted ([`Signals::finish`]), then its completion, which
     /// for a `stand_in` ([`Self::stand_in_for_failed`]) is its failure whatever the stand-in's
-    /// outcome, and for a buffer one of whose decodes' pictures did not land is its failure too
-    /// ([`cb_unlanded`]); for one that `told` it named an object whose create the host refused,
-    /// and that the platform completed with no error, it is the error of the object's cause
-    /// ([`cb_refused_named`], [`GraphicsDecoder::told`]); in its turn of its queue's completion
-    /// posts ([`super::completions`]),
-    /// and lets `drain` (its context's) go. Where its post at its decode took its turn first
-    /// ([`Self::post_at_decode`]), it posts no record; and its decode leaves those completed ahead
-    /// of their ends as it ends (`ending`).
+    /// outcome ([`cb_out_of_memory`] where `told` is memory's), and for a buffer one of whose
+    /// decodes' pictures did not land is its failure too ([`cb_unlanded`]); for one that `told` it
+    /// named an object whose create the host refused, and that the platform completed with no
+    /// error, it is the error of the object's cause ([`cb_refused_named`],
+    /// [`GraphicsDecoder::told`]); in its turn of its queue's completion posts
+    /// ([`super::completions`]), and lets `drain` (its context's) go. Where its post at its decode
+    /// took its turn first ([`Self::post_at_decode`]), it posts no record; and its decode leaves
+    /// those completed ahead of their ends as it ends (`ending`).
     #[allow(clippy::too_many_arguments)]
     fn completed_handler(
         &self,
@@ -3323,7 +3332,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 landed.post().unwrap_or_else(|| landed.failed()) | any
             });
             let record = if stand_in {
-                cb_failed(cb_obj_id, seqno)
+                match told {
+                    Some(super::refused::Cause::Memory) => cb_out_of_memory(cb_obj_id, seqno),
+                    _ => cb_failed(cb_obj_id, seqno),
+                }
             } else if info.error.is_none() && unlanded {
                 cb_unlanded(cb_obj_id, seqno, start, end)
             } else if let (None, Some(cause)) = (&info.error, told) {
@@ -6738,23 +6750,26 @@ mod tests {
         let session = seen.events.lock()[0].clone_ref();
         // Stood in for: its decode's value 1 left to the stand-in's wait.
         let message = command_buffer_message(152, 72, &ops);
-        assert!(dec.decode(&device, &message).is_err());
-        assert!(dec.stand_in_or_wait(&device, &message, true, true));
+        let outcome = dec.decode(&device, &message);
+        assert!(outcome.is_err());
+        assert!(dec.stand_in_or_wait(&device, &message, &outcome, true));
         assert_eq!(session.signaled_value(), 0, "no wait on the CPU");
         // Nothing handed off: at once.
         let nothing = command_buffer_message(153, 73, &event_op(RGFX_OP_WAIT_EVENT, 99, 1));
-        assert!(dec.decode(&device, &nothing).is_err());
-        assert!(!dec.stand_in_or_wait(&device, &nothing, true, false));
+        let outcome = dec.decode(&device, &nothing);
+        assert!(outcome.is_err());
+        assert!(!dec.stand_in_or_wait(&device, &nothing, &outcome, false));
         assert_eq!(session.signaled_value(), 0, "no wait on the CPU");
         // Not stood in for: its decode's value 2 waited for first.
         let message = command_buffer_message(154, 74, &ops);
-        assert!(dec.decode(&device, &message).is_err());
+        let outcome = dec.decode(&device, &message);
+        assert!(outcome.is_err());
         let answered = std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(300));
                 session.set_signaled_value(2).unwrap();
             });
-            let stood_in = dec.stand_in_or_wait(&device, &message, true, false);
+            let stood_in = dec.stand_in_or_wait(&device, &message, &outcome, false);
             (stood_in, session.signaled_value())
         });
         assert_eq!(answered, (false, 2), "answered once the session reached 2");
@@ -13560,17 +13575,20 @@ mod tests {
 
     /// A buffer whose commit the platform refuses after its handlers were added (a death at the
     /// commit, which the lane's scope takes, or a raise there) is not carried out, and the process
-    /// goes on: its handlers never run, its stand-in posts its signal and its failure once, and the
-    /// queue's next buffer is committed and completes.
+    /// goes on: its handlers never run, its stand-in posts its signal and its failure once, Metal's
+    /// out-of-memory error where the commit was refused for want of memory and its internal error
+    /// otherwise, and the queue's next buffer is committed and completes.
     #[test]
     fn a_commit_refused_after_its_handlers_were_added_fails_that_buffer_alone() {
         use reims_vgpu_graphics::wire::{RGFX_CB_INTERNAL, RGFX_CB_OK};
-        for (step, death) in [
-            (Step::crash(), true),
+        for (step, death, code) in [
+            (Step::crash(), true, 1_u32),
             (
                 Step::raise("NSInternalInconsistencyException", "refused"),
                 false,
+                1,
             ),
+            (Step::RaiseMemory, false, 8),
         ] {
             let (p, mut dec) = setup();
             let device = p.device();
@@ -13581,7 +13599,10 @@ mod tests {
                 signals.lock().push((m.header.r#type, m.obj_id, m.value));
             }));
             let completions = Arc::clone(&posted);
+            let codes = Arc::new(Mutex::new(Vec::new()));
+            let failed = Arc::clone(&codes);
             dec.set_completion_sink(Arc::new(move |m| {
+                failed.lock().push(m.error_code);
                 completions
                     .lock()
                     .push((m.header.r#type, m.cb_obj_id, u64::from(m.status)));
@@ -13593,7 +13614,7 @@ mod tests {
             p.script().push("commit", step);
             let mark = p.call_log().mark();
             let outcome = refusing(|| dec.decode(&device, &message));
-            let raise = outcome.expect_err("the commit was refused");
+            let raise = outcome.as_ref().expect_err("the commit was refused");
             assert_eq!(
                 raise.to_string().contains("refused: platform call commit"),
                 death,
@@ -13606,7 +13627,7 @@ mod tests {
             dec.end_message();
             assert!(posted.lock().is_empty());
 
-            assert!(dec.stand_in_for_failed(&device, &message).unwrap());
+            assert!(dec.stand_in_or_wait(&device, &message, &outcome, true));
             dec.end_message();
             p.world().complete_all(CompleteOn::Caller);
             assert_eq!(
@@ -13616,6 +13637,8 @@ mod tests {
                     (RGFX_EVT_CB_COMPLETE, 160, u64::from(RGFX_CB_INTERNAL)),
                 ]
             );
+
+            assert_eq!(*codes.lock(), [code], "{raise}");
 
             posted.lock().clear();
             let next = command_buffer_message(161, 91, &render_ops());

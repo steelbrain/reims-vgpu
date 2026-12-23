@@ -148,7 +148,7 @@ use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
+use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
@@ -170,7 +170,7 @@ use crate::graphics::compile::{CompileKind, CompileOf, CompilePool, Pending, Tic
 pub(crate) use crate::graphics::compile::{
     IN_FLIGHT_BYTES, InFlight, THREAD_PREFIX as COMPILE_THREAD_PREFIX,
 };
-use crate::graphics::completion::cb_failed;
+use crate::graphics::completion::{cb_failed, cb_out_of_memory};
 use crate::graphics::decode::prepass::{Ahead, Prepass, WalkEnd};
 use crate::graphics::decode::shares::ListenSink;
 use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
@@ -5206,10 +5206,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// running on a GPU thread, posts its `CB_COMPLETE` on its queue's ring, and a pipeline
     /// create's reflection lands on ring 0's, each raising its ring's MSI-X vector. A command
     /// buffer the host could not carry out owes the guest a completion that no handler will post:
-    /// a stand-in on its queue posts an internal-error one in the queue's order, with the values
-    /// the buffer signalled its shared events to ahead of it
-    /// ([`GraphicsDecoder::stand_in_for_failed`]), else the host posts it onto the queue's ring
-    /// here, at once.
+    /// a stand-in on its queue posts an internal-error one (an out-of-memory one where the platform
+    /// had no memory for it) in the queue's order, with the values the buffer signalled its shared
+    /// events to ahead of it ([`GraphicsDecoder::stand_in_for_failed`]), else the host posts it
+    /// onto the queue's ring here, at once.
     ///
     /// A pipeline or library create is made on the compile pool instead
     /// ([`Self::start_pipeline`], [`Self::start_library`]), and a command buffer that names a
@@ -5420,9 +5420,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // in for on that queue, which posts its failure in the queue's order, its shared
                 // event values ahead of it; else its failure is posted below, at once, after the
                 // video work its walk handed off, which writes or reads the guest's surfaces.
-                let failed = !matches!(outcome, Ok(Ok(())));
                 let may = r#type == RGFX_CMD_COMMAND_BUFFER && !foreign;
-                let stood_in = decoder.stand_in_or_wait(&self.device, message, failed, may);
+                let stood_in = decoder.stand_in_or_wait(&self.device, message, &outcome, may);
                 (outcome, stood_in, answers)
             };
             let (outcome, stood_in, answers) = outcome;
@@ -5599,7 +5598,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 );
                 e.count();
                 if !stood_in {
-                    self.fail_queue_command_buffer(poster, message);
+                    self.fail_queue_command_buffer(poster, message, false);
                 }
             }
             Err(raise) => {
@@ -5611,7 +5610,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 );
                 reims_vgpu_vulkan::answer::count_kind(decode::FAULTED);
                 if !stood_in {
-                    self.fail_queue_command_buffer(poster, message);
+                    let memory = raise.id() == RaiseId::Memory;
+                    self.fail_queue_command_buffer(poster, message, memory);
                 }
             }
         }
@@ -5879,7 +5879,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // before it.
                 let failed = !matches!(outcome, Ok(Ok(())));
                 let may = !matches!(outcome, Ok(Err(DecodeError::ContextClosed)));
-                let stood_in = decoder.stand_in_or_wait(&control.device, &message, failed, may);
+                let stood_in = decoder.stand_in_or_wait(&control.device, &message, &outcome, may);
                 if failed && !stood_in {
                     decoder.wait_turn();
                 }
@@ -6994,8 +6994,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// Posts an internal-error completion onto a queue's own completion ring for a `COMMAND_BUFFER`
-    /// its service thread took but the decode failed, so a guest blocked on the buffer unblocks.
-    fn fail_queue_command_buffer(&self, poster: &CompletionPoster, message: &[u8]) {
+    /// its service thread took but the decode failed, an out-of-memory one where that was for want
+    /// of `memory`, so a guest blocked on the buffer unblocks.
+    fn fail_queue_command_buffer(&self, poster: &CompletionPoster, message: &[u8], memory: bool) {
         let Ok((header, _)) = RgfxMsgHeader::read_from_prefix(message) else {
             return;
         };
@@ -7005,7 +7006,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let Ok((cb, _)) = RgfxCommandBuffer::read_from_prefix(message) else {
             return;
         };
-        poster.post(cb_failed(cb.cb_obj_id, header.seqno).as_bytes());
+        let record = match memory {
+            true => cb_out_of_memory(cb.cb_obj_id, header.seqno),
+            false => cb_failed(cb.cb_obj_id, header.seqno),
+        };
+        poster.post(record.as_bytes());
         cb_times::answered(poster.queue_obj_id(), header.seqno, (0, 0));
         // Ahead of the buffers before it, which may still run: it finishes alone.
         if let Some(queue) = poster.queue_obj_id() {

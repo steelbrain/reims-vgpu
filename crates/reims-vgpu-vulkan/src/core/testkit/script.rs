@@ -10,6 +10,8 @@
 //! - `Raise`: Metal raised an `NSException`, a raise at the selector (`Raise::foreign`), decided
 //!   by the send's [`Policy`], the label the platform's answer layer gives the same send:
 //!   `Err(Raise)`, or a death at the send;
+//! - `RaiseMemory`: `Raise`'s, for want of memory, as the Vulkan platform answers a commit its
+//!   driver has no memory for;
 //! - `Die`: Metal, IOGPU or the driver crashed, which ends the process whatever thread it is on:
 //!   a death marker;
 //! - `Hold`: the call takes as long as the test makes it, on the thread that made it (a driver's
@@ -81,6 +83,8 @@ pub enum Step {
         /// The exception's reason.
         reason: String,
     },
+    /// The platform refused the send for want of memory, and raised so ([`Raise::memory`]).
+    RaiseMemory,
     /// A crash inside Metal, IOGPU or the driver (class b). `None` is the fake's marker site,
     /// [`metal_crash_site`]; `Some` names another.
     Die(Option<DeathSite>),
@@ -162,6 +166,7 @@ impl std::fmt::Debug for Step {
                 .field("name", name)
                 .field("reason", reason)
                 .finish(),
+            Step::RaiseMemory => f.write_str("RaiseMemory"),
             Step::Die(s) => f.debug_tuple("Die").field(s).finish(),
             Step::Hold(h) => f.debug_tuple("Hold").field(h).finish(),
             Step::Stage(s) => f.debug_tuple("Stage").field(s).finish(),
@@ -238,6 +243,7 @@ impl Step {
     fn raised(&self, sel: &'static str) -> Option<Raise> {
         match self {
             Step::Raise { reason, .. } => Some(Raise::foreign(sel).with_detail(reason)),
+            Step::RaiseMemory => Some(Raise::memory(sel)),
             _ => None,
         }
     }

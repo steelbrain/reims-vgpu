@@ -397,7 +397,8 @@ a draw, a dispatch, a copy) is dropped, the rest of the command buffer runs, and
 (`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, `Kept::refused`); work refused for anything
 else is dropped and counted alone. A command buffer whose commit rt refuses, which is where a driver
 reports a recording that ran out of memory, runs none of its work: a stand-in signals its events,
-and it ends with `MTLCommandBufferErrorInternal` (1), where Metal answers 8 for want of memory.
+and it ends with 8 where the refusal was for want of memory, as Metal's, else with
+`MTLCommandBufferErrorInternal` (1).
 
 A create the guest's bundle answers before the host makes it (a buffer, heap, texture, view,
 sampler, depth/stencil state, event, fence, video session, or a pipeline equal to one the device

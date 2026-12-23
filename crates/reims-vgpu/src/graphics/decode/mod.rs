@@ -1775,7 +1775,7 @@ pub struct GraphicsDecoder<P: Platform> {
     /// it dropped, as Metal's fails where a resource it uses could not be made resident; with
     /// `MTLCommandBufferErrorInternal` where it refused a command the host added for itself, a
     /// copy between the caches or a writers' fence update (the cache's module doc, "Refused
-    /// copies").
+    /// copies"). For one not carried out, how its stand-in fails it ([`Self::stand_in_or_wait`]).
     failed: Cell<Failure>,
     /// What the command buffer's walk so far named of objects whose posted create the host
     /// refused ([`refused`]): the cause its completion tells the guest
