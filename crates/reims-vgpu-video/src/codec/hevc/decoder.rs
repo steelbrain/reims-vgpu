@@ -141,7 +141,9 @@ pub trait Accelerator {
 /// Errors follow Apple's HEVC decoder: after a sample that does not
 /// decode, each picture is refused with [`Error::Unrecovered`] until an
 /// IRAP picture decodes, and that IRAP picture's RASL pictures are
-/// skipped, as at the start, with [`Error::SkippedLeadingPicture`].
+/// skipped, as at the start, with [`Error::SkippedLeadingPicture`]. A
+/// RASL picture that misses a reference is skipped so too, and is no
+/// failure: no picture but a RASL one predicts from it.
 pub struct Decoder<A: Accelerator> {
     accelerator: A,
     format: NalFormat,
@@ -157,8 +159,8 @@ pub struct Decoder<A: Accelerator> {
     /// the start, after a reset and after an end of sequence, where a CRA
     /// picture has `NoRaslOutputFlag` 1.
     new_sequence: bool,
-    /// `NoRaslOutputFlag` of the last IRAP picture: its RASL pictures are
-    /// skipped.
+    /// The last IRAP picture's RASL pictures are skipped: its
+    /// `NoRaslOutputFlag`, or once one of them misses a reference.
     skip_rasl: bool,
     /// The key the next picture gets in the DPB.
     next_key: u64,
@@ -489,6 +491,16 @@ impl<A: Accelerator> Decoder<A> {
             )
         };
         if !found.current_complete() {
+            if is_rasl(unit_type) {
+                // The stream did not come from before this one's CRA
+                // picture, though nothing said so: a player's jump onto it
+                // in one session. Its RASL pictures are skipped, as a
+                // first CRA picture's; only they may predict from one
+                // another (7.4.2.2), so the pictures after them decode.
+                self.skip_rasl = true;
+                self.skipped_leading = true;
+                return Ok(());
+            }
             return Err(Error::MissingReference.into());
         }
 

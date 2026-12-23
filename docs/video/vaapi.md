@@ -1193,7 +1193,9 @@ H.264's does:
   count, in display order; or decode order;
 - random access: `NoRaslOutputFlag` at the first picture, after an end of
   sequence and at every BLA or IDR, RASL pictures skipped after a CRA or
-  BLA that has it, `NoOutputOfPriorPicsFlag` (inferred 1 for a CRA so
+  BLA that has it, and after a CRA one of whose RASL pictures misses a
+  reference (a player's jump onto it, which nothing in the stream says),
+  `NoOutputOfPriorPicsFlag` (inferred 1 for a CRA so
   flagged, as C.5.2.2 says), `pic_output_flag`.
 
 Every picture's lists are built and checked before anything reaches the
@@ -2024,8 +2026,9 @@ the first three):
 - a slice header's own short-term set predicted from the SPS's;
 - dependent slice segments;
 - order counts across the LSB wrap, `pic_output_flag` 0;
-- a CRA's RASL pictures skipped and RADL ones decoded, and pictures
-  refused after a reset until a random access point;
+- a CRA's RASL pictures skipped and RADL ones decoded, at a stream's
+  start and at a jump onto the CRA, and pictures refused after a reset
+  until a random access point;
 - tile sizes with uniform and explicit spacing;
 - the refusals, and the `hvcC` record.
 

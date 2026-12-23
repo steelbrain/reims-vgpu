@@ -1005,6 +1005,59 @@ fn a_leading_cra_skips_its_rasl_pictures_and_decodes_radl_ones() -> Result<(), E
     Ok(())
 }
 
+/// A jump onto a CRA picture in mid-stream, as a player's seek in one session makes, which
+/// nothing tells the decoder of: the CRA picture's RASL pictures, which predict from pictures the
+/// decoder was never given, are skipped, and its RADL and trailing pictures decode. Taken as a
+/// failure, the first RASL picture held back every picture up to the next random access point.
+#[test]
+fn a_jump_onto_a_cra_picture_skips_its_rasl_pictures_alone() -> Result<(), Error> {
+    let spec = SpsSpec {
+        sets: vec![
+            Set::Explicit(vec![], vec![(1, true)]),          // 0: +2
+            Set::Explicit(vec![(0, true)], vec![(0, true)]), // 1: -1, +1
+            Set::Explicit(vec![(1, true)], vec![]),          // 2: -2
+            Set::Explicit(vec![(3, false)], vec![]),         // 3: -4, kept
+            Set::Explicit(vec![(1, true)], vec![(1, true)]), // 4: -2, +2
+        ],
+        ..SpsSpec::default()
+    };
+    let one = |unit_type, slice_type, poc, set| {
+        sample(&[picture(&spec, unit_type, slice_type, poc, set)])
+    };
+    let mut first = vec![sps(&spec), pps(&PpsSpec::default())];
+    first.push(picture(&spec, nal_type::CRA_NUT, 2, 10, 3));
+    let mut d = decoder();
+    let before = [sample(&first), one(nal_type::TRAIL_R, 1, 12, 2)];
+    assert_eq!(run(&mut d, &before)?, [10, 12]);
+    // The pictures from 14 to 38 are never sent. The RASL pictures are at 38, from 36 and the
+    // CRA picture, and at 37, from the one at 38 and 36.
+    assert_eq!(run(&mut d, &[one(nal_type::CRA_NUT, 2, 40, 3)])?, [40]);
+    for (poc, set) in [(38, 4), (37, 1)] {
+        let rasl = one(nal_type::RASL_R, 0, poc, set);
+        assert_eq!(
+            d.decode(&rasl, 0).err(),
+            Some(Error::SkippedLeadingPicture),
+            "the RASL picture at {poc}"
+        );
+    }
+    let after = [
+        one(nal_type::RADL_N, 1, 38, 0),
+        one(nal_type::TRAIL_R, 1, 42, 2),
+        one(nal_type::TRAIL_R, 1, 44, 2),
+    ];
+    assert_eq!(run(&mut d, &after)?, [38, 42, 44]);
+    let decoded = &d.accelerator().decoded;
+    let lists: Vec<_> = decoded[3..].iter().map(|p| p.lists[0][0].clone()).collect();
+    assert_eq!(lists, [[40], [40], [42]], "from the CRA picture on");
+    // The next CRA picture's RASL pictures, which miss nothing, decode.
+    let next = [
+        one(nal_type::CRA_NUT, 2, 48, 3),
+        one(nal_type::RASL_N, 0, 46, 4),
+    ];
+    assert_eq!(run(&mut d, &next)?, [48, 46]);
+    Ok(())
+}
+
 /// What each of `samples` came to on `decoder`: its output's order counts, or its error, and what
 /// the accelerator was asked to decode of it.
 fn each(decoder: &mut Decoder<Recorder>, samples: &[Vec<u8>]) -> Vec<String> {

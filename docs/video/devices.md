@@ -758,6 +758,13 @@ such a picture before any of it reaches the hardware (`Error::MissingReference`,
 VA-API and NVDEC for every codec; on a Mac host, where the host's VideoToolbox answers −17694
 itself).
 
+An HEVC RASL picture that misses a reference holds back no picture after it on VA-API and NVDEC:
+a player that seeks within one session onto a CRA picture of an open-GOP stream leaves the RASL
+pictures behind it without the pictures before it, and they are skipped
+(`Error::SkippedLeadingPicture`), as a CRA picture's at the start of a stream are, since no
+picture but another RASL one may predict from one (H.265 7.4.2.2). The pictures shown after the
+CRA picture decode.
+
 On an arm64 guest, every arm answers it the same way for every codec
 (`reims_vgpu_video::paravirt`'s `decoder`, `graphics/vt.rs`; **read**):
 - the session emits the frame (`Demt`) with `kVTVideoDecoderReferenceMissingErr` (−17694),

@@ -68,7 +68,9 @@ pub enum Error {
     Unrecovered,
     /// A RASL picture of an IRAP picture with `NoRaslOutputFlag` 1
     /// (8.1.3): one the decoder started at, a BLA picture, or a CRA
-    /// picture that ended [`Self::Unrecovered`]. It predicts from pictures
+    /// picture that ended [`Self::Unrecovered`]; or of a CRA picture one
+    /// of whose RASL pictures misses a reference, as a jump onto it
+    /// leaves them. It predicts from pictures
     /// the decoder does not have, so it is neither decoded nor output, and
     /// Apple's HEVC decoder answers it with
     /// `kVTVideoDecoderReferenceMissingErr` and
