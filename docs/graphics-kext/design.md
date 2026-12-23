@@ -4560,12 +4560,13 @@ failed Vulkan call, as `generateMipmapsForTexture:` of an sRGB view of a texture
 of another format) records nothing, and the buffer completes with
 `RGFX_CB_INTERNAL` (`MTLCommandBufferErrorInternal`), as an app that waits for it
 would else take what the command was to write for written; the commands after it
-run. A command Metal itself refuses, a buffer offset set on an empty slot and a
-refused draw are counted alone, and fail nothing. Where there is no stand-in (a message
-too short to name its queue, a queue the process does not hold), the error
-status is posted at once. Nothing in
-this lane ends the offending context or its process on malformed input. The
-host runs each op in a refusal scope (`reims_vgpu_vulkan::core::raise::refusals`): a
+run. A command Metal itself refuses, one that names what is not there (a buffer
+offset set on an empty slot, a copy past a texture's levels, slices or bounds,
+an indirect dispatch whose arguments run past their buffer) and a refused draw
+are counted alone, and fail nothing. Where there is no stand-in (a message too
+short to name its queue, a queue the process does not hold), the error status is
+posted at once. Nothing in this lane ends the offending context or its process
+on malformed input. The host runs each op in a refusal scope (`reims_vgpu_vulkan::core::raise::refusals`): a
 death at a platform call, where the platform refuses a create or an encode,
 unwinds to the op's scope, and the op is refused there, logged once at WARN with
 the platform's reason. A panic in the device's code, a bug, is refused there

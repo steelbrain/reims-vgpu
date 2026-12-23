@@ -10077,11 +10077,11 @@ mod tests {
     fn a_blit_or_compute_command_dropped_fails_its_command_buffer() {
         use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
         use reims_vgpu_graphics::ops::compute::{
-            RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH, RgfxComputeOpSetThreadgroupMemoryLength,
+            RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH, RgfxComputeOpSetImageblockWidth,
         };
         use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
         const FILL: &str = "fillBuffer:range:value:";
-        const LENGTH: &str = "setThreadgroupMemoryLength:atIndex:";
+        const IMAGEBLOCK: &str = "setImageblockWidth:height:";
         let (p, mut dec) = setup();
         let device = p.device();
         let fill = RgfxBlitOpFillBuffer {
@@ -10091,21 +10091,15 @@ mod tests {
             value: 7,
             ..RgfxBlitOpFillBuffer::default()
         };
-        let length = RgfxComputeOpSetThreadgroupMemoryLength {
-            length: 16,
-            index: 0,
+        let imageblock = RgfxComputeOpSetImageblockWidth {
+            width: 16,
+            height: 16,
         };
         let pass = RgfxComputePassDesc::default();
         let ops = [
             op(RGFX_OP_ENCODER_BEGIN_COMPUTE, pass.as_bytes()),
-            op(
-                RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
-                length.as_bytes(),
-            ),
-            op(
-                RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
-                length.as_bytes(),
-            ),
+            op(RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH, imageblock.as_bytes()),
+            op(RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH, imageblock.as_bytes()),
             op(RGFX_OP_ENCODER_END, &[]),
             op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
             op(RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes()),
@@ -10115,9 +10109,9 @@ mod tests {
         .concat();
         let rows: [(&[&str], Encoded, usize); 5] = [
             (&[FILL], Encoded::DROPPED, 1),
-            (&[LENGTH], Encoded::DROPPED, 1),
-            (&[LENGTH, FILL], Encoded::DROPPED, 1),
-            (&[LENGTH, FILL], Encoded::REFUSED, 0),
+            (&[IMAGEBLOCK], Encoded::DROPPED, 1),
+            (&[IMAGEBLOCK, FILL], Encoded::DROPPED, 1),
+            (&[IMAGEBLOCK, FILL], Encoded::REFUSED, 0),
             (&[], Encoded::RECORDED, 0),
         ];
         for (at, (refused, answer, fails)) in (100u64..).zip(rows) {
@@ -10130,7 +10124,7 @@ mod tests {
             let sels = p.call_log().sels_since(mark);
             let sent = |sel: &str| sels.iter().filter(|s| **s == sel).count();
             let what = format!("{refused:?} {answer:?}");
-            assert_eq!([sent(LENGTH), sent(FILL)], [2, 2], "{what}: all sent");
+            assert_eq!((sent(IMAGEBLOCK), sent(FILL)), (2, 2), "{what}");
             assert_eq!(sent(FAIL_INTERNAL), fails, "{what}");
             assert_eq!(sent(FAIL_OUT_OF_MEMORY), 0, "{what}");
             let place = |sel: &str| sels.iter().position(|s| *s == sel);

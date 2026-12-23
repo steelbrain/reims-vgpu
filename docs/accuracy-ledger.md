@@ -116,9 +116,10 @@ nothing encoded: a blit copy to or from a texture buffer (`Gap::TextureCopy`), a
 between regions of two textures over one buffer whose bytes meet where rt cannot cut the copy
 into ordered slabs, or between two textures whose memory meets where one is placed in a heap
 (`Gap::OverlappingCopy`). A guest's blit or compute command refused so, for any reason that is
-not Metal's (`Error::basis`) but a buffer offset set on an empty slot, fails its command buffer
-with `MTLCommandBufferErrorInternal` (`rt_platform/blit.rs`, `Stop::answer`). rt makes no texture
-over a buffer but a 2D texture of one level, sample and slice, or a texture buffer
+not Metal's (`Error::basis`), fails its command buffer with `MTLCommandBufferErrorInternal`, but
+for one that names what is not there: a buffer offset set on an empty slot, a copy past a
+texture's levels, slices or bounds, an indirect dispatch whose arguments run past their buffer
+(`rt_platform/blit.rs`, `Stop::answer`). rt makes no texture over a buffer but a 2D texture of one level, sample and slice, or a texture buffer
 (`Gap::TextureOverBuffer`), so a linear texture
 (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D array
 among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`, "Textures over

@@ -246,14 +246,17 @@ impl Stop {
     /// format rt makes no levels of (`Gap::MipmapFilter`): the guest's command buffer then fails
     /// (`Encoded`'s callers), rather than completing without the work. [`Encoded::REFUSED`]
     /// otherwise: for Metal's refusals; on a device quiesced, whose command buffers end so; and for
-    /// a buffer offset set on an empty slot, where there is no buffer whose offset to change, and
-    /// so no work left out.
+    /// what names nothing there is, and so leaves no work out: a buffer offset set on an empty
+    /// slot, a copy of a level, slice or region past the texture's, and an indirect dispatch whose
+    /// arguments run past their buffer.
     pub(super) fn answer(&self) -> Encoded {
         use rt::{Error, Refusal, RefusalBasis};
         let dropped = match self {
             Stop::Metal(_) => false,
             Stop::Unbuilt(_) | Stop::Skipped => true,
             Stop::Rt(Error::Quiesced | Error::Refused(Refusal::NoBufferAtIndex { .. })) => false,
+            Stop::Rt(Error::Refused(Refusal::TextureRegion { .. })) => false,
+            Stop::Rt(Error::Refused(Refusal::IndirectArgumentsPastEnd { .. })) => false,
             Stop::Rt(error) => !matches!(
                 error.basis(),
                 Some(RefusalBasis::MetalDocumented | RefusalBasis::MetalMeasured)
@@ -1042,11 +1045,13 @@ mod tests {
     /// A command the platform or rt stops for a reason that is not Metal's is answered as dropped,
     /// which fails a guest's command buffer: a piece not built, a dispatch its stage's fill
     /// skipped, a gap, a rule or a limit of rt's, the device's, a failed Vulkan call. Metal's own
-    /// refusals are not, nor is a quiesced device's, or an offset set on an empty slot.
+    /// refusals are not, nor is a quiesced device's, or one of a command that names what is not
+    /// there: an empty slot, a texture's level past its last, arguments past their buffer's end.
     #[test]
     fn a_command_stopped_for_no_reason_of_metal_s_is_dropped() {
         use rt::{Error, Gap, Limit, Refusal};
         let pixel_format = rt::PixelFormat::BGRA8UnormSRGB;
+        let (level, slice) = (3, 0);
         for stop in [
             Stop::Unbuilt(Unbuilt::Blit),
             Stop::Skipped,
@@ -1065,6 +1070,12 @@ mod tests {
             Stop::Rt(Error::Refused(Refusal::MipmapFormat { pixel_format })),
             Stop::Rt(Error::Refused(Refusal::EmptyBuffer)),
             Stop::Rt(Error::Refused(Refusal::NoBufferAtIndex { index: 0 })),
+            Stop::Rt(Error::Refused(Refusal::TextureRegion { level, slice })),
+            Stop::Rt(Error::Refused(Refusal::IndirectArgumentsPastEnd {
+                offset: 8,
+                length: 16,
+                needed: 12,
+            })),
             Stop::Rt(Error::Quiesced),
         ] {
             assert_eq!(stop.answer(), Encoded::REFUSED);
