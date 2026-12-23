@@ -808,7 +808,7 @@ fn take_parts(
     )
     .and_then(|s| {
         check_cancel(cancel)?;
-        std::fs::rename(&part, root.join(&id))
+        crate::os::rename_held(&part, &root.join(&id), crate::os::HELD_FOLDER)
             .with_context(|| format!("write {}", root.join(&id).display()))?;
         Ok(s)
     });
@@ -918,6 +918,11 @@ fn write_whole(file: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("write {}", file.display()))
 }
 
+/// Moves a file of a restore's from `from` to `to` ([`crate::os::rename_held`]).
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    crate::os::rename_held(from, to, crate::os::HELD_FILE)
+}
+
 // ------------------------------------------------------------------ edits in place
 
 /// Renames `s`, a snapshot of `vm`'s, to `new` in its record, written over the file as it is
@@ -1019,21 +1024,10 @@ fn read_journal(vm: &Vm) -> Result<Option<Journal>> {
     }
 }
 
-/// Writes the journal so that it is on the disk before the step it names starts: through a file
-/// of this write's own beside it ([`crate::record::beside`]), synced, then renamed over it, and
-/// its directory synced. The file beside it is removed where the write or the rename fails.
+/// Writes the journal so that it is on the disk before the step it names starts: whole and synced
+/// ([`write_whole`]), then its directory synced.
 fn write_journal(vm: &Vm, j: &Journal) -> Result<()> {
-    use std::io::Write;
-    let f = journal_file(vm);
-    let text = toml::to_string(j)?;
-    let tmp = crate::record::beside(&f);
-    let written = std::fs::File::create(&tmp)
-        .and_then(|mut h| h.write_all(text.as_bytes()).and_then(|()| synced(&h)))
-        .and_then(|()| std::fs::rename(&tmp, &f));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("write {}", f.display()));
-    }
+    write_whole(&journal_file(vm), &toml::to_string(j)?)?;
     let _ = crate::os::sync_dir(&vm.dir.join(DIR));
     Ok(())
 }
@@ -1122,7 +1116,7 @@ impl Changes {
             let _ = std::fs::remove_file(p);
         }
         for (from, to) in self.moved.iter().rev() {
-            if let Err(e) = std::fs::rename(to, from) {
+            if let Err(e) = move_file(to, from) {
                 failed.push(format!("{}: {e}", from.display()));
             }
         }
@@ -1390,12 +1384,12 @@ fn forward(
         let live = vm.dir.join(rel);
         if live.exists() {
             let old = beside(&live, OLD);
-            std::fs::rename(&live, &old).with_context(|| format!("move {}", live.display()))?;
+            move_file(&live, &old).with_context(|| format!("move {}", live.display()))?;
             c.moved.push((live.clone(), old));
         }
         cut(&format!("moved {}", rel.display()))?;
         let new = beside(&live, NEW);
-        std::fs::rename(&new, &live).with_context(|| format!("replace {}", live.display()))?;
+        move_file(&new, &live).with_context(|| format!("replace {}", live.display()))?;
         c.placed.push(live);
         cut(&format!("swapped {}", rel.display()))?;
     }
@@ -1403,7 +1397,7 @@ fn forward(
         let live = vm.dir.join(rel);
         if live.exists() {
             let old = beside(&live, OLD);
-            std::fs::rename(&live, &old).with_context(|| format!("move {}", live.display()))?;
+            move_file(&live, &old).with_context(|| format!("move {}", live.display()))?;
             c.moved.push((live, old));
         }
     }
@@ -1446,14 +1440,14 @@ fn resume(
         let live = vm.dir.join(rel);
         let new = beside(&live, NEW);
         if new.exists() {
-            std::fs::rename(&new, &live).with_context(|| format!("replace {}", live.display()))?;
+            move_file(&new, &live).with_context(|| format!("replace {}", live.display()))?;
         }
         cut(&format!("swapped {}", rel.display()))?;
     }
     for rel in &s.absent {
         let live = vm.dir.join(rel);
         if live.exists() {
-            std::fs::rename(&live, beside(&live, OLD))
+            move_file(&live, &beside(&live, OLD))
                 .with_context(|| format!("move {}", live.display()))?;
         }
     }
@@ -1543,7 +1537,7 @@ pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<Str
         }
     }
     let going = root.join(format!(".{}.deleting", s.id));
-    std::fs::rename(root.join(&s.id), &going)
+    crate::os::rename_held(&root.join(&s.id), &going, crate::os::HELD_FOLDER)
         .with_context(|| format!("move {}", root.join(&s.id).display()))?;
     for f in &inside {
         qemu_img(vm.config.profile, "-d", &tag(&s.id), f)?;

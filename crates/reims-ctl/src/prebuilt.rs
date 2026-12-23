@@ -466,11 +466,11 @@ fn kexts_in(dir: &Path, set: &[Kext]) -> Result<Vec<PathBuf>> {
     // at once with this one renamed into place first is whole, and stays.
     if place.exists() && !whole(&place) {
         let old = crate::record::beside(&place);
-        if std::fs::rename(&place, &old).is_ok() {
+        if crate::os::rename_held(&place, &old, crate::os::HELD_FOLDER).is_ok() {
             let _ = std::fs::remove_dir_all(&old);
         }
     }
-    let renamed = std::fs::rename(&tmp, &place);
+    let renamed = crate::os::rename_held(&tmp, &place, crate::os::HELD_FOLDER);
     let _ = std::fs::remove_dir_all(&tmp);
     if !whole(&place) {
         match renamed {

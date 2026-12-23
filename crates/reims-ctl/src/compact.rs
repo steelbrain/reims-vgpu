@@ -654,7 +654,7 @@ fn copy_and_rename(
     {
         bail!("the disk changed while it was copied");
     }
-    std::fs::rename(copy, disk)
+    crate::os::rename_held(copy, disk, crate::os::HELD_FILE)
         .with_context(|| format!("rename {} over {}", copy.display(), disk.display()))
 }
 
