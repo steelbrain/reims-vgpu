@@ -1,5 +1,6 @@
-//! The scheduling hint a thread that walks the guest's command buffers gives macOS
-//! ([`hint_walk_thread`]): the user-initiated QoS class.
+//! The scheduling hint a thread that walks the guest's command buffers ([`hint_walk_thread`]), and
+//! one on the guest's wake path ([`ask_wake_slice`], "The wake path" below), gives macOS: the
+//! user-initiated QoS class.
 //!
 //! A walk thread of the graphics device's lanes walks a command buffer's ops one after another, so
 //! wherever the GPU keeps up its speed is the frame rate; it gives itself this hint as it starts
@@ -20,30 +21,75 @@
 //!   class `QOS_CLASS_DEFAULT` (`<sys/qos.h>`; the tests read it back), so a walk thread passes
 //!   its class to none of them and nothing drops it, where Linux's floor is inherited and dropped
 //!   (`os/linux/hints.rs`). A lane's thread gives itself the hint as it starts. The runtime's
-//!   threads and KosmicKrisp's are theirs.
+//!   threads that run handlers ask for it below; its others and the driver's are theirs.
 //!
-//! The first hint's outcome is logged once.
+//! # The wake path
+//!
+//! A thread on the guest's wake path, where a late wake is a late frame or a late answer, asks for
+//! the same class once, where it asks Linux for a short CPU slice (`os/linux/hints.rs`, "The wake
+//! slice"). At the default class it waits its turn among a host build's threads, while the vCPUs
+//! and the walks beside it go before them. These ask:
+//! - the device's control thread, which answers the guest's messages, its ring 0 threads, which
+//!   take its commands off the ring, its queues' threads, which serve them and post what they
+//!   completed, and its refresh threads, whose vblanks pace the guest's frames
+//!   (`reims_vgpu_graphics::threads::on_start`, which `reims-vgpu` sets);
+//! - rt's submit thread, from the first scheduled handler it runs: it hands each command buffer to
+//!   the driver, and its handlers post onto the guest's queues;
+//! - rt's completion and host threads and the platform's `reims-vgpu.rt-handed-on`, from the first
+//!   completed handler or notification each runs, which post the guest's completions and raise its
+//!   interrupt.
+//!
+//! The compile, into-pages, decode, pool, video and diagnostics threads carry work no wake waits
+//! for, and stay at the default class.
+//!
+//! The first hint's outcome is logged once for the walk threads and once for the wake path's.
+
+use std::cell::Cell;
 
 use crate::first_time;
 
-/// The class a walk thread asks for: user-initiated, QEMU's HVF vCPU threads' own.
-const WALK_CLASS: libc::qos_class_t = libc::qos_class_t::QOS_CLASS_USER_INITIATED;
+/// The class a walk thread and a thread on the guest's wake path ask for: user-initiated, QEMU's
+/// HVF vCPU threads' own.
+const GUEST_CLASS: libc::qos_class_t = libc::qos_class_t::QOS_CLASS_USER_INITIATED;
+
+thread_local! {
+    /// Whether the calling thread asked for the wake path's class.
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Gives the calling thread, a walk thread, its scheduling hint (the module docs), at the class's
 /// own relative priority. The first call logs what macOS took.
 pub(crate) fn hint_walk_thread() {
+    let line = ask_guest_class("walk");
+    if first_time!() {
+        log::info!("{line}");
+    }
+}
+
+/// The calling thread, one on the guest's wake path, asks for the class the walk threads have (the
+/// module docs, "The wake path"); a second call on the thread does nothing. The first call logs
+/// what macOS took.
+pub fn ask_wake_slice() {
+    if ASKED.replace(true) {
+        return;
+    }
+    let line = ask_guest_class("wake path");
+    if first_time!() {
+        log::info!("{line}");
+    }
+}
+
+/// Asks [`GUEST_CLASS`] for the calling thread, one of the `which` threads: the line that says what
+/// macOS took.
+fn ask_guest_class(which: &str) -> String {
     // SAFETY: sets the calling thread's own class; it takes no pointer.
-    let rc = unsafe { libc::pthread_set_qos_class_self_np(WALK_CLASS, 0) };
-    let line = match rc {
-        0 => "walk threads run at the user-initiated QoS class".to_owned(),
+    match unsafe { libc::pthread_set_qos_class_self_np(GUEST_CLASS, 0) } {
+        0 => format!("{which} threads run at the user-initiated QoS class"),
         e => format!(
-            "walk threads give the scheduler no hint: pthread_set_qos_class_self_np refused it \
+            "{which} threads give the scheduler no hint: pthread_set_qos_class_self_np refused it \
              ({})",
             std::io::Error::from_raw_os_error(e)
         ),
-    };
-    if first_time!() {
-        log::info!("{line}");
     }
 }
 
@@ -124,5 +170,28 @@ mod tests {
             seen,
             [("plain", (DEFAULT, 0)), ("walk", (USER_INITIATED, 0))]
         );
+    }
+
+    /// A thread on the guest's wake path runs at the user-initiated class from its first ask, at
+    /// its relative priority 0, and one it starts at the default class
+    #[test]
+    fn a_wake_path_thread_runs_at_the_user_initiated_class() {
+        let (tx, rx) = mpsc::channel();
+        MacThreads::new().spawn(
+            "reims-vgpu.wake",
+            512 * 1024,
+            Box::new(move || {
+                let before = read_back();
+                super::ask_wake_slice();
+                let asked = read_back();
+                MacThreads::new().spawn(
+                    "reims-vgpu.plain",
+                    512 * 1024,
+                    Box::new(move || tx.send((before, asked, read_back())).unwrap()),
+                );
+            }),
+        );
+        let seen = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(seen, ((DEFAULT, 0), (USER_INITIATED, 0), (DEFAULT, 0)));
     }
 }

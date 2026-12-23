@@ -1,8 +1,8 @@
-//! The OS services on macOS: core's threads ([`threads`]) and the scheduling hint of the
-//! graphics device's walk threads ([`hints`]), clocks ([`clock`]), Mach VM ([`vm`]) and the
-//! Objective-C autorelease pool ([`autorelease`]); and the message layer the Objective-C sends go
-//! through ([`msg`]), which the window's AppKit side uses too; and the rt platform's instance on
-//! the Vulkan driver the platform runs on here ([`rt_driver`]).
+//! The OS services on macOS: core's threads ([`threads`]) and the scheduling hint of the graphics
+//! device's walk threads and of those on the guest's wake path ([`hints`]), clocks ([`clock`]),
+//! Mach VM ([`vm`]) and the Objective-C autorelease pool ([`autorelease`]); and the message layer
+//! the Objective-C sends go through ([`msg`]), which the window's AppKit side uses too; and the rt
+//! platform's instance on the Vulkan driver the platform runs on here ([`rt_driver`]).
 
 mod autorelease;
 mod clock;
@@ -27,6 +27,7 @@ pub(crate) use self::clock::thread_cpu_ns;
 use self::threads::MacThreads;
 use self::vm::MacVm;
 
+pub use hints::ask_wake_slice;
 pub(crate) use rt_driver::rt_instance;
 pub(crate) use thread_times::thread_times;
 

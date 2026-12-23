@@ -52,7 +52,8 @@ pub fn platform() -> Arc<RtPlatform> {
 /// control, refresh, ring 0 and queue threads. It is the library's for its life
 /// ([`install_panic_hook`]), keeps its whole name for the pacing line
 /// (`reims_vgpu_vulkan::pacing`), and, on the guest's wake path, asks the scheduler for the
-/// shortest CPU slice it grants (`reims_vgpu_vulkan::os::ask_wake_slice`).
+/// shortest CPU slice it grants on Linux, and for the walk threads' QoS class on macOS
+/// (`reims_vgpu_vulkan::os::ask_wake_slice`).
 fn device_thread_started() {
     reims_vgpu_vulkan::core::rt::become_ours();
     reims_vgpu_vulkan::pacing::name_this_thread();

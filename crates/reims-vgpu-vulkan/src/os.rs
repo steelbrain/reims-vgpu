@@ -84,9 +84,14 @@ pub(crate) use host_os::own_slice;
 /// it grants, on Linux (`os/linux/hints.rs`, "The wake slice"); and the slice it asks.
 #[cfg(target_os = "linux")]
 pub use host_os::{WAKE_SLICE_NS, ask_wake_slice};
-/// The calling thread, one on the guest's wake path, keeps its scheduling: macOS and Windows take
-/// no request for a thread's CPU slice.
-#[cfg(not(target_os = "linux"))]
+/// The calling thread, one on the guest's wake path, asks for the user-initiated QoS class, the
+/// walk threads' own, on macOS, which takes no request for a thread's CPU slice
+/// (`os/macos/hints.rs`, "The wake path").
+#[cfg(target_os = "macos")]
+pub use host_os::ask_wake_slice;
+/// The calling thread, one on the guest's wake path, keeps its scheduling: Windows takes no
+/// request for a thread's CPU slice.
+#[cfg(windows)]
 pub fn ask_wake_slice() {}
 /// The CPU time of the calling thread, in nanoseconds, by which `rt_platform::overlap` tells a
 /// slow make that waited from one that worked: `CLOCK_THREAD_CPUTIME_ID` on Linux and macOS

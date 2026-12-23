@@ -1173,7 +1173,9 @@ starts QEMU in a systemd user scope of its own, `reims-ctl-NAME.scope`
 
 On a Mac host QEMU starts each HVF vCPU at the user-initiated QoS, above a
 build's: an arm64 guest beside 64 spinning processes ran a probe at 59.9
-frames a second with it, and at 22.5 at the default QoS.
+frames a second with it, and at 22.5 at the default QoS. The library's walk
+threads and its threads on the guest's wake path ("The wake slice", above, names
+them) ask for the same class (`crates/reims-vgpu-vulkan/src/os/macos/hints.rs`).
 
 ## Windows hosts
 

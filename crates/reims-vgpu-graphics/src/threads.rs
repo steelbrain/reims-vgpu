@@ -1,8 +1,8 @@
 //! What each thread the device starts runs first ([`on_start`]): the host's, set once. reims-vgpu
-//! sets it to keep the thread's whole name for its pacing line where the OS cuts the name it
-//! gives the thread (Linux, at 15 bytes: every `reims-vgpu.graphics-…` name reads
-//! `reims-vgpu.grap` there), and, on Linux, to ask the scheduler for the shortest CPU slice it
-//! grants, as the threads on the guest's wake path do.
+//! sets it to keep the thread's whole name for its pacing line where the OS cuts the name it gives
+//! the thread (Linux, at 15 bytes: every `reims-vgpu.graphics-…` name reads `reims-vgpu.grap`
+//! there), and to ask the scheduler, as the threads on the guest's wake path do, for the shortest
+//! CPU slice it grants on Linux and for the walk threads' QoS class on macOS.
 
 use std::sync::OnceLock;
 
