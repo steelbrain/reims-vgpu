@@ -125,7 +125,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             };
             let function = function.ok_or(RGFX_STATUS_REFUSED)?;
-            let handle = pipeline.function_handle(&function)?.ok_or(RGFX_STATUS_NOT_FOUND)?;
+            let handle = pipeline
+                .function_handle(&function)?
+                .ok_or(RGFX_STATUS_NOT_FOUND)?;
             self.record_create(message);
             self.store(obj_id, super::Entry::of(ObjHandle::FunctionHandle(handle)));
             Ok(ok)

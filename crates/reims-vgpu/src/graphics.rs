@@ -6117,10 +6117,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// A library lookup from ring 0, answered at once: a hit binds the library's new id to the
     /// library the device keeps under its key, and no bytes cross.
     fn lookup_library(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (seqno, status) = entry::run(|| {
-            self.sender(poster, message)
-                .lookup_library(message)
-        });
+        let (seqno, status) = entry::run(|| self.sender(poster, message).lookup_library(message));
         let (obj_id, size) = RgfxLibraryLookup::read_from_prefix(message)
             .map_or((0, 0), |(m, _)| (m.obj_id, m.slice_size));
         // Each guest process's library lookups: a debug line of its own target, which a run that
@@ -6142,10 +6139,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// the surface worker ([`Self::wait_for_pages_buffers`]), which waits for its block's view's
     /// address: the address is the one the buffer lies at.
     fn pages_buffer_address(&self, poster: &CompletionPoster, message: &[u8]) {
-        let answer = entry::run(|| {
-            self.sender(poster, message)
-                .pages_buffer_address(message)
-        });
+        let answer = entry::run(|| self.sender(poster, message).pages_buffer_address(message));
         if let Some(answer) = answer {
             poster.post(answer.as_bytes());
         }
@@ -6162,10 +6156,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         message: &[u8],
         taken_at: Option<MonoTime>,
     ) {
-        let answer = entry::run(|| {
-            self.sender(poster, message)
-                .managed_texture_place(message)
-        });
+        let answer = entry::run(|| self.sender(poster, message).managed_texture_place(message));
         if let Some((seqno, status)) = answer {
             poster.post(complete(seqno, status).as_bytes());
         }
@@ -6560,10 +6551,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// refused here, as the decoder refuses it, and answered where the guest waits), then made on
     /// the compile pool ([`Self::make`]), so ring 0 goes on meanwhile.
     fn start_library(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
-        let start = entry::run(|| {
-            self.sender(poster, message)
-                .prepare_library(message)
-        });
+        let start = entry::run(|| self.sender(poster, message).prepare_library(message));
         let job = match start {
             LibraryStart::Make(job) => job,
             LibraryStart::Chunk => return,

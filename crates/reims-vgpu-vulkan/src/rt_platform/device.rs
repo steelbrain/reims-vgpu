@@ -1333,7 +1333,13 @@ fn over_copy_kind_line(
 /// ([`unkept_kind_counts`]), and the rest.
 fn folded_counts(m: &rt::Metrics) -> Vec<(&'static str, u64)> {
     let why = &m.idle_frees_by_cause;
-    let why = [why.passed_over, why.quiet, why.short_of_memory, why.spilled, why.over_bound];
+    let why = [
+        why.passed_over,
+        why.quiet,
+        why.short_of_memory,
+        why.spilled,
+        why.over_bound,
+    ];
     let gone = [
         m.textures_copied_over_gone_copied_at_most_once,
         m.textures_copied_over_gone_copied_2_to_10,
@@ -1342,8 +1348,16 @@ fn folded_counts(m: &rt::Metrics) -> Vec<(&'static str, u64)> {
     let mut all = Vec::from(over_copy_counts(m));
     all.extend(unkept_kind_counts(m));
     all.extend(one_field_counts(m));
-    all.extend(COMMIT_TO_SCHEDULED_CODES.into_iter().zip(long_waits(&m.commit_to_scheduled)));
-    all.extend(EVENT_HOLDS_CODES.into_iter().zip(long_waits(&m.event_holds)));
+    all.extend(
+        COMMIT_TO_SCHEDULED_CODES
+            .into_iter()
+            .zip(long_waits(&m.commit_to_scheduled)),
+    );
+    all.extend(
+        EVENT_HOLDS_CODES
+            .into_iter()
+            .zip(long_waits(&m.event_holds)),
+    );
     all.extend(IDLE_FREES_BY_AGE_CODES.into_iter().zip(m.idle_frees_by_age));
     all.extend(IDLE_FREES_BY_CAUSE_CODES.into_iter().zip(why));
     all.extend(TEXTURES_COPIED_OVER_GONE_CODES.into_iter().zip(gone));

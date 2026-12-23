@@ -65,13 +65,11 @@ use crate::core::platform::values::{
     ColorAttachmentDesc, FullMeshRenderPipelineDesc, FullRenderPipelineDesc, LinkedFunctionsDesc,
     PrivateRenderDesc, RenderPipelineDesc, TessellationDesc, VertexDesc,
 };
-use crate::core::raise::RaiseResult;
 use crate::core::trace;
 
 use super::device::RtDevice;
 use super::pipeline::{
-    Lease, Taking, linked_functions, next_identifier,
-    specialized, writes, written_slots,
+    Lease, Taking, linked_functions, next_identifier, specialized, writes, written_slots,
 };
 use super::state::value;
 use super::unbuilt::{

@@ -3095,7 +3095,11 @@ mod tests {
                 let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB_2) else {
                     panic!("no indirect command buffer");
                 };
-                let c = icb.render_command(index.into()).unwrap().unwrap().recorded();
+                let c = icb
+                    .render_command(index.into())
+                    .unwrap()
+                    .unwrap()
+                    .recorded();
                 let standing = [
                     c.pipeline != 0,
                     bound(&c.vertex_buffers, 0) != 0,
@@ -3167,7 +3171,11 @@ mod tests {
                 let Some(ObjHandle::Icb(icb)) = dec.named(COMPUTE_ICB_2) else {
                     panic!("no indirect command buffer");
                 };
-                let c = icb.compute_command(index.into()).unwrap().unwrap().recorded();
+                let c = icb
+                    .compute_command(index.into())
+                    .unwrap()
+                    .unwrap()
+                    .recorded();
                 let standing = [
                     c.pipeline != 0,
                     bound(&c.kernel_buffers, 0) != 0,

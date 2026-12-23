@@ -444,7 +444,9 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                         Arg::U64(index),
                     ],
                 )?;
-                command(self, |m| m.vertex_buffers.insert(index, gpu_of(buffer, offset)));
+                command(self, |m| {
+                    m.vertex_buffers.insert(index, gpu_of(buffer, offset))
+                });
             }
         }
         Ok(())
@@ -540,7 +542,9 @@ impl IndirectComputeCommand<FakePlatform> for Fk<kind::IndirectComputeCommand> {
                         Arg::U64(index),
                     ],
                 )?;
-                command(self, |m| m.kernel_buffers.insert(index, gpu_of(buffer, offset)));
+                command(self, |m| {
+                    m.kernel_buffers.insert(index, gpu_of(buffer, offset))
+                });
             }
             IcbComputeCmd::SetStageInRegion { region } => {
                 self.act(Policy::Caught, sel, vec![Arg::val(&region)])?;

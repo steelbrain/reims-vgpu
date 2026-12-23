@@ -117,7 +117,6 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::Handle as _;
-use crate::core::platform::Platform;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::resource::{GpuResource, Texture};
 use crate::core::platform::texture_contents::{Contents, ContentsInfo};
@@ -135,7 +134,7 @@ use super::device::RtDevice;
 use super::diag::{Call, Made, Shape};
 use super::fault::Flights;
 use super::tiled::Tiled;
-use super::unbuilt::{RtRefusal, Unbuilt, refuse, refused_as, rt_refused, rt_refused_texture};
+use super::unbuilt::{RtRefusal, refused_as, rt_refused, rt_refused_texture};
 use super::{RtObj, RtPlatform};
 
 /// The code of a `replaceRegion:` whose bytes the platform copied first (the module's docs),
@@ -2483,8 +2482,7 @@ mod tests {
             ..DEFAULT_SWIZZLE
         };
         let every = NsRange::new(0, 4);
-        let swizzled =
-            array.new_swizzled_texture_subview_at_index(70, 3, level, every, swizzle, 0);
+        let swizzled = array.new_swizzled_texture_subview_at_index(70, 3, level, every, swizzle, 0);
         let swizzled = swizzled.expect("never a raise").expect("a swizzled view");
         assert_eq!(swizzled.usage(), 0x11);
 
@@ -2540,8 +2538,7 @@ mod tests {
             .is_none()
         );
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 2);
-        let refused =
-            alone.new_swizzled_texture_subview_at_index(70, 2, level, level, swizzle, 0);
+        let refused = alone.new_swizzled_texture_subview_at_index(70, 2, level, level, swizzle, 0);
         assert!(refused.expect("never a raise").is_none());
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 3);
     }

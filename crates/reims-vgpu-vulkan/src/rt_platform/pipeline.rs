@@ -92,8 +92,8 @@ use super::stage::{StageKey, UNFILLED_AT_MAKE, counted, stage_of};
 use super::state::value;
 use super::texture::OwnIndices;
 use super::unbuilt::{
-    RtRefusal, naming_functions, refused_error_as, rt_refused, rt_refused_error,
-    rt_refused_imageblock, stage_function, translation,
+    RtRefusal, naming_functions, refused_error_as, rt_refused, rt_refused_error, stage_function,
+    translation,
 };
 use super::{RtObj, RtPlatform};
 

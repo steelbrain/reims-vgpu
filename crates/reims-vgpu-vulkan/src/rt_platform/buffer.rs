@@ -1410,8 +1410,8 @@ fn buffer(device: &RtObj<RtDevice>, rt: rt::Buffer, options: u64) -> RtObj<RtBuf
     buffer_of(device, rt, options, None, None)
 }
 
-/// The buffer's handle, of rt's buffer `rt` answering `options`, lying over `copied` where it lies over a copy of host pages (`super::copied`), running
-/// `deallocator` as it goes where given.
+/// The buffer's handle, of rt's buffer `rt` answering `options`, lying over `copied` where it lies
+/// over a copy of host pages (`super::copied`), running `deallocator` as it goes where given.
 pub(super) fn buffer_of(
     device: &RtObj<RtDevice>,
     rt: rt::Buffer,

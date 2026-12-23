@@ -714,8 +714,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         descriptor: &P::TextureDescriptor,
         bytes_per_row: u64,
     ) -> bool {
-        !self.making_again
-            && cpu.texture_lies_in_place(descriptor, 0, bytes_per_row) == Some(false)
+        !self.making_again && cpu.texture_lies_in_place(descriptor, 0, bytes_per_row) == Some(false)
     }
 
     /// A `MANAGED_TEXTURE_PLACE`'s seqno, and its answer: [`RGFX_STATUS_OK`] where the sender's

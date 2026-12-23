@@ -98,9 +98,7 @@ use metal2vulkan::metal::PrimitiveType;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Platform;
-use crate::core::platform::icb::{
-    IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand,
-};
+use crate::core::platform::icb::{IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand};
 use crate::core::platform::made_again::take_place;
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::IcbDesc;

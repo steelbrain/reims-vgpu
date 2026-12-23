@@ -287,11 +287,7 @@ pub fn new_buffer(
 /// A new texture over `desc` (its forced resource index honoured), a view of `parent` where
 /// given: of the texture a retarget moved `parent`'s views to, where one did, followed to the
 /// last ([`TextureModel::onto`]), as the Vulkan platform makes it.
-pub fn new_texture(
-    w: &Arc<World>,
-    desc: TexDesc,
-    parent: Option<AnyHandle>,
-) -> Fk<kind::Texture> {
+pub fn new_texture(w: &Arc<World>, desc: TexDesc, parent: Option<AnyHandle>) -> Fk<kind::Texture> {
     let forced = if desc.force_resource_index {
         desc.resource_index
     } else {

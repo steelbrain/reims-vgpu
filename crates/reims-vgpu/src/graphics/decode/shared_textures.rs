@@ -37,9 +37,9 @@ use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::IntoBytes as _;
 
+use super::answers::answered;
 use super::names::Names;
 use super::view::own_swizzle;
-use super::answers::answered;
 use super::{DecodeError, Entry, GraphicsDecoder, Handled, ObjHandle, message_of, read};
 
 /// `MTLResourceStorageModePrivate`, in a texture's options.
@@ -105,7 +105,8 @@ impl<P: Platform> SharedTextures<P> {
     /// is no view over a shared storage. A name given again (the kext numbers its names afresh
     /// after a device reset) names the storage given now.
     fn name(&self, obj_id: u64, name: u64) -> bool {
-        (self.names).with(|names| Some(names.give(names.held_by(obj_id)?, name)))
+        (self.names)
+            .with(|names| Some(names.give(names.held_by(obj_id)?, name)))
             .is_some()
     }
 
@@ -121,7 +122,8 @@ impl<P: Platform> SharedTextures<P> {
     /// `obj_id` is a new view over the storage `name` names (`SHARED_TEXTURE_IMPORT`): false where
     /// the name went since [`Self::named`] found it, and the caller makes nothing.
     fn imported(&self, obj_id: u64, name: u64) -> bool {
-        (self.names).with(|names| Some(names.hold(names.named(name)?, obj_id, ())))
+        (self.names)
+            .with(|names| Some(names.hold(names.named(name)?, obj_id, ())))
             .is_some()
     }
 
@@ -376,8 +378,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             {
                 return Err(RGFX_STATUS_INVALID_ARGUMENT.into());
             }
-            let (storage, desc) = self.shared.shared_textures.named(m.name).ok_or(RGFX_STATUS_NOT_FOUND)?;
-            let view = view_over::<P>(&storage, &desc, m.resource_id)?.ok_or(RGFX_STATUS_NOT_FOUND)?;
+            let (storage, desc) = self
+                .shared
+                .shared_textures
+                .named(m.name)
+                .ok_or(RGFX_STATUS_NOT_FOUND)?;
+            let view =
+                view_over::<P>(&storage, &desc, m.resource_id)?.ok_or(RGFX_STATUS_NOT_FOUND)?;
             if !self.shared.shared_textures.imported(m.obj_id, m.name) {
                 return Err(RGFX_STATUS_NOT_FOUND.into());
             }
