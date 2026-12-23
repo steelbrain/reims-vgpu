@@ -65,6 +65,13 @@ pub fn emulated(vm: &Vm, host: Host) -> bool {
     vm.config.profile.accel(host) == "tcg"
 }
 
+/// What a start says once the VM is finished, as macOS is about to ask whether it may update
+/// itself: a VM restored from an IPSW can't be brought to a newer macOS in place
+/// (docs/known-issues.md, "Don't update macOS inside an Apple silicon VM").
+pub const NO_UPDATES: &str = "turn off automatic updates in this macOS (System Settings, General, \
+                              Software Update): an update made inside an Apple silicon VM can \
+                              leave it unable to start. For a newer macOS, make a new VM";
+
 /// What hears the finish's outcome before QEMU starts, with the start's `progress`: its error
 /// ends the start there.
 pub type Go<'a> = dyn FnMut(&Finish, &mut dyn FnMut(&str)) -> Result<()> + 'a;
@@ -85,7 +92,10 @@ pub fn finish(vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<()
         Err(e) => return Err(e.context(format!("finish {}'s first boot", vm.name()))),
     };
     match &done {
-        Finish::Ready => progress(FINISHED),
+        Finish::Ready => {
+            progress(FINISHED);
+            progress(NO_UPDATES);
+        }
         Finish::FirstBootLeft => {}
         Finish::BootAgain(why) => progress(why),
     }

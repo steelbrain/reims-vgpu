@@ -3711,7 +3711,15 @@ fn watch_first_boot(vm: Vm, host: Host, tx: Sender<Msg>) {
             say(Level::Info, format!("{name}: {s}"))
         });
         match waited {
-            Ok(Some(started)) => say(Level::Ok, started_line(&name, started.pid, &started.window)),
+            // The status line shows one line, so the finish's word on updates stands with the last.
+            Ok(Some(started)) => say(
+                Level::Ok,
+                format!(
+                    "{}; {}",
+                    started_line(&name, started.pid, &started.window),
+                    crate::first_boot::NO_UPDATES
+                ),
+            ),
             Ok(None) => {}
             Err(e) => say(Level::Error, format!("{name}: {e:#}")),
         }
