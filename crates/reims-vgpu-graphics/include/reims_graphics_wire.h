@@ -6373,7 +6373,7 @@ typedef struct {
 // `MANAGED_BUFFER_CREATE`: a `Managed` buffer of `length` bytes at the guest-picked
 // `gpu_address`, its CPU copy the first `length` bytes of the `Shared` buffer
 // `cpu_buffer_obj_id`, which lies over the guest's memory: over a block of the sender's
-// (`BUFFER_OVER_HOST_MEMORY`), placed in a heap over one or over a pages block's guest RAM
+// (`BUFFER_OVER_HOST_MEMORY`), placed in a heap over one or over a block of the Shared pool
 // (`BUFFER_AT_OFFSET`), or over a pages block's view (`BUFFER_OVER_PAGES`). The host's GPU copy,
 // where it keeps one, starts as the CPU copy's bytes; `BUFFER_DID_MODIFY_RANGE` and a
 // synchronize copy between the two as for a [`RgfxBufferOverHostMemory`] of a `Managed` buffer.
