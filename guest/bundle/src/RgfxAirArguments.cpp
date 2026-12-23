@@ -2679,8 +2679,6 @@ private:
 	// An instruction's value from its operands' (not a phi's).
 	Val eval(const Code::Body &body, const Code::Inst &in) const
 	{
-		std::vector<Val> ops;
-		ops.reserve(in.ops.size());
 		auto operand = [&](size_t i) { return get(body, in.ops[i]); };
 		switch (in.op) {
 		case Code::Op::BinOp:
