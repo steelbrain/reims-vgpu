@@ -3337,7 +3337,9 @@ pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamR
 /// the VM's RAM needs where QEMU ended for want of host memory, `how` ([`memory_note`]), the
 /// host port where QEMU could not forward one of the VM's ([`forward_note`]), and, where QEMU
 /// could not lock the VM's disk and the start found a copy an earlier start's compaction left
-/// (`left_copy`, [`crate::compact::at_start`]), that compaction's qemu-img as what may hold it.
+/// (`left_copy`, [`crate::compact::at_start`]), that compaction's qemu-img as what may hold it;
+/// and the update that brings a QEMU that runs, where a library it loads is gone
+/// ([`library_gone`]), but for a suspended VM, which comes back on the QEMU it ran on.
 fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) -> String {
     let mut said = format!("QEMU exited:\n{log}");
     if let Some(how) = how {
@@ -3364,7 +3366,24 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
             vm.name()
         ));
     }
+    if library_gone(log) && !crate::suspend::saved(vm) {
+        said.push_str(
+            "\nA library that reims-vgpu's QEMU loads is gone, as after an update of this system. \
+             Run reims-ctl update to get a QEMU that runs here",
+        );
+    }
     said
+}
+
+/// Whether `log`, the tail of QEMU's log, says that a library QEMU loads isn't there: the last
+/// words of Linux's dynamic loader and of macOS's.
+fn library_gone(log: &str) -> bool {
+    [
+        "error while loading shared libraries:",
+        "Library not loaded:",
+    ]
+    .iter()
+    .any(|s| log.contains(s))
 }
 
 /// Whether `log`, the tail of QEMU's log, says QEMU could not take its lock on `disk`: QEMU ends
@@ -4517,6 +4536,23 @@ mod tests {
             );
         }
         drop((tcp, udp));
+    }
+
+    /// A start whose QEMU found a library gone, on Linux and on macOS, says what to run; that of a
+    /// suspended VM, whose QEMU no update replaces, does not.
+    #[test]
+    fn a_start_on_a_qemu_whose_library_is_gone_says_to_update() {
+        let env = crate::testenv::Env::new("library-gone");
+        let vm = &two_on_one_disk(&env)[0];
+        let linux = "----\nqemu-system-x86_64: error while loading shared libraries: \
+                     libfdt.so.1: cannot open shared object file: No such file or directory";
+        let mac = "----\ndyld[411]: Library not loaded: /opt/homebrew/opt/dtc/lib/libfdt.1.dylib";
+        for log in [linux, mac] {
+            let said = exited_message(vm, log, None, false);
+            assert!(said.contains("Run reims-ctl update"), "{said}");
+        }
+        crate::suspend::suspended_on(&vm.dir, &[]);
+        assert!(!exited_message(vm, linux, None, false).contains("reims-ctl update"));
     }
 
     /// A start QEMU ended because it could not lock the VM's disk, where the start found the

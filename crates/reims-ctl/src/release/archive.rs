@@ -349,29 +349,37 @@ fn room(host: &Host, root: &Path, need: u64) -> Result<()> {
 /// version, and gives what the one that fails says.
 pub fn runs(new: &Path, version: &str) -> Result<()> {
     let exe = std::env::consts::EXE_SUFFIX;
-    let mut programs = vec![new.join("bin").join(format!("reims-ctl{exe}"))];
-    for e in std::fs::read_dir(new.join("qemu").join("bin"))?.flatten() {
-        if e.file_name().to_string_lossy().starts_with("qemu-system-") {
-            programs.push(e.path());
-        }
+    let said = says_version(&new.join("bin").join(format!("reims-ctl{exe}")))?;
+    if !said.starts_with(&format!("reims-ctl {version} ")) {
+        bail!("reims-ctl{exe} says it is {}", said.trim());
     }
-    for (i, p) in programs.iter().enumerate() {
-        let name = p.file_name().unwrap_or_default().to_string_lossy();
-        let out = Command::new(p)
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .with_context(|| format!("run {name}"))?;
-        let said = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() {
-            let why = String::from_utf8_lossy(&out.stderr);
-            bail!("{name}: {}: {}", out.status, why.trim());
-        }
-        if i == 0 && !said.starts_with(&format!("reims-ctl {version} ")) {
-            bail!("{name} says it is {}", said.trim());
+    qemus_run(&new.join("qemu"))
+}
+
+/// Runs each QEMU of the build in `qemu`, to print its version, and gives what the one that fails
+/// says, as where an update of the system took a library it loads.
+pub fn qemus_run(qemu: &Path) -> Result<()> {
+    for e in std::fs::read_dir(qemu.join("bin"))?.flatten() {
+        if e.file_name().to_string_lossy().starts_with("qemu-system-") {
+            says_version(&e.path())?;
         }
     }
     Ok(())
+}
+
+/// What the program at `p` prints of its version; an error with what it says where it fails.
+fn says_version(p: &Path) -> Result<String> {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let out = Command::new(p)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| format!("run {name}"))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        bail!("{name}: {}: {}", out.status, why.trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Puts the release of `version`, unpacked at `new`, into `root`: its QEMU beside the installed

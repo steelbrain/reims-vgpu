@@ -269,8 +269,9 @@ pub(crate) fn run_on_console(cmd: &mut Command) -> std::io::Result<std::process:
 
 /// The install's commit, as recorded, where an update would build it again and change nothing:
 /// the checkout's HEAD is the commit the install was built from, its QEMU build is that commit's
-/// (an install with --skip-qemu keeps an older one, named for the commit it was built at), and
-/// the remote branch the checkout's branch tracks is at HEAD now. The remote's branch is read
+/// (an install with --skip-qemu keeps an older one, named for the commit it was built at) and
+/// still runs, which one does not once an update of the system took a library it loads, and the
+/// remote branch the checkout's branch tracks is at HEAD now. The remote's branch is read
 /// with `git ls-remote`, which moves no ref, so the script's pull sees the remote-tracking ref as
 /// it was. None wherever one of those does not hold or cannot be read: a detached HEAD, a branch
 /// that tracks none, a remote that does not answer. The script then runs as before.
@@ -309,7 +310,14 @@ fn current(i: &Install) -> Option<String> {
             .find_map(|l| l.split_once('\t').filter(|(_, r)| *r == merge))
             .map(|(sha, _)| sha.to_string())?
     };
-    (latest == head).then(|| i.commit.clone())
+    if latest != head {
+        return None;
+    }
+    if let Err(why) = archive::qemus_run(&i.qemu) {
+        println!("The installed QEMU doesn't run any more: {why:#}\nBuilding it again.\n");
+        return None;
+    }
+    Some(i.commit.clone())
 }
 
 /// Checks out `c`'s branch in `repo`, fetched from the remote the current branch tracks (origin
@@ -875,8 +883,8 @@ mod tests {
 
     /// An update builds nothing only where the checkout's HEAD, the remote branch it tracks, the
     /// install's commit and its QEMU build's commit are one: a commit on the remote, a checkout
-    /// moved past the install, a QEMU kept from another commit (--skip-qemu) and a detached HEAD
-    /// each build.
+    /// moved past the install, a QEMU kept from another commit (--skip-qemu), one that no longer
+    /// runs and a detached HEAD each build.
     #[test]
     fn an_update_builds_nothing_where_the_install_is_the_remotes_latest_commit() {
         let d = std::env::temp_dir().join(format!("reims-ctl-current-{}", std::process::id()));
@@ -905,7 +913,7 @@ mod tests {
         // As install-ctl.sh names a QEMU build: its time, then the commit it was built at.
         let qemu_at = |c: &str| {
             let q = d.join(format!("qemu/20261116-010203-{c}"));
-            std::fs::create_dir_all(&q).unwrap();
+            std::fs::create_dir_all(q.join("bin")).unwrap();
             q
         };
         let install = |commit: &str, qemu: PathBuf| Install {
@@ -943,6 +951,16 @@ mod tests {
             current(&install(&second, qemu_at(&second))),
             Some(second.clone())
         );
+        // A library its QEMU loads went with an update of the system.
+        #[cfg(unix)]
+        {
+            let qemu = qemu_at(&second).join("bin/qemu-system-x86_64");
+            crate::testenv::program(&qemu, "#!/bin/sh\necho 'QEMU emulator version 11.0'\n");
+            assert!(current(&install(&second, qemu_at(&second))).is_some());
+            crate::testenv::program(&qemu, "#!/bin/sh\necho 'no libfdt.so.1' >&2\nexit 127\n");
+            assert_eq!(current(&install(&second, qemu_at(&second))), None);
+            std::fs::remove_file(&qemu).unwrap();
+        }
         // No record of a commit, and a detached HEAD, which follows no remote branch.
         assert_eq!(current(&install("", qemu_at(&second))), None);
         run(&clone, &["switch", "-q", "--detach"]);
