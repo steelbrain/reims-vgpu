@@ -55,7 +55,7 @@ const PER_VERTEX: u64 = 1;
 /// The ids: the canvas, the pipeline, then the `Managed` buffers over the chunks and the meshes'
 /// buffers, a species' attributes and then its indices.
 const CANVAS_ID: u64 = 3;
-const DEPTH_ID: u64 = 4;
+const DEPTH_ID: u64 = 5;
 const FISH_PIPELINE_ID: u64 = 0x19;
 const MANAGED_CHUNK_ID: u64 = 0x1000;
 const MANAGED_MESH_ID: u64 = 0x2000;
@@ -506,7 +506,7 @@ fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
 
 /// Every frame binds each fish's uniforms 256 bytes after the fish's before it, in a new chunk
 /// every 256, and draws it with an index buffer that changes with the species alone; it names
-/// every written byte of its chunks once.
+/// every written byte of its chunks once. Each object it names has an id of its own.
 #[test]
 fn a_frame_binds_and_draws_each_fish() {
     let ops = frame_ops(shape(700));
@@ -542,6 +542,17 @@ fn a_frame_binds_and_draws_each_fish() {
     draws.dedup();
     assert_eq!(draws.len() as u64, SPECIES);
     assert_eq!(written, 700 * ALIGN);
+    let chunks = shape(30_000).chunks();
+    let mut ids = vec![QUEUE_ID, CANVAS_ID, DEPTH_ID, CONSTANTS_ID, SAMPLER_ID];
+    ids.push(FISH_PIPELINE_ID);
+    ids.extend((0..SPECIES).map(|n| TEXTURE_ID + n));
+    ids.extend((0..shape(30_000).slabs()).map(|n| HEAP_ID + n));
+    ids.extend((0..chunks).flat_map(|n| [CHUNK_ID + n, MANAGED_CHUNK_ID + n]));
+    ids.extend((0..SPECIES * MESH_BUFFERS).map(|n| MANAGED_MESH_ID + n));
+    let named = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), named, "an id names two objects");
 }
 
 /// A frame of `draws` fish.
