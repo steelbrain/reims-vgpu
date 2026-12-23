@@ -30,7 +30,7 @@ use crate::core::raise::{Raise, RaiseResult};
 use super::RtObj;
 use super::device::RtDevice;
 use super::texture::refused_metal;
-use super::unbuilt::{RtRefusal, refused_as, rt_refused_create};
+use super::unbuilt::{RtRefusal, refused_as, rt_refused};
 
 /// `newSamplerStateWithDescriptor:`.
 const SAMPLER: &str = "newSamplerStateWithDescriptor:";
@@ -177,13 +177,12 @@ pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option
         0 => match own_index(device) {
             Ok(Some(index)) => (index, Some(index)),
             Ok(None) => {
-                crate::core::platform::device::note_relayed_gap();
                 let why = "no sampler index of the platform's own is left";
                 refused_as(SAMPLER, RtRefusal::Limit, &why);
                 return None;
             }
             Err(error) => {
-                rt_refused_create(SAMPLER, &error);
+                rt_refused(SAMPLER, &error);
                 return None;
             }
         },
@@ -206,7 +205,7 @@ pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option
             if let Some(index) = own {
                 device.sampler_indices().give_back(index);
             }
-            rt_refused_create(SAMPLER, &error);
+            rt_refused(SAMPLER, &error);
             None
         }
     }

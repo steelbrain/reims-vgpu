@@ -1149,7 +1149,7 @@ fn finish(world: &World, state: ObjId, class: &'static str) -> Result<(), String
     let step = world.script.next_for(state, class, FINISH);
     step.getter(FINISH);
     match step {
-        Step::Error(error) | Step::Gap(error) => Err(error.description),
+        Step::Error(error) => Err(error.description),
         _ => Ok(()),
     }
 }

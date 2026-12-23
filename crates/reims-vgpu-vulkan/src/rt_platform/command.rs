@@ -206,9 +206,7 @@ use super::diag::{Use, Uses};
 use super::render::RtRenderEncoder;
 use super::texture::{RtTexture, refused_metal};
 use super::tiled::Takes;
-use super::unbuilt::{
-    RtRefusal, Unbuilt, nil_cause, refuse, refused_as, rt_raise, rt_refused, rt_refused_create,
-};
+use super::unbuilt::{RtRefusal, Unbuilt, nil_cause, refuse, refused_as, rt_raise, rt_refused};
 use super::{RtObj, RtPlatform};
 
 /// `MTLCommandBufferErrorDomain`, the domain of a failed command buffer's error.
@@ -1056,7 +1054,7 @@ impl RtCommandBuffer {
             }
             Err(error) => {
                 self.kept.refused(&error);
-                rt_refused_create(sel, &error);
+                rt_refused(sel, &error);
                 None
             }
         }
@@ -1463,7 +1461,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     }
                     Err(error) => {
                         self.kept.refused(&error);
-                        rt_refused_create("blitCommandEncoder", &error);
+                        rt_refused("blitCommandEncoder", &error);
                         None
                     }
                 })
@@ -1835,7 +1833,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         self.kept.refused(&error);
                         let what = render_pass_descriptor.detail(&pass);
                         super::unbuilt::refusal_detail(sel, &error, Some(&what));
-                        rt_refused_create(sel, &error);
+                        rt_refused(sel, &error);
                         None
                     }
                 })

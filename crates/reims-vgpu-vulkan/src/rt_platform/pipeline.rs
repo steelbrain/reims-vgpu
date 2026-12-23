@@ -93,7 +93,7 @@ use super::stage::{StageKey, UNFILLED_AT_MAKE, counted, stage_of};
 use super::state::value;
 use super::texture::OwnIndices;
 use super::unbuilt::{
-    RtRefusal, naming_functions, refused_error_as, rt_refused_create, rt_refused_error,
+    RtRefusal, naming_functions, refused_error_as, rt_refused, rt_refused_error,
     rt_refused_imageblock, stage_function, translation,
 };
 use super::{RtObj, RtPlatform};
@@ -592,7 +592,7 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
                         .ok()
                         .map(|count| RtObj::new(RtFunctionTable::new(table, count)))),
                     Err(error) => {
-                        rt_refused_create(SEL, &error);
+                        rt_refused(SEL, &error);
                         Ok(None)
                     }
                 }

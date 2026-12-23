@@ -232,20 +232,11 @@ fn refused_piece(piece: Unbuilt, sel: &'static str, what: Option<&dyn std::fmt::
     }
 }
 
-/// Refuses the creator `sel` for the unbuilt `piece` ([`refuse`]), which answers nil or an
-/// `NSError` where Metal makes the object: noted for core on the creator's thread as a gap of the
-/// platform's own (`core::platform::device::note_relayed_gap`), so core faults the work that names
-/// the nil object where Metal would end the process at it.
-pub fn refuse_create(piece: Unbuilt, sel: &'static str) {
-    crate::core::platform::device::note_relayed_gap();
-    refuse(piece, sel);
-}
-
-/// Refuses the creator `sel` for the unbuilt `piece` ([`refuse_create`]) where it has an `error:`
+/// Refuses the creator `sel` for the unbuilt `piece` ([`refuse`]) where it has an `error:`
 /// out-parameter: the `NSError` it answers, in [`RT_DOMAIN`], code 0, naming the piece and its
 /// code.
 pub fn refused_error(piece: Unbuilt, sel: &'static str) -> NsErrorText {
-    refuse_create(piece, sel);
+    refuse(piece, sel);
     NsErrorText {
         domain: RT_DOMAIN.to_owned(),
         code: 0,
@@ -747,33 +738,19 @@ pub(super) fn named_keys() -> Vec<super::diag::KeyFunction> {
     })
 }
 
-/// Counts a creator's refusal of the kind `kind` again, with no line: a call answered from a
-/// refusal the process met before (the device's, which is made once), noted for core as a gap
-/// of the platform's own as [`refuse_create`] does.
-pub fn refused_again(kind: RtRefusal) {
-    crate::core::platform::device::note_relayed_gap();
-    count_refusal(kind);
-}
-
 /// Counts a refusal of the kind `kind` under its code, and under the code of the make that runs on
-/// the thread where one names one (`crate::answer::refusing_as`).
-fn count_refusal(kind: RtRefusal) {
+/// the thread where one names one (`crate::answer::refusing_as`), with no line: alone, for a call
+/// answered from a refusal the process met before (the device's, which is made once).
+pub fn count_refusal(kind: RtRefusal) {
     crate::answer::count_kind(kind.code());
     if let Some(code) = crate::answer::refusing() {
         crate::answer::count_kind(code);
     }
 }
 
-/// [`rt_refused`] of a creator, which answers nil where Metal makes the object: noted for core as
-/// a gap of the platform's own, as [`refuse_create`] does.
-pub fn rt_refused_create(sel: &'static str, error: &rt::Error) -> RtRefusal {
-    crate::core::platform::device::note_relayed_gap();
-    rt_refused(sel, error)
-}
-
-/// [`rt_refused_create`], answering what the nil was for ([`nil_cause`]).
+/// [`rt_refused`], answering what the nil was for ([`nil_cause`]).
 pub fn rt_refused_nil(sel: &'static str, error: &rt::Error) -> NilCause {
-    rt_refused_create(sel, error);
+    rt_refused(sel, error);
     nil_cause(error)
 }
 
@@ -921,21 +898,20 @@ pub fn translation(error: metal2vulkan::error::Error) -> rt::Error {
     }
 }
 
-/// [`rt_refused_create`] of a creator with an `error:` out-parameter: the `NSError` it answers, in
+/// [`rt_refused`] of a creator with an `error:` out-parameter: the `NSError` it answers, in
 /// [`RT_DOMAIN`], code 0, naming rt's error as [`said`] gives it and its kind's code.
 pub fn rt_refused_error(sel: &'static str, error: &rt::Error) -> NsErrorText {
-    let kind = rt_refused_create(sel, error);
+    let kind = rt_refused(sel, error);
     rt_error(kind, &said(error))
 }
 
-/// [`refused_as`] of a creator with an `error:` out-parameter, noted for core as a gap of the
-/// platform's own as [`refuse_create`] does: the `NSError` it answers, as [`rt_refused_error`]'s.
+/// [`refused_as`] of a creator with an `error:` out-parameter: the `NSError` it answers, as
+/// [`rt_refused_error`]'s.
 pub fn refused_error_as(
     sel: &'static str,
     kind: RtRefusal,
     why: &dyn std::fmt::Display,
 ) -> NsErrorText {
-    crate::core::platform::device::note_relayed_gap();
     refused_as(sel, kind, why);
     rt_error(kind, why)
 }
@@ -947,13 +923,6 @@ fn rt_error(kind: RtRefusal, why: &dyn std::fmt::Display) -> NsErrorText {
         code: 0,
         description: format!("metal2vulkan-runtime refused it: {why} ({})", kind.code()),
     }
-}
-
-/// [`rt_refused_texture`] of a creator, which answers nil where Metal makes the texture: noted
-/// for core as a gap of the platform's own, as [`refuse_create`] does.
-pub fn rt_refused_texture_create(sel: &'static str, error: &rt::Error) -> RtRefusal {
-    crate::core::platform::device::note_relayed_gap();
-    rt_refused_texture(sel, error)
 }
 
 /// The code of a texture refused for its pixel format `raw`, `rt-refused-texture-format-<raw>`,
@@ -986,7 +955,6 @@ pub(super) fn say(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::platform::device::relaying_gaps;
 
     /// The count of `code` in the process's degradation counts.
     fn counted(code: &str) -> u64 {
@@ -1055,8 +1023,7 @@ mod tests {
         assert_eq!(codes.len(), Unbuilt::ALL.len() + RtRefusal::ALL.len());
     }
 
-    /// A refusal is counted under its piece's code in the degradation counts, every time; a
-    /// creator's refusal is noted for core as a gap of the platform's.
+    /// A refusal is counted under its piece's code in the degradation counts, every time.
     #[test]
     fn a_refusal_is_counted_under_its_piece_s_code() {
         let code = Unbuilt::RateMap.code();
@@ -1064,28 +1031,21 @@ mod tests {
         refuse(Unbuilt::RateMap, "test");
         refuse(Unbuilt::RateMap, "test");
         assert!(counted(code) >= before + 2, "{code}");
-        let ((), relayed) = relaying_gaps(|| refuse_create(Unbuilt::RateMap, "test"));
-        assert!(relayed);
-        let ((), relayed) = relaying_gaps(|| refuse(Unbuilt::RateMap, "test"));
-        assert!(!relayed);
     }
 
     /// rt's refusal is counted under its kind's code, and under the code of a make running on the
-    /// thread that names one; a creator's is noted for core as a gap.
+    /// thread that names one.
     #[test]
     fn rt_s_refusal_is_counted_under_its_kind() {
         let error = rt::Error::Quiesced;
         let code = RtRefusal::Quiesced.code();
         let before = counted(code);
         assert_eq!(rt_refused("test", &error), RtRefusal::Quiesced);
-        let (kind, relayed) = relaying_gaps(|| rt_refused_create("test", &error));
-        assert_eq!(kind, RtRefusal::Quiesced);
-        assert!(relayed);
-        assert!(counted(code) >= before + 2, "{code}");
+        assert!(counted(code) > before, "{code}");
         let making = "test-refused-making";
         let (made, ours) = (counted(code), counted(making));
         crate::answer::refusing_as(making, || rt_refused("test", &error));
-        crate::answer::refusing_as(making, || refused_again(RtRefusal::Quiesced));
+        crate::answer::refusing_as(making, || count_refusal(RtRefusal::Quiesced));
         assert_eq!(counted(making), ours + 2);
         assert!(counted(code) >= made + 2, "{code}");
     }
@@ -1146,10 +1106,7 @@ mod tests {
         let code = "rt-refused-texture-format-240";
         let (before, gaps) = (counted(code), counted(RtRefusal::Gap.code()));
         assert_eq!(rt_refused_texture("test", &gap), RtRefusal::Gap);
-        let (kind, relayed) = relaying_gaps(|| rt_refused_texture_create("test", &gap));
-        assert_eq!(kind, RtRefusal::Gap);
-        assert!(relayed);
-        assert!(counted(code) >= before + 2, "{code}");
+        assert!(counted(code) > before, "{code}");
         assert_eq!(format_code(240), (code, false));
         assert_eq!(format_code(241).0, "rt-refused-texture-format-241");
         assert_eq!(counted(RtRefusal::Gap.code()), gaps);
@@ -1200,15 +1157,11 @@ mod tests {
             rt_refused_texture(sel, &place(0, 0xc_0000)),
             RtRefusal::Ours
         );
-        let (kind, relayed) =
-            relaying_gaps(|| rt_refused_texture_create(sel, &place(0x14_0000, 0xc_0000)));
-        assert_eq!(kind, RtRefusal::Ours);
-        assert!(relayed);
         let making = "test-refused-heap-place";
         let ours = counted(making);
         crate::answer::refusing_as(making, || rt_refused_texture(sel, &place(0x10000, 0x1000)));
         assert_eq!(counted(making), ours + 1);
-        assert_eq!(counted(HEAP_TEXTURE_PLACE), before + 3);
+        assert_eq!(counted(HEAP_TEXTURE_PLACE), before + 2);
         assert_eq!(counted(metal), metals);
         // Metal's own refusals: off the alignment, past the heap's end.
         assert_eq!(
@@ -1219,7 +1172,7 @@ mod tests {
             rt_refused_texture(sel, &place(0x18_0000, 0xc_0000)),
             RtRefusal::Refused
         );
-        assert_eq!(counted(HEAP_TEXTURE_PLACE), before + 3);
+        assert_eq!(counted(HEAP_TEXTURE_PLACE), before + 2);
         assert!(counted(metal) >= metals + 2, "{metal}");
         // rt declares its own basis for each; the platform's kind tells Metal's own rule apart.
         let placed = rt::Refusal::HeapTexturePlace {
@@ -1293,12 +1246,10 @@ mod tests {
     }
 
     /// A creator with an `error:` out-parameter answers an `NSError` naming the piece and its
-    /// code, counted and noted as a gap.
+    /// code, counted.
     #[test]
     fn a_refused_creator_answers_an_nserror() {
-        let (error, relayed) =
-            relaying_gaps(|| refused_error(Unbuilt::DynamicLibrary, "newDynamicLibrary:error:"));
-        assert!(relayed);
+        let error = refused_error(Unbuilt::DynamicLibrary, "newDynamicLibrary:error:");
         assert_eq!(
             (error.domain.as_str(), error.code),
             ("metal2vulkan-runtime", 0)
@@ -1307,24 +1258,20 @@ mod tests {
             error.description,
             "a dynamic library is not built on metal2vulkan-runtime (rt-unbuilt-dynamic-library)"
         );
-        let (error, relayed) = relaying_gaps(|| rt_refused_error("test", &rt::Error::Quiesced));
-        assert!(relayed);
+        let error = rt_refused_error("test", &rt::Error::Quiesced);
         assert_eq!(error.domain, RT_DOMAIN);
         assert!(
             error.description.ends_with("(rt-refused-quiesced)"),
             "{error}"
         );
-        let (error, relayed) =
-            relaying_gaps(|| refused_error_as("test", RtRefusal::Limit, &"full"));
-        assert!(relayed);
+        let error = refused_error_as("test", RtRefusal::Limit, &"full");
         assert_eq!(
             error.description,
             "metal2vulkan-runtime refused it: full (rt-refused-limit)"
         );
         let code = RtRefusal::NoDevice.code();
         let before = counted(code);
-        let ((), relayed) = relaying_gaps(|| refused_again(RtRefusal::NoDevice));
-        assert!(relayed);
+        count_refusal(RtRefusal::NoDevice);
         assert!(counted(code) > before, "{code}");
     }
 

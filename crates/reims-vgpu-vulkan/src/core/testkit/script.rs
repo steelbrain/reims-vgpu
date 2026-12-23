@@ -72,10 +72,6 @@ pub enum Step {
     /// Metal returned nil with this `NSError` (`newLibraryWithData:error:` and friends); a
     /// method without an error out-parameter treats it as `Nil`.
     Error(NsErrorText),
-    /// A creator the platform refuses for a gap of its own, where Metal makes the object: noted
-    /// as a relayed gap ([`crate::core::platform::device::note_relayed_gap`]), then as `Error`, nil
-    /// with this `NSError` where the creator has an error out-parameter, else `Nil`.
-    Gap(NsErrorText),
     /// Metal raised `name` with `reason` at the send (6.3).
     Raise {
         /// The exception's name (`NSInvalidArgumentException`, …).
@@ -160,7 +156,6 @@ impl std::fmt::Debug for Step {
             Step::OutOfMemory => f.write_str("OutOfMemory"),
             Step::Value(_) => f.write_str("Value(..)"),
             Step::Error(e) => f.debug_tuple("Error").field(e).finish(),
-            Step::Gap(e) => f.debug_tuple("Gap").field(e).finish(),
             Step::Raise { name, reason } => f
                 .debug_struct("Raise")
                 .field("name", name)
@@ -223,7 +218,7 @@ impl Step {
     pub fn is_nil(&self) -> bool {
         matches!(
             self,
-            Step::Nil | Step::OutOfMemory | Step::Error(_) | Step::Gap(_)
+            Step::Nil | Step::OutOfMemory | Step::Error(_)
         )
     }
 
@@ -303,9 +298,6 @@ impl Step {
         make: impl FnOnce() -> Option<T>,
     ) -> RaiseResult<Option<T>> {
         self.throws(policy, sel)?;
-        if let Step::Gap(_) = self {
-            crate::core::platform::device::note_relayed_gap();
-        }
         if self.is_nil() {
             return Ok(None);
         }
@@ -323,10 +315,6 @@ impl Step {
         self.throws(policy, sel)?;
         match self {
             Step::Error(e) => Ok(Err(e.clone())),
-            Step::Gap(e) => {
-                crate::core::platform::device::note_relayed_gap();
-                Ok(Err(e.clone()))
-            }
             Step::Nil | Step::OutOfMemory => Ok(Ok(None)),
             _ => Ok(Ok(make())),
         }

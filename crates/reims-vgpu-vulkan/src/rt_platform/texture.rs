@@ -95,7 +95,7 @@
 //! runtime answers them.
 //!
 //! **Refusals.** A texture rt refuses is nil, counted under rt's kind
-//! ([`super::unbuilt::rt_refused_texture_create`]), a texture of a format rt makes none of under
+//! ([`super::unbuilt::rt_refused_texture`]), a texture of a format rt makes none of under
 //! the format's own code; a value rt's descriptor has no value of is Metal's refusal
 //! (`rt-refused-metal`), where Metal aborts. A `replaceRegion:` rt refuses changes nothing, counted
 //! likewise.
@@ -135,7 +135,7 @@ use super::diag::{Call, Made, Shape};
 use super::fault::Flights;
 use super::tiled::Tiled;
 use super::unbuilt::{
-    RtRefusal, Unbuilt, refuse_create, refused_as, rt_refused, rt_refused_texture_create,
+    RtRefusal, Unbuilt, refuse, refused_as, rt_refused, rt_refused_texture,
 };
 use super::{RtObj, RtPlatform};
 
@@ -1311,13 +1311,12 @@ impl RtObj<RtDevice> {
         match self.indices().take(self.rt()) {
             Ok(Some(index)) => Some((Some(index), Some(index))),
             Ok(None) => {
-                crate::core::platform::device::note_relayed_gap();
                 let why = "no texture index of the platform's own is left";
                 refused_as(sel, RtRefusal::Limit, &why);
                 None
             }
             Err(error) => {
-                rt_refused_texture_create(sel, &error);
+                rt_refused_texture(sel, &error);
                 None
             }
         }
@@ -1341,7 +1340,7 @@ impl RtObj<RtDevice> {
                 if let Some(index) = own {
                     self.indices().give_back(index);
                 }
-                rt_refused_texture_create(sel, &error);
+                rt_refused_texture(sel, &error);
                 None
             }
         }
@@ -1391,10 +1390,9 @@ fn rt_region(r: MtlRegion) -> Option<rt::Region> {
     })
 }
 
-/// A creator's refusal of a value rt has none of, as Metal's validation refuses it: noted as a gap
-/// of the platform's own and counted (`rt-refused-metal`). Nil.
+/// A creator's refusal of a value rt has none of, as Metal's validation refuses it, counted
+/// (`rt-refused-metal`). Nil.
 pub(super) fn refused_metal<T>(sel: &'static str, why: &dyn std::fmt::Display) -> Option<T> {
-    crate::core::platform::device::note_relayed_gap();
     refused_as(sel, RtRefusal::Refused, why);
     None
 }
@@ -1764,7 +1762,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         let recorded_call = crate::recorder::rec_call!("newSharedTextureHandle", self);
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::SharedTextureHandle>> {
-                refuse_create(Unbuilt::SharedTexture, "newSharedTextureHandle");
+                refuse(Unbuilt::SharedTexture, "newSharedTextureHandle");
                 Ok(None)
             },
         );

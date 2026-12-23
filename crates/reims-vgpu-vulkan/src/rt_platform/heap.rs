@@ -97,7 +97,7 @@ use super::buffer::{self, BIT_20, FIELDS, Naming, READ_ONLY, RtBuffer, known_at,
 use super::device::RtDevice;
 use super::diag::{self, Call, Made};
 use super::texture::{self, RtTexture, refused_metal};
-use super::unbuilt::{Unbuilt, refuse_create, rt_refused_create, rt_refused_nil};
+use super::unbuilt::{Unbuilt, refuse, rt_refused, rt_refused_nil};
 use super::{RtObj, RtPlatform, TextureFields};
 
 /// Metal's heap page: a heap's size is its descriptor's rounded up to it.
@@ -264,7 +264,7 @@ pub fn of_desc(
     let (class, size, placement, options, read_only) = match shape(desc, held) {
         Ok(Some(shape)) => shape,
         Ok(None) => {
-            refuse_create(Unbuilt::Heap, SEL);
+            refuse(Unbuilt::Heap, SEL);
             return Err(NilCause::Other);
         }
         Err(why) => return refused_metal(SEL, &why).ok_or(NilCause::Other),
@@ -479,7 +479,7 @@ impl RtObj<RtHeap> {
                     ))
                 }
                 Err(error) => {
-                    rt_refused_create(SEL, &error);
+                    rt_refused(SEL, &error);
                     None
                 }
             }
@@ -545,7 +545,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
             let made = match (self.device.rt()).new_heap_buffer(self.range(), offset, length) {
                 Ok(made) => made,
                 Err(error) => {
-                    rt_refused_create(SEL, &error);
+                    rt_refused(SEL, &error);
                     return Ok(None);
                 }
             };

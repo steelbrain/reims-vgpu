@@ -306,7 +306,7 @@ use super::device::RtDevice;
 use super::diag::{Call, ImportPath, InBuffer, Made, Shape};
 use super::texture::{self, RtTexture, refused_metal};
 use super::tiled::{self, Tiled};
-use super::unbuilt::{Unbuilt, refuse_create, rt_refused, rt_refused_create, rt_refused_nil};
+use super::unbuilt::{Unbuilt, refuse, rt_refused, rt_refused_nil};
 use super::{RtObj, RtPlatform, TextureFields};
 
 /// The log target of the buffers' lines.
@@ -729,7 +729,7 @@ impl RtBuffer {
                     match (self.device.rt()).new_buffer(block.id, 0, length, Some(0)) {
                         Ok(made) => Some(made),
                         Err(error) => {
-                            rt_refused_create(DEFERRED_SEL, &error);
+                            rt_refused(DEFERRED_SEL, &error);
                             None
                         }
                     }
@@ -1192,7 +1192,7 @@ pub fn scratch_of_length(
     match made {
         Ok(made) => Some(buffer(device, made, o.answered)),
         Err(error) => {
-            rt_refused_create(sel, &error);
+            rt_refused(sel, &error);
             None
         }
     }
@@ -1412,7 +1412,7 @@ pub fn of_desc(
             ))
         }
         (Some(_), false, None) => {
-            refuse_create(Unbuilt::Buffer, SEL);
+            refuse(Unbuilt::Buffer, SEL);
             Err(NilCause::Other)
         }
         (None, false, None) => match options(raw, false) {
@@ -2400,7 +2400,7 @@ fn by_dma_buf(
         &why,
         (Kind::Merges, None),
         |_| {
-            rt_refused_create(sel, error);
+            rt_refused(sel, error);
         },
     )
 }
@@ -2732,10 +2732,9 @@ fn refused(
     }
     let refuse = || match last {
         Some(error) => {
-            rt_refused_create(sel, error);
+            rt_refused(sel, error);
         }
         None => {
-            crate::core::platform::device::note_relayed_gap();
             super::unbuilt::refused_as(sel, super::unbuilt::RtRefusal::Limit, &UNMAPPED);
         }
     };
@@ -2826,7 +2825,7 @@ fn copied(
 fn refused_uncopied(sel: &'static str, uncopied: &super::copied::Uncopied) {
     match uncopied {
         super::copied::Uncopied::Rt(error) => {
-            rt_refused_create(sel, error);
+            rt_refused(sel, error);
         }
         super::copied::Uncopied::NoMemory | super::copied::Uncopied::Unmapped => {
             super::unbuilt::refused_as(sel, super::unbuilt::RtRefusal::Limit, uncopied);
@@ -2843,7 +2842,7 @@ fn import_refused<T>(
     error: &rt::Error,
 ) -> Option<T> {
     count_refused(kind, len);
-    rt_refused_create(sel, error);
+    rt_refused(sel, error);
     None
 }
 
@@ -3804,7 +3803,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                     let conversion = (pf.filter(|_| plane.plane == 0))
                         .and_then(|pf| ycbcr_conversion(pf, &facts));
                     let Some(conversion) = conversion else {
-                        refuse_create(Unbuilt::IosurfaceTexture, sel);
+                        refuse(Unbuilt::IosurfaceTexture, sel);
                         return Ok(None);
                     };
                     let planes = [

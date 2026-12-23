@@ -37,34 +37,6 @@ use crate::core::raise::{OnFault, RaiseResult};
 /// takes a lock the caller holds across the make.
 pub type NoCopyDeallocator = Box<dyn FnOnce() + Send>;
 
-thread_local! {
-    /// Whether the platform relayed a gap at a creator this thread called inside the innermost
-    /// [`relaying_gaps`] ([`note_relayed_gap`]).
-    static RELAYED_GAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Notes that the creator running on this thread answers nil, or an `NSError` where it has an
-/// `error:` out-parameter, for a gap of the platform's own or of its device's, where Metal makes
-/// the object: a platform over a translation runtime relays such a refusal and goes on (the
-/// Vulkan platform's creators call it where they answer one, `rt_platform::unbuilt`'s
-/// `refuse_create`, `rt_refused_create` and `refused_error_as` among them). The platform calls
-/// it inside the creator, on the creator's thread; Metal's never does. Core reads it around the
-/// creators whose nil Metal ends the process at, so it can fault the work instead
-/// ([`relaying_gaps`]).
-pub fn note_relayed_gap() {
-    RELAYED_GAP.with(|r| r.set(true));
-}
-
-/// Runs `create`, a call to a platform creator on this thread, and says whether the platform
-/// relayed a gap inside it ([`note_relayed_gap`]). A gap relayed inside it is also one of the
-/// enclosing call's, where calls nest.
-pub fn relaying_gaps<R>(create: impl FnOnce() -> R) -> (R, bool) {
-    let outer = RELAYED_GAP.with(|r| r.replace(false));
-    let made = create();
-    let relayed = RELAYED_GAP.with(|r| r.replace(outer | r.get()));
-    (made, relayed)
-}
-
 /// How long a device's settle waits ([`GpuDevice::settle`]): while the command buffers it waits
 /// for settle, one after another, each within `quiet` of the one before (or of the settle's
 /// start), and `ceiling` at most in all. `notice` on, it tells its caller once how many are left.

@@ -40,7 +40,7 @@ use crate::core::platform::types::{ArgumentKind, ArgumentLayout, ArgumentMember}
 use crate::core::platform::values::ArgumentDesc;
 
 use super::library::RtFunction;
-use super::unbuilt::{RtRefusal, refused_as, rt_refused_create, translation};
+use super::unbuilt::{RtRefusal, refused_as, rt_refused, translation};
 
 /// `newArgumentEncoderWithArguments:`.
 const DESCRIPTORS: &str = "newArgumentEncoderWithArguments:";
@@ -118,7 +118,7 @@ fn answer(
             converted
         }
         Err(ArgumentLayoutError::Compile(error)) => {
-            rt_refused_create(sel, &translation(error));
+            rt_refused(sel, &translation(error));
             None
         }
         Err(error) => {

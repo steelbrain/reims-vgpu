@@ -713,8 +713,7 @@ use super::render_pipeline;
 use super::stage::StageKey;
 use super::texture::OwnIndices;
 use super::unbuilt::{
-    RtRefusal, Unbuilt, refuse, refuse_create, refused_as, refused_error, rt_refused,
-    rt_refused_create, rt_refused_texture,
+    RtRefusal, Unbuilt, refuse, refused_as, refused_error, rt_refused, rt_refused_texture,
 };
 use super::{RtObj, RtPlatform};
 
@@ -2598,12 +2597,11 @@ pub enum Unopened {
 }
 
 impl Unopened {
-    /// Counts the refusal at `sel` ([`super::unbuilt::rt_refused_create`]); its kind.
+    /// Counts the refusal at `sel` ([`super::unbuilt::rt_refused`]); its kind.
     pub fn refuse(&self, sel: &'static str) -> RtRefusal {
         match self {
-            Unopened::Rt(error) => rt_refused_create(sel, error),
+            Unopened::Rt(error) => rt_refused(sel, error),
             Unopened::NoDevice(why) => {
-                crate::core::platform::device::note_relayed_gap();
                 refused_as(sel, RtRefusal::NoDevice, why);
                 RtRefusal::NoDevice
             }
@@ -3299,7 +3297,7 @@ fn rt_queue(
     match device.rt.new_command_queue(max_command_buffer_count) {
         Ok(queue) => Some(RtObj::new(RtQueue::new(queue, device.clone_ref()))),
         Err(error) => {
-            rt_refused_create(sel, &error);
+            rt_refused(sel, &error);
             None
         }
     }
@@ -3769,7 +3767,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             Ok(match self.rt.new_event() {
                 Ok(event) => Some(RtObj::new(event)),
                 Err(error) => {
-                    rt_refused_create("newEvent", &error);
+                    rt_refused("newEvent", &error);
                     None
                 }
             })
@@ -3831,7 +3829,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::RateMap>> {
                 let _ = descriptor;
-                refuse_create(Unbuilt::RateMap, "newRasterizationRateMapWithDescriptor:");
+                refuse(Unbuilt::RateMap, "newRasterizationRateMapWithDescriptor:");
                 Ok(None)
             },
         );
@@ -3847,7 +3845,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 match self.rt.new_shared_event() {
                     Ok(event) => Some(RtObj::new(event)),
                     Err(error) => {
-                        rt_refused_create("newSharedEvent", &error);
+                        rt_refused("newSharedEvent", &error);
                         None
                     }
                 }
@@ -3866,7 +3864,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
                 let _ = descriptor;
-                refuse_create(Unbuilt::SharedTexture, "newSharedTextureWithDescriptor:");
+                refuse(Unbuilt::SharedTexture, "newSharedTextureWithDescriptor:");
                 Ok(None)
             },
         );
@@ -3892,7 +3890,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     handle.unreachable()
                 }
                 let _ = resource_index;
-                refuse_create(
+                refuse(
                     Unbuilt::SharedTexture,
                     "newSharedTextureWithHandle:withResourceIndex:",
                 );
@@ -4442,7 +4440,6 @@ fn identity_of(device: &RtObj<RtDevice>) -> IdentityCaps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::platform::device::relaying_gaps;
     use crate::core::platform::values::{OptionSet, TextureDesc};
 
     /// The options a device is opened with carry the helper's memory ceiling on this host, the
@@ -6093,8 +6090,8 @@ mod tests {
             pinned_gpu_address: None,
             pin_block: None,
         };
-        let (made, relayed) = relaying_gaps(|| device.new_heap(&sparse));
-        assert!(made.is_ok_and(|made| made.heap.is_none()) && relayed);
+        let made = device.new_heap(&sparse);
+        assert!(made.is_ok_and(|made| made.heap.is_none()));
         assert!(device.new_library(&[]).is_ok_and(|made| made.is_err()));
         let texture = platform.texture_descriptor(&TextureDesc {
             pixel_format: 80,

@@ -9917,7 +9917,7 @@ mod tests {
             description: "a pass the runtime renders none of".to_owned(),
         };
         p.script()
-            .push("renderCommandEncoderWithDescriptor:", Step::Gap(gap));
+            .push("renderCommandEncoderWithDescriptor:", Step::Error(gap));
         p.script()
             .push("computeCommandEncoderWithDescriptor:", Step::Nil);
         p.script().push("blitCommandEncoder", Step::Nil);
@@ -10092,7 +10092,7 @@ mod tests {
         let (answer, calls) = walked(&skipped, true, &|p| {
             p.script().push(
                 "renderCommandEncoderWithDescriptor:",
-                Step::Gap(gap.clone()),
+                Step::Error(gap.clone()),
             );
         });
         assert_eq!(answer, "Ok(Ok(()))");

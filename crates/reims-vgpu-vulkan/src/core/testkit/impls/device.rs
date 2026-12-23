@@ -1111,7 +1111,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         if let Step::Stage(refused) = step {
             let fills = self.world().stages().fills();
             stage::refused_for(&fills.fill(refused, Site::Make));
-            note_relayed_gap();
             return Err(stage_refusal(refused));
         }
         let w = self.world().clone();

@@ -33,7 +33,7 @@ use crate::core::platform::types::NsErrorText;
 use crate::core::raise::{OnFault, RaiseResult};
 
 use super::texture::refused_metal;
-use super::unbuilt::{rt_refused_create, rt_refused_error, translation};
+use super::unbuilt::{rt_refused, rt_refused_error, translation};
 use super::{RtObj, RtPlatform};
 
 /// `newLibraryWithData:error:`.
@@ -128,7 +128,7 @@ impl RtObj<RtLibrary> {
             })),
             Err(TranslatorError::InvalidDescriptor(DescriptorError::EntryNotFound { .. })) => None,
             Err(error) => {
-                rt_refused_create(sel, &translation(error));
+                rt_refused(sel, &translation(error));
                 None
             }
         }

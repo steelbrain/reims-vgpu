@@ -111,7 +111,7 @@ use super::blit::{NIL, Stop, report};
 use super::compute::small;
 use super::pipeline::next_identifier;
 use super::render::{indices, primitive};
-use super::unbuilt::{Unbuilt, refuse, refuse_create, rt_refused_create};
+use super::unbuilt::{Unbuilt, refuse, rt_refused};
 use super::{RtBuffer, RtDevice, RtObj, RtPlatform};
 
 /// The creator's selector.
@@ -277,7 +277,7 @@ pub(super) fn length(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Optio
 /// index, counted.
 pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<RtObj<RtIcb>> {
     if desc.resource_index.is_some() {
-        refuse_create(Unbuilt::Icb, MAKE);
+        refuse(Unbuilt::Icb, MAKE);
         return None;
     }
     let d = described(desc);
@@ -304,7 +304,7 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
             inherits_state: d.inherit_pipeline_state,
         })),
         Err(error) => {
-            rt_refused_create(MAKE, &error);
+            rt_refused(MAKE, &error);
             None
         }
     }

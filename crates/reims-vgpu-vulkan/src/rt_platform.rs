@@ -120,7 +120,7 @@ pub use texture::RtTexture;
 pub use unbuilt::Unbuilt;
 pub use unmade::{Unmade, kinds};
 
-use unbuilt::{RtRefusal, refuse, refuse_create, refused_again};
+use unbuilt::{RtRefusal, refuse, count_refusal};
 
 /// A reference to an object the rt platform made itself: `clone_ref` takes another, and the last
 /// one's drop frees the object. Its identity is its allocation's address.
@@ -349,7 +349,7 @@ impl RtPlatform {
             Ok(device) => Some(device.clone_ref()),
             Err(kind) => {
                 if !made_now {
-                    refused_again(*kind);
+                    count_refusal(*kind);
                 }
                 None
             }
@@ -541,7 +541,7 @@ impl Platform for RtPlatform {
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
                 let _ = (on, sample_count);
-                refuse_create(Unbuilt::RateMap, "initWithSampleCount:");
+                refuse(Unbuilt::RateMap, "initWithSampleCount:");
                 Ok(None)
             },
         );

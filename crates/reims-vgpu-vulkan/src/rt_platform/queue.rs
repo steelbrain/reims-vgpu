@@ -9,7 +9,7 @@ use crate::core::raise::{OnFault, RaiseResult};
 
 use super::command::RtCommandBuffer;
 use super::device::RtDevice;
-use super::unbuilt::rt_refused_create;
+use super::unbuilt::rt_refused;
 use super::{RtObj, RtPlatform};
 
 /// `id<MTLCommandQueue>` on metal2vulkan-runtime.
@@ -51,7 +51,7 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
                         self.device.clone_ref(),
                     ))),
                     Err(error) => {
-                        rt_refused_create("commandBuffer", &error);
+                        rt_refused("commandBuffer", &error);
                         None
                     }
                 })
