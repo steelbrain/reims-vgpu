@@ -495,14 +495,12 @@ fn planes<'a>(
 
 fn decode<'a>(
     bitstream: &'a FakeBuffer,
-    sets: &'a [u8],
     (luma, chroma): (VideoPlane<'a, P>, VideoPlane<'a, P>),
 ) -> VideoDecode<'a, P> {
     VideoDecode {
         bitstream,
         offset: 256,
         size: 100,
-        parameter_sets: sets,
         luma,
         chroma,
         output_rows: 0,
@@ -582,14 +580,15 @@ fn a_decode_hands_its_parameter_sets_then_its_access_unit_in_place() {
     let pages = buffer(&p, 16384, STORAGE_SHARED);
     let sets = [0, 0, 0, 1, 0x67, 0x42];
     let at = bitstream.contents().addr() + 256;
+    s.parameter_sets(&sets).unwrap();
     assert_eq!(
-        s.decode(&decode(&bitstream, &sets, planes(&pages, &pages, 96)))
+        s.decode(&decode(&bitstream, planes(&pages, &pages, 96)))
             .unwrap()
             .value,
         1
     );
     assert_eq!(
-        s.decode(&decode(&bitstream, &[], planes(&pages, &pages, 96)))
+        s.decode(&decode(&bitstream, planes(&pages, &pages, 96)))
             .unwrap()
             .value,
         2
@@ -636,7 +635,7 @@ fn a_session_goes_on_from_what_another_saved() {
     let (second, second_bytes) = unit(0x41, 2);
     let (third, _) = unit(0x41, 3);
     let hand = |s: &HostVideoSession<P>, unit: &FakeBuffer| {
-        let decode = decode(unit, &[], planes(&pages, &pages, 96));
+        let decode = decode(unit, planes(&pages, &pages, 96));
         s.decode(&decode).unwrap().value
     };
     let first = session(&p, vec![], &Log::default());
@@ -680,6 +679,50 @@ fn a_session_goes_on_from_what_another_saved() {
     assert_eq!(handed, [at(&idr)]);
     hand(&first, &idr);
     assert_eq!(after, first.saved());
+
+    // Parameter sets that come before the first decode go after what was kept, in their place.
+    let (sets, log) = ([0, 0, 0, 1, 0x67, 0x42], Log::default());
+    let s = session_sparing(&p, vec![], &log, 1);
+    assert!(s.restore(&saved));
+    s.parameter_sets(&sets).unwrap();
+    assert!(log.lock().is_empty(), "the decoder is handed what was kept first");
+    hand(&s, &third);
+    let handed: Vec<_> = (log.lock().iter())
+        .filter(|seen| !matches!(seen, Seen::Landed { .. } | Seen::Waited(_)))
+        .cloned()
+        .collect();
+    let [Seen::Passed(_), Seen::Passed(_), after @ ..] = &handed[..] else {
+        panic!("the units kept, then the rest: {handed:?}");
+    };
+    assert_eq!(after, [Seen::Sets(sets.to_vec()), at(&third)]);
+}
+
+/// Parameter sets reach the decoder whatever becomes of the picture they came with: a decode the
+/// session refuses at its take (an output plane past its buffer) leaves them in force for the
+/// next one, which comes without.
+#[test]
+fn a_refused_decodes_parameter_sets_stay_with_the_decoder() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let (pages, short) = (
+        buffer(&p, 16384, STORAGE_SHARED),
+        buffer(&p, 4096, STORAGE_SHARED),
+    );
+    let sets = [0, 0, 0, 1, 0x67, 0x42];
+    s.parameter_sets(&sets).unwrap();
+    let refused = s.decode(&decode(&bitstream, planes(&pages, &short, 96)));
+    assert!(refused.is_err(), "a chroma plane past its buffer");
+    let next = s.decode(&decode(&bitstream, planes(&pages, &pages, 96)));
+    assert_eq!(next.unwrap().value, 1);
+    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
+    let at = bitstream.contents().addr() + 256;
+    let handed: Vec<Seen> = (log.lock().iter())
+        .filter(|seen| !matches!(seen, Seen::Landed { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(handed, [Seen::Sets(sets.to_vec()), Seen::Unit(at, 100)]);
 }
 
 /// A picture lands in the surface's pages, its crop's rows alone, the bytes past each row and
@@ -696,13 +739,13 @@ fn a_picture_lands_in_the_pages_its_rows_alone() {
         buffer(&p, 16384, STORAGE_SHARED),
     );
     assert_eq!(
-        s.decode(&decode(&bitstream, &[], planes(&first, &first, 96)))
+        s.decode(&decode(&bitstream, planes(&first, &first, 96)))
             .unwrap()
             .value,
         1
     );
     assert_eq!(
-        s.decode(&decode(&bitstream, &[], planes(&second, &second, 96)))
+        s.decode(&decode(&bitstream, planes(&second, &second, 96)))
             .unwrap()
             .value,
         2
@@ -729,7 +772,7 @@ fn a_plane_in_a_device_cache_lands_staged_then_copied() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     assert_eq!(
-        s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))
+        s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))
             .unwrap()
             .value,
         1
@@ -760,7 +803,7 @@ fn a_plane_in_a_device_cache_lands_staged_then_copied() {
     // Rows narrower than their pitch: one copy a row. The luma plane in pages lands in place.
     let pages = buffer(&p, 16384, STORAGE_SHARED);
     assert_eq!(
-        s.decode(&decode(&bitstream, &[], planes(&pages, &cache, 96)))
+        s.decode(&decode(&bitstream, planes(&pages, &cache, 96)))
             .unwrap()
             .value,
         2
@@ -812,7 +855,7 @@ fn a_picture_the_gpu_copied_from_a_scratch_counts_as_staged_by_the_hardware() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     let decoded = s
-        .decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))
+        .decode(&decode(&bitstream, planes(&cache, &cache, 128)))
         .unwrap();
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert!(decoded.landed.as_deref().is_some_and(|l| !l.failed()));
@@ -913,7 +956,7 @@ impl InCache {
             zeros: false,
         });
         (self.s)
-            .decode(&decode(&self.bitstream, &[], (luma, chroma)))
+            .decode(&decode(&self.bitstream, (luma, chroma)))
             .unwrap()
     }
 }
@@ -1086,7 +1129,7 @@ fn a_stalled_landing_whose_kept_work_writes_nothing_lent_fails_at_once() {
     let s = session(&p, answers, &log);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
-    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let d = || decode(&bitstream, planes(&pages, &pages, 96));
     let stalled = s.decode(&d()).unwrap();
     let next = s.decode(&d()).unwrap();
     assert!(
@@ -1150,7 +1193,7 @@ fn a_stalled_landing_in_its_pages_is_signalled_once_its_kept_work_is_let_go() {
     let s = session(&p, answers, &log);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
-    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let d = || decode(&bitstream, planes(&pages, &pages, 96));
     let held = counted(STALL_HELD_CODE);
     let stalled = s.decode(&d()).unwrap();
     let next = s.decode(&d()).unwrap();
@@ -1217,7 +1260,7 @@ fn a_landing_whose_gpu_copy_lost_its_wait_is_signalled_once_the_copy_ends() {
         });
         let held = counted(STALL_HELD_CODE);
         let stalled = s
-            .decode(&decode(&bitstream, &[], planes(&cache, &cache, 96)))
+            .decode(&decode(&bitstream, planes(&cache, &cache, 96)))
             .unwrap();
         assert_eq!(stalled.value, 1);
         assert!(
@@ -1251,7 +1294,7 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_fails_the_landing()
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     p.script().push("blitCommandEncoder", Step::Nil);
-    let unmade = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    let unmade = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(unmade.value, 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert!(
@@ -1265,7 +1308,7 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_fails_the_landing()
     assert_eq!(s.counts.lock().failed, 1);
     assert_eq!(s.counts.lock().unmade, 1, "counted in its class");
 
-    let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    let next = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(next.value, 2);
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
     assert_eq!(
@@ -1293,7 +1336,7 @@ fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     p.script().push(COPY, Step::Nil);
-    let refused = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    let refused = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(refused.value, 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert_eq!(
@@ -1308,7 +1351,7 @@ fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
     assert_eq!(s.counts.lock().failed, 1);
     assert_eq!(s.counts.lock().unmade, 1, "counted in its class");
 
-    let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    let next = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(next.value, 2);
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
@@ -1336,7 +1379,7 @@ fn a_copy_into_caches_whose_wait_fails_keeps_its_staging_buffer_out_of_use() {
             reason: "the device is lost".to_owned(),
         },
     );
-    let failed = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    let failed = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(failed.value, 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert!(
@@ -1347,7 +1390,7 @@ fn a_copy_into_caches_whose_wait_fails_keeps_its_staging_buffer_out_of_use() {
     let first = p.call_log().calls_to(COPY);
     assert_eq!(first.len(), 2, "the picture's copies, committed");
 
-    let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    let next = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(next.value, 2);
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
@@ -1421,7 +1464,7 @@ fn staging_rig(auto: Option<CompleteOn>) -> (FakePlatform, Stage<P>, DecodeOutpu
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
-    let output = DecodeOutput::of(&decode(&bitstream, &[], planes(&cache, &cache, 128))).unwrap();
+    let output = DecodeOutput::of(&decode(&bitstream, planes(&cache, &cache, 128))).unwrap();
     (p, stage, output, Log::default())
 }
 
@@ -1563,7 +1606,7 @@ fn a_session_whose_staging_ended_fails_each_later_staged_picture() {
     p.script().push("waitUntilCompleted", lost_wait());
     p.script().push("waitUntilCompleted", lost_wait());
     for value in 1..=4 {
-        let failed = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+        let failed = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
         assert_eq!(failed.value, value);
         assert!(event_of(&s).wait_until_signaled_value(value, 10_000));
         assert!(
@@ -1653,7 +1696,7 @@ fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing(
         || {
             for value in 1..=4 {
                 let decoded =
-                    (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+                    (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
                 assert_eq!(decoded.value, value);
                 assert!(event_of(&s).wait_until_signaled_value(value, 10_000));
                 assert!(
@@ -1698,7 +1741,7 @@ fn values_are_signalled_in_decode_order_once_landed() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
     for value in 1..=3 {
-        let d = decode(&bitstream, &[], planes(&pages, &pages, 96));
+        let d = decode(&bitstream, planes(&pages, &pages, 96));
         assert_eq!(s.decode(&d).unwrap().value, value);
     }
     assert!(key.reached(), "the first picture never reached its gate");
@@ -1727,7 +1770,7 @@ fn a_picture_of_the_stream_that_does_not_decode_lands_nothing_and_completes() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let outputs: Vec<_> = (0..4).map(|_| buffer(&p, 16384, STORAGE_SHARED)).collect();
     let decoded: Vec<_> = (outputs.iter())
-        .map(|out| (s.decode(&decode(&bitstream, &[], planes(out, out, 96)))).unwrap())
+        .map(|out| (s.decode(&decode(&bitstream, planes(out, out, 96)))).unwrap())
         .collect();
     assert_eq!(
         decoded.iter().map(|d| d.value).collect::<Vec<_>>(),
@@ -1790,7 +1833,7 @@ fn a_decode_past_the_decoder_s_spare_pictures_waits_for_the_oldest_to_land() {
     let s = session_sparing(&p, answers, &log, 2);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
-    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let d = || decode(&bitstream, planes(&pages, &pages, 96));
     // The first lands behind its gate, and the second waits for the landing thread.
     assert_eq!(s.decode(&d()).unwrap().value, 1);
     assert_eq!(s.decode(&d()).unwrap().value, 2);
@@ -1818,7 +1861,7 @@ fn a_failed_landing_is_signalled_and_a_refusal_spends_no_value() {
     );
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
-    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let d = || decode(&bitstream, planes(&pages, &pages, 96));
     let failed = s.decode(&d()).unwrap();
     assert_eq!(failed.value, 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
@@ -1853,7 +1896,7 @@ fn each_picture_handed_the_guest_is_counted_in_its_class() {
     let s = session(&p, answers, &log);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
-    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let d = || decode(&bitstream, planes(&pages, &pages, 96));
     for refused in [false, false, true, false, false] {
         assert_eq!(s.decode(&d()).is_err(), refused);
     }
@@ -1895,13 +1938,13 @@ fn a_failure_after_a_completion_at_the_decode_fails_the_next_decode_alone() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
-    let first = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128))))
+    let first = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128))))
         .unwrap()
         .landed
         .unwrap();
     // Its command buffer's commit arms its completion's post at the decode.
     first.arm_answering();
-    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let d = || decode(&bitstream, planes(&pages, &pages, 96));
     let (next, after) = (s.decode(&d()).unwrap(), s.decode(&d()).unwrap());
     go.send(()).unwrap();
     assert!(event_of(&s).wait_until_signaled_value(3, 10_000));
@@ -1941,7 +1984,7 @@ fn a_failure_after_a_completion_at_the_last_decode_is_counted_untold() {
     let s = session(&p, vec![Ok(Some(Picture::FailDone(gate)))], &log);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
-    let last = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128))))
+    let last = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128))))
         .unwrap()
         .landed
         .unwrap();
@@ -1975,7 +2018,7 @@ fn a_picture_landed_behind_its_decode_done_is_posted_then_and_signalled_once_lan
     let s = session(&p, vec![Ok(Some(picture))], &log);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
-    let landed = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128))))
+    let landed = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128))))
         .unwrap()
         .landed
         .unwrap();
@@ -2019,7 +2062,7 @@ fn a_picture_the_hardware_failed_lands_as_any_and_is_counted() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
     let decoded = s
-        .decode(&decode(&bitstream, &[], planes(&pages, &pages, 96)))
+        .decode(&decode(&bitstream, planes(&pages, &pages, 96)))
         .unwrap();
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     let b = bytes(&pages);
@@ -2043,7 +2086,7 @@ fn a_session_counts_its_outputs_by_their_memory_and_the_most_live_at_once() {
     let into = |life: Option<&MemoryLife>| {
         let (mut luma, chroma) = planes(&pages, &pages, 96);
         luma.cache = life.map(MemoryLife::identity);
-        s.decode(&decode(&bitstream, &[], (luma, chroma))).unwrap();
+        s.decode(&decode(&bitstream, (luma, chroma))).unwrap();
     };
     into(Some(&a));
     into(Some(&b));
@@ -2074,7 +2117,7 @@ fn a_session_times_the_cpu_s_copies() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
     for _ in 0..2 {
-        s.decode(&decode(&bitstream, &[], planes(&pages, &pages, 96)))
+        s.decode(&decode(&bitstream, planes(&pages, &pages, 96)))
             .unwrap();
     }
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
@@ -2097,7 +2140,7 @@ fn an_end_waits_for_the_last_picture() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let pages = buffer(&p, 16384, STORAGE_SHARED);
     assert_eq!(
-        s.decode(&decode(&bitstream, &[], planes(&pages, &pages, 96)))
+        s.decode(&decode(&bitstream, planes(&pages, &pages, 96)))
             .unwrap()
             .value,
         1
@@ -2134,7 +2177,7 @@ fn an_output_past_its_buffer_faults_before_the_decoder() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let short = buffer(&p, 8192, STORAGE_SHARED);
     assert!(
-        s.decode(&decode(&bitstream, &[1], planes(&short, &short, 96)))
+        s.decode(&decode(&bitstream, planes(&short, &short, 96)))
             .is_err()
     );
     let cache = buffer(&p, 16384, PRIVATE);
@@ -2144,7 +2187,7 @@ fn an_output_past_its_buffer_faults_before_the_decoder() {
         ..luma
     };
     assert!(
-        s.decode(&decode(&bitstream, &[1], (uncached, chroma)))
+        s.decode(&decode(&bitstream, (uncached, chroma)))
             .is_err()
     );
     assert!(log.lock().is_empty());
@@ -2178,7 +2221,7 @@ fn a_plane_holds_the_output_rows_that_lie_in_its_buffer() {
     };
     assert_eq!(output_plane(&laid, 68).unwrap().rows_held, 64);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
-    let mut d = decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let mut d = decode(&bitstream, planes(&pages, &pages, 96));
     d.output_rows = 68;
     let output = DecodeOutput::of(&d).unwrap();
     assert_eq!((output.luma.rows_held, output.chroma.rows_held), (68, 34));
@@ -2241,7 +2284,7 @@ fn a_pictures_coded_rows_below_its_crop_land_in_the_rows_its_planes_hold() {
         buffer(&p, 16384, STORAGE_SHARED),
         buffer(&p, 16384, STORAGE_SHARED),
     );
-    let mut d = decode(&bitstream, &[], planes(&luma, &chroma, 96));
+    let mut d = decode(&bitstream, planes(&luma, &chroma, 96));
     d.output_rows = 68;
     s.decode(&d).unwrap();
     drop(s);
@@ -2272,7 +2315,7 @@ fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let (luma, chroma) = (buffer(&p, 16384, PRIVATE), buffer(&p, 16384, PRIVATE));
-    let mut d = decode(&bitstream, &[], planes(&luma, &chroma, 128));
+    let mut d = decode(&bitstream, planes(&luma, &chroma, 128));
     d.output_rows = 68;
     let output = DecodeOutput::of(&d).unwrap();
     assert_eq!((output.luma.rows_held, output.chroma.rows_held), (68, 34));
@@ -2356,7 +2399,7 @@ fn a_short_picture_lands_over_zeros_in_the_pages() {
         buffer(&p, 16384, STORAGE_SHARED),
     ];
     for output in &outputs {
-        s.decode(&decode(&bitstream, &[], planes(output, output, 96)))
+        s.decode(&decode(&bitstream, planes(output, output, 96)))
             .unwrap();
     }
     drop(s);
@@ -2393,7 +2436,7 @@ fn a_short_picture_staged_for_a_cache_lands_over_zeros() {
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
-    let output = DecodeOutput::of(&decode(&bitstream, &[], planes(&cache, &cache, 128))).unwrap();
+    let output = DecodeOutput::of(&decode(&bitstream, planes(&cache, &cache, 128))).unwrap();
     let log = Log::default();
     let cases = [
         (9, SHORT, Picture::CpuOnly as fn(u8, [Extent; 2]) -> Picture),
@@ -2475,7 +2518,7 @@ fn a_short_picture_the_hardware_writes_in_a_cache_has_the_plane_cleared_first() 
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
-    let output = DecodeOutput::of(&decode(&bitstream, &[], planes(&cache, &cache, 96))).unwrap();
+    let output = DecodeOutput::of(&decode(&bitstream, planes(&cache, &cache, 96))).unwrap();
     assert_eq!(
         land_in(Picture::InPlaceOnly(SHORT), &output, &mut stage).unwrap(),
         Way::Cache
@@ -2571,7 +2614,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
             ..chroma
         },
     );
-    let output = DecodeOutput::of(&decode(&bitstream, &[], (luma, chroma))).unwrap();
+    let output = DecodeOutput::of(&decode(&bitstream, (luma, chroma))).unwrap();
     land_in(Picture::InPlaceOnly(SHORT), &output, &mut stage).unwrap();
     let passes = p.call_log().calls_to(RENDER);
     assert_eq!(passes.len(), 2);
@@ -2638,7 +2681,7 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
             },
         );
         let mark = p.call_log().mark();
-        let failed = s.decode(&decode(&bitstream, &[], (luma, chroma))).unwrap();
+        let failed = s.decode(&decode(&bitstream, (luma, chroma))).unwrap();
         assert!(event_of(&s).wait_until_signaled_value(value, 10_000));
         assert!(failed.landed.as_deref().is_some_and(Landed::failed));
         let calls = p.call_log().since(mark);

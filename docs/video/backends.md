@@ -31,9 +31,9 @@ reims-vgpu's `graphics` module holds the arms themselves: `graphics/nvidia.rs`,
 - **`GraphicsVideo`** (`graphics/decode/video.rs`) is an arm as the device sees it: its caps,
   the layout each entry lands in place at, its sessions, and whether it lands pictures in
   device caches by importing their memory (`lands_in_device_caches`, `imports_device_caches`).
-- **`GraphicsVideoSession`** is one session: its shared event, its codec, and a decode
-  (`VideoDecode`: the op's access unit and parameter sets, and the output's two planes, each in
-  pages or in a device cache) or an encode (`VideoEncode`: the op's settings, the source's two
+- **`GraphicsVideoSession`** is one session: its shared event, its codec, a decode op's
+  parameter sets, and a decode (`VideoDecode`: the op's access unit, and the output's two planes,
+  each in pages or in a device cache) or an encode (`VideoEncode`: the op's settings, the source's two
   planes, and the buffers its access unit and result go in), each of which answers the event's
   value it signals.
 - **`HostVideoSession`** (`graphics/video_host.rs`) is both arms' session, as no runtime queue

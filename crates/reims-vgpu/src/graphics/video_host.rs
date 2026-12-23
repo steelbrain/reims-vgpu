@@ -4,14 +4,15 @@
 //! backend gives the decoder ([`HostDecoder`]) and the way each of its pictures is written
 //! ([`HostPicture`]); the rest, here, is the same for every backend:
 //!
-//! - **A decode** ([`GraphicsVideoSession::decode`]) hands the decoder the op's parameter sets,
-//!   then its access unit, one call each, on the thread that takes the command buffer. The
-//!   decoder starts the hardware's work and returns. A refusal of either faults the command
-//!   buffer and spends no value of the event. The access unit is read in place, in the host bytes
-//!   of the guest's bitstream buffer. The decode holds that buffer, and the output's, until its
-//!   value is signalled, and the guest writes neither again before the command buffer that waits
-//!   for the value completes. So a decoder may hand the hardware the access unit's bytes in
-//!   place, to be read after the call returns.
+//! - **A decode** ([`GraphicsVideoSession::decode`]) hands the decoder its access unit, after the
+//!   op's parameter sets ([`GraphicsVideoSession::parameter_sets`]), one call each, on the thread
+//!   that takes the command buffer. The sets are handed over whatever becomes of the picture they
+//!   came with, as the guest sends each once. The decoder starts the hardware's work and returns.
+//!   A refusal of either faults the command buffer and spends no value of the event. The access
+//!   unit is read in place, in the host bytes of the guest's bitstream buffer. The decode holds
+//!   that buffer, and the output's, until its value is signalled, and the guest writes neither
+//!   again before the command buffer that waits for the value completes. So a decoder may hand
+//!   the hardware the access unit's bytes in place, to be read after the call returns.
 //! - **Landing.** The picture the decoder answers goes to the session's landing thread
 //!   (`reims-vgpu.graphics-video-land`). It lands the pictures in decode order, each in its own
 //!   decode's output, and signals each decode's value once its picture is there. A decode that
@@ -1812,14 +1813,30 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
         self.codec
     }
 
+    /// The op's parameter sets, handed the decoder at once, or, where it was handed nothing yet of
+    /// what a save kept ([`State::behind`]), after it, at the session's next decode
+    /// ([`State::catch_up`]). Sets the decoder refuses are its picture's refusal, counted as one.
+    fn parameter_sets(&self, sets: &[u8]) -> RaiseResult<()> {
+        let mut state = self.state.lock();
+        if !state.behind
+            && let Err(error) = state.decoder.parameter_sets(sets)
+        {
+            self.refused();
+            return Err(decode_fault(format_args!("its parameter sets: {error}")));
+        }
+        if let Some(kept) = &mut state.kept {
+            kept.took_sets(sets);
+        }
+        Ok(())
+    }
+
     /// The decode (the module docs, "A decode"); one refused at its take, faulting its command
     /// buffer, is counted as a picture handed the guest that failed ("What each decode hands the
     /// guest").
     fn decode(&self, decode: &VideoDecode<'_, P>) -> RaiseResult<Decoded> {
         let decoded = self.take(decode);
         if decoded.is_err() {
-            self.counts.lock().refused += 1;
-            reims_vgpu_vulkan::answer::count_kind(HANDED_FAILED_CODE);
+            self.refused();
         }
         decoded
     }
@@ -1853,6 +1870,12 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
 }
 
 impl<P: Platform> HostVideoSession<P> {
+    /// Counts a decode refused at its take, or its parameter sets.
+    fn refused(&self) {
+        self.counts.lock().refused += 1;
+        reims_vgpu_vulkan::answer::count_kind(HANDED_FAILED_CODE);
+    }
+
     /// A decode's take: its picture decoded and sent to the landing thread, or none, as
     /// [`GraphicsVideoSession::decode`] answers it.
     fn take(&self, decode: &VideoDecode<'_, P>) -> RaiseResult<Decoded> {
@@ -1861,13 +1884,6 @@ impl<P: Platform> HostVideoSession<P> {
         let mut state = self.state.lock();
         if std::mem::take(&mut state.behind) {
             state.catch_up(au, self.name, &*self.clock);
-        }
-        if !decode.parameter_sets.is_empty() {
-            (state.decoder.parameter_sets(decode.parameter_sets))
-                .map_err(|error| decode_fault(format_args!("its parameter sets: {error}")))?;
-            if let Some(kept) = &mut state.kept {
-                kept.took_sets(decode.parameter_sets);
-            }
         }
         let answer = state.decoder.decode(au, &output);
         if let Some(kept) = &mut state.kept {

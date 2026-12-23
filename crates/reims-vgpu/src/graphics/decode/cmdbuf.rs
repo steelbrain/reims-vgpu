@@ -6524,6 +6524,8 @@ mod tests {
         seen: Arc<VideoSeen>,
         event: <FakePlatform as Platform>::SharedEvent,
         decodes: AtomicUsize,
+        /// The parameter sets it was handed since its last decode.
+        sets: Mutex<Vec<u8>>,
         /// Whether it decodes, which a save can write.
         savable: bool,
         /// What it keeps for a save, once it does: its decodes' sizes.
@@ -6552,6 +6554,7 @@ mod tests {
                 seen: Arc::clone(&self.0),
                 event,
                 decodes: AtomicUsize::new(0),
+                sets: Mutex::default(),
                 savable: !encodes,
                 kept: Mutex::new(None),
             }))
@@ -6574,6 +6577,11 @@ mod tests {
             self.codec
         }
 
+        fn parameter_sets(&self, sets: &[u8]) -> RaiseResult<()> {
+            self.sets.lock().extend_from_slice(sets);
+            Ok(())
+        }
+
         fn decode(&self, d: &VideoDecode<'_, FakePlatform>) -> RaiseResult<Decoded> {
             let plane =
                 |p: &VideoPlane<'_, FakePlatform>| [p.offset, p.bytes_per_row, p.width, p.height];
@@ -6581,7 +6589,7 @@ mod tests {
                 self.codec,
                 d.offset,
                 d.size,
-                d.parameter_sets.to_vec(),
+                std::mem::take(&mut *self.sets.lock()),
                 plane(&d.luma),
                 plane(&d.chroma),
             ));
@@ -6902,6 +6910,55 @@ mod tests {
             ],
             "the encode session's event, at the encode's value"
         );
+    }
+
+    /// The guest's driver sends a stream's parameter sets with the first picture after they
+    /// change, and not again, whatever became of that picture: one the host refuses before its
+    /// session takes it (here its chroma plane names no texture) leaves its sets with the
+    /// session, so the next picture, which comes without, decodes. H.264 and HEVC alike.
+    #[test]
+    fn a_refused_picture_leaves_its_parameter_sets_with_the_session() {
+        let hevc = RgfxVideoSessionCreate {
+            codec: RGFX_VIDEO_CODEC_HEVC,
+            ..video_session_create(41)
+        };
+        for (tag, session_obj_id) in [
+            (RGFX_OP_VIDEO_DECODE_H264, 40),
+            (RGFX_OP_VIDEO_DECODE_H265, 41),
+        ] {
+            let (p, mut dec) = setup();
+            let device = p.device();
+            let seen = decode_setup(&p, &mut dec);
+            assert_eq!(dec.decode(&device, hevc.as_bytes()).unwrap(), Ok(()));
+            let mut decode = |seqno, sets: &[u8], chroma_texture_obj_id| {
+                // An HEVC decode's body is laid out as an H.264 one's.
+                let mut body = RgfxVideoOpDecodeH264 {
+                    bitstream_buffer_obj_id: 2,
+                    bitstream_offset: 16,
+                    bitstream_size: 100,
+                    luma_texture_obj_id: 7,
+                    chroma_texture_obj_id,
+                    parameter_sets_size: sets.len() as u32,
+                    output_rows: 16,
+                }
+                .as_bytes()
+                .to_vec();
+                body.extend_from_slice(sets);
+                body.resize(body.len().next_multiple_of(8), 0);
+                let pass = RgfxOpVideoPass { session_obj_id };
+                let mut ops = op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes());
+                ops.extend(op(tag, &body));
+                ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+                let message = command_buffer_message(100 + seqno, seqno, &ops);
+                dec.decode(&device, &message).is_ok()
+            };
+            let sets = [0u8, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68];
+            assert!(!decode(1, &sets, 99), "a chroma plane that names nothing");
+            assert!(seen.decodes.lock().is_empty(), "no session was handed it");
+            assert!(decode(2, &[], 8));
+            let taken: Vec<_> = (seen.decodes.lock().iter()).map(|d| d.3.clone()).collect();
+            assert_eq!(taken, [sets.to_vec()], "the next picture decodes with them");
+        }
     }
 
     /// The host's video writes a picture, an access unit and an encode's result by its own hand,

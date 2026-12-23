@@ -483,6 +483,15 @@ pub trait GraphicsVideoSession<P: Platform>: Send + Sync {
     /// The codec of its access units (`RGFX_VIDEO_CODEC_*`).
     fn codec(&self) -> u32;
 
+    /// Takes a decode op's parameter sets (H.264's SPS and PPS, HEVC's VPS, SPS and PPS), NAL
+    /// units in Annex-B form, for that op's access unit and every later one: called before
+    /// anything of the op that can fail is looked at, as the guest sends each set once and never
+    /// again, whatever becomes of the picture it came with. An `Err` faults the command buffer.
+    /// A session that does not decode takes none.
+    fn parameter_sets(&self, _sets: &[u8]) -> RaiseResult<()> {
+        Ok(())
+    }
+
     /// Starts the decode of `decode`'s access unit, after the session's earlier work, and answers
     /// the value [`Self::event`] reaches once the output holds the picture, or, for a picture the
     /// stream's random access skips, once the session's earlier work is done, and where the
@@ -843,9 +852,6 @@ pub struct VideoDecode<'a, P: Platform> {
     pub offset: u64,
     /// The access unit's bytes.
     pub size: u64,
-    /// The parameter sets that changed since the session's last decode (H.264's SPS and PPS,
-    /// HEVC's VPS, SPS and PPS), NAL units in Annex-B form; empty for none.
-    pub parameter_sets: &'a [u8],
     /// The output's luma plane (`R8`, or `R16` at 10 bits).
     pub luma: VideoPlane<'a, P>,
     /// The output's chroma plane (`RG8`, a pair of samples a pixel, or `RG16`).
@@ -1132,6 +1138,12 @@ fn decode_picture<P: Platform>(
                 m.parameter_sets_size
             ))
         })?;
+    // The guest's driver sends a stream's sets with the first picture after they change, and
+    // not again: a picture refused below must not take them with it, or no picture after it
+    // would decode, with nothing said to the guest (its H.264 decoder reads no status).
+    if !sets.is_empty() {
+        session.parameter_sets(sets)?;
+    }
     let bitstream = objs.require_buffer(m.bitstream_buffer_obj_id)?;
     let in_bitstream = m
         .bitstream_offset
@@ -1154,7 +1166,6 @@ fn decode_picture<P: Platform>(
         bitstream,
         offset: m.bitstream_offset,
         size: m.bitstream_size,
-        parameter_sets: sets,
         luma,
         chroma,
         output_rows: m.output_rows,

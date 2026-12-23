@@ -462,7 +462,8 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   the log.
 - **The access unit is read in place**, in the guest's buffer, where it starts and ends at the
   entry's `bitstream_alignment`; elsewhere the arm copies it. The parameter sets the op carries
-  are handed to the decoder before the access unit.
+  are handed to the decoder before its planes are looked at: the guest's driver sends each set
+  once, so a picture refused for its output leaves them for the next one.
 - **The picture lands** in the output surface's planes, cropped: in the surface's pages, or in
   its device cache where the kext keeps the surface in one. The arms' ways differ (below).
   A picture short of the planes (a stream smaller than the guest's surfaces) lands with zeros in

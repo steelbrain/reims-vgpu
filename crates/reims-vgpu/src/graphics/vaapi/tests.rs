@@ -882,7 +882,6 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
                 bitstream: &bitstream,
                 offset: 0,
                 size: unit.len() as u64,
-                parameter_sets: &[],
                 luma: plane(0, 640, 360),
                 chroma: plane(CHROMA, 320, 180),
                 output_rows: 0,
