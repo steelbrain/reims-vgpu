@@ -5,8 +5,7 @@
 //! `metallibs.toml` against the tree's sources.
 //!
 //! The command runs that build script with `RVG_METALLIB_EXPORT` set: it compiles every metallib,
-//! those the guest's tests alone read among them, then copies each one and the record of what it
-//! was built from into the directory.
+//! then copies each one and the record of what it was built from into the directory.
 
 use crate::util::{Res, repo_root};
 

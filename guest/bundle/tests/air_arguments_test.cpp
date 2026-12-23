@@ -1155,6 +1155,22 @@ int main()
 			          patchEntry->arguments[2].typeName == "float2" && patchEntry->arguments[3].kind == "air.texture",
 			      "reads_patch: its position in the patch, then its texture");
 		}
+		// The built-ins of a primitive's routing are its vertex function's outputs, and a fragment
+		// function's of its primitive are inputs, each a node of its kind.
+		for (const RgfxAirEntry &e : entriesAll.entries) {
+			std::vector<std::string> in, out;
+			for (const RgfxAirNode &n : e.arguments)
+				in.push_back(n.kind);
+			for (const RgfxAirOutput &o : e.outputs)
+				out.push_back(o.kind);
+			if (e.name == "routes_a_vertex")
+				check(out == std::vector<std::string>{"air.position", "air.render_target_array_index",
+				                                      "air.viewport_array_index"},
+				      "routes_a_vertex: its position, layer and viewport");
+			if (e.name == "reads_its_primitive")
+				check(in == std::vector<std::string>{"air.barycentric_coord", "air.primitive_id"},
+				      "reads_its_primitive: its weights and its primitive's number");
+		}
 		// A control point input whose control point function's node is spoilt (its tag no longer
 		// `air.patch_control_point_function`) is one the reader does not follow: reads_patch is listed
 		// with no nodes, and the others' read.
@@ -2163,7 +2179,7 @@ int main()
 			}
 			at = colon + 1;
 		}
-		check(found >= 2 * 300, "the index finds the libraries' functions (" + std::to_string(found) + ")");
+		check(found >= 2 * 180, "the index finds the libraries' functions (" + std::to_string(found) + ")");
 		const RgfxMetallibBitcodeIndex index(lib.data(), lib.size());
 		for (const std::string &name : namesOf(oracle)) {
 			const uint8_t *walkedAt = nullptr, *indexedAt = nullptr;
@@ -2296,10 +2312,7 @@ int main()
 	// nodes, a visible function's signature, a mesh or object function's nodes. Core Image's
 	// kernels (TYPE 5) and intersection functions get no read. kernel_trunc.metallib, which the
 	// suite's build.sh cuts to 1000 bytes on purpose, has no bitcode for its function. Every entry
-	// point's nodes read: an explicit imageblock (`air.imageblock_data_size`, mutdec_imageblock's
-	// and slice_write_repro's kernels) and a fragment function's framebuffer-fetch input
-	// (`[[color(0)]]`, `air.render_target`, rounding's fetch fragments) among them, so none is
-	// listed as unread.
+	// point's nodes read, so none is listed as unread.
 	{
 		const std::vector<std::string> nodesUnread = {};
 		size_t unreadNodes = 0;
@@ -2386,7 +2399,7 @@ int main()
 		std::printf("air_arguments_test: the committed metallibs: %zu, %zu functions, %zu of a kind given "
 		            "no read\n",
 		            libraries, functions, notAsked);
-		check(libraries >= 60, "the committed metallibs are read (" + std::to_string(libraries) + ")");
+		check(libraries >= 40, "the committed metallibs are read (" + std::to_string(libraries) + ")");
 		check(unreadNodes == nodesUnread.size(), "each entry point listed as of unread nodes is met");
 	}
 

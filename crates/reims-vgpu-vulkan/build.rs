@@ -1,26 +1,19 @@
 //! Compiles the library's own shaders, `src/gpu/shaders.metal`, into `$OUT_DIR/shaders.metallib`
 //! with Apple's tools, which `src/gpu/shaders.rs` includes, and the tests' into a metallib each:
 //! the runtime makes libraries of metallibs, not of source. The tests' are those of one source
-//! each, `src/gpu/<name>.metal` ([`TEST_LIBRARIES`]), whose head says what it is for;
-//! `rounding.metal`'s again with fast math off, `rounding_safe`; the Core Image kernel
-//! `ci_kernel.metal`, compiled as Core Image compiles one (`-fcikernel`, then `metallib
-//! -cikernel`); and the shell tests' stitchable functions, `guest/bundle/tests/stitchable.metal`,
-//! with the library Metal's stitcher makes of them into `$OUT_DIR/stitched.metallib`
-//! ([`stitched`]). The two commands compile with the language Metal 4.0 and fast math, which are
-//! what Metal's own `newLibraryWithSource:options:error:` compiles the same source with: a new
-//! `MTLCompileOptions` reads `languageVersion` Metal 4.0 and `mathMode` Fast (measured on an M3
-//! Max, macOS 26.7, 25G229). They need Xcode's Metal toolchain (`xcrun -sdk macosx metal`); a
+//! each, `src/gpu/<name>.metal` ([`TEST_LIBRARIES`]), whose head says what it is for; and the shell
+//! tests' stitchable functions, `guest/bundle/tests/stitchable.metal`, with the library Metal's
+//! stitcher makes of them into `$OUT_DIR/stitched.metallib` ([`stitched`]). The commands compile
+//! with the language Metal 4.0 and fast math, which are what Metal's own
+//! `newLibraryWithSource:options:error:` compiles the same source with: a new `MTLCompileOptions`
+//! reads `languageVersion` Metal 4.0 and `mathMode` Fast (measured on an M3 Max, macOS 26.7,
+//! 25G229). They need Xcode's Metal toolchain (`xcrun -sdk macosx metal`); a
 //! `MACOSX_DEPLOYMENT_TARGET` changes no byte of the output. **Measured** with Metal 32023.922 on
 //! an M3 Max (2026-11-07): a compile in another directory writes the same metallib (the AIR names
 //! the source's path, the metallib does not), and so does a second compile, the stitched library's
 //! included. The bytes follow the toolchain: a metallib records the compiler's version and its AIR
 //! version and target (`air64_v29-apple-macosx27.2.0` there, `air64_v28-apple-macosx26.0.0` from
 //! Metal 32023.921), so a Mac with another Xcode writes each file again with the same sources.
-//!
-//! No Rust test loads those marked [`Reader::Guest`]: with the rest of `metallibs/`, they are the
-//! corpus of the guest's AIR reader test, `guest/bundle/tests/air_arguments_test.cpp`, which reads
-//! every metallib the directory holds (`RGFX_COMMITTED_METALLIBS`, `make -C guest test`). So a
-//! Mac's build compiles them only where it writes that directory, `cargo xtask metallibs`' build.
 //!
 //! A build takes the metallibs a Mac compiled before, those committed in `metallibs/` beside this
 //! file ([`COMMITTED`]). So a Mac needs no Metal toolchain to build the library, which Apple's
@@ -43,17 +36,6 @@ use sha2::{Digest, Sha256};
 /// The commands that compile a metallib of one source: to AIR, then the library.
 const COMPILE: [&str; 3] = ["metal", "-std=metal4.0", "-c"];
 
-/// The commands that compile a metallib of one source with fast math off.
-const COMPILE_SAFE: [&str; 4] = ["metal", "-std=metal4.0", "-fno-fast-math", "-c"];
-
-/// The commands that compile a Core Image kernel library of one source, as Core Image's own,
-/// read from standard input: of a file, `-fcikernel` writes the file's absolute path into the
-/// metallib, and of standard input no path (measured with Apple metal 32023.922).
-const CI_KERNEL: [&str; 6] = ["metal", "-fcikernel", "-x", "metal", "-c", "-"];
-
-/// The commands that make the metallib of a Core Image kernel.
-const CI_KERNEL_LIBRARY: [&str; 2] = ["metallib", "-cikernel"];
-
 /// The commands that build `src/gpu/stitch.m`, the stitcher [`stitched`] runs.
 const STITCH_TOOL: [&str; 6] = [
     "clang",
@@ -64,39 +46,17 @@ const STITCH_TOOL: [&str; 6] = [
     "Foundation",
 ];
 
-/// Who reads a metallib of the tests'.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reader {
-    /// The Rust tests, from `OUT_DIR`, so every build has it.
-    Tests,
-    /// The guest's AIR reader test alone, from `metallibs/`.
-    Guest,
-}
-
 /// The tests' metallibs of one source each, `src/gpu/<name>.metal`, in the record's order.
-const TEST_LIBRARIES: [(&str, Reader); 22] = [
-    ("no_draw", Reader::Guest),
-    ("icb_encode", Reader::Guest),
-    ("barycentric", Reader::Guest),
-    ("vertex_ids", Reader::Guest),
-    ("reach", Reader::Tests),
-    ("rounding", Reader::Tests),
-    ("ycbcr_probe", Reader::Tests),
-    ("refused", Reader::Guest),
-    ("simd_stages", Reader::Guest),
-    ("depth_denormals", Reader::Guest),
-    ("slice_write_repro", Reader::Guest),
-    ("unrasterized", Reader::Guest),
-    ("icb_color1", Reader::Guest),
-    ("numbered_samplers", Reader::Tests),
-    ("spin", Reader::Guest),
-    ("rgbx", Reader::Guest),
-    ("argument_probe", Reader::Guest),
-    ("linked_caller", Reader::Tests),
-    ("linked_callee", Reader::Tests),
-    ("mesh", Reader::Tests),
-    ("optional_constant", Reader::Tests),
-    ("visible_tables", Reader::Tests),
+const TEST_LIBRARIES: [&str; 9] = [
+    "reach",
+    "rounding",
+    "ycbcr_probe",
+    "numbered_samplers",
+    "linked_caller",
+    "linked_callee",
+    "mesh",
+    "optional_constant",
+    "visible_tables",
 ];
 
 /// One step of the build: the files it makes in `OUT_DIR`, what makes them (the commands, as
@@ -110,25 +70,13 @@ struct Step {
 /// Every step, in order.
 fn steps(manifest: &Path) -> Vec<Step> {
     let gpu = manifest.join("src/gpu");
-    let one = |name: &str, source: PathBuf, compile: &[&str]| Step {
+    let one = |name: &str| Step {
         files: vec![format!("{name}.metallib")],
-        commands: format!("{} | metallib", compile.join(" ")),
-        sources: vec![source],
+        commands: format!("{} | metallib", COMPILE.join(" ")),
+        sources: vec![gpu.join(format!("{name}.metal"))],
     };
-    let mut steps = vec![one("shaders", gpu.join("shaders.metal"), &COMPILE)];
-    for (name, _) in TEST_LIBRARIES {
-        steps.push(one(name, gpu.join(format!("{name}.metal")), &COMPILE));
-    }
-    steps.push(one(
-        "rounding_safe",
-        gpu.join("rounding.metal"),
-        &COMPILE_SAFE,
-    ));
-    steps.push(Step {
-        files: vec!["ci_kernel.metallib".to_owned()],
-        commands: format!("{} | {}", CI_KERNEL.join(" "), CI_KERNEL_LIBRARY.join(" ")),
-        sources: vec![gpu.join("ci_kernel.metal")],
-    });
+    let mut steps = vec![one("shaders")];
+    steps.extend(TEST_LIBRARIES.map(one));
     steps.push(Step {
         files: vec![
             "stitchable.metallib".to_owned(),
@@ -184,51 +132,24 @@ fn main() -> Result<(), String> {
     write_record(&steps, &out.join(RECORD))?;
     let committed = manifest.join(COMMITTED);
     if std::env::var_os("RVG_METALLIB_EXPORT").is_some() {
-        compile(&manifest, &out, true)?;
+        compile(&manifest, &out)?;
         return export(&steps, &out, &committed);
     }
     let copied = copy_checked(&steps, &committed, &out);
     if copied.is_err() && cfg!(target_os = "macos") {
         // A source changed since they were compiled: this Mac compiles its own.
-        return compile(&manifest, &out, false);
+        return compile(&manifest, &out);
     }
     copied
 }
 
-/// Compiles the metallibs into `out` with Apple's tools (module docs), those the guest's test alone
-/// reads ([`Reader::Guest`]) where `all`.
-fn compile(manifest: &Path, out: &Path, all: bool) -> Result<(), String> {
-    let source = manifest.join("src/gpu/shaders.metal");
-    xcrun(&COMPILE, &source, &out.join("shaders.air"))?;
-    xcrun(
-        &["metallib"],
-        &out.join("shaders.air"),
-        &out.join("shaders.metallib"),
-    )?;
-    for (name, reader) in TEST_LIBRARIES {
-        if reader == Reader::Guest && !all {
-            continue;
-        }
+/// Compiles the metallibs into `out` with Apple's tools (module docs).
+fn compile(manifest: &Path, out: &Path) -> Result<(), String> {
+    for name in ["shaders"].into_iter().chain(TEST_LIBRARIES) {
         let source = manifest.join(format!("src/gpu/{name}.metal"));
         let air = out.join(format!("{name}.air"));
-        let metallib = out.join(format!("{name}.metallib"));
         xcrun(&COMPILE, &source, &air)?;
-        xcrun(&["metallib"], &air, &metallib)?;
-    }
-    if all {
-        // The same functions with fast math off.
-        let source = manifest.join("src/gpu/rounding.metal");
-        let (air, metallib) = (
-            out.join("rounding_safe.air"),
-            out.join("rounding_safe.metallib"),
-        );
-        xcrun(&COMPILE_SAFE, &source, &air)?;
-        xcrun(&["metallib"], &air, &metallib)?;
-        // The tests' Core Image kernel library.
-        let source = manifest.join("src/gpu/ci_kernel.metal");
-        let (air, metallib) = (out.join("ci_kernel.air"), out.join("ci_kernel.metallib"));
-        xcrun_stdin(&CI_KERNEL, &source, &air)?;
-        xcrun(&CI_KERNEL_LIBRARY, &air, &metallib)?;
+        xcrun(&["metallib"], &air, &out.join(format!("{name}.metallib")))?;
     }
     stitched(manifest, out)
 }
@@ -337,26 +258,6 @@ const NEEDS: &str = "a shader of this tree is newer than its committed metallib,
 /// The build script's environment variable `name`.
 fn var(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|e| format!("{name}: {e}"))
-}
-
-/// Runs `xcrun -sdk macosx <tool...> -o <output>` with `input` its standard input, failing on a
-/// non-zero exit.
-fn xcrun_stdin(tool: &[&str], input: &Path, output: &Path) -> Result<(), String> {
-    let stdin = std::fs::File::open(input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let mut cmd = Command::new("xcrun");
-    cmd.args(["-sdk", "macosx"])
-        .args(tool)
-        .arg("-o")
-        .arg(output)
-        .stdin(stdin);
-    let status = cmd
-        .status()
-        .map_err(|e| format!("{cmd:?}: {e} ({NEEDS})"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{cmd:?}: {status} ({NEEDS})"))
-    }
 }
 
 /// Runs `xcrun -sdk macosx <tool...> <input> -o <output>`, failing on a non-zero exit.

@@ -71,6 +71,23 @@ fragment float4 writes_in_fragment(VertexOut in [[stage_in]],
 	return c;
 }
 
+// The built-ins a primitive is routed by and one a fragment reads of it: nodes of a kind alone.
+struct Routed {
+	float4 p [[position]];
+	uint layer [[render_target_array_index]];
+	uint viewport [[viewport_array_index]];
+};
+
+vertex Routed routes_a_vertex(uint vid [[vertex_id]], device const uint2 *where [[buffer(0)]])
+{
+	return Routed{float4(0, 0, 0, 1), where[vid].x, where[vid].y};
+}
+
+fragment float4 reads_its_primitive(float3 weights [[barycentric_coord]], uint primitive [[primitive_id]])
+{
+	return float4(weights, float(primitive));
+}
+
 constant bool kHasLuma [[function_constant(1)]];
 constant bool kHasChroma [[function_constant(2)]];
 constant bool kHasPacked [[function_constant(3)]];
