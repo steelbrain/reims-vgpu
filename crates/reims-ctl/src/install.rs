@@ -921,7 +921,10 @@ mod tests {
             .iter()
             .map(|f| script_function(&text, f))
             .collect();
-        let root = std::env::temp_dir().join(format!("reims-ctl-prune-José-Łukasz-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "reims-ctl-prune-José-Łukasz-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let qemu = root.join("qemu");
         let builds = [
@@ -1468,7 +1471,10 @@ mod tests {
             .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
         let ps1 =
             std::fs::read_to_string(Path::new(&dir).join("../../scripts/install.ps1")).unwrap();
-        assert!(ps1.is_ascii(), "Windows PowerShell reads a file with no mark in the code page");
+        assert!(
+            ps1.is_ascii(),
+            "Windows PowerShell reads a file with no mark in the code page"
+        );
         let root = std::env::temp_dir().join(format!("reims-ctl-ps1-run-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let checkout = root.join("José O'Łukasz");
