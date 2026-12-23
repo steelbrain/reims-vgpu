@@ -57,13 +57,11 @@
 		                 "carry them");
 		return nil;
 	}
-	RgfxSharedEvent *event = [RgfxSharedEvent sharedEventFromPort:port
-	                                                        label:label
-	                                                       device:self
-	                                                   serializer:serializer];
-	if (event != nil && !event.rgfxIsAlias)
-		[event rgfxRegisterWithReplyReader:[self replyReader]];
-	return event;
+	return [RgfxSharedEvent sharedEventFromPort:port
+	                                      label:label
+	                                     device:self
+	                                 serializer:serializer
+	                                     reader:[self replyReader]];
 }
 
 // The creators with options (measured: _MTLDevice's on macOS 27's x86-64 slice, `@24@0:8q16`

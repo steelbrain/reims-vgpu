@@ -244,6 +244,21 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
                               label:(NSString *)label
                              device:(id<MTLDevice>)device
                          serializer:(RgfxSerializer *)serializer
+                             reader:(RgfxReplyReader *)reader
+{
+	if (reader != nullptr)
+		reader->beginEventImport();
+	RgfxSharedEvent *event = [self sharedEventFromPort:port label:label device:device serializer:serializer];
+	[event rgfxRegisterWithReplyReader:reader];
+	if (reader != nullptr)
+		reader->endEventImport();
+	return event;
+}
+
++ (instancetype)sharedEventFromPort:(mach_port_t)port
+                              label:(NSString *)label
+                             device:(id<MTLDevice>)device
+                         serializer:(RgfxSerializer *)serializer
 {
 	if (!rgfxSendRightOnly(port))
 		return nil;

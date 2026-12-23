@@ -26,7 +26,7 @@
  * (RgfxNewSharedEventToken), else a connection of the kext's, whose send right the kernel makes
  * immovable, so it reaches no other process. Its handle is Metal's own MTLSharedEventHandle over
  * it, which NSXPC carries to another process, and the device makes an event from either
- * (+sharedEventFromPort:label:device:serializer:): the same host event, which both processes'
+ * (+sharedEventFromPort:label:device:serializer:reader:): the same host event, which both processes'
  * command buffers signal and wait on, its values from the other process's signals and sets
  * posted here as the host learns of them. An event made here from a port this process's own
  * event gave is that event's alias, every call of which is the event's, so each reads what the
@@ -130,8 +130,16 @@ bool RgfxHoldsSharedEventToken(mach_port_t port);
 /// a new event of the host event the port names, at its value. nil, the port's references as they
 /// were, for MACH_PORT_NULL, a dead name, a port this process receives, and a port that names no
 /// shared event, as Metal's answers are (measured, oracle_events machport.*). The event holds a
-/// send reference of the port of its own, let go at its dealloc, as Metal's does. Register a new
-/// one with the reply reader (-rgfxRegisterWithReplyReader:); an alias needs none.
+/// send reference of the port of its own, let go at its dealloc, as Metal's does. A new one is
+/// registered with `reader` (-rgfxRegisterWithReplyReader:) with no signal of the host's lost
+/// since the import (RgfxReplyReader::beginEventImport); an alias needs none.
++ (nullable instancetype)sharedEventFromPort:(mach_port_t)port
+                                       label:(nullable NSString *)label
+                                      device:(nullable id<MTLDevice>)device
+                                  serializer:(nullable RgfxSerializer *)serializer
+                                      reader:(nullable RgfxReplyReader *)reader;
+
+/// The same with no reader, whose event hears nothing of the host's: a unit test's.
 + (nullable instancetype)sharedEventFromPort:(mach_port_t)port
                                        label:(nullable NSString *)label
                                       device:(nullable id<MTLDevice>)device

@@ -1949,6 +1949,63 @@ void test_shared_event_tokens_held_by_events()
 	mach_port_deallocate(mach_task_self(), theirPort);
 }
 
+// Another process signals its event while this one imports it: the host answers the import with the
+// value it had and posts each later signal for the id at once, before the event made of it can
+// listen. The event still reaches the highest value signalled. A signal of an id with no event,
+// and none being imported, is kept for no one.
+void test_shared_event_signalled_while_imported()
+{
+	Fixture fx;
+	RgfxReplyReader reader;
+	struct SignallingKext : FakeTokenKext {
+		RgfxReplyReader *reader = nullptr;
+		static bool take(void *context, uint32_t port, RgfxObjId event, uint64_t *value)
+		{
+			auto *self = static_cast<SignallingKext *>(static_cast<FakeTokenKext *>(context));
+			if (!FakeTokenKext::take(context, port, event, value))
+				return false;
+			for (uint64_t signal : {14, 15, 13})
+				self->reader->signalled(signalOf(event, signal));
+			return true;
+		}
+		static RgfxEventSignalled signalOf(uint64_t event, uint64_t value)
+		{
+			RgfxEventSignalled m = {};
+			m.header.type = RGFX_EVT_EVENT_SIGNALLED;
+			m.obj_id = event;
+			m.value = value;
+			return m;
+		}
+	} kext;
+	kext.reader = &reader;
+	kext.value = 12;
+	fx.ser.setEventSharer(&FakeTokenKext::share, &SignallingKext::take, static_cast<FakeTokenKext *>(&kext));
+	IOSurfaceRef theirs = RgfxNewSharedEventToken();
+	CHECK(theirs != nullptr);
+	const mach_port_t port = IOSurfaceCreateMachPort(theirs);
+	CFRelease(theirs);
+	RgfxObjId imported = 0;
+	@autoreleasepool {
+		RgfxSharedEvent *ev = [RgfxSharedEvent sharedEventFromPort:port
+		                                                    label:nil
+		                                                   device:nil
+		                                               serializer:&fx.ser
+		                                                   reader:&reader];
+		CHECK(ev != nil && ev.signaledValue == 15);
+		CHECK([ev waitUntilSignaledValue:15 timeoutMS:0]);
+		imported = ev.rgfxObjId;
+		reader.signalled(SignallingKext::signalOf(imported, 16));
+		CHECK(ev.signaledValue == 16);
+	}
+	reader.signalled(SignallingKext::signalOf(imported, 17));
+	uint64_t heard = 0;
+	reader.removeEventListener(
+	    reader.addEventListener(imported, [&heard](const RgfxEventSignalled &m) { heard = m.value; }));
+	CHECK(heard == 0);
+	(void)expectMessage<RgfxObjectDestroy>(fx.ring, RGFX_CMD_OBJECT_DESTROY);
+	mach_port_deallocate(mach_task_self(), port);
+}
+
 // The token calls' refusals and the ports that are no token's: with no token form (no calls, as
 // RgfxMetalDevice's link gives where the kext sets no SharedEventTokens) a token's port is taken by
 // nothing and nothing is asked; a port that is no IOSurface's (a semaphore's, this task's own
@@ -26721,6 +26778,7 @@ int main(int argc, char **argv)
 		test_shared_event_ports_and_handles();
 		test_shared_event_token_port_crosses_a_mach_message();
 		test_shared_event_tokens_held_by_events();
+		test_shared_event_signalled_while_imported();
 		test_shared_event_token_refusals();
 		test_texture_routing();
 		test_padded_plane_arguments();

@@ -153,6 +153,13 @@ public:
 	/// Fires this reader's listeners for `msg`'s shared event, in registration order.
 	void signalled(const RgfxEventSignalled &msg);
 
+	/// Around the import of another process's shared event, from before the ask to after its
+	/// listener's registration. The host signals the event's id from the import on, ahead of the
+	/// listener: meanwhile a signal of an id with no listener is kept, and addEventListener hands
+	/// it over, the highest where there were several, as an event's value only rises.
+	void beginEventImport();
+	void endEventImport();
+
 	/// Hands each RGFX_EVT_SUBMIT_ROOM this reader reads to `room` (arrived): a queue's reader,
 	/// to its submission ring's writer (RgfxRingWriter::setRoomEvents).
 	void setRoomEvents(std::shared_ptr<RgfxRingRoomEvents> room);
@@ -307,6 +314,8 @@ private:
 	std::unordered_map<uint64_t, ReflectionHandler> m_reflections;
 	std::unordered_map<uint64_t, RgfxPipelineReply> m_earlyReflections;
 	std::unordered_map<uint64_t, EventListener> m_eventListeners;
+	uint32_t m_eventImports = 0; // beginEventImport's under way
+	std::unordered_map<uint64_t, RgfxEventSignalled> m_unheardSignals; // by obj_id, while any is
 	uint64_t m_nextToken;
 	RgfxReplyReader *m_eventsTo = nullptr; // setEventsTo: borrowed
 	std::shared_ptr<RgfxRingRoomEvents> m_room; // setRoomEvents'
