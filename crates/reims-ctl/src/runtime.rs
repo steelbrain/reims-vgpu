@@ -4143,9 +4143,9 @@ pub fn forward_refused(
 /// What a start adds where QEMU could not forward `forward`'s host port: the port, the VM's
 /// setting that takes it (its SSH port where `ssh`), why the host refuses it, from `bound`, a
 /// bind of the port made once QEMU had ended ([`bind_now`]; none where none is made), and how to
-/// give it another, which `reims-ctl set` refuses a suspended VM (`saved`): that one starts once the
-/// port is free. A port another socket holds is that; a bind refused below `unprivileged`, Linux's
-/// `net.ipv4.ip_unprivileged_port_start`, is a port that takes a right this user lacks.
+/// give it another, which `reims-ctl set` refuses a suspended VM (`saved`): that one starts once
+/// the port is free. A port another socket holds is that; a bind refused below `unprivileged`,
+/// Linux's `net.ipv4.ip_unprivileged_port_start`, is a port that takes a right this user lacks.
 pub fn forward_note(
     name: &str,
     forward: &crate::vm::Forward,
