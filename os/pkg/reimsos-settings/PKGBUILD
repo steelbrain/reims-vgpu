@@ -28,6 +28,8 @@
 #   guest's RAM stays out of swap (10-reimsos-swap.conf), and a stopped scope gives QEMU's exit
 #   the time it may take (10-reimsos-stop.conf).
 #   A file of the same name in /etc/systemd/user/reims-ctl-.scope.d takes the place of one.
+# - /usr/lib/systemd/system/ly@.service.d/10-reimsos-restart.conf, a drop-in for the login
+#   screen's unit, which starts ly again after a shutdown it asked for was refused.
 # - /etc/profile.d/reimsos-session.sh, which lets the sway session start where its renderer would
 #   run on the CPU (a GPU no driver here runs, a VM with no GPU), keeps sway's bar against
 #   NVIDIA's driver from showing, and gives sway the keyboard's layout as the installer set it;
@@ -94,6 +96,8 @@ package() {
     for m in "$here"/reims-ctl-.scope.d/*.conf; do
         install -m644 "$m" "$lib/systemd/user/reims-ctl-.scope.d/"
     done
+    install -Dm644 "$here/ly@.service.d/10-reimsos-restart.conf" \
+        "$lib/systemd/system/ly@.service.d/10-reimsos-restart.conf"
     install -Dm644 "$here/reimsos-session.sh" "$pkgdir/etc/profile.d/reimsos-session.sh"
     install -dm755 "$pkgdir/usr/share/plymouth/themes/reimsos"
     for m in reimsos.plymouth reimsos.script reims-vgpu-mark-512.png; do

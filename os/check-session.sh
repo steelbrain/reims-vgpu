@@ -291,6 +291,12 @@ refused() {
 check "the SSH server refuses an empty password" refused ''
 check "and any other" refused anything
 cat "$run/ssh.log"
+# F1 at ly's screen while a VM runs: the shutdown is refused, and ly, which ended for it, comes back.
+check "ly's unit is the one its drop-in names" test -f /usr/lib/systemd/system/ly@.service
+check "ly's unit starts it again after a refused shutdown, however often" \
+    test "$(grep -vE '^(#|$)' /usr/lib/systemd/system/ly@.service.d/10-reimsos-restart.conf |
+        tr '\n' ' ')" == \
+    '[Unit] StartLimitIntervalSec=0 [Service] Restart=on-failure RestartSec=5s '
 check "sway is a session ly has" test -f /usr/share/wayland-sessions/sway.desktop
 
 ((bad == 0)) || die "a check failed"
