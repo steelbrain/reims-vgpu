@@ -118,6 +118,30 @@ pub fn parse_xfields(b: &[u8]) -> Vec<XField> {
     out
 }
 
+/// Encode an `xf_blob_t`: a count and used-data size, then each field's header, then the field
+/// data each padded to eight bytes.
+#[must_use]
+pub fn xfields(fields: &[XField]) -> Vec<u8> {
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    let used: usize = fields.iter().map(|f| f.data.len().div_ceil(8) * 8).sum();
+    let mut b = Vec::new();
+    b.extend_from_slice(&(fields.len() as u16).to_le_bytes());
+    b.extend_from_slice(&(used as u16).to_le_bytes());
+    for f in fields {
+        b.push(f.kind);
+        b.push(f.flags);
+        b.extend_from_slice(&(f.data.len() as u16).to_le_bytes());
+    }
+    for f in fields {
+        b.extend_from_slice(&f.data);
+        let pad = f.data.len().div_ceil(8) * 8 - f.data.len();
+        b.extend(std::iter::repeat_n(0u8, pad));
+    }
+    b
+}
+
 pub mod xf {
     pub const SNAP_XID: u8 = 1;
     pub const DELTA_TREE_OID: u8 = 2;
@@ -160,7 +184,6 @@ pub struct Inode {
     pub owner: u32,
     pub group: u32,
     pub mode: u16,
-    pub pad1: u16,
     pub uncompressed_size: u64,
     pub xfields: Vec<XField>,
 }
@@ -189,10 +212,40 @@ impl Inode {
             owner: u32_at(v, 72),
             group: u32_at(v, 76),
             mode: u16_at(v, 80),
-            pad1: u16_at(v, 82),
             uncompressed_size: u64_at(v, 84),
             xfields: parse_xfields(&v[INODE_FIXED..]),
         })
+    }
+
+    /// The record's value, which [`Inode::parse`] reads back: its padding zero.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(INODE_FIXED);
+        for x in [
+            self.parent_id,
+            self.private_id,
+            self.create_time,
+            self.mod_time,
+            self.change_time,
+            self.access_time,
+            self.internal_flags,
+        ] {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v.extend_from_slice(&self.nchildren_or_nlink.to_le_bytes());
+        for x in [
+            self.default_protection_class,
+            self.write_generation_counter,
+            self.bsd_flags,
+            self.owner,
+            self.group,
+            u32::from(self.mode),
+        ] {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v.extend_from_slice(&self.uncompressed_size.to_le_bytes());
+        v.extend_from_slice(&xfields(&self.xfields));
+        v
     }
 
     /// The data stream extended field: size, allocated size, crypto, bytes written and read.
@@ -239,6 +292,21 @@ impl Dstream {
             total_bytes_written: u64_at(b, 24),
             total_bytes_read: u64_at(b, 32),
         })
+    }
+
+    /// The bytes [`Dstream::parse`] reads back.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        [
+            self.size,
+            self.alloced_size,
+            self.default_crypto_id,
+            self.total_bytes_written,
+            self.total_bytes_read,
+        ]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect()
     }
 }
 

@@ -12,12 +12,11 @@
 
 use std::collections::HashMap;
 
-use crate::fs::key_word;
+use crate::fs::{Dstream, Inode, key_word};
 use crate::ondisk::{ino, rec};
 
 use super::records::{
-    self, DT_DIR, DT_LNK, DT_REG, INODE_FLAGS_BASE, InodeBuilder, XField, dir_rec, dstream,
-    dstream_xfield, name_xfield,
+    self, DT_DIR, DT_LNK, DT_REG, INODE_FLAGS_BASE, dir_rec, dstream_xfield, name_xfield, new_inode,
 };
 use super::volume::{Counts, Stream, blocks_of};
 
@@ -218,18 +217,17 @@ pub fn build(items: &[Item], fold: bool, t: u64) -> Result<Built, BuildError> {
             .records
             .push(dir_rec(parents[i], name, fold, oid, t, dtype));
 
-        let mut xfields: Vec<XField> = vec![name_xfield(name)];
+        let mut xfields = vec![name_xfield(name)];
         let mut private_id = oid;
         if let Some(s) = stream_of[i] {
             private_id = s;
             let len = len_of[&s];
-            xfields.push(dstream_xfield(dstream(
-                len,
-                blocks_of(len) * super::geometry::BLOCK_SIZE,
-                0,
-                len,
-                0,
-            )));
+            xfields.push(dstream_xfield(&Dstream {
+                size: len,
+                alloced_size: blocks_of(len) * super::geometry::BLOCK_SIZE,
+                total_bytes_written: len,
+                ..Dstream::default()
+            }));
         }
         let mut internal_flags = INODE_FLAGS_BASE;
         if cloned[i] {
@@ -239,28 +237,17 @@ pub fn build(items: &[Item], fold: bool, t: u64) -> Result<Built, BuildError> {
             Kind::Dir => children.get(&oid).copied().unwrap_or(0) as i32,
             _ => 1,
         };
-        built.records.push(
-            InodeBuilder {
-                oid,
-                parent: parents[i],
-                private_id,
-                create_time: t,
-                mod_time: t,
-                change_time: t,
-                access_time: t,
-                internal_flags,
-                nchildren_or_nlink: nchildren,
-                default_protection_class: 0,
-                write_generation_counter: 1,
-                bsd_flags: it.bsd_flags,
-                owner: it.uid,
-                group: it.gid,
-                mode: type_bits | (it.mode & 0o7777),
-                uncompressed_size: 0,
-                xfields,
-            }
-            .build(),
-        );
+        let mode = type_bits | (it.mode & 0o7777);
+        let inode = Inode {
+            internal_flags,
+            nchildren_or_nlink: nchildren,
+            bsd_flags: it.bsd_flags,
+            owner: it.uid,
+            group: it.gid,
+            xfields,
+            ..new_inode(parents[i], private_id, mode, t)
+        };
+        built.records.push(records::inode(oid, &inode));
         if stream_of[i] == Some(oid) {
             built.records.push(dstream_id(oid, refs[&oid]));
         }

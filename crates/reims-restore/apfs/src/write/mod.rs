@@ -199,7 +199,7 @@ pub const FORMAT_TIME: u64 = 1_793_000_000_000_000_000;
 #[cfg(test)]
 mod tests {
     use super::node::{Layout, NodeSpec};
-    use super::records::{self, DT_DIR, InodeBuilder, name_xfield};
+    use super::records::{self, DT_DIR, name_xfield};
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 
@@ -710,31 +710,18 @@ mod tests {
         assert_eq!(v, unhex("030000000000000013fda380553fe7180400"));
     }
 
-    fn fresh_dir(oid: u64, name: &[u8], t: u64, mode: u16) -> InodeBuilder {
-        InodeBuilder {
-            oid,
-            parent: 1,
-            private_id: oid,
-            create_time: t,
-            mod_time: t,
-            change_time: t,
-            access_time: t,
-            internal_flags: records::INODE_FLAGS_BASE,
-            nchildren_or_nlink: 0,
-            default_protection_class: 0,
-            write_generation_counter: 1,
-            bsd_flags: 0,
-            owner: 0,
-            group: 0,
-            mode,
-            uncompressed_size: 0,
-            xfields: vec![name_xfield(name)],
-        }
+    // Its inode reads back as the inode it was written from.
+    fn fresh_dir(oid: u64, name: &[u8], t: u64, mode: u16) -> (Vec<u8>, Vec<u8>) {
+        let mut i = records::new_inode(1, oid, mode, t);
+        i.xfields.push(name_xfield(name));
+        let (k, v) = records::inode(oid, &i);
+        assert_eq!(crate::fs::Inode::parse(&v), Some(i));
+        (k, v)
     }
 
     #[test]
     fn an_inode_matches_a_formatted_volumes() {
-        let (k, v) = fresh_dir(2, b"root", ROOT_T, 0o040755).build();
+        let (k, v) = fresh_dir(2, b"root", ROOT_T, 0o040755);
         assert_eq!(k, unhex("0200000000000030"));
         assert_eq!(
             v,
@@ -744,7 +731,7 @@ mod tests {
                  ed41000000000000000000000100080004020500726f6f7400000000"
             )
         );
-        let (k, v) = fresh_dir(3, b"private-dir", PRIV_T, 0o040644).build();
+        let (k, v) = fresh_dir(3, b"private-dir", PRIV_T, 0o040644);
         assert_eq!(k, unhex("0300000000000030"));
         assert_eq!(
             v,
