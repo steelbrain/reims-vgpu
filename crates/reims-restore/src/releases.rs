@@ -115,6 +115,12 @@ pub fn check_display(version: &str) -> Result<Option<String>> {
     }
 }
 
+/// Whether macOS `version` is one the guest's display driver is known to show: what `latest` is
+/// chosen from ([`catalog::pick`]).
+pub fn works(version: &str) -> bool {
+    matches!(check_display(version), Ok(None))
+}
+
 /// What to install in place of a macOS `major` that shows no picture: the table's of that major,
 /// else all of them.
 fn instead(major: u32) -> String {
@@ -233,12 +239,14 @@ mod tests {
     fn a_release_newer_than_the_display_driver_knows_is_refused() {
         for r in RELEASES {
             assert_eq!(check_display(r.version).unwrap(), None, "{}", r.version);
+            assert!(works(r.version), "{}", r.version);
         }
         assert_eq!(check_display("27").unwrap(), None);
         for newer in ["27.4", "27.10.1", "28", "28.0"] {
             let e = check_display(newer).unwrap_err().to_string();
             assert!(e.contains(&format!("macOS {newer} is newer")), "{e}");
             assert!(e.contains("27.3.1 (26C91)"), "{e}");
+            assert!(!works(newer), "{newer}");
         }
     }
 
@@ -266,6 +274,7 @@ mod tests {
             let told = check_display(unread).unwrap().expect("a warning");
             assert!(told.contains(&format!("macOS {unread} with")), "{told}");
             assert!(told.contains("nstall"), "{told}");
+            assert!(!works(unread), "{unread}");
         }
     }
 

@@ -690,7 +690,8 @@ over from the old one: into your host, and from there into the new VM (see "A VM
 folder, and your network can't see it"). Keep the old VM until you have everything you need.
 Our display driver shows a picture only on releases it knows, so `reims-ctl create` refuses the
 others, 14.0 to 14.4.1, 15.0 to 15.5 and 26.0 to 26.2, and names one to install instead. For a macOS
-newer than 27.3, run `reims-ctl update` first.
+newer than 27.3, run `reims-ctl update` first: until then `--ipsw latest` takes the newest one it
+knows, and tells you that a newer one is out.
 
 If you want to try an update anyway, shut the VM down and take a snapshot first, with
 `reims-ctl snapshot take NAME`. `reims-ctl snapshot restore NAME SNAPSHOT` then brings the VM back

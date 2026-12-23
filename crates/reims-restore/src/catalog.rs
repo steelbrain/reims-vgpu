@@ -218,16 +218,32 @@ pub enum Found {
     Download(Entry),
 }
 
+/// What [`pick`] chose, and what to tell of a newer release it passed over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picked {
+    pub found: Found,
+    pub newer: Option<String>,
+}
+
 /// The IPSW `want` names, from those on disk, those Apple's catalog lists (`listed`) and the
 /// earlier releases to download (`older`, releases.rs's table):
-/// `latest`, the newest on disk or in Apple's catalog, never the table's, which may not hold the
-/// current release where the catalog can't be read; a build (26B131); or a version: the one of
-/// that version (27.2.1), else the newest of those it begins (27.2, 27). One on disk is taken
-/// over a download of the same build.
-pub fn pick(want: &str, on_disk: &[OnDisk], listed: &[Entry], older: &[Entry]) -> Result<Found> {
+/// `latest`, the newest that `works` (by its version, releases.rs's [`works`]), telling of a newer
+/// one, and where the catalog can't be read one on disk before a download; a build (26B131); or a
+/// version: the one of that version (27.2.1), else the newest of those it begins (27.2, 27). One
+/// on disk is taken over a download of the same build.
+///
+/// [`works`]: crate::releases::works
+pub fn pick(
+    want: &str,
+    on_disk: &[OnDisk],
+    listed: &[Entry],
+    older: &[Entry],
+    works: fn(&str) -> bool,
+) -> Result<Picked> {
     let want = want.trim();
-    let offers = if want.eq_ignore_ascii_case("latest") {
-        listed.to_vec()
+    let latest = want.eq_ignore_ascii_case("latest");
+    let offers = if latest && listed.is_empty() && on_disk.iter().any(|o| works(&o.version)) {
+        Vec::new()
     } else {
         offered(listed, older)
     };
@@ -241,8 +257,8 @@ pub fn pick(want: &str, on_disk: &[OnDisk], listed: &[Entry], older: &[Entry]) -
         )
         .collect();
     all.sort_by(|a, b| newer(b.0, b.1, a.0, a.1));
-    let chosen = if want.eq_ignore_ascii_case("latest") {
-        all.first().copied()
+    let chosen = if latest {
+        all.iter().copied().find(|(v, _)| works(v))
     } else if is_build(&build_case(want)) {
         all.iter()
             .copied()
@@ -255,14 +271,22 @@ pub fn pick(want: &str, on_disk: &[OnDisk], listed: &[Entry], older: &[Entry]) -
     } else {
         bail!("{want:?} is not a macOS version (27.2.1), a build (26B131) or latest");
     };
-    let Some((_, build)) = chosen else {
+    let Some((version, build)) = chosen else {
         bail!("{}", missing(want, on_disk, listed, older));
     };
-    if let Some(o) = on_disk.iter().find(|o| o.build == build) {
-        return Ok(Found::OnDisk(o.clone()));
-    }
-    let e = offers.iter().find(|e| e.build == build).unwrap();
-    Ok(Found::Download(e.clone()))
+    let newer = (all.first().filter(|n| latest && n.1 != build)).map(|n| {
+        format!(
+            "macOS {} is newer, and this version of reims-vgpu doesn't support it yet: taking \
+             macOS {}",
+            names([*n]),
+            names([(version, build)])
+        )
+    });
+    let found = match on_disk.iter().find(|o| o.build == build) {
+        Some(o) => Found::OnDisk(o.clone()),
+        None => Found::Download(offers.iter().find(|e| e.build == build).unwrap().clone()),
+    };
+    Ok(Picked { found, newer })
 }
 
 /// Names releases in a sentence: "27.2.1 (26B131), 26.6.2 (25G83) and 14.6.1 (23G93)".
@@ -295,19 +319,6 @@ pub fn entry_names(entries: &[Entry]) -> String {
 /// Says that no IPSW of `want` is known, with those that are: the releases to download and the
 /// IPSWs on disk. Any other is given by its IPSW's path.
 fn missing(want: &str, on_disk: &[OnDisk], listed: &[Entry], older: &[Entry]) -> String {
-    if want.eq_ignore_ascii_case("latest") {
-        let mut s = "Apple's catalog, which names the current macOS, couldn't be read, and \
-                     there's no IPSW here: try again when it can be reached"
-            .to_owned();
-        if !older.is_empty() {
-            s.push_str(&format!(
-                ", ask for an earlier release by its version, of {}",
-                entry_names(older)
-            ));
-        }
-        s.push_str(", or give an IPSW's path");
-        return s;
-    }
     let offers = offered(listed, older);
     let mut s = if offers.is_empty() {
         format!("there's no macOS {want} to download")
@@ -401,6 +412,13 @@ fn sort(entries: &mut [Entry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::pick`] where every release works, which passes none over.
+    fn pick(want: &str, here: &[OnDisk], listed: &[Entry], older: &[Entry]) -> Result<Found> {
+        let picked = super::pick(want, here, listed, older, |_| true)?;
+        assert_eq!(picked.newer, None);
+        Ok(picked.found)
+    }
 
     /// A catalog shaped as Apple's: a physical Mac's entry with the IPSW's SHA-1, the virtual
     /// Mac's without it, and a build for another Mac alone.
@@ -520,7 +538,7 @@ mod tests {
     fn a_release_is_named_by_version_build_or_latest() {
         let listed = [entry("27.2.1", "26B131"), entry("27.2", "26B123")];
         let have = [disk("14.6.1", "23G93"), disk("27.2", "26B123")];
-        let pick = |want: &str| super::pick(want, &have, &listed, &[]);
+        let pick = |want: &str| pick(want, &have, &listed, &[]);
         let dl = |e: &Entry| Found::Download(e.clone());
         assert_eq!(pick("latest").unwrap(), dl(&listed[0]));
         assert_eq!(pick("27.2.1").unwrap(), dl(&listed[0]));
@@ -532,11 +550,11 @@ mod tests {
         assert_eq!(pick("26B131").unwrap(), dl(&listed[0]));
         assert!(pick("27.20").is_err());
         assert!(pick("sonoma").is_err());
-        assert!(super::pick("latest", &[], &[], &[]).is_err());
     }
 
     /// The table's releases are picked by version, major version or build, beside Apple's
-    /// current one, whether or not Apple's catalog could be read; `latest` is never the table's.
+    /// current one, whether or not Apple's catalog could be read; `latest` is Apple's current one,
+    /// and the table's newest where the catalog can't be read and none is here.
     #[test]
     fn an_earlier_release_is_picked_from_the_table() {
         let listed = [entry("31.0", "30A100")];
@@ -558,7 +576,7 @@ mod tests {
             pick("latest", &[], &listed, &older).unwrap(),
             dl(&listed[0])
         );
-        assert!(pick("latest", &[], &[], &older).is_err());
+        assert_eq!(pick("latest", &[], &[], &older).unwrap(), dl(&older[0]));
         // one here is taken over its download, and is the latest where the catalog can't be read
         let have = [disk("29.6", "28G10")];
         let here = Found::OnDisk(have[0].clone());
@@ -581,6 +599,39 @@ mod tests {
                 "{want}"
             );
         }
+    }
+
+    /// `latest` is the newest release that works, here or to download, and a newer one is told
+    /// of, whoever lists it; asked for by name it is picked, for the caller to refuse.
+    #[test]
+    fn latest_passes_over_a_release_nobody_has_seen_work() {
+        let works = |v: &str| !v.starts_with("32");
+        let pick = |want: &str, have: &[OnDisk], listed: &[Entry], older: &[Entry]| {
+            let p = super::pick(want, have, listed, older, works).unwrap();
+            (p.found, p.newer)
+        };
+        let dl = |e: &Entry| Found::Download(e.clone());
+        let listed = [entry("32.0", "31A100")];
+        let older = [entry("31.0", "30A100"), entry("30.2", "29C10")];
+        let told = |taken: &str| {
+            Some(format!(
+                "macOS 32.0 (31A100) is newer, and this version of reims-vgpu doesn't support it \
+                 yet: taking macOS {taken}"
+            ))
+        };
+        let table = (dl(&older[0]), told("31.0 (30A100)"));
+        assert_eq!(pick("latest", &[], &listed, &older), table);
+        assert_eq!(pick("32", &[], &listed, &older), (dl(&listed[0]), None));
+        // One here is taken over its download, and one that doesn't work isn't.
+        let have = [disk("32.0", "31A100"), disk("31.0", "30A100")];
+        let here = Found::OnDisk(have[1].clone());
+        let expect = (here, told("31.0 (30A100)"));
+        assert_eq!(pick("latest", &have, &listed, &older), expect);
+        assert_eq!(pick("latest", &have, &[], &older), expect);
+        assert_eq!(pick("latest", &have[..1], &[], &older), table);
+        // Apple's own newest, where it works, with nothing to tell.
+        let listed = [entry("31.1", "30B5")];
+        assert_eq!(pick("latest", &[], &listed, &older), (dl(&listed[0]), None));
     }
 
     #[test]
@@ -623,12 +674,6 @@ mod tests {
             "macOS 29.5 isn't one of the releases to download, 30.2 (29C10) and 29.6 (28G10) \
              (Apple's catalog, which names the current macOS, couldn't be read), and there's no \
              IPSW here: for macOS 29.5, give its IPSW's path"
-        );
-        assert_eq!(
-            say("latest", &[], &[], &older),
-            "Apple's catalog, which names the current macOS, couldn't be read, and there's no \
-             IPSW here: try again when it can be reached, ask for an earlier release by its \
-             version, of 30.2 (29C10) and 29.6 (28G10), or give an IPSW's path"
         );
     }
 

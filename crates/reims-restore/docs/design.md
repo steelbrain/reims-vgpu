@@ -491,11 +491,11 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
 
 ## Downloading IPSWs
 
-`reims-ctl create --ipsw latest` downloads the current macOS's IPSW from Apple. An earlier release downloads by its version (15.6.1), by the first
-numbers of one for the newest that begins with them (15), or by its build (24G90), from the
-tool's own table ("The table of earlier releases"). reims-ctl's interface lists the current
-release, the table's and those downloaded. Any other release is restored from an IPSW the user
-has.
+`reims-ctl create --ipsw latest` downloads the IPSW of the newest macOS that reims-vgpu
+supports from Apple. An earlier release downloads by its version (15.6.1), by the first numbers
+of one for the newest that begins with them (15), or by its build (24G90), from the tool's own
+table ("The table of earlier releases"). reims-ctl's interface lists the current release, the
+table's and those downloaded. Any other release is restored from an IPSW the user has.
 
 Apple's sources, as **measured** on 2026-11-11 (macOS 27.0.1 host, 27.2.1 current):
 - `https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml`, the
@@ -552,9 +552,12 @@ last one read is refused too. One in neither goes on, and the user is told first
 it.
 
 `catalog::offered` puts the catalog's releases and the table's together, one in both once, and
-`catalog::pick` chooses by name among them and the IPSWs on disk. `latest` is never the table's:
-where Apple's catalog can't be read, the table may not hold the current release, so `latest` is
-then an IPSW on disk or an error that names the table's.
+`catalog::pick` chooses by name among them and the IPSWs on disk. `latest` is the newest of them
+that the guest's display driver is known to show (`releases::works`), so a release Apple brings out
+stops no create: until this tool knows it, `latest` goes on taking the one before, and says in one
+line that a newer one is out. Asked for by its version, the newer one is refused as above. Where
+Apple's catalog can't be read, `latest` is the newest IPSW on disk that works, else the table's
+newest.
 
 Before a download, `signed.rs` asks Apple whether the release can still be installed: it reads
 the BuildManifest from the CDN by ranged requests and asks TSS for the boot, SFR and Cryptex1

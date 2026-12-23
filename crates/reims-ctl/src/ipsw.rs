@@ -1,6 +1,7 @@
 //! The IPSWs arm64 VMs are restored from (restore.rs). A create names its IPSW by its path; by
-//! `latest`, the current macOS Apple's catalog lists (reims-restore's catalog.rs); or by the
-//! version or build of that one or of an earlier release of reims-restore's table (releases.rs).
+//! `latest`, the newest macOS reims-vgpu supports, of Apple's catalog's current one and
+//! reims-restore's table (its catalog.rs and releases.rs); or by the version or build of one of
+//! those.
 //! It is downloaded once into the installers directory (reims-restore's download.rs), where
 //! reims-util keeps its installers too (reims_util.rs), and every later VM of that release finds
 //! it. A download that stops is continued by the next. Any other release is given by its IPSW's
@@ -52,8 +53,8 @@ pub enum Found {
 /// Where a create's IPSW comes from: Apple's catalog and CDN ([`Apple`]), or a test's.
 pub trait Source {
     /// Finds the IPSW `want` names: a path, `latest`, or a release to download or downloaded
-    /// before.
-    fn find(&self, want: &str) -> Result<Found>;
+    /// before. Tells `progress` of a newer macOS that `latest` passed over.
+    fn find(&self, want: &str, progress: &mut dyn FnMut(&str)) -> Result<Found>;
     /// Downloads `e`'s IPSW into [`dir`], or continues its download; the file.
     fn download(
         &self,
@@ -67,7 +68,7 @@ pub trait Source {
 pub struct Apple;
 
 impl Source for Apple {
-    fn find(&self, want: &str) -> Result<Found> {
+    fn find(&self, want: &str, progress: &mut dyn FnMut(&str)) -> Result<Found> {
         if is_path(want) {
             return here(want);
         }
@@ -76,13 +77,18 @@ impl Source for Apple {
             Ok(l) => (l, None),
             Err(e) => (Vec::new(), Some(e)),
         };
-        let found = catalog::pick(want, &on_disk(), &listed, &releases::entries()).map_err(
-            |e| match unread {
-                Some(why) => e.context(format!("{why:#}")),
-                None => e,
-            },
-        )?;
-        Ok(match found {
+        let table = releases::entries();
+        let picked =
+            catalog::pick(want, &on_disk(), &listed, &table, releases::works).map_err(|e| {
+                match unread {
+                    Some(why) => e.context(format!("{why:#}")),
+                    None => e,
+                }
+            })?;
+        if let Some(newer) = picked.newer {
+            progress(&newer);
+        }
+        Ok(match picked.found {
             catalog::Found::OnDisk(o) => Found::Here(o.path),
             catalog::Found::Download(entry) => {
                 let (total, have) = reims_restore::download::remaining(&client, &entry, &dir())?;
@@ -156,7 +162,15 @@ mod tests {
         assert!(env.root.exists());
         // a release downloaded before is found with no network
         assert_eq!(
-            catalog::pick("14.6.1", &on_disk(), &[], &releases::entries()).unwrap(),
+            catalog::pick(
+                "14.6.1",
+                &on_disk(),
+                &[],
+                &releases::entries(),
+                releases::works
+            )
+            .unwrap()
+            .found,
             catalog::Found::OnDisk(on_disk()[1].clone())
         );
     }

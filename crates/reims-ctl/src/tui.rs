@@ -4254,34 +4254,43 @@ fn profile_label(p: Profile) -> &'static str {
     }
 }
 
-/// The arm64 form's choices of macOS: the current one from Apple (`latest`), as Apple's catalog
-/// names it once read, first; then, newest first, the earlier releases to download
+/// The arm64 form's choices of macOS: the newest that's supported (`latest`), by its name once
+/// Apple's catalog is read, first; then, newest first, the other releases to download
 /// (reims-restore's releases.rs), each by its build, and the IPSWs downloaded, each by its path;
 /// then an IPSW of the user's own (`path`). A release downloaded already is offered once, as
-/// downloaded.
+/// downloaded, and one a create refuses to download isn't offered.
 fn ipsw_options(
     catalog: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
 ) -> Vec<(String, String)> {
-    use reims_restore::catalog;
+    use reims_restore::{catalog, releases};
     let have = crate::ipsw::on_disk();
     let listed = catalog
         .and_then(|c| c.as_ref().ok())
         .map_or(&[][..], Vec::as_slice);
-    let current = listed.first().map(|e| e.build.as_str());
+    let mut offers = catalog::offered(listed, &releases::entries());
+    offers.retain(|e| releases::check_display(&e.version).is_ok());
+    let newest = (offers.iter())
+        .find(|e| !listed.is_empty() && releases::works(&e.version))
+        .map(|e| e.build.clone());
     let mut latest = Vec::new();
-    if current.is_none() {
-        latest.push(("latest".into(), "The current macOS, to download".into()));
+    if newest.is_none() {
+        let label = "The newest supported macOS, to download";
+        latest.push(("latest".into(), label.into()));
     }
     let mut rest = Vec::new();
-    for e in catalog::offered(listed, &reims_restore::releases::entries()) {
+    for e in offers {
         if have.iter().any(|o| o.build == e.build) {
             continue;
         }
         let size = e
             .size
             .map_or(String::new(), |s| format!(" ({:.1} GB)", s as f64 / 1e9));
-        if current == Some(e.build.as_str()) {
-            let label = format!("macOS {}, the current one, to download{size}", e.release());
+        if newest.as_ref() == Some(&e.build) {
+            let which = match listed[0].build == e.build {
+                true => "the current one",
+                false => "the newest supported",
+            };
+            let label = format!("macOS {}, {which}, to download{size}", e.release());
             latest.push(("latest".into(), label));
         } else {
             let label = format!("macOS {}, to download{size}", e.release());
@@ -4665,9 +4674,10 @@ mod tests {
         }
     }
 
-    /// The arm64 form offers the current macOS from Apple, by its name once its catalog is read,
-    /// the earlier releases to download, each IPSW downloaded, and an IPSW of the user's own;
-    /// one downloaded already, or in both Apple's catalog and the table, is there once.
+    /// The arm64 form offers the newest supported macOS, by its name once Apple's catalog is
+    /// read, the other releases to download, each IPSW downloaded, and an IPSW of the user's own;
+    /// one downloaded already, or in both Apple's catalog and the table, is there once, and a
+    /// current one that isn't supported yet isn't there.
     #[test]
     fn the_arm64_form_offers_apples_macos_releases_and_those_downloaded() {
         let _env = crate::testenv::Env::new("tui-ipsws");
@@ -4696,37 +4706,40 @@ mod tests {
         };
         assert_eq!(
             labels(None),
-            expect(&["The current macOS, to download"], &table)
+            expect(&["The newest supported macOS, to download"], &table)
         );
         // 14.6.1 here: offered as downloaded, in its place
         std::fs::write(dir.join("UniversalMac_14.6.1_23G93_Restore.ipsw"), b"a").unwrap();
         *table.last_mut().unwrap() = "macOS 14.6.1 (23G93), downloaded".into();
+        let newest = |which: &str| {
+            let gb = older[0].size.unwrap() as f64 / 1e9;
+            let release = older[0].release();
+            format!("macOS {release}, {which}, to download ({gb:.1} GB)")
+        };
         let read = Ok(vec![entry("99.1", "80B5")]);
         assert_eq!(
             labels(Some(&read)),
-            expect(&["macOS 99.1 (80B5), the current one, to download"], &table)
+            expect(&[&newest("the newest supported")], &table[1..])
         );
         // the table's newest is the current one: offered once, as latest
         let first = reims_restore::catalog::Entry {
             size: None,
             ..older[0].clone()
         };
-        let gb = older[0].size.unwrap() as f64 / 1e9;
-        let current = format!(
-            "macOS {}, the current one, to download ({gb:.1} GB)",
-            first.release()
-        );
         let read = Ok(vec![first]);
-        assert_eq!(labels(Some(&read)), expect(&[&current], &table[1..]));
-        assert_eq!(ipsw_options(Some(&read))[0].0, "latest");
-        // the current one here already: no latest, and it is the first choice
-        std::fs::write(dir.join("UniversalMac_99.1_80B5_Restore.ipsw"), b"a").unwrap();
-        let read = Ok(vec![entry("99.1", "80B5")]);
         assert_eq!(
             labels(Some(&read)),
-            expect(&["macOS 99.1 (80B5), downloaded"], &table)
+            expect(&[&newest("the current one")], &table[1..])
         );
-        std::fs::remove_file(dir.join("UniversalMac_99.1_80B5_Restore.ipsw")).unwrap();
+        assert_eq!(ipsw_options(Some(&read))[0].0, "latest");
+        // the newest supported one here already: no latest, and it is the first choice
+        let here = dir.join(older[0].file_name());
+        std::fs::write(&here, b"a").unwrap();
+        let downloaded = format!("macOS {}, downloaded", older[0].release());
+        for read in [read, Ok(vec![entry("99.1", "80B5")])] {
+            assert_eq!(labels(Some(&read)), expect(&[&downloaded], &table[1..]));
+        }
+        std::fs::remove_file(&here).unwrap();
 
         let mut app = App::with(Host {
             os: Os::Mac,

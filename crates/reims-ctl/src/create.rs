@@ -111,7 +111,7 @@ pub struct Spec {
     pub prev_lang: String,
     // vmapple
     /// The IPSW an arm64 VM's macOS is restored from: its path, or a release downloaded from
-    /// Apple, `latest` (the current macOS), a version or a build (ipsw.rs).
+    /// Apple, `latest` (the newest supported macOS), a version or a build (ipsw.rs).
     pub ipsw: Option<String>,
 }
 
@@ -695,7 +695,7 @@ fn create_vmapple(
     // The IPSW, downloaded first where it isn't here: a download that stops leaves its part
     // for the next, and no VM.
     // The space a restore writes is checked by the restore, before it writes anything.
-    let ipsw = match restorer.ipsws().find(&want)? {
+    let ipsw = match restorer.ipsws().find(&want, progress)? {
         ipsw::Found::Here(p) => p,
         ipsw::Found::Download { entry, total, have } => {
             let what = format!("macOS {} ({})", entry.version, entry.build);
@@ -4086,7 +4086,7 @@ esac
     /// An IPSW path is taken as it is; `latest` is a download, of an IPSW of 1 MiB, or of
     /// 15 GiB for [`Fake::Large`].
     impl crate::ipsw::Source for Fake {
-        fn find(&self, want: &str) -> Result<crate::ipsw::Found> {
+        fn find(&self, want: &str, _: &mut dyn FnMut(&str)) -> Result<crate::ipsw::Found> {
             if crate::ipsw::is_path(want) {
                 return crate::ipsw::here(want);
             }

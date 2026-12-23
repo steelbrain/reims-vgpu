@@ -156,13 +156,14 @@ fn still_signed(
 
 /// Says that Apple doesn't sign `release` any more, what came of it, and what can be installed.
 fn refused(release: &str, so: &str, others: &[Entry]) -> anyhow::Error {
-    let mut can = vec!["the current macOS (latest)".to_owned()];
-    can.extend(others.iter().map(Entry::release));
-    anyhow!(
-        "Apple no longer lets macOS {release} be installed, so {so}. What can still be \
-         installed: {}",
-        catalog::sentence_list(&can)
-    )
+    let can = match others {
+        [] => "Update reims-vgpu, which may know a newer one".to_owned(),
+        _ => format!(
+            "What can still be installed: {}",
+            catalog::entry_names(others)
+        ),
+    };
+    anyhow!("Apple no longer lets macOS {release} be installed, so {so}. {can}")
 }
 
 #[cfg(test)]
@@ -322,8 +323,7 @@ mod tests {
             assert_eq!(
                 format!("{:#}", r.unwrap_err()),
                 "Apple no longer lets macOS 31.0 (30A100) be installed, so it was not \
-                 downloaded. What can still be installed: the current macOS (latest) and 30.2 \
-                 (29C10)",
+                 downloaded. What can still be installed: 30.2 (29C10)",
                 "refused at request {refused_at}"
             );
         }
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(
             format!("{e:#}"),
             "Apple no longer lets macOS 31.0 (30A100) be installed, so the VM was not made. What \
-             can still be installed: the current macOS (latest) and 30.2 (29C10)"
+             can still be installed: 30.2 (29C10)"
         );
     }
 
