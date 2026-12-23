@@ -66,7 +66,6 @@
 //! time from the driver's write to the copy's end.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use reims_vgpu_video::core::backend::DeviceWrite;
 use reims_vgpu_video::core::device_memory::{GuestTarget, MemoryLife};
@@ -76,14 +75,13 @@ use reims_vgpu_video::vaapi::{Frame, GuestWrites, TARGET_ALIGNMENT};
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::super::gather::{Unzeroed, zero_fill};
-use super::super::video_host::{BackendError, OutputPlane};
-use super::super::video_pass::{Pipeline, ended, make_arguments};
+use super::super::video_host::{BackendError, OutputPlane, Timed, begin, queue_in};
+use super::super::video_pass::{Pipeline, arguments_in, ended};
 use super::super::vt::{GPU_COPIED, GPU_COPIED_KIB};
 use super::fill::{FillPlane, Pass, PlaneFill, Planes, Read, Source, TILING_LINEAR, encode_planes};
 use super::{CacheBytes, GpuCopier, NAME, Place, dma_buf_scratch};
@@ -95,6 +93,9 @@ pub(crate) const COPIED_CODE: &str = "video-pictures-gpu-copied";
 /// The code of the KiB of the planes' rows the GPU copied (the module doc), counted per picture.
 /// One GPU pass a picture that a Mac does not make.
 pub(crate) const COPIED_KIB_CODE: &str = "video-gpu-copied-kib";
+
+/// The label of a copier's queue.
+const QUEUE: &str = "reims-vgpu.graphics-video-gpu-copy";
 
 /// How the scratch of a picture lies (module doc): its even width and height, the bytes of a
 /// sample, the pitch of both planes, the chroma plane's first byte, and the bytes of both.
@@ -330,12 +331,8 @@ pub(crate) struct ScratchCopier<P: Platform> {
     /// Why no scratch or pipeline is made, once one was refused: the session's later pictures are
     /// declined with it, and no make is tried again.
     refused: Option<String>,
-    /// Pictures copied, and the time from the driver's write to the copy's wait's end.
-    copied: u64,
-    /// The clock the copies are timed on: the video's runtime's.
-    runtime: Arc<dyn Runtime>,
-    total: Duration,
-    longest: Duration,
+    /// The pictures copied, each timed from the driver's write to the copy's wait's end.
+    copied: Timed,
     /// The copies the test fails, each once it is done, as one that ended in an error
     /// (`fail_next_copy`).
     #[cfg(test)]
@@ -358,10 +355,7 @@ impl<P: Platform> ScratchCopier<P> {
             arguments: None,
             scratch: None,
             refused: None,
-            copied: 0,
-            runtime,
-            total: Duration::ZERO,
-            longest: Duration::ZERO,
+            copied: Timed::on(runtime),
             #[cfg(test)]
             fail_copies: 0,
         }
@@ -546,7 +540,7 @@ impl<P: Platform> ScratchCopier<P> {
         let Some(scratch) = self.scratch.as_ref() else {
             return Ok(Err("no scratch".to_owned()));
         };
-        let start = self.runtime.now();
+        let start = self.copied.now();
         // The scratch's rows past the crop's samples are read by no one (module doc).
         let target = GuestTarget::new(&plan.surface, &scratch.bytes);
         let written = match target.map(GuestTarget::with_padding_unobserved) {
@@ -565,10 +559,7 @@ impl<P: Platform> ScratchCopier<P> {
         let source = scratch.buffer.clone_ref();
         match self.write(&pipeline, &source, destinations, &plan.fills)? {
             None => {
-                let took = self.runtime.elapsed_since(start);
-                self.copied += 1;
-                self.total += took;
-                self.longest = self.longest.max(took);
+                self.copied.done(start);
                 Ok(Ok(copied_kib(&plan.fills)))
             }
             Some(why) => Ok(Err(why)),
@@ -599,22 +590,11 @@ impl<P: Platform> ScratchCopier<P> {
         Ok(None)
     }
 
-    /// The copier's queue, made at its first use; `None` where the device makes none.
-    fn queue(&mut self) -> Option<&P::CommandQueue> {
-        if self.queue.is_none() {
-            let queue = self.pipeline.device.new_command_queue()?;
-            queue.set_label("reims-vgpu.graphics-video-gpu-copy");
-            self.queue = Some(queue);
-        }
-        self.queue.as_ref()
-    }
-
     /// Fills `length` bytes of a new scratch, `buffer`, with zeros and waits for it (module doc):
     /// `Err` says why not ([`zero_fill`]).
     fn zero(&mut self, buffer: &P::Buffer, length: u64) -> Result<(), Unzeroed> {
-        let queue =
-            (self.queue()).ok_or_else(|| Unzeroed::Failed("no command queue".to_owned()))?;
-        zero_fill::<P>(queue, buffer, length)
+        let queue = queue_in::<P>(&mut self.queue, &self.pipeline.device, QUEUE);
+        zero_fill::<P>(queue.map_err(Unzeroed::Failed)?, buffer, length)
     }
 
     /// Copies `fills` from `source`, the scratch, into `destinations`, the luma plane's buffer and
@@ -627,19 +607,14 @@ impl<P: Platform> ScratchCopier<P> {
         destinations: [&P::Buffer; 2],
         fills: &[PlaneFill; 2],
     ) -> Result<Option<String>, BackendError> {
-        if let Err(why) = make_arguments::<P>(&mut self.arguments, &self.pipeline.device) {
-            return Ok(Some(why));
-        }
-        if self.queue().is_none() {
-            return Ok(Some("no command queue".to_owned()));
-        }
-        let (Some(queue), Some(arguments)) = (self.queue.as_ref(), self.arguments.as_ref()) else {
-            return Ok(Some("no command queue".to_owned()));
+        let device = &self.pipeline.device;
+        let arguments = match arguments_in::<P>(&mut self.arguments, device) {
+            Ok(arguments) => arguments,
+            Err(why) => return Ok(Some(why)),
         };
-        let cb = match queue.command_buffer(OnFault::Return) {
-            Ok(Some(cb)) => cb,
-            Ok(None) => return Ok(Some("no command buffer".to_owned())),
-            Err(raise) => return Ok(Some(format!("its command buffer: {raise}"))),
+        let cb = match queue_in::<P>(&mut self.queue, device, QUEUE).and_then(begin::<P>) {
+            Ok(cb) => cb,
+            Err(why) => return Ok(Some(why)),
         };
         let planes = Planes {
             pipeline,
@@ -675,18 +650,13 @@ impl<P: Platform> ScratchCopier<P> {
 
 impl<P: Platform> Drop for ScratchCopier<P> {
     fn drop(&mut self) {
-        if self.copied == 0 {
+        if self.copied.count() == 0 {
             return;
         }
-        let ms = |d: Duration| d.as_secs_f64() * 1e3;
-        let mean = self.total / u32::try_from(self.copied).unwrap_or(u32::MAX);
         log::info!(
             "hardware video: {NAME}: a decode session's pictures copied by the GPU into their \
-             outputs from a scratch the driver's video processing wrote: {}, {:.3} ms each \
-             from the driver's write to the copy's end, {:.3} ms at most",
-            self.copied,
-            ms(mean),
-            ms(self.longest)
+             outputs from a scratch the driver's video processing wrote: {}",
+            (self.copied).says("from the driver's write to the copy's end")
         );
     }
 }

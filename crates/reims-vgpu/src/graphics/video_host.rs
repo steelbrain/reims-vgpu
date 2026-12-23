@@ -121,12 +121,16 @@
 
 #![allow(dead_code, reason = "each of the host's video arms uses a part of it")]
 
+use std::any::Any;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, Weak, mpsc};
 use std::time::Duration;
 
-use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC};
-use reims_vgpu_video::codec::PictureStart;
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
+    RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps,
+};
+use reims_vgpu_video::codec::{PictureStart, vp9};
 use reims_vgpu_video::codec::kept::{KeptCodec, KeptStream, KeptUnit};
 use reims_vgpu_video::core::device_memory::MemoryIdentity;
 use reims_vgpu_video::core::device_wait::{KeptMark, Lingering, poll_until};
@@ -853,6 +857,127 @@ fn staged_len<P: Platform>(p: &OutputPlane<P>) -> u64 {
     plane_end(0, p.bytes_per_row, p.rows_held, p.row_bytes).unwrap_or(0)
 }
 
+/// The queue in `slot`, a video's or a session's for its GPU work, made on `device` at its first
+/// use and labelled `label`. `Err` where the device makes none.
+pub(crate) fn queue_in<'a, P: Platform>(
+    slot: &'a mut Option<P::CommandQueue>,
+    device: &P::Device,
+    label: &str,
+) -> Result<&'a P::CommandQueue, String> {
+    if slot.is_none() {
+        let queue = device.new_command_queue().ok_or("no command queue")?;
+        queue.set_label(label);
+        *slot = Some(queue);
+    }
+    (slot.as_ref()).ok_or_else(|| "no command queue".to_owned())
+}
+
+/// A command buffer of `queue`'s; `Err` says why there is none.
+pub(crate) fn begin<P: Platform>(queue: &P::CommandQueue) -> Result<P::CommandBuffer, String> {
+    match queue.command_buffer(OnFault::Return) {
+        Ok(Some(cb)) => Ok(cb),
+        Ok(None) => Err("no command buffer".to_owned()),
+        Err(raise) => Err(format!("its command buffer: {raise}")),
+    }
+}
+
+/// How many pictures or frames a session's GPU copies wrote and how long each took, on
+/// `runtime`'s clock (the video's runtime's), which the session says at its end.
+pub(crate) struct Timed {
+    runtime: Arc<dyn Runtime>,
+    count: u64,
+    pub(crate) total: Duration,
+    longest: Duration,
+}
+
+impl Timed {
+    pub(crate) fn on(runtime: Arc<dyn Runtime>) -> Self {
+        Self {
+            runtime,
+            count: 0,
+            total: Duration::ZERO,
+            longest: Duration::ZERO,
+        }
+    }
+
+    /// The time now, for a copy's [`Self::done`].
+    pub(crate) fn now(&self) -> MonoTime {
+        self.runtime.now()
+    }
+
+    /// Counts a copy that began at `start` and has just ended.
+    pub(crate) fn done(&mut self, start: MonoTime) {
+        let took = self.runtime.elapsed_since(start);
+        self.count += 1;
+        self.total += took;
+        self.longest = self.longest.max(took);
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The count, and the mean and the longest time, which `from_to` says the ends of.
+    pub(crate) fn says(&self, from_to: &str) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let mean = self.total / u32::try_from(self.count.max(1)).unwrap_or(u32::MAX);
+        format!(
+            "{}, {:.3} ms each {from_to}, {:.3} ms at most",
+            self.count,
+            ms(mean),
+            ms(self.longest)
+        )
+    }
+}
+
+/// The video `T` that the sessions of the platform device of registry ID `id` share: the one made
+/// for it before, while it lives, else the one `make` makes, where it makes one.
+pub(crate) fn once_a_device<T: Any + Send + Sync>(
+    id: u64,
+    make: impl FnOnce() -> Option<T>,
+) -> Option<Arc<T>> {
+    /// Each video made, whatever arm's and platform's, by its device's registry ID.
+    type Made = Vec<(u64, Weak<dyn Any + Send + Sync>)>;
+    static MADE: LazyLock<Mutex<Made>> = LazyLock::new(|| Mutex::new(Vec::new()));
+    let mut made = MADE.lock();
+    made.retain(|(_, video)| video.strong_count() > 0);
+    let kept = (made.iter())
+        .filter(|(of, _)| *of == id)
+        .find_map(|(_, video)| video.upgrade()?.downcast::<T>().ok());
+    if kept.is_some() {
+        return kept;
+    }
+    let video = Arc::new(make()?);
+    let any: Arc<dyn Any + Send + Sync> = Arc::<T>::clone(&video);
+    made.push((id, Arc::downgrade(&any)));
+    Some(video)
+}
+
+/// `entry`, VP9's decode by an arm's hardware, for VideoToolbox's paravirtual decoders alone, with
+/// profile 0 into NV12 where the hardware decodes it at 8 bits (`eight`), and profile 2 into P010
+/// where it does at 10 (`ten`): up to the codec crate's bound of a side (`vp9::MAX_SIDE`) and, as
+/// no driver answers a level, VP9's top one. A frame references three of the eight slots, which
+/// with the frame itself the DPB holds.
+pub(crate) fn vp9_entry(
+    mut entry: RgfxVideoCodecCaps,
+    eight: bool,
+    ten: bool,
+) -> RgfxVideoCodecCaps {
+    if eight {
+        entry.profiles |= RGFX_VIDEO_VP9_PROFILE_0;
+        entry.formats |= RGFX_VIDEO_FORMAT_NV12;
+    }
+    if ten {
+        entry.profiles |= RGFX_VIDEO_VP9_PROFILE_2;
+        entry.formats |= RGFX_VIDEO_FORMAT_P010;
+    }
+    entry.max_size = entry.max_size.map(|side| side.min(vp9::MAX_SIDE));
+    entry.max_level = vp9::TOP_LEVEL;
+    entry.max_dpb_pictures = 9;
+    entry.max_references = 3;
+    entry
+}
+
 /// What the landing thread keeps from one picture to the next: the staging buffer and the queue
 /// its copies into device caches go on, each made at the first picture that needs it.
 struct Stage<P: Platform> {
@@ -873,13 +998,9 @@ impl<P: Platform> Stage<P> {
     }
 
     /// The session's queue for its GPU work into device caches, made at its first.
-    fn queue(&mut self) -> Result<&P::CommandQueue, &'static str> {
-        if self.queue.is_none() {
-            let queue = (self.device.new_command_queue()).ok_or("no command queue")?;
-            queue.set_label("reims-vgpu.graphics-video-copy");
-            self.queue = Some(queue);
-        }
-        self.queue.as_ref().ok_or("no command queue")
+    fn queue(&mut self) -> Result<&P::CommandQueue, String> {
+        let label = "reims-vgpu.graphics-video-copy";
+        queue_in::<P>(&mut self.queue, &self.device, label)
     }
 
     /// Clears each of `planes`, each in a device cache, to zeros whole, its crop's rows, on the
@@ -890,12 +1011,9 @@ impl<P: Platform> Stage<P> {
     /// the textures where the picture is short (`super::drawn`).
     fn clear_planes(&mut self, planes: &[&OutputPlane<P>]) -> Result<(), BackendError> {
         let fault = |what: &str, raise: Raise| format!("a plane's clear: {what}: {raise}");
-        let queue = (self.queue())
-            .map_err(|why| format!("a plane's clear: {why}"))?
-            .clone_ref();
-        let cb = (queue.command_buffer(OnFault::Return))
-            .map_err(|r| fault("its command buffer", r))?
-            .ok_or("a plane's clear: no command buffer")?;
+        let cb = (self.queue())
+            .and_then(begin::<P>)
+            .map_err(|why| format!("a plane's clear: {why}"))?;
         let mut fills = Vec::new();
         for plane in planes {
             if let Some(target) = &plane.surface {
@@ -1007,15 +1125,12 @@ impl<P: Platform> Stage<P> {
         let way = if into { "into" } else { "out of" };
         let fault =
             |what: &str, raise: Raise| format!("the copy {way} a device cache: {what}: {raise}");
-        let queue = (self.queue())
-            .map_err(|why| format!("the copy {way} a device cache: {why}"))?
-            .clone_ref();
+        let cb = (self.queue())
+            .and_then(begin::<P>)
+            .map_err(|why| format!("the copy {way} a device cache: {why}"))?;
         let Some(buffer) = self.buffer.as_ref() else {
             return Err(format!("the copy {way} a device cache: no staging buffer").into());
         };
-        let cb = (queue.command_buffer(OnFault::Return))
-            .map_err(|r| fault("its command buffer", r))?
-            .ok_or_else(|| format!("the copy {way} a device cache: no command buffer"))?;
         let Some(blit) =
             (cb.blit_encoder(OnFault::Return)).map_err(|r| fault("its blit encoder", r))?
         else {

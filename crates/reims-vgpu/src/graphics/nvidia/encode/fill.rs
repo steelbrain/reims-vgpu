@@ -42,21 +42,21 @@
 //! many frames were uploaded as the platform refused their copy.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::nvidia::{Gpu, ImportedBuffer};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::super::super::video_host::{
-    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, plane_texel_bytes,
+    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, begin, plane_texel_bytes,
+    queue_in,
 };
 use super::super::{ENCODE_NAME, STORAGE_PRIVATE};
 
@@ -134,12 +134,8 @@ pub(in super::super) struct Filler<P: Platform> {
     /// The copies the test fails once they are done, as one that failed once submitted.
     #[cfg(test)]
     pub(super) fail_copies: usize,
-    /// Frames filled, and the time of their copies from submission to their wait's end.
-    filled: u64,
-    /// The clock the copies are timed on: the video's runtime's.
-    runtime: Arc<dyn Runtime>,
-    total: Duration,
-    longest: Duration,
+    /// The frames filled, each timed from its copy's submission to its wait's end.
+    filled: Timed,
 }
 
 impl<P: Platform> Filler<P> {
@@ -161,17 +157,14 @@ impl<P: Platform> Filler<P> {
             refuse_copies: 0,
             #[cfg(test)]
             fail_copies: 0,
-            filled: 0,
-            runtime: Arc::clone(runtime),
-            total: Duration::ZERO,
-            longest: Duration::ZERO,
+            filled: Timed::on(Arc::clone(runtime)),
         }
     }
 
     /// Frames filled so far.
     #[cfg(test)]
     pub(super) fn filled(&self) -> u64 {
-        self.filled
+        self.filled.count()
     }
 
     /// The memory it writes the session's frames into, once made.
@@ -215,7 +208,7 @@ impl<P: Platform> Filler<P> {
             return Ok(Filled::Declined(format!("a pitch of {pitch}")));
         };
         let destination = input.buffer.clone_ref();
-        let start = self.runtime.now();
+        let start = self.filled.now();
         let copies = [(luma, 0, height), (chroma, pitch * height, chroma_rows)];
         #[cfg(test)]
         let copied = if self.refuse_copies > 0 {
@@ -233,12 +226,7 @@ impl<P: Platform> Filler<P> {
         #[cfg(not(test))]
         let copied = self.copy(&destination, &copies, pitch, row_bytes);
         match copied {
-            Copied::Written => {
-                let took = self.runtime.elapsed_since(start);
-                self.filled += 1;
-                self.total += took;
-                self.longest = self.longest.max(took);
-            }
+            Copied::Written => self.filled.done(start),
             Copied::Declined(why) => return Ok(Filled::Declined(why)),
             Copied::Refused(why) => {
                 copy_refused(&why);
@@ -334,16 +322,10 @@ impl<P: Platform> Filler<P> {
         pitch: u64,
         row_bytes: u64,
     ) -> Copied {
-        if self.queue.is_none() {
-            let Some(queue) = self.device.new_command_queue() else {
-                return Copied::Declined("no command queue".to_owned());
-            };
-            queue.set_label("reims-vgpu.graphics-video-fill");
-            self.queue = Some(queue);
-        }
-        match self.queue.as_ref() {
-            Some(queue) => copy_frame::<P>(queue, destination, copies, pitch, row_bytes),
-            None => Copied::Declined("no command queue".to_owned()),
+        let label = "reims-vgpu.graphics-video-fill";
+        match queue_in::<P>(&mut self.queue, &self.device, label) {
+            Ok(queue) => copy_frame::<P>(queue, destination, copies, pitch, row_bytes),
+            Err(why) => Copied::Declined(why),
         }
     }
 }
@@ -359,10 +341,9 @@ fn copy_frame<P: Platform>(
     pitch: u64,
     row_bytes: u64,
 ) -> Copied {
-    let cb = match queue.command_buffer(OnFault::Return) {
-        Ok(Some(cb)) => cb,
-        Ok(None) => return Copied::Declined("no command buffer".to_owned()),
-        Err(raise) => return Copied::Declined(format!("its command buffer: {raise}")),
+    let cb = match begin::<P>(queue) {
+        Ok(cb) => cb,
+        Err(why) => return Copied::Declined(why),
     };
     let blit = match cb.blit_encoder(OnFault::Return) {
         Ok(Some(blit)) => blit,
@@ -465,11 +446,9 @@ fn row_copies<P: Platform>(
 
 impl<P: Platform> Drop for Filler<P> {
     fn drop(&mut self) {
-        if self.filled == 0 && self.refused_copies == 0 {
+        if self.filled.count() == 0 && self.refused_copies == 0 {
             return;
         }
-        let ms = |d: Duration| d.as_secs_f64() * 1e3;
-        let mean = self.total / u32::try_from(self.filled.max(1)).unwrap_or(u32::MAX);
         let refused = if self.refused_copies > 0 {
             format!(
                 "; {} uploaded as the platform refused their copy",
@@ -480,11 +459,8 @@ impl<P: Platform> Drop for Filler<P> {
         };
         log::info!(
             "hardware video: {ENCODE_NAME}: an encode session's frames copied by the GPU into \
-             NVENC's input: {}, {:.3} ms each from submission to the wait's end, {:.3} ms at \
-             most{refused}",
-            self.filled,
-            ms(mean),
-            ms(self.longest)
+             NVENC's input: {}{refused}",
+            (self.filled).says("from submission to the wait's end")
         );
     }
 }

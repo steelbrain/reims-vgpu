@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use reims_vgpu_video::vaapi::ImportWrite;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::raise::OnFault;

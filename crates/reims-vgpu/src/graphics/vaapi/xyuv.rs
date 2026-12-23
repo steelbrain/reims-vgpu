@@ -42,7 +42,6 @@
 //! end.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use reims_vgpu_video::core::backend::DeviceWrite;
 use reims_vgpu_video::core::device_memory::{MemoryLife, TargetPlane};
@@ -55,6 +54,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 
 use super::super::gather::{Gatherer, Planar, Ungathered, gathers};
+use super::super::video_host::Timed;
 use super::super::video_pass::Pipeline;
 use super::{CacheBytes, NAME, dma_buf_scratch};
 
@@ -129,12 +129,8 @@ pub(super) struct XyuvGathers<P: Platform> {
     /// Why the route ended, after which it takes no picture and uses its scratch no more: the
     /// scratch's refusal, or a driver's write that stalled, which may write it still (module doc).
     ended: Option<String>,
-    /// Pictures written, and the time from the driver's write to the pass's end, on `runtime`'s
-    /// clock (the video's runtime's).
-    gathered: u64,
-    runtime: Arc<dyn Runtime>,
-    total: Duration,
-    longest: Duration,
+    /// The pictures written, each timed from the driver's write to the pass's end.
+    gathered: Timed,
 }
 
 impl<P: Platform> XyuvGathers<P> {
@@ -145,10 +141,7 @@ impl<P: Platform> XyuvGathers<P> {
             gatherer: Gatherer::new(pipeline),
             scratch: None,
             ended: None,
-            gathered: 0,
-            runtime,
-            total: Duration::ZERO,
-            longest: Duration::ZERO,
+            gathered: Timed::on(runtime),
         }
     }
 
@@ -198,7 +191,7 @@ impl<P: Platform> XyuvGathers<P> {
             Ok(passes) => passes,
             Err(why) => return Ok(Gathered::Declined(why)),
         };
-        let start = self.runtime.now();
+        let start = self.gathered.now();
         let Ok(pitch) = usize::try_from(scratch.pitch) else {
             return declined("a scratch past the address space");
         };
@@ -232,10 +225,7 @@ impl<P: Platform> XyuvGathers<P> {
             Err(Ungathered::Declined(why)) => return Ok(Gathered::Declined(why)),
             Err(Ungathered::Failed(why)) => return Ok(Gathered::Failed(why)),
         }
-        let took = self.runtime.elapsed_since(start);
-        self.gathered += 1;
-        self.total += took;
-        self.longest = self.longest.max(took);
+        self.gathered.done(start);
         Ok(Gathered::Written)
     }
 
@@ -277,17 +267,13 @@ impl<P: Platform> XyuvGathers<P> {
 
 impl<P: Platform> Drop for XyuvGathers<P> {
     fn drop(&mut self) {
-        if self.gathered == 0 {
+        if self.gathered.count() == 0 {
             return;
         }
-        let ms = |d: Duration| d.as_secs_f64() * 1e3;
         log::info!(
             "hardware video: {NAME}: a VideoToolbox session's 4:4:4 pictures written by the GPU \
-             into their surfaces' two planes: {}, {:.3} ms each on average from the driver's \
-             write to the pass's end, {:.3} ms the longest",
-            self.gathered,
-            ms(self.total) / self.gathered as f64,
-            ms(self.longest)
+             into their surfaces' two planes: {}",
+            (self.gathered).says("from the driver's write to the pass's end")
         );
     }
 }

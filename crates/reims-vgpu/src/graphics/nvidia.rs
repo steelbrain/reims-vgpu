@@ -97,9 +97,8 @@
 //!   from the IOSurface its kext lent: copied by the GPU into memory NVENC reads, as an x86
 //!   guest's frame is, else read by the CPU.
 
-use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::Arc;
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
@@ -107,7 +106,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
     RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
-use reims_vgpu_video::codec::{PictureStart, vp9};
+use reims_vgpu_video::codec::PictureStart;
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::device_memory::{
     DeviceImports, DeviceMemory, GuestTarget, MemoryIdentity, TargetPlane,
@@ -137,7 +136,7 @@ use super::gather::{Gatherer, Planar, Ungathered, Unzeroed, gather_pipeline, gat
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, H264_TOP_LEVEL, HEVC_TOP_LEVEL,
     HostDecoder, HostEncodeSession, HostPicture, HostVideoSession, Landing, OutputPlane,
-    SourcePlane, picture_error,
+    SourcePlane, once_a_device, picture_error, vp9_entry,
 };
 use super::video_pass::Pipeline;
 use super::vt::surface_view;
@@ -175,10 +174,6 @@ const SCRATCH_PITCH: u64 = 256;
 /// (docs/conventions.md, "Each degradation is logged once per boot, then counted").
 pub(crate) const PAST_REGISTRATION_CODE: &str = "video-pictures-past-registration";
 
-/// The video of each platform device, by its registry ID, while one lives: an `NvidiaVideo` of
-/// the device's platform.
-type MadeVideos = Vec<(u64, Weak<dyn Any + Send + Sync>)>;
-
 /// What the arm reads of a platform device's GPU ([`open`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NvidiaGpu {
@@ -202,21 +197,8 @@ pub(crate) fn open<P: Platform>(
     gpu: NvidiaGpu,
     runtime: &Arc<dyn Runtime>,
 ) -> Option<Arc<dyn GraphicsVideo<P>>> {
-    static MADE: LazyLock<Mutex<MadeVideos>> = LazyLock::new(|| Mutex::new(Vec::new()));
-    let mut made = MADE.lock();
-    made.retain(|(_, video)| video.strong_count() > 0);
-    let kept = (made.iter())
-        .filter(|(id, _)| *id == gpu.registry_id)
-        .find_map(|(_, video)| video.upgrade()?.downcast::<NvidiaVideo<P>>().ok());
-    let video = match kept {
-        Some(video) => video,
-        None => {
-            let video = Arc::new(NvidiaVideo::<P>::new(device, gpu, runtime)?);
-            let any: Arc<dyn Any + Send + Sync> = Arc::<NvidiaVideo<P>>::clone(&video);
-            made.push((gpu.registry_id, Arc::downgrade(&any)));
-            video
-        }
-    };
+    let id = gpu.registry_id;
+    let video = once_a_device(id, || NvidiaVideo::<P>::new(device, gpu, runtime))?;
     Some(Arc::new(Shared(video)))
 }
 
@@ -643,11 +625,8 @@ fn declines_by(
     }
 }
 
-/// VP9's decode, for VideoToolbox's paravirtual decoders alone (module doc): profile 0 where
-/// NVDEC decodes VP9 at 8 bits (`eight`), into NV12, and profile 2 where it does at 10 (`ten`),
-/// into P010, at the least of their sizes and the codec crate's bound (`vp9::MAX_SIDE`). NVDEC
-/// answers no level, so VP9's top one. A frame references three of the eight slots, which with
-/// the frame itself the DPB holds.
+/// VP9's decode ([`vp9_entry`]): profile 0 where NVDEC decodes VP9 at 8 bits (`eight`), and
+/// profile 2 where it does at 10 (`ten`), at the least of their sizes.
 fn vp9_caps(
     eight: Option<DecodeCapabilities>,
     ten: Option<DecodeCapabilities>,
@@ -656,22 +635,8 @@ fn vp9_caps(
     if answered.is_empty() {
         return None;
     }
-    let mut entry = RgfxVideoCodecCaps {
-        max_level: vp9::TOP_LEVEL,
-        max_dpb_pictures: 9,
-        max_references: 3,
-        ..decode_caps(RGFX_VIDEO_CODEC_VP9, &answered)
-    };
-    if eight.is_some() {
-        entry.profiles |= RGFX_VIDEO_VP9_PROFILE_0;
-        entry.formats |= RGFX_VIDEO_FORMAT_NV12;
-    }
-    if ten.is_some() {
-        entry.profiles |= RGFX_VIDEO_VP9_PROFILE_2;
-        entry.formats |= RGFX_VIDEO_FORMAT_P010;
-    }
-    entry.max_size = entry.max_size.map(|side| side.min(vp9::MAX_SIDE));
-    Some(entry)
+    let entry = decode_caps(RGFX_VIDEO_CODEC_VP9, &answered);
+    Some(vp9_entry(entry, eight.is_some(), ten.is_some()))
 }
 
 /// Why NVDEC's decoders take none of `stream`'s pictures, a VP9 stream: where the arm lists a VP9

@@ -2,7 +2,7 @@
 //! the platform's library run on Linux and Windows: the 4:4:4 gather's (`super::gather`), and
 //! VA-API's encode fills and the copies of its decodes' pictures (`super::vaapi`'s `fill` and
 //! `gpu_copy`). Here are what they share: a kernel's pipeline, made at its first use
-//! ([`Pipeline`]); the buffer of the kernel's arguments ([`make_arguments`]); the pass's encoding, a
+//! ([`Pipeline`]); the buffer of the kernel's arguments ([`arguments_in`]); the pass's encoding, a
 //! dispatch each of its arguments ([`encode`]); and how its command buffer ended ([`ended`]).
 
 use std::sync::OnceLock;
@@ -71,12 +71,12 @@ impl<P: Platform> Pipeline<P> {
     }
 }
 
-/// Makes the buffer of a pass's arguments on `device` in `slot`, where it holds none; `Err` says
-/// why the device makes none.
-pub(crate) fn make_arguments<P: Platform>(
-    slot: &mut Option<P::Buffer>,
+/// The buffer of a pass's arguments in `slot`, made on `device` at its first use; `Err` says why
+/// the device makes none.
+pub(crate) fn arguments_in<'a, P: Platform>(
+    slot: &'a mut Option<P::Buffer>,
     device: &P::Device,
-) -> Result<(), String> {
+) -> Result<&'a P::Buffer, String> {
     if slot.is_none() {
         match device.new_buffer_of_length(OnFault::Return, DISPATCHES * ARGUMENTS_APART, 0) {
             Ok(Some(buffer)) => *slot = Some(buffer),
@@ -84,7 +84,7 @@ pub(crate) fn make_arguments<P: Platform>(
             Err(raise) => return Err(format!("the arguments' buffer: {raise}")),
         }
     }
-    Ok(())
+    (slot.as_ref()).ok_or_else(|| "no buffer for the kernel's arguments".to_owned())
 }
 
 /// One dispatch of a pass ([`encode`]).

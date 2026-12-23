@@ -40,8 +40,8 @@
 //! - **A frame** ([`NvencHostEncoder::encode_into`]) reaches NVENC on the session's encode thread
 //!   one of two ways. By the runtime device's GPU, where CUDA imports the device's exportable
 //!   buffers (`super::imports_caches`): a copy of the source's planes, where they lie, in the
-//!   surface's pages or its device caches, into memory NVENC registers as input ([`fill`]), so that no CPU
-//!   copies the frame. Else, and where the copy or NVENC's read of it is declined, or the
+//!   surface's pages or its device caches, into memory NVENC registers as input ([`fill`]), so that
+//!   no CPU copies the frame. Else, and where the copy or NVENC's read of it is declined, or the
 //!   platform refuses a command of the copy (said once a process, with why, at info), from the
 //!   source's host bytes, which NVENC's input buffer takes by the CPU's copy. NVENC encodes the
 //!   same bytes either way. It writes the access unit in Annex-B form, its parameter sets before

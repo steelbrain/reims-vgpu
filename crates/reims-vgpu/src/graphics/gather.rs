@@ -44,16 +44,19 @@ use std::sync::Arc;
 use reims_vgpu_video::core::device_memory::TargetPlane;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
-use super::video_pass::{Dispatch, GROUP_WIDTH, Pipeline, encode, ended, make_arguments};
+use super::video_host::{begin, queue_in};
+use super::video_pass::{Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode, ended};
 
 /// The platform library's kernel that writes a plane of the surface (`shaders.metal`).
 const GATHER_KERNEL: &str = "videoGather444";
+
+/// The label of a gatherer's queue.
+const QUEUE: &str = "reims-vgpu.graphics-video-gather";
 
 /// The code of a 4:4:4 picture the GPU wrote into a surface's two planes (the module doc),
 /// counted per picture by [`Gatherer::gather`]. One GPU pass a picture that a Mac does not make.
@@ -244,14 +247,7 @@ impl<P: Platform> Gatherer<P> {
 
     /// The gatherer's queue, made at its first use; `Err` where the device makes none.
     fn queue(&mut self) -> Result<&P::CommandQueue, String> {
-        if self.queue.is_none() {
-            let queue = (self.pipeline.device.new_command_queue()).ok_or("no command queue")?;
-            queue.set_label("reims-vgpu.graphics-video-gather");
-            self.queue = Some(queue);
-        }
-        self.queue
-            .as_ref()
-            .ok_or_else(|| "no command queue".to_owned())
+        queue_in::<P>(&mut self.queue, &self.pipeline.device, QUEUE)
     }
 
     /// Fills `length` bytes of `buffer` with zeros and waits for it: a new buffer that another
@@ -305,16 +301,8 @@ impl<P: Platform> Gatherer<P> {
         planes: &[GatherPlane; 2],
     ) -> Result<P::CommandBuffer, String> {
         let pipeline = self.pipeline.get()?;
-        make_arguments::<P>(&mut self.arguments, &self.pipeline.device)?;
-        self.queue()?;
-        let (Some(queue), Some(arguments)) = (self.queue.as_ref(), self.arguments.as_ref()) else {
-            return Err("no command queue".to_owned());
-        };
-        let cb = match queue.command_buffer(OnFault::Return) {
-            Ok(Some(cb)) => cb,
-            Ok(None) => return Err("no command buffer".to_owned()),
-            Err(raise) => return Err(format!("its command buffer: {raise}")),
-        };
+        let arguments = arguments_in::<P>(&mut self.arguments, &self.pipeline.device)?;
+        let cb = begin::<P>(queue_in::<P>(&mut self.queue, &self.pipeline.device, QUEUE)?)?;
         let buffers = [(source, 0), (destination, 0)];
         let dispatches = planes.each_ref().map(|plane| Dispatch {
             what: "a plane's dispatch",
@@ -374,9 +362,7 @@ pub(crate) fn zero_fill<P: Platform>(
     length: u64,
 ) -> Result<(), Unzeroed> {
     let failed = |why: String| Unzeroed::Failed(format!("the zeros: {why}"));
-    let cb = (queue.command_buffer(OnFault::Return))
-        .map_err(|raise| failed(format!("its command buffer: {raise}")))?
-        .ok_or_else(|| failed("no command buffer".to_owned()))?;
+    let cb = begin::<P>(queue).map_err(failed)?;
     let blit = (cb.blit_encoder(OnFault::Return))
         .map_err(|raise| failed(format!("its blit encoder: {raise}")))?
         .ok_or_else(|| failed("no blit encoder".to_owned()))?;

@@ -133,7 +133,7 @@
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
@@ -145,7 +145,7 @@ use reims_vgpu_graphics::wire::{
 #[cfg(unix)]
 use reims_vgpu_video::codec::PictureRole;
 use reims_vgpu_video::codec::encode::InputFormat;
-use reims_vgpu_video::codec::{PictureStart, vp9};
+use reims_vgpu_video::codec::PictureStart;
 use reims_vgpu_video::core::backend::{
     BackendError as VideoError, Chroma, DeviceWrite, PixelFormat,
 };
@@ -200,7 +200,7 @@ use super::video_host::Failed;
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, H264_TOP_LEVEL, HEVC_TOP_LEVEL,
     HostDecoder, HostEncodeSession, HostPicture, HostPlane, HostVideoSession, Landing, OutputPlane,
-    PassedPicture, picture_error,
+    PassedPicture, once_a_device, picture_error, vp9_entry,
 };
 #[cfg(unix)]
 use super::video_pass::Pipeline;
@@ -367,12 +367,12 @@ pub(crate) fn open_on_rt(
 /// The rt platform's device.
 type RtDevice = reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::RtDevice>;
 
-/// The VA-API video of `device`'s GPU, on its render node `at` (on Windows its adapter), its decoders' threads and waits
-/// on `runtime`, its pictures copied by the GPU through `copies` where given, the driver's check
-/// of decodes into device caches kept in `checks` where given, as the platform's `rules` let it;
-/// one per device while it lives, by `registry_id`. `None`, logged at `info` with why, where
-/// libva does not load, the node opens no display, or the driver decodes neither H.264 nor HEVC
-/// (and, where the rules let it, encodes neither).
+/// The VA-API video of `device`'s GPU, on its render node `at` (on Windows its adapter), its
+/// decoders' threads and waits on `runtime`, its pictures copied by the GPU through `copies` where
+/// given, the driver's check of decodes into device caches kept in `checks` where given, as the
+/// platform's `rules` let it; one per device while it lives, by `registry_id`. `None`, logged at
+/// `info` with why, where libva does not load, the node opens no display, or the driver decodes
+/// neither H.264 nor HEVC (and, where the rules let it, encodes neither).
 pub(crate) fn open<P: Platform>(
     device: &P::Device,
     registry_id: u64,
@@ -382,26 +382,11 @@ pub(crate) fn open<P: Platform>(
     checks: Option<PathBuf>,
     rules: PlatformRules,
 ) -> Option<Arc<dyn GraphicsVideo<P>>> {
-    type Made = Vec<(u64, Weak<dyn std::any::Any + Send + Sync>)>;
-    static MADE: LazyLock<Mutex<Made>> = LazyLock::new(|| Mutex::new(Vec::new()));
-    let mut made = MADE.lock();
-    made.retain(|(_, video)| video.strong_count() > 0);
-    let kept = (made.iter())
-        .filter(|(id, _)| *id == registry_id)
-        .find_map(|(_, video)| video.upgrade()?.downcast::<VaapiVideo<P>>().ok());
-    if let Some(video) = kept {
-        return Some(video);
-    }
-    let opened = VaapiVideo::<P>::new(device, &at, runtime, copies, checks.as_deref(), rules);
-    let video = match opened {
-        Ok(video) => Arc::new(video),
-        Err(why) => {
-            log::info!("hardware video: no VA-API at {at}: {why}");
-            return None;
-        }
-    };
-    let any: Arc<dyn std::any::Any + Send + Sync> = video.clone();
-    made.push((registry_id, Arc::downgrade(&any)));
+    let video = once_a_device(registry_id, || {
+        VaapiVideo::<P>::new(device, &at, runtime, copies, checks.as_deref(), rules)
+            .inspect_err(|why| log::info!("hardware video: no VA-API at {at}: {why}"))
+            .ok()
+    })?;
     Some(video)
 }
 
@@ -1038,28 +1023,14 @@ fn hevc_caps(caps: &Capabilities) -> Option<RgfxVideoCodecCaps> {
     Some(entry)
 }
 
-/// VP9 decode, for VideoToolbox's paravirtual decoders alone: profile 0 where its config decodes
-/// 8-bit 4:2:0, into NV12, and profile 2 where its config decodes 10-bit 4:2:0, into P010, at
-/// sizes up to the codec crate's bound (`vp9::MAX_SIDE`). A frame references three of the eight
-/// slots, which with the frame itself the DPB holds.
+/// VP9 decode ([`vp9_entry`]): profile 0 where its config decodes 8-bit 4:2:0, and profile 2 where
+/// its config decodes 10-bit 4:2:0.
 fn vp9_caps(caps: &Capabilities) -> Option<RgfxVideoCodecCaps> {
     let zero = vld(caps, Profile::VP9_PROFILE0, RT_YUV420);
     let two = vld(caps, Profile::VP9_PROFILE2, RT_YUV420_10);
     let configs: Vec<&ConfigCapabilities> = [zero, two].into_iter().flatten().collect();
-    let mut entry = decode_caps(RGFX_VIDEO_CODEC_VP9, &configs)?;
-    if zero.is_some() {
-        entry.profiles |= RGFX_VIDEO_VP9_PROFILE_0;
-        entry.formats |= RGFX_VIDEO_FORMAT_NV12;
-    }
-    if two.is_some() {
-        entry.profiles |= RGFX_VIDEO_VP9_PROFILE_2;
-        entry.formats |= RGFX_VIDEO_FORMAT_P010;
-    }
-    entry.max_size = entry.max_size.map(|side| side.min(vp9::MAX_SIDE));
-    entry.max_level = vp9::TOP_LEVEL;
-    entry.max_dpb_pictures = 9;
-    entry.max_references = 3;
-    Some(entry)
+    let entry = decode_caps(RGFX_VIDEO_CODEC_VP9, &configs)?;
+    Some(vp9_entry(entry, zero.is_some(), two.is_some()))
 }
 
 /// How `codec`'s decode lands in place (module doc): granularity [2, 2], at the largest of the

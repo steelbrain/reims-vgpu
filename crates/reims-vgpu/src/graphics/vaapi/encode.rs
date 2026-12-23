@@ -18,22 +18,22 @@
 //!   (`VideoEncoder::encode_in_place`). A frame coded in place that fails, or is refused, starts
 //!   the stream again: the next frame is an IDR picture.
 //! - **The settings** ([`settings_of`]) map onto the VA crate's: the profile, size and colour; a
-//!   VBR with no peak peaks at 1.05 times its average; `quality` 0 to 100 onto `VAConfigAttribEncQualityRange`'s levels, the fastest to
-//!   1, the best. A change of what makes a new sequence makes a new encoder, whose first access
-//!   unit is a keyframe with its parameter sets; a change of the bitrates, QPs or frame rate goes
-//!   to the encoder from the next frame. `min_qp`, `max_qp` and a change of `quality` alone are
-//!   not taken: the VA crate's encoder has no such setting. An encoder the driver does not make
-//!   fails its frame, and each later frame that carries no settings makes it again until one is
-//!   made, as the guest sends its settings once: a refusal that passes fails the frames up to its
-//!   end alone.
+//!   VBR with no peak peaks at 1.05 times its average; `quality` 0 to 100 onto
+//!   `VAConfigAttribEncQualityRange`'s levels, the fastest to 1, the best. A change of what makes a
+//!   new sequence makes a new encoder, whose first access unit is a keyframe with its parameter
+//!   sets; a change of the bitrates, QPs or frame rate goes to the encoder from the next frame.
+//!   `min_qp`, `max_qp` and a change of `quality` alone are not taken: the VA crate's encoder has
+//!   no such setting. An encoder the driver does not make fails its frame, and each later frame
+//!   that carries no settings makes it again until one is made, as the guest sends its settings
+//!   once: a refusal that passes fails the frames up to its end alone.
 //! - **A frame** ([`VaEncoder::encode_into`]) reaches the encoder on the session's encode
-//!   thread one of two ways. By the device's GPU, where the session's copies give a filler (`super::GpuCopies`; on
-//!   Linux the rt platform's, `super::fill`, and on Windows none, as rt imports no shared
-//!   Direct3D 12 texture): the source's planes, read where they lie, in the surface's pages or its
-//!   device caches, written into an input of the encoder's, a buffer of the device's that the
-//!   encoder's display imports (the VA crate's `VideoEncoder::import_input`), its margin to the
-//!   coded size filled as an upload fills it, so the encoder codes the same bytes either way
-//!   (`VideoEncoder::encode_target`). Else, and where the write is declined (said once a
+//!   thread one of two ways. By the device's GPU, where the session's copies give a filler
+//!   (`super::GpuCopies`; on Linux the rt platform's, `super::fill`, and on Windows none, as rt
+//!   imports no shared Direct3D 12 texture): the source's planes, read where they lie, in the
+//!   surface's pages or its device caches, written into an input of the encoder's, a buffer of the
+//!   device's that the encoder's display imports (the VA crate's `VideoEncoder::import_input`), its
+//!   margin to the coded size filled as an upload fills it, so the encoder codes the same bytes
+//!   either way (`VideoEncoder::encode_target`). Else, and where the write is declined (said once a
 //!   session, with why, at info), from the source's host bytes, which the VA crate's encoder
 //!   uploads. A write that failed once on the GPU fails its frame, and the session's later
 //!   frames are uploaded. The session logs at its end how many frames went each way. Its sample,

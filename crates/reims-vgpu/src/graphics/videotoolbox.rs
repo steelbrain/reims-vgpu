@@ -63,6 +63,7 @@ use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput};
+use super::video_host::queue_in;
 use super::vt::surface_view;
 use super::vt_encode::encoders_of;
 
@@ -81,6 +82,9 @@ pub(crate) const IMPORTS_MADE: &str = "video-vt-surface-imports-made";
 /// The counts' code of an import of an IOSurface's memory kept from an earlier picture and used
 /// for a picture's copy (module doc).
 pub(crate) const IMPORTS_REUSED: &str = "video-vt-surface-imports-reused";
+
+/// The label of a decoder's queue of its pictures' copies, and an encoder's of its frames'.
+const QUEUE: &str = "reims-vgpu.graphics-video-vt-copy";
 
 /// The page an import of an IOSurface's memory is made in multiples of: Apple silicon's 16 KiB.
 const PAGE: usize = 16 * 1024;
@@ -517,17 +521,8 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             Some(buffer) => (self.imports.of(&self.device, &surface, length))
                 .map_err(Uncopied::Declined)
                 .and_then(|source| {
-                    let queue = match &self.queue {
-                        Some(queue) => queue,
-                        None => {
-                            let made = self.device.new_command_queue().ok_or_else(|| {
-                                Uncopied::Declined(
-                                    "the pictures' copies: no command queue".to_owned(),
-                                )
-                            })?;
-                            self.queue.insert(made)
-                        }
-                    };
+                    let queue = queue_in::<P>(&mut self.queue, &self.device, QUEUE)
+                        .map_err(|why| Uncopied::Declined(format!("the pictures' copies: {why}")))?;
                     gpu_copy::<P>(queue, &source, buffer, &copies)
                 }),
         };

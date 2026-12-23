@@ -52,13 +52,13 @@ use reims_vgpu_video::core::surfaces::PlaneLayout;
 use reims_vgpu_video::paravirt::{EncoderConfig, Ready, SourceFrame};
 use reims_vgpu_video::videotoolbox::{self as vt, Encoder, Output};
 use reims_vgpu_vulkan::core::num::ToUsize as _;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
 use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame};
+use super::super::video_host::queue_in;
 use super::super::vt::surface_view;
 use super::super::vt_encode::source_planes;
-use super::{Imports, PAGE, PlaneCopy, Uncopied, gpu_copy};
+use super::{Imports, PAGE, PlaneCopy, QUEUE, Uncopied, gpu_copy};
 
 /// The counts' code of a source frame the GPU copied into VideoToolbox's surface (module doc).
 pub(crate) const GPU_COPIED: &str = "video-vt-frames-gpu-copied";
@@ -155,17 +155,8 @@ impl<P: Platform> VtGuestEncoder<P> {
             Some(buffer) => (self.imports.of(&self.device, surface, length))
                 .map_err(Uncopied::Declined)
                 .and_then(|target| {
-                    let queue = match &self.queue {
-                        Some(queue) => queue,
-                        None => {
-                            let made = self.device.new_command_queue().ok_or_else(|| {
-                                Uncopied::Declined(
-                                    "the frames' copies: no command queue".to_owned(),
-                                )
-                            })?;
-                            self.queue.insert(made)
-                        }
-                    };
+                    let queue = queue_in::<P>(&mut self.queue, &self.device, QUEUE)
+                        .map_err(|why| Uncopied::Declined(format!("the frames' copies: {why}")))?;
                     gpu_copy::<P>(queue, buffer, &target, copies)
                 }),
         };

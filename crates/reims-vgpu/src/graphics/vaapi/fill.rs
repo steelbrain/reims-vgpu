@@ -72,7 +72,6 @@
 
 use std::os::fd::AsFd as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::vaapi::{
@@ -81,7 +80,7 @@ use reims_vgpu_video::vaapi::{
 };
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::MtlSize;
@@ -89,10 +88,11 @@ use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
 use super::super::video_host::{
-    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, plane_texel_bytes,
+    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, begin, plane_texel_bytes,
+    queue_in,
 };
 use super::super::video_pass::{
-    Dispatch, GROUP_WIDTH, Pipeline, encode, ended, make_arguments,
+    Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode, ended,
 };
 use super::gpu_copy::ScratchCopier;
 use super::{Filled, GpuCopier, GpuCopies, GpuFiller, NAME, STORAGE_PRIVATE};
@@ -593,10 +593,7 @@ impl<P: Platform> DeviceFills<P> {
             layout: None,
             inputs: Vec::new(),
             refused: None,
-            filled: 0,
-            runtime: Arc::clone(&self.runtime),
-            total: Duration::ZERO,
-            longest: Duration::ZERO,
+            filled: Timed::on(Arc::clone(&self.runtime)),
             #[cfg(test)]
             fail_at: None,
         }
@@ -651,12 +648,8 @@ struct DeviceFiller<P: Platform> {
     /// Why no input or pipeline is made, once one was refused: the session's later frames are
     /// declined with it, and no make is tried again.
     refused: Option<String>,
-    /// Frames filled, and the time of their fills from submission to their wait's end.
-    filled: u64,
-    /// The clock the fills are timed on: the video's runtime's.
-    runtime: Arc<dyn Runtime>,
-    total: Duration,
-    longest: Duration,
+    /// The frames filled, each timed from its fill's submission to its wait's end.
+    filled: Timed,
     /// The frames filled before the fill the test fails (`DeviceFills::filler_failing_at`).
     #[cfg(test)]
     fail_at: Option<u64>,
@@ -729,7 +722,7 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
             let input = &self.inputs[index];
             (input.buffer.clone_ref(), input.target.clone())
         };
-        let start = self.runtime.now();
+        let start = self.filled.now();
         let read = match &views {
             Some([luma, chroma]) => Read::Images([luma, chroma]),
             None => Read::Buffers([&luma.buffer, &chroma.buffer]),
@@ -737,17 +730,14 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
         let written = self.write(&pipeline, &destination, read, &pass);
         #[cfg(test)]
         let written = match written {
-            Ok(None) if self.fail_at == Some(self.filled) => Err(
+            Ok(None) if self.fail_at == Some(self.filled.count()) => Err(
                 "the GPU's fill of a frame into the encoder's input: a fill the test failed".into(),
             ),
             written => written,
         };
         match written {
             Ok(None) => {
-                let took = self.runtime.elapsed_since(start);
-                self.filled += 1;
-                self.total += took;
-                self.longest = self.longest.max(took);
+                self.filled.done(start);
                 if views.is_some() {
                     reims_vgpu_vulkan::answer::count_measure(ENCODE_FILLS_FROM_PLANE_CODE);
                 }
@@ -859,23 +849,14 @@ impl<P: Platform> DeviceFiller<P> {
         pass: &Pass,
     ) -> Result<Option<String>, BackendError> {
         let device = &self.pipeline.device;
-        if self.queue.is_none() {
-            let Some(queue) = device.new_command_queue() else {
-                return Ok(Some("no command queue".to_owned()));
-            };
-            queue.set_label("reims-vgpu.graphics-video-fill");
-            self.queue = Some(queue);
-        }
-        if let Err(why) = make_arguments::<P>(&mut self.arguments, device) {
-            return Ok(Some(why));
-        }
-        let (Some(queue), Some(arguments)) = (self.queue.as_ref(), self.arguments.as_ref()) else {
-            return Ok(Some("no command queue".to_owned()));
+        let arguments = match arguments_in::<P>(&mut self.arguments, device) {
+            Ok(arguments) => arguments,
+            Err(why) => return Ok(Some(why)),
         };
-        let cb = match queue.command_buffer(OnFault::Return) {
-            Ok(Some(cb)) => cb,
-            Ok(None) => return Ok(Some("no command buffer".to_owned())),
-            Err(raise) => return Ok(Some(format!("its command buffer: {raise}"))),
+        let queue = queue_in::<P>(&mut self.queue, device, "reims-vgpu.graphics-video-fill");
+        let cb = match queue.and_then(begin::<P>) {
+            Ok(cb) => cb,
+            Err(why) => return Ok(Some(why)),
         };
         let planes = Planes {
             pipeline,
@@ -977,18 +958,13 @@ pub(super) fn encode_planes<P: Platform>(
 
 impl<P: Platform> Drop for DeviceFiller<P> {
     fn drop(&mut self) {
-        if self.filled == 0 {
+        if self.filled.count() == 0 {
             return;
         }
-        let ms = |d: Duration| d.as_secs_f64() * 1e3;
-        let mean = self.total / u32::try_from(self.filled).unwrap_or(u32::MAX);
         log::info!(
             "hardware video: {NAME}: an encode session's frames written by the GPU into the \
-             encoder's inputs: {}, {:.3} ms each from submission to the wait's end, {:.3} ms at \
-             most",
-            self.filled,
-            ms(mean),
-            ms(self.longest)
+             encoder's inputs: {}",
+            (self.filled).says("from submission to the wait's end")
         );
     }
 }

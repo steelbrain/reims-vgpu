@@ -1,6 +1,10 @@
+use std::time::Duration;
+
 use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_vulkan::core::platform::ObjId;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::command::CommandQueue as _;
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -963,11 +967,11 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
         let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
             let sample: u64 = if frame.bit_depth() > 8 { 2 } else { 1 };
             let (width, height) = (u64::from(frame.width()), u64::from(frame.height()));
-            let total = copier.total;
+            let total = copier.copied.total;
             let what = format!("{} picture {id}", stream.display());
             match copy_as_the_cpu(device, &mut copier, writes, frame, &what).expect("the copy") {
                 DeviceWrite::Written => {
-                    let took = copier.total - total;
+                    let took = copier.copied.total - total;
                     let (n, [least, sum, most]) = (times.entry((width, height, sample)))
                         .or_insert((0, [Duration::MAX, Duration::ZERO, Duration::ZERO]));
                     *n += 1;
