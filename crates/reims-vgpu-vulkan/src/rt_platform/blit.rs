@@ -4,7 +4,11 @@
 //! - **Copies** between buffers, between a buffer and a texture and between textures, buffer
 //!   fills, mipmap generation, synchronizes of Managed resources and fences are rt's. A copy of
 //!   whole slices and levels (`copyFromTexture:sourceSlice:sourceLevel:toTexture:...sliceCount:
-//!   levelCount:`) is one rt copy of each level of each slice, the level's whole extent.
+//!   levelCount:`) is rt's one copy of them all, between two barriers. rt checks every slice and
+//!   level before it records any, as Metal's validation stops the call whole, and slices of a
+//!   texture onto its own each take what their source held before the call, as an Apple M3 Max
+//!   leaves them. Each level has one size in both textures, as `MTLBlitCommandEncoder.h` asks:
+//!   rt refuses two (`Refusal::TextureCopySize`).
 //! - **A plane's copy**: a copy between a buffer and a texture of the blit option of one plane
 //!   (`MTLBlitOptionDepthFromDepthStencil`, `MTLBlitOptionStencilFromDepthStencil`) is rt's copy
 //!   of that aspect alone, 4 bytes a texel of `Depth32Float_Stencil8`'s depth and 1 of a stencil.
@@ -349,8 +353,11 @@ fn blit_option(options: u64) -> Result<rt::BlitOption, Stop> {
     }
 }
 
-/// Copies `slices` slices and `levels` levels of `source` from `from` (slice, level) into
-/// `destination` from `to`, each level's whole extent of `source`, one rt copy each.
+/// rt's copy of `slices` slices and `levels` levels of `source` from `from` (slice, level) into
+/// `destination` from `to`, each level's whole extent, for `sel`. A copy rt refuses copies
+/// nothing, names the two textures, the first slice and level of each, the counts and what the
+/// two share in the process's first line of its kind ([`super::unbuilt::refusal_detail`]), and is
+/// counted with the command ([`report`]).
 fn copy_slices(
     e: &mut rt::BlitCommandEncoder,
     sel: &'static str,
@@ -358,29 +365,38 @@ fn copy_slices(
     (destination, to): (&RtTexture, (u32, u32)),
     (slices, levels): (u32, u32),
 ) -> Result<(), Stop> {
-    let d = source.rt().descriptor();
-    let three_d = d.texture_type == rt::TextureType::Type3D;
-    for level in 0..levels {
-        let (at, into) = (from.1.saturating_add(level), to.1.saturating_add(level));
-        let extent = |of: u32| (of.checked_shr(at).unwrap_or(0)).max(1);
-        let depth = if three_d { extent(d.depth) } else { 1 };
-        let size = [extent(d.width), extent(d.height), depth];
-        for slice in 0..slices {
-            let (s, t) = (from.0.saturating_add(slice), to.0.saturating_add(slice));
-            let from = rt::TexturePlace {
-                slice: s,
-                level: at,
-                origin: [0; 3],
-            };
-            let to = rt::TexturePlace {
-                slice: t,
-                level: into,
-                origin: [0; 3],
-            };
-            copy_texture(e, sel, (source, from), size, (destination, to))?;
-        }
-    }
-    Ok(())
+    // `count` from `first`, a range past every texture's end where the two pass a `u32`.
+    let range = |first: u32, count: u32| {
+        let first = first.min(u32::MAX - count);
+        first..first + count
+    };
+    let (from_slices, from_levels) = (range(from.0, slices), range(from.1, levels));
+    (e.copy_from_texture_slices_and_levels(
+        source.rt(),
+        from_slices,
+        from_levels,
+        destination.rt(),
+        to.0,
+        to.1,
+    ))
+    .map_err(|error| {
+        let d = source.rt().descriptor();
+        let extent = |of: u32| (of.checked_shr(from.1).unwrap_or(0)).max(1);
+        let place = |(slice, level): (u32, u32)| rt::TexturePlace {
+            slice,
+            level,
+            origin: [0; 3],
+        };
+        let what = CopyDetail {
+            source: Copied::of(source, place(from)),
+            size: [d.width, d.height, d.depth].map(extent),
+            counts: Some((slices, levels)),
+            destination: Copied::of(destination, place(to)),
+            shared: Some(source.made().shared_with(destination.made())),
+        };
+        super::unbuilt::refusal_detail(sel, &error, Some(&what));
+        Stop::Rt(error)
+    })
 }
 
 /// rt's copy of `size` texels of `source` from `from` into `destination` at `to`, for `sel`. A
@@ -399,6 +415,7 @@ fn copy_texture(
             let what = CopyDetail {
                 source: Copied::of(source, from),
                 size,
+                counts: None,
                 destination: Copied::of(destination, to),
                 shared: Some(source.made().shared_with(destination.made())),
             };
@@ -445,6 +462,7 @@ fn copy_bytes(
         let what = CopyDetail {
             source,
             size,
+            counts: None,
             destination,
             shared: None,
         };
@@ -571,6 +589,9 @@ struct CopyDetail {
     source: Copied,
     /// The texels copied, `[width, height, depth]`.
     size: [u32; 3],
+    /// How many slices and levels a copy of whole ones takes, its texels and places its first
+    /// one's; `None` for a copy of one region.
+    counts: Option<(u32, u32)>,
     /// What it copies into.
     destination: Copied,
     /// What the two textures of a texture to texture copy share (`super::diag::Made::shared_with`:
@@ -679,12 +700,14 @@ impl std::fmt::Display for CopyDetail {
         let [width, height, depth] = self.size;
         write!(
             f,
-            "a {} to {} copy of {width}x{height}x{depth} texels from {} into {}",
+            "a {} to {} copy of {width}x{height}x{depth} texels",
             self.source.kind(),
-            self.destination.kind(),
-            self.source,
-            self.destination
+            self.destination.kind()
         )?;
+        if let Some((slices, levels)) = self.counts {
+            write!(f, ", {slices} slices and {levels} levels,")?;
+        }
+        write!(f, " from {} into {}", self.source, self.destination)?;
         match self.shared {
             Some(shared) => write!(f, "; the two textures share {shared}"),
             None => Ok(()),
@@ -1236,7 +1259,7 @@ mod tests {
     /// A refused copy's detail names its kind, the size copied, each texture's pixel format,
     /// size, levels, array length, sample count, texture type, usage and storage mode, as Metal
     /// numbers them, and how it was made, with its slice, level and origin, a buffer's layout,
-    /// and what a copy's two textures share.
+    /// the counts of a copy of whole slices and levels, and what a copy's two textures share.
     #[test]
     fn a_refused_copy_s_detail_names_both_textures_and_places() {
         let texture = |format, samples, texture_type| CopiedTexture {
@@ -1250,7 +1273,7 @@ mod tests {
             storage: 2,
             made_as: "view",
         };
-        let what = CopyDetail {
+        let mut what = CopyDetail {
             source: Copied::Texture(
                 texture(260, 4, 4),
                 rt::TexturePlace {
@@ -1260,6 +1283,7 @@ mod tests {
                 },
             ),
             size: [16, 8, 1],
+            counts: None,
             destination: Copied::Texture(
                 texture(260, 1, 2),
                 rt::TexturePlace {
@@ -1278,6 +1302,11 @@ mod tests {
              length 1, 1 samples, type 2, usage 0x5, storage 2, view at slice 0 level 1 origin \
              (4, 2, 0); the two textures share one image"
         );
+        what.counts = Some((6, 10));
+        let told = what.to_string();
+        let whole = "a texture to texture copy of 16x8x1 texels, 6 slices and 10 levels, from a \
+                     texture of format 260 ";
+        assert!(told.starts_with(whole), "{told}");
         let what = CopyDetail {
             source: Copied::Buffer(rt::BufferLayout {
                 offset: 2,
@@ -1285,6 +1314,7 @@ mod tests {
                 bytes_per_image: 0,
             }),
             size: [64, 1, 1],
+            counts: None,
             destination: Copied::Texture(texture(250, 1, 2), rt::TexturePlace::default()),
             shared: None,
         };
@@ -1368,6 +1398,25 @@ mod tests {
                 destination_bytes_per_row: row,
                 destination_bytes_per_image: row * extent,
             }
+        }
+    }
+
+    /// A copy of `counts` slices and levels, whole, of `source` from `from` (slice, level) into
+    /// `destination` from `to`.
+    fn slices<'a>(
+        (source, from): (&'a RtObj<RtTexture>, (u64, u64)),
+        (destination, to): (&'a RtObj<RtTexture>, (u64, u64)),
+        counts: (u64, u64),
+    ) -> BlitCmd<'a, RtPlatform> {
+        BlitCmd::CopyTextureSlices {
+            source_texture: source,
+            source_slice: from.0,
+            source_level: from.1,
+            destination_texture: destination,
+            destination_slice: to.0,
+            destination_level: to.1,
+            slice_count: counts.0,
+            level_count: counts.1,
         }
     }
 
@@ -1652,16 +1701,7 @@ mod tests {
             let offset = 64 * at.to_u64();
             cmds.push(copy(true, (&staged, offset), (&from, slice, level), extent));
         }
-        cmds.push(BlitCmd::CopyTextureSlices {
-            source_texture: &from,
-            source_slice: 0,
-            source_level: 0,
-            destination_texture: &into,
-            destination_slice: 0,
-            destination_level: 0,
-            slice_count: 2,
-            level_count: 2,
-        });
+        cmds.push(slices((&from, (0, 0)), (&into, (0, 0)), (2, 2)));
         for (at, &(slice, level, extent)) in places.iter().enumerate() {
             let offset = 64 * at.to_u64();
             cmds.push(copy(false, (&back, offset), (&into, slice, level), extent));
@@ -1829,5 +1869,135 @@ mod tests {
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         assert_eq!(made.status(), done);
+    }
+
+    /// A copy of a mipmapped cube's six faces and ten levels into another takes at most two
+    /// barriers, one before it and one after, where a copy of each level of each face took two
+    /// of its own; every level of every face arrives.
+    #[test]
+    fn a_cube_s_faces_and_levels_copy_between_two_barriers_on_vulkan() {
+        const FACES: u64 = 6;
+        const LEVELS: u64 = 10;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let buffer = |length: u64| {
+            let made = device.new_buffer_of_length(on, length, 0);
+            made.expect("never a raise").expect("a buffer")
+        };
+        let cube = || {
+            let made = device.new_texture(
+                on,
+                &platform.texture_descriptor(&TextureDesc {
+                    texture_type: 5,
+                    width: 512,
+                    height: 512,
+                    mipmap_level_count: LEVELS,
+                    resource_options: Some(0x20),
+                    ..TextureDesc::default()
+                }),
+            );
+            made.expect("never a raise").expect("a cube")
+        };
+        let (from, into) = (cube(), cube());
+        // Each level of each face, one colour of its own, at its offset in the buffers.
+        let mut bytes = Vec::new();
+        let mut places = Vec::new();
+        for face in 0..FACES {
+            for level in 0..LEVELS {
+                let extent = 512_u64 >> level;
+                places.push((bytes.len().to_u64(), face, level, extent));
+                let value = u8::try_from(LEVELS * face + level + 1).expect("a byte");
+                let end = bytes.len() + (4 * extent * extent).to_usize();
+                bytes.resize(end, value);
+            }
+        }
+        let (up, down) = (buffer(bytes.len().to_u64()), buffer(bytes.len().to_u64()));
+        write(&up, &bytes);
+        let done = CommandBufferStatus::COMPLETED;
+        let filled = (places.iter())
+            .map(|&(at, face, level, extent)| copy(true, (&up, at), (&from, face, level), extent));
+        assert_eq!(blit(&queue, filled.collect()), done);
+
+        let barriers = || device.rt().counters().metrics().blit_barriers;
+        let before = barriers();
+        let whole = slices((&from, (0, 0)), (&into, (0, 0)), (FACES, LEVELS));
+        assert_eq!(blit(&queue, vec![whole]), done);
+        let took = barriers() - before;
+        assert!((1..=2).contains(&took), "{took} barriers");
+
+        let read_back = (places.iter()).map(|&(at, face, level, extent)| {
+            copy(false, (&down, at), (&into, face, level), extent)
+        });
+        assert_eq!(blit(&queue, read_back.collect()), done);
+        assert!(
+            read(&down, bytes.len()) == bytes,
+            "a level of a face differs"
+        );
+    }
+
+    /// A copy of whole slices and levels is one copy, as Metal's is. One that names a slice or a
+    /// level past a texture's, or past a `u32`, is refused and copies none of those it could, as
+    /// Metal's validation stops the call whole. Slices of a texture onto its next ones each take
+    /// what their source held before the call, as an Apple M3 Max leaves them, not what the call
+    /// wrote there.
+    #[test]
+    fn a_copy_of_slices_is_whole_or_none_and_reads_before_it_writes_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let buffer = |length: u64| {
+            let made = device.new_buffer_of_length(on, length, 0);
+            made.expect("never a raise").expect("a buffer")
+        };
+        // An array of three slices of 4 x 4 texels and two levels.
+        let array = || {
+            let made = device.new_texture(
+                on,
+                &platform.texture_descriptor(&TextureDesc {
+                    texture_type: 3,
+                    width: 4,
+                    height: 4,
+                    array_length: 3,
+                    mipmap_level_count: 2,
+                    resource_options: Some(0x20),
+                    ..TextureDesc::default()
+                }),
+            );
+            made.expect("never a raise").expect("a texture")
+        };
+        let (from, into) = (array(), array());
+        let (up, down) = (buffer(3 * 64), buffer(3 * 64));
+        let first_levels = |up: bool, buffer, texture| -> Vec<_> {
+            let slice = |s| copy(up, (buffer, 64 * s), (texture, s, 0), 4);
+            (0..3).map(slice).collect()
+        };
+        let done = CommandBufferStatus::COMPLETED;
+        write(&up, &[0x77; 3 * 64]);
+        assert_eq!(blit(&queue, first_levels(true, &up, &into)), done);
+        let texels = [[0x11; 64], [0x22; 64], [0x33; 64]].concat();
+        write(&up, &texels);
+        assert_eq!(blit(&queue, first_levels(true, &up, &from)), done);
+
+        let refused = counted(RtRefusal::Refused.code());
+        let past = vec![
+            slices((&from, (0, 0)), (&into, (0, 0)), (3, 3)),
+            slices((&from, (0, 0)), (&into, (1, 0)), (3, 1)),
+            slices((&from, (0, 0)), (&into, (0, 0)), (1, u64::from(u32::MAX))),
+            slices((&from, (u64::from(u32::MAX), 0)), (&into, (0, 0)), (1, 1)),
+        ];
+        let asked = past.len().to_u64();
+        assert_eq!(blit(&queue, past), done);
+        assert_eq!(counted(RtRefusal::Refused.code()), refused + asked);
+        assert_eq!(blit(&queue, first_levels(false, &down, &into)), done);
+        assert_eq!(read(&down, 3 * 64), [0x77; 3 * 64]);
+
+        let onto_its_next = slices((&from, (0, 0)), (&from, (1, 0)), (2, 1));
+        assert_eq!(blit(&queue, vec![onto_its_next]), done);
+        assert_eq!(blit(&queue, first_levels(false, &down, &from)), done);
+        let moved = [[0x11; 64], [0x11; 64], [0x22; 64]].concat();
+        assert_eq!(read(&down, 3 * 64), moved);
     }
 }
