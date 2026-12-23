@@ -846,7 +846,8 @@ fn a_full_disk_is_why_a_save_fails() {
     let vm = vm(&env);
     let state = env.root.join("state");
     let mut packing = Packing::start(&vm, &state).unwrap();
-    drop(crate::os::UnixStream::connect(&vm.state_socket()).unwrap());
+    let socket = vm.state_socket();
+    drop(crate::os::UnixStream::connect(&socket).unwrap());
     packing.joined().unwrap();
     let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
     packing.thread = Some(std::thread::spawn(|| Err(packed::Unwritten(full).into())));
@@ -856,7 +857,7 @@ fn a_full_disk_is_why_a_save_fails() {
         format!("{e:#}").starts_with("write the state to the disk: "),
         "{e:#}"
     );
-    assert!(!vm.state_socket().exists());
+    assert!(!socket.exists());
 }
 
 /// A state a reims-ctl from before 2026-12-23 left, QEMU's stream as it is, still comes back: QEMU
