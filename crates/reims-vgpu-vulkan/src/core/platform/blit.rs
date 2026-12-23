@@ -345,7 +345,7 @@ impl<P: Platform> BlitCmd<'_, P> {
 }
 /// The blit encoder core gets from `-[MTLCommandBuffer blitCommandEncoder]`
 /// (`CommandBuffer::blit_encoder`). Core never checks that for nil, so its callers hold an
-/// `Option<P::BlitEncoder>` and send through `nil_send!`.
+/// `Option<P::BlitEncoder>`, where a send to nil does nothing.
 pub trait BlitEncoder<P: Platform>: Handle {
     /// Sends one [`BlitCmd`], and answers whether the platform recorded it ([`Encoded`]). `on`
     /// says what a raise in a command reached both under a handler and with none

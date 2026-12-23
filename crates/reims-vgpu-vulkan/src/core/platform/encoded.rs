@@ -2,8 +2,6 @@
 //! caller takes. The blit encoder answers it ([`super::blit::BlitEncoder::encode`]); it names no
 //! encoder of its own, so another encoder's commands may answer it too.
 
-use super::types::NilDefault;
-
 /// What an encoder's `encode` did with its command: recorded it into the encoder's command
 /// buffer, or recorded nothing, the platform having refused it (on the rt platform,
 /// metal2vulkan-runtime's refusal, a piece it has not built or Metal's own refusal, each counted
@@ -34,20 +32,12 @@ impl Encoded {
     pub fn go_on(self) {}
 }
 
-/// A command sent to a nil encoder records nothing.
-impl NilDefault for Encoded {
-    fn nil_default() -> Self {
-        Self::REFUSED
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_command_sent_to_nil_records_nothing() {
-        assert!(!<Encoded as NilDefault>::nil_default().recorded());
+    fn a_command_says_whether_it_was_recorded() {
         assert!(Encoded::RECORDED.recorded());
         assert!(!Encoded::REFUSED.recorded());
     }

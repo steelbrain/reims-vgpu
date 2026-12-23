@@ -261,8 +261,7 @@ between them and their callers: each Metal method the library calls is a typed m
 
 - **`Handle`**: every object handle. `clone_ref()` is a retain, `Drop` a release, `id()` its
   `ObjId` (the object's pointer, for identity checks). No `Clone` (D6).
-- **Nil** is `Option<H>`; a message to nil is written with std's combinators, or `nil_send!` where
-  the answer is the type's zero (`NilDefault`).
+- **Nil** is `Option<H>`; a message to nil is written with std's combinators.
 - **Host memory**: the few methods that take a host pointer (`new_buffer_over_host_memory`,
   `replace_region`, `set_contents`, the texture fills) take a `HostRange<'_>`, whose one
   constructor is `unsafe` and is called where the caller proves the range stays mapped (17.3).

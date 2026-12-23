@@ -310,74 +310,6 @@ impl std::fmt::Display for NsErrorText {
     }
 }
 
-/// The zero an Objective-C message to nil returns (architecture 4.1): what `nil_send!` yields for
-/// a nil receiver. `RaiseResult<T>` gives `Ok(T::nil_default())`: a send to nil never raises.
-///
-/// Only types a platform method returns implement it; the other platform files add theirs.
-pub trait NilDefault {
-    /// The value a message to nil returns.
-    fn nil_default() -> Self;
-}
-
-impl<T> NilDefault for Option<T> {
-    fn nil_default() -> Self {
-        None
-    }
-}
-
-/// A creator with an `NSError **` out-parameter sent to nil: nil, and the error left nil
-/// (`Ok(None)` for the `Option` results these methods return).
-impl<T: NilDefault> NilDefault for Result<T, NsErrorText> {
-    fn nil_default() -> Self {
-        Ok(T::nil_default())
-    }
-}
-
-impl<T: NilDefault> NilDefault for crate::core::raise::RaiseResult<T> {
-    fn nil_default() -> Self {
-        Ok(T::nil_default())
-    }
-}
-
-/// `NilDefault` as `Default`, for the types whose default is all zero.
-macro_rules! nil_default_is_default {
-    ($($t:ty),* $(,)?) => {
-        $(impl NilDefault for $t {
-            fn nil_default() -> Self {
-                <$t as Default>::default()
-            }
-        })*
-    };
-}
-
-nil_default_is_default!(
-    (),
-    bool,
-    u8,
-    u16,
-    u32,
-    u64,
-    i32,
-    i64,
-    f32,
-    f64,
-    Vec<String>,
-    MtlSize,
-    MtlOrigin,
-    MtlRegion,
-    NsRange,
-    SizeAndAlign,
-    ClearColor,
-    Swizzle,
-    MtlViewport,
-    MtlScissorRect,
-    MtlSamplePosition,
-    VertexAmplificationViewMapping,
-    PixelFormatInfo,
-    CommandBufferStatus,
-    crate::core::host::HostPtr,
-);
-
 const _: () = assert!(size_of::<MtlSize>() == 24);
 const _: () = assert!(size_of::<MtlOrigin>() == 24);
 const _: () = assert!(size_of::<MtlRegion>() == 48);
@@ -393,7 +325,6 @@ const _: () = assert!(size_of::<VertexAmplificationViewMapping>() == 8);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::raise::RaiseResult;
 
     /// The `Make` constructors put each argument in its field
     #[test]
@@ -434,32 +365,5 @@ mod tests {
             description: "Execution of the command buffer was aborted".into(),
         };
         assert_eq!(e.to_string(), "Execution of the command buffer was aborted");
-    }
-
-    /// Nil returns zero, nil, and `Ok(zero)` for a raising method
-    #[test]
-    fn nil_defaults_are_zero() {
-        assert_eq!(<u64 as NilDefault>::nil_default(), 0);
-        assert!(!<bool as NilDefault>::nil_default());
-        assert_eq!(<Option<u32> as NilDefault>::nil_default(), None);
-        assert_eq!(<RaiseResult<u64> as NilDefault>::nil_default(), Ok(0));
-        assert_eq!(
-            <RaiseResult<Option<u8>> as NilDefault>::nil_default(),
-            Ok(None)
-        );
-        assert_eq!(<RaiseResult<()> as NilDefault>::nil_default(), Ok(()));
-        assert_eq!(
-            <SizeAndAlign as NilDefault>::nil_default(),
-            SizeAndAlign { size: 0, align: 0 }
-        );
-        assert_eq!(
-            <MtlRegion as NilDefault>::nil_default(),
-            MtlRegion::default()
-        );
-        assert_eq!(<PixelFormatInfo as NilDefault>::nil_default().name, None);
-        assert_eq!(
-            <CommandBufferStatus as NilDefault>::nil_default(),
-            CommandBufferStatus(0)
-        );
     }
 }

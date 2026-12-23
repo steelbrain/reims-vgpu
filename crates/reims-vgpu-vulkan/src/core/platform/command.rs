@@ -316,7 +316,7 @@ pub type ScheduledHandler = Box<dyn FnOnce() + Send>;
 /// Core never nil-checks one.
 pub trait CommandQueue<P: Platform>: Handle {
     /// sel: commandBuffer — core never checks for nil; later sends
-    /// go to nil (`nil_send!`).
+    /// go to nil.
     /// Reached both under a handler and with none: `on` says which this call is.
     fn command_buffer(&self, on: OnFault) -> RaiseResult<Option<P::CommandBuffer>>;
     /// sel: setLabel: — (`reims-vgpu.blit-up`, `reims-vgpu.blit-down`,
@@ -352,7 +352,7 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// says which this call is.
     fn add_completion_seen_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()>;
     /// sel: blitCommandEncoder — May return nil, which core never
-    /// checks (the blit decoder's init); later sends to it are no-ops (`nil_send!`).
+    /// checks (the blit decoder's init); later sends to it are no-ops.
     ///
     /// Reached both under a handler and with none: `on` says which this call is.
     fn blit_encoder(&self, on: OnFault) -> RaiseResult<Option<P::BlitEncoder>>;
