@@ -2889,6 +2889,15 @@ sound is not in a saved VM's state: a VM suspended during its chime comes
 back without the rest of it (`tests/qtest/intel-hda-test.c`,
 `/intel-hda/ahead`).
 
+Measured 2026-12-23 with a macOS 26.7.2 guest and QEMU's `wav` backend,
+medians of three boots each: from OpenCore's start to its hand-off to macOS,
+2.73 s without `ahead-ms` and 0.49 s with it, the recorded chime the same
+samples in full. On a host whose PipeWire runs no stream, as one with no
+session manager, the wait was longer without `ahead-ms`, 4.68 s against
+0.46 s with the chime off: the `pipewire` backend waits 2 s for the stream to
+run before it drops the sound at its own rate (`PW_UNRUN_GRACE_NS`). There,
+`ahead-ms` was not measured.
+
 A VM that names no backend gets one chosen at each start, from what answers
 on the host then, among the backends its QEMU was built with
 (`crates/reims-ctl/src/install.rs`, `default_audio_backend`): `pipewire`
