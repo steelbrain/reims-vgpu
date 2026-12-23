@@ -151,7 +151,7 @@ if ($canSymlink) {
             try {
                 $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList @(
                     "-NoProfile", "-Command",
-                    "try { New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force -ErrorAction Stop | Out-Null; New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null; exit 0 } catch { exit 1 }")
+                    "try { if (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock')) { New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force -ErrorAction Stop | Out-Null }; New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null; exit 0 } catch { exit 1 }")
                 $ok = ($p.ExitCode -eq 0)
             } catch {
                 $ok = $false
