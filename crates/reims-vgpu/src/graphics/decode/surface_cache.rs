@@ -11372,7 +11372,7 @@ impl<P: Platform> Caches<P> {
             Ok(import) => import,
             Err(unmade) => {
                 let refused = (self.refused_ahead.get())
-                    .and_then(|refused| refused(device, unmade.length(), desc, rows));
+                    .and_then(|would_refuse| would_refuse(device, unmade.length(), desc, rows));
                 if let Some(refused) = refused {
                     self.lock().keep_refusal(desc, refused);
                     return Err(refused.why);
