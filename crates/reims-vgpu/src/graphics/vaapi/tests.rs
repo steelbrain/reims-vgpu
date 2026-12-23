@@ -639,24 +639,21 @@ fn a_coded_layout_holds_the_rows_the_planes_hold_below_the_crop() {
     assert_eq!((crop.width, crop.height), (layout.width, layout.height));
 }
 
-/// References are kept apart (the rt platform's rules): a reference picture is given no cache to
-/// be decoded into, and a picture no later one predicts from is. A session counts each picture by
-/// its role, and the references it kept apart, in the line it logs at its end, and logs none where
-/// it asked a cache for no picture.
+/// References are kept apart from their caches: a reference picture is given no cache to be decoded
+/// into, and a picture no later one predicts from is. A session counts each picture by its role in
+/// the line it logs at its end, and logs none where it asked a cache for no picture.
 #[test]
-fn references_are_kept_apart_from_their_caches_where_the_rules_say_and_counted() {
+fn references_are_kept_apart_from_their_caches_and_counted() {
     use PictureRole::{NonReference, Reference};
 
-    let apart = RoleCounts::default();
-    assert_eq!(apart.line(), None);
-    assert!(!apart.count(Reference, CachedReferences::Apart));
-    assert!(apart.count(NonReference, CachedReferences::Apart));
-    assert!(!apart.count(Reference, CachedReferences::Apart));
-    let line = apart.line().expect("a line");
+    let roles = RoleCounts::default();
+    assert_eq!(roles.line(), None);
+    assert!(!roles.count(Reference));
+    assert!(roles.count(NonReference));
+    assert!(!roles.count(Reference));
+    let line = roles.line().expect("a line");
     assert!(
-        line.ends_with(
-            "2 references (2 kept apart, decoded in the decoder's own surfaces), 1 non-references"
-        ),
+        line.ends_with("2 references, decoded in the decoder's own surfaces, and 1 non-references"),
         "{line}"
     );
 }

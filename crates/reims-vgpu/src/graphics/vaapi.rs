@@ -32,13 +32,13 @@
 //!   last (a reference's). The picture is then there once its decode is done and the platform
 //!   acquired what the driver wrote (`Buffer::external_write_done`, which the device's next
 //!   submission records before its commands), and nothing is copied. Each reason a session's
-//!   pictures are not, of a cache made so, is logged once. Where the platform's exported memory
-//!   is not the driver's to read once it is acquired ([`CachedReferences::Apart`], the rt
-//!   platform's), only a picture no later picture predicts from is decoded into its cache: a
-//!   reference picture is decoded into a surface of the decoder's own, which the decoder reads it
-//!   from as a reference, and lands in its cache by the first way below. Each session counts the
-//!   pictures of each role it asked a cache for, and the references it kept apart, and logs them
-//!   at its end.
+//!   pictures are not, of a cache made so, is logged once. The platform's exported memory is not
+//!   the driver's to touch between its acquire and the driver's next write of a whole picture
+//!   (the rt platform's `rt_platform::export`, "The acquire"), so only a picture no later picture
+//!   predicts from is decoded into its cache: a reference picture is decoded into a surface of
+//!   the decoder's own, which the decoder reads it from as a reference, and lands in its cache by
+//!   the first way below. Each session counts the pictures of each role it asked a cache for, and
+//!   logs them at its end.
 //! - **Otherwise a picture lands** in the output's planes one of three ways, each the fallback at
 //!   the last's refusal, the session counting each:
 //!   1. **In the surface's pages or its device cache, by the driver's video processing** (the VA
@@ -231,25 +231,6 @@ const MIN_SIZE: u32 = 16;
 /// 26.3.5, 2026-11-08).
 const H264_WIDEST: u32 = 4096;
 
-/// What the platform's device lets the VA-API arm do ([`open`]).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PlatformRules {
-    /// Whether a picture a later one predicts from may be decoded into its device cache.
-    pub(crate) references: CachedReferences,
-    /// Whether the arm answers the driver's encoders: where the platform reads their sources for
-    /// them (`encode`'s module doc).
-    pub(crate) encodes: bool,
-}
-
-/// Whether a reference picture is decoded into its output's device cache (module doc).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CachedReferences {
-    /// Only a picture no later picture predicts from: the platform's exported memory is not the
-    /// driver's to touch between its acquire and the driver's next write of a whole picture
-    /// (the rt platform's `rt_platform::export`, "The acquire").
-    Apart,
-}
-
 /// Where a VA display is opened ([`open`]): a render node, or on Windows a DXGI adapter by its
 /// LUID.
 pub(crate) enum DisplayAt<'a> {
@@ -294,9 +275,8 @@ impl std::fmt::Display for DisplayAt<'_> {
 /// (`host_gpus::render_node_at`), as [`open`] opens it; `None`, logged, where its GPU has none.
 /// Its pictures land by the driver's video processing, then by the GPU's copy from a scratch the
 /// driver wrote, for a plane in a device cache (`gpu_copy`, the copier of [`fill::DeviceFills`]),
-/// then by the CPU's copy; a reference picture is not decoded into its cache
-/// ([`CachedReferences::Apart`]); and the driver's encoders are answered, their sessions' frames
-/// written into the encoders' inputs by the GPU (`fill`), else uploaded by the CPU.
+/// then by the CPU's copy; and the driver's encoders are answered, their sessions' frames written
+/// into the encoders' inputs by the GPU (`fill`), else uploaded by the CPU.
 #[cfg(unix)]
 pub(crate) fn open_on_rt(
     device: &RtDevice,
@@ -309,10 +289,6 @@ pub(crate) fn open_on_rt(
     };
     let checks = reims_vgpu_vulkan::os::cache_directory()
         .map(|dir| dir.join("device-checks").join("va-targets"));
-    let rules = PlatformRules {
-        references: CachedReferences::Apart,
-        encodes: true,
-    };
     let copies: Arc<dyn GpuCopies<reims_vgpu_vulkan::RtPlatform>> =
         Arc::new(fill::DeviceFills::new(device, &runtime));
     open::<reims_vgpu_vulkan::RtPlatform>(
@@ -322,16 +298,15 @@ pub(crate) fn open_on_rt(
         runtime,
         Some(copies),
         checks,
-        rules,
+        true,
     )
 }
 
 /// The VA-API video of the rt platform's `device` on Windows: on the DXGI adapter of its GPU, by
 /// the LUID Vulkan answers for it (`rt_platform::HostGpu`), over Mesa's VA-on-D3D12 driver, as
 /// [`open`] opens it; `None`, logged, where its GPU names none. Its pictures land by the CPU's
-/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`); a reference picture is not
-/// decoded into its cache ([`CachedReferences::Apart`]), and no encoder is answered: rt imports
-/// no shared Direct3D 12 texture, which an encoder's input would be written through.
+/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`), and no encoder is answered:
+/// rt imports no shared Direct3D 12 texture, which an encoder's input would be written through.
 #[cfg(windows)]
 pub(crate) fn open_on_rt(
     device: &RtDevice,
@@ -343,10 +318,6 @@ pub(crate) fn open_on_rt(
     };
     let copies: Arc<dyn GpuCopies<reims_vgpu_vulkan::RtPlatform>> =
         Arc::new(rt_windows::RtCopies::new(luid, Arc::clone(&runtime)));
-    let rules = PlatformRules {
-        references: CachedReferences::Apart,
-        encodes: false,
-    };
     open::<reims_vgpu_vulkan::RtPlatform>(
         device,
         device.facts().registry_id,
@@ -354,7 +325,7 @@ pub(crate) fn open_on_rt(
         runtime,
         Some(copies),
         None,
-        rules,
+        false,
     )
 }
 
@@ -363,10 +334,11 @@ type RtDevice = reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_plat
 
 /// The VA-API video of `device`'s GPU, on its render node `at` (on Windows its adapter), its
 /// decoders' threads and waits on `runtime`, its pictures copied by the GPU through `copies` where
-/// given, the driver's check of decodes into device caches kept in `checks` where given, as the
-/// platform's `rules` let it; one per device while it lives, by `registry_id`. `None`, logged at
+/// given, the driver's check of decodes into device caches kept in `checks` where given, and the
+/// driver's encoders answered where `encodes`, as where the platform reads their sources for them
+/// (`encode`'s module doc); one per device while it lives, by `registry_id`. `None`, logged at
 /// `info` with why, where libva does not load, the node opens no display, or the driver decodes
-/// neither H.264 nor HEVC (and, where the rules let it, encodes neither).
+/// neither H.264 nor HEVC (and, where `encodes`, encodes neither).
 pub(crate) fn open<P: Platform>(
     device: &P::Device,
     registry_id: u64,
@@ -374,10 +346,10 @@ pub(crate) fn open<P: Platform>(
     runtime: Arc<dyn Runtime>,
     copies: Option<Arc<dyn GpuCopies<P>>>,
     checks: Option<PathBuf>,
-    rules: PlatformRules,
+    encodes: bool,
 ) -> Option<Arc<dyn GraphicsVideo<P>>> {
     let video = once_a_device(registry_id, || {
-        VaapiVideo::<P>::new(device, &at, runtime, copies, checks.as_deref(), rules)
+        VaapiVideo::<P>::new(device, &at, runtime, copies, checks.as_deref(), encodes)
             .inspect_err(|why| log::info!("hardware video: no VA-API at {at}: {why}"))
             .ok()
     })?;
@@ -409,8 +381,6 @@ struct VaapiVideo<P: Platform> {
     /// Where the answers of the driver's check of decodes into device caches are kept, if
     /// anywhere.
     checks: Option<PathBuf>,
-    /// Whether a reference picture is decoded into its cache.
-    references: CachedReferences,
     /// The driver's H.264 and HEVC decoders it lists: what VideoToolbox's sessions decode on,
     /// checked at each one's start ([`declines`]).
     decoders: Vec<ConfigCapabilities>,
@@ -431,12 +401,12 @@ impl<P: Platform> VaapiVideo<P> {
         runtime: Arc<dyn Runtime>,
         copies: Option<Arc<dyn GpuCopies<P>>>,
         checks: Option<&Path>,
-        rules: PlatformRules,
+        encodes: bool,
     ) -> Result<Self, String> {
         let started = runtime.now();
         let display = at.open(Arc::clone(&runtime)).map_err(|e| e.to_string())?;
         let capabilities = display.capabilities().map_err(|e| e.to_string())?;
-        let encoders: Arc<[EncoderSupport]> = if rules.encodes {
+        let encoders: Arc<[EncoderSupport]> = if encodes {
             encoder_support(&display).into()
         } else {
             log::info!(
@@ -517,7 +487,6 @@ impl<P: Platform> VaapiVideo<P> {
             copies,
             targets: OnceLock::new(),
             checks: checks.map(Path::to_path_buf),
-            references: rules.references,
             decoders,
             av1,
             #[cfg(unix)]
@@ -535,7 +504,6 @@ impl<P: Platform> VaapiVideo<P> {
                 self.display.runtime(),
                 self.checks.as_deref(),
                 &self.writes_imports,
-                self.references,
             )
             .map(Arc::new)
         });
@@ -1034,8 +1002,6 @@ struct CacheTargets<P: Platform> {
     display: Display,
     checks: TargetChecks,
     memories: DeviceImports<CacheMemory<P>>,
-    /// Whether a reference picture is decoded into its cache.
-    references: CachedReferences,
 }
 
 /// A device cache's memory, exported as a dma-buf, and the last target imported over it.
@@ -1136,7 +1102,6 @@ impl<P: Platform> CacheTargets<P> {
         runtime: &Arc<dyn Runtime>,
         checks: Option<&Path>,
         writes: &ImportWrites,
-        references: CachedReferences,
     ) -> Option<Self> {
         let declined = |why: &str| {
             log::info!(
@@ -1155,16 +1120,11 @@ impl<P: Platform> CacheTargets<P> {
         let checks = TargetChecks::of(display, checks);
         match cache_writes(&checks, writes) {
             Err(why) => return declined(&why),
-            Ok(CacheWrites::Decodes) => {
-                let which = match references {
-                    CachedReferences::Apart => "pictures no later picture predicts from are",
-                };
-                log::info!(
-                    "hardware video: {NAME}: {which} decoded into device caches where the \
-                     driver's check passed: {}",
-                    checks.summary()
-                );
-            }
+            Ok(CacheWrites::Decodes) => log::info!(
+                "hardware video: {NAME}: pictures no later picture predicts from are decoded into \
+                 device caches where the driver's check passed: {}",
+                checks.summary()
+            ),
             Ok(CacheWrites::VideoProcessing) => log::info!(
                 "hardware video: {NAME}: pictures are written into device caches by the driver's \
                  video processing, none decoded there: the driver's check: {}",
@@ -1175,16 +1135,15 @@ impl<P: Platform> CacheTargets<P> {
             display: display.clone_ref(),
             checks,
             memories: DeviceImports::new(runtime, "VA-API's device caches", MOST_CACHES),
-            references,
         })
     }
 
     /// What gives a decode of `codec` into `output` its picture's target: `None` where the
     /// driver's check passed none of the codec's formats, where the output's planes do not both
     /// lie in one device cache made for the host's video ([`OutputPlane::cache`]), and for a
-    /// reference picture where references are kept apart (module doc). Each reason a picture's
-    /// target is not given then is logged once a process, but the check's, which the
-    /// open logged, and the picture's role is counted in `roles`.
+    /// reference picture (module doc). Each reason a picture's target is not given then is logged
+    /// once a process, but the check's, which the open logged, and the picture's role is counted
+    /// in `roles`.
     fn target_for(
         self: &Arc<Self>,
         codec: TargetCodec,
@@ -1213,7 +1172,7 @@ impl<P: Platform> CacheTargets<P> {
             Arc::clone(roles),
         );
         Some(Box::new(move |shape, role| {
-            if !roles.count(role, targets.references) {
+            if !roles.count(role) {
                 return None;
             }
             let made = targets.target(codec, shape, &cache, &buffer, planes);
@@ -1436,7 +1395,6 @@ impl<P: Platform> CacheTargets<P> {
         _runtime: &Arc<dyn Runtime>,
         _checks: Option<&Path>,
         _writes: &ImportWrites,
-        _references: CachedReferences,
     ) -> Option<Self> {
         log::info!(
             "hardware video: {NAME}: no device cache is made a dma-buf for the video: this host \
@@ -1455,41 +1413,36 @@ impl<P: Platform> CacheTargets<P> {
     }
 }
 
-/// A decode session's counts of the pictures it asked a device cache for, by role, and of the
-/// references it kept apart from their caches (module doc), logged at its end where it asked any.
+/// A decode session's counts of the pictures it asked a device cache for, by role (module doc),
+/// logged at its end where it asked any.
 #[derive(Debug, Default)]
 struct RoleCounts {
     references: AtomicU64,
     non_references: AtomicU64,
-    kept_apart: AtomicU64,
 }
 
 impl RoleCounts {
-    /// Counts a picture of `role` asked a cache for; whether it may be decoded into its cache,
-    /// as `references` says of a reference picture.
+    /// Counts a picture of `role` asked a cache for; whether it is decoded into its cache, as a
+    /// picture no later one predicts from alone is.
     #[cfg(unix)]
-    fn count(&self, role: PictureRole, references: CachedReferences) -> bool {
-        let (counter, taken) = match (role, references) {
-            (PictureRole::NonReference, _) => (&self.non_references, true),
-            (PictureRole::Reference, CachedReferences::Apart) => {
-                self.kept_apart.fetch_add(1, Ordering::Relaxed);
-                (&self.references, false)
-            }
+    fn count(&self, role: PictureRole) -> bool {
+        let counter = match role {
+            PictureRole::NonReference => &self.non_references,
+            PictureRole::Reference => &self.references,
         };
         counter.fetch_add(1, Ordering::Relaxed);
-        taken
+        role == PictureRole::NonReference
     }
 
     /// The line a session logs at its end, where it asked a cache for any picture.
     fn line(&self) -> Option<String> {
         let references = self.references.load(Ordering::Relaxed);
         let non_references = self.non_references.load(Ordering::Relaxed);
-        let kept_apart = self.kept_apart.load(Ordering::Relaxed);
         (references > 0 || non_references > 0).then(|| {
             format!(
                 "hardware video: {NAME}: a session's pictures for device caches: {references} \
-                 references ({kept_apart} kept apart, decoded in the decoder's own surfaces), \
-                 {non_references} non-references"
+                 references, decoded in the decoder's own surfaces, and {non_references} \
+                 non-references"
             )
         })
     }
