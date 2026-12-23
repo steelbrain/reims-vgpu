@@ -467,7 +467,10 @@ impl Mouse {
                     return fail(0x04);
                 }
                 // The low halves: the central's, then this side's.
-                let halves = theirs.into_iter().take(8).chain(p.random.into_iter().take(8));
+                let halves = theirs
+                    .into_iter()
+                    .take(8)
+                    .chain(p.random.into_iter().take(8));
                 let mut text = [0; 16];
                 for (x, half) in text.iter_mut().zip(halves) {
                     *x = half;

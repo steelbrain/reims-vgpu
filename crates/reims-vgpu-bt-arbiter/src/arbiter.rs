@@ -1290,8 +1290,7 @@ impl Arbiter {
         if let Some(returns) = claims.answer(stack, command) {
             return Some(hci::command_complete(command.opcode, &returns));
         }
-        Claims::reads(command.opcode)
-            .then(|| hci::refusal(command.opcode, hci::UNKNOWN_COMMAND))
+        Claims::reads(command.opcode).then(|| hci::refusal(command.opcode, hci::UNKNOWN_COMMAND))
     }
 
     /// Ends the init: R cannot be shared, for `why`.

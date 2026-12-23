@@ -149,7 +149,11 @@ pub fn run(index: u16, token: Token) -> Result<String, String> {
             linked = now;
         }
         if d.guest.links > 0 && now.saturating_sub(linked) > DONE_NS {
-            let paired = if d.mouse.paired() { "paired" } else { "not paired" };
+            let paired = if d.mouse.paired() {
+                "paired"
+            } else {
+                "not paired"
+            };
             return Ok(format!(
                 "the mouse {paired}, links {}, movements {}; the host's device links {}, reports \
                  {}{}",
@@ -157,7 +161,11 @@ pub fn run(index: u16, token: Token) -> Result<String, String> {
                 d.moves,
                 d.host.links,
                 d.report,
-                if d.alone { ", let go for the mouse" } else { "" }
+                if d.alone {
+                    ", let go for the mouse"
+                } else {
+                    ""
+                }
             ));
         }
         if now >= report_due
@@ -316,7 +324,10 @@ impl Devices {
             hci::ENCRYPTION_CHANGE if self.of(hci::handle_at(p, 1)) == Some(Which::Guest) => {
                 let handle = hci::handle_at(p, 1);
                 if u8_at(p, 0) != 0 || u8_at(p, 3) == 0 {
-                    say(format!("the mouse's encryption: status {:#04x}", u8_at(p, 0)));
+                    say(format!(
+                        "the mouse's encryption: status {:#04x}",
+                        u8_at(p, 0)
+                    ));
                     return Ok(());
                 }
                 for pdu in self.mouse.encrypted(s)? {
@@ -352,7 +363,10 @@ impl Devices {
     /// Handles a frame of the guest's to the mouse.
     fn data(&mut self, s: &mut Stream, handle: u16, frame: &[u8]) -> Result<(), String> {
         let Some((cid, pdu)) = mouse::unframe(frame) else {
-            say(format!("a frame in parts from the guest, {} bytes", frame.len()));
+            say(format!(
+                "a frame in parts from the guest, {} bytes",
+                frame.len()
+            ));
             return Ok(());
         };
         match cid {

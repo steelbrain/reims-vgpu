@@ -146,8 +146,9 @@ fn a_failure_lets_the_waiting_guests_go() {
     for death in [failed(), Ok(Death::RealGone), Ok(Death::Refused("why"))] {
         let at = Socket::new();
         let guests = UnixListener::bind(&at.0).unwrap();
-        let mut waiting: Vec<UnixStream> =
-            (0..2).map(|_| UnixStream::connect(&at.0).unwrap()).collect();
+        let mut waiting: Vec<UnixStream> = (0..2)
+            .map(|_| UnixStream::connect(&at.0).unwrap())
+            .collect();
         let was = format!("{death:?}");
         assert_eq!(format!("{:?}", let_go_where_failed(&guests, death)), was);
         for guest in &mut waiting {

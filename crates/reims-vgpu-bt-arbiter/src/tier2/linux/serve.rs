@@ -190,8 +190,7 @@ pub(super) fn run(args: &Args, r: u16) -> Result<String, String> {
                     "SERVICE the virtual adapter hci{index} came {} s after the socket and is up",
                     seconds(began, sys::now())
                 ));
-            } else if event == Event::IndexRemoved
-                && host.adapter.is_some_and(|(h, _)| h == index)
+            } else if event == Event::IndexRemoved && host.adapter.is_some_and(|(h, _)| h == index)
             {
                 host.adapter = None;
                 say(format!("SERVICE the virtual adapter hci{index} went"));

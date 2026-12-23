@@ -390,9 +390,7 @@ mod tests {
     /// guessed.
     #[test]
     fn unknown_positions_are_none() {
-        for op in [
-            0x0c03_u16, 0x0c21, 0x0c22, 0x0c7c, 0x1001, 0x204f, 0xfc01,
-        ] {
+        for op in [0x0c03_u16, 0x0c21, 0x0c22, 0x0c7c, 0x1001, 0x204f, 0xfc01] {
             assert_eq!(position(op), None, "{op:#06x}");
         }
     }

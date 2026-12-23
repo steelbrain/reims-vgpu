@@ -298,7 +298,7 @@ fn the_guests_link_goes_under_the_address_the_guest_reads() {
         let toward_phone = ext_create(0, own, 1, PHONE);
         assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
         rig.tick();
-        let connects: Vec<_> = rig.r.air.log.iter().cloned().collect();
+        let connects = rig.r.air.log.clone();
         let connect = Frame::Connect {
             initiator: read[1..].try_into().unwrap(),
             peer: PHONE,
