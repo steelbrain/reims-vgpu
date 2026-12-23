@@ -4,21 +4,14 @@
  * (docs/graphics-kext/design.md, "Stage 3 wire protocol: the Metal-call stream";
  * the host decoder it mirrors is crates/reims-vgpu/src/graphics/decode.rs).
  *
- * This is the first serialiser slice: the object lifecycle whose wire structs are
- * fixed in crates/reims-vgpu-graphics/src/wire.rs (reims_graphics_wire.h) — command
- * queue, heap, buffer, texture, sampler, depth/stencil, library, event, shared
- * event, fence, and OBJECT_DESTROY. The guest picks each ObjId, GPU address and
- * resource id (RgfxIdSpace); the host pins them. Lifecycle messages go on the
- * control ring (ring 0); each is fire-and-forget (no reply) in this slice.
+ * It posts the creates of every object the device has, their modifies and writes, the questions
+ * the device answers, and OBJECT_DESTROY, in the wire structs of
+ * crates/reims-vgpu-graphics/src/wire.rs (reims_graphics_wire.h). The guest picks each ObjId, GPU
+ * address and resource id (RgfxIdSpace); the host pins them. They go on the control ring
+ * (ring 0). A command buffer's op stream is RgfxEncoder's.
  *
- * Not in this slice (flagged, not guessed):
- *  - COMMAND_BUFFER encoder-op stream: the op schema is being finalised host-side.
- *  - RENDER/COMPUTE_PIPELINE_CREATE: opcodes exist but the descriptor structs are
- *    "later", and the creates block for a reflection reply.
- *
- * Our own code; depends only on the committed wire header and the two helpers
- * above. No Metal SPI here — the Metal device shell (built later) translates each
- * MTLDescriptor into these plain fields and calls us.
+ * Our own code, free of Metal's headers: the Metal device shell translates each MTLDescriptor
+ * into these plain fields and calls it.
  */
 
 #ifndef RGFX_SERIALIZER_HPP_
@@ -226,16 +219,6 @@ struct RgfxComputePipelineParams {
 	uint32_t library_count;
 };
 
-/// What a create did. `obj_id`, `gpu_address` and `resource_id` are the values
-/// the guest picked (valid whether or not the message reached the ring, so a
-/// caller that retries keeps the same handle); `gpu_address`/`resource_id` are 0
-/// where the create has none. `seqno` is the ring seqno when `posted`. `posted`
-/// is false when the ring had no room — the caller retries the create. `status` is
-/// the device's COMPLETE status for a create the device answers through the ring's
-/// forward (a library's), kRgfxNoAnswer where none came back; 0 for the others.
-/// A texture create with no resource id left (RgfxIdSpace::allocResourceId), or with no GPU
-/// address left for one that takes an address, posts nothing and answers every field 0: the caller
-/// makes no texture.
 /// A `TEXTURE_FROM_IOSURFACE` as the bundle sends it: the struct, then the surface's facts at
 /// RGFX_SURFACE_FACTS_OFFSET.
 struct RgfxSurfaceTextureMessage {
@@ -279,6 +262,16 @@ struct RgfxIcbFlush {
 	uint64_t nanoseconds;
 };
 
+/// What a create did. `obj_id`, `gpu_address` and `resource_id` are the values
+/// the guest picked (valid whether or not the message reached the ring, so a
+/// caller that retries keeps the same handle); `gpu_address`/`resource_id` are 0
+/// where the create has none. `seqno` is the ring seqno when `posted`. `posted`
+/// is false when the ring had no room — the caller retries the create. `status` is
+/// the device's COMPLETE status for a create the device answers through the ring's
+/// forward (a library's), kRgfxNoAnswer where none came back; 0 for the others.
+/// A texture create with no resource id left (RgfxIdSpace::allocResourceId), or with no GPU
+/// address left for one that takes an address, posts nothing and answers every field 0: the caller
+/// makes no texture.
 struct RgfxCreated {
 	RgfxObjId obj_id;
 	uint64_t gpu_address;

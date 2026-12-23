@@ -100,7 +100,7 @@ struct RgfxRingRoomSleeps {
 	}
 
 	/// Whether sleeps came since the last line: the writer logs the counts once more as it goes,
-	/// so a process's last second of sleeps is not lost.
+	/// so the sleeps of a process's last minute are not lost.
 	bool unlogged() const { return sleeps != loggedSleeps; }
 };
 

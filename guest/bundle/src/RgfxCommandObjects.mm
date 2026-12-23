@@ -472,9 +472,6 @@ void fillColor(RgfxRenderPassColorAttachment *c, MTLRenderPassColorAttachmentDes
 	c->resolve_depth_plane = static_cast<uint32_t>(d.resolveDepthPlane);
 }
 
-/// Translates an MTLRenderPassDescriptor into the wire pass descriptor and its colour
-/// attachments, returning the colour count (highest set attachment index + 1, so
-/// gaps stay as absent attachments). `colors` is filled with `count` records.
 /// Records on `enc` the textures the pass `d` writes, its attachments and their resolve
 /// targets: those over an IOSurface or over app memory (a no-copy buffer's), and every one as
 /// the command buffer's to keep.
@@ -592,10 +589,11 @@ RgfxRenderTargetSize rgfxTargetSize(MTLRenderPassDescriptor *d)
 	return size;
 }
 
-/// The record of pass `d`: its colour attachments (`colors`, as many as up to its last of ours),
-/// its size, depth and stencil. Its supportColorAttachmentMapping (macOS 26) is not carried, so
-/// each fragment output lands in the attachment of its index: the device answers no Apple family,
-/// and a colour attachment map the encoder is given is logged and dropped
+/// Translates pass `d` into the wire's pass descriptor `desc` (its size, depth and stencil) and its
+/// colour attachments, `colors`, and answers how many those are: the highest set attachment's index
+/// + 1, so a gap stays as an absent attachment. Its supportColorAttachmentMapping (macOS 26) is not
+/// carried, so each fragment output lands in the attachment of its index: the device answers no
+/// Apple family, and a colour attachment map the encoder is given is logged and dropped
 /// (setColorAttachmentMap:). With it and no map, the M3 Max under macOS 27 draws so too, where
 /// the AMD Radeon Pro 5300M and the Intel UHD 630 under macOS 26.7.1 draw no colour at all
 /// (measured), and Metal's docs say neither: the lane takes the M3's.
@@ -2931,12 +2929,6 @@ static NSError *rgfxInvalidInputError()
 }
 #endif
 
-// What the host is done with at the buffer's completion, on the thread that took it off the
-// ring, before its record goes to the queue's completion queue: it is submitted where it was
-// not yet (its CB_COMPLETE stands for both); its writes of surfaces all in place retire; the
-// queue's slot goes back, so a handler that makes the next buffer never waits for handlers
-// behind it; its message's block and its inline bytes' chunks go back, whether some found none
-// noted for its status; and its times are taken.
 // Whether every event it waits on is at its value as this process knows it: a shared event's
 // value as the host posted it and the CPU set it, a plain event's as the host finished the
 // buffers that signalled it (RgfxEvent's rgfxSignalledValue). A wait it cannot read is not met.
@@ -3052,6 +3044,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	        msg->error_code == static_cast<uint32_t>(MTLCommandBufferErrorOutOfMemory));
 }
 
+// What the host is done with at the buffer's completion, on the thread that took it off the
+// ring, before its record goes to the queue's completion queue: it is submitted where it was
+// not yet (its CB_COMPLETE stands for both); its writes of surfaces all in place retire; the
+// queue's slot goes back, so a handler that makes the next buffer never waits for handlers
+// behind it; its message's block and its inline bytes' chunks go back, whether some found none
+// noted for its status; and its times are taken.
 - (void)rgfxHostDone:(const RgfxCbComplete *)msg
 {
 	// Failed at the device's stop (RgfxReplyReader::stop), or taken as it stopped.
@@ -5728,8 +5726,9 @@ RGFX_LOG_UNRECOGNIZED
 	_meshes = meshes;
 }
 
-// Ray tracing and function tables: the device makes no acceleration structure, intersection
-// or visible function table, so only nil reaches these.
+// Ray tracing and function tables: the device makes no acceleration structure or intersection
+// function table, so only nil reaches those, and carries no visible function table for a render
+// stage (a compute pipeline's are RgfxFunctionTable.h's).
 - (void)setVertexAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
                        atBufferIndex:(NSUInteger)bufferIndex
 {

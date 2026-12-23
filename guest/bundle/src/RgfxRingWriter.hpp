@@ -376,7 +376,7 @@ private:
 	                 const std::function<void(uint64_t)> &beforePublish);
 
 	// Counts one sleep of post's from `from` (byRecord: a room record ended it), and logs the
-	// counts at the first sleep and then at most every second.
+	// counts at the first sleep and then at most once a minute.
 	void noteSleep(std::chrono::steady_clock::time_point from, bool byRecord);
 	// The room line, with the counts `seen`.
 	void logSleeps(const RgfxRingRoomSleeps &seen) const;
@@ -387,7 +387,7 @@ private:
 
 	std::shared_ptr<RgfxRingRoomEvents> m_room; // setRoomEvents'
 	bool m_roomRecords = false;                 // setRoomEvents': the host posts room records
-	// The posts' sleeps for room, under m_sleepsLock, logged at the first, at most every second
+	// The posts' sleeps for room, under m_sleepsLock, logged at the first, at most once a minute
 	// after it (post), and once more as the writer goes where sleeps came since the last line.
 	std::mutex m_sleepsLock;
 	RgfxRingRoomSleeps m_sleeps;
