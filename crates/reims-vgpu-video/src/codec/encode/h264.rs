@@ -8,7 +8,7 @@
 
 use super::bits::BitWriter;
 use super::nal;
-use super::{ColourDescription, Entropy, Profile, Unsupported};
+use super::{ColourDescription, Entropy, Profile, Unsupported, write_vui_start};
 
 /// `nal_unit_type`s the encoder writes or strips (Table 7-1).
 pub mod nal_type {
@@ -138,33 +138,7 @@ impl Sps {
 }
 
 fn write_vui(w: &mut BitWriter, vui: &Vui) {
-    match vui.sample_aspect_ratio {
-        Some((h, v)) => {
-            w.flag(true);
-            if h == v {
-                w.u(8, 1); // aspect_ratio_idc 1: square
-            } else {
-                w.u(8, 255); // Extended_SAR
-                w.u(16, u32::from(h));
-                w.u(16, u32::from(v));
-            }
-        }
-        None => w.flag(false),
-    }
-    w.flag(false); // overscan_info_present_flag
-    let signal = vui.full_range || vui.colour.is_some();
-    w.flag(signal); // video_signal_type_present_flag
-    if signal {
-        w.u(3, 5); // video_format: unspecified
-        w.flag(vui.full_range);
-        w.flag(vui.colour.is_some());
-        if let Some(colour) = vui.colour {
-            w.u(8, u32::from(colour.primaries));
-            w.u(8, u32::from(colour.transfer));
-            w.u(8, u32::from(colour.matrix));
-        }
-    }
-    w.flag(false); // chroma_loc_info_present_flag
+    write_vui_start(w, vui.sample_aspect_ratio, vui.full_range, vui.colour);
     match vui.timing {
         Some((num_units_in_tick, time_scale)) => {
             w.flag(true);

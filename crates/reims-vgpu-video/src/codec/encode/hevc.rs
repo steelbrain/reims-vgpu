@@ -12,7 +12,7 @@
 
 use super::bits::BitWriter;
 use super::nal;
-use super::{ColourDescription, Profile, Unsupported};
+use super::{ColourDescription, Profile, Unsupported, write_vui_start};
 use crate::codec::hevc::bits::BitReader;
 
 /// `nal_unit_type`s the encoder writes or strips (Table 7-1).
@@ -269,33 +269,7 @@ impl Sps {
 
     fn write_vui(&self, w: &mut BitWriter) {
         let vui = &self.vui;
-        match vui.sample_aspect_ratio {
-            Some((h, v)) => {
-                w.flag(true);
-                if h == v {
-                    w.u(8, 1); // square
-                } else {
-                    w.u(8, 255); // EXTENDED_SAR
-                    w.u(16, u32::from(h));
-                    w.u(16, u32::from(v));
-                }
-            }
-            None => w.flag(false),
-        }
-        w.flag(false); // overscan_info_present_flag
-        let signal = vui.full_range || vui.colour.is_some();
-        w.flag(signal); // video_signal_type_present_flag
-        if signal {
-            w.u(3, 5); // video_format: unspecified
-            w.flag(vui.full_range);
-            w.flag(vui.colour.is_some());
-            if let Some(colour) = vui.colour {
-                w.u(8, u32::from(colour.primaries));
-                w.u(8, u32::from(colour.transfer));
-                w.u(8, u32::from(colour.matrix));
-            }
-        }
-        w.flag(false); // chroma_loc_info_present_flag
+        write_vui_start(w, vui.sample_aspect_ratio, vui.full_range, vui.colour);
         w.flag(false); // neutral_chroma_indication_flag
         w.flag(false); // field_seq_flag
         w.flag(false); // frame_field_info_present_flag

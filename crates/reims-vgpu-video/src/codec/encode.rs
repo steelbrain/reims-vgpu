@@ -266,6 +266,44 @@ pub struct ColourDescription {
     pub matrix: u8,
 }
 
+/// Writes the elements H.264's VUI and HEVC's both begin with (E.1.1, E.2.1), `aspect_ratio_info`
+/// to `chroma_loc_info`: a sample aspect ratio's width and height, the range and the colours, where
+/// the encoder has them.
+fn write_vui_start(
+    w: &mut bits::BitWriter,
+    sample_aspect_ratio: Option<(u16, u16)>,
+    full_range: bool,
+    colour: Option<ColourDescription>,
+) {
+    match sample_aspect_ratio {
+        Some((h, v)) => {
+            w.flag(true);
+            if h == v {
+                w.u(8, 1); // aspect_ratio_idc 1: square
+            } else {
+                w.u(8, 255); // Extended_SAR
+                w.u(16, u32::from(h));
+                w.u(16, u32::from(v));
+            }
+        }
+        None => w.flag(false),
+    }
+    w.flag(false); // overscan_info_present_flag
+    let signal = full_range || colour.is_some();
+    w.flag(signal); // video_signal_type_present_flag
+    if signal {
+        w.u(3, 5); // video_format: unspecified
+        w.flag(full_range);
+        w.flag(colour.is_some());
+        if let Some(colour) = colour {
+            w.u(8, u32::from(colour.primaries));
+            w.u(8, u32::from(colour.transfer));
+            w.u(8, u32::from(colour.matrix));
+        }
+    }
+    w.flag(false); // chroma_loc_info_present_flag
+}
+
 /// H.264's entropy coder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Entropy {
