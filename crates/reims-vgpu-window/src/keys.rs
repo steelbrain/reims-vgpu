@@ -97,7 +97,8 @@ pub const FLAG_CAPS_LOCK: u64 = 1 << 16;
 /// the host's next state taken as it is.
 #[derive(Debug)]
 pub struct CapsLock {
-    /// [`Self::OFF`], [`Self::ON`], or [`Self::NEXT`]: in step, with the host's as it is next seen.
+    /// On or off as `u8::from` gives it, or [`Self::NEXT`]: in step, with the host's as it is next
+    /// seen.
     host: AtomicU8,
 }
 
@@ -105,8 +106,9 @@ pub struct CapsLock {
 pub static CAPS_LOCK: CapsLock = CapsLock::new();
 
 impl CapsLock {
+    /// `u8::from(false)`.
     const OFF: u8 = 0;
-    const ON: u8 = 1;
+    /// Neither `u8::from(false)` nor `u8::from(true)`.
     const NEXT: u8 = 2;
 
     /// A guest that starts has Caps Lock off.
