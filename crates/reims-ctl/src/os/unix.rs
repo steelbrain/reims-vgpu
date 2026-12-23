@@ -379,7 +379,9 @@ pub fn any_running(programs: &[std::path::PathBuf]) -> bool {
     let run: Vec<_> = pids
         .filter_map(|e| exe(e.file_name().to_str()?.parse().ok()?))
         .collect();
-    programs.iter().any(|p| run.contains(&crate::paths::real(p)) || busy(p))
+    programs
+        .iter()
+        .any(|p| run.contains(&crate::paths::real(p)) || busy(p))
 }
 
 /// Whether a process runs one of `programs`, by the path macOS gives for each process, of any

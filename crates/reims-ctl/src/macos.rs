@@ -72,10 +72,7 @@ fn containers(path: &Path, format: crate::vm::ImageFormat) -> Result<Vec<Contain
 }
 
 /// Those of `volumes` of the role `role` that are not encrypted.
-fn readable<'a, 'c>(
-    volumes: &'a [Volume<'c>],
-    role: u16,
-) -> impl Iterator<Item = &'a Volume<'c>> {
+fn readable<'a, 'c>(volumes: &'a [Volume<'c>], role: u16) -> impl Iterator<Item = &'a Volume<'c>> {
     (volumes.iter()).filter(move |v| v.role() == role && v.sb.fs_flags & apfs::FS_UNENCRYPTED != 0)
 }
 

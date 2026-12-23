@@ -384,8 +384,7 @@ fn stopped(vm: &Vm, what: &str) -> Result<()> {
         bail!("{other} is running on {name}'s files: shut it down first, then {what}");
     }
     let whether = format!("another VM is suspended on {name}'s files");
-    if let Some(other) =
-        runtime::other_suspended(vm, &whether, |f| ours.contains(&paths::real(f)))?
+    if let Some(other) = runtime::other_suspended(vm, &whether, |f| ours.contains(&paths::real(f)))?
     {
         bail!(
             "{} is suspended on {name}'s files, and can't be brought back once they change: {}; \

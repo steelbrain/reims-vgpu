@@ -504,8 +504,8 @@ fn device_name(vendor: u16, product: u16) -> String {
                 return desc;
             }
             if fallback_phantom.is_none() {
-                fallback_phantom = pnp::product_string(&dev_id, false)
-                    .filter(|s| !is_generic_usb_name(s));
+                fallback_phantom =
+                    pnp::product_string(&dev_id, false).filter(|s| !is_generic_usb_name(s));
             }
             if let Some(ik) = reg_open(dev_key.0, &inst) {
                 if fallback_friendly.is_none() {
