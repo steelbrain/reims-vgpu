@@ -881,10 +881,12 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   lose the save and the VM, a close asks nothing and says instead "The VM
   is being saved", "It turns off by itself once it is saved. What is open in
   it is kept.", with OK alone; a Turn Off chosen in a question already open
-  says that too, and ends nothing.
+  says that too, and ends nothing. Where the save fails, the next close asks
+  again, also after a Turn Off chosen just before the save.
   `test: close::a_close_asks_only_where_the_host_would_hear_of_it`,
   `test: close::only_turn_off_tells_the_host`,
   `test: close::a_save_under_way_is_never_ended`,
+  `test: close::a_failed_save_forgets_the_turn_off_chosen_before_it`,
   `test: close::a_close_says_the_vm_is_being_saved`,
   `test: native::macos::input::a_cancelled_close_leaves_nothing_held_and_the_input_goes_on`,
   `manual` (the sheet, its words and buttons; Cancel, then Turn Off)

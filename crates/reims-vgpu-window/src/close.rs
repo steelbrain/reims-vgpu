@@ -18,7 +18,8 @@
 //! says that the VM is being saved and turns off by itself once it is saved, with OK alone
 //! ([`Topic::Saving`]). A question already open when the save began tells the host nothing by its
 //! Turn Off, and that is said instead. The host is not told either where the person chose Turn Off
-//! before the save. A save that fails lets the VM run on, and the next close asks as before.
+//! before the save, as the host drops a close it hears of once the save runs. A save that fails
+//! lets the VM run on, and the next close asks as before, also where Turn Off was chosen before.
 //!
 //! **Once the GPU's device is lost** ([`gpu_lost`]), which nothing makes again, the windows keep the
 //! frame they show while the VM runs on, which looks like a guest that hangs. So the loss is told in
@@ -126,10 +127,24 @@ impl Topic {
 /// Whether the VM is being saved ([`vm_saving`]).
 static VM_SAVING: AtomicBool = AtomicBool::new(false);
 
+/// Whether a save began since the windows' thread last looked ([`forget_turn_off`]).
+static SAVE_BEGAN: AtomicBool = AtomicBool::new(false);
+
 /// The VM's save begins (`saving`), or has failed or ended with the VM running on: from any thread.
 /// What a close does follows it (the module doc).
 pub fn vm_saving(saving: bool) {
     VM_SAVING.store(saving, Ordering::Release);
+    if saving {
+        SAVE_BEGAN.store(true, Ordering::Release);
+    }
+}
+
+/// Forgets a Turn Off chosen before a save that has begun since, which did not end the VM. Run
+/// before [`topic`] is read: a save that begins later is seen there, or by the next run.
+fn forget_turn_off(asks: &mut Asks) {
+    if SAVE_BEGAN.swap(false, Ordering::AcqRel) {
+        asks.ending = false;
+    }
 }
 
 /// Whether the GPU's device is lost ([`gpu_lost`]): the process has one, which every window draws
@@ -239,13 +254,19 @@ thread_local! {
 
 /// What a close the person asked for does ([`Asks::request`]), on the windows' thread.
 pub(crate) fn request(host_hears: bool) -> Step {
-    ASKS.with(|asks| asks.borrow_mut().request(host_hears, topic()))
+    ASKS.with_borrow_mut(|asks| {
+        forget_turn_off(asks);
+        asks.request(host_hears, topic())
+    })
 }
 
 /// The person answered the question ([`Asks::answered`]), on the windows' thread: what follows.
 /// The answer is logged.
 pub(crate) fn answered(answer: Answer) -> Step {
-    let next = ASKS.with(|asks| asks.borrow_mut().answered(answer, topic()));
+    let next = ASKS.with_borrow_mut(|asks| {
+        forget_turn_off(asks);
+        asks.answered(answer, topic())
+    });
     let said = match (answer, next) {
         (Answer::TurnOff, Step::Tell) => "the person chose Turn Off: the host turns the VM off",
         (Answer::TurnOff, _) => {
@@ -311,6 +332,17 @@ mod tests {
 
         assert_eq!(asks.answered(Answer::TurnOff, Topic::TurnOff), Step::Tell);
         assert_eq!(asks.request(true, Topic::Saving), Step::Ask);
+    }
+
+    /// A Turn Off chosen just before a save, which the host drops as the save runs, is forgotten
+    /// once the save began: where the save fails, the next close asks before it ends the VM
+    #[test]
+    fn a_failed_save_forgets_the_turn_off_chosen_before_it() {
+        assert_eq!(request(true), Step::Ask);
+        assert_eq!(answered(Answer::TurnOff), Step::Tell);
+        vm_saving(true);
+        vm_saving(false);
+        assert_eq!(request(true), Step::Ask);
     }
 
     /// What a close puts to the person follows the save: Turn Off only while the VM is not being
