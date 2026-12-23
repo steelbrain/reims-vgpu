@@ -664,6 +664,23 @@ second (seen on macOS 26.7.2). We don't know of a way to turn it off. The guest 
 lists the service as disabled and starts it again. Apple silicon guests don't have this problem:
 their bluetoothd starts once and stays running.
 
+## The GPU has stopped
+
+If the VM's picture stands still and its window's title says "the GPU has stopped, the VM runs on",
+the host's GPU driver gave up on the GPU's work and took the GPU away from the VM. Drivers do this
+when a piece of work runs too long, after 2 seconds on AMD and on Windows, or when the GPU has a
+fault. One very long shader in the guest can cause it, on a web page for example, and so can a
+fault in our own work or in another program on the host.
+
+macOS runs on without a picture: its disk, network and sound still work, but nothing is drawn in
+the VM any more. `reims-ctl stop NAME` shuts macOS down, and `reims-ctl start NAME` brings the
+picture back. If macOS restarts instead, the VM stops at that moment, because it would come up with
+no picture: reims-ctl shows `stopped: reims-vgpu: fatal: platform call the device's reset: the
+host's GPU stopped before macOS restarted, ...`. Start it again. Nothing is lost by that stop, as
+macOS had already shut down.
+
+If it happens again, send us QEMU's log and tell us what the VM was doing.
+
 ## A stuck GPU closes the VM when it restarts
 
 When a VM restarts, reims-vgpu first waits for the host's GPU to finish the work the guest gave it
