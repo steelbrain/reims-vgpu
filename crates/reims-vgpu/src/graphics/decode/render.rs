@@ -25,7 +25,6 @@
 //! handles, borrowed for the op.
 
 use std::cell::Cell;
-use std::marker::PhantomData;
 
 // The render-op tags and body structs (`Rgfx*`): the whole render group, so a glob.
 use reims_vgpu_graphics::ops::render::*;
@@ -36,136 +35,12 @@ use reims_vgpu_vulkan::core::platform::types::{
     MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
     VertexAmplificationViewMapping,
 };
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
-use zerocopy::{FromBytes, Immutable};
+use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use zerocopy::FromBytes;
 
+use super::op_body::{Listed, Tail, body, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
-
-/// Reads op body `T` from `payload`, or an exec fault when it is too short.
-#[inline]
-fn body<T: FromBytes>(tag: u16, payload: &[u8]) -> RaiseResult<T> {
-    match T::read_from_prefix(payload) {
-        Ok((t, _)) => Ok(t),
-        Err(_) => Err(short_body(tag)),
-    }
-}
-
-/// The exec fault of render op `tag`, whose body is too short: out of line, as no well-formed
-/// op meets it.
-#[cold]
-#[inline(never)]
-fn short_body(tag: u16) -> Raise {
-    op_fault(format_args!("render op {tag:#06x}: body too short"))
-}
-
-/// The `count` trailing elements of `E` in `payload` starting at `head`, read in place without
-/// heap allocation, or an exec fault when the body is too short for them.
-#[inline]
-fn tail<E: FromBytes + Immutable>(
-    tag: u16,
-    payload: &[u8],
-    head: usize,
-    count: usize,
-) -> RaiseResult<Tail<'_, E>> {
-    let stride = size_of::<E>();
-    let Some(span) = count.checked_mul(stride) else {
-        return Err(short_array(tag, count));
-    };
-    let Some(end) = head.checked_add(span) else {
-        return Err(short_array(tag, count));
-    };
-    let Some(bytes) = payload.get(head..end) else {
-        return Err(short_array(tag, count));
-    };
-    Ok(Tail {
-        bytes,
-        count,
-        record: PhantomData,
-    })
-}
-
-/// The exec fault of render op `tag`, whose body is too short for its trailing array.
-#[cold]
-#[inline(never)]
-fn short_array(tag: u16, count: usize) -> Raise {
-    op_fault(format_args!(
-        "render op {tag:#06x}: body too short for its {count}-element array"
-    ))
-}
-
-/// Trailing array elements of `E` inside an op payload, iterated zero-copy.
-struct Tail<'p, E> {
-    bytes: &'p [u8],
-    count: usize,
-    record: PhantomData<E>,
-}
-
-impl<'p, E: FromBytes + Immutable> Tail<'p, E> {
-    /// How many elements it holds.
-    #[inline]
-    fn len(&self) -> usize {
-        self.count
-    }
-
-    /// Each element, in order.
-    #[inline]
-    fn iter(&self) -> impl Iterator<Item = E> + 'p {
-        (self.bytes.chunks_exact(size_of::<E>())).filter_map(|r| E::read_from_bytes(r).ok())
-    }
-}
-
-/// Stack capacity for resolved render array bindings before spilling to the heap.
-const ON_STACK: usize = 16;
-
-/// Stack-backed slice buffer for array-tailed render ops so typical binds (<= 16 slots) avoid
-/// heap allocation entirely.
-enum Listed<T> {
-    Stack { items: [T; ON_STACK], len: usize },
-    Heap(Vec<T>),
-}
-
-impl<T: Copy + Default> Listed<T> {
-    /// An empty buffer sized for `count` entries.
-    #[inline]
-    fn new(count: usize) -> Listed<T> {
-        if count <= ON_STACK {
-            Listed::Stack {
-                items: [T::default(); ON_STACK],
-                len: 0,
-            }
-        } else {
-            Listed::Heap(Vec::with_capacity(count))
-        }
-    }
-
-    /// Appends `entry`.
-    #[inline]
-    fn push(&mut self, entry: T) {
-        match self {
-            Listed::Stack { items, len } if *len < ON_STACK => {
-                items[*len] = entry;
-                *len += 1;
-            }
-            Listed::Stack { items, len } => {
-                let mut all = Vec::with_capacity(*len + 1);
-                all.extend_from_slice(&items[..*len]);
-                all.push(entry);
-                *self = Listed::Heap(all);
-            }
-            Listed::Heap(all) => all.push(entry),
-        }
-    }
-
-    /// Its entries, in order.
-    #[inline]
-    fn as_slice(&self) -> &[T] {
-        match self {
-            Listed::Stack { items, len } => &items[..*len],
-            Listed::Heap(all) => all,
-        }
-    }
-}
 
 /// Resolves one resource-array element: `None` for 0, else the object its
 /// [kind](reims_vgpu_graphics::ops::render::RGFX_RESOURCE_KIND_BUFFER) names (a miss or an

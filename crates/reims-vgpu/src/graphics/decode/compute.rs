@@ -56,143 +56,12 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::ResourceRef;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
-use std::marker::PhantomData;
-
+use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::{FromBytes, Immutable};
 
+use super::op_body::{Listed, Tail, body, records, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
-
-/// Reads op body `T` from the start of `payload`, or an exec fault when it is too
-/// short.
-#[inline]
-fn body<T: FromBytes>(tag: u16, payload: &[u8]) -> RaiseResult<T> {
-    match T::read_from_prefix(payload) {
-        Ok((t, _)) => Ok(t),
-        Err(_) => Err(short_body(tag)),
-    }
-}
-
-/// The exec fault of compute op `tag`, whose body is too short: out of line, as no well-formed
-/// op meets it.
-#[cold]
-#[inline(never)]
-fn short_body(tag: u16) -> Raise {
-    op_fault(format_args!("compute op {tag:#06x}: body too short"))
-}
-
-/// The `count` element records of `E` that follow a head of `head_len` bytes in `payload`, read
-/// in place, or an exec fault when the body is too short for them.
-fn tail<E: FromBytes + Immutable>(
-    tag: u16,
-    payload: &[u8],
-    head_len: usize,
-    count: usize,
-) -> RaiseResult<Tail<'_, E>> {
-    records(payload, head_len, count).ok_or_else(|| {
-        op_fault(format_args!(
-            "compute op {tag:#06x}: body too short for its records"
-        ))
-    })
-}
-
-/// [`tail`]'s records, `None` where the body is too short for them.
-fn records<E: FromBytes + Immutable>(
-    payload: &[u8],
-    head_len: usize,
-    count: usize,
-) -> Option<Tail<'_, E>> {
-    let span = count.checked_mul(size_of::<E>())?;
-    let end = head_len.checked_add(span)?;
-    let bytes = payload.get(head_len..end)?;
-    Some(Tail {
-        bytes,
-        count,
-        record: PhantomData,
-    })
-}
-
-/// An op's element records of `E`, in its body ([`tail`]): read where they lie, each as it is
-/// asked for.
-struct Tail<'p, E> {
-    bytes: &'p [u8],
-    count: usize,
-    record: PhantomData<E>,
-}
-
-impl<'p, E: FromBytes + Immutable> Tail<'p, E> {
-    /// How many records it holds.
-    fn len(&self) -> usize {
-        self.count
-    }
-
-    /// Each record, in order. Each lies whole in the body ([`tail`] checked their span), so
-    /// each reads.
-    fn iter(&self) -> impl Iterator<Item = E> + 'p {
-        (self.bytes.chunks_exact(size_of::<E>())).filter_map(|r| E::read_from_bytes(r).ok())
-    }
-}
-
-/// The most entries of an op's list that [`Listed`] holds on the stack: the bundle sends each
-/// `setBuffer:`, `setBytes:` and `setSamplerState:` as a list of one, a `setBuffers:` or a
-/// `setSamplerStates:` of its range.
-const ON_STACK: usize = 16;
-
-/// A list an op hands the encoder, of the length its range or count names: on the stack while it
-/// holds at most [`ON_STACK`] entries, so a bind of a few slots allocates nothing, else in a
-/// `Vec`. The encoder reads the slice alone, so where it lies changes nothing it does.
-enum Listed<T> {
-    Stack { items: [T; ON_STACK], len: usize },
-    Heap(Vec<T>),
-}
-
-impl<T: Copy + Default> Listed<T> {
-    /// An empty list, for `count` entries.
-    fn new(count: usize) -> Listed<T> {
-        if count <= ON_STACK {
-            Listed::Stack {
-                items: [T::default(); ON_STACK],
-                len: 0,
-            }
-        } else {
-            Listed::Heap(Vec::with_capacity(count))
-        }
-    }
-
-    /// The `count` entries `entries` gives.
-    fn of(count: usize, entries: impl Iterator<Item = T>) -> Listed<T> {
-        let mut list = Listed::new(count);
-        for entry in entries {
-            list.push(entry);
-        }
-        list
-    }
-
-    /// `entry`, after the others.
-    fn push(&mut self, entry: T) {
-        match self {
-            Listed::Stack { items, len } if *len < ON_STACK => {
-                items[*len] = entry;
-                *len += 1;
-            }
-            Listed::Stack { items, len } => {
-                let mut all = items[..*len].to_vec();
-                all.push(entry);
-                *self = Listed::Heap(all);
-            }
-            Listed::Heap(all) => all.push(entry),
-        }
-    }
-
-    /// Its entries, in order.
-    fn as_slice(&self) -> &[T] {
-        match self {
-            Listed::Stack { items, len } => &items[..*len],
-            Listed::Heap(all) => all,
-        }
-    }
-}
 
 /// Resolves one wire resource record: a nil kind is `None`, each other kind
 /// resolves `obj_id` through its resolver (a miss or wrong kind faults), and an
@@ -969,6 +838,7 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::calllog::Arg;
     use zerocopy::IntoBytes;
 
+    use super::super::op_body::ON_STACK;
     use super::*;
 
     /// A decoder with a queue (1), two buffers (2, 3), a texture (4) and a fence (5)
@@ -1254,23 +1124,6 @@ mod tests {
                 Arg::val(&NsRange::new(1, n)),
             ]
         );
-    }
-
-    /// A list of the decoder's keeps its entries in order on the stack and past it.
-    #[test]
-    fn a_listed_keeps_its_entries_in_order() {
-        for count in [0, 1, ON_STACK, ON_STACK + 1, 3 * ON_STACK] {
-            let list = Listed::of(count, 0..count as u64);
-            let want: Vec<u64> = (0..count as u64).collect();
-            assert_eq!(list.as_slice(), want.as_slice());
-        }
-        // More entries than it was made for move it off the stack.
-        let mut list = Listed::new(1);
-        for i in 0..ON_STACK as u64 + 2 {
-            list.push(i);
-        }
-        let want: Vec<u64> = (0..ON_STACK as u64 + 2).collect();
-        assert_eq!(list.as_slice(), want.as_slice());
     }
 
     /// `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:` carries the LOD clamps

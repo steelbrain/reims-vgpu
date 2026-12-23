@@ -1,0 +1,194 @@
+//! What the render, compute and blit decoders ([`super::render`], [`super::compute`],
+//! [`super::blit`]) read an op's body with: its fixed head ([`body`]), the records that follow it
+//! where they lie ([`tail`]), and the lists they hand an encoder ([`Listed`]). A body too short
+//! for what its op reads faults the exec, the fault naming the encoder's kind by the op's group.
+
+use std::marker::PhantomData;
+
+use reims_vgpu_graphics::ops::{
+    RGFX_OP_GROUP_BLIT, RGFX_OP_GROUP_COMPUTE, RGFX_OP_GROUP_RENDER, op_group,
+};
+use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
+use zerocopy::{FromBytes, Immutable};
+
+use super::op_fault;
+
+/// Reads op body `T` from the start of `payload`, or an exec fault when it is too short.
+#[inline]
+pub(super) fn body<T: FromBytes>(tag: u16, payload: &[u8]) -> RaiseResult<T> {
+    match T::read_from_prefix(payload) {
+        Ok((t, _)) => Ok(t),
+        Err(_) => Err(short_body(tag)),
+    }
+}
+
+/// The exec fault of op `tag`, whose body is too short: out of line, as no well-formed op meets
+/// it.
+#[cold]
+#[inline(never)]
+fn short_body(tag: u16) -> Raise {
+    op_fault(format_args!(
+        "{} op {tag:#06x}: body too short",
+        encoder_of(tag)
+    ))
+}
+
+/// The `count` records of `E` that follow a head of `head_len` bytes in `payload`, read in place,
+/// or an exec fault when the body is too short for them.
+#[inline]
+pub(super) fn tail<E: FromBytes + Immutable>(
+    tag: u16,
+    payload: &[u8],
+    head_len: usize,
+    count: usize,
+) -> RaiseResult<Tail<'_, E>> {
+    match records(payload, head_len, count) {
+        Some(tail) => Ok(tail),
+        None => Err(short_tail(tag, count)),
+    }
+}
+
+/// The exec fault of op `tag`, whose body is too short for its `count` records, out of line as
+/// [`short_body`]'s.
+#[cold]
+#[inline(never)]
+fn short_tail(tag: u16, count: usize) -> Raise {
+    op_fault(format_args!(
+        "{} op {tag:#06x}: body too short for its {count} records",
+        encoder_of(tag)
+    ))
+}
+
+/// The kind of encoder op `tag` is of, as a fault names it.
+fn encoder_of(tag: u16) -> &'static str {
+    match op_group(tag) {
+        RGFX_OP_GROUP_RENDER => "render",
+        RGFX_OP_GROUP_COMPUTE => "compute",
+        RGFX_OP_GROUP_BLIT => "blit",
+        _ => "unknown",
+    }
+}
+
+/// [`tail`]'s records, `None` where the body is too short for them.
+#[inline]
+pub(super) fn records<E: FromBytes + Immutable>(
+    payload: &[u8],
+    head_len: usize,
+    count: usize,
+) -> Option<Tail<'_, E>> {
+    let span = count.checked_mul(size_of::<E>())?;
+    let end = head_len.checked_add(span)?;
+    let bytes = payload.get(head_len..end)?;
+    Some(Tail {
+        bytes,
+        count,
+        record: PhantomData,
+    })
+}
+
+/// An op's records of `E`, in its body ([`tail`]): read where they lie, each as it is asked for.
+pub(super) struct Tail<'p, E> {
+    bytes: &'p [u8],
+    count: usize,
+    record: PhantomData<E>,
+}
+
+impl<'p, E: FromBytes + Immutable> Tail<'p, E> {
+    /// How many records it holds.
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Each record, in order. Each lies whole in the body ([`tail`] checked their span), so
+    /// each reads.
+    #[inline]
+    pub(super) fn iter(&self) -> impl Iterator<Item = E> + 'p {
+        (self.bytes.chunks_exact(size_of::<E>())).filter_map(|r| E::read_from_bytes(r).ok())
+    }
+}
+
+/// The most entries of an op's list that [`Listed`] holds on the stack: the bundle sends most
+/// binds of one slot (`setBuffer:`, `setSamplerState:`) as a list of one, a `setBuffers:` or a
+/// `setSamplerStates:` of its range.
+pub(super) const ON_STACK: usize = 16;
+
+/// A list an op hands the encoder, of the length its range or count names: on the stack while it
+/// holds at most [`ON_STACK`] entries, so a bind of a few slots allocates nothing, else in a
+/// `Vec`. The encoder reads the slice alone, so where it lies changes nothing it does.
+pub(super) enum Listed<T> {
+    Stack { items: [T; ON_STACK], len: usize },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy + Default> Listed<T> {
+    /// An empty list, for `count` entries.
+    #[inline]
+    pub(super) fn new(count: usize) -> Listed<T> {
+        if count <= ON_STACK {
+            Listed::Stack {
+                items: [T::default(); ON_STACK],
+                len: 0,
+            }
+        } else {
+            Listed::Heap(Vec::with_capacity(count))
+        }
+    }
+
+    /// The `count` entries `entries` gives.
+    pub(super) fn of(count: usize, entries: impl Iterator<Item = T>) -> Listed<T> {
+        let mut list = Listed::new(count);
+        for entry in entries {
+            list.push(entry);
+        }
+        list
+    }
+
+    /// `entry`, after the others.
+    #[inline]
+    pub(super) fn push(&mut self, entry: T) {
+        match self {
+            Listed::Stack { items, len } if *len < ON_STACK => {
+                items[*len] = entry;
+                *len += 1;
+            }
+            Listed::Stack { items, len } => {
+                let mut all = items[..*len].to_vec();
+                all.push(entry);
+                *self = Listed::Heap(all);
+            }
+            Listed::Heap(all) => all.push(entry),
+        }
+    }
+
+    /// Its entries, in order.
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[T] {
+        match self {
+            Listed::Stack { items, len } => &items[..*len],
+            Listed::Heap(all) => all,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list keeps its entries in order on the stack and past it.
+    #[test]
+    fn a_listed_keeps_its_entries_in_order() {
+        for count in [0, 1, ON_STACK, ON_STACK + 1, 3 * ON_STACK] {
+            let list = Listed::of(count, 0..count as u64);
+            let want: Vec<u64> = (0..count as u64).collect();
+            assert_eq!(list.as_slice(), want.as_slice());
+        }
+        // More entries than it was made for move it off the stack.
+        let mut list = Listed::new(1);
+        for i in 0..ON_STACK as u64 + 2 {
+            list.push(i);
+        }
+        let want: Vec<u64> = (0..ON_STACK as u64 + 2).collect();
+        assert_eq!(list.as_slice(), want.as_slice());
+    }
+}

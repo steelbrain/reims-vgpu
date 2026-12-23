@@ -232,6 +232,7 @@ mod lane;
 mod library;
 mod managed;
 pub(crate) mod object_blocks;
+mod op_body;
 mod pipeline_key;
 pub(crate) mod prepass;
 mod rate_map;
