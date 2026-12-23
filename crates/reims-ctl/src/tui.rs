@@ -86,20 +86,22 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// Stops the restores of arm64 VMs, and the conversions of x86-64 VMs' disks, still running as
-/// the interface ends, and waits while each removes its VM's files, so none is left half made.
+/// Stops the restores of arm64 VMs, and the copies and conversions of x86-64 VMs' disks, still
+/// running as the interface ends, and waits while each removes its VM's files, so none is left half
+/// made.
 fn stop_restores() {
     if crate::restore::running() == 0 {
         return;
     }
     println!(
-        "Stopping the restore or disk conversion of each VM being made, which removes its files…"
+        "Stopping the restore, disk copy or conversion of each VM being made, which removes its \
+         files…"
     );
     crate::restore::cancel();
     if !crate::restore::wait_stopped(Duration::from_secs(120)) {
         eprintln!(
-            "warning: a restore or conversion did not stop within 2 minutes: its VM's directory \
-             may be left, which the next create of the VM removes"
+            "warning: a restore, copy or conversion did not stop within 2 minutes: its VM's \
+             directory may be left, which the next create of the VM removes"
         );
     }
 }
@@ -1446,7 +1448,8 @@ impl App {
                 "{busy}\n\nQuitting stops this work where it is: a guest asked to shut down still does, \
                  but is no longer powered off if it does not; a VM being created is left unfinished, \
                  though a download of macOS picks up where it stopped when you create it again; an \
-                 arm64 VM being restored is stopped, and its files removed; a snapshot being taken or \
+                 arm64 VM being restored, or a VM whose disk is being copied, is stopped, and its \
+                 files removed; a snapshot being taken or \
                  restored stops, and leaves its VM as it was; a VM being suspended is saved first."
             ),
             options: vec![("Keep working", Action::None), ("Quit", Action::Quit)],

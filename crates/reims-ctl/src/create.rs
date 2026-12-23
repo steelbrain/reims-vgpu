@@ -447,9 +447,17 @@ pub fn create_with(
         macos = Some(i.version);
     }
     let taken = claim(&dir, progress)?;
-    // A conversion stops at Ctrl-C (cli.rs) and as the interface quits, which waits while what
-    // the create made is removed.
-    let _busy = foreign.is_some().then(restore::Busy::new);
+    // A disk's conversion or copy stops at Ctrl-C (cli.rs) and as the interface quits, which waits
+    // while what the create made is removed.
+    let copies = matches!(
+        spec.disk,
+        Some(DiskSource::Existing {
+            mode: ImportMode::Copy,
+            ..
+        })
+    );
+    let stops = copies || foreign.is_some();
+    let _busy = stops.then(restore::Busy::new);
     let made = Made {
         macos: macos.as_deref(),
         copy_of: copy_of.as_deref(),
@@ -460,9 +468,14 @@ pub fn create_with(
         hold_source(&spec).and_then(|_held| make_q35(&spec, graphics, &dir, &made, progress));
     let result = result.map_err(|e| {
         // Stopped, it is no failure to report.
-        if foreign.is_some() && cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        if stops && cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            let what = if foreign.is_some() {
+                "conversion"
+            } else {
+                "copy"
+            };
             anyhow::anyhow!(
-                "the disk's conversion was stopped, and {} was not made",
+                "the disk's {what} was stopped, and {} was not made",
                 spec.name
             )
         } else {
@@ -999,7 +1012,7 @@ fn qemu_img_json(img: &Path, args: &[&str], path: &Path) -> Option<serde_json::V
 
 /// Whether QEMU's probe reads the disk image at `path` as neither qcow2 nor raw, which a create
 /// converts ([`foreign_disk`]), with the qemu-img of `profile`'s QEMU.
-pub fn is_foreign(path: &Path, profile: Profile) -> bool {
+fn is_foreign(path: &Path, profile: Profile) -> bool {
     let Ok(img) = install::qemu_img(profile) else {
         return false;
     };
@@ -1424,6 +1437,18 @@ fn copy_of_a_vm(spec: &Spec) -> Result<Option<String>> {
     }
 }
 
+/// Whether the create of a VM of `profile` copies or converts a disk's image, which stops at
+/// Ctrl-C and as the interface quits, and then removes what it made.
+pub fn stops(spec: &Spec, profile: Profile) -> bool {
+    match &spec.disk {
+        // One a VM doesn't run on is converted, whichever was asked ([`foreign_disk`]).
+        Some(DiskSource::Existing { path, mode }) => {
+            *mode == ImportMode::Copy || is_foreign(path, profile)
+        }
+        _ => false,
+    }
+}
+
 /// Holds the VM whose disk the spec's copied disk is ([`crate::hold`]), so that it does not start
 /// while its disk is copied; none for any other disk. Refused while a VM runs on the disk: QEMU
 /// holds a part of the image's tables, and the guest of its files, in memory, and a full copy
@@ -1489,7 +1514,7 @@ fn mac_of_rom(rom: &str) -> Option<String> {
 /// What [`make_q35`] is given beside the spec: the macOS version, where an installer was
 /// downloaded for it; the VM whose disk the spec's copied disk is ([`copy_of_a_vm`]); a disk of
 /// another format than qcow2 or raw, which is converted ([`foreign_disk`]); and the flag that
-/// stops a conversion.
+/// stops a conversion or a copy.
 struct Made<'a> {
     macos: Option<&'a str>,
     copy_of: Option<&'a str>,
@@ -1537,7 +1562,7 @@ fn make_q35(
                 }
                 convert_disk(&path, f, dir, "disk", progress, made.cancel)?
             }
-            None => import_disk(&path, mode, dir, "disk", progress)?,
+            None => import_disk(&path, mode, dir, "disk", progress, made.cancel)?,
         },
         None => bail!("give the VM a disk: a new one's size, or an existing image"),
     };
@@ -1649,6 +1674,7 @@ fn import_disk(
     dir: &Path,
     stem: &str,
     progress: &mut dyn FnMut(&str),
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(PathBuf, ImageFormat)> {
     if !src.is_file() {
         bail!("the disk {} does not exist", src.display());
@@ -1665,7 +1691,7 @@ fn import_disk(
                 "img"
             };
             let name = format!("{stem}.{ext}");
-            copy::file(&src, &dir.join(&name), progress)?;
+            copy::image(&src, &dir.join(&name), progress, cancel)?;
             let _ = crate::os::make_writable(&dir.join(&name));
             // The snapshots reims-ctl kept inside the disk are its VM's: their records stay with
             // it, and the copy has no use for them.

@@ -1707,13 +1707,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         .iter()
         .map(|f| vm::Forward::parse(f))
         .collect::<Result<Vec<_>>>()?;
-    // A disk of another format than qcow2 or raw is converted to qcow2 (create::foreign_disk).
-    let converts = match (&s.disk, host.default_profile()) {
-        (Some(DiskSource::Existing { path, .. }), Some(p)) if !arm64 => create::is_foreign(path, p),
-        _ => false,
-    };
-    if arm64 || converts {
-        // Ctrl-C stops the restore or the conversion, which removes what it made.
+    let stops = (host.default_profile()).is_some_and(|p| create::stops(&s, p));
+    if arm64 || stops {
+        // Ctrl-C stops the restore, or the disk's copy or conversion, which removes what it made.
         crate::restore::stop_at_interrupt();
     }
     let vm = create::create(s, host, &mut |p| println!("{name}: {p}")).map_err(|e| {

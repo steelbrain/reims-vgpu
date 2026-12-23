@@ -49,6 +49,63 @@ pub fn file(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result<()
     copy(src, dst, LONG, progress)
 }
 
+/// [`file()`], for a disk's image, which can be as large as the free space: a full copy is refused
+/// before it writes anything where `dst`'s file system has less room than the image has data, it
+/// stops once `cancel` is set, and one that fails or stops leaves no `dst` ([`full_copy`]).
+pub fn image(
+    src: &Path,
+    dst: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let free = |at: &Path| reims_restore::pipeline::free_space(at);
+    image_with(src, dst, &clone, &free, progress, cancel)
+}
+
+/// [`image`], making the reflink or clone with `clone` and reading the free space with `free`.
+fn image_with(
+    src: &Path,
+    dst: &Path,
+    clone: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    free: &dyn Fn(&Path) -> Result<u64>,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let refused = match clone(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    let _ = std::fs::remove_file(dst);
+    let dir = dst.parent().unwrap_or(dst);
+    let (need, free) = (data_bytes(src)?, free(dir)?);
+    if need > free {
+        anyhow::bail!(
+            "not enough space to copy {}: it holds {} of data, and {} has {} free",
+            name_of(src),
+            size(need),
+            paths::tilde(dir),
+            size(free)
+        );
+    }
+    let why = Why::of(&refused, src, dst);
+    if need <= LONG {
+        return full_copy(src, dst, &why.short(), &mut |_| {}, cancel);
+    }
+    progress(&in_full(src, dst, need, &why));
+    full_copy(src, dst, &why.short(), progress, cancel)
+}
+
+/// What a long full copy of `src` to `dst` says before it starts: `bytes`, how much it copies, and
+/// `why` it is no reflink.
+fn in_full(src: &Path, dst: &Path, bytes: u64, why: &Why) -> String {
+    format!(
+        "copying {} in full, {}, not as a reflink: {}",
+        name_of(src),
+        size(bytes),
+        why.note(src, dst)
+    )
+}
+
 /// [`file()`], where a full copy of more than `long` bytes of data is told.
 fn copy(src: &Path, dst: &Path, long: u64, progress: &mut dyn FnMut(&str)) -> Result<()> {
     copy_with(src, dst, long, &clone, progress)
@@ -77,12 +134,7 @@ fn copy_with(
         return full(&from, &to, &ranges, len, &mut |_| {}, None).with_context(fail);
     }
     let why = Why::of(&refused, src, dst);
-    progress(&format!(
-        "copying {} in full, {}, not as a reflink: {}",
-        name_of(src),
-        size(total),
-        why.note(src, dst)
-    ));
+    progress(&in_full(src, dst, total, &why));
     if !sparse {
         progress(&no_holes(dst, len));
     }
@@ -522,6 +574,39 @@ mod tests {
             assert!(said.contains(says), "{i}: {said}");
             assert!(seen.last().unwrap().contains("100% of"), "{i}: {seen:?}");
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A full copy of a disk's image asks for the room its data takes first and, stopped (Ctrl-C),
+    /// removes what it wrote: either way nothing is left at the copy's path. With the room, it is
+    /// the image's bytes.
+    #[test]
+    fn an_images_copy_leaves_nothing_where_it_is_refused_or_stopped() {
+        let d = dir(&std::env::temp_dir(), "image");
+        let bytes = sparse_file(&d.join("src"), 4 << 20);
+        let need = data_bytes(&d.join("src")).unwrap();
+        let dst = d.join("dst");
+        let copied = |room: u64, cancel: bool| {
+            // The refusal leaves its empty file behind, as Linux's does.
+            let refuse = |_: &Path, to: &Path| -> io::Result<()> {
+                std::fs::write(to, b"")?;
+                Err(io::Error::from_raw_os_error(UNSUPPORTED[0]))
+            };
+            let cancel = AtomicBool::new(cancel);
+            let room = |_: &Path| Ok(room);
+            image_with(&d.join("src"), &dst, &refuse, &room, &mut |_| {}, &cancel)
+        };
+        let e = copied(need - 1, false).unwrap_err().to_string();
+        assert!(
+            e.starts_with("not enough space to copy src: it holds "),
+            "{e}"
+        );
+        assert!(!dst.exists());
+        let e = copied(need, true).unwrap_err().to_string();
+        assert_eq!(e, "the copy of src was stopped");
+        assert!(!dst.exists());
+        copied(need, false).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), bytes);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
