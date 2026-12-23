@@ -18,8 +18,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <utility>
@@ -224,6 +226,621 @@ RgfxTexture *shapeTexture(MTLTextureDescriptor *d, uint64_t objId)
 	                               descriptor:w
 	                                   device:nil
 	                               serializer:nullptr];
+}
+
+// --- the ops on the wire ---------------------------------------------------------
+
+// Every op of the wire's header, a WIRE_OP(name) line each (tests.mk writes it from
+// reims_graphics_wire.h).
+const std::pair<uint16_t, const char *> kWireOps[] = {
+#define WIRE_OP(op) {op, #op},
+#include "wire_ops.inc"
+#undef WIRE_OP
+};
+
+// The ops test_each_op_s_words sends none of, and where each is held. A new op is a row there, or
+// here.
+struct HeldElsewhere {
+	const char *op, *by;
+};
+const HeldElsewhere kHeldElsewhere[] = {
+    {"RGFX_OP_ENCODER_BEGIN_RENDER", "shell_tests.mm"},
+    {"RGFX_OP_ENCODER_BEGIN_COMPUTE", "test_compute_dispatch_type"},
+    {"RGFX_OP_ENCODER_BEGIN_BLIT", "shell_tests.mm"},
+    {"RGFX_OP_ENCODER_BEGIN_VIDEO", "serializer_tests.cpp"},
+    {"RGFX_OP_ENCODER_END", "shell_tests.mm"},
+    {"RGFX_OP_SURFACE_USE", "serializer_tests.cpp"},
+    {"RGFX_OP_SURFACE_ORDER", "queue_tests.mm"},
+    {"RGFX_OP_COMMIT_ORDER", "serializer_tests.cpp"},
+    {"RGFX_OP_UPLOADS_WRITTEN", "test_inline_bytes_managed"},
+    {"RGFX_OP_GUEST_TIMES", "serializer_tests.cpp"},
+    {"RGFX_OP_SUBMITTED", "shell_tests.mm"},
+    {"RGFX_OP_SCHEDULED_WANTED", "shell_tests.mm"},
+    {"RGFX_OP_SIGNAL_EVENT", "shell_tests.mm"},
+    {"RGFX_OP_WAIT_EVENT", "shell_tests.mm"},
+    {"RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES", "test_compute_function_table_bindings"},
+    {"RGFX_OP_VIDEO_DECODE_H264", "serializer_tests.cpp"},
+    {"RGFX_OP_VIDEO_DECODE_H265", "serializer_tests.cpp"},
+    // The object and mesh stages', which an encoder of this file's device (nil) does not send.
+    {"RGFX_OP_RENDER_SET_OBJECT_BUFFERS", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_MESH_BUFFERS", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_OBJECT_TEXTURES", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_MESH_TEXTURES", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_DRAW_MESH_THREADS", "serializer_tests.cpp"},
+    {"RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT", "serializer_tests.cpp"},
+    // Only older bundles send these; the host takes and drops them.
+    {"RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS", "none"},
+    {"RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS", "none"},
+    {"RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS", "none"},
+    {"RGFX_OP_BLIT_OPTIMIZE_FOR_CPU", "none"},
+    {"RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE", "none"},
+    {"RGFX_OP_BLIT_OPTIMIZE_FOR_GPU", "none"},
+    {"RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE", "none"},
+};
+
+// An op a member of Metal's sends, and its body in 8-byte words: its record, then its records'
+// list.
+struct Sent {
+	uint16_t tag;
+	const char *op;
+	std::vector<uint64_t> words;
+};
+#define SENT(op, ...)                                                                              \
+	Sent                                                                                           \
+	{                                                                                              \
+		RGFX_OP_##op, "RGFX_OP_" #op, { __VA_ARGS__ }                                              \
+	}
+
+// Two 4-byte fields as the word they make, the first in its low half.
+uint64_t two(uint32_t low, uint32_t high) { return low | static_cast<uint64_t>(high) << 32; }
+uint64_t two(float low, float high)
+{
+	uint32_t l, h;
+	std::memcpy(&l, &low, sizeof(l));
+	std::memcpy(&h, &high, sizeof(h));
+	return two(l, h);
+}
+uint64_t word(double value)
+{
+	uint64_t bits;
+	std::memcpy(&bits, &value, sizeof(bits));
+	return bits;
+}
+
+// Checks `ops`, an encoder's, against `want`, in order: each op's tag, its body's length and its
+// words. Ops of kHeldElsewhere (the pass's begin and end) are passed over. What differs is told
+// with both bodies, as a swapped pair of fields shows only there.
+void expectSent(const std::vector<Op> &ops, const std::vector<Sent> &want)
+{
+	auto told = [](const char *who, const std::vector<uint64_t> &words) {
+		std::fprintf(stderr, "  %s", who);
+		for (uint64_t w : words)
+			std::fprintf(stderr, " %llu", static_cast<unsigned long long>(w));
+		std::fprintf(stderr, "\n");
+	};
+	size_t at = 0;
+	for (const Op &op : ops) {
+		const bool elsewhere = std::any_of(
+		    std::begin(kHeldElsewhere), std::end(kHeldElsewhere), [&op](const HeldElsewhere &h) {
+			    return std::any_of(std::begin(kWireOps), std::end(kWireOps), [&](const auto &w) {
+				    return w.first == op.tag && std::strcmp(w.second, h.op) == 0;
+			    });
+		    });
+		if (elsewhere)
+			continue;
+		CHECK(at < want.size());
+		const Sent &w = want[at++];
+		std::vector<uint64_t> words(op.body.size() / 8);
+		std::memcpy(words.data(), op.body.data(), words.size() * 8);
+		if (op.tag != w.tag || op.body.size() != w.words.size() * 8 || words != w.words) {
+			std::fprintf(stderr, "%s (op %#06x sent):\n", w.op, op.tag);
+			told("sent  ", words);
+			told("wanted", w.words);
+			CHECK(!"an op carries each argument in its own field");
+		}
+		g_checks++;
+	}
+	CHECK(at == want.size());
+}
+
+// Each op of the render, compute and blit encoders, and each video encode, carries each argument
+// of the member that sends it in its own field, and no op of the header is left out: every argument
+// below differs from the others of its call, so two fields that change places change the words.
+void test_each_op_s_words()
+{
+	QueueFixture fx;
+	// Drained while fx lives: what the test lets go (a command buffer, the queue it holds)
+	// posts its destroy through fx.
+	@autoreleasepool {
+	constexpr uint64_t kB = 0x5001, kC = 0x5002, kD = 0x5003, kT = 0x5101, kU = 0x5102;
+	auto buffer = [](uint64_t objId) {
+		return [[RgfxBuffer alloc] initWithObjId:objId
+		                              gpuAddress:0
+		                                  length:4096
+		                                 options:0
+		                                  device:nil
+		                              serializer:nullptr];
+	};
+	auto texture = [](uint64_t objId) {
+		return shapeTexture(
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:64
+		                                                      height:64
+		                                                   mipmapped:NO],
+		    objId);
+	};
+	// A pipeline, a state, a sampler, a heap, a fence: an encoder names each by its id alone.
+	auto named = [](uint64_t objId) -> id {
+		return [[RgfxResource alloc] initWithObjId:objId device:nil serializer:nullptr];
+	};
+	constexpr uint64_t kPipeline = 0x5201, kState = 0x5202, kSampler = 0x5203, kHeap = 0x5204,
+	                   kFence = 0x5205;
+	id<MTLBuffer> b = buffer(kB), c = buffer(kC), d = buffer(kD);
+	id<MTLTexture> t = texture(kT), u = texture(kU);
+	id pipeline = named(kPipeline), state = named(kState);
+	id heap = named(kHeap), fence = named(kFence);
+	id<MTLSamplerState> sampler = named(kSampler);
+	fx.ser.setAsker(
+	    [](void *, const void *, uint32_t, void *reply, uint32_t, uint32_t *size) {
+		    RgfxIcbState answer = {};
+		    answer.header = {RGFX_EVT_ICB_STATE, sizeof(answer), 1};
+		    answer.status = RGFX_STATUS_OK;
+		    answer.gpu_resource_id = 0x3c;
+		    std::memcpy(reply, &answer, sizeof(answer));
+		    *size = sizeof(answer);
+		    return true;
+	    },
+	    nullptr);
+	MTLIndirectCommandBufferDescriptor *icbd = [MTLIndirectCommandBufferDescriptor new];
+	icbd.commandTypes = MTLIndirectCommandTypeDraw;
+	auto commands = [&] { // of 64 commands: every range below lies within them (RgfxIcbClamp)
+		return [RgfxIndirectCommandBuffer icbWithDescriptor:icbd
+		                                    maxCommandCount:64
+		                                            options:0
+		                                             device:nil
+		                                         serializer:&fx.ser];
+	};
+	RgfxIndirectCommandBuffer *icb = commands(), *into = commands();
+	fx.ser.setAsker(nullptr, nullptr);
+	CHECK(icb != nil && into != nil);
+	const uint64_t kIcb = icb.rgfxObjId, kInto = into.rgfxObjId;
+
+	const MTLPrimitiveType strip = MTLPrimitiveTypeTriangleStrip;
+	const MTLIndexType wide = MTLIndexTypeUInt32;
+	const MTLRenderStages vertex = MTLRenderStageVertex, fragment = MTLRenderStageFragment;
+	const NSUInteger offsets[] = {101};
+	const NSUInteger strides[] = {102};
+	const float lows[] = {1.5f}, highs[] = {2.5f};
+	const NSRange one = NSMakeRange(7, 1);
+
+	// --- render ---
+	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
+	id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:onePass(t)];
+	[r setRenderPipelineState:pipeline];
+	[r setDepthStencilState:state];
+	[r setViewport:(MTLViewport){1.5, 2.5, 3.5, 4.5, 0.25, 0.75}];
+	const MTLViewport viewports[] = {{5.5, 6.5, 7.5, 8.5, 0.125, 0.875}};
+	[r setViewports:viewports count:1];
+	[r setScissorRect:(MTLScissorRect){11, 12, 13, 14}];
+	const MTLScissorRect rects[] = {{15, 16, 17, 18}};
+	[r setScissorRects:rects count:1];
+	[r setCullMode:MTLCullModeBack];
+	[r setFrontFacingWinding:MTLWindingCounterClockwise];
+	[r setTriangleFillMode:MTLTriangleFillModeLines];
+	[r setDepthClipMode:MTLDepthClipModeClamp];
+	[r setDepthBias:1.5f slopeScale:2.5f clamp:3.5f];
+	[r setBlendColorRed:0.125f green:0.25f blue:0.5f alpha:0.75f];
+	[r setStencilFrontReferenceValue:21 backReferenceValue:22];
+	[r setVisibilityResultMode:MTLVisibilityResultModeCounting offset:24];
+	const MTLVertexAmplificationViewMapping mappings[] = {{25, 26}};
+	[r setVertexAmplificationCount:1 viewMappings:mappings];
+	[r setTessellationFactorBuffer:b offset:27 instanceStride:28];
+	[r setTessellationFactorScale:4.5f];
+	((void (*)(id, SEL, float))objc_msgSend)(r, @selector(setLineWidth:), 3.5f);
+	((void (*)(id, SEL, BOOL, NSUInteger))objc_msgSend)(
+	    r, @selector(setPrimitiveRestartEnabled:index:), YES, 29);
+	((void (*)(id, SEL, NSUInteger))objc_msgSend)(r, @selector(setProvokingVertexMode:), 1);
+	[r setColorStoreAction:MTLStoreActionStore atIndex:3];
+	[r setDepthStoreAction:MTLStoreActionMultisampleResolve];
+	[r setStencilStoreAction:MTLStoreActionStoreAndMultisampleResolve];
+
+	[r setVertexBuffer:b offset:31 atIndex:4];
+	[r setVertexBufferOffset:32 atIndex:5];
+	[r setVertexBufferOffset:33 attributeStride:34 atIndex:6];
+	[r setVertexBuffers:&b offsets:offsets withRange:one];
+	[r setVertexBuffers:&b offsets:offsets attributeStrides:strides withRange:one];
+	[r setVertexTextures:&u withRange:one];
+	[r setVertexSamplerStates:&sampler withRange:one];
+	[r setVertexSamplerStates:&sampler lodMinClamps:lows lodMaxClamps:highs withRange:one];
+	[r setFragmentBuffer:c offset:35 atIndex:8];
+	[r setFragmentBufferOffset:36 atIndex:9];
+	[r setFragmentTexture:u atIndex:10];
+	[r setFragmentBuffers:&c offsets:offsets withRange:one];
+	[r setFragmentTextures:&u withRange:one];
+	[r setFragmentSamplerStates:&sampler withRange:one];
+	[r setFragmentSamplerStates:&sampler lodMinClamps:lows lodMaxClamps:highs withRange:one];
+	[r setTileBufferOffset:37 atIndex:11];
+	[r setTileBuffers:&d offsets:offsets withRange:one];
+	[r setTileTextures:&u withRange:one];
+	[r setTileSamplerStates:&sampler withRange:one];
+	[r setTileSamplerStates:&sampler lodMinClamps:lows lodMaxClamps:highs withRange:one];
+	[r setThreadgroupMemoryLength:48 offset:64 atIndex:12];
+	[r dispatchThreadsPerTile:MTLSizeMake(38, 39, 1)];
+
+	[r drawPrimitives:strip vertexStart:41 vertexCount:42];
+	[r drawPrimitives:strip vertexStart:41 vertexCount:42 instanceCount:43];
+	[r drawPrimitives:strip vertexStart:41 vertexCount:42 instanceCount:43 baseInstance:44];
+	[r drawPrimitives:strip indirectBuffer:c indirectBufferOffset:45];
+	[r drawIndexedPrimitives:strip indexCount:46 indexType:wide indexBuffer:b indexBufferOffset:47];
+	[r drawIndexedPrimitives:strip
+	              indexCount:46
+	               indexType:wide
+	             indexBuffer:b
+	       indexBufferOffset:47
+	           instanceCount:48];
+	[r drawIndexedPrimitives:strip
+	              indexCount:46
+	               indexType:wide
+	             indexBuffer:b
+	       indexBufferOffset:47
+	           instanceCount:48
+	              baseVertex:-49
+	            baseInstance:50];
+	[r drawIndexedPrimitives:strip
+	               indexType:wide
+	             indexBuffer:b
+	       indexBufferOffset:47
+	          indirectBuffer:c
+	    indirectBufferOffset:51];
+	[r drawPatches:3
+	                patchStart:52
+	                patchCount:53
+	          patchIndexBuffer:b
+	    patchIndexBufferOffset:54
+	             instanceCount:55
+	              baseInstance:56];
+	[r drawPatches:3
+	          patchIndexBuffer:b
+	    patchIndexBufferOffset:54
+	            indirectBuffer:c
+	      indirectBufferOffset:57];
+	[r drawIndexedPatches:3
+	                       patchStart:52
+	                       patchCount:53
+	                 patchIndexBuffer:b
+	           patchIndexBufferOffset:54
+	          controlPointIndexBuffer:c
+	    controlPointIndexBufferOffset:58
+	                    instanceCount:55
+	                     baseInstance:56];
+	[r drawIndexedPatches:3
+	                 patchIndexBuffer:b
+	           patchIndexBufferOffset:54
+	          controlPointIndexBuffer:c
+	    controlPointIndexBufferOffset:58
+	                   indirectBuffer:d
+	             indirectBufferOffset:59];
+	[r executeCommandsInBuffer:icb withRange:NSMakeRange(5, 6)];
+	[r executeCommandsInBuffer:icb indirectBuffer:c indirectBufferOffset:60];
+
+	[r memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:vertex beforeStages:fragment];
+	[r barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageVertex];
+	[r updateFence:fence afterStages:vertex];
+	[r waitForFence:fence beforeStages:fragment];
+	id<MTLResource> resource = b;
+	[r useResources:&resource count:1 usage:MTLResourceUsageRead];
+	[r useResources:&resource count:1 usage:MTLResourceUsageRead stages:fragment];
+	[r useHeap:heap];
+	[r useHeap:heap stages:fragment];
+	[r endEncoding];
+	[cb commit];
+	uint64_t seqno = 0;
+	const uint64_t kBufferKind = RGFX_RESOURCE_KIND_BUFFER;
+	const std::vector<Sent> render = {
+	    SENT(RENDER_SET_RENDER_PIPELINE_STATE, kPipeline),
+	    SENT(RENDER_SET_DEPTH_STENCIL_STATE, kState),
+	    SENT(RENDER_SET_VIEWPORT, word(1.5), word(2.5), word(3.5), word(4.5), word(0.25),
+	         word(0.75)),
+	    SENT(RENDER_SET_VIEWPORTS, 1, word(5.5), word(6.5), word(7.5), word(8.5), word(0.125),
+	         word(0.875)),
+	    SENT(RENDER_SET_SCISSOR_RECT, 11, 12, 13, 14),
+	    SENT(RENDER_SET_SCISSOR_RECTS, 1, 15, 16, 17, 18),
+	    SENT(RENDER_SET_CULL_MODE, MTLCullModeBack),
+	    SENT(RENDER_SET_FRONT_FACING_WINDING, MTLWindingCounterClockwise),
+	    SENT(RENDER_SET_TRIANGLE_FILL_MODE, MTLTriangleFillModeLines),
+	    SENT(RENDER_SET_DEPTH_CLIP_MODE_SPI, MTLDepthClipModeClamp),
+	    SENT(RENDER_SET_DEPTH_BIAS, two(1.5f, 2.5f), two(3.5f, 0.0f)),
+	    SENT(RENDER_SET_BLEND_COLOR_RED, two(0.125f, 0.25f), two(0.5f, 0.75f)),
+	    SENT(RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE, two(21u, 22u)),
+	    SENT(RENDER_SET_VISIBILITY_RESULT_MODE, MTLVisibilityResultModeCounting, 24),
+	    SENT(RENDER_SET_VERTEX_AMPLIFICATION_COUNT, 1, two(25u, 26u)),
+	    SENT(RENDER_SET_TESSELLATION_FACTOR_BUFFER, kB, 27, 28),
+	    SENT(RENDER_SET_TESSELLATION_FACTOR_SCALE, two(4.5f, 0.0f)),
+	    SENT(RENDER_SET_LINE_WIDTH, two(3.5f, 0.0f)),
+	    SENT(RENDER_SET_PRIMITIVE_RESTART_ENABLED, 29, 1),
+	    SENT(RENDER_SET_PROVOKING_VERTEX_MODE, 1),
+	    SENT(RENDER_SET_COLOR_STORE_ACTION, MTLStoreActionStore, 3),
+	    SENT(RENDER_SET_DEPTH_STORE_ACTION, MTLStoreActionMultisampleResolve),
+	    SENT(RENDER_SET_STENCIL_STORE_ACTION, MTLStoreActionStoreAndMultisampleResolve),
+	    SENT(RENDER_SET_VERTEX_BUFFER, kB, 31, 4),
+	    SENT(RENDER_SET_VERTEX_BUFFER_OFFSET, 32, 5),
+	    SENT(RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE, 33, 34, 6),
+	    SENT(RENDER_SET_VERTEX_BUFFERS, 7, 1, kB, 101),
+	    SENT(RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES, 7, 1, kB, 101, 102),
+	    SENT(RENDER_SET_VERTEX_TEXTURES, 7, 1, kU),
+	    SENT(RENDER_SET_VERTEX_SAMPLER_STATES, 7, 1, kSampler),
+	    SENT(RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS, 7, 1, kSampler, two(1.5f, 2.5f)),
+	    SENT(RENDER_SET_FRAGMENT_BUFFER, kC, 35, 8),
+	    SENT(RENDER_SET_FRAGMENT_BUFFER_OFFSET, 36, 9),
+	    SENT(RENDER_SET_FRAGMENT_TEXTURE, kU, 10),
+	    SENT(RENDER_SET_FRAGMENT_BUFFERS, 7, 1, kC, 101),
+	    SENT(RENDER_SET_FRAGMENT_TEXTURES, 7, 1, kU),
+	    SENT(RENDER_SET_FRAGMENT_SAMPLER_STATES, 7, 1, kSampler),
+	    SENT(RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS, 7, 1, kSampler, two(1.5f, 2.5f)),
+	    SENT(RENDER_SET_TILE_BUFFER_OFFSET, 37, 11),
+	    SENT(RENDER_SET_TILE_BUFFERS, 7, 1, kD, 101),
+	    SENT(RENDER_SET_TILE_TEXTURES, 7, 1, kU),
+	    SENT(RENDER_SET_TILE_SAMPLER_STATES, 7, 1, kSampler),
+	    SENT(RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS, 7, 1, kSampler, two(1.5f, 2.5f)),
+	    SENT(RENDER_SET_THREADGROUP_MEMORY_LENGTH, 48, 64, 12),
+	    SENT(RENDER_DISPATCH_THREADS_PER_TILE, 38, 39, 1),
+	    SENT(RENDER_DRAW_PRIMITIVES, strip, 41, 42),
+	    SENT(RENDER_DRAW_PRIMITIVES_INSTANCES, strip, 41, 42, 43),
+	    SENT(RENDER_DRAW_PRIMITIVES_BASE, strip, 41, 42, 43, 44),
+	    SENT(RENDER_DRAW_PRIMITIVES_INDIRECT, strip, kC, 45),
+	    SENT(RENDER_DRAW_INDEXED_PRIMITIVES, strip, 46, wide, kB, 47),
+	    SENT(RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES, strip, 46, wide, kB, 47, 48),
+	    SENT(RENDER_DRAW_INDEXED_PRIMITIVES_BASE, strip, 46, wide, kB, 47, 48,
+	         static_cast<uint64_t>(-49), 50),
+	    SENT(RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT, strip, wide, kB, 47, kC, 51),
+	    SENT(RENDER_DRAW_PATCHES, 3, 52, 53, kB, 54, 55, 56),
+	    SENT(RENDER_DRAW_PATCHES_INDIRECT, 3, kB, 54, kC, 57),
+	    SENT(RENDER_DRAW_INDEXED_PATCHES, 3, 52, 53, kB, 54, kC, 58, 55, 56),
+	    SENT(RENDER_DRAW_INDEXED_PATCHES_INDIRECT, 3, kB, 54, kC, 58, kD, 59),
+	    SENT(RENDER_EXECUTE_COMMANDS_IN_BUFFER, kIcb, 5, 6),
+	    SENT(RENDER_EXECUTE_COMMANDS_INDIRECT, kIcb, kC, 60),
+	    SENT(RENDER_MEMORY_BARRIER_WITH_SCOPE, MTLBarrierScopeBuffers, vertex, fragment),
+	    SENT(QUEUE_BARRIER, MTLStageFragment, MTLStageVertex),
+	    SENT(RENDER_UPDATE_FENCE, kFence, vertex),
+	    SENT(RENDER_WAIT_FOR_FENCE, kFence, fragment),
+	    SENT(RENDER_USE_RESOURCES, 1, MTLResourceUsageRead, kB, kBufferKind),
+	    SENT(RENDER_USE_RESOURCES_STAGES, 1, MTLResourceUsageRead, fragment, kB, kBufferKind),
+	    SENT(RENDER_USE_HEAPS, 1, kHeap),
+	    SENT(RENDER_USE_HEAPS_STAGES, 1, fragment, kHeap),
+	};
+	expectSent(fx.nextOps(&seqno), render);
+	fx.complete(cb, seqno);
+
+	// --- compute ---
+	cb = [fx.queue commandBuffer];
+	id<MTLComputeCommandEncoder> k = [cb computeCommandEncoder];
+	[k setComputePipelineState:pipeline];
+	[k setBufferOffset:61 atIndex:2];
+	[k setBufferOffset:62 attributeStride:63 atIndex:3];
+	[k setBuffers:&b offsets:offsets withRange:one];
+	[k setBuffers:&b offsets:offsets attributeStrides:strides withRange:one];
+	[k setTexture:u atIndex:4];
+	[k setTextures:&u withRange:one];
+	[k setSamplerStates:&sampler withRange:one];
+	[k setSamplerStates:&sampler lodMinClamps:lows lodMaxClamps:highs withRange:one];
+	[k setVisibleFunctionTable:named(0x5206) atBufferIndex:5];
+	[k setThreadgroupMemoryLength:64 atIndex:6];
+	[k setImageblockWidth:65 height:66];
+	[k setStageInRegion:MTLRegionMake3D(1, 2, 3, 4, 5, 6)];
+	[k setStageInRegionWithIndirectBuffer:c indirectBufferOffset:67];
+	[k dispatchThreadgroups:MTLSizeMake(1, 2, 3) threadsPerThreadgroup:MTLSizeMake(4, 5, 6)];
+	[k dispatchThreadgroupsWithIndirectBuffer:c
+	                     indirectBufferOffset:68
+	                    threadsPerThreadgroup:MTLSizeMake(4, 5, 6)];
+	[k dispatchThreads:MTLSizeMake(7, 8, 9) threadsPerThreadgroup:MTLSizeMake(4, 5, 6)];
+	[k useResources:&resource count:1 usage:MTLResourceUsageRead];
+	[k useHeap:heap];
+	[k memoryBarrierWithResources:&resource count:1];
+	[k memoryBarrierWithScope:MTLBarrierScopeTextures];
+	[k updateFence:fence];
+	[k waitForFence:fence];
+	[k executeCommandsInBuffer:icb withRange:NSMakeRange(5, 6)];
+	[k executeCommandsInBuffer:icb indirectBuffer:c indirectBufferOffset:69];
+	[k endEncoding];
+	[cb commit];
+	const std::vector<Sent> compute = {
+	    SENT(COMPUTE_SET_COMPUTE_PIPELINE_STATE, kPipeline),
+	    SENT(COMPUTE_SET_BUFFER_OFFSET, 61, 2),
+	    SENT(COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE, 62, 63, 3),
+	    SENT(COMPUTE_SET_BUFFERS, 7, 1, kB, 101),
+	    SENT(COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES, 7, 1, kB, 101, 102),
+	    SENT(COMPUTE_SET_TEXTURE, kU, 4),
+	    SENT(COMPUTE_SET_TEXTURES, 7, 1, kU),
+	    SENT(COMPUTE_SET_SAMPLER_STATES, 7, 1, kSampler),
+	    SENT(COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS, 7, 1, kSampler, two(1.5f, 2.5f)),
+	    SENT(COMPUTE_SET_VISIBLE_FUNCTION_TABLE, 0x5206, 5),
+	    SENT(COMPUTE_SET_THREADGROUP_MEMORY_LENGTH, 64, 6),
+	    SENT(COMPUTE_SET_IMAGEBLOCK_WIDTH, 65, 66),
+	    SENT(COMPUTE_SET_STAGE_IN_REGION, 1, 2, 3, 4, 5, 6),
+	    SENT(COMPUTE_SET_STAGE_IN_REGION_INDIRECT, kC, 67),
+	    SENT(COMPUTE_DISPATCH_THREADGROUPS, 1, 2, 3, 4, 5, 6),
+	    SENT(COMPUTE_DISPATCH_THREADGROUPS_INDIRECT, kC, 68, 4, 5, 6),
+	    SENT(COMPUTE_DISPATCH_THREADS, 7, 8, 9, 4, 5, 6),
+	    // A compute encoder's resource is its kind first (RgfxComputeResourceRef).
+	    SENT(COMPUTE_USE_RESOURCES, 1, MTLResourceUsageRead, kBufferKind, kB),
+	    SENT(COMPUTE_USE_HEAPS, 1, kHeap),
+	    SENT(COMPUTE_MEMORY_BARRIER_RESOURCES, 1, kBufferKind, kB),
+	    SENT(COMPUTE_MEMORY_BARRIER_SCOPE, MTLBarrierScopeTextures),
+	    SENT(COMPUTE_UPDATE_FENCE, kFence),
+	    SENT(COMPUTE_WAIT_FOR_FENCE, kFence),
+	    SENT(COMPUTE_EXECUTE_COMMANDS_IN_BUFFER, kIcb, 5, 6),
+	    SENT(COMPUTE_EXECUTE_COMMANDS_INDIRECT, kIcb, kC, 69),
+	};
+	expectSent(fx.nextOps(&seqno), compute);
+	fx.complete(cb, seqno);
+
+	// --- blit ---
+	cb = [fx.queue commandBuffer];
+	id<MTLBlitCommandEncoder> l = [cb blitCommandEncoder];
+	const MTLOrigin from = MTLOriginMake(73, 74, 75), to = MTLOriginMake(76, 77, 78);
+	const MTLSize size = MTLSizeMake(79, 80, 81);
+	const MTLBlitOption option = MTLBlitOptionDepthFromDepthStencil;
+	[l copyFromBuffer:b sourceOffset:71 toBuffer:c destinationOffset:72 size:70];
+	[l copyFromBuffer:b
+	         sourceOffset:71
+	    sourceBytesPerRow:82
+	  sourceBytesPerImage:83
+	           sourceSize:size
+	            toTexture:u
+	     destinationSlice:84
+	     destinationLevel:85
+	    destinationOrigin:to];
+	[l copyFromBuffer:b
+	         sourceOffset:71
+	    sourceBytesPerRow:82
+	  sourceBytesPerImage:83
+	           sourceSize:size
+	            toTexture:u
+	     destinationSlice:84
+	     destinationLevel:85
+	    destinationOrigin:to
+	              options:option];
+	[l copyFromTexture:t
+	                 sourceSlice:86
+	                 sourceLevel:87
+	                sourceOrigin:from
+	                  sourceSize:size
+	                    toBuffer:c
+	           destinationOffset:72
+	      destinationBytesPerRow:88
+	    destinationBytesPerImage:89];
+	[l copyFromTexture:t
+	                 sourceSlice:86
+	                 sourceLevel:87
+	                sourceOrigin:from
+	                  sourceSize:size
+	                    toBuffer:c
+	           destinationOffset:72
+	      destinationBytesPerRow:88
+	    destinationBytesPerImage:89
+	                     options:option];
+	[l copyFromTexture:t
+	          sourceSlice:86
+	          sourceLevel:87
+	         sourceOrigin:from
+	           sourceSize:size
+	            toTexture:u
+	     destinationSlice:84
+	     destinationLevel:85
+	    destinationOrigin:to];
+	[l copyFromTexture:t
+	         sourceSlice:86
+	         sourceLevel:87
+	           toTexture:u
+	    destinationSlice:84
+	    destinationLevel:85
+	          sliceCount:90
+	          levelCount:91];
+	[l generateMipmapsForTexture:u];
+	[l fillBuffer:c range:NSMakeRange(92, 93) value:94];
+	[l copyIndirectCommandBuffer:icb
+	                 sourceRange:NSMakeRange(5, 6)
+	                 destination:into
+	            destinationIndex:9];
+	[l optimizeIndirectCommandBuffer:icb withRange:NSMakeRange(7, 8)];
+	[l resetCommandsInBuffer:into withRange:NSMakeRange(10, 11)];
+	[l synchronizeResource:b];
+	[l synchronizeTexture:u slice:95 level:96];
+	[l updateFence:fence];
+	[l waitForFence:fence];
+	[l endEncoding];
+	[cb commit];
+	const std::vector<Sent> blit = {
+	    SENT(BLIT_COPY_BUFFER_TO_BUFFER, kB, kC, 71, 72, 70),
+	    SENT(BLIT_COPY_BUFFER_TO_TEXTURE, kB, kU, 71, 82, 83, 79, 80, 81, 84, 85, 76, 77, 78),
+	    SENT(BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS, kB, kU, 71, 82, 83, 79, 80, 81, 84, 85, 76, 77,
+	         78, option),
+	    SENT(BLIT_COPY_TEXTURE_TO_BUFFER, kT, kC, 86, 87, 73, 74, 75, 79, 80, 81, 72, 88, 89),
+	    SENT(BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS, kT, kC, 86, 87, 73, 74, 75, 79, 80, 81, 72, 88,
+	         89, option),
+	    SENT(BLIT_COPY_TEXTURE_REGION, kT, kU, 86, 87, 73, 74, 75, 79, 80, 81, 84, 85, 76, 77, 78),
+	    SENT(BLIT_COPY_TEXTURE_SLICES, kT, kU, 86, 87, 84, 85, 90, 91),
+	    SENT(BLIT_GENERATE_MIPMAPS, kU),
+	    SENT(BLIT_FILL_BUFFER, kC, 92, 93, 94),
+	    SENT(BLIT_COPY_INDIRECT_COMMAND_BUFFER, kIcb, kInto, 5, 6, 9),
+	    SENT(BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER, kIcb, 7, 8),
+	    SENT(BLIT_RESET_COMMANDS_IN_BUFFER, kInto, 10, 11),
+	    SENT(BLIT_SYNCHRONIZE_RESOURCE, kB, kBufferKind),
+	    SENT(BLIT_SYNCHRONIZE_TEXTURE, kU, 95, 96),
+	    SENT(BLIT_UPDATE_FENCE, kFence),
+	    SENT(BLIT_WAIT_FOR_FENCE, kFence),
+	};
+	expectSent(fx.nextOps(&seqno), blit);
+	fx.complete(cb, seqno);
+
+	// --- video ---
+	RgfxVideoOpEncode frame = {};
+	frame.bitstream_offset = 103;
+	frame.bitstream_capacity = 104;
+	frame.result_offset = 105;
+	frame.frame_index = 106;
+	frame.flags = 107;
+	RgfxVideoEncodeSettings settings = {};
+	auto *bytes = reinterpret_cast<uint8_t *>(&settings);
+	for (size_t i = 0; i < sizeof(settings); i++)
+		bytes[i] = static_cast<uint8_t>(i + 1);
+	cb = [fx.queue commandBuffer];
+	[(RgfxCmdBuffer *)cb rgfxEncodeVideoSession:0x5301
+	                                      codec:RGFX_VIDEO_CODEC_H264
+	                                     encode:frame
+	                                   settings:&settings
+	                                       luma:t
+	                                     chroma:u
+	                                     output:c];
+	[cb commit];
+	const uint64_t kNoSettings = two(107u, 0u), kSettings = two(107u, sizeof(settings));
+	std::vector<Sent> h264 = {
+	    SENT(VIDEO_ENCODE_H264, kT, kU, kC, 103, 104, kC, 105, 106, kSettings),
+	};
+	static_assert(sizeof(settings) % 8 == 0, "the settings are whole words");
+	for (size_t i = 0; i < sizeof(settings); i += 8) {
+		uint64_t eight;
+		std::memcpy(&eight, bytes + i, sizeof(eight));
+		h264[0].words.push_back(eight);
+	}
+	expectSent(fx.nextOps(&seqno), h264);
+	fx.complete(cb, seqno);
+	cb = [fx.queue commandBuffer];
+	[(RgfxCmdBuffer *)cb rgfxEncodeVideoSession:0x5301
+	                                      codec:RGFX_VIDEO_CODEC_HEVC
+	                                     encode:frame
+	                                   settings:nullptr
+	                                       luma:t
+	                                     chroma:u
+	                                     output:c];
+	[cb commit];
+	const std::vector<Sent> h265 = {
+	    SENT(VIDEO_ENCODE_H265, kT, kU, kC, 103, 104, kC, 105, 106, kNoSettings),
+	};
+	expectSent(fx.nextOps(&seqno), h265);
+	fx.complete(cb, seqno);
+
+	// Every op of the header has its row, here or in kHeldElsewhere, and only in one of them.
+	for (const auto &[tag, name] : kWireOps) {
+		size_t rows = 0;
+		for (const std::vector<Sent> *sent : {&render, &compute, &blit, &h264, &h265})
+			for (const Sent &s : *sent)
+				rows += s.tag == tag;
+		for (const HeldElsewhere &h : kHeldElsewhere)
+			rows += std::strcmp(h.op, name) == 0;
+		if (rows != 1)
+			std::fprintf(stderr, "%s has %zu rows, not one (test_each_op_s_words)\n", name, rows);
+		CHECK(rows == 1);
+	}
+	} // @autoreleasepool
 }
 
 // --- the encoders ----------------------------------------------------------------
@@ -4606,6 +5223,7 @@ void rgfxProtocolTests(const char *self)
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();
 	test_render_barriers();
+	test_each_op_s_words();
 	test_used_resources_kinds();
 	test_compute_dispatch_type();
 	test_compute_function_table_bindings();

@@ -116,9 +116,18 @@ SHELL_TESTSRCS = tests/shell_tests.mm tests/protocol_tests.mm tests/archive_test
 	tests/gl_store_tests.mm tests/cl_mode_tests.mm tests/residency_tests.mm tests/files_tests.mm \
 	tests/pool_less_tests.mm
 
-$(SHELL_TESTBIN): $(CORE_OBJ_ARCH) $(WRAP_OBJ_ARCH) $(SHELL_TESTSRCS) $(HEADERS) $(TESTHEADERS) $(MK)
+# The wire's ops, a WIRE_OP(name) line each, for the test that wants a row for every one
+# (test_each_op_s_words).
+WIRE_OPS = $(BUILD)/wire_ops.inc
+$(WIRE_OPS): $(WIRE_H) $(MK)
 	@mkdir -p $(@D)
-	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(PROTOCOL_QUIET) -I tests \
+	sed -nE '/ RGFX_OP_(GROUP_|BODY_OFFSET)/d; s/^#define (RGFX_OP_[A-Z0-9_]+) [0-9]+$$/WIRE_OP(\1)/p' \
+		$< > $@
+
+$(SHELL_TESTBIN): $(CORE_OBJ_ARCH) $(WRAP_OBJ_ARCH) $(SHELL_TESTSRCS) $(HEADERS) $(TESTHEADERS) \
+	$(WIRE_OPS) $(MK)
+	@mkdir -p $(@D)
+	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(PROTOCOL_QUIET) -I tests -I $(BUILD) \
 		$(CORE_OBJ_ARCH) $(WRAP_OBJ_ARCH) $(SHELL_TESTSRCS) $(FRAMEWORKS) -framework CoreVideo -o $@
 
 # A Core Image kernel library, compiled from tests/ci_kernel.metal for the shell tests' extern
