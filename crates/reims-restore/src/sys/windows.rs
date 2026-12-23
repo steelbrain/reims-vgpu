@@ -122,7 +122,7 @@ pub fn open_to_punch(p: &Path) -> io::Result<File> {
 }
 
 /// Writes the file `f` to the disk it is on, as [`File::sync_all`] does.
-pub fn synced(f: &File) -> io::Result<()> {
+pub(super) fn sync_all(f: &File) -> io::Result<()> {
     f.sync_all()
 }
 
@@ -133,7 +133,7 @@ pub fn synced(f: &File) -> io::Result<()> {
 /// `go` is asked before each range, and ends it where it says no; how many it freed.
 pub fn punch(f: &File, ranges: &[(u64, u64)], go: &dyn Fn() -> bool) -> io::Result<usize> {
     use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
-    synced(f)?;
+    super::synced(f)?;
     set_sparse(f)?;
     for (n, &(from, to)) in ranges.iter().enumerate() {
         if !go() {
@@ -228,5 +228,5 @@ pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
         control::<_, u8>(&to, FSCTL_DUPLICATE_EXTENTS_TO_FILE, Some(&data), &mut [])?;
         at += count;
     }
-    super::written(&to)
+    super::synced(&to)
 }

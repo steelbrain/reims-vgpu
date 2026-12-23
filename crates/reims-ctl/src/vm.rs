@@ -3250,6 +3250,22 @@ pub(crate) mod tests {
         crate::record::assert_unreadable_refused(&paths::registry_file(), &|| reg.save());
     }
 
+    /// A VM's settings and the list of VMs are each on the disk before the save's rename gives them
+    /// their name.
+    #[test]
+    fn a_vms_settings_and_the_list_are_synced_before_they_are_renamed() {
+        let env = crate::testenv::Env::new("synced-settings");
+        let vm = Vm {
+            dir: env.root.join("t"),
+            config: x86_64_config(),
+        };
+        let synced = crate::record::assert_synced_before_renamed;
+        synced(&vm.dir.join(CONFIG_FILE), &|| vm.save());
+        let mut reg = Registry::default();
+        reg.add("a", Path::new("/vms/a")).unwrap();
+        synced(&paths::registry_file(), &|| reg.save());
+    }
+
     /// Changes of a VM's settings made at once, as by two `reims-ctl set`, here from two threads,
     /// each of another setting over and over, all stay; one that fails saves nothing.
     #[test]

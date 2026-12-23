@@ -1228,29 +1228,40 @@ fn a_take_or_restore_waits_while_the_migrations_record_cant_be_read() {
     assert_eq!(state["done"].as_integer(), Some(2));
 }
 
-/// The copies a take makes of the VM's settings, OVMF variables and OpenCore image are each
-/// written to the disk before the snapshot is listed, where the file system makes no reflinks:
-/// after a power cut a snapshot that is there has them whole.
+/// The copies a take makes of the VM's settings, OVMF variables and OpenCore image, where the file
+/// system makes no reflinks, and the snapshot's record are each written to the disk before the
+/// snapshot is listed: after a power cut a snapshot that is there has them whole. The folder of the
+/// snapshots goes to the disk last, with the new one under its own name in it, so that one taken is
+/// there.
 #[test]
-fn a_snapshots_small_files_are_on_the_disk_before_it_is_listed() {
+fn a_snapshots_files_and_then_its_name_are_on_the_disk_once_taken() {
+    use reims_restore::sys::syncs::{Holds, Synced};
     let env = Env::new("snap-synced");
     let vm = x86_vm(&env, None);
     let cancel = AtomicBool::new(false);
-    let (taken, synced) =
+    let (taken, mut synced) =
         copy::without_reflinks(|| take(&vm, Some("s"), &mut |_| {}, &cancel).unwrap());
-    let part = vm.dir.join(DIR).join(format!(".{}.part", taken.id));
-    // The raw disk among them, where the test's file system makes no reflinks.
-    let small: Vec<_> = (synced.into_iter())
-        .filter(|p| !p.starts_with(part.join("disks")))
-        .collect();
-    assert_eq!(
-        small,
-        [
-            part.join(CONFIG_FILE),
-            part.join("files/OVMF_VARS.fd"),
-            part.join("files/opencore.qcow2"),
-        ]
-    );
+    let root = std::fs::canonicalize(vm.dir.join(DIR)).unwrap();
+    // A directory is synced on Unix alone.
+    if cfg!(unix) {
+        let last = synced.pop().unwrap();
+        assert_eq!(last.path, root);
+        assert_eq!(last.holds, Holds::Names(vec![taken.id.clone()]));
+    }
+    let part = root.join(format!(".{}.part", taken.id));
+    let held = |rel: &str| Holds::Bytes(std::fs::read(root.join(&taken.id).join(rel)).unwrap());
+    for rel in [CONFIG_FILE, "files/OVMF_VARS.fd", "files/opencore.qcow2"] {
+        let want = Synced {
+            path: part.join(rel),
+            holds: held(rel),
+        };
+        assert!(synced.contains(&want), "{rel}");
+    }
+    // The record under the name its save gives it till it is whole.
+    let record = synced.last().unwrap();
+    assert_eq!(record.path.parent(), Some(&*part));
+    assert_ne!(record.path.file_name(), Some(RECORD.as_ref()));
+    assert_eq!(record.holds, held(RECORD));
 }
 
 /// A snapshot whose OpenCore image or OVMF variables a power cut left empty is not restored: the

@@ -1446,6 +1446,67 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Each file of a restore is on the disk whole before it takes its name, and then the
+    /// directory with every name in it: after a power cut a VM that reads as finished has them all.
+    #[test]
+    fn a_restores_files_are_synced_before_they_take_their_names() {
+        use crate::sys::syncs::{Holds, Synced, watch};
+        let d = std::fs::canonicalize(temp_dir()).unwrap();
+        let f = Files::new(&d);
+        f.make(1 << 20).unwrap();
+        std::fs::write(f.part(AUX_TRIMMED), b"nvram").unwrap();
+        std::fs::write(f.part(EACS_DISK), b"disk").unwrap();
+        let disk = File::open(f.part(DISK)).unwrap();
+        let ((), mut synced) = watch(|| {
+            // As Files::keep_for_eacs keeps them.
+            copy_sparse(&disk, 0, 8192, &f.part(EACS_ISC)).unwrap();
+            copy_sparse(&disk, 0, 4096, &f.part(EACS_AUX)).unwrap();
+            f.finish(7, b"070701 a bundle").unwrap();
+        });
+        drop(disk);
+        let mut names = [
+            DISK,
+            AUX,
+            AUX_TRIMMED,
+            CONFIG,
+            EACS_ISC,
+            EACS_AUX,
+            EACS_DISK,
+            MACHINE_IDENTIFIER,
+        ];
+        names.sort_unstable();
+        // A directory is synced on Unix alone.
+        if cfg!(unix) {
+            let last = synced.pop().unwrap();
+            assert_eq!(last.path, d);
+            assert_eq!(last.holds, Holds::Names(names.map(String::from).to_vec()));
+        }
+        for n in names {
+            let want = Synced {
+                path: f.part(n),
+                holds: Holds::Bytes(std::fs::read(d.join(n)).unwrap()),
+            };
+            assert!(synced.contains(&want), "{n}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The auxiliary storage a failed first boot's is put back with is on the disk before it takes
+    /// its names.
+    #[test]
+    fn the_auxiliary_storage_put_back_is_synced_before_its_names() {
+        use crate::sys::syncs::{Holds, Synced, watch};
+        let d = std::fs::canonicalize(temp_dir()).unwrap();
+        let (put, synced) = watch(|| put_aux(&d, b"nvram"));
+        put.unwrap();
+        let want = [AUX_TRIMMED, AUX].map(|n| Synced {
+            path: d.join(format!("{n}.part")),
+            holds: Holds::Bytes(std::fs::read(d.join(n)).unwrap()),
+        });
+        assert_eq!(synced, want);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     fn read_at(p: &Path, at: u64, n: usize) -> Vec<u8> {
         use reims_apfs::file_at::FileAt as _;
         let mut b = vec![0u8; n];

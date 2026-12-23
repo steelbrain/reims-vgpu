@@ -30,7 +30,7 @@ pub fn set_sparse(_file: &File) -> io::Result<()> {
 
 /// Writes the file or directory `f` to the disk it is on, as [`File::sync_all`] does.
 #[cfg(not(target_os = "macos"))]
-pub fn synced(f: &File) -> io::Result<()> {
+pub(super) fn sync_all(f: &File) -> io::Result<()> {
     f.sync_all()
 }
 
@@ -39,7 +39,7 @@ pub fn synced(f: &File) -> io::Result<()> {
 /// have it (`fcntl(2)`: HFS, FAT, UDF and APFS); one that does not, as a network share's may not,
 /// is asked with `fsync`, which writes the file to it. A write that failed is the error it was.
 #[cfg(target_os = "macos")]
-pub fn synced(f: &File) -> io::Result<()> {
+pub(super) fn sync_all(f: &File) -> io::Result<()> {
     /// The errors of a file system that has no `F_FULLFSYNC`.
     const NONE_HERE: [i32; 5] = [
         libc::ENOTSUP,
@@ -88,7 +88,7 @@ pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
     let (to, _) = create(&from, dst)?;
     // SAFETY: FICLONE takes the source's descriptor; both are open for the call.
     if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0 {
-        super::written(&to)
+        super::synced(&to)
     } else {
         Err(io::Error::last_os_error())
     }
@@ -101,7 +101,7 @@ pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
     let (s, d) = (c_path(src)?, c_path(dst)?);
     // SAFETY: both are NUL-terminated paths, alive for the call.
     if unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) } == 0 {
-        super::written(&File::open(dst)?)
+        super::synced(&File::open(dst)?)
     } else {
         Err(io::Error::last_os_error())
     }

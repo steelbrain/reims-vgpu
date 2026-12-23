@@ -480,6 +480,14 @@ mod tests {
         said
     }
 
+    /// The migrations' record is on the disk before the save's rename gives it its name.
+    #[test]
+    fn the_migrations_record_is_synced_before_it_is_renamed() {
+        let _env = crate::testenv::Env::new("synced-migrations");
+        let save = || save(&State::default());
+        crate::record::assert_synced_before_renamed(&state_file(), &save);
+    }
+
     /// The migrations' save over a record this build can't read, as one that isn't UTF-8 or that
     /// its mode keeps from the user, is refused, naming the file, and leaves the file byte for
     /// byte.

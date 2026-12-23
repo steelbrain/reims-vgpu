@@ -18,12 +18,16 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-/// Writes `clone`, a file [`clone()`] made, to the disk: its list of blocks and its length, which a
-/// file system else keeps in memory for a while.
-fn written(clone: &File) -> io::Result<()> {
-    synced(clone)?;
-    #[cfg(test)]
-    tests::WRITTEN.with(|w| w.set(w.get() + 1));
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub mod syncs;
+
+/// Writes the file or directory `f` to the disk it is on, as [`File::sync_all`] does, and on macOS
+/// where that is refused, with `fsync`.
+pub fn synced(f: &File) -> io::Result<()> {
+    sync_all(f)?;
+    #[cfg(any(test, feature = "testkit"))]
+    syncs::note(f);
     Ok(())
 }
 
@@ -53,11 +57,6 @@ fn sparse_or_plain(
 mod tests {
     use super::*;
 
-    thread_local! {
-        /// How many clones [`written`] wrote to the disk on this thread.
-        pub(super) static WRITTEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-
     /// Each clone made is written to the disk before it is used, and a refused one is not: the
     /// file system the test runs on takes one arm or the other, and a Mac's always clones.
     #[test]
@@ -66,12 +65,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("a"), b"a file").unwrap();
-        let made = clone(&d.join("a"), &d.join("b")).is_ok();
+        let (made, synced) = syncs::watch(|| clone(&d.join("a"), &d.join("b")).is_ok());
         assert!(made || !cfg!(target_os = "macos"));
-        assert_eq!(WRITTEN.with(std::cell::Cell::get), u32::from(made));
-        if made {
-            assert_eq!(std::fs::read(d.join("b")).unwrap(), b"a file");
-        }
+        let whole = syncs::Synced {
+            path: std::fs::canonicalize(&d).unwrap().join("b"),
+            holds: syncs::Holds::Bytes(b"a file".to_vec()),
+        };
+        assert_eq!(synced, Vec::from_iter(made.then_some(whole)));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -86,7 +86,7 @@ fn copy(
 ) -> Result<()> {
     #[cfg(test)]
     let clone = |src: &Path, dst: &Path| {
-        if SYNCED.with(|s| s.borrow().is_some()) {
+        if IN_FULL.with(std::cell::Cell::get) {
             return Err(io::Error::from_raw_os_error(UNSUPPORTED[0]));
         }
         clone(src, dst)
@@ -131,34 +131,24 @@ fn copy_with(
     full_copy(src, dst, &why.short(), progress, cancel)
 }
 
-/// Writes `to`, the full copy at `dst`, to the disk.
-fn sync(to: &File, dst: &Path) -> io::Result<()> {
-    synced(to)?;
-    #[cfg(test)]
-    SYNCED.with(|s| {
-        if let Some(s) = s.borrow_mut().as_mut() {
-            s.push(dst.to_path_buf());
-        }
-    });
-    #[cfg(not(test))]
-    let _ = dst;
-    Ok(())
-}
-
 #[cfg(test)]
 thread_local! {
-    /// Under [`without_reflinks`], the full copies [`sync`] wrote to the disk on this thread.
-    static SYNCED: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
-        const { std::cell::RefCell::new(None) };
+    /// Whether [`without_reflinks`] runs on this thread.
+    static IN_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f` with every [`file()`] on this thread a full copy, as on ext4: what it gives, and the
-/// copies written to the disk.
+/// Runs `f` with every [`file()`] on this thread a full copy, as on ext4: what it gives, and what
+/// it wrote to the disk ([`syncs::watch`]).
+///
+/// [`syncs::watch`]: reims_restore::sys::syncs::watch
 #[cfg(test)]
-pub(crate) fn without_reflinks<T>(f: impl FnOnce() -> T) -> (T, Vec<std::path::PathBuf>) {
-    SYNCED.with(|s| *s.borrow_mut() = Some(Vec::new()));
-    let out = f();
-    (out, SYNCED.with(|s| s.take()).unwrap_or_default())
+pub(crate) fn without_reflinks<T>(
+    f: impl FnOnce() -> T,
+) -> (T, Vec<reims_restore::sys::syncs::Synced>) {
+    IN_FULL.with(|full| full.set(true));
+    let out = reims_restore::sys::syncs::watch(f);
+    IN_FULL.with(|full| full.set(false));
+    out
 }
 
 /// What a long full copy to `dst`, `len` bytes long, says where its file system keeps no sparse
@@ -237,7 +227,7 @@ pub fn full_copy(
             ));
         }
     };
-    let r = full(&from, &to, &ranges, len, &mut copied, cancel).and_then(|()| sync(&to, dst));
+    let r = full(&from, &to, &ranges, len, &mut copied, cancel).and_then(|()| synced(&to));
     drop(to);
     if let Err(e) = r {
         let _ = std::fs::remove_file(dst);
@@ -403,6 +393,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A copy is on the disk whole once made, a reflink where the file system makes one, and a
+    /// full copy: what names it after that names no empty file once the power was cut.
+    #[test]
+    fn a_copy_is_on_the_disk_once_made() {
+        use reims_restore::sys::syncs::{Holds, Synced, watch};
+        let d = dir(&std::env::temp_dir(), "synced");
+        let src = d.join("src");
+        std::fs::write(&src, b"a VM's file").unwrap();
+        let whole = |name: &str| Synced {
+            path: std::fs::canonicalize(&d).unwrap().join(name),
+            holds: Holds::Bytes(b"a VM's file".to_vec()),
+        };
+        let make = |name: &str| file(&src, &d.join(name), &mut |_| {}).unwrap();
+        assert_eq!(watch(|| make("made")).1, [whole("made")]);
+        assert_eq!(without_reflinks(|| make("full")).1, [whole("full")]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A file of `len` bytes: data at 0, a run of zeros, then a hole to the end.

@@ -183,6 +183,23 @@ pub fn old_text(file: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Checks that `save`, a save of the record whose file is `file`, syncs what it writes, whole,
+/// before it renames it over `file`: a power cut after the save then leaves no empty file there.
+#[cfg(test)]
+pub(crate) fn assert_synced_before_renamed(file: &Path, save: &dyn Fn() -> Result<()>) {
+    use reims_restore::sys::syncs::{Holds, watch};
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let (saved, synced) = watch(save);
+    saved.unwrap();
+    let [s] = &synced[..] else {
+        panic!("one file is synced: {synced:?}");
+    };
+    let dir = std::fs::canonicalize(file.parent().unwrap()).unwrap();
+    assert_eq!(s.path.parent(), Some(&*dir));
+    assert_ne!(s.path.file_name(), file.file_name(), "renamed before it");
+    assert_eq!(s.holds, Holds::Bytes(std::fs::read(file).unwrap()));
+}
+
 /// Checks that `save`, a save of the record whose file is `file`, is refused ([`Refused`], naming
 /// `file`) where the file is there and this build can't read it, and leaves the file byte for
 /// byte as it was: one that isn't UTF-8, and on Unix one its mode keeps from the test's user,

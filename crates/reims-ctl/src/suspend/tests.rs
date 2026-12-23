@@ -1131,6 +1131,7 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     let kept = dir.join(QEMU);
     assert_eq!(program, kept.join("build/bin/qemu"));
     // The one file copied, as the build is hard links, is on the disk before the suspend's record.
+    let synced: Vec<_> = synced.into_iter().map(|s| s.path).collect();
     assert_eq!(synced, [kept.join("ReimsGraphics-1.rom")]);
     assert_eq!(
         now[1],
