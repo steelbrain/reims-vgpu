@@ -2,8 +2,8 @@
 #
 # Checks the session that a login to an installed Reims OS starts: sway with Arch Linux's
 # configuration and reimsos-settings' (/etc/sway/config.d/60-reimsos.conf), on sway's headless
-# backend, drawn on the CPU, with keys typed through a virtual keyboard (wtype); and what the
-# installer's automatic login writes for ly.
+# backend, drawn on the CPU, with keys typed through a virtual keyboard (wtype); and the
+# system without passwords that the installer makes (reimsos-no-password).
 #
 #   os/check-session.sh OUT REPO
 #
@@ -22,15 +22,14 @@ mkdir -p "$1"
 [[ -z $(ls -A "$1") ]] || die "$1 is not empty"
 out=$(cd "$1" && pwd -P)
 repo=$(cd "$2" && pwd -P)
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [[ -f $repo/reimsos.db ]] || die "$repo has no reimsos.db"
 
 pacman-key --init > /dev/null 2>&1
 pacman-key --populate archlinux > /dev/null 2>&1
 printf '%s\n' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" >> /etc/pacman.conf
 # The session's own, as the installer has them (packages@reimsos), then the check's.
-pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wmenu ly ttf-dejavu \
-    grim wtype jq python > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
+pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wmenu ly openssh sudo ttf-dejavu \
+    grim wtype jq sshpass > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
 
 useradd --create-home --shell /bin/bash check
 run=/run/check-session
@@ -157,34 +156,34 @@ done
 
 as swaymsg exit > /dev/null 2>&1 || true
 
-# The installer's automatic login (os/profile's module reimsos-autologin), on ly's own
-# configuration, with a global storage as the users page leaves it: $1 is the user, none where the
-# box is unticked.
-module=$here/profile/airootfs/usr/lib/calamares/modules/reimsos-autologin/main.py
-root=$(mktemp -d)
-autologin() {
-    install -Dm644 /etc/ly/config.ini "$root/etc/ly/config.ini"
-    python3 -I - "$module" "$root" "$1" << 'EOF'
-import runpy, sys, types
-
-lib = types.ModuleType("libcalamares")
-stored = {"rootMountPoint": sys.argv[2], "autoLoginUser": sys.argv[3] or None}
-lib.globalstorage = types.SimpleNamespace(value=stored.get)
-lib.utils = types.SimpleNamespace(warning=lambda text: sys.exit("warning: " + text))
-sys.modules["libcalamares"] = lib
-sys.exit(runpy.run_path(sys.argv[1])["run"]())
-EOF
-}
-autologin ""
-check "with automatic login unticked ly keeps its configuration" \
-    cmp "$root/etc/ly/config.ini" /etc/ly/config.ini
-autologin tester
+# A system without passwords, as the installer's shellprocess@reimsos-no-password makes one, on
+# ly's and the SSH server's own configurations. The package's install alone made none.
+no_sudo() { ! as sudo -n true 2> /dev/null; }
+check "installed, the package leaves sudo asking" no_sudo
 sed -e 's/^auto_login_session = null$/auto_login_session = sway/' \
-    -e 's/^auto_login_user = null$/auto_login_user = tester/' /etc/ly/config.ini > "$root/expected"
+    -e 's/^auto_login_user = null$/auto_login_user = check/' /etc/ly/config.ini > "$run/expected"
 check "ly's configuration has its two settings, unset" \
-    test "$(diff /etc/ly/config.ini "$root/expected" | grep -c '^>')" == 2
-check "ticked, they name the session and the user, and nothing else changes" \
-    cmp "$root/etc/ly/config.ini" "$root/expected"
+    test "$(diff /etc/ly/config.ini "$run/expected" | grep -c '^>')" == 2
+rc=0
+/usr/lib/reimsos/reimsos-no-password check || rc=$?
+check "reimsos-no-password runs" test "$rc" == 0
+check "ly logs the user in to sway, and nothing else of it changes" \
+    cmp /etc/ly/config.ini "$run/expected"
+check "the user's password is empty, not locked" \
+    test "$(passwd --status check | cut -d ' ' -f 2)" == NP
+check "sudo asks for none" as sudo -n true
+check "sudo takes its configuration" visudo -cq
+ssh-keygen -A > /dev/null
+/usr/bin/sshd -p 2222
+# Whether the SSH server refuses the user with the password $1.
+refused() {
+    ! SSHPASS=$1 sshpass -e ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o PreferredAuthentications=none,password,keyboard-interactive check@127.0.0.1 true \
+        2> "$run/ssh.log" && grep -q 'Permission denied' "$run/ssh.log"
+}
+check "the SSH server refuses an empty password" refused ''
+check "and any other" refused anything
+cat "$run/ssh.log"
 check "sway is a session ly has" test -f /usr/share/wayland-sessions/sway.desktop
 
 ((bad == 0)) || die "a check failed"

@@ -1,0 +1,19 @@
+/*
+ * The users page without its password fields, which the page has no setting to hide: Reims OS asks
+ * for no password (shellprocess@reimsos-no-password). They take no height, and, disabled, no
+ * keys: a letter typed into one would keep the page from its next step. The names are the page's
+ * own objects (cachyos-calamares 3.4.2-10). The root password's fields and the automatic login's
+ * box have settings (users@reimsos).
+ */
+#labelChooseUserPassword, #labelUserPassword, #labelUserPasswordError,
+#textBoxUserPassword, #textBoxUserVerifiedPassword {
+    min-height: 0px;
+    max-height: 0px;
+    border: 0px;
+    padding: 0px;
+    margin: 0px;
+}
+
+#textBoxUserPassword, #textBoxUserVerifiedPassword {
+    qproperty-enabled: false;
+}

@@ -38,6 +38,8 @@
 #   /usr/lib/reimsos/reimsos-terminal: reims-ctl, then a shell; the bar's text,
 #   /usr/lib/reimsos/reimsos-bar, which names the keys; and the question that logs out, restarts
 #   or shuts down.
+# - /usr/lib/reimsos/reimsos-no-password, which sets a system up to ask for no password. The
+#   installer runs it; nothing in this package does.
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
 # the package's: its install script writes it at a fresh install (reimsos-settings.install).
 #
@@ -93,6 +95,7 @@ package() {
     install -Dm755 "$here/reimsos-splash" "$lib/reimsos/reimsos-splash"
     install -Dm644 "$here/reimsos-splash.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-splash.hook"
     install -Dm755 "$here/reimsos-bar" "$lib/reimsos/reimsos-bar"
+    install -Dm755 "$here/reimsos-no-password" "$lib/reimsos/reimsos-no-password"
     install -Dm755 "$here/reimsos-terminal" "$lib/reimsos/reimsos-terminal"
     install -Dm644 "$here/sway/60-reimsos.conf" "$pkgdir/etc/sway/config.d/60-reimsos.conf"
 }

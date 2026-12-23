@@ -313,11 +313,26 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
 - Windows+Shift+E, which asks whether to log out, restart or shut down. logind allows the person
   at the machine all three without a password (its polkit rules for an active session).
 
-The installer's users page offers "Log in automatically without asking for the password",
-unticked. Calamares's own module for it (displaymanager) does not know ly, so the installer's
-module `reimsos-autologin` names the user and the session in ly's `/etc/ly/config.ini`
-(`auto_login_user`, `auto_login_session`). ly then logs in as the system starts, and shows its
-login after a logout.
+Anyone at the keyboard has the whole machine: an installed Reims OS starts into the user's session
+and asks for no password there, and no password logs in from the network. The installer's users
+page asks for the user's and the computer's names alone, and its step
+`shellprocess@reimsos-no-password` runs reimsos-settings' `/usr/lib/reimsos/reimsos-no-password`
+in the installed system, which sets up:
+
+- ly, which logs the user in to sway once as it starts (`auto_login_user` and
+  `auto_login_session` in `/etc/ly/config.ini`). After a logout it shows its login, which takes
+  the empty password. Calamares's own step for this, displaymanager, does not know ly;
+- the user's password, empty rather than locked, so that `passwd` sets one. Root's is locked, so
+  a start that ends in systemd's emergency mode gives no shell there;
+- sudo (`/etc/sudoers.d/90-reimsos-no-password`) and polkit
+  (`/etc/polkit-1/rules.d/49-reimsos-no-password.rules`), which ask the wheel group for none;
+- the SSH server, installed and not started, which takes keys alone
+  (`/etc/ssh/sshd_config.d/10-reimsos-no-password.conf`): Arch Linux's PAM has pam_unix's
+  `nullok`, with which an account whose password is empty may be let in with any.
+
+A disk the installer encrypts still asks for its passphrase at each start. No update runs the
+script, so a system installed before it keeps its passwords until its owner runs
+`sudo /usr/lib/reimsos/reimsos-no-password USER`.
 
 `os/check-session.sh`, in the release's `os-session` job, starts that session in a container, on
 sway's headless backend, from the packages the release built, and checks each of these, with a

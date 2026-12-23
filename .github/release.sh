@@ -600,6 +600,10 @@ of its own, not the Linux archive above. It boots to a live session that starts 
 CachyOS's Calamares, which installs CachyOS's base system and Reims OS's own packages from the
 ISO: reims-ctl with its QEMU, and Reims OS's settings. SHA256SUMS lists its SHA-256 hash too.
 
+Anyone at the keyboard of an installed Reims OS has the whole machine: it starts into its user's
+session, and neither that nor sudo asks for a password. No password logs in to it from the
+network. A disk the installer encrypts still asks for its passphrase at each start.
+
 Source: the source of the archives' binaries and of Reims OS's own packages is this tag of
 https://github.com/steelbrain/reims-vgpu, with its submodule vendor/qemu at the commit the tag
 records, $qemu_sha, from $url. The ISO's other packages are CachyOS's and Arch Linux's, at the
