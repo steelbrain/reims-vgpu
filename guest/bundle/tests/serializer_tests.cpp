@@ -914,11 +914,6 @@ void test_caps()
 	CHECK(caps.minimumLinearTextureAlignment(115) == 1024); // listed past the count
 	CHECK(caps.minimumLinearTextureAlignment(130) == 1024); // not listed (ASTC)
 	CHECK(caps.minimumLinearTextureAlignment(0) == 1024);   // Invalid
-	// Whether a Managed texture asks for two copies goes by the format's own answer, and by none
-	// where there is none, not by the largest (RgfxSerializer::managedRowAnswer).
-	CHECK(caps.linearRowAlignment(80) == 256 && caps.linearRowAlignment(125) == 1024);
-	CHECK(caps.linearRowAlignment(115) == 0); // listed past the count
-	CHECK(caps.linearRowAlignment(130) == 0 && caps.linearRowAlignment(0) == 0);
 	uint64_t tile[3];
 	CHECK(caps.sparseTile(80, 1, 101, tile) && tile[0] == 64 && tile[1] == 64 && tile[2] == 1);
 	CHECK(caps.sparseTile(80, 4, 103, tile) && tile[0] == 128 && tile[2] == 1);

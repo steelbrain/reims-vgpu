@@ -332,7 +332,7 @@ static void features()
 		kRgfxKextFeatureQueueCount,
 		kRgfxKextFeatureTextureCreator,
 		kRgfxKextFeatureSharedEventTokens,
-		kRgfxKextFeatureManagedTwoCopies,
+		uint64_t(1) << 27, // not used
 		kRgfxKextFeatureManagedPlace,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)

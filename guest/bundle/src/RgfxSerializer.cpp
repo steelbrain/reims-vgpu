@@ -964,11 +964,6 @@ bool RgfxSerializer::bufferEscaped(RgfxObjId buffer, uint32_t kind)
 	return postUnwaited(RGFX_CMD_BUFFER_ESCAPED, &msg, sizeof(msg), &seqno);
 }
 
-uint64_t RgfxSerializer::managedRowAnswer(uint32_t format) const
-{
-	return m_managedTwoCopies != nullptr ? m_managedTwoCopies->linearRowAlignment(format) : 0;
-}
-
 RgfxCreated RgfxSerializer::createManagedTexture(const RgfxTextureDescriptor &desc,
                                                  RgfxObjId cpu_buffer, uint32_t bytes_per_block,
                                                  uint32_t block_width, uint32_t block_height,

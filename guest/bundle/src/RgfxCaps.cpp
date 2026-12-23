@@ -137,14 +137,9 @@ uint64_t RgfxCaps::linearTextureAlignment() const
 
 uint64_t RgfxCaps::minimumLinearTextureAlignment(uint64_t format) const
 {
-	const uint64_t own = linearRowAlignment(format);
-	return own != 0 ? own : limit(kRgfxLimitLinearTextureAlignmentBytes);
-}
-
-uint64_t RgfxCaps::linearRowAlignment(uint64_t format) const
-{
 	const RgfxFormatAnswers *a = formatAnswers(m_info, format);
-	return a ? a->linear_alignment : 0;
+	return a != nullptr && a->linear_alignment != 0 ? a->linear_alignment
+	                                                : limit(kRgfxLimitLinearTextureAlignmentBytes);
 }
 
 bool RgfxCaps::sparseTile(uint64_t format, uint64_t samples, int64_t page, uint64_t out[3]) const

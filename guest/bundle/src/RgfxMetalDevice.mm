@@ -1469,13 +1469,8 @@ RGFX_LOG_UNRECOGNIZED
 	_serializer->setCarriesTextureCreator((_caps.kextFeatures() & kRgfxKextFeatureTextureCreator) !=
 	                                      0);
 	// Which Managed textures are two copies is the host's pick, asked of it where a CPU read needs
-	// it, where the kext took MANAGED_PLACE (RgfxSerializer::managedTexturePlace). With a host
-	// from before that bit, a texture's create asks to be two copies, by the host GPU's linear
-	// alignments, where the kext took MANAGED_TWO_COPIES (RgfxSerializer::managedRowAnswer).
-	if ((_caps.kextFeatures() & kRgfxKextFeatureManagedPlace) != 0)
-		_serializer->setAsksManagedPlace(true);
-	else if ((_caps.kextFeatures() & kRgfxKextFeatureManagedTwoCopies) != 0)
-		_serializer->setManagedTwoCopies(&_caps);
+	// it, where the kext took MANAGED_PLACE (RgfxSerializer::managedTexturePlace).
+	_serializer->setAsksManagedPlace((_caps.kextFeatures() & kRgfxKextFeatureManagedPlace) != 0);
 	_serializer->setCarriesBufferEscaped((_caps.features() & RGFX_FEATURE_BUFFER_ESCAPED) != 0);
 	_serializer->setCarriesRateMaps((_caps.features() & RGFX_FEATURE_RATE_MAPS) != 0);
 	_serializer->setSharesPipelines(_controlRing->shares());

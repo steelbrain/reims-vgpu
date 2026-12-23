@@ -479,8 +479,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
 		const uint32_t taken = owner->featureExtTaken();
-		out[1] = rgfxManagedPlaceKextWord(
-		    rgfxManagedTwoCopiesKextWord(rgfxCreatorKextWord(kext, taken), taken), taken);
+		out[1] = rgfxManagedPlaceKextWord(rgfxCreatorKextWord(kext, taken), taken);
 		out[2] = kRgfxSelectorMap;
 		return kIOReturnSuccess;
 	}

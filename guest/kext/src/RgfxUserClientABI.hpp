@@ -592,17 +592,11 @@ enum {
 	// connection (kRgfxSharedEventUserClientType) where the feature word holds
 	// RGFX_FEATURE_SHARED_EVENT_NAMES too; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureSharedEventTokens = 1 << 26,
-	// Submit's MANAGED_TEXTURE_CREATE that asks for two copies on a GPU that shares the CPU's
-	// memory (RGFX_MANAGED_TEXTURE_TWO_COPIES in its flags), which the bundle sends where the word
-	// holds it; set only where the kext took RGFX_FEATURE_EXT_MANAGED_TWO_COPIES in
-	// DRIVER_FEATURES_EXT (rgfxManagedTwoCopiesKextWord, RgfxSurfaceHold.hpp); the x86-64 and
-	// arm64e kexts.
-	kRgfxKextFeatureManagedTwoCopies = 1 << 27,
 	// Submit's MANAGED_TEXTURE_PLACE, the ask whether the host laid a Managed texture over its CPU
-	// copy or keeps it in two copies, which the host picks where the word holds it: the bundle then
-	// asks for no texture of two copies in its create; set only where the kext took
-	// RGFX_FEATURE_EXT_MANAGED_PLACE in DRIVER_FEATURES_EXT (rgfxManagedPlaceKextWord,
-	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
+	// copy or keeps it in two copies, which the host picks where the word holds it; set only where
+	// the kext took RGFX_FEATURE_EXT_MANAGED_PLACE in DRIVER_FEATURES_EXT
+	// (rgfxManagedPlaceKextWord, RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
+	// Bit 27 is not to be used: no kext sets it.
 	kRgfxKextFeatureManagedPlace = 1 << 28,
 };
 

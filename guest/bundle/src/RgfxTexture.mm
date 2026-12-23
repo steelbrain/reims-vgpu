@@ -1268,7 +1268,7 @@ enum RgfxManagedReads : uint8_t {
 	/// Its CPU copy: the host's texture lies over it, or the GPU has memory of its own.
 	kRgfxManagedReadsCpuCopy,
 	/// The GPU's, on the device: two copies on a GPU that shares the CPU's memory, by the
-	/// texture's shape or as its create asked (rgfxManagedAsksTwoCopies).
+	/// texture's shape.
 	kRgfxManagedReadsGpuCopy,
 	/// As the host answers at the first read that needs it (RgfxSerializer::managedTexturePlace).
 	kRgfxManagedReadsAsked,
@@ -1378,12 +1378,8 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	}
 	// Two copies where the host's GPU could not use the copy's rows in place: the host's pick,
 	// asked of it at the first CPU read, where it takes the ask (asksManagedPlace), as only it
-	// knows what the GPU asks of a linear image. With a host from before the ask, the create says
-	// so, by the rows alone, and the texture goes by what its create said.
-	const bool asksTwoCopies =
-	    rgfxManagedAsksTwoCopies(desc, block, serializer->managedRowAnswer(desc.pixel_format));
-	const uint32_t flags = (block.linear ? RGFX_MANAGED_TEXTURE_LINEAR : 0) |
-	                       (asksTwoCopies ? RGFX_MANAGED_TEXTURE_TWO_COPIES : 0);
+	// knows what the GPU asks of a linear image.
+	const uint32_t flags = block.linear ? RGFX_MANAGED_TEXTURE_LINEAR : 0;
 	RgfxCreated created = serializer->createManagedTexture(
 	    desc, [cpu rgfxObjId], block.bytes, block.width, block.height, flags,
 	    RgfxSerializer::kDefaultAddressAlign, rgfxTextureBytes(desc));
@@ -1404,7 +1400,7 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 		t->_managedLayout = std::move(layout);
 		const bool shares = [device hasUnifiedMemory];
 		const bool mayLieOver = rgfxManagedLiesOverCopy(desc, block);
-		t->_managedReads = asksTwoCopies || (shares && !mayLieOver) ? kRgfxManagedReadsGpuCopy
+		t->_managedReads = shares && !mayLieOver                      ? kRgfxManagedReadsGpuCopy
 		                   : shares && serializer->asksManagedPlace() ? kRgfxManagedReadsAsked
 		                                                              : kRgfxManagedReadsCpuCopy;
 		[t rgfxTakeDescriptor:descriptor];

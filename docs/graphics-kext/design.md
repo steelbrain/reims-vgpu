@@ -2413,9 +2413,9 @@ only where no negotiation can carry it.
   bit 1 << 25 `TextureCreator`.
 - Bit 72, `RESUMED`: "The resume", below.
 - Bits 73 and 74, `MANAGED_TWO_COPIES` and `MANAGED_PLACE`: "Managed storage",
-  below. The kext passes them to the bundle as its feature bits 1 << 27
-  `ManagedTwoCopies` and 1 << 28 `ManagedPlace`. A bundle told of the second
-  sets the two copies' flag in no create.
+  below. The kexts take the second alone, with which they need no ask of the
+  first, and pass it to the bundle as their feature bit 1 << 28
+  `ManagedPlace`.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
@@ -6563,16 +6563,9 @@ lies in the region.
   - The host's copy counts line gives the asks answered and the longest one's
     time from its message's taking to its answer.
 
-  **Without `MANAGED_PLACE`**, a host or a guest from before it, the create
-  asks where the guest took `MANAGED_TWO_COPIES`: for two copies
-  (`RGFX_MANAGED_TEXTURE_TWO_COPIES` in its flags, `rgfxManagedAsksTwoCopies`)
-  where the texture's row rounded up to 256 is not its row rounded up to the
-  format's `linear_alignment` of the device info
-  (`minimumLinearTextureAlignmentForPixelFormat:`). An answer of 256, or none,
-  asks for nothing. The create alone then says which a texture is, the pitch
-  the one cause it knows; a texture of another cause lies over its copy and is
-  copied at each use. The host takes the flag only on such a texture, where the
-  GPU shares the CPU's memory; any other create with it is malformed.
+  Without `MANAGED_PLACE` the guest asks nothing and the host picks nothing:
+  every texture that could lie over its copy does, and one the GPU cannot use
+  there is copied at each use.
 
   The copy's rows are not laid at the GPU's own pitch instead, where that is
   below a CPU cache line: a GPU that writes the image through the CPU's caches
@@ -8704,7 +8697,7 @@ Map 1:
 | 0x102 | `Free` | | frees a block |
 | 0x103 | `QueueCreate` | 1 << 24 `QueueCount` (its eighth input) | a command queue; 6 inputs, 7 with the flags wanted, or 8 with the queue's `maxCommandBufferCount` after them ("Command buffers in flight") |
 | 0x104 | `QueueDestroy` | | closes a queue |
-| 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 27 `ManagedTwoCopies` (a `MANAGED_TEXTURE_CREATE` that may ask for two copies in its flags, set where the kext took `MANAGED_TWO_COPIES`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage") | one lifecycle message onto ring 0 |
+| 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage") | one lifecycle message onto ring 0 |
 | 0x106 | `ResourceIds` | | a chunk of texture resource ids, and with a second output its size |
 | 0x107 | `WaitCompletions` | | waits for the client's completions |
 | 0x109 | `SurfaceBlock` | | an IOSurface plane's shared block |
@@ -8717,7 +8710,7 @@ bundle opens for each event it hands out: 10 and 11 are its own selectors,
 numbered apart from the accelerator's own so that a call on a connection of
 another kind finds none of that number there.
 
-The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), 1 << 23 `GpuTime`, 1 << 24 `QueueCount`, 1 << 25 `TextureCreator`, 1 << 26 `SharedEventTokens`, 1 << 27 `ManagedTwoCopies` and 1 << 28 `ManagedPlace`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"), `GpuTime` only on macOS 26 and later, `TextureCreator` only where `DRIVER_FEATURES_EXT` holds `TEXTURE_CREATOR`, `ManagedTwoCopies` only where it holds `MANAGED_TWO_COPIES`, and `ManagedPlace` only where it holds `MANAGED_PLACE`; no other bit yet.
+The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), 1 << 23 `GpuTime`, 1 << 24 `QueueCount`, 1 << 25 `TextureCreator`, 1 << 26 `SharedEventTokens` and 1 << 28 `ManagedPlace`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"), `GpuTime` only on macOS 26 and later, `TextureCreator` only where `DRIVER_FEATURES_EXT` holds `TEXTURE_CREATOR`, and `ManagedPlace` only where it holds `MANAGED_PLACE`; no other bit yet.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the
