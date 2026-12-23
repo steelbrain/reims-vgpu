@@ -2252,7 +2252,7 @@ const STARTING: &str = "starting it";
 /// start of an arm64 VM whose first boot is left waits for it instead ([`crate::hold::waiting`]).
 pub fn hold_to_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<crate::hold::Hold> {
     if crate::first_boot::left(vm) {
-        return Ok(crate::hold::waiting(vm, STARTING, progress));
+        return crate::hold::waiting(vm, STARTING, progress);
     }
     crate::hold::of(vm, STARTING)
 }

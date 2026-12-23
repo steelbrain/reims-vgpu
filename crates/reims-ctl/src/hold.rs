@@ -26,7 +26,7 @@
 //! ended.
 
 use crate::vm::Vm;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -85,8 +85,26 @@ impl Drop for Hold {
     }
 }
 
+/// Why a VM is not a command's to hold.
+#[derive(Debug)]
+enum Refused {
+    Held(Holder),
+    /// It was deleted while the command waited for its lock.
+    Deleted,
+}
+
+impl Refused {
+    /// The refusal of a command on the VM `name`.
+    fn error(&self, name: &str) -> anyhow::Error {
+        match self {
+            Refused::Held(h) => anyhow!("{}", h.refusal(name)),
+            Refused::Deleted => anyhow!("{name} was deleted meanwhile, with its files"),
+        }
+    }
+}
+
 /// What holds a VM another command wants.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Holder {
     /// What it does, "starting it"; None where [`BY`] doesn't say.
     doing: Option<String>,
@@ -123,22 +141,20 @@ pub fn of(vm: &Vm, doing: &str) -> Result<Hold> {
 
 /// [`of`] the VM `name` in `dir`, whose settings may not read.
 pub fn of_dir(name: &str, dir: &Path, doing: &str) -> Result<Hold> {
-    match take(dir, doing) {
-        Ok(h) => Ok(h),
-        Err(holder) => bail!("{}", holder.refusal(name)),
-    }
+    take(dir, doing).map_err(|r| r.error(name))
 }
 
-/// [`of`], waiting while another holds it, which `progress` is told once: for the start of an arm64 VM whose first boot is left,
-/// which a waiting command starts again by itself after the guest reset it
-/// ([`crate::first_boot::wait`]). A user's start beside that one waits, and then finds QEMU
-/// running, so no boot's end is finished twice, which would count a try twice.
-pub fn waiting(vm: &Vm, doing: &str, progress: &mut dyn FnMut(&str)) -> Hold {
+/// [`of`], waiting while another holds it, which `progress` is told once: for the start of an arm64
+/// VM whose first boot is left, which a waiting command starts again by itself after the guest
+/// reset it ([`crate::first_boot::wait`]). A user's start beside that one waits, and then finds
+/// QEMU running, so no boot's end is finished twice, which would count a try twice.
+pub fn waiting(vm: &Vm, doing: &str, progress: &mut dyn FnMut(&str)) -> Result<Hold> {
     let mut told = false;
     loop {
         match take(&vm.dir, doing) {
-            Ok(h) => return h,
-            Err(holder) => {
+            Ok(h) => return Ok(h),
+            Err(r @ Refused::Deleted) => return Err(r.error(vm.name())),
+            Err(Refused::Held(holder)) => {
                 if !std::mem::replace(&mut told, true) {
                     progress(&format!("waiting: {}", holder.is_doing()));
                 }
@@ -149,17 +165,17 @@ pub fn waiting(vm: &Vm, doing: &str, progress: &mut dyn FnMut(&str)) -> Hold {
 }
 
 /// The hold of the VM in `dir`, or who has it.
-fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Holder> {
+fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let thread = std::thread::current().id();
     {
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = held.iter_mut().find(|h| h.dir == dir) {
             if h.thread != thread {
-                return Err(Holder {
+                return Err(Refused::Held(Holder {
                     doing: Some(h.doing.clone()),
                     other: None,
-                });
+                }));
             }
             h.shared += 1;
             return Ok(Hold { dir, thread });
@@ -175,20 +191,31 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Holder> {
         });
     }
     let hold = Hold { dir, thread };
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(hold.dir.join(LOCK));
-    let Ok(file) = file else { return Ok(hold) };
-    // Err where the file system takes no lock.
-    match reims_restore::download::try_lock_let_go(&file) {
-        Ok(true) => {}
-        // `hold` goes, holding nothing.
-        Ok(false) => return Err(other(&hold.dir)),
-        Err(_) => return Ok(hold),
-    }
+    let path = hold.dir.join(LOCK);
+    let file = loop {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path);
+        let Ok(file) = file else { return Ok(hold) };
+        // Err where the file system takes no lock.
+        match reims_restore::download::try_lock_let_go(&file) {
+            Ok(true) => {}
+            // `hold` goes, holding nothing.
+            Ok(false) => return Err(Refused::Held(other(&hold.dir))),
+            Err(_) => return Ok(hold),
+        }
+        // The lock of a file a delete removed while this waited for it keeps nobody out: the VM is
+        // gone, or another was made in its place, with a lock of its own.
+        if is_at(&file, &path) {
+            break file;
+        }
+        if !hold.dir.exists() {
+            return Err(Refused::Deleted);
+        }
+    };
     let by = format!("{}\n{}\n{doing}\n", std::process::id(), command());
     let _ = std::fs::write(hold.dir.join(BY), by);
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
@@ -197,6 +224,13 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Holder> {
     }
     drop(held);
     Ok(hold)
+}
+
+/// Whether `file` is still the one at `path`. On Windows, whose metadata of an open file does not
+/// tell the file, whether one is there.
+fn is_at(file: &File, path: &Path) -> bool {
+    let id = |m: std::io::Result<std::fs::Metadata>| crate::os::file_id(path, &m.ok()?);
+    std::fs::metadata(path).is_ok() && id(file.metadata()) == id(std::fs::metadata(path))
 }
 
 /// Who holds the VM in `dir`, whose lock another process has, as [`BY`] says it.
@@ -323,12 +357,33 @@ pub(crate) mod tests {
         let held = waiting(&vm, "starting it", &mut |s| {
             said.push(s.to_string());
             drop(other.take());
-        });
+        })
+        .unwrap();
         assert_eq!(
             said,
             ["waiting: another reims-ctl (pid 4242, reims-ctl start) is starting it"]
         );
         drop(held);
+    }
+
+    /// A command that waits for the lock of a VM as it is deleted is refused, and makes nothing in
+    /// its place: its lock is of a file that is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_deleted_while_a_command_waits_for_it_is_gone() {
+        let env = Env::new("hold-deleted");
+        let vm = vm(&env);
+        let other = by_another(&vm, "deleting it");
+        let e = std::thread::scope(|s| {
+            let waits = s.spawn(|| of(&vm, "saving its settings").map(drop));
+            // Within the second a lock is waited for, once the other thread has the file open.
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_dir_all(&vm.dir).unwrap();
+            drop(other);
+            waits.join().unwrap().unwrap_err()
+        });
+        assert_eq!(e.to_string(), "t was deleted meanwhile, with its files");
+        assert!(!vm.dir.exists());
     }
 
     /// Whatever writes a VM's disk, image, variables or settings is refused while another command

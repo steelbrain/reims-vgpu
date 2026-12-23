@@ -1857,12 +1857,13 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
     if entry.dir.join(vm::CONFIG_FILE).is_file() {
         let gone =
             |r: std::io::Result<()>| r.with_context(|| format!("remove {}", entry.dir.display()));
-        // Held until all but the locked file is gone, which Windows may not remove while it is
-        // open. Where the directory is a link, the link goes alone.
-        if !entry.dir.is_symlink() {
+        // Held to the end, but on Windows only until all but the locked file is gone: a directory
+        // goes there once no file in it is open. Where the directory is a link, the link goes
+        // alone.
+        if cfg!(windows) && !entry.dir.is_symlink() {
             gone(create::empty(&entry.dir, Some(crate::hold::LOCK.as_ref())))?;
         }
-        drop(held);
+        let _held = (!cfg!(windows)).then_some(held);
         gone(std::fs::remove_dir_all(&entry.dir))?;
         Ok(format!("{name} deleted, with {}", paths::tilde(&entry.dir)))
     } else {
