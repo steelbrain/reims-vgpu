@@ -1,11 +1,26 @@
-// Native tests of the install pass's decisions (src/rgfx_pass.h): what a pass
-// does where it runs, and when the watch that follows a pass in arm64's
+// Native tests of the install pass's decisions (src/rgfx_pass.h): how the
+// first pass waits for the Data volume, what a pass does where it runs, and when the watch that follows a pass in arm64's
 // BaseSystem passes again and ends. Build and run with `make test`.
 #include "rgfx_pass.h"
 #include <cassert>
 #include <cstdio>
 
 int main() {
+	// --- the wait for the first Data volume ---------------------------------
+	assert(rgfx_data_wait(true, 1) == kRgfxDataWaitOver);
+	assert(rgfx_data_wait(false, 1) == kRgfxDataWaitOn);
+	// A volume that mounts after 60 s, or after an hour, still gets its pass:
+	// no look without it ends the wait, and one says that it goes on.
+	int says = 0;
+	for (uint64_t look = 1; look <= 36000; look++) {
+		const RgfxDataWait w = rgfx_data_wait(false, look);
+		assert(w != kRgfxDataWaitOver);
+		says += w == kRgfxDataWaitSay;
+	}
+	assert(says == 1 && rgfx_data_wait(false, 600) == kRgfxDataWaitSay);
+	assert(rgfx_data_wait(true, 601) == kRgfxDataWaitOver);
+	assert(rgfx_data_wait(true, 36001) == kRgfxDataWaitOver);
+
 	// --- what a pass does ---------------------------------------------------
 	// A full system's Data volume gets the install on either architecture.
 	assert(rgfx_pass_kind(false, false) == kRgfxPassInstall);

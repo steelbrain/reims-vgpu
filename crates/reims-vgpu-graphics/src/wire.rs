@@ -937,7 +937,8 @@ pub const RGFX_GATE_INSTALLED: u32 = 4;
 pub const RGFX_GATE_TAGGED: u32 = 5;
 /// RgfxGate's install pass: a write or the rename of its bundle failed, with the `errno`.
 pub const RGFX_GATE_FAILED: u32 = 6;
-/// RgfxGate's install pass: the Data volume did not mount while it waited, about 60 s.
+/// RgfxGate's install pass: the Data volume did not mount while it waited, about 60 s. An RgfxGate
+/// gives it that was built before its wait had no end.
 pub const RGFX_GATE_NO_DATA_VOLUME: u32 = 7;
 /// RgfxGate's install pass: none, in the installer or Recovery.
 pub const RGFX_GATE_SKIPPED: u32 = 8;

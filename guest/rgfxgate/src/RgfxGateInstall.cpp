@@ -1121,7 +1121,7 @@ static void installEntry(void *, wait_result_t) {
 	// exists once Data is up, so waiting on it (rather than /Library, a firmlink
 	// that can resolve to the read-only system volume first) means a container
 	// we create afterwards always lands on Data, not a placeholder Data later
-	// shadows. Up to ~60 s, then give up for this boot. Sleep before the first
+	// shadows. The wait has no end (rgfx_data_wait). Sleep before the first
 	// lookup: this thread is entered as a continuation very early in boot, and
 	// IOSleep yields it through the scheduler into a normal preemptible state
 	// before it takes the VFS namecache lock, which a development kernel
@@ -1131,9 +1131,8 @@ static void installEntry(void *, wait_result_t) {
 	// process panics (Darwin 20: "thread wants credential but has no BSD
 	// process").
 	vfs_context_t ctx = nullptr;
-	bool ready = false;
-	for (int i = 0; i < 600; i++) {
-		IOSleep(100);
+	for (uint64_t look = 1;; look++) {
+		IOSleep(kRgfxDataLookMs);
 		if (!ctx) {
 			IOService *resources = IOService::getResourceService();
 			if (!resources || !resources->getProperty("IOBSD"))
@@ -1141,36 +1140,33 @@ static void installEntry(void *, wait_result_t) {
 			ctx = vfs_context_create(nullptr);
 		}
 		vnode_t vp = nullptr;
-		if (ctx && vnode_lookup("/Library/Preferences", 0, &vp, ctx) == 0) {
+		const bool have = ctx && vnode_lookup("/Library/Preferences", 0, &vp, ctx) == 0;
+		if (have)
 			vnode_put(vp);
-			ready = true;
+		const RgfxDataWait wait = rgfx_data_wait(have, look);
+		if (wait == kRgfxDataWaitOver)
 			break;
-		}
+		if (wait == kRgfxDataWaitSay)
+			graft_client_log(kClientID, "no Data volume after %llu s; the install waits for it",
+			                 look * kRgfxDataLookMs / 1000);
 	}
-	if (ctx)
-		vfs_context_rele(ctx);
+	vfs_context_rele(ctx);
 #if defined(__arm64e__)
 	// The Data volume the first pass runs on, and whether the watch follows it.
 	uint64_t firstData = 0;
-	const bool watch = ready && dataVolumeId(&firstData) &&
+	const bool watch = dataVolumeId(&firstData) &&
 	                   rgfx_pass_kind(inBaseSystem(), kInstallsInBaseSystem) ==
 	                       kRgfxPassInstallThenWatch;
 	if (watch)
 		logAt("BaseSystem: the pass");
 #endif
-	if (ready)
-		doInstall();
-	else {
-		graft_client_log(kClientID, "Data volume never appeared; no install");
-		recordInstallState(RGFX_GATE_NO_DATA_VOLUME, "refused", "Data volume never mounted");
-	}
+	doInstall();
 #if defined(__arm64e__)
 	if (watch)
 		publishPassRoot();
 #endif
 	publishPass(true);
-	if (ready)
-		keepDataFiles();
+	keepDataFiles();
 #if defined(__arm64e__)
 	if (watch) {
 		logAt("the pass ended");
