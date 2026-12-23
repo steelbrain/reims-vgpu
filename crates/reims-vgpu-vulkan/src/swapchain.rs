@@ -36,10 +36,12 @@
 //! frame at most then waits behind the one shown. Not every window system can show a frame a
 //! refresh that way: one that picks the next frame as the screen's refresh begins, and tells of the
 //! present once it is on the screen, is told of the next frame a refresh too late each time. It is
-//! known by its answers: a frame not shown 1.5 refreshes after the one before it has the draws wait
-//! for the frame before the last instead, two at most waiting, for a time that doubles each time
-//! this happens again. The window's rate is thus kept, for one refresh lost at each new try. With
-//! two waiting, FIFO shows a frame each refresh, so the frames then tell the screen's refresh,
+//! known by its answers: a frame not shown 1.5 refreshes after the one before it is late, and the
+//! next draw goes on without it; two in a row have the draws wait for the frame before the last
+//! instead, two at most waiting, for a time that doubles each time this happens again. The window's
+//! rate is thus kept, for two refreshes lost at each new try. One alone is a frame that was itself
+//! drawn late (the first of a surface's, whose pipeline compiles, 15 ms on an Iris Xe). With two
+//! waiting, FIFO shows a frame each refresh, so the frames then tell the screen's refresh,
 //! where it is longer than the one the window was told. A wait ends after [`WAIT_NS`], as a window
 //! that is not shown is told of no present. With MAILBOX nothing waits and no present carries a
 //! number: the newest frame replaces the one before it.
@@ -517,7 +519,7 @@ pub(crate) fn take_image(
     }
 }
 
-/// How long the draws wait for the frame before the last, the first time a frame is shown late
+/// How long the draws wait for the frame before the last, the first time frames are shown late
 /// with one waiting ([`Turn`]), in nanoseconds; twice as long each time after, up to
 /// [`TWO_FOR_AT_MOST`].
 const TWO_FOR: u64 = 4_000_000_000;
@@ -533,6 +535,8 @@ pub(crate) struct Turn {
     shown: u64,
     /// The last present whose showing ended a wait, and when, so at its refresh.
     seen: Option<(u64, u64)>,
+    /// The last frame waited for with one waiting was late.
+    late: bool,
     /// Until when two frames may wait.
     two_until: u64,
     /// How long they last did.
@@ -545,7 +549,7 @@ pub(crate) struct Turn {
 impl Turn {
     /// The swapchain was made after present number `made`: its presents are the later ones.
     pub(crate) fn begin(&mut self, made: u64) {
-        (self.shown, self.seen) = (made, None);
+        (self.shown, self.seen, self.late) = (made, None, false);
     }
 
     /// The newest present known shown, or not waited for any more.
@@ -558,7 +562,7 @@ impl Turn {
     /// nanoseconds, 0 where it is not known, or less often where its frames showed it. `now` is the
     /// time, and `shows` waits up to the nanoseconds it is given for a present to show: whether it
     /// does. An error of its ends the wait, as [`WAIT_NS`] does, and that present is waited for no
-    /// more.
+    /// more. A frame shown late ends it too, the first time.
     pub(crate) fn wait(
         &mut self,
         made: u64,
@@ -583,12 +587,19 @@ impl Turn {
                 waited = true;
                 let refresh = refresh.max(self.apart.unwrap_or(0));
                 if !two && since > refresh + refresh / 2 {
+                    if !std::mem::replace(&mut self.late, true) {
+                        return;
+                    }
                     self.one_is_late(at);
                 }
                 continue;
             }
-            if two && waited && since > 0 {
-                self.apart = Some(self.apart.map_or(since, |apart| apart.min(since)));
+            if waited && since > 0 {
+                if two {
+                    self.apart = Some(self.apart.map_or(since, |apart| apart.min(since)));
+                } else {
+                    self.late = false;
+                }
             }
             self.shown = number;
             self.seen = (waited && shown == Ok(true)).then_some((number, at));
@@ -596,14 +607,14 @@ impl Turn {
         }
     }
 
-    /// At `at`, a frame is late with one waiting: two may, for twice as long as the last time, or
-    /// for [`TWO_FOR`] where one did well for four times that.
+    /// At `at`, a second frame in a row is late with one waiting: two may, for twice as long as the
+    /// last time, or for [`TWO_FOR`] where one did well for four times that.
     fn one_is_late(&mut self, at: u64) {
         let again = at.saturating_sub(self.two_until) <= self.two_for.saturating_mul(4);
         let twice = self.two_for.saturating_mul(2);
         self.two_for = if again { twice } else { 0 }.clamp(TWO_FOR, TWO_FOR_AT_MOST);
         self.two_until = at.saturating_add(self.two_for);
-        self.apart = None;
+        (self.apart, self.late) = (None, false);
     }
 }
 
@@ -833,6 +844,11 @@ mod tests {
     /// refresh in FIFO order, as the refresh begins, and shows it `later` refreshes after: when each
     /// frame was drawn, and when it shows.
     fn drawn_on_a_screen(told: u64, later: u64, pause: u64, span: u64) -> Vec<(u64, u64)> {
+        drawn_with(told, later, pause, span, false)
+    }
+
+    /// [`drawn_on_a_screen`], each fiftieth draw taking longer than a refresh where `slow`.
+    fn drawn_with(told: u64, later: u64, pause: u64, span: u64, slow: bool) -> Vec<(u64, u64)> {
         let (mut turn, clock) = (Turn::default(), std::cell::Cell::new(1));
         let mut frames: Vec<(u64, u64)> = Vec::new();
         while clock.get() < span {
@@ -852,7 +868,8 @@ mod tests {
             turn.wait(frames.len() as u64, told, || clock.get(), shows);
             let drawn = clock.get();
             // The draw, up to its present.
-            clock.set(drawn + 2_000_000);
+            let slow = slow && frames.len() % 50 == 49;
+            clock.set(drawn + if slow { 20_000_000 } else { 2_000_000 });
             let next = clock.get().next_multiple_of(REFRESH) + later * REFRESH;
             let after = frames.last().map_or(0, |&(_, shown)| shown + REFRESH);
             frames.push((drawn, next.max(after)));
@@ -888,19 +905,35 @@ mod tests {
         );
     }
 
-    /// Where such a frame would show a refresh late, the window has two waiting: it loses one
-    /// refresh each time it tries one, and it tries less and less often
+    /// Where such a frame would show a refresh late, the window has two waiting: it loses two
+    /// refreshes each time it tries one, and it tries less and less often
     #[test]
     fn a_fifo_window_keeps_two_frames_waiting_where_one_shows_late() {
         let frames = drawn_on_a_screen(REFRESH, 1, 0, 10_000_000_000);
-        assert_eq!(lost(&frames), 2, "at the start and 4 s later");
+        assert_eq!(lost(&frames), 4, "two at the start and two 4 s later");
         let last = &frames[frames.len() - 100..];
         assert!(
             last.iter()
                 .all(|&(drawn, shown)| shown - drawn == 2 * REFRESH)
         );
         let frames = drawn_on_a_screen(REFRESH, 1, 0, 100_000_000_000);
-        assert_eq!(lost(&frames), 5, "at 0, 4, 12, 28 and 60 s");
+        assert_eq!(lost(&frames), 10, "two at 0, 4, 12, 28 and 60 s");
+    }
+
+    /// A frame drawn late now and then, as one whose pipeline compiles, is no sign of the window
+    /// system's: the window keeps one frame waiting after it
+    #[test]
+    fn a_fifo_window_keeps_one_frame_waiting_after_a_slow_draw() {
+        let frames = drawn_with(REFRESH, 0, 0, 10_000_000_000, true);
+        let old = frames
+            .iter()
+            .filter(|&&(drawn, shown)| shown - drawn > REFRESH);
+        let slow = frames.len() / 50;
+        assert!(slow > 10);
+        assert!(
+            old.count() <= 2 * slow,
+            "but for the slow draw and the next"
+        );
     }
 
     /// A screen that refreshes less often than the window was told has each frame taken for a late
