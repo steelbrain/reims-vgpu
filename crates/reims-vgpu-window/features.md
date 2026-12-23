@@ -778,7 +778,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
 - A notch turned with a modifier key held (Shift, Control, Option or Command)
   stays whole, one of the guest's wheel events a notch, for the apps that
   give it a meaning of its own, such as a zoom. A captured pointer's wheel is
-  whole notches too.
+  whole notches too, a high-resolution wheel's once their parts add up to one.
+  `test: native::sdl_thread::input::a_notch_in_parts_is_one_notch_in_a_game`,
   `test: native::sdl_thread::input::a_modifier_keeps_a_notch_whole_and_a_press_ends_a_glide`
 - A touchpad, and a Mac's precise scrolling with its coasting, scroll the
   kext's precise scroller beside the mouse: continuous, precise scrolling in

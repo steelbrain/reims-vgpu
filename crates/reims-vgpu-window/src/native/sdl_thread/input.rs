@@ -66,7 +66,7 @@
 //!   hide's first move over the image, which the tablet takes, by the settle
 //!   ([`crate::game::SETTLE_NS`]), the window locks the host's pointer (SDL's relative mode, its
 //!   motion the device's own counts) and hands its motion, its buttons pressed meanwhile and its
-//!   wheel to the guest's mouse ([`crate::game`]), until the guest shows its cursor again, where
+//!   wheel's whole notches to the guest's mouse ([`crate::game`]), until the guest shows its cursor again, where
 //!   the host's pointer is let go over it; a button comes up by the route it went down by. The
 //!   release chord, losing the keyboard and closing let the pointer go where it was held; the
 //!   release chord also leaves the rest of that hide to the tablet until the guest shows its
@@ -150,7 +150,9 @@ pub(crate) enum ToHost {
 pub(crate) struct Wheel {
     /// SDL's whole notches, right then away from the person (`integer_x`, `integer_y`).
     pub(crate) notches: (i32, i32),
-    /// SDL's distance in lines, right then away (`x`, `y`).
+    /// SDL's distance in lines, right then away (`x`, `y`): an event's own, in parts of a line where
+    /// the device reports them, which `notches` counts at the event that makes a line whole (read
+    /// from SDL 3.4.22's `SDL_SendMouseWheel`).
     pub(crate) lines: (f32, f32),
     /// SDL reports the deltas flipped (natural scrolling on).
     pub(crate) flipped: bool,
@@ -604,7 +606,7 @@ impl Input {
     }
 
     /// The wheel turned (the module doc).
-    pub(crate) fn wheel(&mut self, wheel: Wheel, at: &At) {
+    pub(crate) fn wheel(&mut self, mut wheel: Wheel, at: &At) {
         if self.question {
             return;
         }
@@ -612,11 +614,16 @@ impl Input {
             return;
         };
         if self.game.is_on() {
-            let sign = if wheel.flipped { -1 } else { 1 };
-            let up = wheel.notches.1.saturating_mul(sign);
-            if up != 0 {
-                self.game.wheel(self.motion.as_deref(), up);
-                return;
+            // The guest's mouse has the wheel's notches, whole. SDL adds up the parts of one that a
+            // high-resolution wheel reports, so they go nowhere themselves.
+            if !wheel.fingers {
+                let sign = if wheel.flipped { -1 } else { 1 };
+                let up = wheel.notches.1.saturating_mul(sign);
+                if up != 0 {
+                    self.game.wheel(self.motion.as_deref(), up);
+                    return;
+                }
+                wheel.lines.1 = 0.0;
             }
         } else if !self.away.is_away() {
             if !geometry::contains(at.image, point) {
@@ -2130,6 +2137,46 @@ mod tests {
         assert_eq!(input.take(), vec![pointer(40, 20, 0), pointer(120, 20, 0)]);
         assert_eq!(input.take_hold(), None);
         assert_eq!(mouse.take(), vec![]);
+    }
+
+    /// In a game, a notch a high-resolution wheel reports in parts is one notch of the guest's mouse,
+    /// and a touchpad's lines, whole ones among them, are all distance for the guest's scroller
+    #[test]
+    fn a_notch_in_parts_is_one_notch_in_a_game() {
+        let mouse = Arc::new(Mouse::scrolling());
+        let mut input = focused_by(Some(Arc::clone(&mouse)));
+        let over = at((50.0, 10.0));
+        mouse.hide_for(0);
+        input.moved(&over);
+        mouse.hide_for(SETTLE_NS);
+        input.moved(&at((51.0, 10.0)));
+        assert!(input.drives_the_guest_s_mouse());
+        input.take();
+        mouse.take();
+        let part = |notch: i32, sideways: f32| Wheel {
+            notches: (0, notch),
+            lines: (sideways, 0.125),
+            flipped: false,
+            at: 0,
+            fingers: false,
+        };
+        for n in 0..8 {
+            input.wheel(part(i32::from(n == 7), 0.0), &over);
+        }
+        assert_eq!(mouse.take(), vec![((0, 0), 1, 0)]);
+        assert_eq!(mouse.take_scrolled(), vec![]);
+        // Sideways, which the guest's mouse has no wheel for, goes to the scroller alone.
+        input.wheel(part(0, 0.5), &over);
+        let deltas = |mouse: &Mouse| -> Vec<(i32, i32)> {
+            (mouse.take_scrolled().iter()).map(|s| s.delta).collect()
+        };
+        assert_eq!(deltas(&mouse), [(0, -1280)]);
+        for (lines, at_ms) in [(0.5, 0), (1.0, 8)] {
+            input.wheel(fingers(lines, at_ms), &over);
+        }
+        assert_eq!(deltas(&mouse), [(1280, 0), (2560, 0)]);
+        assert_eq!(mouse.take(), vec![]);
+        assert_eq!(input.take(), vec![]);
     }
 
     /// With the keyboard, once the guest's hide of its cursor has outlived the hide's first move, which
