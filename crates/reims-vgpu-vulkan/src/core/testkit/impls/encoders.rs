@@ -52,7 +52,7 @@ use super::super::objects::{AnyHandle, Fk, Kind, Model, kind};
 use super::super::platform::FakePlatform;
 use super::icb::IcbModel;
 use crate::core::platform::compute::ComputeCmd;
-use crate::core::platform::render::{RenderCmd, RenderStage};
+use crate::core::platform::render::{Draw, Instances, RenderCmd, RenderStage, Vertices};
 use crate::core::platform::types::{MtlSize, MtlViewport, NsRange};
 use crate::core::platform::values::{ComputePassDesc, RenderPassDesc};
 use crate::core::platform::{Encoded, ObjId};
@@ -400,10 +400,11 @@ impl Lengths {
             ..Lengths::default()
         };
         match *cmd {
-            RenderCmd::DrawIndexedPrimitives { index_buffer, .. }
-            | RenderCmd::DrawIndexedPrimitivesInstances { index_buffer, .. }
-            | RenderCmd::DrawIndexedPrimitivesBase { index_buffer, .. } => Lengths {
-                index: length_of(index_buffer),
+            RenderCmd::Draw(Draw {
+                vertices: Vertices::Indexed { buffer, .. },
+                ..
+            }) => Lengths {
+                index: length_of(buffer),
                 ..Lengths::default()
             },
             RenderCmd::DrawIndexedPrimitivesIndirect {
@@ -653,73 +654,38 @@ pub(super) fn render_refusal(
     let pipeline = (!m.pipeline).then_some(Refusal::NoPipeline);
     let primitive = named::<PrimitiveType>;
     match *cmd {
-        RenderCmd::DrawPrimitives {
+        RenderCmd::Draw(Draw {
             primitive_type,
-            vertex_start,
-            vertex_count,
-        } => pipeline
-            .or(any_wide(&[vertex_start, vertex_count]))
-            .or(primitive(primitive_type)),
-        RenderCmd::DrawPrimitivesInstances {
-            primitive_type,
-            vertex_start,
-            vertex_count,
-            instance_count,
-        } => pipeline
-            .or(any_wide(&[vertex_start, vertex_count, instance_count]))
-            .or(primitive(primitive_type)),
-        RenderCmd::DrawPrimitivesBase {
-            primitive_type,
-            vertex_start,
-            vertex_count,
-            instance_count,
-            base_instance,
-        } => pipeline
-            .or(any_wide(&[
-                vertex_start,
-                vertex_count,
-                instance_count,
-                base_instance,
-            ]))
-            .or(primitive(primitive_type)),
-        RenderCmd::DrawIndexedPrimitives {
-            primitive_type,
-            index_count,
-            index_type,
-            index_buffer_offset: offset,
-            ..
-        } => pipeline
-            .or(any_wide(&[index_count]))
-            .or(primitive(primitive_type))
-            .or(named::<IndexType>(index_type))
-            .or(indices(index_type, offset, index_count, lengths.index)),
-        RenderCmd::DrawIndexedPrimitivesInstances {
-            primitive_type,
-            index_count,
-            index_type,
-            index_buffer_offset: offset,
-            instance_count,
-            ..
-        } => pipeline
-            .or(any_wide(&[index_count, instance_count]))
-            .or(primitive(primitive_type))
-            .or(named::<IndexType>(index_type))
-            .or(indices(index_type, offset, index_count, lengths.index)),
-        RenderCmd::DrawIndexedPrimitivesBase {
-            primitive_type,
-            index_count,
-            index_type,
-            instance_count,
-            base_vertex,
-            base_instance,
-            index_buffer_offset: offset,
-            ..
-        } => pipeline
-            .or(any_wide(&[index_count, instance_count, base_instance]))
-            .or(i32::try_from(base_vertex).is_err().then_some(Refusal::Wide))
-            .or(primitive(primitive_type))
-            .or(named::<IndexType>(index_type))
-            .or(indices(index_type, offset, index_count, lengths.index)),
+            vertices,
+            instances,
+        }) => {
+            let (instances, base_vertex, base_instance) = match instances {
+                Instances::One => (1, 0, 0),
+                Instances::Count(count) => (count, 0, 0),
+                Instances::Based {
+                    count,
+                    base_vertex,
+                    base_instance,
+                } => (count, base_vertex, base_instance),
+            };
+            let (first, count, index) = match vertices {
+                Vertices::Run { start, count } => (start, count, None),
+                Vertices::Indexed {
+                    count,
+                    index_type,
+                    offset,
+                    ..
+                } => (0, count, Some((index_type, offset))),
+            };
+            pipeline
+                .or(any_wide(&[first, count, instances, base_instance]))
+                .or(i32::try_from(base_vertex).is_err().then_some(Refusal::Wide))
+                .or(primitive(primitive_type))
+                .or(index.and_then(|(index_type, offset)| {
+                    named::<IndexType>(index_type)
+                        .or(indices(index_type, offset, count, lengths.index))
+                }))
+        }
         RenderCmd::DrawPrimitivesIndirect {
             primitive_type,
             indirect_buffer_offset: offset,

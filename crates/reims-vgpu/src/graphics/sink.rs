@@ -1473,11 +1473,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 texture: Some(&prepared.texture),
                 index: 0,
             },
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE_STRIP,
-                vertex_start: 0,
-                vertex_count: 4,
-            },
+            RenderCmd::primitives(TRIANGLE_STRIP, 0, 4),
         ] {
             fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
         }
@@ -2166,11 +2162,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     index: 1,
                 },
             ];
-            let draw = RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE_STRIP,
-                vertex_start: 0,
-                vertex_count: 4,
-            };
+            let draw = RenderCmd::primitives(TRIANGLE_STRIP, 0, 4);
             for cmd in head.into_iter().chain(strip.binds).chain([draw]) {
                 fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
             }

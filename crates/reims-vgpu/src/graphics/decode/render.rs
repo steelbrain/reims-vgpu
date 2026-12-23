@@ -29,7 +29,9 @@ use std::cell::Cell;
 // The render-op tags and body structs (`Rgfx*`): the whole render group, so a glob.
 use reims_vgpu_graphics::ops::render::*;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder, RenderStage};
+use reims_vgpu_vulkan::core::platform::render::{
+    Draw, Instances, RenderCmd, RenderEncoder, RenderStage, Vertices,
+};
 use reims_vgpu_vulkan::core::platform::types::{
     MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
     VertexAmplificationViewMapping,
@@ -151,6 +153,76 @@ fn resolve_heaps<'a, P: Platform>(
         heaps.push(refused::or_nil(objs.get_heap(e.heap_obj_id))?);
     }
     Ok(())
+}
+
+/// The draw op `tag` of `payload` asks, where it gives its vertices and instances itself; `None`
+/// for any other op. A body too short faults, and so does an index buffer the host does not hold.
+/// Inlined at the render walk's loops, as [`GraphicsDecoder::gathered`] is.
+#[inline(always)]
+pub(super) fn draw<'a, P: Platform>(
+    tag: u16,
+    payload: &[u8],
+    objs: &'a GraphicsDecoder<P>,
+) -> RaiseResult<Option<Draw<'a, P>>> {
+    let run = |start, count| Vertices::Run { start, count };
+    let indexed = |count, index_type, (buffer, offset)| -> RaiseResult<_> {
+        Ok(Vertices::Indexed {
+            count,
+            index_type,
+            buffer: objs.require_buffer(buffer)?,
+            offset,
+        })
+    };
+    let (primitive_type, vertices, instances) = match tag {
+        RGFX_OP_RENDER_DRAW_PRIMITIVES => {
+            let m: RgfxOpDrawPrimitives = body(tag, payload)?;
+            let vertices = run(m.vertex_start, m.vertex_count);
+            (m.primitive_type, vertices, Instances::One)
+        }
+        RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES => {
+            let m: RgfxOpDrawPrimitivesInstances = body(tag, payload)?;
+            let vertices = run(m.vertex_start, m.vertex_count);
+            (m.primitive_type, vertices, Instances::Count(m.instance_count))
+        }
+        RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE => {
+            let m: RgfxOpDrawPrimitivesBase = body(tag, payload)?;
+            let instances = Instances::Based {
+                count: m.instance_count,
+                base_vertex: 0,
+                base_instance: m.base_instance,
+            };
+            (m.primitive_type, run(m.vertex_start, m.vertex_count), instances)
+        }
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
+            let m: RgfxOpDrawIndexedPrimitives = body(tag, payload)?;
+            let buffer = (m.index_buffer_obj_id, m.index_buffer_offset);
+            let vertices = indexed(m.index_count, m.index_type, buffer)?;
+            (m.primitive_type, vertices, Instances::One)
+        }
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES => {
+            let m: RgfxOpDrawIndexedPrimitivesInstances = body(tag, payload)?;
+            let buffer = (m.index_buffer_obj_id, m.index_buffer_offset);
+            let vertices = indexed(m.index_count, m.index_type, buffer)?;
+            (m.primitive_type, vertices, Instances::Count(m.instance_count))
+        }
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE => {
+            let m: RgfxOpDrawIndexedPrimitivesBase = body(tag, payload)?;
+            let buffer = (m.index_buffer_obj_id, m.index_buffer_offset);
+            let instances = Instances::Based {
+                count: m.instance_count,
+                base_vertex: m.base_vertex,
+                base_instance: m.base_instance,
+            };
+            let vertices = indexed(m.index_count, m.index_type, buffer)?;
+            (m.primitive_type, vertices, instances)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Draw {
+        primitive_type,
+        vertices,
+        instances,
+    }))
 }
 
 /// The viewport of a `SET_VIEWPORT`.
@@ -582,46 +654,17 @@ pub(crate) fn decode_op<P: Platform>(
                 rect: scissor_rect(&m),
             });
         }
-        RGFX_OP_RENDER_DRAW_PRIMITIVES => {
-            let m: RgfxOpDrawPrimitives = body(tag, payload)?;
-            send!(RenderCmd::DrawPrimitives {
-                primitive_type: m.primitive_type,
-                vertex_start: m.vertex_start,
-                vertex_count: m.vertex_count,
-            });
-        }
-        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
-            let m: RgfxOpDrawIndexedPrimitives = body(tag, payload)?;
-            // The index buffer must name an object (an indexed draw without one).
-            let index_buffer = objs.require_buffer(m.index_buffer_obj_id)?;
-            send!(RenderCmd::DrawIndexedPrimitives {
-                primitive_type: m.primitive_type,
-                index_count: m.index_count,
-                index_type: m.index_type,
-                index_buffer,
-                index_buffer_offset: m.index_buffer_offset,
-            });
-        }
 
         // ---- Draws ----
-        RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES => {
-            let m: RgfxOpDrawPrimitivesInstances = body(tag, payload)?;
-            send!(RenderCmd::DrawPrimitivesInstances {
-                primitive_type: m.primitive_type,
-                vertex_start: m.vertex_start,
-                vertex_count: m.vertex_count,
-                instance_count: m.instance_count,
-            });
-        }
-        RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE => {
-            let m: RgfxOpDrawPrimitivesBase = body(tag, payload)?;
-            send!(RenderCmd::DrawPrimitivesBase {
-                primitive_type: m.primitive_type,
-                vertex_start: m.vertex_start,
-                vertex_count: m.vertex_count,
-                instance_count: m.instance_count,
-                base_instance: m.base_instance,
-            });
+        RGFX_OP_RENDER_DRAW_PRIMITIVES
+        | RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES
+        | RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE
+        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES
+        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES
+        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE => {
+            if let Some(draw) = draw(tag, payload, objs)? {
+                send!(RenderCmd::Draw(draw));
+            }
         }
         RGFX_OP_RENDER_DRAW_PRIMITIVES_INDIRECT => {
             let m: RgfxOpDrawPrimitivesIndirect = body(tag, payload)?;
@@ -631,32 +674,6 @@ pub(crate) fn decode_op<P: Platform>(
                 primitive_type: m.primitive_type,
                 indirect_buffer,
                 indirect_buffer_offset: m.indirect_buffer_offset,
-            });
-        }
-        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES => {
-            let m: RgfxOpDrawIndexedPrimitivesInstances = body(tag, payload)?;
-            let index_buffer = objs.require_buffer(m.index_buffer_obj_id)?;
-            send!(RenderCmd::DrawIndexedPrimitivesInstances {
-                primitive_type: m.primitive_type,
-                index_count: m.index_count,
-                index_type: m.index_type,
-                index_buffer,
-                index_buffer_offset: m.index_buffer_offset,
-                instance_count: m.instance_count,
-            });
-        }
-        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE => {
-            let m: RgfxOpDrawIndexedPrimitivesBase = body(tag, payload)?;
-            let index_buffer = objs.require_buffer(m.index_buffer_obj_id)?;
-            send!(RenderCmd::DrawIndexedPrimitivesBase {
-                primitive_type: m.primitive_type,
-                index_count: m.index_count,
-                index_type: m.index_type,
-                index_buffer,
-                index_buffer_offset: m.index_buffer_offset,
-                instance_count: m.instance_count,
-                base_vertex: m.base_vertex,
-                base_instance: m.base_instance,
             });
         }
         RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT => {

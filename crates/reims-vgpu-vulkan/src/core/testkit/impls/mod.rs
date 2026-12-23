@@ -1546,11 +1546,7 @@ mod tests {
             .unwrap();
         let buffers = [Some(&buffer)];
         let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
-        let draw = || RenderCmd::DrawPrimitives {
-            primitive_type: 3,
-            vertex_start: 0,
-            vertex_count: 3,
-        };
+        let draw = || RenderCmd::primitives(3, 0, 3);
         let execute = || RenderCmd::ExecuteCommandsInBuffer {
             indirect_command_buffer: &icb,
             execution_range: NsRange::new(0, 1),
@@ -1755,7 +1751,9 @@ mod tests {
         use crate::core::platform::Encoded;
         const RECORDED: Encoded = Encoded::RECORDED;
         const REFUSED: Encoded = Encoded::REFUSED;
-        use crate::core::platform::render::{RenderCmd, RenderEncoder, RenderStage};
+        use crate::core::platform::render::{
+            Draw, Instances, RenderCmd, RenderEncoder, RenderStage, Vertices,
+        };
         use crate::core::platform::types::{MtlScissorRect, MtlViewport, NsRange};
         let p = FakePlatform::new();
         let d = p.device();
@@ -1775,23 +1773,25 @@ mod tests {
             pipeline_state: Some(&state),
         };
         assert_eq!(send(set), RECORDED);
-        let draw = |primitive_type, vertex_count| RenderCmd::DrawPrimitives {
-            primitive_type,
-            vertex_start: 0,
-            vertex_count,
-        };
+        let draw = |primitive_type, count| RenderCmd::primitives(primitive_type, 0, count);
         assert_eq!(send(draw(4, 3)), RECORDED);
         assert_eq!(send(draw(5, 3)), REFUSED, "no primitive type 5");
         assert_eq!(send(draw(3, 1 << 32)), REFUSED, "a count past 32 bits");
-        let indexed = |index_type, base_vertex| RenderCmd::DrawIndexedPrimitivesBase {
-            primitive_type: 3,
-            index_count: 3,
-            index_type,
-            index_buffer: &buffer,
-            index_buffer_offset: 0,
-            instance_count: 1,
-            base_vertex,
-            base_instance: 0,
+        let indexed = |index_type, base_vertex| {
+            RenderCmd::Draw(Draw {
+                primitive_type: 3,
+                vertices: Vertices::Indexed {
+                    count: 3,
+                    index_type,
+                    buffer: &buffer,
+                    offset: 0,
+                },
+                instances: Instances::Based {
+                    count: 1,
+                    base_vertex,
+                    base_instance: 0,
+                },
+            })
         };
         assert_eq!(send(indexed(1, -1)), RECORDED);
         assert_eq!(send(indexed(2, 0)), REFUSED, "no index type 2");
@@ -1967,7 +1967,9 @@ mod tests {
     #[test]
     fn a_render_command_off_its_buffers_or_its_pass_is_refused() {
         use crate::core::platform::Encoded;
-        use crate::core::platform::render::{RenderCmd, RenderEncoder};
+        use crate::core::platform::render::{
+            Draw, Instances, RenderCmd, RenderEncoder, Vertices,
+        };
         use crate::core::platform::types::NsRange;
         use crate::core::platform::values::{AttachmentDesc, ResolveDesc};
         const RECORDED: Encoded = Encoded::RECORDED;
@@ -2032,14 +2034,18 @@ mod tests {
             "its 20 bytes the buffer's last"
         );
         assert_eq!(send(indexed_indirect(48)), REFUSED, "16 bytes left");
-        let indexed =
-            |index_type, index_count, index_buffer_offset| RenderCmd::DrawIndexedPrimitives {
+        let indexed = |index_type, count, offset| {
+            RenderCmd::Draw(Draw {
                 primitive_type: 3,
-                index_count,
-                index_type,
-                index_buffer: &buffer,
-                index_buffer_offset,
-            };
+                vertices: Vertices::Indexed {
+                    count,
+                    index_type,
+                    buffer: &buffer,
+                    offset,
+                },
+                instances: Instances::One,
+            })
+        };
         assert_eq!(
             send(indexed(0, 32, 0)),
             RECORDED,

@@ -8635,11 +8635,7 @@ mod tests {
                     offsets: &[0],
                     range: NsRange::new(0, 1),
                 },
-                RenderCmd::DrawPrimitives {
-                    primitive_type: 3,
-                    vertex_start: 0,
-                    vertex_count: 3,
-                },
+                RenderCmd::primitives(3, 0, 3),
             ],
         );
     }

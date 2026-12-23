@@ -158,7 +158,8 @@ use metal2vulkan_runtime as rt;
 use crate::core::num::{ToUsize as _, bit32};
 use crate::core::platform::command::{PassMoved, PassWhole};
 use crate::core::platform::render::{
-    Instances, RenderCmd, RenderEncoder, RenderStage, RunCmd, VertexDraw, Vertices, encode_each,
+    Draw, Instances, RenderCmd, RenderEncoder, RenderStage, RunCmd, VertexDraw, Vertices,
+    encode_each,
 };
 use crate::core::platform::types::{MtlScissorRect, MtlViewport};
 use crate::core::platform::{Encoded, Handle};
@@ -507,116 +508,9 @@ impl RtRenderEncoder {
             // One pass holds a parallel pass's sub-encoders, so their barriers come after its
             // first.
             RenderCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
-            RenderCmd::DrawPrimitives {
-                primitive_type,
-                vertex_start,
-                vertex_count,
-            } => {
+            RenderCmd::Draw(drawn) => {
                 set(pipeline)?;
-                let vertices = Vertices::Run {
-                    start: vertex_start,
-                    count: vertex_count,
-                };
-                draw(e, primitive_type, vertices, Instances::One)?;
-            }
-            RenderCmd::DrawPrimitivesInstances {
-                primitive_type,
-                vertex_start,
-                vertex_count,
-                instance_count,
-            } => {
-                set(pipeline)?;
-                let vertices = Vertices::Run {
-                    start: vertex_start,
-                    count: vertex_count,
-                };
-                draw(
-                    e,
-                    primitive_type,
-                    vertices,
-                    Instances::Count(instance_count),
-                )?;
-            }
-            RenderCmd::DrawPrimitivesBase {
-                primitive_type,
-                vertex_start,
-                vertex_count,
-                instance_count,
-                base_instance,
-            } => {
-                set(pipeline)?;
-                let vertices = Vertices::Run {
-                    start: vertex_start,
-                    count: vertex_count,
-                };
-                let instances = Instances::Based {
-                    count: instance_count,
-                    base_vertex: 0,
-                    base_instance,
-                };
-                draw(e, primitive_type, vertices, instances)?;
-            }
-            RenderCmd::DrawIndexedPrimitives {
-                primitive_type,
-                index_count,
-                index_type,
-                index_buffer,
-                index_buffer_offset,
-            } => {
-                set(pipeline)?;
-                let vertices = Vertices::Indexed {
-                    count: index_count,
-                    index_type,
-                    buffer: index_buffer,
-                    offset: index_buffer_offset,
-                };
-                draw(e, primitive_type, vertices, Instances::One)?;
-            }
-            RenderCmd::DrawIndexedPrimitivesInstances {
-                primitive_type,
-                index_count,
-                index_type,
-                index_buffer,
-                index_buffer_offset,
-                instance_count,
-            } => {
-                set(pipeline)?;
-                let vertices = Vertices::Indexed {
-                    count: index_count,
-                    index_type,
-                    buffer: index_buffer,
-                    offset: index_buffer_offset,
-                };
-                draw(
-                    e,
-                    primitive_type,
-                    vertices,
-                    Instances::Count(instance_count),
-                )?;
-            }
-            RenderCmd::DrawIndexedPrimitivesBase {
-                primitive_type,
-                index_count,
-                index_type,
-                index_buffer,
-                index_buffer_offset,
-                instance_count,
-                base_vertex,
-                base_instance,
-            } => {
-                set(pipeline)?;
-                let vertices = Vertices::Indexed {
-                    count: index_count,
-                    index_type,
-                    buffer: index_buffer,
-                    offset: index_buffer_offset,
-                };
-                let instances = Instances::Based {
-                    count: instance_count,
-                    base_vertex,
-                    base_instance,
-                };
-                draw(e, primitive_type, vertices, instances)?;
+                draw(e, drawn)?;
             }
             RenderCmd::DrawPatches {
                 number_of_patch_control_points,
@@ -1093,13 +987,8 @@ fn named<T: TryFrom<u32>>(raw: u64, what: &'static str) -> Result<T, Stop> {
 /// The primitive type of the draw `cmd`; `None` for a command other than a draw of one.
 fn drawn_primitive(cmd: &RenderCmd<'_, RtPlatform>) -> Option<u64> {
     match *cmd {
-        RenderCmd::DrawPrimitives { primitive_type, .. }
-        | RenderCmd::DrawPrimitivesInstances { primitive_type, .. }
-        | RenderCmd::DrawPrimitivesBase { primitive_type, .. }
+        RenderCmd::Draw(Draw { primitive_type, .. })
         | RenderCmd::DrawPrimitivesIndirect { primitive_type, .. }
-        | RenderCmd::DrawIndexedPrimitives { primitive_type, .. }
-        | RenderCmd::DrawIndexedPrimitivesInstances { primitive_type, .. }
-        | RenderCmd::DrawIndexedPrimitivesBase { primitive_type, .. }
         | RenderCmd::DrawIndexedPrimitivesIndirect { primitive_type, .. } => Some(primitive_type),
         _ => None,
     }
@@ -1390,19 +1279,8 @@ fn note_copies(buffers: &mut CopiedBuffers, used: &Used, cmd: &RenderCmd<'_, RtP
         | RenderCmd::SetTessellationFactorBuffer { buffer, .. } => {
             buffer.iter().for_each(|b| used.buffer_read(b));
         }
-        RenderCmd::DrawIndexedPrimitives {
-            index_buffer: buffer,
-            ..
-        }
-        | RenderCmd::DrawIndexedPrimitivesInstances {
-            index_buffer: buffer,
-            ..
-        }
-        | RenderCmd::DrawIndexedPrimitivesBase {
-            index_buffer: buffer,
-            ..
-        }
-        | RenderCmd::DrawPrimitivesIndirect {
+        RenderCmd::Draw(draw) => index_read(draw.vertices, used),
+        RenderCmd::DrawPrimitivesIndirect {
             indirect_buffer: buffer,
             ..
         }
@@ -1547,19 +1425,20 @@ impl RtObj<RtRenderEncoder> {
                             index_read(vertices, used);
                         }
                         set(pipeline)?;
-                        draw(encoder, primitive_type, vertices, Instances::One)
+                        let drawn = Draw {
+                            primitive_type,
+                            vertices,
+                            instances: Instances::One,
+                        };
+                        draw(encoder, drawn)
                     })
                 }
-                RunCmd::Draw {
-                    primitive_type,
-                    vertices,
-                    instances,
-                } => {
+                RunCmd::Draw(drawn) => {
                     if has_copies {
                         copied_buffers.draw(used);
-                        index_read(vertices, used);
+                        index_read(drawn.vertices, used);
                     }
-                    set(pipeline).and_then(|()| draw(encoder, primitive_type, vertices, instances))
+                    set(pipeline).and_then(|()| draw(encoder, drawn))
                 }
                 RunCmd::Pipeline(state) => {
                     RtRenderEncoder::set_pipeline(encoder, pipeline, copied_buffers, kept, state)
@@ -1653,17 +1532,20 @@ fn index_read(vertices: Vertices<'_, RtPlatform>, used: &Used) {
     }
 }
 
-/// The draw of `vertices` and `instances` into rt's open `encoder`: rt's longest draw form, with
+/// The draw `drawn` into rt's open `encoder`: rt's longest draw form, with
 /// one instance and bases of 0 where they name none. What stops it is a count, a start or a base
 /// past rt's 32 bits, or a primitive or index type Metal has none of; whether a pipeline state is
 /// set is the caller's to check ([`set`]).
 #[inline]
 fn draw(
     encoder: &mut rt::RenderCommandEncoder,
-    primitive_type: u64,
-    vertices: Vertices<'_, RtPlatform>,
-    instances: Instances,
+    drawn: Draw<'_, RtPlatform>,
 ) -> Result<(), Stop> {
+    let Draw {
+        primitive_type,
+        vertices,
+        instances,
+    } = drawn;
     let (instances, base_vertex, base_instance) = match instances {
         Instances::One => (1, 0, 0),
         Instances::Count(count) => (small(count)?, 0, 0),
@@ -1855,11 +1737,7 @@ mod tests {
     /// state is set.
     #[test]
     fn a_refused_draw_s_detail_names_its_primitive_and_rasterization_fields() {
-        let draw = drawn_primitive(&RenderCmd::<RtPlatform>::DrawPrimitives {
-            primitive_type: 0,
-            vertex_start: 0,
-            vertex_count: 3,
-        });
+        let draw = drawn_primitive(&RenderCmd::<RtPlatform>::primitives(0, 0, 3));
         assert_eq!(draw, Some(0));
         let what = DrawDetail {
             primitive: draw,
@@ -2957,18 +2835,18 @@ mod tests {
                 offset: 0,
                 index: 0,
             },
-            RunCmd::Draw {
+            RunCmd::Draw(Draw {
                 primitive_type: TRIANGLE,
                 vertices: indexed,
                 instances: Instances::Count(2),
-            },
+            }),
             rect(2),
-            RunCmd::Draw {
+            RunCmd::Draw(Draw {
                 primitive_type: TRIANGLE,
                 vertices: Vertices::Run { start: 0, count: 3 },
                 instances: Instances::One,
-            },
-            RunCmd::Draw {
+            }),
+            RunCmd::Draw(Draw {
                 primitive_type: TRIANGLE,
                 vertices: indexed,
                 instances: Instances::Based {
@@ -2976,7 +2854,7 @@ mod tests {
                     base_vertex: 3,
                     base_instance: 0,
                 },
-            },
+            }),
         ];
         // What `run` leaves, taken at once or a command at a time.
         let whole = |run: &[RunCmd<'_, RtPlatform>], at_once| {
@@ -3044,11 +2922,11 @@ mod tests {
                 primitive_type: u64::MAX,
                 vertices: three,
             }),
-            RunCmd::Draw {
+            RunCmd::Draw(Draw {
                 primitive_type: u64::MAX,
                 vertices: three,
                 instances: Instances::One,
-            },
+            }),
         ];
         // `run` alone; with each of `bad` in its middle, after its state is set; and with one of
         // them after each of its commands.
@@ -3254,11 +3132,7 @@ mod tests {
             .expect("no raise")
             .ok_or("render target")?;
         let pass = pass(&target, 2);
-        let draw = || RenderCmd::DrawPrimitives {
-            primitive_type: TRIANGLE,
-            vertex_start: 0,
-            vertex_count: 3,
-        };
+        let draw = || RenderCmd::primitives(TRIANGLE, 0, 3);
         let cb = queue
             .command_buffer(on)
             .expect("no raise")
@@ -3369,11 +3243,7 @@ mod tests {
                         offset: 0,
                         index: 0,
                     },
-                    RenderCmd::DrawPrimitives {
-                        primitive_type: TRIANGLE,
-                        vertex_start: 0,
-                        vertex_count: 3,
-                    },
+                    RenderCmd::primitives(TRIANGLE, 0, 3),
                 ];
                 for cmd in draw {
                     assert_eq!(encoder.encode(on, cmd), Ok(Encoded::RECORDED));
@@ -3440,11 +3310,7 @@ mod tests {
                     pipeline_state: Some(state),
                 }];
             cmds.extend::<Vec<_>>(binds);
-            cmds.push(RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            });
+            cmds.push(RenderCmd::primitives(TRIANGLE, 0, 3));
             let done = CommandBufferStatus::COMPLETED;
             assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
             let mut texels = [0u8; 64];
@@ -3533,11 +3399,7 @@ mod tests {
                 offset: 0,
                 index: 0,
             },
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
+            RenderCmd::primitives(TRIANGLE, 0, 3),
         ];
         assert_eq!(run(&made(), &pass(&target, 1), draw), done);
         assert_eq!(texels(), every(green));
@@ -3569,11 +3431,7 @@ mod tests {
                 offset: 0,
                 index: 0,
             },
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
+            RenderCmd::primitives(TRIANGLE, 0, 3),
         ];
         assert_eq!(run(&made(), &kept, draw), done);
         assert_eq!(counted(Unbuilt::RenderPass.code()), passes);
@@ -3590,11 +3448,7 @@ mod tests {
                 unsafe { std::slice::from_raw_parts(results.contents().as_ptr::<u8>(), 16) };
             u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"))
         };
-        let triangle_draw = || RenderCmd::DrawPrimitives {
-            primitive_type: TRIANGLE,
-            vertex_start: 0,
-            vertex_count: 3,
-        };
+        let triangle_draw = || RenderCmd::primitives(TRIANGLE, 0, 3);
         let draws = || {
             vec![
                 RenderCmd::SetRenderPipelineState {
@@ -3678,11 +3532,7 @@ mod tests {
         let encoder = commands.render_encoder(on, &pass(&target, 2));
         let encoder = encoder.expect("never a raise").expect("a render encoder");
         let cmds = [
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
+            RenderCmd::primitives(TRIANGLE, 0, 3),
             RenderCmd::SetRenderPipelineState {
                 pipeline_state: Some(&state),
             },
@@ -3691,17 +3541,12 @@ mod tests {
                 offset: 0,
                 index: 0,
             },
-            RenderCmd::DrawPrimitives {
-                primitive_type: 9,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
-            RenderCmd::DrawPrimitivesInstances {
+            RenderCmd::primitives(9, 0, 3),
+            RenderCmd::Draw(Draw {
                 primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-                instance_count: 1 << 32,
-            },
+                vertices: Vertices::Run { start: 0, count: 3 },
+                instances: Instances::Count(1 << 32),
+            }),
             RenderCmd::SetCullMode { cull_mode: 7 },
             RenderCmd::SetBuffers {
                 stage: RenderStage::Vertex,
@@ -3734,11 +3579,7 @@ mod tests {
             RenderCmd::SetRenderPipelineState {
                 pipeline_state: None,
             },
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
+            RenderCmd::primitives(TRIANGLE, 0, 3),
             RenderCmd::EndEncoding,
             RenderCmd::SetBlendColorRed {
                 red: 0.0,
@@ -3828,11 +3669,7 @@ mod tests {
             cmds.extend(bound(
                 &state,
                 &vertices,
-                RenderCmd::DrawPrimitives {
-                    primitive_type: TRIANGLE,
-                    vertex_start: 0,
-                    vertex_count: 3,
-                },
+                RenderCmd::primitives(TRIANGLE, 0, 3),
             ));
             // Cleared to red, then drawn green.
             assert_eq!(run(&made(), &pass(&target, 2), cmds), done, "{usage}");
@@ -3866,11 +3703,7 @@ mod tests {
         cmds.extend(bound(
             &state,
             &vertices,
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
+            RenderCmd::primitives(TRIANGLE, 0, 3),
         ));
         assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
         assert_eq!(counted(metal), before);
@@ -4492,11 +4325,7 @@ mod tests {
                 offset: 0,
                 index: 0,
             },
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
+            RenderCmd::primitives(TRIANGLE, 0, 3),
         ];
         assert_eq!(
             run(&made(), &layered(0, opaque(1.0, 0.0, 0.0), 2), draw),
@@ -4780,11 +4609,7 @@ mod tests {
         // Three draws under the states, bound, and three dispatches of the kernel, none refused.
         let vertices = triangle(&device);
         let (before, refused) = (note_counts(), refusals());
-        let draw = || RenderCmd::DrawPrimitives {
-            primitive_type: TRIANGLE,
-            vertex_start: 0,
-            vertex_count: 3,
-        };
+        let draw = || RenderCmd::primitives(TRIANGLE, 0, 3);
         let samplers = [Some(&sampler)];
         let cmds = vec![
             RenderCmd::SetRenderPipelineState {
@@ -4898,11 +4723,7 @@ mod tests {
                 offset: 0,
                 index: 0,
             },
-            RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
+            RenderCmd::primitives(TRIANGLE, 0, 3),
         ]
     }
 
@@ -5167,11 +4988,7 @@ mod tests {
                 resources: &declared,
                 usage: WRITE,
             });
-            cmds.push(RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE,
-                vertex_start: 0,
-                vertex_count: 3,
-            });
+            cmds.push(RenderCmd::primitives(TRIANGLE, 0, 3));
             assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
             assert_eq!(
                 counted(gap),
@@ -7023,11 +6840,7 @@ mod tests {
             threads_per_object_threadgroup: row(1),
             threads_per_mesh_threadgroup: row(4),
         };
-        let primitives = RenderCmd::DrawPrimitives {
-            primitive_type: TRIANGLE,
-            vertex_start: 0,
-            vertex_count: 3,
-        };
+        let primitives = RenderCmd::primitives(TRIANGLE, 0, 3);
         let (metal, ours) = (RtRefusal::Refused.code(), RtRefusal::Ours.code());
         let (limit, gap) = (RtRefusal::Limit.code(), RtRefusal::Gap.code());
         assert_eq!(drawn(None, groups(4), metal), (red, 1));

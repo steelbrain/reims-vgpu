@@ -66,7 +66,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::render::{
-    Instances, RenderCmd, RenderEncoder as _, RunCmd, VertexDraw, Vertices,
+    Draw, Instances, RenderCmd, RenderEncoder as _, RunCmd, VertexDraw, Vertices,
 };
 use reims_vgpu_vulkan::core::platform::resource::Library as _;
 use reims_vgpu_vulkan::core::platform::values::{
@@ -1073,14 +1073,14 @@ impl<P: ApiPlatform> Bench<P> {
                 },
                 draw @ (Bound::Draw(..) | Bound::DrawIndexed(..)) => {
                     let (primitive_type, vertices, instances) = vertices(draw).unwrap();
-                    RunCmd::Draw {
+                    RunCmd::Draw(Draw {
                         primitive_type,
                         vertices,
                         instances: match instances {
                             1 => Instances::One,
                             n => Instances::Count(n),
                         },
-                    }
+                    })
                 }
             });
             at += 1;

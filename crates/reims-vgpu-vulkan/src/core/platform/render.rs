@@ -52,7 +52,8 @@ macro_rules! by_stage {
 ///
 /// One variant per selector, whose fields are the selector's arguments in order, but for a run of
 /// binds or a buffer's offset, one variant for the five stages' selectors, whose first field is
-/// the stage; [`RenderEncoder::encode`] sends one.
+/// the stage, and a draw that gives its vertices and instances itself, one variant for its six
+/// forms; [`RenderEncoder::encode`] sends one.
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the selector's arguments
 pub enum RenderCmd<'a, P: Platform> {
@@ -82,6 +83,10 @@ pub enum RenderCmd<'a, P: Platform> {
         region: MtlRegion,
         render_target_array_index: u32,
     },
+    /// A draw whose vertices and instances it gives itself: `drawPrimitives:vertexStart:vertexCount:`
+    /// or `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:`, alone, with
+    /// `instanceCount:`, or with `instanceCount:` and the bases ([`Draw::selector`]).
+    Draw(Draw<'a, P>),
     /// `drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:`
     /// nil: `control_point_index_buffer`, `indirect_buffer` — never nil: the decoder raises on a
     /// nil indirect or control-point index buffer first.
@@ -108,40 +113,6 @@ pub enum RenderCmd<'a, P: Platform> {
         control_point_index_buffer: &'a P::Buffer,
         control_point_index_buffer_offset: u64,
         instance_count: u64,
-        base_instance: u64,
-    },
-    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:`
-    /// nil: `index_buffer` — never nil: the decoder raises first ("indexed draw without an index
-    /// buffer").
-    DrawIndexedPrimitives {
-        primitive_type: u64,
-        index_count: u64,
-        index_type: u64,
-        index_buffer: &'a P::Buffer,
-        index_buffer_offset: u64,
-    },
-    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:`
-    /// nil: `index_buffer` — never nil: the decoder raises first ("indexed draw without an index
-    /// buffer").
-    DrawIndexedPrimitivesInstances {
-        primitive_type: u64,
-        index_count: u64,
-        index_type: u64,
-        index_buffer: &'a P::Buffer,
-        index_buffer_offset: u64,
-        instance_count: u64,
-    },
-    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:`
-    /// nil: `index_buffer` — never nil: the decoder raises first ("indexed draw without an index
-    /// buffer").
-    DrawIndexedPrimitivesBase {
-        primitive_type: u64,
-        index_count: u64,
-        index_type: u64,
-        index_buffer: &'a P::Buffer,
-        index_buffer_offset: u64,
-        instance_count: u64,
-        base_vertex: i64,
         base_instance: u64,
     },
     /// `drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:`
@@ -206,27 +177,6 @@ pub enum RenderCmd<'a, P: Platform> {
         primitive_type: u64,
         indirect_buffer: &'a P::Buffer,
         indirect_buffer_offset: u64,
-    },
-    /// `drawPrimitives:vertexStart:vertexCount:`
-    DrawPrimitives {
-        primitive_type: u64,
-        vertex_start: u64,
-        vertex_count: u64,
-    },
-    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:`
-    DrawPrimitivesInstances {
-        primitive_type: u64,
-        vertex_start: u64,
-        vertex_count: u64,
-        instance_count: u64,
-    },
-    /// `drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:`
-    DrawPrimitivesBase {
-        primitive_type: u64,
-        vertex_start: u64,
-        vertex_count: u64,
-        instance_count: u64,
-        base_instance: u64,
     },
     /// `endEncoding`
     /// aborts: a memoryless attachment stored with a resolve (AGX framebuffer at the end of the
@@ -484,6 +434,15 @@ impl<P: Platform> Clone for RenderCmd<'_, P> {
 impl<P: Platform> Copy for RenderCmd<'_, P> {}
 
 impl<P: Platform> RenderCmd<'_, P> {
+    /// The plain draw of `count` vertices from `start`, `drawPrimitives:vertexStart:vertexCount:`.
+    pub fn primitives(primitive_type: u64, start: u64, count: u64) -> Self {
+        RenderCmd::Draw(Draw {
+            primitive_type,
+            vertices: Vertices::Run { start, count },
+            instances: Instances::One,
+        })
+    }
+
     /// The selector this sends.
     pub fn selector(&self) -> &'static str {
         match self {
@@ -493,20 +452,12 @@ impl<P: Platform> RenderCmd<'_, P> {
             Self::DispatchThreadsPerTileInRegionIndex { .. } => {
                 "dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:"
             }
+            Self::Draw(draw) => draw.selector(),
             Self::DrawIndexedPatchesIndirect { .. } => {
                 "drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:"
             }
             Self::DrawIndexedPatches { .. } => {
                 "drawIndexedPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:instanceCount:baseInstance:"
-            }
-            Self::DrawIndexedPrimitives { .. } => {
-                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:"
-            }
-            Self::DrawIndexedPrimitivesInstances { .. } => {
-                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:"
-            }
-            Self::DrawIndexedPrimitivesBase { .. } => {
-                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:"
             }
             Self::DrawIndexedPrimitivesIndirect { .. } => {
                 "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:"
@@ -528,13 +479,6 @@ impl<P: Platform> RenderCmd<'_, P> {
             }
             Self::DrawPrimitivesIndirect { .. } => {
                 "drawPrimitives:indirectBuffer:indirectBufferOffset:"
-            }
-            Self::DrawPrimitives { .. } => "drawPrimitives:vertexStart:vertexCount:",
-            Self::DrawPrimitivesInstances { .. } => {
-                "drawPrimitives:vertexStart:vertexCount:instanceCount:"
-            }
-            Self::DrawPrimitivesBase { .. } => {
-                "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:"
             }
             Self::EndEncoding => "endEncoding",
             Self::ExecuteCommandsIndirect { .. } => {
@@ -627,13 +571,8 @@ impl<P: Platform> RenderCmd<'_, P> {
 pub enum RunCmd<'a, P: Platform> {
     /// Two commands: [`RenderCmd::SetVertexBuffer`], then the draw.
     VertexDraw(VertexDraw<'a, P>),
-    /// A draw alone: [`RenderCmd::DrawPrimitives`] or [`RenderCmd::DrawIndexedPrimitives`], or
-    /// their forms of `instances`.
-    Draw {
-        primitive_type: u64,
-        vertices: Vertices<'a, P>,
-        instances: Instances,
-    },
+    /// A draw alone: [`RenderCmd::Draw`].
+    Draw(Draw<'a, P>),
     /// [`RenderCmd::SetRenderPipelineState`].
     Pipeline(&'a P::RenderPipeline),
     /// [`RenderCmd::SetVertexBuffer`].
@@ -669,7 +608,7 @@ pub enum RunCmd<'a, P: Platform> {
     ScissorRect(MtlScissorRect),
 }
 
-/// How a draw of [`RunCmd::Draw`] says its instances, by the form of the draw that does.
+/// How a [`Draw`] says its instances, by the form of the draw that does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(missing_docs)] // the fields are the draw's arguments
 pub enum Instances {
@@ -698,11 +637,7 @@ impl<P: Platform> RunCmd<'_, P> {
     pub fn command(&self) -> RenderCmd<'_, P> {
         match *self {
             RunCmd::VertexDraw(ref draw) => draw.primitives(),
-            RunCmd::Draw {
-                primitive_type,
-                vertices,
-                instances,
-            } => drawing(primitive_type, vertices, instances),
+            RunCmd::Draw(draw) => RenderCmd::Draw(draw),
             RunCmd::Pipeline(state) => RenderCmd::SetRenderPipelineState {
                 pipeline_state: Some(state),
             },
@@ -759,93 +694,44 @@ impl<P: Platform> RunCmd<'_, P> {
     }
 }
 
-/// The draw of `vertices` and `instances`, by the form that names no more than they do.
-fn drawing<P: Platform>(
-    primitive_type: u64,
-    vertices: Vertices<'_, P>,
-    instances: Instances,
-) -> RenderCmd<'_, P> {
-    match (vertices, instances) {
-        (Vertices::Run { start, count }, Instances::One) => RenderCmd::DrawPrimitives {
-            primitive_type,
-            vertex_start: start,
-            vertex_count: count,
-        },
-        (Vertices::Run { start, count }, Instances::Count(instance_count)) => {
-            RenderCmd::DrawPrimitivesInstances {
-                primitive_type,
-                vertex_start: start,
-                vertex_count: count,
-                instance_count,
+/// A draw of [`RenderCmd::Draw`]: the arguments of the selector its vertices and instances name.
+#[derive(Debug)]
+#[allow(missing_docs)] // the fields are the draw's arguments
+pub struct Draw<'a, P: Platform> {
+    pub primitive_type: u64,
+    pub vertices: Vertices<'a, P>,
+    pub instances: Instances,
+}
+
+impl<P: Platform> Clone for Draw<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Platform> Copy for Draw<'_, P> {}
+
+impl<P: Platform> Draw<'_, P> {
+    /// The selector this sends: the form that names no more than its vertices and instances do.
+    pub fn selector(&self) -> &'static str {
+        match (self.vertices, self.instances) {
+            (Vertices::Run { .. }, Instances::One) => "drawPrimitives:vertexStart:vertexCount:",
+            (Vertices::Run { .. }, Instances::Count(_)) => {
+                "drawPrimitives:vertexStart:vertexCount:instanceCount:"
+            }
+            (Vertices::Run { .. }, Instances::Based { .. }) => {
+                "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:"
+            }
+            (Vertices::Indexed { .. }, Instances::One) => {
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:"
+            }
+            (Vertices::Indexed { .. }, Instances::Count(_)) => {
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:"
+            }
+            (Vertices::Indexed { .. }, Instances::Based { .. }) => {
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:"
             }
         }
-        (
-            Vertices::Run { start, count },
-            Instances::Based {
-                count: instance_count,
-                base_instance,
-                ..
-            },
-        ) => RenderCmd::DrawPrimitivesBase {
-            primitive_type,
-            vertex_start: start,
-            vertex_count: count,
-            instance_count,
-            base_instance,
-        },
-        (
-            Vertices::Indexed {
-                count,
-                index_type,
-                buffer,
-                offset,
-            },
-            Instances::One,
-        ) => RenderCmd::DrawIndexedPrimitives {
-            primitive_type,
-            index_count: count,
-            index_type,
-            index_buffer: buffer,
-            index_buffer_offset: offset,
-        },
-        (
-            Vertices::Indexed {
-                count,
-                index_type,
-                buffer,
-                offset,
-            },
-            Instances::Count(instance_count),
-        ) => RenderCmd::DrawIndexedPrimitivesInstances {
-            primitive_type,
-            index_count: count,
-            index_type,
-            index_buffer: buffer,
-            index_buffer_offset: offset,
-            instance_count,
-        },
-        (
-            Vertices::Indexed {
-                count,
-                index_type,
-                buffer,
-                offset,
-            },
-            Instances::Based {
-                count: instance_count,
-                base_vertex,
-                base_instance,
-            },
-        ) => RenderCmd::DrawIndexedPrimitivesBase {
-            primitive_type,
-            index_count: count,
-            index_type,
-            index_buffer: buffer,
-            index_buffer_offset: offset,
-            instance_count,
-            base_vertex,
-            base_instance,
-        },
     }
 }
 
@@ -861,13 +747,14 @@ pub struct VertexDraw<'a, P: Platform> {
     pub vertices: Vertices<'a, P>,
 }
 
-/// The vertices a draw of a run ([`RunCmd`]) draws, by the draw that names them.
+/// The vertices a [`Draw`] draws, by the form of the draw that names them.
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the draw's arguments
 pub enum Vertices<'a, P: Platform> {
-    /// [`RenderCmd::DrawPrimitives`]'s: `count` vertices from `start`.
+    /// `drawPrimitives:`'s: `count` vertices from `start`.
     Run { start: u64, count: u64 },
-    /// [`RenderCmd::DrawIndexedPrimitives`]'s: those `count` indices of `buffer` at `offset` name.
+    /// `drawIndexedPrimitives:`'s: those `count` indices of `buffer` at `offset` name. The decoder
+    /// raises for an indexed draw without an index buffer.
     Indexed {
         count: u64,
         index_type: u64,
@@ -905,7 +792,11 @@ impl<'a, P: Platform> VertexDraw<'a, P> {
     /// Its `drawPrimitives:vertexStart:vertexCount:`, or its
     /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:`.
     pub fn primitives(&self) -> RenderCmd<'a, P> {
-        drawing(self.primitive_type, self.vertices, Instances::One)
+        RenderCmd::Draw(Draw {
+            primitive_type: self.primitive_type,
+            vertices: self.vertices,
+            instances: Instances::One,
+        })
     }
 }
 

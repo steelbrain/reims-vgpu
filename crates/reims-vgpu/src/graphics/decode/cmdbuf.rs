@@ -131,19 +131,15 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_UPDATE_FENCE, RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
 };
 use reims_vgpu_graphics::ops::render::{
-    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
-    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
-    RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE, RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES,
+    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
     RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
     RGFX_OP_RENDER_SET_FRAGMENT_BUFFER, RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET,
     RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_SCISSOR_RECT,
     RGFX_OP_RENDER_SET_VERTEX_BUFFER, RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
     RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_USE_RESOURCES,
-    RGFX_OP_RENDER_USE_RESOURCES_STAGES, RGFX_OP_RENDER_WAIT_FOR_FENCE,
-    RgfxOpDrawIndexedPrimitives, RgfxOpDrawIndexedPrimitivesBase,
-    RgfxOpDrawIndexedPrimitivesInstances, RgfxOpDrawPrimitives, RgfxOpDrawPrimitivesBase,
-    RgfxOpDrawPrimitivesInstances, RgfxOpSetFragmentBuffer, RgfxOpSetFragmentBufferOffset,
+    RGFX_OP_RENDER_USE_RESOURCES_STAGES, RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpDrawIndexedPrimitives,
+    RgfxOpDrawPrimitives, RgfxOpSetFragmentBuffer, RgfxOpSetFragmentBufferOffset,
     RgfxOpSetFragmentSamplerStates, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
     RgfxOpSetScissorRect, RgfxOpSetVertexBuffer, RgfxOpSetVertexBufferOffset, RgfxOpSetViewport,
     RgfxSamplerBinding,
@@ -182,7 +178,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::render::{
-    Instances, RenderCmd, RenderEncoder, RunCmd, VertexDraw, Vertices,
+    RenderCmd, RenderEncoder, RunCmd, VertexDraw, Vertices,
 };
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlSamplePosition};
@@ -4591,87 +4587,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let m = read::<RgfxOpSetScissorRect>(body)?;
                 RunCmd::ScissorRect(render::scissor_rect(&m))
             }
-            RGFX_OP_RENDER_DRAW_PRIMITIVES => {
-                let m = read::<RgfxOpDrawPrimitives>(body)?;
-                RunCmd::Draw {
-                    primitive_type: m.primitive_type,
-                    vertices: Vertices::Run {
-                        start: m.vertex_start,
-                        count: m.vertex_count,
-                    },
-                    instances: Instances::One,
-                }
-            }
-            RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES => {
-                let m = read::<RgfxOpDrawPrimitivesInstances>(body)?;
-                RunCmd::Draw {
-                    primitive_type: m.primitive_type,
-                    vertices: Vertices::Run {
-                        start: m.vertex_start,
-                        count: m.vertex_count,
-                    },
-                    instances: Instances::Count(m.instance_count),
-                }
-            }
-            RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE => {
-                let m = read::<RgfxOpDrawPrimitivesBase>(body)?;
-                RunCmd::Draw {
-                    primitive_type: m.primitive_type,
-                    vertices: Vertices::Run {
-                        start: m.vertex_start,
-                        count: m.vertex_count,
-                    },
-                    instances: Instances::Based {
-                        count: m.instance_count,
-                        base_vertex: 0,
-                        base_instance: m.base_instance,
-                    },
-                }
-            }
-            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
-                let m = read::<RgfxOpDrawIndexedPrimitives>(body)?;
-                RunCmd::Draw {
-                    primitive_type: m.primitive_type,
-                    vertices: Vertices::Indexed {
-                        count: m.index_count,
-                        index_type: m.index_type,
-                        buffer: self.require_buffer(m.index_buffer_obj_id).ok()?,
-                        offset: m.index_buffer_offset,
-                    },
-                    instances: Instances::One,
-                }
-            }
-            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES => {
-                let m = read::<RgfxOpDrawIndexedPrimitivesInstances>(body)?;
-                RunCmd::Draw {
-                    primitive_type: m.primitive_type,
-                    vertices: Vertices::Indexed {
-                        count: m.index_count,
-                        index_type: m.index_type,
-                        buffer: self.require_buffer(m.index_buffer_obj_id).ok()?,
-                        offset: m.index_buffer_offset,
-                    },
-                    instances: Instances::Count(m.instance_count),
-                }
-            }
-            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE => {
-                let m = read::<RgfxOpDrawIndexedPrimitivesBase>(body)?;
-                RunCmd::Draw {
-                    primitive_type: m.primitive_type,
-                    vertices: Vertices::Indexed {
-                        count: m.index_count,
-                        index_type: m.index_type,
-                        buffer: self.require_buffer(m.index_buffer_obj_id).ok()?,
-                        offset: m.index_buffer_offset,
-                    },
-                    instances: Instances::Based {
-                        count: m.instance_count,
-                        base_vertex: m.base_vertex,
-                        base_instance: m.base_instance,
-                    },
-                }
-            }
-            _ => return None,
+            _ => RunCmd::Draw(render::draw(tag, body, self).ok()??),
         };
         Some((entry, len))
     }
@@ -5606,7 +5522,11 @@ mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::ops::render::{
-        RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE, RgfxOpSetVisibilityResultMode,
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE,
+        RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
+        RgfxOpDrawIndexedPrimitivesBase, RgfxOpDrawIndexedPrimitivesInstances,
+        RgfxOpDrawPrimitivesBase, RgfxOpDrawPrimitivesInstances, RgfxOpSetVisibilityResultMode,
     };
     use reims_vgpu_graphics::ops::video::{
         RGFX_OP_VIDEO_DECODE_H264, RGFX_OP_VIDEO_DECODE_H265, RgfxVideoOpDecodeH264,

@@ -16,7 +16,7 @@ use super::format::Value;
 use crate::core::platform::blit::BlitCmd;
 use crate::core::platform::compute::ComputeCmd;
 use crate::core::platform::icb::IcbRenderCmd;
-use crate::core::platform::render::{RenderCmd, RenderStage};
+use crate::core::platform::render::{Instances, RenderCmd, RenderStage, Vertices};
 use crate::core::platform::types::{
     ClearColor, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
 };
@@ -158,86 +158,38 @@ impl<P: Platform> Command for RenderCmd<'_, P> {
     fn typed(&self, cx: &mut Cx<'_>) -> Option<Vec<Value>> {
         use RenderCmd as C;
         Some(match self {
-            C::DrawIndexedPrimitives {
-                primitive_type,
-                index_count,
-                index_type,
-                index_buffer,
-                index_buffer_offset,
-            } => vec![
-                uint(*primitive_type),
-                uint(*index_count),
-                uint(*index_type),
-                cx.obj(*index_buffer),
-                uint(*index_buffer_offset),
-            ],
-            C::DrawIndexedPrimitivesInstances {
-                primitive_type,
-                index_count,
-                index_type,
-                index_buffer,
-                index_buffer_offset,
-                instance_count,
-            } => vec![
-                uint(*primitive_type),
-                uint(*index_count),
-                uint(*index_type),
-                cx.obj(*index_buffer),
-                uint(*index_buffer_offset),
-                uint(*instance_count),
-            ],
-            C::DrawIndexedPrimitivesBase {
-                primitive_type,
-                index_count,
-                index_type,
-                index_buffer,
-                index_buffer_offset,
-                instance_count,
-                base_vertex,
-                base_instance,
-            } => vec![
-                uint(*primitive_type),
-                uint(*index_count),
-                uint(*index_type),
-                cx.obj(*index_buffer),
-                uint(*index_buffer_offset),
-                uint(*instance_count),
-                sint(*base_vertex),
-                uint(*base_instance),
-            ],
-            C::DrawPrimitives {
-                primitive_type,
-                vertex_start,
-                vertex_count,
-            } => vec![
-                uint(*primitive_type),
-                uint(*vertex_start),
-                uint(*vertex_count),
-            ],
-            C::DrawPrimitivesInstances {
-                primitive_type,
-                vertex_start,
-                vertex_count,
-                instance_count,
-            } => vec![
-                uint(*primitive_type),
-                uint(*vertex_start),
-                uint(*vertex_count),
-                uint(*instance_count),
-            ],
-            C::DrawPrimitivesBase {
-                primitive_type,
-                vertex_start,
-                vertex_count,
-                instance_count,
-                base_instance,
-            } => vec![
-                uint(*primitive_type),
-                uint(*vertex_start),
-                uint(*vertex_count),
-                uint(*instance_count),
-                uint(*base_instance),
-            ],
+            C::Draw(draw) => {
+                let mut args = vec![uint(draw.primitive_type)];
+                let indexed = match draw.vertices {
+                    Vertices::Run { start, count } => {
+                        args.extend([uint(start), uint(count)]);
+                        false
+                    }
+                    Vertices::Indexed {
+                        count,
+                        index_type,
+                        buffer,
+                        offset,
+                    } => {
+                        args.extend([uint(count), uint(index_type), cx.obj(buffer), uint(offset)]);
+                        true
+                    }
+                };
+                match draw.instances {
+                    Instances::One => {}
+                    Instances::Count(count) => args.push(uint(count)),
+                    Instances::Based {
+                        count,
+                        base_vertex,
+                        base_instance,
+                    } => {
+                        args.push(uint(count));
+                        args.extend(indexed.then(|| sint(base_vertex)));
+                        args.push(uint(base_instance));
+                    }
+                }
+                args
+            }
             C::EndEncoding => vec![],
             C::MemoryBarrierWithScope {
                 scope,

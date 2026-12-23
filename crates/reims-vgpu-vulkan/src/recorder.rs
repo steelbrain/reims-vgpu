@@ -3806,7 +3806,9 @@ mod tests {
         use crate::core::platform::blit::BlitCmd as B;
         use crate::core::platform::compute::ComputeCmd as Cc;
         use crate::core::platform::icb::IcbRenderCmd as Ir;
-        use crate::core::platform::render::{RenderCmd as R, RenderStage};
+        use crate::core::platform::render::{
+            Draw, Instances, RenderCmd as R, RenderStage, Vertices,
+        };
         use crate::core::platform::types::{
             MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
         };
@@ -3894,66 +3896,6 @@ mod tests {
             },
         ];
         let render: Vec<R<'_, F>> = vec![
-            R::DrawIndexedPrimitives {
-                primitive_type: 3,
-                index_count: 6,
-                index_type: 1,
-                index_buffer: &buf,
-                index_buffer_offset: 64,
-            },
-            R::DrawIndexedPrimitives {
-                primitive_type: 3,
-                index_count: 6,
-                index_type: 0,
-                index_buffer: &lost,
-                index_buffer_offset: 0,
-            },
-            R::DrawIndexedPrimitivesInstances {
-                primitive_type: 4,
-                index_count: 300,
-                index_type: 1,
-                index_buffer: &buf,
-                index_buffer_offset: 8,
-                instance_count: 2,
-            },
-            R::DrawIndexedPrimitivesBase {
-                primitive_type: 3,
-                index_count: 3,
-                index_type: 1,
-                index_buffer: &buf,
-                index_buffer_offset: 0,
-                instance_count: 1,
-                base_vertex: -4,
-                base_instance: 7,
-            },
-            R::DrawIndexedPrimitivesBase {
-                primitive_type: 3,
-                index_count: 3,
-                index_type: 1,
-                index_buffer: &buf,
-                index_buffer_offset: 0,
-                instance_count: 1,
-                base_vertex: i64::MAX,
-                base_instance: 0,
-            },
-            R::DrawPrimitives {
-                primitive_type: 4,
-                vertex_start: 0,
-                vertex_count: 3,
-            },
-            R::DrawPrimitivesInstances {
-                primitive_type: 4,
-                vertex_start: 6,
-                vertex_count: 3,
-                instance_count: 9,
-            },
-            R::DrawPrimitivesBase {
-                primitive_type: 4,
-                vertex_start: 6,
-                vertex_count: 3,
-                instance_count: 9,
-                base_instance: 2,
-            },
             R::EndEncoding,
             R::MemoryBarrierWithScope {
                 scope: 1,
@@ -4230,6 +4172,72 @@ mod tests {
                 pair("reset", vec![]),
             ]
         );
+        // A draw's record is its selector's, its arguments in the selector's order.
+        let draw = |vertices, instances| {
+            let draw: R<'_, F> = R::Draw(Draw {
+                primitive_type: 4,
+                vertices,
+                instances,
+            });
+            let mut cx = typed::Cx::new(&ids);
+            (draw.sel(), draw.typed(&mut cx).unwrap())
+        };
+        let run = Vertices::Run { start: 6, count: 3 };
+        let indexed = Vertices::Indexed {
+            count: 300,
+            index_type: 1,
+            buffer: &buf,
+            offset: 8,
+        };
+        let based = Instances::Based {
+            count: 9,
+            base_vertex: -4,
+            base_instance: 2,
+        };
+        let n = Value::Uint;
+        let of_run = [4, 6, 3].map(n);
+        let of_indices = [n(4), n(300), n(1), Value::Object(11), n(8)];
+        let bases = [n(9), Value::Sint(-4), n(2)];
+        for (vertices, instances, sel, args) in [
+            (
+                run,
+                Instances::One,
+                "drawPrimitives:vertexStart:vertexCount:",
+                of_run.to_vec(),
+            ),
+            (
+                run,
+                Instances::Count(9),
+                "drawPrimitives:vertexStart:vertexCount:instanceCount:",
+                [&of_run[..], &bases[..1]].concat(),
+            ),
+            (
+                run,
+                based,
+                "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:",
+                [&of_run[..], &bases[..1], &bases[2..]].concat(),
+            ),
+            (
+                indexed,
+                Instances::One,
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:",
+                of_indices.to_vec(),
+            ),
+            (
+                indexed,
+                Instances::Count(9),
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:",
+                [&of_indices[..], &bases[..1]].concat(),
+            ),
+            (
+                indexed,
+                based,
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
+                [&of_indices[..], &bases[..]].concat(),
+            ),
+        ] {
+            assert_eq!(draw(vertices, instances), (sel, args));
+        }
         let mut cx = typed::Cx::new(&ids);
         let untyped: R<'_, F> = R::SetLineWidth { line_width: 1.5 };
         assert!(

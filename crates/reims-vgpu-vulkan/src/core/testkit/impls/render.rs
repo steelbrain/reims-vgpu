@@ -36,6 +36,41 @@ impl Fk<kind::RenderEncoder> {
     }
 }
 
+/// The arguments of `draw`'s selector, in its order.
+fn draw_args(draw: Draw<'_, FakePlatform>) -> Vec<Arg> {
+    let mut args = vec![Arg::U64(draw.primitive_type)];
+    let indexed = match draw.vertices {
+        Vertices::Run { start, count } => {
+            args.extend([Arg::U64(start), Arg::U64(count)]);
+            false
+        }
+        Vertices::Indexed {
+            count,
+            index_type,
+            buffer,
+            offset,
+        } => {
+            args.extend([Arg::U64(count), Arg::U64(index_type)]);
+            args.extend([Arg::obj(buffer), Arg::U64(offset)]);
+            true
+        }
+    };
+    match draw.instances {
+        Instances::One => {}
+        Instances::Count(count) => args.push(Arg::U64(count)),
+        Instances::Based {
+            count,
+            base_vertex,
+            base_instance,
+        } => {
+            args.push(Arg::U64(count));
+            args.extend(indexed.then_some(Arg::I64(base_vertex)));
+            args.push(Arg::U64(base_instance));
+        }
+    }
+    args
+}
+
 impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     /// Each command is logged, then answered as the script says ([`Self::render_act`]), and
     /// refused where the Vulkan platform refuses it by what the encoder keeps
@@ -78,24 +113,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     }
             RenderCmd::DrawIndexedPatches { number_of_patch_control_points, patch_start, patch_count, patch_index_buffer, patch_index_buffer_offset, control_point_index_buffer, control_point_index_buffer_offset, instance_count, base_instance } => {
         self.render_act(Policy::Caught, sel, vec![Arg::U64(number_of_patch_control_points), Arg::U64(patch_start), Arg::U64(patch_count), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(control_point_index_buffer), Arg::U64(control_point_index_buffer_offset), Arg::U64(instance_count), Arg::U64(base_instance)])
-    }
-            RenderCmd::DrawIndexedPrimitives { primitive_type, index_count, index_type, index_buffer, index_buffer_offset } => {
-        self.render_act(Policy::Caught,
-            "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:",
-            vec![
-                Arg::U64(primitive_type),
-                Arg::U64(index_count),
-                Arg::U64(index_type),
-                Arg::obj(index_buffer),
-                Arg::U64(index_buffer_offset),
-            ],
-        )
-    }
-            RenderCmd::DrawIndexedPrimitivesInstances { primitive_type, index_count, index_type, index_buffer, index_buffer_offset, instance_count } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(primitive_type), Arg::U64(index_count), Arg::U64(index_type), Arg::obj(index_buffer), Arg::U64(index_buffer_offset), Arg::U64(instance_count)])
-    }
-            RenderCmd::DrawIndexedPrimitivesBase { primitive_type, index_count, index_type, index_buffer, index_buffer_offset, instance_count, base_vertex, base_instance } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(primitive_type), Arg::U64(index_count), Arg::U64(index_type), Arg::obj(index_buffer), Arg::U64(index_buffer_offset), Arg::U64(instance_count), Arg::I64(base_vertex), Arg::U64(base_instance)])
     }
             RenderCmd::DrawIndexedPrimitivesIndirect { primitive_type, index_type, index_buffer, index_buffer_offset, indirect_buffer, indirect_buffer_offset } => {
         self.render_act(Policy::Caught, sel, vec![Arg::U64(primitive_type), Arg::U64(index_type), Arg::obj(index_buffer), Arg::U64(index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
@@ -147,39 +164,7 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             ],
         )
     }
-            RenderCmd::DrawPrimitives { primitive_type, vertex_start, vertex_count } => {
-        self.render_act(Policy::On(on),
-            sel,
-            vec![
-                Arg::U64(primitive_type),
-                Arg::U64(vertex_start),
-                Arg::U64(vertex_count),
-            ],
-        )
-    }
-            RenderCmd::DrawPrimitivesInstances { primitive_type, vertex_start, vertex_count, instance_count } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::U64(primitive_type),
-                Arg::U64(vertex_start),
-                Arg::U64(vertex_count),
-                Arg::U64(instance_count),
-            ],
-        )
-    }
-            RenderCmd::DrawPrimitivesBase { primitive_type, vertex_start, vertex_count, instance_count, base_instance } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::U64(primitive_type),
-                Arg::U64(vertex_start),
-                Arg::U64(vertex_count),
-                Arg::U64(instance_count),
-                Arg::U64(base_instance),
-            ],
-        )
-    }
+            RenderCmd::Draw(draw) => self.render_act(Policy::On(on), sel, draw_args(draw)),
             RenderCmd::EndEncoding => self.render_act(Policy::On(on), sel, vec![]),
             RenderCmd::ExecuteCommandsIndirect { indirect_commandbuffer, indirect_range_buffer, indirect_buffer_offset } => {
         self.render_act(Policy::Caught,
