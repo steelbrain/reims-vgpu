@@ -4077,18 +4077,6 @@ pub(super) mod tests {
             self.dec.decode(&self.device, m.as_bytes()).unwrap()
         }
 
-        /// An `OBJECT_DESTROY` of `obj_id`.
-        fn destroy(&mut self, obj_id: u64) {
-            let destroy = RgfxObjectDestroy {
-                header: header(RGFX_CMD_OBJECT_DESTROY),
-                obj_id,
-            };
-            assert_eq!(
-                self.dec.decode(&self.device, destroy.as_bytes()).unwrap(),
-                Ok(())
-            );
-        }
-
         /// The GPU address and the contents of the buffer `obj_id` names.
         fn buffer_at(&self, obj_id: u64) -> (u64, HostPtr) {
             match self.dec.object(obj_id) {
@@ -6952,9 +6940,6 @@ pub(super) mod tests {
             Err(DecodeError::Refused)
         );
     }
-
-    /// `MTLResourceStorageModeManaged`, as a resource's options.
-    const STORAGE_MODE_MANAGED_OPTION: u32 = 1 << 4;
 
     /// A pages block's runs are checked as a surface's: runs outside guest RAM, not whole pages,
     /// or not summing to its length make no view, are refused and counted, and a block flagged
