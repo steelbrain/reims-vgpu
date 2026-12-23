@@ -30,9 +30,11 @@ libc.workspace = true
 # list's class ID; user32's IsWindowArranged, looked up at run time (LibraryLoader); the window
 # messages SDL's message hook reads, and the close's question, a message box with a CBT hook of its
 # thread's own (WindowsAndMessaging, Threading); the reason a window holds the session's end for
-# (Shutdown); the host's input method turned off in each window (Input_Ime).
+# (Shutdown); the host's input method turned off in each window (Input_Ime); the refresh rates
+# of the screen a window fills (Gdi).
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Shutdown",

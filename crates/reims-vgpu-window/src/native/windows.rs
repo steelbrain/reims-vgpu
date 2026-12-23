@@ -91,6 +91,11 @@
 //!   OK is named Turn Off as it activates, through a CBT hook of the question thread's own
 //!   (`SetDlgItemTextW`): Turn Off left of Cancel, the default, which Return and Escape answer. The
 //!   display's end sends it Cancel ([`end_message_box`]).
+//! - **The rates of the screen a window fills** ([`listed_rates`]) are asked of Windows
+//!   (`EnumDisplaySettingsW`), not read from SDL's list of the screen's modes, which SDL makes from
+//!   the same call and a search of DXGI's for each mode (`IDXGIOutput::FindClosestMatchingMode`,
+//!   read from SDL 3.4.22's code, `WIN_GetDisplayModes`) and drops at each change of a screen.
+//!   Windows gives whole rates, and SDL's start has the screen's own rate from DXGI.
 //! - **A restart, shutdown or sign-out of Windows** ([`hold_session`]) would end the process, and
 //!   with it cut the guest's power, with nobody asked. Windows asks each window first
 //!   (`WM_QUERYENDSESSION`), and SDL leaves the message to Windows' own handler, which agrees
@@ -108,12 +113,16 @@ use std::ptr::{NonNull, null, null_mut};
 use std::sync::OnceLock;
 
 use sdl3_sys::everything::{
-    MSG, SDL_GetPointerProperty, SDL_GetWindowFlags, SDL_GetWindowProperties,
+    MSG, SDL_DisplayID, SDL_GetDisplayProperties, SDL_GetPointerProperty, SDL_GetWindowFlags,
+    SDL_GetWindowProperties, SDL_PROP_DISPLAY_WINDOWS_HMONITOR_POINTER,
     SDL_PROP_WINDOW_WIN32_HWND_POINTER, SDL_SetWindowsMessageHook, SDL_WINDOW_FULLSCREEN,
     SDL_Window,
 };
 use windows_sys::Win32::Foundation::{
     FALSE, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, TRUE, WPARAM,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    DEVMODEW, EnumDisplaySettingsW, GetMonitorInfoW, MONITORINFOEXW,
 };
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -137,6 +146,7 @@ use super::sdl_thread::dialog::{self, Ender};
 use crate::close::{self, Answer, Topic};
 use crate::geometry::Shape;
 use crate::grab::HostOs;
+use crate::screens::screen_rates;
 use crate::sdl::units::{self, Edge, Units};
 
 /// The OS whose names the title gives the release chord's keys: Ctrl+Alt+Win (the module doc).
@@ -212,6 +222,53 @@ pub(super) unsafe fn handle_of(window: *mut SDL_Window) -> *mut c_void {
             SDL_PROP_WINDOW_WIN32_HWND_POINTER,
             null_mut(),
         )
+    }
+}
+
+/// The refresh rates in Hz, highest first, of the modes Windows lists of SDL's display `id` at
+/// `pixels` (the module doc), whose own rate is `own_hz`, that rate among them.
+pub(super) fn listed_rates(id: SDL_DisplayID, pixels: (u32, u32), own_hz: f64) -> Vec<f64> {
+    // SAFETY: SDL's video runs on this thread, the UI thread; the property is the monitor's
+    // handle, or null.
+    let monitor = unsafe {
+        SDL_GetPointerProperty(
+            SDL_GetDisplayProperties(id),
+            SDL_PROP_DISPLAY_WINDOWS_HMONITOR_POINTER,
+            null_mut(),
+        )
+    };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` says its size, that of the structure with the device's name; a handle that is
+    // no monitor's is refused.
+    let named = unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) } != FALSE;
+    let modes = (0..).map_while(|index| {
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: the monitor's device name, NUL-terminated, and a mode to fill of the size it
+        // says.
+        let listed = unsafe { EnumDisplaySettingsW(info.szDevice.as_ptr(), index, &mut mode) };
+        (named && listed != FALSE).then(|| {
+            let size = (mode.dmPelsWidth, mode.dmPelsHeight);
+            (size, rate_of(mode.dmDisplayFrequency, own_hz))
+        })
+    });
+    screen_rates(pixels, [(pixels, own_hz)].into_iter().chain(modes))
+}
+
+/// The rate in Hz of a mode Windows lists at `whole` Hz, of a screen that runs at `own_hz`: the
+/// screen's own where Windows' whole one is that with its fraction cut or rounded away, the NTSC
+/// rate for 119, 59 and 29, as SDL takes them (SDL 3.4.22's `WIN_GetRefreshRate`), else `whole`.
+/// 0 and 1, Windows' words for the hardware's default rate, are none.
+fn rate_of(whole: u32, own_hz: f64) -> f64 {
+    let hz = f64::from(whole);
+    match whole {
+        0 | 1 => 0.0,
+        _ if (hz - own_hz).abs() < 1.0 => own_hz,
+        119 | 59 | 29 => (hz + 1.0) * 1000.0 / 1001.0,
+        _ => hz,
     }
 }
 
@@ -934,6 +991,24 @@ mod tests {
         };
         assert!(!hwnd.is_null(), "no window");
         hwnd
+    }
+
+    /// Windows' whole rate of a mode is the screen's own where it is that without its fraction,
+    /// cut or rounded, so a screen at 143.86 Hz offers no 143 or 144 beside it; the NTSC rates
+    /// are SDL's; the hardware's default rate is none
+    #[test]
+    fn a_whole_rate_of_windows_is_the_screen_s_own_or_as_sdl_reads_it() {
+        let read = |own: f64| [0, 1, 30, 59, 60, 119, 120, 143, 144].map(|hz| rate_of(hz, own));
+        let ntsc = |hz: f64| hz * 1000.0 / 1001.0;
+        let (n60, n120) = (ntsc(60.0), ntsc(120.0));
+        assert_eq!(
+            read(143.86),
+            [0.0, 0.0, 30.0, n60, 60.0, n120, 120.0, 143.86, 143.86]
+        );
+        assert_eq!(
+            read(59.94),
+            [0.0, 0.0, 30.0, 59.94, 59.94, n120, 120.0, 143.0, 144.0]
+        );
     }
 
     /// The person drags each edge and corner of a window that keeps 16:9, through the hook as

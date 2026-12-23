@@ -694,55 +694,107 @@ fn list_screens() -> Vec<HostScreen> {
     screens.into_iter().map(|(_, _, s)| s).collect()
 }
 
-/// Screen `id`'s size in pixels ([`screen_pixels`]), scale, refresh rate (its current mode's,
-/// `crate::screens::screen_refresh`) and the rates of its modes of that size
-/// (`crate::screens::screen_rates`), or `None` where SDL gives no current mode. On Wayland SDL
-/// lists its modes at the current rate alone (SDL 3.4.22's `handle_wl_output_mode` keeps only the
-/// current mode's rate, and its full-screen modes are sizes at the desktop's rate; read from its
-/// code), so a screen there lists no rate but its own.
+/// Screen `id` as SDL knows it now ([`screen_as`]), or `None` where SDL gives no current mode. It
+/// lists no rates but where a window fills it ([`listed_rates`]).
 pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
     // SAFETY: SDL's video runs on this thread; the mode is SDL's, valid until the display
     // changes, and read at once.
-    let mode = unsafe { SDL_GetCurrentDisplayMode(id).as_ref() }?;
+    let mode = SdlMode::of(unsafe { SDL_GetCurrentDisplayMode(id).as_ref() }?);
     // SAFETY: as above.
     let content = unsafe { SDL_GetDisplayContentScale(id) };
-    let density = f64::from(mode.pixel_density);
-    let scale = crate::sdl::units::pixels_per_point(density, content);
-    let current = (mode_pixels(mode.w, density), mode_pixels(mode.h, density));
-    let mut fullscreen = Vec::new();
-    let mut unscaled = Vec::new();
-    let mut count = 0;
-    // SAFETY: as above; the list is SDL's to free.
-    let modes = unsafe { SDL_GetFullscreenDisplayModes(id, &mut count) };
-    if !modes.is_null() {
-        let count = usize::try_from(count).unwrap_or(0);
-        // SAFETY: SDL returned `count` mode pointers at `modes`.
-        for &m in unsafe { std::slice::from_raw_parts(modes, count) } {
-            // SAFETY: each is a mode SDL keeps until the list is freed.
-            if let Some(m) = unsafe { m.as_ref() } {
-                let density = f64::from(m.pixel_density);
-                let size = (mode_pixels(m.w, density), mode_pixels(m.h, density));
-                fullscreen.push((size, f64::from(m.refresh_rate)));
-                if density <= 1.0 {
-                    unscaled.push(size);
-                }
-            }
+    let scale = crate::sdl::units::pixels_per_point(mode.density, content);
+    Some(screen_as(id.0, &mode, scale, || full_screen_modes(id)))
+}
+
+/// A display mode as SDL gives it.
+struct SdlMode {
+    /// Its size in pixels.
+    pixels: (u32, u32),
+    /// Its pixels per point.
+    density: f64,
+    /// Its refresh rate in Hz, 0 where unknown.
+    hz: f64,
+}
+
+impl SdlMode {
+    fn of(mode: &SDL_DisplayMode) -> Self {
+        let density = f64::from(mode.pixel_density);
+        SdlMode {
+            pixels: (mode_pixels(mode.w, density), mode_pixels(mode.h, density)),
+            density,
+            hz: f64::from(mode.refresh_rate),
         }
-        // SAFETY: the list is SDL's allocation.
-        unsafe { SDL_free(modes.cast()) };
     }
-    let pixels = screen_pixels(current, density, unscaled);
-    Some(HostScreen {
-        id: id.0,
+}
+
+/// Screen `id`, whose current mode is `current` at `scale`: its size in pixels
+/// ([`screen_pixels`]) and its refresh rate (`crate::screens::screen_refresh`). `modes` gives its
+/// full-screen modes, and is asked only where the current mode does not answer alone: where it
+/// has no rate, or is of more than a pixel a point. SDL's video start has read every screen's
+/// current mode, but makes the list as it is first asked for, and again after each change of a
+/// screen: the UI thread, with every window's input, stops for as long. **Measured** in 34 VM
+/// starts on Windows 11 on an Intel UHD 630: SDL's video starts in 7 to 14 ms, and a snapshot of
+/// one screen with its list then took over a second, longer than a look at the screens waits
+/// ([`FIRST_SNAPSHOT`]).
+fn screen_as(
+    id: u32,
+    current: &SdlMode,
+    scale: f64,
+    modes: impl FnOnce() -> Vec<SdlMode>,
+) -> HostScreen {
+    let modes = if current.density > 1.0 || !crate::screens::is_rate(current.hz) {
+        modes()
+    } else {
+        Vec::new()
+    };
+    let unscaled = modes.iter().filter(|m| m.density <= 1.0);
+    let pixels = screen_pixels(
+        current.pixels,
+        current.density,
+        unscaled.map(|m| m.pixels).collect(),
+    );
+    HostScreen {
+        id,
         pixels,
         scale,
         refresh_hz: crate::screens::screen_refresh(
             pixels,
-            f64::from(mode.refresh_rate),
-            fullscreen.iter().copied(),
+            current.hz,
+            modes.iter().map(|m| (m.pixels, m.hz)),
         ),
-        rates_hz: crate::screens::screen_rates(pixels, fullscreen),
-    })
+        rates_hz: Vec::new(),
+    }
+}
+
+/// The refresh rates SDL lists of screen `id` at `pixels` (`crate::screens::screen_rates`). On
+/// Wayland SDL lists a screen's modes at the current rate alone (SDL 3.4.22's
+/// `handle_wl_output_mode` keeps only the current mode's rate, and its full-screen modes are sizes
+/// at the desktop's rate; read from its code), so a screen there lists no rate but its own.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn listed_rates(id: SDL_DisplayID, pixels: (u32, u32)) -> Vec<f64> {
+    let modes = full_screen_modes(id);
+    crate::screens::screen_rates(pixels, modes.iter().map(|m| (m.pixels, m.hz)))
+}
+
+/// The full-screen modes SDL lists of screen `id`, which can take it over a second to make
+/// ([`screen_as`]).
+fn full_screen_modes(id: SDL_DisplayID) -> Vec<SdlMode> {
+    let mut count = 0;
+    // SAFETY: SDL's video runs on this thread; the list is SDL's to free.
+    let modes = unsafe { SDL_GetFullscreenDisplayModes(id, &mut count) };
+    if modes.is_null() {
+        return Vec::new();
+    }
+    let count = usize::try_from(count).unwrap_or(0);
+    // SAFETY: SDL returned `count` mode pointers at `modes`.
+    let read = unsafe { std::slice::from_raw_parts(modes, count) }
+        .iter()
+        // SAFETY: each is a mode SDL keeps until the list is freed.
+        .filter_map(|&m| unsafe { m.as_ref() }.map(SdlMode::of))
+        .collect();
+    // SAFETY: the list is SDL's allocation.
+    unsafe { SDL_free(modes.cast()) };
+    read
 }
 
 /// The pixels of a screen whose current mode SDL gives as `current` pixels at `density` pixels a
@@ -776,6 +828,95 @@ fn mode_pixels(points: i32, density: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A screen whose current mode has a rate, at a pixel a point, answers without SDL's list of
+    /// its modes, which can take over a second to make and holds the device's start and the
+    /// window's input as long: a 144 Hz one is a 144 Hz screen at once. The list is made only for
+    /// a screen of no known rate, and for a scaled one, whose own size it has
+    #[test]
+    fn a_screen_whose_current_mode_has_a_rate_asks_for_no_list() {
+        let mode = |pixels, density, hz| SdlMode {
+            pixels,
+            density,
+            hz,
+        };
+        let own = (2560, 1440);
+        let never = || panic!("asked SDL to list the screen's modes");
+        for density in [1.0, 0.0] {
+            let screen = screen_as(7, &mode(own, density, 144.0), 1.5, never);
+            let read = (screen.id, screen.pixels, screen.scale, screen.refresh_hz);
+            assert_eq!(read, (7, own, 1.5, 144.0));
+            assert!(screen.rates_hz.is_empty());
+        }
+        let listed = || {
+            vec![
+                mode(own, 1.0, 60.0),
+                mode(own, 1.0, 144.0),
+                mode((1920, 1080), 1.0, 240.0),
+            ]
+        };
+        for unknown in [0.0, f64::NAN] {
+            let screen = screen_as(7, &mode(own, 1.0, unknown), 1.0, listed);
+            assert_eq!((screen.pixels, screen.refresh_hz), (own, 144.0));
+        }
+        let scaled = mode((2560, 1441), f64::from(1.500_586_2_f32), 144.0);
+        let screen = screen_as(7, &scaled, 1.5, listed);
+        assert_eq!((screen.pixels, screen.refresh_hz), (own, 144.0));
+    }
+
+    /// The rates Windows lists of each screen at its size are those SDL lists of it, to the
+    /// fraction Windows leaves out, and it prints how long each list takes. In a child, on SDL's
+    /// own driver, as SDL's video is the process's
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_lists_the_rates_sdl_lists_of_a_screen() {
+        use reims_vgpu_vulkan::core::platform::os::Clock as _;
+        use reims_vgpu_vulkan::os::OsClock;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            windows_lists_the_rates_sdl_lists_of_a_screen";
+        const CHILD: &str = "RVG_UI_RATES_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            let clock = OsClock::new();
+            let began = clock.now_mono();
+            serve_offscreen();
+            let took = clock.now_mono().saturating_duration_since(began);
+            let screens = screens();
+            say(&format!(
+                "SDL's start and the screens {took:?}: {screens:?}"
+            ));
+            assert!(!screens.is_empty());
+            on_ui(move || {
+                for s in screens {
+                    let id = SDL_DisplayID(s.id);
+                    let began = clock.now_mono();
+                    let ours =
+                        super::super::super::windows::listed_rates(id, s.pixels, s.refresh_hz);
+                    let windows = clock.now_mono().saturating_duration_since(began);
+                    let began = clock.now_mono();
+                    let modes = full_screen_modes(id).len();
+                    let sdls = clock.now_mono().saturating_duration_since(began);
+                    let listed = listed_rates(id, s.pixels);
+                    say(&format!(
+                        "Windows' list {windows:?}: {ours:?}; SDL's of {modes} modes {sdls:?}: \
+                         {listed:?}"
+                    ));
+                    assert_eq!(host_screen(id), Some(s.clone()));
+                    assert!(ours.contains(&s.refresh_hz), "{ours:?}");
+                    let near = |a: &[f64], b: &[f64]| {
+                        a.iter().all(|x| b.iter().any(|y| (x - y).abs() < 1.0))
+                    };
+                    assert!(near(&ours, &listed) && near(&listed, &ours));
+                }
+            });
+            say("the lists agree");
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = sdl_child(TEST, CHILD, &[]);
+        say(&stderr);
+        assert!(stderr.contains("the lists agree"), "{stderr}");
+    }
 
     /// A scaled Wayland screen's size is its own mode's, which SDL lists unscaled, not its whole
     /// points at the density: a 2560 × 1440 screen at 1.25, 1.5 and 1.75, in the points of a
@@ -987,7 +1128,8 @@ mod tests {
     const OFFSCREEN_UI: &str = "rvg-ui-test";
 
     /// Starts the UI thread of a test's child on SDL's offscreen driver, which the parent names
-    /// ([`offscreen_child`]), as [`run`] does but for the choice, and waits for SDL's video to run.
+    /// ([`offscreen_child`]), or on SDL's own where it names none ([`sdl_child`]), as [`run`] does
+    /// but for the choice, and waits for SDL's video to run.
     fn serve_offscreen() {
         QUEUE.lock().phase = Phase::Starting;
         std::thread::Builder::new()

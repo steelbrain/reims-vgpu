@@ -687,12 +687,21 @@ pub(crate) fn screen_of(shell: &Shell) -> Option<screens::HostScreen> {
 }
 
 /// The host screen a borderless `shell`'s window fills: the one it is on ([`screen_of`]), where
-/// the compositor shows it full screen, with its DRM connector's rates on Linux
-/// (`with_connector_rates`, Linux only).
+/// the compositor shows it full screen, with the rates it lists at its size: on Linux SDL's
+/// (`super::ui::listed_rates`), or its DRM connector's (`with_connector_rates`), on Windows the
+/// system's (`super::super::windows::listed_rates`).
 pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
-    let screen = screen_of(shell)?;
+    let mut screen = screen_of(shell)?;
+    let id = SDL_DisplayID(screen.id);
     #[cfg(target_os = "linux")]
-    let screen = with_connector_rates(screen);
+    {
+        screen.rates_hz = super::ui::listed_rates(id, screen.pixels);
+        screen = with_connector_rates(screen);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        screen.rates_hz = super::super::windows::listed_rates(id, screen.pixels, screen.refresh_hz);
+    }
     Some(screen)
 }
 

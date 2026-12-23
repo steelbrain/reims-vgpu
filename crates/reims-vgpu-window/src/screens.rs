@@ -30,7 +30,8 @@ pub struct HostScreen {
     /// The refresh rate it runs at, in Hz ([`screen_refresh`]).
     pub refresh_hz: f64,
     /// The refresh rates of its modes of its current size, in Hz, its own among them
-    /// ([`screen_rates`]); empty where the OS lists none.
+    /// ([`screen_rates`]); empty where the OS lists none, and on Linux and Windows for a screen no
+    /// window was found to fill, whose modes SDL can take over a second to list.
     pub rates_hz: Vec<f64>,
 }
 
@@ -51,6 +52,11 @@ pub fn pick_screen(port: u64, list: &[usize], count: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Whether `hz` is a refresh rate the OS knows: 0, and what is not a number, are unknown.
+pub(crate) fn is_rate(hz: f64) -> bool {
+    hz.is_finite() && hz > 0.0
+}
+
 /// The refresh rate, in Hz, of a screen whose current mode is `pixels` at `current_hz`, among
 /// `modes`, each mode's pixels and rate as the OS lists them: the current mode's rate, the rate
 /// the screen runs at, whatever higher ones the screen offers at its size. A rate of 0, or one
@@ -64,14 +70,13 @@ pub(crate) fn screen_refresh(
     current_hz: f64,
     modes: impl IntoIterator<Item = ((u32, u32), f64)>,
 ) -> f64 {
-    let known = |hz: &f64| hz.is_finite() && *hz > 0.0;
-    if known(&current_hz) {
+    if is_rate(current_hz) {
         return current_hz;
     }
     let highest = modes
         .into_iter()
         .filter_map(|(size, hz)| (size == pixels).then_some(hz))
-        .filter(known)
+        .filter(|&hz| is_rate(hz))
         .fold(0.0, f64::max);
     if highest > 0.0 {
         highest
@@ -91,7 +96,7 @@ pub(crate) fn screen_rates(
 ) -> Vec<f64> {
     let mut rates: Vec<f64> = modes
         .into_iter()
-        .filter_map(|(size, hz)| (size == pixels && hz.is_finite() && hz > 0.0).then_some(hz))
+        .filter_map(|(size, hz)| (size == pixels && is_rate(hz)).then_some(hz))
         .collect();
     rates.sort_by(|a, b| b.total_cmp(a));
     rates.dedup();
