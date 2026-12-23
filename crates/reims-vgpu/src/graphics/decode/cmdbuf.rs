@@ -4496,22 +4496,28 @@ impl<P: Platform> GraphicsDecoder<P> {
         let mut run = Run::new();
         let mut looks = PassLooks::of(split.as_ref());
         while !ops.is_empty() {
-            if looks.due() {
-                run.send(enc)?;
-                self.cut_pass_here(&mut looks, ops, enc, cb, split)?;
-            }
             // The common ops go to the encoder together, in their order; each other op, after
             // them. While a slot holds a refused object, each op goes alone, as a bind ends its
-            // slot's mark, and while one of the encoder's state does, a draw is dropped.
+            // slot's mark, and while one of the encoder's state does, a draw is dropped. The ops are
+            // counted for a look as they are sent, not one by one, which each draw would pay for.
             if !refused
                 && !pass.refused.any()
                 && let Some((entry, len)) = self.gathered(ops)
             {
-                run.push(entry, enc)?;
+                if run.is_full() {
+                    let sent = run.send(enc)?;
+                    if looks.due_after(sent) {
+                        self.cut_pass_here(&mut looks, ops, enc, cb, split)?;
+                    }
+                }
+                run.push(entry);
                 ops = &ops[len..];
                 continue;
             }
-            run.send(enc)?;
+            let sent = run.send(enc)?;
+            if looks.due_after(sent + 1) {
+                self.cut_pass_here(&mut looks, ops, enc, cb, split)?;
+            }
             let Some((tag, body, len)) = next_op(ops) else {
                 return Ok(Err(DecodeError::Malformed));
             };
@@ -5352,13 +5358,14 @@ fn pass_kept(why: PassWhole) {
 }
 
 /// How many ops of a render pass the walk carries out between two looks at whether to cut it
-/// ([`GraphicsDecoder::cut_pass_here`]): a look reads the clock, 0.1% of what so many take.
-pub(super) const PASS_LOOK_OPS: u32 = 256;
+/// ([`GraphicsDecoder::cut_pass_here`]), and at most those of a [`Run`] more: a look reads the
+/// clock, 0.1% of what so many take.
+pub(super) const PASS_LOOK_OPS: usize = 256;
 
 /// The looks of a run of render ops at whether to cut its pass.
 struct PassLooks {
-    /// The ops left until the next look.
-    left: u32,
+    /// The ops left until the next look, `None` for no look any more.
+    left: Option<usize>,
     /// The time of the first look, and the bytes of the stream left then.
     began: Option<(MonoTime, usize)>,
     /// The least walked before a cut of its pass ([`super::split::pass_cut_least`]), once asked.
@@ -5374,10 +5381,7 @@ impl PassLooks {
     /// The looks of a run now to start: none where its buffer is not cut (`split`).
     fn of(split: Option<&Splitting>) -> PassLooks {
         PassLooks {
-            left: match split.is_some_and(|s| !s.whole) {
-                true => PASS_LOOK_OPS,
-                false => u32::MAX,
-            },
+            left: (split.is_some_and(|s| !s.whole)).then_some(PASS_LOOK_OPS),
             began: None,
             least: None,
             told: false,
@@ -5386,15 +5390,18 @@ impl PassLooks {
         }
     }
 
-    /// One more op: whether to look before it.
-    #[inline(always)]
-    fn due(&mut self) -> bool {
-        self.left -= 1;
-        if self.left != 0 {
+    /// `ops` more ops carried out: whether to look before the next.
+    #[inline]
+    fn due_after(&mut self, ops: usize) -> bool {
+        let Some(left) = &mut self.left else {
             return false;
+        };
+        *left = left.saturating_sub(ops);
+        let due = *left == 0;
+        if due {
+            *left = PASS_LOOK_OPS;
         }
-        self.left = PASS_LOOK_OPS;
-        true
+        due
     }
 
     /// Whether a cut of its pass, which has the GPU move `moved`, is due: its part was walked
@@ -5420,7 +5427,7 @@ impl PassLooks {
 
     /// No look any more.
     fn end(&mut self) {
-        self.left = u32::MAX;
+        self.left = None;
     }
 }
 
@@ -5482,28 +5489,31 @@ impl<'a, P: Platform> Run<'a, P> {
         }
     }
 
-    /// Holds `entry`, after sending those held first where they are as many as it holds.
+    /// Whether it holds as many entries as it can: they are sent before another.
     #[inline]
-    fn push(&mut self, entry: RunCmd<'a, P>, enc: &P::RenderEncoder) -> RaiseResult<()> {
-        if self.len == RUN_HELD {
-            self.send(enc)?;
-        }
-        self.held[self.len].write(entry);
-        self.len += 1;
-        Ok(())
+    fn is_full(&self) -> bool {
+        self.len == RUN_HELD
     }
 
-    /// Sends the entries held, which it then holds no more.
+    /// Holds `entry`, with room for it ([`Self::is_full`]).
     #[inline]
-    fn send(&mut self, enc: &P::RenderEncoder) -> RaiseResult<()> {
+    fn push(&mut self, entry: RunCmd<'a, P>) {
+        self.held[self.len].write(entry);
+        self.len += 1;
+    }
+
+    /// Sends the entries held, which it then holds no more, and answers how many they were.
+    #[inline]
+    fn send(&mut self, enc: &P::RenderEncoder) -> RaiseResult<usize> {
         if self.len == 0 {
-            return Ok(());
+            return Ok(0);
         }
         let len = std::mem::take(&mut self.len);
         // SAFETY: the first `len` of `held` were written ([`Self::push`]), and `RunCmd` is
         // `Copy`, so they need no drop.
         let run = unsafe { std::slice::from_raw_parts(self.held.as_ptr().cast(), len) };
-        enc.encode_run(ON, run).map(Encoded::go_on)
+        enc.encode_run(ON, run).map(Encoded::go_on)?;
+        Ok(len)
     }
 }
 
@@ -15550,7 +15560,7 @@ mod tests {
     #[test]
     fn a_long_pass_is_cut_in_parts_with_one_outcome() {
         use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
-        let each = u64::from(PASS_LOOK_OPS);
+        let each = PASS_LOOK_OPS.to_u64();
         // Its looks fall two ops short of each `each`th draw: the first tells no rate yet, and at
         // the eighth two draws are left.
         let ops = pass_of(&many_draws(8 * each));
@@ -15624,7 +15634,7 @@ mod tests {
         use super::super::split::{PASS_CUT_LEAST, pass_cut_least, walk_left};
         let Split { p, mut dec, .. } = cutting();
         dec.set_cut_behind_work(false);
-        let ops = pass_of(&many_draws(8 * u64::from(PASS_LOOK_OPS)));
+        let ops = pass_of(&many_draws(8 * PASS_LOOK_OPS.to_u64()));
         let cuts = || p.call_log().calls_to("splitPass").len();
         let mut walk = |stamp, ops: &[u8]| {
             let message = command_buffer_message(stamp, stamp - 275, ops);

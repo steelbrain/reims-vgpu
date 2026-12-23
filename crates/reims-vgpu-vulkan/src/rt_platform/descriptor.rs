@@ -35,6 +35,7 @@
 //! - **The rate map descriptor** is unbuilt ([`Unbuilt::RateMap`]): rt has no rate maps.
 
 use crate::core::platform::Platform;
+use crate::core::platform::command::PassMoved;
 use crate::core::platform::descriptor::TextureDescriptor;
 use crate::core::platform::rate_map::RateMapDescriptor;
 use crate::core::platform::types::MtlSamplePosition;
@@ -311,30 +312,20 @@ impl RenderPassDesc<'_, RtPlatform> {
     pub fn targets(&self) -> Vec<Target> {
         let one = |a: Attached<'_>| {
             let d = a.texture.rt().descriptor();
-            let side = |texels: u32| u64::from(texels.checked_shr(a.at[0]).unwrap_or(0).max(1));
-            let texels = side(d.width) * side(d.height) * texel_bytes(d.pixel_format);
-            let bytes = texels * u64::from(d.sample_count.max(1));
-            // `MultisampleResolve` and `StoreAndMultisampleResolve`, and `Unknown`, which rt
-            // resolves where a resolve texture is set.
-            let resolves = matches!(a.store_action, 2..=4) && a.resolve.is_some();
             Target {
                 point: a.point,
                 format: d.pixel_format,
                 samples: d.sample_count,
-                bytes,
-                resolved: if resolves { bytes + texels } else { 0 },
+                size: [d.width, d.height],
+                level: a.at[0],
+                // `MultisampleResolve` and `StoreAndMultisampleResolve`, and `Unknown`, which rt
+                // resolves where a resolve texture is set.
+                resolves: matches!(a.store_action, 2..=4) && a.resolve.is_some(),
                 name: a.texture.named().name(),
                 made: std::sync::Arc::clone(a.texture.made()),
             }
         };
-        let mut targets: Vec<Target> = self.attached().map(one).collect();
-        if let [.., depth, stencil] = &mut targets[..]
-            && (depth.point, stencil.point) == (Point::Depth, Point::Stencil)
-            && std::sync::Arc::ptr_eq(&depth.made, &stencil.made)
-        {
-            stencil.bytes = 0; // the depth attachment's texels hold it
-        }
-        targets
+        self.attached().map(one).collect()
     }
 
     /// The tiled textures the pass's attachments render, each attachment's (`super::tiled`).
@@ -391,6 +382,31 @@ impl RenderPassDesc<'_, RtPlatform> {
         }
         Some(pass)
     }
+}
+
+/// What a cut of a pass of `targets` has the GPU move: each sample of an attachment's level, a
+/// stencil attachment's in the depth attachment's texture as that one's; and what a resolve reads,
+/// with the texels it writes. Worked out where a cut is due, not as each pass begins.
+pub(super) fn moved(targets: &[Target]) -> PassMoved {
+    let mut moved = PassMoved::default();
+    for (at, t) in targets.iter().enumerate() {
+        let side = |texels: u32| u64::from(texels.checked_shr(t.level).unwrap_or(0).max(1));
+        let [width, height] = t.size.map(side);
+        let texels = width * height * texel_bytes(t.format);
+        let bytes = texels * u64::from(t.samples.max(1));
+        let depth = at.checked_sub(1).map(|before| &targets[before]);
+        let in_depth = t.point == Point::Stencil
+            && depth.is_some_and(|d| {
+                d.point == Point::Depth && std::sync::Arc::ptr_eq(&d.made, &t.made)
+            });
+        if !in_depth {
+            moved.attachments += bytes;
+        }
+        if t.resolves {
+            moved.resolves += bytes + texels;
+        }
+    }
+    moved
 }
 
 /// The bytes of a texel of `format`, one a pass renders, by its `MTLPixelFormat`: 8 from

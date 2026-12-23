@@ -323,7 +323,7 @@ impl RtRenderEncoder {
         if !of.mark.is_of(open) {
             return Some(PassWhole::CommandBuffer);
         }
-        let resolves = self.targets.iter().any(|t| t.resolved != 0);
+        let resolves = self.targets.iter().any(|t| t.resolves);
         #[cfg(any(test, feature = "testkit"))]
         let resolves = resolves && !crate::core::testkit::CUT_RESOLVES.get();
         if resolves {
@@ -345,10 +345,7 @@ impl RtRenderEncoder {
 
     /// What a cut of its pass has the GPU move.
     pub(super) fn moved(&self) -> PassMoved {
-        PassMoved {
-            attachments: self.targets.iter().map(|t| t.bytes).sum(),
-            resolves: self.targets.iter().map(|t| t.resolved).sum(),
-        }
+        super::descriptor::moved(&self.targets)
     }
 
     /// Ends the pass so far in the command buffer that holds it, and goes on with it in the one
@@ -4615,11 +4612,15 @@ mod tests {
                 stencil: Some(AttachmentDesc::stencil(&depth)),
                 ..RenderPassDesc::of_color(AttachmentDesc::color(&color))
             };
-            let bytes = |pass: &RenderPassDesc<'_, RtPlatform>| -> Vec<(u64, u64)> {
-                (pass.targets().iter().map(|t| (t.bytes, t.resolved))).collect()
+            let moved = |pass: &RenderPassDesc<'_, RtPlatform>| {
+                let PassMoved {
+                    attachments,
+                    resolves,
+                } = super::super::descriptor::moved(&pass.targets());
+                (attachments, resolves)
             };
             let (colors, depths) = (8 * 4 * 4 * samples, 8 * 4 * 8 * samples);
-            assert_eq!(bytes(&pass), [(colors, 0), (depths, 0), (0, 0)]);
+            assert_eq!(moved(&pass), (colors + depths, 0));
             let one = texture(80, 1);
             let resolving = RenderPassDesc {
                 colors: RenderPassDesc::of_color(AttachmentDesc {
@@ -4636,8 +4637,8 @@ mod tests {
                 .colors,
                 ..pass
             };
-            let resolved = [(colors, colors + 8 * 4 * 4), (depths, 0), (0, 0)];
-            assert_eq!(bytes(&resolving), resolved);
+            let resolves = colors + 8 * 4 * 4;
+            assert_eq!(moved(&resolving), (colors + depths, resolves));
         }
     }
 
