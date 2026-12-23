@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests firmware/ambrosia/check-boot.sh's end, the guest's own power-off, and its readings of logs,
-with no VM:
+"""Tests firmware/ambrosia/check-boot.sh's end, the guest's own power-off, and its readings of logs
+and of a picture's colours, with no VM:
 
     python3 -I firmware/ambrosia/check-boot-test.py
 
@@ -154,7 +154,7 @@ for title, args, want_rc, want in CASES:
           + ("" if ok else f" ({said}; wanted exit {want_rc}, /{want}/)"))
 
 # The script's end: the power-off, its verdict and only then stop_qemu; and the check is named.
-end = text[text.index("# --- the checks"):text.index("# The screendump's colours")]
+end = text[text.index("# --- the checks"):text.index("# What the host's log says of the display")]
 call = end.find('poweroff_guest "$poweroff_wait"')
 stop = end.find("\nstop_qemu\n")
 names = re.search(r"^names=\((.*?)\)", text, re.S | re.M)
@@ -232,6 +232,11 @@ READINGS = [
     ("a log with the library's lines", ("library_lines", [budget, made]), "2", 0),
     ("a log with none of the library's lines", ("library_lines", ["qemu: no device", "reims-vgpu: x"]),
      "0", 1),
+    ("a desktop's picture", ("desktop_colours", "245310 0.0412"), "", 0),
+    ("a picture before the Dock and the wallpaper", ("desktop_colours", "10211 0.9460"), "", 1),
+    ("a picture before the wallpaper", ("desktop_colours", "20733 0.8700"), "", 1),
+    ("a picture of few colours", ("desktop_colours", "1023 0.0412"), "", 1),
+    ("a picture not read", ("desktop_colours", "unread: no pixels"), "", 1),
 ]
 for title, call, want, want_rc in READINGS:
     said, rc = reading(*call)
