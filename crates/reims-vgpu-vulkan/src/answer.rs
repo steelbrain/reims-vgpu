@@ -496,8 +496,9 @@ pub fn write_counts() {
 /// writes nothing at its end, so its log holds every kind counted up to this long before it.
 pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The most looks ([`COUNTS_REWRITE`]) between two writes of a counts line that changed: an hour.
-const COUNTS_REWRITE_MOST: u32 = 60;
+/// The most looks ([`COUNTS_REWRITE`]) between two writes of a counts line that changed: ten
+/// minutes, so a crash's log still tells what went on shortly before it.
+const COUNTS_REWRITE_MOST: u32 = 10;
 
 /// When [`write_changed_counts`] writes a counts line that changed: at once where it holds a kind
 /// the line before did not, and else at twice as many looks after the last write as that write
@@ -598,7 +599,7 @@ mod tests {
     }
 
     /// The counts line is written again a minute after the first write, and then at twice the
-    /// wait before while only its counts grow, an hour at most; one that holds a new kind is
+    /// wait before while only its counts grow, ten minutes at most; one that holds a new kind is
     /// written at the next look, and starts the waits over; one that has not changed never is.
     #[test]
     fn a_counts_line_with_no_new_kind_is_written_less_and_less_often() {
@@ -610,7 +611,7 @@ mod tests {
                 .map(|at| at - std::mem::replace(&mut last, at))
                 .collect()
         };
-        assert_eq!(waits(true, 303), [1, 2, 4, 8, 16, 32, 60, 60, 60, 60]);
+        assert_eq!(waits(true, 45), [1, 2, 4, 8, 10, 10, 10]);
         assert!(waits(false, 600).is_empty());
         assert!(pace.due(true, true), "a new kind waited");
         assert!(pace.due(true, false), "the waits did not start over");

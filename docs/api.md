@@ -315,8 +315,8 @@ process began ([conventions.md](conventions.md), "Each degradation is logged onc
 counted"), at each reset of a device and at the process's exit, again as they
 change (on a thread of its own, which runs while any of the process's devices lives and looks once a
 minute: a line that holds a new kind is written at the next look, one whose counts alone grew after
-twice the wait before it, from a minute to an hour; so the log of a host killed or crashed has every
-kind counted up to a minute before, with a count at most an hour old),
+twice the wait before it, from a minute to ten; so the log of a host killed or crashed has every
+kind counted up to a minute before, with a count at most ten minutes old),
 and when the host asks:
 `rvg_write_counts`, on any thread, writes them before it returns, where the line changed since the
 library last wrote it. It takes no handle, since the counts are the process's, and waits for no
