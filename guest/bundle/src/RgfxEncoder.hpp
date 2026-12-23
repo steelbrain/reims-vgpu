@@ -322,15 +322,6 @@ public:
 	                                      RgfxObjId indirect_buffer,
 	                                      uint64_t indirect_buffer_offset);
 	void renderDispatchThreadsPerTile(uint64_t width, uint64_t height, uint64_t depth);
-	void renderDispatchThreadsPerTileInRegion(uint64_t width, uint64_t height, uint64_t depth,
-	                                          uint64_t origin_x, uint64_t origin_y,
-	                                          uint64_t origin_z, uint64_t region_width,
-	                                          uint64_t region_height, uint64_t region_depth);
-	void renderDispatchThreadsPerTileInRegionIndex(uint64_t width, uint64_t height, uint64_t depth,
-	                                               uint64_t origin_x, uint64_t origin_y,
-	                                               uint64_t origin_z, uint64_t region_width,
-	                                               uint64_t region_height, uint64_t region_depth,
-	                                               uint32_t render_target_array_index);
 	void renderExecuteCommandsInBuffer(RgfxObjId indirect_command_buffer, uint64_t range_location,
 	                                   uint64_t range_length);
 	void renderExecuteCommandsIndirect(RgfxObjId indirect_command_buffer,
@@ -352,32 +343,20 @@ public:
 	void renderSetColorStoreActionOptions(uint64_t store_action_options,
 	                                      uint64_t color_attachment_index);
 	void renderSetVisibilityResultMode(uint64_t mode, uint64_t offset);
-	void renderSetVertexAmplificationMode(uint64_t mode, uint64_t value);
 	void renderSetVertexBufferOffset(uint64_t offset, uint64_t index);
 	void renderSetFragmentBufferOffset(uint64_t offset, uint64_t index);
 	void renderSetTileBufferOffset(uint64_t offset, uint64_t index);
 	void renderSetVertexBufferOffsetAttributeStride(uint64_t offset, uint64_t stride,
 	                                                uint64_t index);
 	void renderSetThreadgroupMemoryLength(uint64_t length, uint64_t offset, uint64_t index);
-	void renderSetAlphaTestReferenceValue(float reference_value);
 	void renderSetLineWidth(float line_width);
-	void renderSetPointSize(float point_size);
 	void renderSetTessellationFactorScale(float scale);
 	void renderSetBlendColor(float red, float green, float blue, float alpha);
 	void renderSetDepthBias(float depth_bias, float slope_scale, float clamp);
-	void renderSetViewportTransformEnabled(bool enabled);
 	void renderSetPrimitiveRestartEnabled(uint64_t index, bool enabled);
 	void renderSetStencilReferenceValues(uint32_t front_reference_value,
 	                                     uint32_t back_reference_value);
-	void renderSetDepthCleared();   // no body
-	void renderSetStencilCleared(); // no body
 	void renderSetDepthStencilState(RgfxObjId depth_stencil_state);
-	void renderSetColorResolveTexture(RgfxObjId texture, uint64_t slice, uint64_t depth_plane,
-	                                  uint64_t level, uint64_t index, uint32_t y_invert);
-	void renderSetDepthResolveTexture(RgfxObjId texture, uint64_t slice, uint64_t depth_plane,
-	                                  uint64_t level, uint32_t y_invert);
-	void renderSetStencilResolveTexture(RgfxObjId texture, uint64_t slice, uint64_t depth_plane,
-	                                    uint64_t level, uint32_t y_invert);
 	void renderSetTessellationFactorBuffer(RgfxObjId buffer, uint64_t offset,
 	                                       uint64_t instance_stride);
 	void renderSetVertexBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
@@ -486,7 +465,6 @@ public:
 	void computeDispatchThreads(uint64_t grid_width, uint64_t grid_height, uint64_t grid_depth,
 	                            uint64_t threads_width, uint64_t threads_height,
 	                            uint64_t threads_depth);
-	void computeDispatchThreadsIndirect(RgfxObjId indirect_buffer, uint64_t indirect_buffer_offset);
 	void computeUseResources(const RgfxComputeResourceRef *resources, uint32_t count,
 	                         uint64_t usage);
 	void computeUseHeaps(const RgfxComputeHeapBinding *heaps, uint32_t count);
@@ -500,13 +478,6 @@ public:
 	                                    uint64_t indirect_buffer_offset);
 	void computeExecuteCommandsInBuffer(RgfxObjId indirect_command_buffer, uint64_t location,
 	                                    uint64_t length);
-	void computeEncodeStartIf(RgfxObjId buffer, uint64_t offset, uint64_t comparison,
-	                          uint32_t reference_value);
-	void computeEncodeStartWhile(RgfxObjId buffer, uint64_t offset, uint64_t comparison,
-	                             uint32_t reference_value);
-	void computeEncodeStartElse();                       // no body
-	void computeEncodeStartDoWhile();                    // no body
-	void computeCompressedTextureReinterpretationFlush(); // no body
 
 	// --- blit ops (RGFX_OP_BLIT_*, group 3) ------------------------------------
 
@@ -545,13 +516,6 @@ public:
 	                           uint64_t source_size_depth, uint64_t destination_slice,
 	                           uint64_t destination_level, uint64_t destination_origin_x,
 	                           uint64_t destination_origin_y, uint64_t destination_origin_z);
-	void blitCopyTextureRegionOptions(
-	    RgfxObjId source_texture, RgfxObjId destination_texture, uint64_t source_slice,
-	    uint64_t source_level, uint64_t source_origin_x, uint64_t source_origin_y,
-	    uint64_t source_origin_z, uint64_t source_size_width, uint64_t source_size_height,
-	    uint64_t source_size_depth, uint64_t destination_slice, uint64_t destination_level,
-	    uint64_t destination_origin_x, uint64_t destination_origin_y, uint64_t destination_origin_z,
-	    uint64_t options);
 	void blitCopyTextureSlices(RgfxObjId source_texture, RgfxObjId destination_texture,
 	                           uint64_t source_slice, uint64_t source_level,
 	                           uint64_t destination_slice, uint64_t destination_level,
@@ -561,23 +525,7 @@ public:
 	                                   uint64_t destination_index);
 	void blitFillBuffer(RgfxObjId buffer, uint64_t range_location, uint64_t range_length,
 	                    uint8_t value);
-	void blitFillBufferPattern4(RgfxObjId buffer, uint64_t range_location, uint64_t range_length,
-	                            uint32_t pattern);
-	/// `fillTexture:...:bytes:length:`. The `length` fill bytes trail the fixed head
-	/// at [`RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET`]; the op is padded to 8 bytes.
-	void blitFillTexture(RgfxObjId texture, uint64_t level, uint64_t slice, uint64_t region_origin_x,
-	                     uint64_t region_origin_y, uint64_t region_origin_z,
-	                     uint64_t region_size_width, uint64_t region_size_height,
-	                     uint64_t region_size_depth, const void *bytes, uint64_t length);
-	void blitFillTextureColor(RgfxObjId texture, uint64_t level, uint64_t slice,
-	                          uint64_t region_origin_x, uint64_t region_origin_y,
-	                          uint64_t region_origin_z, uint64_t region_size_width,
-	                          uint64_t region_size_height, uint64_t region_size_depth,
-	                          double red, double green, double blue, double alpha,
-	                          uint64_t pixel_format);
 	void blitGenerateMipmaps(RgfxObjId texture);
-	void blitInvalidateCompressedTexture(RgfxObjId texture);
-	void blitInvalidateCompressedTextureSlice(RgfxObjId texture, uint64_t slice, uint64_t level);
 	void blitOptimizeForCpu(RgfxObjId texture);
 	void blitOptimizeForCpuSlice(RgfxObjId texture, uint64_t slice, uint64_t level);
 	void blitOptimizeForGpu(RgfxObjId texture);

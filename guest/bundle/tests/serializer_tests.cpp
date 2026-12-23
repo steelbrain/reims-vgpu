@@ -3488,7 +3488,7 @@ void test_command_buffer_encoder()
 	RgfxEncoder enc(writer, /*queue*/ 1, /*cb*/ 100);
 
 	// Render encoder: a pass with one colour attachment, then a scalar op, an
-	// array-tailed op (setVertexBuffers), a no-arg op (setDepthCleared) and a draw.
+	// array-tailed op (setVertexBuffers) and a draw.
 	RgfxRenderPassDesc pass = {};
 	pass.flags = RGFX_PASS_FLAG_RT_SIZE;
 	pass.render_target_width = 1920;
@@ -3509,12 +3509,11 @@ void test_command_buffer_encoder()
 	vbs[1].buffer_obj_id = 3;
 	vbs[1].offset = 256;
 	enc.renderSetVertexBuffers(0, vbs, 2);
-	enc.renderSetDepthCleared();
 	enc.renderDrawPrimitives(3, 0, 3);
 	enc.endEncoder();
 
-	// Compute encoder: default pass, a scalar, a dispatch, an array-tailed op and a
-	// no-body op.
+	// Compute encoder: a default pass (an op with no body, as every end is), a scalar, a
+	// dispatch and an array-tailed op.
 	enc.beginComputePass();
 	enc.computeSetComputePipelineState(8);
 	enc.computeDispatchThreadgroups(16, 8, 1, 32, 1, 1);
@@ -3524,14 +3523,11 @@ void test_command_buffer_encoder()
 	cbs[1].buffer_obj_id = 3;
 	cbs[1].offset = 512;
 	enc.computeSetBuffers(0, cbs, 2);
-	enc.computeEncodeStartElse();
 	enc.endEncoder();
 
-	// Blit encoder: a copy, a fill-texture (trailing bytes), and a fence wait.
+	// Blit encoder: a copy and a fence wait.
 	enc.beginBlitPass();
 	enc.blitCopyBufferToBuffer(2, 3, 16, 32, 4096);
-	const uint8_t fill[5] = { 0xde, 0xad, 0xbe, 0xef, 0x01 };
-	enc.blitFillTexture(4, 0, 0, 0, 0, 0, 32, 32, 1, fill, sizeof(fill));
 	enc.blitWaitForFence(9);
 	enc.endEncoder();
 
@@ -3565,18 +3561,15 @@ void test_command_buffer_encoder()
 	    RGFX_OP_RENDER_SET_VERTEX_BUFFER,
 	    RGFX_OP_RENDER_SET_VIEWPORT,
 	    RGFX_OP_RENDER_SET_VERTEX_BUFFERS,
-	    RGFX_OP_RENDER_SET_DEPTH_CLEARED,
 	    RGFX_OP_RENDER_DRAW_PRIMITIVES,
 	    RGFX_OP_ENCODER_END,
 	    RGFX_OP_ENCODER_BEGIN_COMPUTE,
 	    RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
 	    RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS,
 	    RGFX_OP_COMPUTE_SET_BUFFERS,
-	    RGFX_OP_COMPUTE_ENCODE_START_ELSE,
 	    RGFX_OP_ENCODER_END,
 	    RGFX_OP_ENCODER_BEGIN_BLIT,
 	    RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER,
-	    RGFX_OP_BLIT_FILL_TEXTURE,
 	    RGFX_OP_BLIT_WAIT_FOR_FENCE,
 	    RGFX_OP_ENCODER_END,
 	};
@@ -3649,8 +3642,6 @@ void test_command_buffer_encoder()
 			std::memcpy(&e1, body + sizeof(head) + sizeof(e0), sizeof(e1));
 			CHECK(e0.buffer_obj_id == 2 && e0.offset == 0);
 			CHECK(e1.buffer_obj_id == 3 && e1.offset == 256);
-		} else if (tag == RGFX_OP_RENDER_SET_DEPTH_CLEARED) {
-			CHECK(len == 8 && body_len == 0); // no-arg render op: header only
 		} else if (tag == RGFX_OP_RENDER_DRAW_PRIMITIVES) {
 			RgfxOpDrawPrimitives b;
 			std::memcpy(&b, body, sizeof(b));
@@ -3671,22 +3662,11 @@ void test_command_buffer_encoder()
 			RgfxComputeBufferBinding e1;
 			std::memcpy(&e1, body + sizeof(head) + sizeof(e1), sizeof(e1));
 			CHECK(e1.buffer_obj_id == 3 && e1.offset == 512);
-		} else if (tag == RGFX_OP_COMPUTE_ENCODE_START_ELSE) {
-			CHECK(len == 8 && body_len == 0); // no-body compute op
 		} else if (tag == RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER) {
 			RgfxBlitOpCopyBufferToBuffer b;
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.source_buffer_obj_id == 2 && b.destination_buffer_obj_id == 3);
 			CHECK(b.source_offset == 16 && b.destination_offset == 32 && b.size == 4096);
-		} else if (tag == RGFX_OP_BLIT_FILL_TEXTURE) {
-			// Head then `length` fill bytes at offset 80, padded to a multiple of 8.
-			CHECK(len == 8 + 88); // 80-byte head + 5 fill bytes padded to 88
-			RgfxBlitOpFillTexture head;
-			std::memcpy(&head, body, sizeof(head));
-			CHECK(head.texture_obj_id == 4 && head.length == 5);
-			CHECK(head.region_size_width == 32 && head.region_size_height == 32);
-			const uint8_t expect[5] = { 0xde, 0xad, 0xbe, 0xef, 0x01 };
-			CHECK(std::memcmp(body + RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET, expect, 5) == 0);
 		} else if (tag == RGFX_OP_BLIT_WAIT_FOR_FENCE) {
 			RgfxBlitOpWaitForFence b;
 			std::memcpy(&b, body, sizeof(b));

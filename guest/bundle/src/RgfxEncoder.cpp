@@ -915,44 +915,6 @@ void RgfxEncoder::renderDispatchThreadsPerTile(uint64_t width, uint64_t height, 
 	appendOp(RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderDispatchThreadsPerTileInRegion(uint64_t width, uint64_t height,
-                                                       uint64_t depth, uint64_t origin_x,
-                                                       uint64_t origin_y, uint64_t origin_z,
-                                                       uint64_t region_width, uint64_t region_height,
-                                                       uint64_t region_depth)
-{
-	RgfxOpDispatchThreadsPerTileInRegion b = {};
-	b.width = width;
-	b.height = height;
-	b.depth = depth;
-	b.origin_x = origin_x;
-	b.origin_y = origin_y;
-	b.origin_z = origin_z;
-	b.region_width = region_width;
-	b.region_height = region_height;
-	b.region_depth = region_depth;
-	appendOp(RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderDispatchThreadsPerTileInRegionIndex(
-    uint64_t width, uint64_t height, uint64_t depth, uint64_t origin_x, uint64_t origin_y,
-    uint64_t origin_z, uint64_t region_width, uint64_t region_height, uint64_t region_depth,
-    uint32_t render_target_array_index)
-{
-	RgfxOpDispatchThreadsPerTileInRegionIndex b = {};
-	b.width = width;
-	b.height = height;
-	b.depth = depth;
-	b.origin_x = origin_x;
-	b.origin_y = origin_y;
-	b.origin_z = origin_z;
-	b.region_width = region_width;
-	b.region_height = region_height;
-	b.region_depth = region_depth;
-	b.render_target_array_index = render_target_array_index;
-	appendOp(RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX, &b, sizeof(b));
-}
-
 void RgfxEncoder::renderExecuteCommandsInBuffer(RgfxObjId indirect_command_buffer,
                                                 uint64_t range_location, uint64_t range_length)
 {
@@ -1093,14 +1055,6 @@ void RgfxEncoder::renderSetVisibilityResultMode(uint64_t mode, uint64_t offset)
 	appendOp(RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetVertexAmplificationMode(uint64_t mode, uint64_t value)
-{
-	RgfxOpSetVertexAmplificationMode b = {};
-	b.mode = mode;
-	b.value = value;
-	appendOp(RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE, &b, sizeof(b));
-}
-
 void RgfxEncoder::renderSetVertexBufferOffset(uint64_t offset, uint64_t index)
 {
 	RgfxOpSetVertexBufferOffset b = {};
@@ -1144,25 +1098,11 @@ void RgfxEncoder::renderSetThreadgroupMemoryLength(uint64_t length, uint64_t off
 	appendOp(RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetAlphaTestReferenceValue(float reference_value)
-{
-	RgfxOpSetAlphaTestReferenceValue b = {};
-	b.reference_value_bits = f32bits(reference_value);
-	appendOp(RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE, &b, sizeof(b));
-}
-
 void RgfxEncoder::renderSetLineWidth(float line_width)
 {
 	RgfxOpSetLineWidth b = {};
 	b.line_width_bits = f32bits(line_width);
 	appendOp(RGFX_OP_RENDER_SET_LINE_WIDTH, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetPointSize(float point_size)
-{
-	RgfxOpSetPointSize b = {};
-	b.point_size_bits = f32bits(point_size);
-	appendOp(RGFX_OP_RENDER_SET_POINT_SIZE, &b, sizeof(b));
 }
 
 void RgfxEncoder::renderSetTessellationFactorScale(float scale)
@@ -1194,13 +1134,6 @@ void RgfxEncoder::renderSetDepthBias(float depth_bias, float slope_scale, float 
 	appendOp(RGFX_OP_RENDER_SET_DEPTH_BIAS, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetViewportTransformEnabled(bool enabled)
-{
-	RgfxOpSetViewportTransformEnabled b = {};
-	b.enabled = enabled ? 1u : 0u;
-	appendOp(RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED, &b, sizeof(b));
-}
-
 void RgfxEncoder::renderSetPrimitiveRestartEnabled(uint64_t index, bool enabled)
 {
 	m_renderStateSet |= kRgfxRenderStatePrimitiveRestart;
@@ -1220,62 +1153,12 @@ void RgfxEncoder::renderSetStencilReferenceValues(uint32_t front_reference_value
 	appendOp(RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetDepthCleared()
-{
-	appendOp(RGFX_OP_RENDER_SET_DEPTH_CLEARED); // no body
-}
-
-void RgfxEncoder::renderSetStencilCleared()
-{
-	appendOp(RGFX_OP_RENDER_SET_STENCIL_CLEARED); // no body
-}
-
 void RgfxEncoder::renderSetDepthStencilState(RgfxObjId depth_stencil_state)
 {
 	m_renderStateSet |= kRgfxRenderStateDepthStencil;
 	RgfxOpSetDepthStencilState b = {};
 	b.depth_stencil_state_obj_id = depth_stencil_state;
 	appendOp(RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetColorResolveTexture(RgfxObjId texture, uint64_t slice,
-                                               uint64_t depth_plane, uint64_t level, uint64_t index,
-                                               uint32_t y_invert)
-{
-	RgfxOpSetColorResolveTexture b = {};
-	b.texture_obj_id = texture;
-	b.slice = slice;
-	b.depth_plane = depth_plane;
-	b.level = level;
-	b.index = index;
-	b.y_invert = y_invert;
-	appendOp(RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetDepthResolveTexture(RgfxObjId texture, uint64_t slice,
-                                               uint64_t depth_plane, uint64_t level,
-                                               uint32_t y_invert)
-{
-	RgfxOpSetDepthResolveTexture b = {};
-	b.texture_obj_id = texture;
-	b.slice = slice;
-	b.depth_plane = depth_plane;
-	b.level = level;
-	b.y_invert = y_invert;
-	appendOp(RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetStencilResolveTexture(RgfxObjId texture, uint64_t slice,
-                                                 uint64_t depth_plane, uint64_t level,
-                                                 uint32_t y_invert)
-{
-	RgfxOpSetStencilResolveTexture b = {};
-	b.texture_obj_id = texture;
-	b.slice = slice;
-	b.depth_plane = depth_plane;
-	b.level = level;
-	b.y_invert = y_invert;
-	appendOp(RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE, &b, sizeof(b));
 }
 
 void RgfxEncoder::renderSetTessellationFactorBuffer(RgfxObjId buffer, uint64_t offset,
@@ -1820,15 +1703,6 @@ void RgfxEncoder::computeDispatchThreads(uint64_t grid_width, uint64_t grid_heig
 	appendOp(RGFX_OP_COMPUTE_DISPATCH_THREADS, &b, sizeof(b));
 }
 
-void RgfxEncoder::computeDispatchThreadsIndirect(RgfxObjId indirect_buffer,
-                                                 uint64_t indirect_buffer_offset)
-{
-	RgfxComputeOpDispatchThreadsIndirect b = {};
-	b.indirect_buffer_obj_id = indirect_buffer;
-	b.indirect_buffer_offset = indirect_buffer_offset;
-	appendOp(RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT, &b, sizeof(b));
-}
-
 void RgfxEncoder::computeUseResources(const RgfxComputeResourceRef *resources,
                                       uint32_t count, uint64_t usage)
 {
@@ -1896,43 +1770,6 @@ void RgfxEncoder::computeExecuteCommandsInBuffer(RgfxObjId indirect_command_buff
 	b.location = location;
 	b.length = length;
 	appendOp(RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER, &b, sizeof(b));
-}
-
-void RgfxEncoder::computeEncodeStartIf(RgfxObjId buffer, uint64_t offset, uint64_t comparison,
-                                       uint32_t reference_value)
-{
-	RgfxComputeOpEncodeStartIf b = {};
-	b.buffer_obj_id = buffer;
-	b.offset = offset;
-	b.comparison = comparison;
-	b.reference_value = reference_value;
-	appendOp(RGFX_OP_COMPUTE_ENCODE_START_IF, &b, sizeof(b));
-}
-
-void RgfxEncoder::computeEncodeStartWhile(RgfxObjId buffer, uint64_t offset, uint64_t comparison,
-                                          uint32_t reference_value)
-{
-	RgfxComputeOpEncodeStartWhile b = {};
-	b.buffer_obj_id = buffer;
-	b.offset = offset;
-	b.comparison = comparison;
-	b.reference_value = reference_value;
-	appendOp(RGFX_OP_COMPUTE_ENCODE_START_WHILE, &b, sizeof(b));
-}
-
-void RgfxEncoder::computeEncodeStartElse()
-{
-	appendOp(RGFX_OP_COMPUTE_ENCODE_START_ELSE); // no body
-}
-
-void RgfxEncoder::computeEncodeStartDoWhile()
-{
-	appendOp(RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE); // no body
-}
-
-void RgfxEncoder::computeCompressedTextureReinterpretationFlush()
-{
-	appendOp(RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH); // no body
 }
 
 // --- blit ops ---------------------------------------------------------------
@@ -2074,34 +1911,6 @@ void RgfxEncoder::blitCopyTextureRegion(
 	appendOp(RGFX_OP_BLIT_COPY_TEXTURE_REGION, &b, sizeof(b));
 }
 
-void RgfxEncoder::blitCopyTextureRegionOptions(
-    RgfxObjId source_texture, RgfxObjId destination_texture, uint64_t source_slice,
-    uint64_t source_level, uint64_t source_origin_x, uint64_t source_origin_y,
-    uint64_t source_origin_z, uint64_t source_size_width, uint64_t source_size_height,
-    uint64_t source_size_depth, uint64_t destination_slice, uint64_t destination_level,
-    uint64_t destination_origin_x, uint64_t destination_origin_y, uint64_t destination_origin_z,
-    uint64_t options)
-{
-	RgfxBlitOpCopyTextureRegionOptions b = {};
-	b.source_texture_obj_id = source_texture;
-	b.destination_texture_obj_id = destination_texture;
-	b.source_slice = source_slice;
-	b.source_level = source_level;
-	b.source_origin_x = source_origin_x;
-	b.source_origin_y = source_origin_y;
-	b.source_origin_z = source_origin_z;
-	b.source_size_width = source_size_width;
-	b.source_size_height = source_size_height;
-	b.source_size_depth = source_size_depth;
-	b.destination_slice = destination_slice;
-	b.destination_level = destination_level;
-	b.destination_origin_x = destination_origin_x;
-	b.destination_origin_y = destination_origin_y;
-	b.destination_origin_z = destination_origin_z;
-	b.options = options;
-	appendOp(RGFX_OP_BLIT_COPY_TEXTURE_REGION_OPTIONS, &b, sizeof(b));
-}
-
 void RgfxEncoder::blitCopyTextureSlices(RgfxObjId source_texture, RgfxObjId destination_texture,
                                         uint64_t source_slice, uint64_t source_level,
                                         uint64_t destination_slice, uint64_t destination_level,
@@ -2144,95 +1953,11 @@ void RgfxEncoder::blitFillBuffer(RgfxObjId buffer, uint64_t range_location, uint
 	appendOp(RGFX_OP_BLIT_FILL_BUFFER, &b, sizeof(b));
 }
 
-void RgfxEncoder::blitFillBufferPattern4(RgfxObjId buffer, uint64_t range_location,
-                                         uint64_t range_length, uint32_t pattern)
-{
-	RgfxBlitOpFillBufferPattern4 b = {};
-	b.buffer_obj_id = buffer;
-	b.range_location = range_location;
-	b.range_length = range_length;
-	b.pattern = pattern;
-	appendOp(RGFX_OP_BLIT_FILL_BUFFER_PATTERN4, &b, sizeof(b));
-}
-
-void RgfxEncoder::blitFillTexture(RgfxObjId texture, uint64_t level, uint64_t slice,
-                                  uint64_t region_origin_x, uint64_t region_origin_y,
-                                  uint64_t region_origin_z, uint64_t region_size_width,
-                                  uint64_t region_size_height, uint64_t region_size_depth,
-                                  const void *bytes, uint64_t length)
-{
-	// Head at body offset 0, the `length` fill bytes at RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET
-	// (== sizeof head), then pad the op to a multiple of 8.
-	RgfxBlitOpFillTexture h = {};
-	h.texture_obj_id = texture;
-	h.level = level;
-	h.slice = slice;
-	h.region_origin_x = region_origin_x;
-	h.region_origin_y = region_origin_y;
-	h.region_origin_z = region_origin_z;
-	h.region_size_width = region_size_width;
-	h.region_size_height = region_size_height;
-	h.region_size_depth = region_size_depth;
-	h.length = length;
-
-	size_t body_n = roundUp8(sizeof(h) + static_cast<size_t>(length));
-	uint8_t *at = reserve(RGFX_OP_BODY_OFFSET + body_n);
-	putHeader(at, RGFX_OP_BLIT_FILL_TEXTURE, RGFX_OP_BODY_OFFSET + body_n);
-	at += RGFX_OP_BODY_OFFSET;
-	std::memcpy(at, &h, sizeof(h));
-	if (length)
-		std::memcpy(at + sizeof(h), bytes, static_cast<size_t>(length));
-	// Zero-pad the fill bytes to the op's 8-aligned length.
-	std::memset(at + sizeof(h) + length, 0, body_n - (sizeof(h) + static_cast<size_t>(length)));
-}
-
-void RgfxEncoder::blitFillTextureColor(RgfxObjId texture, uint64_t level, uint64_t slice,
-                                       uint64_t region_origin_x, uint64_t region_origin_y,
-                                       uint64_t region_origin_z, uint64_t region_size_width,
-                                       uint64_t region_size_height, uint64_t region_size_depth,
-                                       double red, double green, double blue, double alpha,
-                                       uint64_t pixel_format)
-{
-	RgfxBlitOpFillTextureColor b = {};
-	b.texture_obj_id = texture;
-	b.level = level;
-	b.slice = slice;
-	b.region_origin_x = region_origin_x;
-	b.region_origin_y = region_origin_y;
-	b.region_origin_z = region_origin_z;
-	b.region_size_width = region_size_width;
-	b.region_size_height = region_size_height;
-	b.region_size_depth = region_size_depth;
-	b.color_bits[0] = f64bits(red);
-	b.color_bits[1] = f64bits(green);
-	b.color_bits[2] = f64bits(blue);
-	b.color_bits[3] = f64bits(alpha);
-	b.pixel_format = pixel_format;
-	appendOp(RGFX_OP_BLIT_FILL_TEXTURE_COLOR, &b, sizeof(b));
-}
-
 void RgfxEncoder::blitGenerateMipmaps(RgfxObjId texture)
 {
 	RgfxBlitOpGenerateMipmaps b = {};
 	b.texture_obj_id = texture;
 	appendOp(RGFX_OP_BLIT_GENERATE_MIPMAPS, &b, sizeof(b));
-}
-
-void RgfxEncoder::blitInvalidateCompressedTexture(RgfxObjId texture)
-{
-	RgfxBlitOpInvalidateCompressedTexture b = {};
-	b.texture_obj_id = texture;
-	appendOp(RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE, &b, sizeof(b));
-}
-
-void RgfxEncoder::blitInvalidateCompressedTextureSlice(RgfxObjId texture, uint64_t slice,
-                                                       uint64_t level)
-{
-	RgfxBlitOpInvalidateCompressedTextureSlice b = {};
-	b.texture_obj_id = texture;
-	b.slice = slice;
-	b.level = level;
-	appendOp(RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE_SLICE, &b, sizeof(b));
 }
 
 void RgfxEncoder::blitOptimizeForCpu(RgfxObjId texture)
