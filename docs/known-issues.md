@@ -270,6 +270,12 @@ macOS gets that 2 ms from its own driver for the VM's sound device, which report
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
 don't have yet. We don't know of a workaround.
 
+## An Apple silicon VM has sound only on an arm64 Linux host
+
+On a Mac, and emulated on an x86-64 host, an Apple silicon VM has no speaker and no microphone,
+even with its audio setting on. `reims-ctl show` says so. Intel Mac VMs have sound on Linux and
+Windows hosts.
+
 ## With a VPN's DNS on, an online macOS install can fail to find Apple's servers
 
 In one report, on a Linux host where Tailscale manages the DNS settings, the online macOS
@@ -298,6 +304,30 @@ sudo tailscale set --accept-dns=false   # and =true once macOS is installed
 ```
 
 Nobody has told us yet whether that is enough.
+
+## A VM has no shared folder, and your network can't see it
+
+There's no folder that your host and a VM share. To move files between them, use the network they
+have between them, where `10.0.2.2` is always your host, seen from inside the VM:
+
+- To open a folder of your host's in the VM, share it from your host over SMB. Then choose Go >
+  Connect to Server in the guest's Finder, and connect to `smb://10.0.2.2`.
+- To copy files into the VM from a terminal, turn on Remote Login in the guest's Sharing settings
+  and give the VM an SSH port. It works from the VM's next start:
+
+  ```sh
+  reims-ctl set mac --ssh-port 2222
+  scp -P 2222 notes.txt you@127.0.0.1:
+  ```
+
+A VM is behind your host, the way your computers are behind your router. It reaches the internet
+and the machines on your network, but they can't reach it, except at a port you forward to it. It
+also can't find them by itself, so printers and file servers don't show up in its lists, and names
+that end in `.local` don't work. Use their IP addresses instead. AirDrop, AirPlay, Handoff, Sidecar
+and Continuity Camera don't work either, because they find your other devices the same way.
+
+The VM also reaches what listens on `127.0.0.1` on your host, at `10.0.2.2`. If you keep a service
+to your host alone that way, the VM can still use it.
 
 ## Some disk files don't get smaller when you delete files in macOS
 
@@ -367,6 +397,15 @@ part of the model's lighting into a texture format that Metal lets programs writ
 that reports an Apple GPU family. Our virtual GPU doesn't report one, because it reports a family
 only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
 shows 3D models there.
+
+## Apps can't dim or tint an Apple silicon guest's screen
+
+In an Apple silicon guest, a change that an app makes to the display's gamma has no effect. Some
+games fade to black that way, and some apps dim or warm the screen with it: the picture stays as it
+was. Colour profiles and the colour filters in Accessibility's settings work.
+
+macOS itself leaves out Night Shift and True Tone in an Apple silicon VM. We checked that on macOS
+27.0.1.
 
 ## On macOS 12, a program that compiles an MPSGraph network can hang
 
