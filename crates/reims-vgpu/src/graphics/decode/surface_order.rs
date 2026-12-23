@@ -500,19 +500,11 @@ impl<P: Platform> ResetRelease<P> {
 pub(crate) struct OrderWait<P: Platform> {
     event: P::SharedEvent,
     value: u64,
-    /// The queue waited for, and its marks.
-    queue: u64,
+    /// The marks of the queue waited for.
     marks: Arc<Marks>,
 }
 
 impl<P: Platform> OrderWait<P> {
-    /// The queue waited for, its marks, and the value of its timeline waited for: what the
-    /// caches keep of a command buffer that waits, for a later fill behind its end
-    /// ([`super::surface_cache::Uses::waits_on`]).
-    pub(crate) fn held(&self) -> (u64, Arc<Marks>, u64) {
-        (self.queue, Arc::clone(&self.marks), self.value)
-    }
-
     /// Waits on the CPU, at most `milliseconds`, for the buffer waited for to finish; whether it
     /// did.
     fn wait(&self, milliseconds: u64) -> bool {
@@ -1194,7 +1186,6 @@ impl<P: Platform> SurfaceOrder<P> {
                 made.push(OrderWait {
                     event: event.clone_ref(),
                     value,
-                    queue: q,
                     marks: Arc::clone(&named.marks),
                 });
             }

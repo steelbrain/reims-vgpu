@@ -882,9 +882,6 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// and at each wait, and an entry with none left goes. Kept past the cache's copies, which
     /// `users` is emptied at.
     ended: HashMap<u64, QueueEnds>,
-    /// What its last fill waited for on the GPU, for the log of a wait for it
-    /// ([`Caches::waits_named`]).
-    fill_waited: FillWaited,
     /// The copies of the cache asked while command buffers they follow were begun and not
     /// finished ([`Deferred`]): how many were asked, and how many made, each its number in that
     /// order; and the event each signals to its number once it is made, which the command buffers
@@ -3808,12 +3805,6 @@ pub(crate) struct CacheCounts {
     /// buffers' uses of a cache: each where the platform made no event to wait on the GPU with
     /// ([`Caches::before_answering`]), or a decode's for a deferred fill ([`Caches::wait_filled`]).
     pub(crate) cpu_waits: u64,
-    /// Fills that waited on the GPU, among the command buffers that used their cache, for one
-    /// that waits on the GPU for the buffer whose begin asked the fill, or for a later buffer of
-    /// its queue, not yet finished ([`SurfaceCaches::held`]): a fill behind a command buffer the
-    /// guest ordered after the one that asked it. Where that buffer's video ops wait on the CPU
-    /// for the fill ([`Caches::wait_filled`]), neither ever finishes.
-    pub(crate) behind_later: u64,
     /// The host's video's CPU waits for the ends of the command buffers committed before it that
     /// used its cache with no video op ([`Caches::wait_users_ended`]): those that found an end
     /// not yet reached, the longest in microseconds, and the marks of other queues than the
@@ -4079,57 +4070,6 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// fill or of a copy into a wide home ([`Self::home_in`], the module doc, "Refused copies").
     /// A begin's fails its command buffer so ([`Begin::failure`]).
     failed: Failure,
-    /// The command buffers finished that used a cache and wait on the GPU for a buffer of another
-    /// queue that had not finished then, each as the cache's users name it: by its queue and the
-    /// value of its end event. Those finished since are let go of as another is kept
-    /// ([`Self::after`]).
-    held: Vec<HeldUser>,
-    /// The command buffer whose begin asks the fill being made or asked now
-    /// ([`Caches::before_answering`]), taken by that fill ([`Self::fill`], [`Self::fill_shapes`],
-    /// [`Self::defer_fill`], [`Self::defer_shapes_fill`]); `None` for any other fill.
-    asker: Option<Asker>,
-}
-
-/// A command buffer whose begin asks a cache's fill ([`Caches::before_answering`]): its queue,
-/// the queue's marks in the surface order, and its seqno ([`CacheCounts::behind_later`]).
-#[derive(Clone)]
-pub(crate) struct Asker {
-    pub(crate) queue: u64,
-    pub(crate) marks: Arc<Marks>,
-    pub(crate) seqno: u64,
-}
-
-/// A command buffer that used a cache and, when it was finished, waited on the GPU for a buffer
-/// of another queue not yet finished ([`SurfaceCaches::held`]).
-struct HeldUser {
-    /// Its queue, and the value of the queue's end event it signals.
-    queue: u64,
-    end: u64,
-    /// The queue it waits for, with its marks, and the seqno.
-    on: u64,
-    marks: Arc<Marks>,
-    seqno: u64,
-}
-
-impl HeldUser {
-    /// Whether it waits, still, for `by`'s buffer or a later one of its queue.
-    fn behind(&self, by: &Asker) -> bool {
-        Arc::ptr_eq(&self.marks, &by.marks)
-            && self.seqno >= by.seqno
-            && !self.marks.finished(self.seqno)
-    }
-}
-
-/// What a cache's fill waited for on the GPU ([`SurfaceCaches::fill`],
-/// [`SurfaceCaches::fill_shapes`]): for the log of a wait for it ([`Caches::waits_named`]).
-#[derive(Default)]
-struct FillWaited {
-    /// The command buffer whose begin asked it, where one did: its queue and seqno.
-    by: Option<(u64, u64)>,
-    /// The cache's users then, each queue with the value of its end event, by queue.
-    users: Vec<(u64, u64)>,
-    /// It waited for the cache's copy into its pages still landing.
-    out: bool,
 }
 
 /// The name of the threads, `<name>-<i>`, that carry out a staged copy out of a cache once its
@@ -4338,8 +4278,6 @@ enum Asked<P: Platform> {
         /// Of the shapes alone ([`SurfaceCaches::fill_shapes`]): the generation is the one the
         /// cache holds when it is asked.
         shapes: bool,
-        /// The command buffer whose begin asked it ([`SurfaceCaches::asker`]).
-        by: Option<Asker>,
         /// Asked only by a use's [`RGFX_SURFACE_USE_REFILL`] ([`Refill::Fill`]), at the
         /// generation the cache holds, while it held no command buffer's write: where a command
         /// buffer it follows wrote the cache by the time it is made, which its walk may tell only
@@ -4530,8 +4468,6 @@ impl<P: Platform> SurfaceCaches<P> {
             let_go: Vec::new(),
             lands_out: Arc::new(Worker::new(INTO_PAGES_THREADS)),
             failed: Failure::None,
-            held: Vec::new(),
-            asker: None,
         }
     }
 
@@ -4868,7 +4804,6 @@ impl<P: Platform> SurfaceCaches<P> {
                 zeros: false,
                 users: HashMap::default(),
                 ended: HashMap::default(),
-                fill_waited: FillWaited::default(),
                 asked: 0,
                 made: 0,
                 event: None,
@@ -5140,7 +5075,6 @@ impl<P: Platform> SurfaceCaches<P> {
                 zeros: false,
                 users: HashMap::default(),
                 ended: HashMap::default(),
-                fill_waited: FillWaited::default(),
                 asked: 0,
                 made: 0,
                 event: None,
@@ -5694,43 +5628,7 @@ impl<P: Platform> SurfaceCaches<P> {
             && cache.filled_at != 0
             && !t.fills.reached(cache.filled_at)
         {
-            let waited = &cache.fill_waited;
             let _ = write!(named, "its fill at transfer value {}", cache.filled_at);
-            if let Some((queue, seqno)) = waited.by {
-                let _ = write!(named, ", asked by queue {queue:#x}'s buffer {seqno}");
-            }
-            named.push_str(", which waits on the GPU for");
-            if waited.users.is_empty() {
-                named.push_str(" no command buffer's end");
-            }
-            for (i, &(queue, end)) in waited.users.iter().enumerate() {
-                let sep = if i == 0 { "" } else { "," };
-                let _ = write!(named, "{sep} queue {queue:#x}'s end at {end}");
-                for h in (self.held.iter()).filter(|h| h.queue == queue && h.end <= end) {
-                    let (taken, committed, done) = h.marks.progress();
-                    if done >= h.seqno {
-                        continue;
-                    }
-                    let after = (waited.by).is_some_and(|(q, s)| h.on == q && h.seqno >= s);
-                    let _ = write!(
-                        named,
-                        " (its buffer at end {} waits on the GPU for queue {:#x}'s buffer {}, \
-                         which the host took through {taken} and committed through \
-                         {committed}{})",
-                        h.end,
-                        h.on,
-                        h.seqno,
-                        if after {
-                            ", ordered after the buffer that asked the fill"
-                        } else {
-                            ""
-                        }
-                    );
-                }
-            }
-            if waited.out {
-                named.push_str(", and the cache's copy into its pages");
-            }
         }
         let landing = (cache.read_back.copy.as_ref()).is_some_and(|c| !c.landing.landed());
         if landing {
@@ -7774,7 +7672,6 @@ impl<P: Platform> SurfaceCaches<P> {
             generation,
             filled: Arc::clone(&filled),
             shapes: false,
-            by: self.asker.take(),
             refill,
         };
         self.defer(device, block, false, fill);
@@ -7795,7 +7692,6 @@ impl<P: Platform> SurfaceCaches<P> {
             generation: held.unwrap_or(0),
             filled: Arc::clone(&filled),
             shapes: true,
-            by: self.asker.take(),
             refill: false,
         };
         self.defer(device, block, false, fill);
@@ -7871,9 +7767,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 generation,
                 filled,
                 shapes,
-                by,
                 refill,
-                ..
             } => {
                 // A refill alone, where a command buffer it follows wrote the cache by now: the
                 // cache is kept, as a refill asked then would have kept it ([`Refill::Kept`]), and
@@ -7887,7 +7781,6 @@ impl<P: Platform> SurfaceCaches<P> {
                         cache.changed = Changed::All;
                     }
                 }
-                self.asker = by;
                 let made = match refusing(|| match shapes || kept {
                     true => self.fill_shapes(&device, block),
                     false => self.fill(&device, block, generation),
@@ -7903,7 +7796,6 @@ impl<P: Platform> SurfaceCaches<P> {
                         None
                     }
                 };
-                self.asker = None;
                 let fills = self.transfer.as_ref().map(|t| Arc::clone(&t.fills));
                 filled.set(made.zip(fills).map(|(value, fills)| (fills, value)));
                 // A present waiting for it is told as for a fill that finished.
@@ -8065,15 +7957,13 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Ends command buffer `cb` of queue `queue`, whose counts among the caches' users are
     /// `counts`: it signals the queue's end event, which a later copy of each cache waits for,
     /// the cache's next or, where the buffer was counted after a deferred copy of it was asked,
-    /// the next after that copy ([`Since`]). Where it waits on the GPU for buffers of other
-    /// queues not yet finished (`holds`, [`Uses::waits_on`]), it is kept among [`Self::held`].
+    /// the next after that copy ([`Since`]).
     pub(crate) fn after(
         &mut self,
         device: &P::Device,
         queue: u64,
         cb: &P::CommandBuffer,
         counts: &[Count],
-        holds: &[(u64, Arc<Marks>, u64)],
     ) -> RaiseResult<Option<u64>> {
         if counts.is_empty() {
             return Ok(None);
@@ -8091,20 +7981,6 @@ impl<P: Platform> SurfaceCaches<P> {
             cb.encode_signal(Some(EventRef::Shared(event)), *value)?;
             *value
         };
-        if !holds.is_empty() {
-            (self.held).retain(|h| !h.marks.finished(h.seqno) && !h.marks.commit.has_ended());
-            for (on, marks, seqno) in holds {
-                if !marks.finished(*seqno) {
-                    self.held.push(HeldUser {
-                        queue,
-                        end: value,
-                        on: *on,
-                        marks: Arc::clone(marks),
-                        seqno: *seqno,
-                    });
-                }
-            }
-        }
         for c in counts {
             match self.since_mut(c.block, c.number) {
                 Some(since) => {
@@ -8367,7 +8243,6 @@ impl<P: Platform> SurfaceCaches<P> {
         block: u64,
         generation: u64,
     ) -> RaiseResult<Option<u64>> {
-        let asker = self.asker.take();
         self.touch_shapes(block);
         // A deferred block's pages, not named yet, hold nothing the cache does not but those it
         // carried: the CPU has not locked the surface for writing.
@@ -8417,7 +8292,6 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         wait_before::<P>(&cb, signal.as_ref())?;
         wait_for_users::<P>(&cb, &self.ends, cache)?;
-        note_fill_waits(cache, asker, &self.held, &mut self.counts);
         let timed = self.staged.as_ref();
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
@@ -8554,7 +8428,6 @@ impl<P: Platform> SurfaceCaches<P> {
     /// whose fill the platform refused owes it still, and the command buffer whose begin asked
     /// it fails (the module doc, "Refused copies").
     fn fill_shapes(&mut self, device: &P::Device, block: u64) -> RaiseResult<Option<u64>> {
-        let asker = self.asker.take();
         self.touch_shapes(block);
         if self.take_zeros(block) || !self.by_block.contains_key(&block) {
             return Ok(None);
@@ -8596,7 +8469,6 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         wait_before::<P>(&cb, signal.as_ref())?;
         wait_for_users::<P>(&cb, &self.ends, cache)?;
-        note_fill_waits(cache, asker, &self.held, &mut self.counts);
         #[cfg(windows)]
         let planes = cache.shapes.iter().any(|s| s.plane && s.owed);
         let timed = self.staged.as_ref();
@@ -10870,8 +10742,6 @@ pub(crate) struct Uses<P: Platform> {
     /// Its work is video alone ([`Reach::video`]): its uses' writes are its decodes', into the
     /// caches' buffers ([`SurfaceCaches::unseen_writes`]).
     video: bool,
-    /// What it waits for on the GPU of other queues' buffers ([`Self::waits_on`]).
-    holds: Vec<(u64, Arc<Marks>, u64)>,
     /// The blocks whose pages its encodes read, their caches' fills not made at its begin
     /// ([`Self::pages_read`]).
     pages: Vec<u64>,
@@ -10883,15 +10753,6 @@ impl<P: Platform> Uses<P> {
     /// module doc, "Encodes from the pages").
     pub(crate) fn pages_read(&self) -> &[u64] {
         &self.pages
-    }
-
-    /// The command buffer waits on the GPU for `holds`, buffers of other queues, each its queue,
-    /// the queue's marks and the value of its surface timeline waited for
-    /// ([`super::surface_order::OrderWait::held`]): kept where they have not finished as it is
-    /// finished, so a later fill of a cache it used finds what its end waits for
-    /// ([`SurfaceCaches::held`]).
-    pub(crate) fn waits_on(&mut self, holds: impl IntoIterator<Item = (u64, Arc<Marks>, u64)>) {
-        self.holds.extend(holds);
     }
 
     /// The command buffer's walk saw `blocks` written through textures over their caches or
@@ -12579,7 +12440,7 @@ impl<P: Platform> Caches<P> {
         uses: &[RgfxOpSurfaceUse],
         reach: &Reach,
     ) -> RaiseResult<(bool, Option<Uses<P>>)> {
-        let begin = self.before_answering(device, cb, uses, (reach, None), None)?;
+        let begin = self.before_answering(device, cb, uses, reach, None)?;
         Ok((begin.waits, begin.uses))
     }
 
@@ -12685,7 +12546,7 @@ impl<P: Platform> Caches<P> {
         device: &P::Device,
         cb: &P::CommandBuffer,
         uses: &[RgfxOpSurfaceUse],
-        (reach, asker): (&Reach, Option<&Asker>),
+        reach: &Reach,
         answer: Option<&mut dyn FnMut()>,
     ) -> RaiseResult<Begin<P>> {
         if uses.is_empty() && (!reach.work || self.unlocked.nothing_to_do(device.recoveries())) {
@@ -12723,7 +12584,7 @@ impl<P: Platform> Caches<P> {
                 state = self.lock();
             }
         }
-        let before = self.before_locked(state, device, cb, uses, (reach, asker));
+        let before = self.before_locked(state, device, cb, uses, reach);
         drop(answered);
         let (waits, failure, uses, counted) = before?;
         let follows = uses.as_ref().is_some_and(|u| !u.follows.is_empty());
@@ -12746,7 +12607,7 @@ impl<P: Platform> Caches<P> {
         device: &P::Device,
         cb: &P::CommandBuffer,
         uses: &[RgfxOpSurfaceUse],
-        (reach, asker): (&Reach, Option<&Asker>),
+        reach: &Reach,
     ) -> RaiseResult<(bool, Failure, Option<Uses<P>>, u64)> {
         // The pieces the first fills the buffer's work reaches, and a recovery's refills, would
         // make for want of a spare are made with the lock let go of, and reserved for their
@@ -12892,7 +12753,6 @@ impl<P: Platform> Caches<P> {
             named: Vec::new(),
             over: Vec::new(),
             video,
-            holds: Vec::new(),
             pages: Vec::new(),
         };
         let mut waits = reached;
@@ -12903,10 +12763,7 @@ impl<P: Platform> Caches<P> {
             let named = named.contains(&u.block_offset);
             let encoded = (reach.named.iter()).any(|&(b, encoded)| b == u.block_offset && encoded);
             let reaches = (decoded, video, reach.video, named, encoded);
-            // The fill the use makes or asks, if any, takes it ([`SurfaceCaches::asker`]).
-            state.asker = asker.cloned();
             let (count, follows) = state.before_one(device, cb, u, reaches, &mut held.pages);
-            state.asker = None;
             // Counted at once, so a later copy of the block follows this buffer.
             held.blocks.extend(count);
             match follows {
@@ -13049,10 +12906,7 @@ impl<P: Platform> Caches<P> {
                     })
                 })
                 .collect();
-            (
-                state.after(device, queue, cb, &uses.blocks, &uses.holds),
-                buffers,
-            )
+            (state.after(device, queue, cb, &uses.blocks), buffers)
         };
         let (signalled, buffers) = signalled;
         // Textures no picture is drawn into are cleared to the zeros they owe before the commit,
@@ -14099,10 +13953,7 @@ impl<P: Platform> Caches<P> {
 
     /// What a video op's wait for the block at `block`'s cache waits on now ([`Self::wait_filled`],
     /// [`Self::wait_copied_out`]), for its log: the cache's last fill, asked and not yet made, or
-    /// made and not done, with the command buffer whose begin asked it and the ends of the
-    /// queues it waits for on the GPU, each with what that queue's buffers wait for of other
-    /// queues not yet finished ([`SurfaceCaches::held`]); and its copy into its pages still
-    /// landing.
+    /// made and not done; and its copy into its pages still landing.
     pub(crate) fn waits_named(&self, block: u64) -> String {
         self.lock().waits_named(block)
     }
@@ -14367,33 +14218,6 @@ fn download_op<P: Platform>(
             answers.failed(raise);
         }
     })
-}
-
-/// Notes in `cache` what its fill, asked by `asker` where a command buffer's begin asked it,
-/// waits for on the GPU ([`wait_for_users`]), for the log of a wait for it
-/// ([`Caches::waits_named`]); counted in `counts` where one of the cache's users waits on the GPU,
-/// as `held` says, for `asker`'s buffer or a later one of its queue
-/// ([`CacheCounts::behind_later`]).
-fn note_fill_waits<P: Platform>(
-    cache: &mut SurfaceCache<P>,
-    asker: Option<Asker>,
-    held: &[HeldUser],
-    counts: &mut CacheCounts,
-) {
-    let mut users: Vec<(u64, u64)> = cache.users.iter().map(|(&q, &v)| (q, v)).collect();
-    users.sort_unstable();
-    let behind = asker.as_ref().is_some_and(|by| {
-        (held.iter()).any(|h| {
-            h.behind(by) && (users.iter()).any(|&(queue, end)| queue == h.queue && end >= h.end)
-        })
-    });
-    counts.behind_later += u64::from(behind);
-    let out = (cache.out.as_ref()).is_some_and(|out| out.own.is_some() && !out.landing.landed());
-    cache.fill_waited = FillWaited {
-        by: asker.map(|a| (a.queue, a.seqno)),
-        users,
-        out,
-    };
 }
 
 /// Whether [`wait_for_users`] has a command buffer wait for anything on the GPU.
@@ -17860,7 +17684,7 @@ pub(super) mod tests {
                     &r.device,
                     &answered,
                     &reading(BLOCK, 1),
-                    (&NO_REACH, None),
+                    &NO_REACH,
                     Some(&mut answer as &mut dyn FnMut()),
                 )
                 .unwrap();
