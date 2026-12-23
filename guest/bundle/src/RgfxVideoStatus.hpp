@@ -29,12 +29,15 @@
  * (sizeTaken), it refuses at the context's create, for both codecs: that fails the client's
  * session create, so VideoToolbox decodes the stream in software for a client that allows it,
  * where an HEVC picture refused at its schedule would end the session's frames in -12911.
+ *
+ * And which encodes carry their settings to the host (SentSettings, RgfxMetalDevice+Video.mm).
  */
 
 #ifndef RGFX_VIDEO_STATUS_HPP_
 #define RGFX_VIDEO_STATUS_HPP_
 
 #include <cstdint>
+#include <cstring>
 
 #include "reims_graphics_wire.h"
 
@@ -82,6 +85,32 @@ inline bool sizeTaken(const RgfxVideoCodecCaps *caps, uint32_t width, uint32_t h
 			return false;
 	return true;
 }
+
+// The settings an encode session last sent the host, which keeps them for the encodes that carry
+// none: sent with the first encode, with one whose settings changed, and again where the work that
+// carried them failed, as it may never have reached the host, or the host refused it before it read
+// them. The host takes the settings it has again.
+class SentSettings
+{
+	RgfxVideoEncodeSettings _settings = {};
+	bool _sent = false;
+
+public:
+	// Whether an encode of `next` carries them. `carrier` is the status of the work that carried
+	// the last ones: 0 still running, 1 done, -1 failed.
+	bool carries(const RgfxVideoEncodeSettings &next, int carrier)
+	{
+		if (carrier == -1)
+			_sent = false;
+		return !_sent || std::memcmp(&_settings, &next, sizeof next) != 0;
+	}
+	// An encode that carries `next` was committed.
+	void sent(const RgfxVideoEncodeSettings &next)
+	{
+		_settings = next;
+		_sent = true;
+	}
+};
 
 } // namespace rgfx::video
 

@@ -723,6 +723,28 @@ void checkStatus()
 	CHECK(rgfx::video::kNotSent != 0, "the schedule's failure is no success");
 }
 
+// Which encodes carry their settings (SentSettings): the first, one of other settings, and the one
+// after the work that carried them failed, each once.
+void checkSentSettings()
+{
+	rgfx::video::SentSettings sent;
+	RgfxVideoEncodeSettings first = {}, other = {};
+	first.quality = 50;
+	other.quality = 60;
+	CHECK(sent.carries(first, 1), "a session's first encode carries none");
+	CHECK(sent.carries(first, 1), "settings never committed count as sent");
+	sent.sent(first);
+	CHECK(!sent.carries(first, 0), "sent again while the work that carried them runs");
+	CHECK(!sent.carries(first, 1), "sent again though the host has them");
+	CHECK(sent.carries(other, 1), "changed settings are not sent");
+	sent.sent(other);
+	CHECK(!sent.carries(other, 1), "changed settings are sent twice");
+	CHECK(sent.carries(other, -1), "not sent again after the work that carried them failed");
+	CHECK(sent.carries(other, 1), "a failure is forgotten before they are sent again");
+	sent.sent(other);
+	CHECK(!sent.carries(other, 1), "sent on after they reached the host");
+}
+
 } // namespace
 
 int main()
@@ -735,6 +757,7 @@ int main()
 	checkNarrowestTileColumn();
 	checkAlphaVps();
 	checkStatus();
+	checkSentSettings();
 	std::printf("video_h265_tests: %d checks passed over %zu streams\n", g_checks, kCases.size());
 	return 0;
 }

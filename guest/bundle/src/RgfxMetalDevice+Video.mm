@@ -19,6 +19,7 @@
 
 #include "RgfxSerializer.hpp"
 #include "RgfxVideoChannel.hpp"
+#include "RgfxVideoStatus.hpp"
 
 namespace {
 
@@ -134,11 +135,11 @@ struct rgfx::video::Session {
 	Bitstream bitstreams[kBitstreams];
 	size_t nextBitstream = 0;
 	// An encode session's: the textures over each source surface's two planes, by IOSurfaceID,
-	// the settings it last sent the host (none before its first encode), and its free output
-	// buffers.
+	// the settings it last sent the host, with the command buffer that carried them until it has
+	// completed or its failure has them sent again, and its free output buffers.
 	std::unordered_map<uint64_t, Output> sources;
-	bool settingsSent = false;
-	RgfxVideoEncodeSettings sentSettings = {};
+	SentSettings sentSettings;
+	id<MTLCommandBuffer> settingsWork;
 	std::shared_ptr<EncodeOutputs> encodeOutputs = std::make_shared<EncodeOutputs>();
 };
 
@@ -554,8 +555,12 @@ void *rgfx::video::encode(Session *session, const Encode &encode)
 		std::lock_guard<std::mutex> hold(session->lock);
 		if (!sourceTextures(session, encode.source, encode.settings, &luma, &chroma))
 			return nullptr;
-		send = !session->settingsSent ||
-		       memcmp(&session->sentSettings, &encode.settings, sizeof encode.settings) != 0;
+		const int carrier = session->settingsWork == nil
+		                        ? 1
+		                        : tokenStatus((__bridge void *)session->settingsWork);
+		if (carrier != 0)
+			session->settingsWork = nil;
+		send = session->sentSettings.carries(encode.settings, carrier);
 	}
 	// The access unit from the buffer's first byte, its result after it, at a multiple of 8.
 	const uint64_t resultOffset = (encode.capacity + 7) & ~7ull;
@@ -589,8 +594,10 @@ void *rgfx::video::encode(Session *session, const Encode &encode)
 	{
 		std::lock_guard<std::mutex> hold(session->lock);
 		session->last = cb;
-		session->settingsSent = true;
-		session->sentSettings = encode.settings;
+		if (send) {
+			session->sentSettings.sent(encode.settings);
+			session->settingsWork = cb;
+		}
 	}
 	return (void *)CFBridgingRetain(work);
 }
