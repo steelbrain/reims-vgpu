@@ -154,7 +154,8 @@ unsafe fn live<'a>(device: *const RvgBluetoothDevice, call: &'static str) -> &'a
 /// callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
 /// and a later refusal runs it. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer,
 /// an address of all zeros, an identity that is neither all zeros nor a static random address).
-/// Calls back: never, but a refusal's destroy.
+/// Waits for the connect to the arbiter's socket: at once, or as long as the arbiter's listen queue
+/// is full. Calls back: never, but a refusal's destroy.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `device` is NULL or writable.
@@ -220,8 +221,10 @@ pub unsafe extern "C" fn rvg_bluetooth_device_release(device: *mut RvgBluetoothD
 }
 
 /// The `len` bytes at `data` that the guest's driver sent on the line, in order. The
-/// controller's answers to the packets they end wait for rvg_bluetooth_device_read. On any
-/// thread; the calls on one device take its lock in turn. Calls back: never.
+/// controller's answers to the packets they end wait for rvg_bluetooth_device_read. On any thread;
+/// the calls on one device take its lock in turn, and while it is linked this one waits, 1 s at
+/// most, for the arbiter to take the guest's packets, past which the link is let go and the device
+/// answers alone. Calls back: never.
 ///
 /// # Safety
 /// `device` is a live Bluetooth device handle; `data` is readable for `len` bytes, or `len` is 0.
@@ -280,7 +283,8 @@ pub unsafe extern "C" fn rvg_bluetooth_device_pending(device: *mut RvgBluetoothD
 
 /// A write of `size` bytes of `value` at PCI config `offset` the guest made, which the host
 /// passes on after taking it: the method registers (RVG_BLUETOOTH_CONFIG_METHOD_ARGC to _NAME)
-/// among them. A call of BTRS drops the bytes waiting for the guest. Calls back: never.
+/// among them. A call of BTRS drops the bytes waiting for the guest, lets the link to the arbiter
+/// go, waits for its thread, and links again, as the create does. Calls back: never.
 ///
 /// # Safety
 /// `device` is a live Bluetooth device handle.
@@ -299,7 +303,8 @@ pub unsafe extern "C" fn rvg_bluetooth_device_config_write(
 }
 
 /// The machine's reset: the controller back to its state at power-on, the bytes waiting for the
-/// guest dropped, its counts kept. Calls back: never.
+/// guest dropped, its counts kept. It lets the link to the arbiter go, waits for its thread, and
+/// links again, as the create does. Calls back: never.
 ///
 /// # Safety
 /// `device` is a live Bluetooth device handle.

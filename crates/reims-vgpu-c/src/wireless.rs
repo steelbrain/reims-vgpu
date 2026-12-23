@@ -323,7 +323,10 @@ pub unsafe extern "C" fn rvg_wireless_device_mmio_read(
 
 /// A write of `size` bytes (1, 2, 4 or 8) of `value` at `offset` of BAR `bar`; any other BAR's
 /// writes are dropped. On any thread, the vCPU's included. Calls back: dma_read, dma_write and
-/// set_interrupt, on the calling thread, inside the call (a doorbell's ring work runs here).
+/// set_interrupt, on the calling thread, inside the call: a doorbell's ring work, a write of the
+/// chip's RAM that frees room for completions that wait, and any write that changes the interrupt's
+/// level run here. Each completion's dma_write comes before the set_interrupt that tells the guest
+/// of it.
 ///
 /// # Safety
 /// `device` is a live Wi-Fi device handle.

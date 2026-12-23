@@ -160,9 +160,7 @@ fn run(h: &Harness, args: &[&str]) -> Output {
 }
 
 /// The C API from C, end to end on the library's platform — every check of tests/c/harness.c
-/// passes, and its quiesce ahead of the exit, after its graphics devices were released, answers
-/// false on the Vulkan platform, which made a GPU device in the process, and true on the platform
-/// over metal2vulkan-runtime, whose release let go of it
+/// passes, and its quiesce ahead of the exit answers once, whatever it is asked again
 #[test]
 fn c_harness_passes() {
     let h = harness("run");
