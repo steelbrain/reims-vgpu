@@ -104,10 +104,8 @@ struct RgfxSurfaceEntry {
 	uint64_t offset;
 	uint64_t size;
 	uint64_t serial;
-	// Whether the device's GPU uses the surface's pages in place, the block holding no copy, and
-	// the region's bytes its hold room takes (rgfxSurfaceCountInPlace).
+	// Whether the device's GPU uses the surface's pages in place, the block holding no copy.
 	bool inPlace;
-	uint64_t holdCost;
 	// An in-place block the device has not yet answered for its pages (SURFACE_PAGES): no other
 	// client holds it until the answer, which keeps the block or lets it go.
 	bool pending;
@@ -191,12 +189,6 @@ struct RgfxSurfaceTable {
 	// does not count: their pages are not wired.
 	uint64_t deferredBytes = 0;
 	uint64_t dormantDeferredBytes = 0;
-	// The in-place entries live (rgfxSurfaceCountInPlace), the most at once, and the region's
-	// bytes their hold pages take (rgfxSurfaceHoldCost), now and at most.
-	uint32_t inPlaceCount = 0;
-	uint32_t inPlacePeak = 0;
-	uint64_t holdBytes = 0;
-	uint64_t holdBytesPeak = 0;
 };
 
 // The most dormant blocks kept at once.
@@ -641,31 +633,6 @@ inline uint64_t rgfxSurfaceRunsFrom(uint64_t size)
 	return rgfxSurfaceHoldFrom(size) + kRgfxSurfaceHoldRoom;
 }
 
-// The region's bytes a block in place of `total` bytes, its blocks rounded to `blockPage`, takes
-// for its hold room: the room, or, where the rounding of the block without it holds it, none.
-inline uint64_t rgfxSurfaceHoldCost(uint64_t total, uint64_t blockPage)
-{
-	const auto round = [blockPage](uint64_t n) {
-		return (n + blockPage - 1) / blockPage * blockPage;
-	};
-	return total < kRgfxSurfaceHoldRoom ? 0 : round(total) - round(total - kRgfxSurfaceHoldRoom);
-}
-
-// An in-place entry `e` was made, a block of `total` bytes rounded to `blockPage`: counted live,
-// with its hold room's cost (rgfxSurfaceHoldCost), which it keeps for its clear, and the most of
-// each at once.
-inline void rgfxSurfaceCountInPlace(RgfxSurfaceTable &t, RgfxSurfaceEntry &e, uint64_t total,
-                                    uint64_t blockPage)
-{
-	e.holdCost = rgfxSurfaceHoldCost(total, blockPage);
-	t.inPlaceCount++;
-	t.holdBytes += e.holdCost;
-	if (t.inPlaceCount > t.inPlacePeak)
-		t.inPlacePeak = t.inPlaceCount;
-	if (t.holdBytes > t.holdBytesPeak)
-		t.holdBytesPeak = t.holdBytes;
-}
-
 // The bytes an in-place block of a plane of `length` bytes keeps for its runs past the part its
 // holders map: one run a page at most, in whole pages. A deferred block keeps that much, its
 // runs unknown until they are named.
@@ -821,10 +788,6 @@ inline void rgfxSurfaceClear(RgfxSurfaceTable &t, RgfxSurfaceEntry &e)
 	rgfxSurfaceWake(t, e);
 	if (e.deferred)
 		t.deferredBytes -= e.length;
-	if (e.used && e.inPlace) {
-		t.inPlaceCount--;
-		t.holdBytes -= e.holdCost;
-	}
 	RgfxSurfaceHold *more = e.holds.more;
 	const uint32_t moreCapacity = e.holds.moreCapacity;
 	e = RgfxSurfaceEntry{};

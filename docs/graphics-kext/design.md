@@ -2048,9 +2048,7 @@ only where no negotiation can carry it.
     bytes, where its header lies, has none: counted (`rt-shape-hold-no-word`),
     and its makes that copy are declined `no-lock-hold`; our kexts lay out none.
     The page costs the region 4 KiB a block in place on x86-64 and 0 or 16 KiB
-    on arm64, where blocks are whole 16 KiB pages; the kext logs what the live
-    blocks' pages take (`RgfxAccelerator: in-place surface blocks: ...`). Around
-    the span, the host
+    on arm64, where blocks are whole 16 KiB pages. Around the span, the host
     raises the word (`RGFX_SURFACE_HOLD_RAISED`), and after a full fence reads
     the surface's CPU generation at byte 16 and its refill record at byte 24:
     where the generation moved since the host decided on the make, or the
