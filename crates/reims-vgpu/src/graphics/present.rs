@@ -51,7 +51,7 @@
 //! lock, so a release answered there holds up no present.
 //!
 //! [`PresentAnswers`]: when a shown present is answered. The guest's display pipe completes a
-//! transaction on its answer, and holds at most two unanswered (the kext's `RgfxDisplayPipe`),
+//! transaction on its answer, and holds at most two unanswered (the kext's `kMaxOutstanding`),
 //! so the answer says the frame is on the display, as a display's flip completes at the vblank
 //! that latches it: it is given at the first refresh of the device's display after its show (the
 //! refresh thread, [`reims_vgpu_graphics::Host::refreshed`], after that refresh's `VBLANK`),

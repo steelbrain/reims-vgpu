@@ -1,7 +1,7 @@
 //! Fake: the `platform/event.rs` traits over the fake models (architecture 13.2).
 //!
-//! Each method logs its selector and arguments (`fake::calllog`) and consults the script
-//! (`fake::script`) before its model; see `fake::impls` for the outcome channels.
+//! Each method logs its selector and arguments (`testkit::calllog`) and consults the script
+//! (`testkit::script`) before its model; see `testkit::impls` for the outcome channels.
 
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, kind};

@@ -276,7 +276,7 @@ impl CommandBufferStatus {
     }
 }
 
-/// An `NSError` core logs or forwards (the service's `completeAsyncTokenID:success:error:`).
+/// An `NSError` core logs or forwards.
 /// Name from architecture 4.4. `None` is nil.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct NsErrorText {

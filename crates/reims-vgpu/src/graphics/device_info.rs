@@ -482,8 +482,9 @@ fn lane_working_set(platform: Option<u64>, unified: bool, guest_ram: Option<u64>
 /// bytes, an Apple M3 Max 41747087360), so a guest's frameworks take 2 GiB as a real Mac's answer.
 const BUFFER_LENGTH_CAP: u64 = 1 << 31;
 
-/// `maxBufferLength`: the platform's, but at most three quarters of `recommended_max_working_set`,
-/// rounded down to 16 KiB, and at most [`BUFFER_LENGTH_CAP`]; the platform's under that cap alone
+/// `maxBufferLength`: the platform's, but at most three quarters of its
+/// `recommended_max_working_set_size`, rounded down to 16 KiB, and at most [`BUFFER_LENGTH_CAP`];
+/// the platform's under that cap alone
 /// where it gives no working set, and none where it gives no answer. Three quarters is the rule
 /// both Macs measured with GPU memory of their own answer by: an AMD Radeon Pro 5300M (macOS
 /// 26.7.1) 3208642560 of 4278190080 bytes, three quarters exactly, and an Apple M3 Max (macOS

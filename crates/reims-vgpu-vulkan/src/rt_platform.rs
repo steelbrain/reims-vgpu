@@ -1046,7 +1046,7 @@ mod tests {
     /// exit's quiesce then answers false, as while any device lives, and the host ends with
     /// `_exit`, the device live. A host thread that asks after the release of the last graphics
     /// device let go of the device (reims-vgpu's display window at its next frame,
-    /// `ScanoutDraw::on_queue`, or a graphics device's start) leaves the process so. In a child
+    /// or a graphics device's start) leaves the process so. In a child
     /// process, on the GPU the test holds, since the quiesce closes the exit gate; it ends with
     /// `_exit`, with status 0.
     #[test]

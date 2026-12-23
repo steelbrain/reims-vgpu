@@ -524,7 +524,7 @@ pub struct FailedSample<E> {
 
 /// What an encoder gives back for each frame it took, in decode order: its
 /// sample, or why it has none. Each frame's result is its own, so one
-/// failure loses no sample coded with it (core's `EncodedFrame::error`).
+/// failure loses no sample coded with it ([`FailedSample::error`]).
 pub type Coded<E> = Result<EncodedSample, FailedSample<E>>;
 
 /// Why settings cannot be encoded: what is out of range or missing, in

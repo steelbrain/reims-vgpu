@@ -50,15 +50,15 @@ impl HostPtr {
     }
 }
 
-/// One range of guest physical memory, `{physicalAddress, physicalLength}`.
+/// One range of guest physical memory.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
 #[repr(C)]
 pub struct PhysicalMemoryRange {
-    /// `physicalAddress`.
+    /// Its first byte's guest physical address.
     pub physical_address: u64,
-    /// `physicalLength`.
+    /// Its length in bytes.
     pub physical_length: u64,
 }
 

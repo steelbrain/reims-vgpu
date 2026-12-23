@@ -279,16 +279,14 @@ pub type CompletedHandler = Box<dyn FnOnce(CompletedInfo) + Send>;
 /// its completed handlers.
 pub type ScheduledHandler = Box<dyn FnOnce() + Send>;
 
-/// `id<MTLCommandQueue>`: the device's `reims-vgpu.blit-up`, `reims-vgpu.blit-down` and
-/// `reims-vgpu.exec`, and the service's queues.
-/// Core never nil-checks one.
+/// `id<MTLCommandQueue>`. Core never nil-checks one.
 pub trait CommandQueue<P: Platform>: Handle {
     /// sel: commandBuffer — core never checks for nil; later sends
     /// go to nil.
     /// Reached both under a handler and with none: `on` says which this call is.
     fn command_buffer(&self, on: OnFault) -> RaiseResult<Option<P::CommandBuffer>>;
-    /// sel: setLabel: — (`reims-vgpu.blit-up`, `reims-vgpu.blit-down`,
-    /// `reims-vgpu.exec`). No path reaches it under a handler: a raise inside it dies at the send.
+    /// sel: setLabel: — for the queues of the host's video. No path reaches it under a handler: a
+    /// raise inside it dies at the send.
     fn set_label(&self, label: &str);
 }
 

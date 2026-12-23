@@ -5924,14 +5924,14 @@ mod tests {
         );
     }
 
-    /// A render pipeline that sets none of them still carries its tessellation state and its
-    /// call stack depths in its record, each Metal's default, as its map's last three keys:
-    /// `tessellation`, a map of `partitionMode` 0 (`Pow2`), `maxFactor` 16,
-    /// `factorScaleEnabled` false, `factorFormat` 0 (`Half`), `controlPointIndexType` 0
-    /// (`None`), `factorStepFunction` 0 (`Constant`) and `outputWinding` 0 (`Clockwise`), then
-    /// `maxVertexCallStackDepth` and `maxFragmentCallStackDepth`, 1 each. The record is the
-    /// descriptor the platform was given, where the runtime is given no tessellation state for
-    /// Metal's defaults (`gpu::states`). The pipeline is of `tri_vert`, a vertex function of no
+    /// A render pipeline that sets none of them still carries its tessellation state and its call
+    /// stack depths in its record, each Metal's default, as its map's last three keys:
+    /// `tessellation`, a map of `partitionMode` 0 (`Pow2`), `maxFactor` 16, `factorScaleEnabled`
+    /// false, `factorFormat` 0 (`Half`), `controlPointIndexType` 0 (`None`), `factorStepFunction` 0
+    /// (`Constant`) and `outputWinding` 0 (`Clockwise`), then `maxVertexCallStackDepth` and
+    /// `maxFragmentCallStackDepth`, 1 each. The record is the descriptor the platform was given,
+    /// where the runtime is given no tessellation state for Metal's defaults
+    /// (`rt_platform::render_pipeline`). The pipeline is of `tri_vert`, a vertex function of no
     /// tessellation.
     #[test]
     fn on_vulkan_a_render_pipeline_record_carries_metal_s_default_tessellation_state() {

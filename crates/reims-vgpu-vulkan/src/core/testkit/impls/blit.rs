@@ -1,8 +1,8 @@
 //! Fake: the `platform/blit.rs` traits over the fake models (architecture 13.2).
 //!
-//! Every blit command is ordered: each logs its selector and arguments (`fake::calllog`) and
-//! consults the script (`fake::script`); see `fake::impls` for the outcome channels. A copy or
-//! fill the Vulkan platform refuses for where it reaches (`outside`) is refused, recording
+//! Every blit command is ordered: each logs its selector and arguments (`testkit::calllog`) and
+//! consults the script (`testkit::script`); see `testkit::impls` for the outcome channels. A copy
+//! or fill the Vulkan platform refuses for where it reaches (`outside`) is refused, recording
 //! nothing, as the platform refuses it.
 
 use std::ops::Range;

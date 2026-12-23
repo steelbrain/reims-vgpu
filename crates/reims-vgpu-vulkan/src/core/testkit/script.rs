@@ -30,9 +30,8 @@ use crate::core::platform::types::NsErrorText;
 use crate::core::raise::death::{DeathId, DeathKind, DeathSite, fatal};
 use crate::core::raise::{OnFault, Raise, RaiseResult};
 
-/// What a scripted raise at a send does: the label the platform's answer layer gives the same send
-/// (the Vulkan crate's `answer::Policy`), so that the fake decides each raise as the real platform
-/// does.
+/// What a scripted raise at a send does: the label the fake platform gives the send, so that it
+/// decides each raise as the real platform does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Policy {
     /// A send no path reaches without a handler: the raise is `Err`, the caller's to catch.
@@ -242,8 +241,8 @@ impl Step {
         }
     }
 
-    /// Applies the death and raise outcomes of a zero-argument getter (`send_get`, 4.6): a raise
-    /// there is a death at the send, never a `Raise`.
+    /// Applies the death and raise outcomes of a zero-argument getter: a raise there is a death at
+    /// the send, never a `Raise`.
     pub fn getter(&self, sel: &'static str) {
         if let Some(site) = self.death(sel) {
             fatal(site)

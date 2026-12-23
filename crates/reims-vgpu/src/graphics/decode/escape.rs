@@ -31,10 +31,7 @@
 //! An escaped buffer over a copy of its pages is one the GPU may read through memory, with no
 //! binding naming it, after the guest's CPU changed its pages. Metal requires a function's reach of
 //! a buffer through memory to be made resident by its encoder (`useResource:usage:`), which names
-//! it as a use, and the Vulkan platform's runtime brings every copy a command buffer's uses name up
-//! to date at its commit, and every copy where its work may reach memory no use names
-//! (metal2vulkan's `command_buffer/mod.rs`, "Every byte the CPU changed in the pages of a copied
-//! host buffer"). A platform that keeps copies of its own and syncs a copy only for the command
+//! it as a use. A platform that keeps copies of its own and syncs a copy only for the command
 //! buffers that use it (the rt platform's `copied`) answers each buffer's copy
 //! (`Buffer::escaped_copy`): the first note puts the buffer's copy on its context's escaped copies
 //! ([`Context::escapes`]), and the buffer's drop takes it off ([`Listed`]). Each command buffer of

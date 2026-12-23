@@ -123,9 +123,8 @@
 //! `VM_PFNMAP` mapping, which no kernel pin takes. Its pointer never goes to rt: NVIDIA's driver
 //! refused rt's import of such a pointer (`VK_ERROR_OUT_OF_DEVICE_MEMORY`, RTX 3090, driver
 //! 620.70.06, 2026-11-19), and a boot whose views were so mapped then had 32 of rt's Vulkan calls
-//! refused, a pipeline's among them, and a black desktop, where one with no such views had none
-//! (the Vulkan platform's runtime records the same of the 615 driver, its
-//! `UnpinnablePagesBreakHostMemory`). Pages a byte of which lies in such a mapping
+//! refused, a pipeline's among them, and a black desktop, where one with no such views had none.
+//! Pages a byte of which lies in such a mapping
 //! (`crate::os`'s `through_dma_bufs`) are imported as a dma-buf of the files behind them first,
 //! or as several past one's limits, as above; where the host makes none or rt refuses them, they
 //! are mapped from their files (`crate::os`'s `map_for_pointer`) and imported by their pointer,

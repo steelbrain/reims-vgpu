@@ -630,9 +630,8 @@ pub(crate) struct LiveValues {
     pub(crate) video_sessions: Vec<(u64, Vec<u8>)>,
 }
 
-/// A host handle for one guest object, by kind. Later increments read these to
-/// bind resources into command buffers; this slice only inserts them on a create
-/// and drops them on a destroy.
+/// A host handle for one guest object, by kind: kept from its create to its destroy, and bound by
+/// the ops that name it.
 enum ObjHandle<P: Platform> {
     Event(P::Event),
     Fence(P::Fence),
@@ -7814,7 +7813,7 @@ fn constants_tail(
 /// A pipeline stage's function `name` of `library`, or one it links, made with its constant values
 /// `constants`, none among them too, as the guest made it: the guest's bundle refuses a pipeline
 /// of a function made by name that declares constants, a stage's in Metal's words (`RgfxFunction`'s
-/// `rgfxUnspecialisedError`) and a linked one's in the same form, so each function it names was
+/// `rgfxUnspecialised`) and a linked one's in the same form, so each function it names was
 /// made with constant values or by a descriptor, or declares none. Made with none, a function that declares constants reads them
 /// as undefined, and one that declares none is the function its name makes, at the same cost:
 /// Metal's `newFunctionWithName:constantValues:error:` makes both with values that set nothing,
@@ -8720,7 +8719,7 @@ const LAST_ASKED_PIXEL_FORMAT: u64 = 2047;
 /// value it does not take ("pixelFormat (2000) is not a valid MTLPixelFormat"), and every texture
 /// creator and the state's creation at one it takes but describes none for ("MTLTextureDescriptor
 /// has invalid pixelFormat (630)"; measured on the M3 Max, which the Vulkan platform imitates as
-/// deaths at the op, `reims_vgpu_vulkan`'s `gpu::desc` and `gpu::states`). A Metal
+/// deaths at the op). A Metal
 /// assertion is no death of the library's, so on a Mac host no refusal scope takes it: the lane
 /// refuses such an op itself, before any platform call (docs/graphics-kext/design.md, "Guest
 /// input the host refuses"). The guest's bundle sends only formats it read from a real

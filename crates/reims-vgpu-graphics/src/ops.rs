@@ -9,8 +9,8 @@
 //! **An op.** Every op starts with an [`RgfxOpHeader`] — its `tag`, `flags` and
 //! `len` — followed by the op's body. `len` is the whole op's byte count, header
 //! included, a multiple of 8, so the walker steps `len` bytes to the next op. The
-//! op's body struct (the `RgfxOp*` records in [`render`], and later [`compute`]
-//! and [`blit`]) is the bytes **after** the header, not the whole op: unlike a
+//! op's body struct (the `RgfxOp*` records in [`render`], [`compute`] and
+//! [`blit`]) is the bytes **after** the header, not the whole op: unlike a
 //! ring message, whose struct is the whole message, an op's fields are the body
 //! alone and the walker has already read the header. A body with no fields (an
 //! `ENCODER_END`) is a bare header.

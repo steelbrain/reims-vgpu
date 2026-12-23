@@ -1030,8 +1030,8 @@ fn set_rate_control(rc: &mut ffi::NV_ENC_RC_PARAMS, params: &EncodeParams) {
     // whatever the buffer: peaking at 1.5 times the average, with NVENC's
     // default buffer, a second's or half a second's, it came to 1.45 to
     // 1.65 times the average (RTX 5080 Laptop GPU, 2026-10-25). So the
-    // session peaks near the average (the codec crate's
-    // `encode/session.rs`).
+    // session peaks near the average (`variable_rates`, the graphics
+    // device's `video_host/encode.rs`).
     let peak = u64::from(rc.maxBitRate);
     let buffer = u32::try_from(peak * u64::from(params.buffer_milliseconds) / 1000)
         .unwrap_or(u32::MAX)

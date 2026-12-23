@@ -4,11 +4,11 @@
 //! `platform/resource.rs`.
 //!
 //! Conventions (architecture 4.2): a method with arguments, and every encode, returns
-//! `RaiseResult<T>`. An object argument is `Option<&P::X>` unless every caller is shown never to
-//! pass nil, and the `nil:` line of such a method says why. A C array passed with a count or a
-//! range is a slice whose length is that count or `range.length`; its elements are `Option`
-//! because they are filled from lookups that return nil. An SPI selector the encoder does not
-//! implement raises (`NSInvalidArgumentException`), so every SPI method returns `RaiseResult`.
+//! `RaiseResult<T>`. An object argument is `Option<&P::X>` unless no caller passes nil. A C array
+//! passed with a count or a range is a slice whose length is that count or `range.length`; its
+//! elements are `Option` because they are filled from lookups that return nil. An SPI selector the
+//! encoder does not implement raises (`NSInvalidArgumentException`), so every SPI method returns
+//! `RaiseResult`.
 
 // One method per selector and one argument per keyword (D4): the patch draws take nine.
 #![allow(clippy::too_many_arguments)]
@@ -332,8 +332,6 @@ pub enum RenderCmd<'a, P: Platform> {
     /// `setVisibilityResultMode:offset:`
     SetVisibilityResultMode { mode: u64, offset: u64 },
     /// `updateFence:afterStages:`
-    /// nil: `fence` — never nil: it comes from `getFenceForReferenceNonNull:`, which
-    /// throws on nil.
     UpdateFence { fence: &'a P::Fence, stages: u64 },
     /// `useHeaps:count:`
     UseHeaps { heaps: &'a [Option<&'a P::Heap>] },
@@ -354,8 +352,6 @@ pub enum RenderCmd<'a, P: Platform> {
         stages: u64,
     },
     /// `waitForFence:beforeStages:`
-    /// nil: `fence` — never nil: it comes from `getFenceForReferenceNonNull:`, which
-    /// throws on nil.
     WaitForFence { fence: &'a P::Fence, stages: u64 },
 }
 

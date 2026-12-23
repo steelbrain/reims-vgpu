@@ -208,8 +208,7 @@ impl<P: Platform> IcbRenderCmd<'_, P> {
         }
     }
 }
-/// `MTLIndirectRenderCommand` (with `MTLIndirectRenderCommandSPI`, the name
-/// `PGResourceManager::getRenderCommandBuffers`'s mangling gives).
+/// `MTLIndirectRenderCommand` (with `MTLIndirectRenderCommandSPI`).
 pub trait IndirectRenderCommand<P: Platform> {
     /// Sends one [`IcbRenderCmd`].
     fn encode(&self, cmd: IcbRenderCmd<'_, P>) -> RaiseResult<()>;
@@ -287,8 +286,7 @@ impl<P: Platform> IcbComputeCmd<'_, P> {
         }
     }
 }
-/// `MTLIndirectComputeCommand` (with `MTLIndirectComputeCommandSPI`, the name
-/// `PGResourceManager::getComputeCommandBuffers`'s mangling gives).
+/// `MTLIndirectComputeCommand` (with `MTLIndirectComputeCommandSPI`).
 pub trait IndirectComputeCommand<P: Platform> {
     /// Sends one [`IcbComputeCmd`].
     fn encode(&self, cmd: IcbComputeCmd<'_, P>) -> RaiseResult<()>;

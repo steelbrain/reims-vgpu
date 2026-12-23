@@ -26925,7 +26925,7 @@ pub(super) mod tests {
     /// A download's copy is answered, and a fill's waiters told, as the platform sees its
     /// command buffer done, by a completion-seen handler, with no handler thread woken between
     /// on a platform that has one; the completed handler only lets go of the copy's buffers. The
-    /// fill is the one made as the cache is made ([`SurfaceCaches::fill_made`]), which the
+    /// fill is the one made as the cache is made, which the
     /// writer's first use of the generation waits for
     #[test]
     fn a_copy_s_answer_goes_as_the_platform_sees_it_done() {

@@ -10,7 +10,7 @@
 //! gives the send, which decides a scripted raise there:
 //! - [`Fk::act`] for `RaiseResult<()>` actions and [`Fk::thr`] for `RaiseResult<T>` queries;
 //! - [`Fk::get_logged`] for a getter and [`Fk::set_logged`] for a setter that never raise (a
-//!   scripted raise there dies at the send, as `send_get` does);
+//!   scripted raise there dies at the send);
 //! - [`Fk::make`] and [`Fk::make_or_error`] for creators (nil, `NSError`, raise, crash), and
 //!   [`Fk::make_unless_refused`] for one the Vulkan platform refuses unless the script answers a
 //!   value.

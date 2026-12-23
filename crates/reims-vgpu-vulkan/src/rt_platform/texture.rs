@@ -85,7 +85,7 @@
 //! reservation.
 //!
 //! **Answers.** A texture's descriptor values are rt's descriptor of it. Its usage is Metal's
-//! answer (measured on the M3 Max, `crate::gpu::desc`'s docs): the usage set without 0x8, which
+//! answer (measured on the M3 Max): the usage set without 0x8, which
 //! Metal's texture drops (a texture of 0x8 alone is rt's of `ShaderRead`, which answers 0, and
 //! Metal asserts at a swizzled view of it, refused as Metal's refusal), `Unknown` as
 //! `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`, and a view of a swizzle other than
@@ -161,7 +161,7 @@ pub const UNPLACED_REFUSED_CODE: &str = "rt-placed-shape-images-refused";
 const REPLACE: &str = "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:";
 
 /// `MTLTextureUsageShaderRead | ShaderWrite | RenderTarget | PixelFormatView`: the usage a texture
-/// made of `Unknown` usage answers (measured, `crate::gpu::desc`'s docs).
+/// made of `Unknown` usage answers (this module's docs, "Answers").
 const UNKNOWN_ANSWERS: u64 = 0x17;
 
 /// The usage bit Metal's descriptor takes and its texture drops.
@@ -174,7 +174,7 @@ const USAGE_SHADER_WRITE: u64 = 0x2;
 const USAGE_SHADER_ATOMIC: u64 = 0x20;
 
 /// The usage bits a view of a swizzle other than the default keeps of its texture's:
-/// `ShaderRead`, `PixelFormatView`, 0x4000 and 0x10000 (measured, `crate::gpu::desc`'s docs).
+/// `ShaderRead`, `PixelFormatView`, 0x4000 and 0x10000 (this module's docs, "Answers").
 const SWIZZLED_VIEW_KEEPS: u64 = 0x1 | 0x10 | 0x4000 | 0x10000;
 
 /// `MTLTextureSwizzleChannels`' default: each channel from itself (red 2, green 3, blue 4,
@@ -595,7 +595,7 @@ impl RtObj<RtTexture> {
         };
         if swizzle.is_some_and(|s| s != DEFAULT_SWIZZLE) && self.usage == 0 {
             // Metal asserts `_usage != MTLTextureUsageUnknown` here: a texture of 0x8 alone, which
-            // rt makes as one of `ShaderRead`, answers no usage (`crate::gpu::desc`'s docs).
+            // rt makes as one of `ShaderRead`, answers no usage (this module's docs, "Answers").
             return refused_metal(sel, &"a swizzled view of a texture of no usage");
         }
         let (index, own) = self

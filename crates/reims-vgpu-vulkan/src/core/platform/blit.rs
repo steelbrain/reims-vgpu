@@ -4,8 +4,7 @@
 //! `BlitCmd::selector` names each command's selector.
 //!
 //! Conventions (architecture 4.2): every method takes arguments or encodes, so every one returns
-//! `RaiseResult<T>`; an object argument is `Option<&P::X>` unless every caller is shown never to
-//! pass nil, and the `nil:` line of such a method says why.
+//! `RaiseResult<T>`; an object argument is `Option<&P::X>` unless no caller passes nil.
 
 // One method per selector and one argument per keyword (D4): Metal's copy selectors take up
 // to ten.
@@ -97,8 +96,6 @@ pub enum BlitCmd<'a, P: Platform> {
         options: Option<u64>,
     },
     /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
-    /// nil: `source_texture`, `destination_texture` — never nil: both come from
-    /// `getTextureForReferenceNonNull:`, which throws on nil.
     CopyTextureRegion {
         source_texture: &'a P::Texture,
         source_slice: u64,
@@ -111,8 +108,6 @@ pub enum BlitCmd<'a, P: Platform> {
         destination_origin: MtlOrigin,
     },
     /// `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`
-    /// nil: `source_texture`, `destination_texture` — never nil: both come from
-    /// `getTextureForReferenceNonNull:`, which throws on nil.
     CopyTextureSlices {
         source_texture: &'a P::Texture,
         source_slice: u64,
@@ -124,8 +119,6 @@ pub enum BlitCmd<'a, P: Platform> {
         level_count: u64,
     },
     /// `copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:`
-    /// nil: `source`, `destination` — never nil: both
-    /// come from the decoder's `getIndirectCommandBufferForReferenceNonNull:`, which throws on nil.
     CopyIndirectCommandBuffer {
         source: &'a P::Icb,
         source_range: NsRange,
@@ -135,8 +128,6 @@ pub enum BlitCmd<'a, P: Platform> {
     /// `endEncoding`
     EndEncoding,
     /// `fillBuffer:range:value:`
-    /// nil: `buffer` — never nil: it comes from `getBufferForReferenceNonNull:`, which
-    /// throws on nil.
     FillBuffer {
         buffer: &'a P::Buffer,
         range: NsRange,
@@ -145,37 +136,26 @@ pub enum BlitCmd<'a, P: Platform> {
     /// `generateMipmapsForTexture:`
     GenerateMipmaps { texture: Option<&'a P::Texture> },
     /// `optimizeIndirectCommandBuffer:withRange:`
-    /// nil: `indirect_command_buffer` — never nil: it comes from the decoder's
-    /// `getIndirectCommandBufferForReferenceNonNull:`, which throws on nil.
     OptimizeIndirectCommandBuffer {
         indirect_command_buffer: &'a P::Icb,
         range: NsRange,
     },
     /// `resetCommandsInBuffer:withRange:`
-    /// nil: `buffer` — never nil: it comes from the decoder's
-    /// `getIndirectCommandBufferForReferenceNonNull:`, which throws on nil.
     ResetCommandsInBuffer { buffer: &'a P::Icb, range: NsRange },
     /// `synchronizeResource:`
-    /// nil: `resource` comes from `getResourceForReference:`, nil for reference 0 or a missing
-    /// object
+    /// nil: `resource`, for reference 0 or a missing object
     SynchronizeResource {
         resource: Option<ResourceRef<'a, P>>,
     },
     /// `synchronizeTexture:slice:level:`
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
     SynchronizeTexture {
         texture: &'a P::Texture,
         slice: u64,
         level: u64,
     },
     /// `updateFence:`
-    /// nil: `fence` — never nil: it comes from `getFenceForReferenceNonNull:`, which
-    /// throws on nil.
     UpdateFence { fence: &'a P::Fence },
     /// `waitForFence:`
-    /// nil: `fence` — never nil: it comes from `getFenceForReferenceNonNull:`, which
-    /// throws on nil.
     WaitForFence { fence: &'a P::Fence },
 }
 

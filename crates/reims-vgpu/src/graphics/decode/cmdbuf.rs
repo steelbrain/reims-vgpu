@@ -107,8 +107,8 @@
 //! handler of a buffer on an idle queue runs about 10 us after `commitAndWaitUntilSubmitted`
 //! returns, and behind a 120 ms buffer `waitUntilScheduled` returns in 0.1 ms; commit to the
 //! scheduled handler was 0.20 ms on the AMD 5300M and 0.05 ms on Apple's paravirtualized device
-//! (11-03, `cws_probe`). Waiting for the platform's submission put it at 0.39 ms on the RTX 5080
-//! host (car 12, `submit_probe`), 0.26 ms of it from the take (11-03). Any other buffer gets it at
+//! (11-03). Waiting for the platform's submission put it at 0.39 ms on the RTX 5080
+//! host, 0.26 ms of it from the take (11-03). Any other buffer gets it at
 //! its commit, behind an order on the GPU ([`Line`]), or at its scheduling.
 //!
 //! **Two kinds of failure.** A message or op that will not parse structurally — a

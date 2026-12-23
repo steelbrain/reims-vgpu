@@ -1,7 +1,7 @@
 //! Fake: the `platform/device.rs` traits over the fake models (architecture 13.2).
 //!
-//! Each creator logs its selector and arguments (`fake::calllog`) and consults the script
-//! (`fake::script`) before its model; a value's creator logs the value. The device's
+//! Each creator logs its selector and arguments (`testkit::calllog`) and consults the script
+//! (`testkit::script`) before its model; a value's creator logs the value. The device's
 //! capabilities come from its [`DeviceModel`], neither logged nor scripted.
 
 use crate::core::testkit::script::{Policy, Step};

@@ -109,8 +109,8 @@
 //! by its reason (`pass-cut-kept-*`).
 //!
 //! **How far ahead of the GPU.** Every command queue of the guest's may share one `VkQueue`
-//! (metal2vulkan's `queue_share.rs`: RADV's single graphics queue, any device with fewer queues
-//! than the guest's), whose work runs in its submission order, and the runtime submits each
+//! (RADV's single graphics queue, any device with fewer queues than the guest's), whose work runs
+//! in its submission order, and the runtime submits each
 //! command buffer's batches as they are ready, at its commit. So a buffer of another queue,
 //! WindowServer's among them, committed after a walk's parts runs after all of them: in the burst
 //! above, the walk committed its parts within 39 ms, and the probe's buffers committed 1.3 s

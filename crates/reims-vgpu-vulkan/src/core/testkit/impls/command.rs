@@ -1,8 +1,8 @@
 //! Fake: the `platform/command.rs` traits over the fake models (architecture 13.2).
 //!
 //! The queue's and command buffer's ordered calls log their selector and arguments
-//! (`fake::calllog`) and consult the script (`fake::script`) before the model; `status`, `error`
-//! and `device` are free and read the model.
+//! (`testkit::calllog`) and consult the script (`testkit::script`) before the model; `status`,
+//! `error` and `device` are free and read the model.
 //!
 //! A command buffer's encoder makes, signals and waits are refused where the Vulkan platform
 //! refuses them ([`recording_refused`]), as rt's command buffer answers `EncoderOpen` and

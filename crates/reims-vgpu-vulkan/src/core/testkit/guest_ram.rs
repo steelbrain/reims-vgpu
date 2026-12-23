@@ -271,7 +271,7 @@ impl GuestRange {
         self.region.addr()
     }
 
-    /// The range as the SDK's `PGPhysicalMemoryRange_t`.
+    /// The range in guest physical memory.
     pub fn physical(&self) -> PhysicalMemoryRange {
         PhysicalMemoryRange {
             physical_address: self.physical_address,

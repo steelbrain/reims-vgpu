@@ -4,10 +4,9 @@
 //! `platform/resource.rs`.
 //!
 //! Conventions (architecture 4.2): every method takes arguments or encodes, so every one returns
-//! `RaiseResult<T>`; an object argument is `Option<&P::X>` unless every caller is shown never to
-//! pass nil, and the `nil:` line of such a method says why. A C array passed with a count or a
-//! range is a slice whose length is that count or `range.length`; its elements are `Option` because
-//! they are filled from lookups that return nil.
+//! `RaiseResult<T>`; an object argument is `Option<&P::X>` unless no caller passes nil. A C array
+//! passed with a count or a range is a slice whose length is that count or `range.length`; its
+//! elements are `Option` because they are filled from lookups that return nil.
 
 // One method per selector and one argument per keyword (D4).
 #![allow(clippy::too_many_arguments)]
@@ -131,8 +130,7 @@ pub enum ComputeCmd<'a, P: Platform> {
         indirect_buffer_offset: u64,
     },
     /// `setTexture:atIndex:`
-    /// nil: kept `Option`; the dual-plane paging binds `_planeTextures[i]`, which `-discard` sets
-    /// to nil
+    /// nil: kept `Option`; nil unbinds the index, as Metal's does.
     SetTexture {
         texture: Option<&'a P::Texture>,
         index: u64,
@@ -158,8 +156,6 @@ pub enum ComputeCmd<'a, P: Platform> {
         range: NsRange,
     },
     /// `updateFence:`
-    /// nil: `fence` — never nil: it comes from `getFenceForReferenceNonNull:`, which
-    /// throws on nil.
     UpdateFence { fence: &'a P::Fence },
     /// `useHeaps:count:`
     UseHeaps { heaps: &'a [Option<&'a P::Heap>] },
@@ -170,8 +166,6 @@ pub enum ComputeCmd<'a, P: Platform> {
         usage: u64,
     },
     /// `waitForFence:`
-    /// nil: `fence` — never nil: it comes from `getFenceForReferenceNonNull:`, which
-    /// throws on nil.
     WaitForFence { fence: &'a P::Fence },
 }
 

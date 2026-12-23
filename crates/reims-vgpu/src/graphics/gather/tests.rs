@@ -70,8 +70,8 @@ fn a_pictures_planes_gather_into_the_surfaces_at_their_words() {
 
 /// An XYUV picture's pixels gather into a '444v' surface's planes: the luma from each pixel's
 /// third byte, the chroma's Cb from its second and Cr from its first, four bytes from one pixel
-/// to the next, as the CPU's split of an XYUV read back takes them (the VA crate's
-/// `split_xyuv`).
+/// to the next, as the CPU's split of an XYUV read back takes them (the video
+/// crate's `split_packed`).
 #[test]
 fn an_xyuv_pictures_pixels_gather_into_the_surfaces_planes() {
     let planes = [
@@ -525,11 +525,11 @@ fn on_vulkan_the_kernel_gathers_a_4_4_4_picture_as_the_cpu_interleaves_it() {
     });
 }
 
-/// On the host's GPU, the kernel writes an XYUV picture's pixels into a surface's two planes as
-/// the CPU's split of its read back writes them (the VA crate's `split_xyuv`), byte for byte: each
-/// luma row from the pixels' third bytes, each chroma row's Cb then Cr from their second and
-/// first, at the planes' offsets and pitches, and nothing else of the surface. Rows of 1 to 3
-/// bytes past a word and none, a crop narrower than the planes and one wider.
+/// On the host's GPU, the kernel writes an XYUV picture's pixels into a surface's two planes as the
+/// CPU's split of its read back writes them (the video crate's `split_packed`), byte for byte: each
+/// luma row from the pixels' third bytes, each chroma row's Cb then Cr from their second and first,
+/// at the planes' offsets and pitches, and nothing else of the surface. Rows of 1 to 3 bytes past a
+/// word and none, a crop narrower than the planes and one wider.
 #[test]
 fn on_vulkan_the_kernel_gathers_an_xyuv_picture_as_the_cpu_splits_it() {
     use reims_vgpu_vulkan::RtPlatform;
