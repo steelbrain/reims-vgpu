@@ -63,8 +63,14 @@ fn given() -> Given {
     let ours = uuid.clone();
     let end = move |why: &str, code: i32| {
         say(why);
+        let (done, swept) = mpsc::channel();
+        let ours = ours.clone();
+        let sweeping = thread("trial-sweep", move || {
+            sweep(&ours);
+            let _ = done.send(());
+        });
         // However that goes, the process ends.
-        let _ = std::panic::catch_unwind(|| sweep(&ours));
+        let _ = sweeping.map(|()| swept.recv_timeout(Duration::from_secs(20)));
         std::process::exit(code);
     };
     let over = end.clone();
@@ -101,8 +107,7 @@ fn sweep(uuid: &str) {
 /// where NetworkManager asks for a key.
 fn watch(radio: &str) {
     let mut caller = Caller::new();
-    let rule =
-        format!("type='signal',interface='{DEVICE}',member='StateChanged',path='{radio}'");
+    let rule = format!("type='signal',interface='{DEVICE}',member='StateChanged',path='{radio}'");
     let args = [Arg::Text(&rule)];
     let root = "/org/freedesktop/DBus";
     let watching = caller.ask(bus::BUS, root, bus::BUS, "AddMatch", &args);
