@@ -148,10 +148,7 @@ impl Install {
     pub fn save(&self) -> Result<()> {
         let file = paths::install_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
-        let old = crate::record::old_text(&file)?;
-        let text = crate::record::text_over(self, &file, old.as_deref(), &[])?;
-        crate::record::replace(&file, text.as_bytes())
-            .with_context(|| format!("write {}", file.display()))?;
+        crate::record::save(self, &file, &[])?;
         let old = paths::config_install_file();
         if let Ok(text) = std::fs::read_to_string(&old)
             && let Ok(i) = toml::from_str::<Install>(&text)

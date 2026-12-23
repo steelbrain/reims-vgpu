@@ -17,7 +17,7 @@
 //! ([`replace`]): a reader never meets the record half-written, and of two saves at once, from
 //! two processes or two threads, the last rename leaves its whole text, never a mix of the two.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,16 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// Saves `record` into `file`, over the file as it is: read with [`old_text`], edited by
+/// [`text_over`], which drops the keys of `retired`, and written by [`replace`].
+pub fn save<T>(record: &T, file: &Path, retired: &[&str]) -> Result<()>
+where
+    T: Serialize + DeserializeOwned + PartialEq,
+{
+    let text = text_over(record, file, old_text(file)?.as_deref(), retired)?;
+    replace(file, text.as_bytes()).with_context(|| format!("write {}", file.display()))
+}
 
 /// `record`'s text written over `old`, the text of its file, `file`, as it is now, where there is
 /// one: `old` itself, edited in place.

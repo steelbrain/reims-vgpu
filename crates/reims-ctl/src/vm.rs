@@ -1537,10 +1537,7 @@ impl Vm {
         crate::suspend::refuse_saved(self, "its settings can't change")?;
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);
-        let old = crate::record::old_text(&file)?;
-        let text = crate::record::text_over(&self.config, &file, old.as_deref(), &RETIRED)?;
-        crate::record::replace(&file, text.as_bytes())
-            .with_context(|| format!("write {}", file.display()))
+        crate::record::save(&self.config, &file, &RETIRED)
     }
 
     pub fn name(&self) -> &str {
@@ -1824,10 +1821,7 @@ impl Registry {
     pub fn save(&self) -> Result<()> {
         let file = paths::registry_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
-        let old = crate::record::old_text(&file)?;
-        let text = crate::record::text_over(self, &file, old.as_deref(), &[])?;
-        crate::record::replace(&file, text.as_bytes())
-            .with_context(|| format!("write {}", file.display()))
+        crate::record::save(self, &file, &[])
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {

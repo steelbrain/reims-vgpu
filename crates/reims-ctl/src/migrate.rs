@@ -79,10 +79,7 @@ fn load() -> Result<State> {
 fn save(state: &State) -> Result<()> {
     let file = state_file();
     std::fs::create_dir_all(file.parent().unwrap())?;
-    let old = crate::record::old_text(&file)?;
-    let text = crate::record::text_over(state, &file, old.as_deref(), &[])?;
-    crate::record::replace(&file, text.as_bytes())
-        .with_context(|| format!("write {}", file.display()))
+    crate::record::save(state, &file, &[])
 }
 
 /// The migrations' lock, held until it drops; None where it can't be taken, which migrates
