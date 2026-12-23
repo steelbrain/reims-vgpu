@@ -8593,6 +8593,115 @@ mod tests {
         assert_eq!(made.lock().len(), 1, "moved once");
     }
 
+    /// [`shaped_staged_deferred`]'s rig on a platform whose every make in place copies the pages'
+    /// bytes out and back in `took`, the shape of texture 25 made before the pages, written and
+    /// downloaded, its copies untimed, and texture 26's made in place at its make: what a make
+    /// takes is known, and nothing of what texture 25's copies cost.
+    fn moves_priced(took: std::time::Duration) -> (Rig, InPlaceMade) {
+        let mut r = shaped_staged_deferred();
+        let p = Arc::clone(&r.p);
+        let made = in_place_restoring_in(
+            &r,
+            Some("host-memory"),
+            || {},
+            move || p.virtual_clock().advance(took),
+        );
+        written_before_its_pages(&mut r);
+        writable_at(&mut r, 26, 2048);
+        assert_eq!(*made.lock(), [(0x2, 2048, 128)], "a new shape's own make");
+        (r, made)
+    }
+
+    /// Every command buffer of `r` committed and not completed takes the GPU `took`.
+    fn takes(r: &Rig, took: std::time::Duration) {
+        for id in r.p.world().committed() {
+            let took = u64::try_from(took.as_nanos()).unwrap();
+            assert!(r.p.world().set_gpu_times(id, 1_000, 1_000 + took));
+        }
+    }
+
+    /// Where a make in place copies the pages' bytes out and back, so waits for the GPU's work
+    /// before it, a shape the guest's GPU writes and its CPU reads each frame keeps its own image,
+    /// copied out at each download, until the GPU has spent as long in those copies as a make
+    /// takes: the next begin then moves it in place, and its later downloads copy nothing
+    /// (`shapes`, "What a move costs")
+    #[test]
+    fn a_shape_moves_in_place_only_once_its_downloads_cost_what_a_make_does() {
+        use std::time::Duration;
+        let price = Duration::from_millis(5);
+        let (mut r, made) = moves_priced(price);
+        let copied_out = |r: &Rig| {
+            let shapes = r.dec.caches().counts().shapes;
+            shapes.downloaded + shapes.written_back
+        };
+        let mut frames = 0;
+        loop {
+            shader_writes(&mut r, 0x200 + frames, 25);
+            complete_staged(&r);
+            let counts = r.dec.caches().counts();
+            let paid = Duration::from_nanos(counts.out_gpu_ns) >= price;
+            let moved = counts.shapes.moved_in_place;
+            assert_eq!(moved, u64::from(paid), "{} ns of copies", counts.out_gpu_ns);
+            if paid {
+                break;
+            }
+            let copied = copied_out(&r);
+            let done = download(&r, BLOCK);
+            takes(&r, Duration::from_millis(2));
+            complete_staged(&r);
+            assert!(done.load(Ordering::SeqCst), "answered");
+            assert_eq!(copied_out(&r), copied + 1, "its own image copied out");
+            frames += 1;
+            assert!(frames < 10, "its downloads never cost a make");
+        }
+        assert!(frames > 1, "one download cost a make");
+        assert_eq!(made.lock().len(), 2, "moved once");
+        let copied = copied_out(&r);
+        let done = download(&r, BLOCK);
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        assert_eq!(copied_out(&r), copied, "written in the pages");
+        assert_eq!(r.dec.caches().counts().shapes.in_place_writes, 1);
+    }
+
+    /// A shape the guest's CPU writes each frame moves in place once its fills from the pages
+    /// have cost the GPU as much as a make takes, and is filled no more; until then each begin
+    /// that shows an unlock, where the shape may move, fills its own image (`shapes`, "What a move
+    /// costs")
+    #[test]
+    fn a_shape_moves_in_place_only_once_its_fills_cost_what_a_make_does() {
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        use std::time::Duration;
+        let price = Duration::from_millis(5);
+        let (mut r, made) = moves_priced(price);
+        let mut frame = 0;
+        loop {
+            let before = r.dec.caches().counts();
+            let paid = Duration::from_nanos(before.fill_gpu_ns) >= price;
+            frame += 1;
+            assert!(frame < 10, "its fills never cost a make");
+            lock_at(&r, frame);
+            ram_bytes(&r, 1, 1024, Some(0x20));
+            let used = [(BLOCK, frame, RGFX_SURFACE_USE_REFILL)];
+            use_flagged(&mut r, 1, 0x200 + frame, &used);
+            takes(&r, Duration::from_millis(2));
+            complete_staged(&r);
+            let after = r.dec.caches().counts();
+            assert_eq!(
+                after.shapes.moved_in_place,
+                u64::from(paid),
+                "{} ns of fills",
+                before.fill_gpu_ns
+            );
+            if paid {
+                break;
+            }
+            assert!(after.fill_gpu_ns > before.fill_gpu_ns, "filled");
+        }
+        assert!(frame > 2, "one fill cost a make");
+        assert_eq!(made.lock().len(), 2, "moved once");
+    }
+
     /// A guest that locks a surface, writes it and unlocks it while the begin of a command buffer
     /// that uses the surface moves its shape in place over the pages keeps its write, though the
     /// move's make copies the bytes out and back as the guest locks. The lock asks the host

@@ -3684,8 +3684,9 @@ pub(crate) struct CacheCounts {
 
 /// The GPU's time in the caches' copies, summed as each copy's command buffer completes
 /// ([`CompletedInfo::gpu_times_ns`]): the fills', and the copies' into the pages (downloads,
-/// releases and early copies). Diagnostics only ([`CacheCounts`]'s `fill_gpu_ns` and
-/// `out_gpu_ns`).
+/// releases and early copies) ([`CacheCounts`]'s `fill_gpu_ns` and `out_gpu_ns`); each
+/// command buffer's is added to what the copies of the shapes in it cost, too
+/// ([`shapes::Copied`]).
 #[derive(Debug, Default)]
 struct CopyGpu {
     fills: AtomicU64,
@@ -3693,10 +3694,13 @@ struct CopyGpu {
 }
 
 impl CopyGpu {
-    /// Adds a command buffer's GPU times, where the platform gave them, to `to`.
-    fn add(to: &AtomicU64, gpu: Option<(u64, u64)>) {
+    /// Adds a command buffer's GPU times, where the platform gave them, to `to`, and to what the
+    /// copies of its shapes, `copied`, cost.
+    fn add(to: &AtomicU64, copied: &shapes::Copied, gpu: Option<(u64, u64)>) {
         if let Some((start, end)) = gpu {
-            to.fetch_add(end.saturating_sub(start), Ordering::Relaxed);
+            let ns = end.saturating_sub(start);
+            to.fetch_add(ns, Ordering::Relaxed);
+            copied.took(ns);
         }
     }
 }
@@ -3832,6 +3836,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// platform names it before the import (`ApiPlatform::pages_memory_kind`,
     /// [`Caches::set_in_place`]): what the refusals in place are kept by.
     pages_memory: Option<&'static str>,
+    /// The makes in place that made an image, and their time in nanoseconds: what a move costs
+    /// ([`Self::move_price`]).
+    in_place_makes: (u64, u64),
     /// The refusals in place that hold for every buffer of [`Self::pages_memory`]'s kind, by the
     /// image's descriptor, and its pitch where they hold at that alone, the oldest first, at most
     /// [`shapes::KNOWN_REFUSALS`] ([`Self::keep_refusal`]).
@@ -4259,6 +4266,7 @@ impl<P: Platform> SurfaceCaches<P> {
             shape_clock: 0,
             shape_now: None,
             pages_memory: None,
+            in_place_makes: (0, 0),
             known_refusals: VecDeque::new(),
             shape_idle: None,
             aged_at: 0,
@@ -6584,9 +6592,27 @@ impl<P: Platform> SurfaceCaches<P> {
         self.known_refusals.push_back((kind, refused.why));
     }
 
+    /// What a move in place of a shape of the block at `block`'s cache costs, in nanoseconds: the
+    /// mean of the makes in place that made an image, where a make over its pages copies their
+    /// bytes out and back ([`Self::restores`]), so waits for the GPU's work before it; 0 before
+    /// the first, and where a make copies none (the module doc of [`shapes`], "What a move
+    /// costs").
+    fn move_price(&self, block: u64) -> u64 {
+        let (makes, ns) = self.in_place_makes;
+        match self.restores(block) {
+            true => ns.checked_div(makes).unwrap_or(0),
+            false => 0,
+        }
+    }
+
     /// A make of an image in place over the pages took `ns` nanoseconds (the module doc of
-    /// [`shapes`], "In place"), counted, with the longest.
-    fn count_in_place_make(&mut self, ns: u64) {
+    /// [`shapes`], "In place"), counted, with the longest; one that `made` its image counts in
+    /// what a move costs ([`Self::move_price`]).
+    fn count_in_place_make(&mut self, ns: u64, made: bool) {
+        if made {
+            self.in_place_makes.0 += 1;
+            self.in_place_makes.1 += ns;
+        }
         let counts = &mut self.counts.shapes;
         counts.in_place_make_ns += ns;
         let rise = ns.saturating_sub(counts.in_place_make_most_ns);
@@ -6769,12 +6795,14 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// The first shape of the block at `block`'s cache that may move in place over its pages
     /// now ([`shapes`]' "In place"): one refused in place at its make for a why that may pass
-    /// ([`shapes::ShapeTable::movable`]), the cache idle ([`Self::promotion_idle`]), so no work
+    /// ([`shapes::ShapeTable::movable`]), its copies having cost the GPU as much as a move does
+    /// ([`Self::move_price`]), the cache idle ([`Self::promotion_idle`]), so no work
     /// in flight reads the shape's views, and a new shape of its key would be made in place at
     /// the CPU's `generation` ([`SurfaceCache::not_in_place`]): the pages then hold every byte
     /// the cache holds, with no write of the GPU's or a guest's lock since its last copy.
     fn movable(&mut self, block: u64, generation: u64) -> Option<Moving<P>> {
-        if !(self.by_block.get(&block))?.shapes.any_movable() || self.declines_hold(block) {
+        let price = self.move_price(block);
+        if !(self.by_block.get(&block))?.shapes.any_movable(price) || self.declines_hold(block) {
             return None;
         }
         if self.promotion_idle(block).is_err() {
@@ -6784,7 +6812,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let cache = self.by_block.get(&block)?;
         let fits =
             |key: &ShapeKey| (cache.not_in_place(key, Some(generation), dirty_since)).is_none();
-        let (id, key, from, usage) = cache.shapes.movable(fits)?;
+        let (id, key, from, usage) = cache.shapes.movable(price, fits)?;
         Some(Moving {
             id,
             _hold: cache.shapes.hold(id)?,
@@ -6830,7 +6858,7 @@ impl<P: Platform> SurfaceCaches<P> {
         // the image lacks, races the move, as its view would be made a view of the image; so does
         // another shape of its key on another image, made once the shape went meanwhile, whose
         // views the move would not make the image's.
-        let still = (cache.shapes.movable(same)).is_some_and(|(id, _, from, usage)| {
+        let still = (cache.shapes.movable(0, same)).is_some_and(|(id, _, from, usage)| {
             id == moving.id && from.id() == moving.from.id() && usage == moving.usage
         });
         if !still || (cache.not_in_place(&moving.key, Some(generation), dirty_since)).is_some() {
@@ -7941,10 +7969,11 @@ impl<P: Platform> SurfaceCaches<P> {
             // past the cache's own end at a release.
             let lands = Arc::clone(&landing);
             let gpu = Arc::clone(&self.copy_gpu);
+            let copied = cache.shapes.copied(|s| back.contains(&s.id()));
             cb.add_completion_seen_handler(
                 ON,
                 Box::new(move |info: CompletedInfo| {
-                    CopyGpu::add(&gpu.out, info.gpu_times_ns);
+                    CopyGpu::add(&gpu.out, &copied, info.gpu_times_ns);
                     lands.land_timed(info.gpu_times_ns, std::time::Duration::ZERO);
                 }),
             )?;
@@ -8103,15 +8132,19 @@ impl<P: Platform> SurfaceCaches<P> {
             writers: cache.writers.saturating_sub(self.later_writers),
             whole: true,
         };
-        // The GPU's time of a shared command buffer is counted once, by its first fill.
-        let gpu = at.is_none().then(|| Arc::clone(&self.copy_gpu));
+        // The GPU's time of a shared command buffer is counted once, by its first fill, and for
+        // that one's shapes.
+        let gpu = (at.is_none()).then(|| {
+            let shapes = cache.shapes.copied(|s| s.in_place.is_none());
+            (Arc::clone(&self.copy_gpu), shapes)
+        });
         // Told as the platform sees the fill done, with no handler thread woken between: the
         // presents and decodes waiting for it go on then.
         cb.add_completion_seen_handler(
             ON,
             Box::new(move |info: CompletedInfo| {
-                if let Some(gpu) = gpu {
-                    CopyGpu::add(&gpu.fills, info.gpu_times_ns);
+                if let Some((gpu, shapes)) = gpu {
+                    CopyGpu::add(&gpu.fills, &shapes, info.gpu_times_ns);
                 }
                 fills.ended(value, &info, Some(lost));
             }),
@@ -8233,6 +8266,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
         let owed: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.owed;
+        let shapes_of = cache.shapes.copied(|s| s.owed || s.dirty);
         // Its staged read of the pages is made once the lock is let go of, before its command
         // buffer's commit ([`OwedRead`]).
         let mut read = None;
@@ -8298,7 +8332,7 @@ impl<P: Platform> SurfaceCaches<P> {
         cb.add_completion_seen_handler(
             ON,
             Box::new(move |info: CompletedInfo| {
-                CopyGpu::add(&gpu.fills, info.gpu_times_ns);
+                CopyGpu::add(&gpu.fills, &shapes_of, info.gpu_times_ns);
                 fills.ended(value, &info, Some(lost));
             }),
         )?;
@@ -9046,6 +9080,8 @@ impl<P: Platform> SurfaceCaches<P> {
         let landing = Landing::new();
         let lands = Arc::clone(&landing);
         let gpu = Arc::clone(&self.copy_gpu);
+        let shapes_of =
+            (cache.shapes).copied(|s| downloaded.contains(&s.id()) || back.contains(&s.id()));
         match (staged, &second) {
             // Each round's bytes move into the pages as its command buffer completes, on the
             // caches' own threads, in order, the block's turn, and the round after it in its
@@ -9066,6 +9102,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     end: Mutex::new(Some(end)),
                     now,
                     gpu,
+                    copied: shapes_of,
                     lands_out: Arc::clone(&self.lands_out),
                 });
                 cb.add_completed_handler(ON, round_ended(Arc::clone(&circulation), 0))?;
@@ -9082,7 +9119,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     Box::new(move |info: CompletedInfo| {
                         let gpu_times = info.gpu_times_ns;
                         let failed = out_failed(&info, block);
-                        CopyGpu::add(&gpu.out, gpu_times);
+                        CopyGpu::add(&gpu.out, &shapes_of, gpu_times);
                         let lands_now = move || {
                             let at = now.as_ref().map(|now| now());
                             match failed {
@@ -9111,7 +9148,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 cb.add_completion_seen_handler(
                     ON,
                     Box::new(move |info: CompletedInfo| {
-                        CopyGpu::add(&gpu.out, info.gpu_times_ns);
+                        CopyGpu::add(&gpu.out, &shapes_of, info.gpu_times_ns);
                         let whole = whole && !out_failed(&info, block);
                         if !whole {
                             lands.refuse();
@@ -11303,7 +11340,7 @@ impl<P: Platform> Caches<P> {
             _ => 0,
         };
         let mut st = self.lock();
-        st.count_in_place_make(u64::try_from(ns).unwrap_or(u64::MAX));
+        st.count_in_place_make(u64::try_from(ns).unwrap_or(u64::MAX), made.is_ok());
         match made {
             Ok(image) => Ok((image, import)),
             Err(refused) => {
@@ -14941,6 +14978,8 @@ struct Circulation<P: Platform> {
     /// The clock that times the last round's move into the pages, where the copy is traced.
     now: Option<Now>,
     gpu: Arc<CopyGpu>,
+    /// The shapes it copies out, which each round's GPU time is a cost of ([`CopyGpu::add`]).
+    copied: shapes::Copied,
     lands_out: Arc<Worker>,
 }
 
@@ -14954,7 +14993,7 @@ fn round_ended<P: Platform>(
     Box::new(move |info: CompletedInfo| {
         let gpu_times = info.gpu_times_ns;
         let failed = info.error.is_some();
-        CopyGpu::add(&circulation.gpu.out, gpu_times);
+        CopyGpu::add(&circulation.gpu.out, &circulation.copied, gpu_times);
         let (lands_out, block) = (Arc::clone(&circulation.lands_out), circulation.block);
         let job = move || circulation.round_done(round, gpu_times, failed);
         lands_out.submit_waitless(block, Box::new(job));

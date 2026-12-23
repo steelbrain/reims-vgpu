@@ -234,11 +234,12 @@
 //! and where the platform refuses (its why), the shape takes the platform's own image as before,
 //! counted by why ([`IN_PLACE_REFUSED`]), and keeps the why. One refused for a why of the
 //! caches' that may pass ([`MOVABLE`]) moves in place once it has, as a deferred surface's shapes
-//! made before the CPU's first lock named its pages do: at the first begin of a command buffer
-//! that uses its cache, as a promotion is made, where the cache is idle ("Promotion"), the
-//! generation settled and the cache holding nothing the pages lack, so the pages hold every byte
-//! its image holds, an image in place is made over them of its textures' usages together, its
-//! views made that image's with no copy, and its own image
+//! made before the CPU's first lock named its pages do: at the first begin of a command buffer that
+//! uses its cache once its copies have cost as much as the move ("What a move costs"), as a
+//! promotion is made, where the cache is idle ("Promotion"), the generation settled and the cache
+//! holding nothing the pages lack, so the pages hold every byte its image holds, an image in place
+//! is made over them of its textures' usages together, its views made that image's with no copy,
+//! and its own image
 //! held as a promoted plain image is, counted ([`MOVED_IN_PLACE`]). A guest's write to the pages
 //! after the shape's last copy moves the generation, which stays unsettled until a use carrying
 //! `RGFX_SURFACE_USE_REFILL` shows its unlock: that use's begin settles it before its moves, so
@@ -278,6 +279,19 @@
 //! pages imported under the hold ("The hold"), which refuses it before the import too; one the
 //! hold refuses past the import leaves the import to its shape's move, kept while the cache has a
 //! shape. The make's time is counted, a move's among them ([`IN_PLACE_MAKE_NS`]).
+//!
+//! **What a move costs.** Where a make in place copies the pages' bytes out and back ("The hold"),
+//! it waits for the GPU's work before it and nothing else goes to the GPU meanwhile: a guest sees
+//! frames late by it, however small the shape. The copies a move saves are the shape's fills from
+//! the pages and its copies out into them, one of each for a CPU and a GPU that write a surface by
+//! turns, and no more of either once nothing writes it. So a shape moves there only once the GPU
+//! has spent as long in its copies ([`ShapeTable::copied`]) as the makes that made an image took at
+//! the mean (`SurfaceCaches::move_price`): one whose copies go on moves after about as much time in
+//! them as the move costs, so the two together cost at most about twice the cheaper of them, and
+//! one that is copied a few times never does. Until a make has made an image none has a price, and
+//! the first move is made at once. A new shape's own make in place asks no price, as its image is
+//! made then either way. Where a make copies nothing back, a move costs no such wait, and is made
+//! at the first begin that may.
 //!
 //! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
 //! copies the bytes under its image out, moves the image home and copies them back, in a
@@ -805,6 +819,27 @@ struct Tag {
     /// The identity of the shape that took this one's references at its promotion
     /// ([`ShapeTable::promote`]); 0 where none did.
     into: AtomicU64,
+    /// The GPU's time in the copies between its image and the surface's bytes, in nanoseconds,
+    /// its part of each ([`Copied::took`]), counted while it is not in place for a why that may
+    /// pass (the module doc, "What a move costs").
+    copy_ns: AtomicU64,
+}
+
+/// The shapes one command buffer copies from or to the surface's bytes that may move in place
+/// over its pages later, each with its bytes ([`ShapeTable::copied`]).
+pub(crate) struct Copied(Vec<(Arc<Tag>, u64)>);
+
+impl Copied {
+    /// The command buffer took the GPU `ns` nanoseconds: each shape's part of them, by its bytes,
+    /// is added to what its copies cost (the module doc, "What a move costs").
+    pub(crate) fn took(&self, ns: u64) {
+        let whole: u128 = self.0.iter().map(|(_, bytes)| u128::from(*bytes)).sum();
+        for (tag, bytes) in &self.0 {
+            let part = (u128::from(ns) * u128::from(*bytes)).checked_div(whole);
+            let part = u64::try_from(part.unwrap_or(0)).unwrap_or(u64::MAX);
+            tag.copy_ns.fetch_add(part, Ordering::Relaxed);
+        }
+    }
 }
 
 /// A guest texture's reference to the shape it is a view of (the module doc, "References"):
@@ -1220,14 +1255,23 @@ impl<T> Shape<T> {
         Arc::as_ptr(&self.tag).addr() as u64
     }
 
-    /// Whether it may move in place over the surface's pages ([`ShapeTable::any_movable`]).
-    fn movable(&self) -> bool {
-        self.in_place.is_none()
-            && !self.plane
-            && !self.drawn
+    /// Whether it may move in place over the surface's pages where a move costs `price`
+    /// ([`ShapeTable::any_movable`]).
+    fn movable(&self, price: u64) -> bool {
+        self.moves_later()
             && !self.dirty
             && !self.video
             && self.asked.is_some()
+            && self.tag.copy_ns.load(Ordering::Relaxed) >= price
+    }
+
+    /// Whether it may move in place over the surface's pages now or later: one of the platform's
+    /// own image, no plane shape, refused in place at its make for a why that may pass
+    /// ([`MOVABLE`]).
+    fn moves_later(&self) -> bool {
+        self.in_place.is_none()
+            && !self.plane
+            && !self.drawn
             && self.refused.is_some_and(|why| MOVABLE.contains(&why))
     }
 
@@ -1396,6 +1440,9 @@ impl<T> ShapeTable<T> {
         }
         into.dirty |= gone.dirty;
         gone.tag.into.store(storage, Ordering::Release);
+        // Its copies are the storage shape's from here on, and so is what they cost.
+        let copy_ns = gone.tag.copy_ns.load(Ordering::Relaxed);
+        into.tag.copy_ns.fetch_add(copy_ns, Ordering::Relaxed);
         into.took.push(Arc::clone(&gone.tag));
         into.took.extend(gone.took.iter().cloned());
         into.bytes += gone.bytes;
@@ -1448,6 +1495,7 @@ impl<T> ShapeTable<T> {
             refs: AtomicUsize::new(0),
             idle: self.idle.clone(),
             into: AtomicU64::new(0),
+            copy_ns: AtomicU64::new(0),
         });
         let reference = ShapeRef::of(&tag);
         self.shapes.push(Shape {
@@ -1556,9 +1604,18 @@ impl<T> ShapeTable<T> {
     /// Whether a shape may move in place over the surface's pages (the module doc, "In place"):
     /// one of the platform's own image, no plane shape, refused in place at its make for a why
     /// that may pass ([`MOVABLE`]), with a texture made over it, holding no write the buffer
-    /// lacks. A cache that holds none is passed by at once.
-    pub(crate) fn any_movable(&self) -> bool {
-        self.shapes.iter().any(Shape::movable)
+    /// lacks, whose copies have cost the GPU `price` nanoseconds at least (the module doc, "What a
+    /// move costs"). A cache that holds none is passed by at once.
+    pub(crate) fn any_movable(&self, price: u64) -> bool {
+        self.shapes.iter().any(|s| s.movable(price))
+    }
+
+    /// The shapes that `pick` picks that may move in place over the surface's pages now or later,
+    /// for the end of the command buffer that copies them to add its GPU time to what their
+    /// copies cost ([`Copied::took`]); none, with nothing allocated, where no shape may.
+    pub(crate) fn copied(&self, pick: impl Fn(&Shape<T>) -> bool) -> Copied {
+        let shapes = self.shapes.iter().filter(|s| s.moves_later() && pick(s));
+        Copied(shapes.map(|s| (Arc::clone(&s.tag), s.bytes)).collect())
     }
 
     /// The first shape that may move in place over the surface's pages ([`Self::any_movable`])
@@ -1567,9 +1624,10 @@ impl<T> ShapeTable<T> {
     /// its texture declares.
     pub(crate) fn movable(
         &self,
+        price: u64,
         fits: impl Fn(&ShapeKey) -> bool,
     ) -> Option<(u64, ShapeKey, &T, u64)> {
-        let shape = (self.shapes.iter()).find(|s| s.movable() && fits(&s.key))?;
+        let shape = (self.shapes.iter()).find(|s| s.movable(price) && fits(&s.key))?;
         Some((shape.id(), shape.key, &shape.image, shape.asked?))
     }
 
@@ -2472,18 +2530,18 @@ mod tests {
         let (b, _) = table.insert(key(16, 4), 2, true, 0);
         let all = |_: &ShapeKey| true;
         table.refused(a.id(), "no-pages");
-        assert!(!table.any_movable(), "no texture made over it yet");
+        assert!(!table.any_movable(0), "no texture made over it yet");
         table.asked(a.id(), 0x1, 80);
         table.asked(a.id(), 0x4, 81);
         assert_eq!(
-            table.movable(all).map(|(id, _, _, usage)| (id, usage)),
+            table.movable(0, all).map(|(id, _, _, usage)| (id, usage)),
             Some((a.id(), 0x5))
         );
         table.asked(b.id(), 0x2, 80);
         table.asked(b.id(), 0, 80);
         table.refused(b.id(), "pitch");
         assert_eq!(
-            table.movable(|k| *k == key(16, 4)),
+            table.movable(0, |k| *k == key(16, 4)),
             None,
             "the platform's why"
         );
@@ -2491,13 +2549,52 @@ mod tests {
             assert_eq!(table.move_raced(a.id()), tries);
         }
         table.refused(a.id(), "raced");
-        assert!(!table.any_movable());
+        assert!(!table.any_movable(0));
         table.refused(b.id(), "behind");
         assert_eq!(
-            table.movable(all).map(|(id, _, _, usage)| (id, usage)),
+            table.movable(0, all).map(|(id, _, _, usage)| (id, usage)),
             Some((b.id(), 0)),
             "Unknown takes every use"
         );
+    }
+
+    /// The GPU's time in a command buffer that copies shapes is each one's by its bytes, and a
+    /// shape is movable from the price of a move on: one that may never move is given none, and a
+    /// promotion hands what a plain shape's copies cost to its storage shape
+    #[test]
+    fn a_shape_is_movable_once_its_part_of_its_copies_reaches_the_price() {
+        let mut table: ShapeTable<u32> = ShapeTable::default();
+        let plain = ShapeKey {
+            storage: false,
+            ..key(32, 4)
+        };
+        let (a, _) = table.insert(plain, 1, true, 0);
+        let (b, _) = table.insert(key(32, 12), 2, true, 0);
+        let (c, _) = table.insert(key(64, 4), 3, true, 0);
+        for (id, why) in [(a.id(), "no-pages"), (b.id(), "busy"), (c.id(), "pitch")] {
+            table.asked(id, 0x1, 80);
+            table.refused(id, why);
+        }
+        let first =
+            |table: &ShapeTable<u32>, price| (table.movable(price, |_| true)).map(|(id, ..)| id);
+        assert_eq!(first(&table, 0), Some(a.id()), "no price");
+        assert!(!table.any_movable(1), "nothing copied yet");
+        // A quarter of the bytes that may move are a's, the rest b's; c, refused for good, has no
+        // part.
+        table.copied(|_| true).took(400);
+        assert_eq!(first(&table, 100), Some(a.id()));
+        assert_eq!(first(&table, 101), Some(b.id()));
+        assert!(table.any_movable(300) && !table.any_movable(301));
+        table.copied(|s| s.id() == a.id()).took(400);
+        assert_eq!(first(&table, 500), Some(a.id()));
+        table.copied(|s| s.id() == c.id()).took(1_000);
+        assert!(!table.any_movable(501));
+
+        let (storage, _) = table.insert(key(32, 4), 4, true, 0);
+        table.asked(storage.id(), 0x2, 80);
+        table.refused(storage.id(), "behind");
+        assert!(table.promote(a.id(), storage.id(), true).is_some());
+        assert_eq!(first(&table, 500), Some(storage.id()));
     }
 
     /// A promotion moves a plain shape's references and write into the storage shape of its
