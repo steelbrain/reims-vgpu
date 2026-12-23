@@ -451,7 +451,7 @@ fn load_records(a: &mut Arbiter, path: &Path, random: Option<&mut impl Read>) ->
         return false;
     }
     a.load_records(Records::new(seed));
-    if write_records(path, &a.records().to_bytes()).is_err() {
+    if write_whole(path, &a.records().to_bytes(), 0o600).is_err() {
         a.note(RECORDS_UNSAVED);
     }
     true
@@ -461,15 +461,15 @@ fn load_records(a: &mut Arbiter, path: &Path, random: Option<&mut impl Read>) ->
 /// fails is counted, and made again at their next change.
 fn save_records(a: &mut Arbiter, path: &Path) {
     if let Some(bytes) = a.records_to_save()
-        && write_records(path, &bytes).is_err()
+        && write_whole(path, &bytes, 0o600).is_err()
     {
         a.note(RECORDS_UNSAVED);
     }
 }
 
-/// Writes `bytes` over the file at `path`, whole or not at all: to a new file beside it, which
-/// only its owner may read or write, synced, then renamed over it, and its directory synced.
-fn write_records(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` over the file at `path`, whole or not at all: to a new file beside it of the
+/// permissions `mode`, synced, then renamed over it, and its directory synced.
+pub fn write_whole(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(".new");
     let new = PathBuf::from(name);
@@ -477,10 +477,10 @@ fn write_records(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .mode(mode)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&new)?;
-    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.set_permissions(Permissions::from_mode(mode))?;
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(&new, path)?;

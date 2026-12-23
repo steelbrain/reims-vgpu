@@ -25,6 +25,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::chosen::{self, Address};
 use crate::switch::{self, Switch};
 
 /// BTPROTO_HCI (include/net/bluetooth/bluetooth.h).
@@ -37,6 +38,11 @@ const HCI_CHANNEL_CONTROL: u16 = 3;
 const NO_DEVICE: u16 = 0xffff;
 /// HCIDEVDOWN, _IOW('H', 202, int): closes a controller, its links dropped unannounced.
 const HCIDEVDOWN: libc::Ioctl = 0x4004_48ca;
+/// HCIGETDEVINFO, _IOR('H', 211, int): what the kernel knows of a controller, its struct
+/// hci_dev_info (include/net/bluetooth/hci_sock.h), which any user may ask for.
+const HCIGETDEVINFO: libc::Ioctl = 0x8004_48d3;
+/// Where that struct has the controller's address, after its index and its name.
+const INFO_ADDRESS: usize = 10;
 /// Set Powered's opcode (include/net/bluetooth/mgmt.h, MGMT_OP_SET_POWERED).
 const SET_POWERED: u16 = 0x0005;
 /// The status of a controller the management interface does not have, one the kernel is still
@@ -68,9 +74,23 @@ struct SockaddrHci {
     channel: u16,
 }
 
-/// R's index where none is given: the lowest of the controllers that are not on the virtual bus.
-/// Indexes change as controllers come and go, so a service names none.
-pub fn first_real() -> io::Result<u16> {
+/// R's index where none is given: the controller off the virtual bus that is recorded as
+/// `recorded`, or else the lowest of them ([`chosen`]), with its address where the kernel gives
+/// one. Indexes change as controllers come and go, so a service names none.
+pub fn chosen_real(recorded: Option<Address>) -> io::Result<(u16, Option<Address>)> {
+    let found: Vec<_> = reals(&listed()?)
+        .map(|index| (index, address(index).ok().flatten()))
+        .collect();
+    let index = chosen::choose(&found, recorded).ok_or_else(|| {
+        let why = "no Bluetooth adapter: the host has no controller but virtual ones";
+        io::Error::new(ErrorKind::NotFound, why)
+    })?;
+    let taken = found.iter().find(|(i, _)| *i == index);
+    Ok((index, taken.and_then(|(_, address)| *address)))
+}
+
+/// The kernel's controllers and their links, each name with its node.
+fn listed() -> io::Result<Vec<(String, PathBuf)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(CONTROLLERS)? {
         let entry = entry?;
@@ -79,20 +99,40 @@ pub fn first_real() -> io::Result<u16> {
             found.push((entry.file_name().to_string_lossy().into_owned(), node));
         }
     }
-    lowest_real(&found).ok_or_else(|| {
-        let why = "no Bluetooth adapter: the host has no controller but virtual ones";
-        io::Error::new(ErrorKind::NotFound, why)
-    })
+    Ok(found)
 }
 
-/// The lowest index of the controllers in `found`, each entry of [`CONTROLLERS`] with its node,
-/// that are not on the virtual bus. A controller is hciN; its links, hciN:H, are not one.
-fn lowest_real(found: &[(String, PathBuf)]) -> Option<u16> {
+/// The indexes of the controllers in `found`, each entry of [`CONTROLLERS`] with its node, that
+/// are not on the virtual bus. A controller is hciN; its links, hciN:H, are not one.
+fn reals(found: &[(String, PathBuf)]) -> impl Iterator<Item = u16> {
     found
         .iter()
         .filter(|(_, node)| !node.starts_with(VIRTUAL))
         .filter_map(|(name, _)| name.strip_prefix("hci")?.parse().ok())
-        .min()
+}
+
+/// Controller `index`'s address as the kernel has it, up or down; None where it has none yet.
+pub fn address(index: u16) -> io::Result<Option<Address>> {
+    /// Longer than the struct, and aligned as it is.
+    #[repr(C, align(8))]
+    struct Info([u8; 256]);
+    let mut info = Info([0; 256]);
+    for (to, from) in info.0.iter_mut().zip(index.to_ne_bytes()) {
+        *to = from;
+    }
+    let raw = socket()?;
+    // SAFETY: HCIGETDEVINFO reads the index at the pointer's start and writes a struct
+    // hci_dev_info, 92 bytes, over it; `info` is longer, aligned and live, and `raw` is an open
+    // HCI socket.
+    let r = unsafe { libc::ioctl(raw.as_raw_fd(), HCIGETDEVINFO, info.0.as_mut_ptr()) };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut address = Address::default();
+    for (to, from) in address.iter_mut().zip(info.0.iter().skip(INFO_ADDRESS)) {
+        *to = *from;
+    }
+    Ok(chosen::is_address(address).then_some(address))
 }
 
 /// R: controller `index`'s HCI user channel. A controller on the virtual bus is refused: it is
@@ -316,18 +356,19 @@ fn created(answer: &[u8]) -> Option<u16> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{INVALID_INDEX, answered, created, lowest_real, set_powered_off};
+    use super::{INVALID_INDEX, answered, created, reals, set_powered_off};
 
-    /// The kernel's list as `lowest_real` takes it.
+    /// The kernel's list as `reals` takes it.
     fn listed(entries: &[(&str, &str)]) -> Vec<(String, PathBuf)> {
         let one = |(name, node): &(&str, &str)| ((*name).to_owned(), PathBuf::from(node));
         entries.iter().map(one).collect()
     }
 
-    /// The first adapter is the lowest index off the virtual bus, by number: a virtual controller
-    /// below it, a link of its own and an index of two digits are passed over.
+    /// The real adapters are the controllers off the virtual bus, an index of two digits among
+    /// them: a virtual controller and an adapter's links are passed over.
     #[test]
-    fn the_first_adapter_is_the_lowest_index_off_the_virtual_bus() {
+    fn the_real_adapters_are_those_off_the_virtual_bus() {
+        let reals = |found: &[(String, PathBuf)]| reals(found).collect::<Vec<u16>>();
         let usb = "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-7/1-7:1.0/bluetooth";
         let some = listed(&[
             ("hci10", format!("{usb}/hci10").as_str()),
@@ -335,13 +376,13 @@ mod tests {
             ("hci2:11", format!("{usb}/hci2/hci2:11").as_str()),
             ("hci2", format!("{usb}/hci2").as_str()),
         ]);
-        assert_eq!(lowest_real(&some), Some(2));
+        assert_eq!(reals(&some), [10, 2]);
         let none = listed(&[
             ("hci0", "/sys/devices/virtual/bluetooth/hci0"),
             ("hci1:3", format!("{usb}/hci1/hci1:3").as_str()),
         ]);
-        assert_eq!(lowest_real(&none), None);
-        assert_eq!(lowest_real(&[]), None);
+        assert_eq!(reals(&none), []);
+        assert_eq!(reals(&[]), []);
     }
 
     /// Set Powered goes out as mgmt.h lays it out, and only its own answer for its own controller

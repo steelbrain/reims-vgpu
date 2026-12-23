@@ -221,9 +221,9 @@ pub(super) fn read_info(control: &mut Control, index: u16) -> Result<Info, Strin
 fn hold(args: &Args, given: &[String]) -> bool {
     let start = sys::now();
     let lines = sys::kernel_lines().len();
-    let before = ends::first_real()
+    let before = ends::chosen_real(None)
         .map_err(|e| e.to_string())
-        .and_then(|i| state(i).map(|s| (i, s)));
+        .and_then(|(i, _)| state(i).map(|s| (i, s)));
     let (index, before) = match before {
         Ok(b) => b,
         Err(e) => {

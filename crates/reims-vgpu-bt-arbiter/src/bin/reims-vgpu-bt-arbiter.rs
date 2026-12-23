@@ -2,9 +2,11 @@
 //! guest's ([`reims_vgpu_bt_arbiter`]).
 //!
 //! `reims-vgpu-bt-arbiter [--index N] [--guests PATH]` takes controller hciN as R over its user
-//! channel, and without `--index` the first that is not a virtual one, powering it off first
-//! where the host uses it. It gives the host's stack a controller of its own on /dev/vhci as H,
-//! under R's address, so the host's Bluetooth service goes on with it as before, and takes each
+//! channel, and without `--index` the one it took first, which it records in the file `adapter` in
+//! its state directory, or where that is not there the first that is not a virtual one
+//! (`reims_vgpu_bt_arbiter::chosen`), powering it off first where the host uses it. It gives the
+//! host's stack a controller of its own on /dev/vhci as H, under R's address, so the host's
+//! Bluetooth service goes on with it as before, and takes each
 //! guest's stream as G from the UNIX socket it listens on at PATH, a stale socket there
 //! removed first; by default the socket the guests' controller models link to
 //! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). Run as the
@@ -56,9 +58,9 @@ mod linux {
     use std::process::ExitCode;
 
     use reims_vgpu_bt_arbiter::arbiter::{Arbiter, Config};
-    use reims_vgpu_bt_arbiter::ends;
     use reims_vgpu_bt_arbiter::runner::{self, Death, Ends};
     use reims_vgpu_bt_arbiter::service::{self, Listen};
+    use reims_vgpu_bt_arbiter::{chosen, ends};
     use reims_vgpu_wireless::bluetooth::sharing;
 
     /// How the command line goes.
@@ -182,7 +184,7 @@ mod linux {
                 (None, None)
             }
         };
-        let records = records_file();
+        let records = state_file(RECORDS);
         if records.is_none() {
             log::info!("no state directory: key records kept for this run alone");
         }
@@ -215,21 +217,32 @@ mod linux {
         death
     }
 
-    /// R, the controller `index` names or else the first real one, taken, with its index.
+    /// R, the controller `index` names or else the one [`chosen`] has the service take, taken,
+    /// with its index. An adapter taken with none recorded is recorded.
     fn adapter(index: Option<u16>) -> io::Result<(u16, OwnedFd)> {
-        let index = match index {
-            Some(index) => index,
-            None => ends::first_real()?,
-        };
-        Ok((index, ends::real(index)?))
+        if let Some(index) = index {
+            return Ok((index, ends::real(index)?));
+        }
+        let file = state_file(chosen::FILE);
+        let bytes = file.as_ref().and_then(|file| fs::read(file).ok());
+        let recorded = bytes.and_then(|bytes| chosen::recorded(&bytes));
+        let (index, address) = ends::chosen_real(recorded)?;
+        let real = ends::real(index)?;
+        if recorded.is_none()
+            && let (Some(file), Some(address)) = (file, address)
+            && let Err(e) = runner::write_whole(&file, chosen::record(address).as_bytes(), 0o644)
+        {
+            log::warn!("which adapter was taken is not recorded: {e}");
+        }
+        Ok((index, real))
     }
 
-    /// The records' file in the service's state directory: the first directory of the list
+    /// The file `name` in the service's state directory: the first directory of the list
     /// STATE_DIRECTORY gives, where it gives one.
-    fn records_file() -> Option<PathBuf> {
+    fn state_file(name: &str) -> Option<PathBuf> {
         let dirs = std::env::var_os("STATE_DIRECTORY")?;
         let first = std::env::split_paths(&dirs).next()?;
-        (!first.as_os_str().is_empty()).then(|| first.join(RECORDS))
+        (!first.as_os_str().is_empty()).then(|| first.join(name))
     }
 
     /// The guests' listening socket: the one systemd passed, where it passed sockets to this

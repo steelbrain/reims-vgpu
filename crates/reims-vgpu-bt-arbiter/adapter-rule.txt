@@ -1,0 +1,19 @@
+# Which of the host's Bluetooth adapters the sharing service takes, and so whose address a VM is
+# given: the service's test and reims-ctl's both read these cases, so the two keep one rule.
+#
+# The rule: the adapter whose address the service recorded at its first take; where that one is
+# not there, or nothing is recorded, the one of the lowest index. The record is written at a take
+# with no record alone, and stays as it is while its adapter is away.
+#
+# One case a line: the real adapters, each its index and its address (- where the kernel gives
+# none), then the record (-: none), then the index taken (-: none).
+0=02:00:00:00:00:0a                       | -                 | 0
+2=02:00:00:00:00:0b 1=02:00:00:00:00:0a   | -                 | 1
+0=02:00:00:00:00:0a 1=02:00:00:00:00:0b   | 02:00:00:00:00:0b | 1
+0=02:00:00:00:00:0b 1=02:00:00:00:00:0a   | 02:00:00:00:00:0b | 0
+0=02:00:00:00:00:0a 1=02:00:00:00:00:0c   | 02:00:00:00:00:0b | 0
+0=- 1=02:00:00:00:00:0b                   | 02:00:00:00:00:0b | 1
+0=- 1=02:00:00:00:00:0b                   | -                 | 0
+0=-                                       | 02:00:00:00:00:0b | 0
+                                          | 02:00:00:00:00:0b | -
+                                          | -                 | -
