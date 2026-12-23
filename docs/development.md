@@ -355,8 +355,8 @@ line, nouveau not loaded and refused by the kernel, and the session's sway; the 
 entry's command line, its DRM card on simpledrm, and the session's sway; the BIOS entry's command
 line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. In each
 the installer's window must show within 120 s of the session. Each boot
-that read its guest ends by the guest's own power-off: `sudo -n systemctl poweroff` in its shell,
-then QMP's `SHUTDOWN` event with the reason `guest-shutdown` within 60 s, which fails the entry
+that read its guest ends by the guest's own power-off: `exec sudo -n systemctl poweroff` in its
+shell, so that no shell waits at the console meanwhile, then QMP's `SHUTDOWN` event with the reason `guest-shutdown` within 60 s, which fails the entry
 otherwise; QEMU is quit only after that ([lessons.md](lessons.md)). A UEFI
 boot whose serial console holds nothing past OVMF's line for starting systemd-boot, that line or
 none, and has not grown for 60 s, is booted once more with new UEFI variables: OVMF stalled after

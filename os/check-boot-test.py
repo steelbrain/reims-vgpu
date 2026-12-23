@@ -120,7 +120,7 @@ CASES = [
      dict(steps=[(1, STALLED), (120, b"")], entry=3), [False, False]),
 ]
 
-POWEROFF = b"sudo -n systemctl poweroff\r"
+POWEROFF = b"exec sudo -n systemctl poweroff\r"
 
 
 class VM:

@@ -47,14 +47,17 @@
 #   each: the session reaches sway; the installer's window shows within 120 s of that (its REIMSOS
 #   line), and where it does not, the installer's last log lines are printed; and, once the reads
 #   are done, the guest powers itself off.
-# The power-off: liveuser's shell runs `sudo -n systemctl poweroff`, and QMP's SHUTDOWN event with
-# the reason guest-shutdown must come on the waiter's connection within 60 s, after which QEMU
-# exits. Under -no-reboot a reboot is a SHUTDOWN with the reason guest-reset, which fails, as do
-# QEMU's exit with no SHUTDOWN and no SHUTDOWN in the 60 s. A boot ended by QMP's quit alone would
-# pass a guest that never powers off (docs/lessons.md). The 60 s are over 5 times the slowest
-# power-off measured of our own guests, macOS's `shutdown -h now` in 6 to 11 s (docs/qemu.md,
-# docs/lessons.md); the live session's own has not been measured. QEMU is quit through QMP only
-# after that, or after a boot that missed a step, and its pid is killed 15 s later.
+# The power-off: liveuser's shell runs `exec sudo -n systemctl poweroff`, and QMP's SHUTDOWN event
+# with the reason guest-shutdown must come on the waiter's connection within 60 s, after which QEMU
+# exits. The shell execs it so that no shell waits at the console's prompt while the guest shuts
+# down: on a release's runner one was still there 60 s later, redrawing its prompt, and the guest
+# had not powered off. Where the power-off fails, a screendump is kept as entryN-poweroff.ppm. Under
+# -no-reboot a reboot is a SHUTDOWN with the reason guest-reset, which fails, as do QEMU's exit with
+# no SHUTDOWN and no SHUTDOWN in the 60 s. A boot ended by QMP's quit alone would pass a guest that
+# never powers off (docs/lessons.md). The 60 s are over 5 times the slowest power-off measured of
+# our own guests, macOS's `shutdown -h now` in 6 to 11 s (docs/qemu.md, docs/lessons.md); the live
+# session's own has not been measured. QEMU is quit through QMP only after that, or after a boot
+# that missed a step, and its pid is killed 15 s later.
 # A UEFI boot whose serial console holds nothing past OVMF's first line for starting a boot
 # loader (`BdsDxe: starting Boot...`), that line or none, and has not grown for 60 s, is stopped
 # and booted once more, with new UEFI variables: OVMF stalled on a release's runner, and on the
@@ -419,7 +422,8 @@ def power_off():
     # The guest's own power-off: its shell runs the shutdown, and QEMU's SHUTDOWN event must come
     # with the reason guest-shutdown within POWEROFF_TIMEOUT. Under -no-reboot a reboot is a
     # SHUTDOWN too, with the reason guest-reset. Returns whether it passed, and its line's words.
-    send("sudo -n systemctl poweroff\r")
+    # The shell execs it (the header says why).
+    send("exec sudo -n systemctl poweroff\r")
     began, got, seen = elapsed(), bytearray(), []
     while True:
         msg = qmp_next(got, began + POWEROFF_TIMEOUT)
@@ -571,6 +575,8 @@ with open(os.path.join(out, f"{name}-reads.txt"), "w") as f:
 qmp("screendump", {"filename": os.path.join(out, f"{name}-end.ppm")})
 powered_off, poweroff_words = power_off()
 say(poweroff_words)
+if not powered_off and qemu_alive():
+    qmp("screendump", {"filename": os.path.join(out, f"{name}-poweroff.ppm")})
 
 args = " ".join(got["cmdline"]).split()
 drivers = [line.split()[1] for line in got["drm"] if len(line.split()) == 2]
