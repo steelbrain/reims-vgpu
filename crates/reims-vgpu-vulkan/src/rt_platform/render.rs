@@ -4493,6 +4493,42 @@ mod tests {
         assert_eq!(counted(metal), before + 1);
     }
 
+    /// A cut stores and loads each sample of a pass's attachments, and the texels of a packed depth
+    /// and stencil texture once.
+    #[test]
+    fn a_pass_s_bytes_are_its_samples_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let texture = |pixel_format, samples| {
+            let made = device.new_texture(
+                on,
+                &platform.texture_descriptor(&TextureDesc {
+                    pixel_format,
+                    texture_type: if samples > 1 { 4 } else { 2 },
+                    sample_count: samples,
+                    width: 8,
+                    height: 4,
+                    usage: 4,
+                    resource_options: Some(0x20),
+                    ..TextureDesc::default()
+                }),
+            );
+            made.expect("never a raise").expect("a texture")
+        };
+        // `MTLPixelFormatBGRA8Unorm` and `MTLPixelFormatDepth32Float_Stencil8`.
+        for samples in [1, 4] {
+            let (color, depth) = (texture(80, samples), texture(260, samples));
+            let pass = RenderPassDesc {
+                depth: Some(AttachmentDesc::depth(&depth)),
+                stencil: Some(AttachmentDesc::stencil(&depth)),
+                ..RenderPassDesc::of_color(AttachmentDesc::color(&color))
+            };
+            let bytes: Vec<u64> = pass.targets().iter().map(|t| t.bytes).collect();
+            assert_eq!(bytes, [8 * 4 * 4 * samples, 8 * 4 * 8 * samples, 0]);
+        }
+    }
+
     /// The counts of rt's precision notes in the process's degradation counts, by code
     /// (`super::super::precision`).
     fn note_counts() -> Vec<(String, u64)> {

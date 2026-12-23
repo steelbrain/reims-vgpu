@@ -313,12 +313,22 @@ impl RenderPassDesc<'_, RtPlatform> {
                 point: a.point,
                 format: d.pixel_format,
                 samples: d.sample_count,
-                bytes: side(d.width) * side(d.height) * texel_bytes(d.pixel_format),
+                bytes: side(d.width)
+                    * side(d.height)
+                    * texel_bytes(d.pixel_format)
+                    * u64::from(d.sample_count.max(1)),
                 name: a.texture.named().name(),
                 made: std::sync::Arc::clone(a.texture.made()),
             }
         };
-        self.attached().map(one).collect()
+        let mut targets: Vec<Target> = self.attached().map(one).collect();
+        if let [.., depth, stencil] = &mut targets[..]
+            && (depth.point, stencil.point) == (Point::Depth, Point::Stencil)
+            && std::sync::Arc::ptr_eq(&depth.made, &stencil.made)
+        {
+            stencil.bytes = 0; // the depth attachment's texels hold it
+        }
+        targets
     }
 
     /// The tiled textures the pass's attachments render, each attachment's (`super::tiled`).
@@ -378,11 +388,11 @@ impl RenderPassDesc<'_, RtPlatform> {
 }
 
 /// The bytes of a texel of `format`, one a pass renders, by its `MTLPixelFormat`: 8 from
-/// `RG32Uint` to `RGBA16Float` and 16 from `RGBA32Uint` on, else 4, as the narrower ones' cost is
-/// no less.
+/// `RG32Uint` to `RGBA16Float` and of `Depth32Float_Stencil8`, 16 from `RGBA32Uint` on, else 4,
+/// as the narrower ones' cost is no less.
 fn texel_bytes(format: rt::PixelFormat) -> u64 {
     match format.as_raw() {
-        103..=115 => 8,
+        103..=115 | 260 => 8,
         123..=125 => 16,
         _ => 4,
     }
