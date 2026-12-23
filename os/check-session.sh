@@ -83,6 +83,7 @@ windows() {
 count() { [[ $(windows | grep -c .) == "$1" ]]; }
 ctls() { [[ $(pgrep -c -u check -x reims-ctl) == "$1" ]]; }
 exists() { [[ -e $1 ]]; }
+quiet() { ! pgrep -u check -x swaynag > /dev/null; }
 # Whether the window with app_id $1 has the focus, the whole width of the screen, and its height
 # but for the bar and the tabs.
 in_front() {
@@ -116,11 +117,15 @@ Section "InputClass"
         Option "XkbOptions" "terminate:ctrl_alt_bksp"
 EndSection
 EOF
-as env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
-    sh -c '. /etc/profile; exec sway -d' > "$out/sway.log" 2>&1 &
 session() { as swaymsg -t get_version > /dev/null 2>&1; }
-soon session || { tail -n 20 "$out/sway.log"; die "sway did not start"; }
-as swaymsg output HEADLESS-1 resolution 1280x800 > /dev/null
+# Starts it, with its log in $out/$1.
+start() {
+    as env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+        sh -c '. /etc/profile; exec sway -d' > "$out/$1" 2>&1 &
+    soon session || { tail -n 20 "$out/$1"; die "sway did not start"; }
+    as swaymsg output HEADLESS-1 resolution 1280x800 > /dev/null
+}
+start sway.log
 read -r width height < <(as swaymsg -t get_outputs | jq -r '.[0].rect | "\(.width) \(.height)"')
 
 # No keyboard but wtype's own is here, which brings its layout; libxkbcommon takes any other's
@@ -133,6 +138,7 @@ check "and its configuration names no other" bash -c "! grep -rE '^[^#]*xkb_' /e
 check "the session starts reims-ctl in a terminal" soon ctls 1
 check "the terminal fills the screen and has the keyboard" soon in_front foot
 check "it is the one window" count 1
+check "and nothing tells of a failed migration" quiet
 picture 1-start
 
 as swaymsg reload > /dev/null
@@ -240,6 +246,20 @@ for key in Windows+Enter Windows+D Windows+Shift+Q Windows+Shift+E; do
 done
 
 as swaymsg exit > /dev/null 2>&1 || true
+
+# The session after an update whose migration failed, one more than the package's own.
+ended() { ! pgrep -u check -x sway > /dev/null; }
+soon ended || die "sway did not end"
+migration=/usr/lib/reimsos/migrations/$(printf '%04d' $(($(find /usr/lib/reimsos/migrations -type f | wc -l) + 1)))-check
+printf '#!/bin/sh\nexit 1\n' > "$migration"
+chmod 755 "$migration"
+! /usr/lib/reimsos/reimsos-migrate || die "the migration did not fail"
+start notice.log
+check "the session tells of a migration that failed" \
+    soon pgrep -u check -f "^swaynag .*its step $((10#$(basename "$migration" -check))) \(check\) failed"
+picture 7-notice
+as swaymsg exit > /dev/null 2>&1 || true
+rm "$migration" /run/reimsos/migration-failed
 
 # The user the installer makes (os/profile's module reimsos-user), with its commands run in this
 # container and its files written under $root.

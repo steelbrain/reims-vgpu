@@ -19,9 +19,9 @@
 #
 # A migration that fails, or a record or migration list it can't read, stops the run with exit 1
 # and writes /run/reimsos/migration-failed: `number=N name=NAME status=S`, or `number=0` and the
-# reason where no migration ran. That file is the notice the session shows (phase 4's overlay
-# reads it). The queue stays, so the unit runs them again at the next start. Nothing here keeps
-# the VM from starting: the unit is ordered before logins, never required by them.
+# reason where no migration ran. The session shows it as it starts (reimsos-notice), with what to
+# do. The queue stays, so the unit runs them again at the next start. Nothing here keeps the VM
+# from starting: the unit is ordered before logins, never required by them.
 #
 # A migration never writes a user's VM disks or snapshots: the unit runs it with the home
 # directories read-only (ProtectHome=read-only).

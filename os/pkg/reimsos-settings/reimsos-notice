@@ -1,0 +1,15 @@
+#!/bin/bash
+# Tells the person at the start of Reims OS's session (/etc/sway/config.d/60-reimsos.conf) that a
+# migration of the last update failed, from the notice reimsos-migrate leaves
+# (/run/reimsos/migration-failed): in a bar at the top, which stays until it is closed, with the
+# restart that runs the migration again, and its log. Without a notice it does nothing.
+notice=/run/reimsos/migration-failed
+[[ -r $notice ]] || exit 0
+read -r number name _ < "$notice"
+number=${number#number=}
+name=${name#name=} name=${name#[0-9][0-9][0-9][0-9]-}
+what="Reims OS's update did not finish"
+[[ $number == 0 ]] || what+=": its step $number ($name) failed"
+exec swaynag -t warning -m "$what. Restart to try again. If this comes back, install the next update." \
+    -B 'Show the log' 'foot --hold --title Log journalctl --no-pager -b -u reimsos-migrate.service' \
+    -Z 'Restart' 'systemctl reboot'

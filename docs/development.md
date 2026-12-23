@@ -340,13 +340,15 @@ release job and the lab (`os/check-boot.sh`) boot the ISO in VMs alone.
 
 ### Reims OS's session
 
-An installed Reims OS starts to ly's login on the second console, and a login starts sway with
-Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
+An installed Reims OS starts into its user's session, which ly logs in on the second console: sway
+with Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
 `/etc/sway/config.d/60-reimsos.conf` last. That file sets:
 
 - the start: a terminal (foot) that runs `/usr/lib/reimsos/reimsos-terminal`, which is
   reims-ctl's interface and, once that is left, the person's shell in the same terminal. sway
   opens it as the session starts and not at a reload of its configuration;
+- a bar at the top (`/usr/lib/reimsos/reimsos-notice`, in swaynag) where a migration of the last
+  update failed, which names it, with buttons for its log and for a restart, which runs it again;
 - the layout: each window takes the whole screen under the bar, in front of the others, with a
   tab above it for each window. A VM's window so opens in front of the terminal at full size, and
   the terminal shows again once it closes. The terminal's end stops no VM: each runs in a systemd
