@@ -337,10 +337,10 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
         fill
     }
 
-    /// Ends every fill running as cancelled, and cancels what runs each; returns at once. Every fill
-    /// asked for ends cancelled at once too, starting none, until [`Self::resume`]: a device's reset,
-    /// which waits for its walks, waits for no fill. Suspends nest: the fills start again once each
-    /// has been resumed.
+    /// Ends every fill running as cancelled, and cancels what runs each; returns at once. Every
+    /// fill asked for ends cancelled at once too, starting none, until [`Self::resume`]: a device's
+    /// reset, which waits for its walks, waits for no fill. Suspends nest: the fills start again
+    /// once each has been resumed.
     pub fn suspend(&self) {
         self.shared.cancel(|state| {
             state.suspended = state.suspended.saturating_add(1);

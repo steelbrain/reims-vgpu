@@ -214,8 +214,8 @@ mod tests {
             }
         }
 
-        /// A miss makes the pipeline from its descriptor: label, functions, the pixel format; then a
-        /// hit returns the same pipeline without Metal.
+        /// A miss makes the pipeline from its descriptor: label, functions, the pixel format; then
+        /// a hit returns the same pipeline without Metal.
         #[test]
         fn miss_builds_then_hit_reuses() {
             let p = FakePlatform::new();
