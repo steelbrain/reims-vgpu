@@ -775,7 +775,7 @@ pub(crate) mod tests {
         assert_eq!(rate_map_layers, Some(0));
         assert_eq!(
             id.architecture_name.as_deref(),
-            Some("vulkan_1002_15bf_abababababababababababababababab")
+            Some("vulkan_1002_15bf_abababababababababababababababab_g00x")
         );
     }
 

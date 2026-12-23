@@ -306,7 +306,8 @@ It was built in stages, which the sections are named after:
      IDs and its driver's `pipelineCacheUUID`. The name keys binary archives,
      so it stays one GPU's from boot to boot and changes where compiled
      pipelines would (another GPU, driver or driver build). It names no Apple
-     GPU.
+     GPU, and ends in `_g00x`: programs read an Apple GPU's generation from
+     the two characters before the last, and get 0.
    - Binary archives are the bundle's own (`RgfxBinaryArchive`): no compiled
      code crosses the wire, so an archive keeps the keys Metal looks each
      function's compile up by, per architecture, and writes them to a file of
