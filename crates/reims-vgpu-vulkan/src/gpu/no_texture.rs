@@ -14,7 +14,7 @@
 //! YCbCr format (`_1P`, as 501) or a plane format (as 576, `MTLPixelFormatR10Unorm_X6`) aborts
 //! from every source measured.
 
-use metal2vulkan::metal::PixelFormat;
+use crate::gpu::runtime_pixel_format;
 
 /// The formats a view of a texture of a format the runtime has is nil in, by Metal's raw values,
 /// as inclusive ranges: `MTLPixelFormatUnspecialized`, the two-plane YCbCr and RGB formats from
@@ -51,12 +51,7 @@ pub fn no_view(raw: u64) -> bool {
 /// depth and stencil one (`metal2vulkan::metal::format::views_without_usage`). False for a value
 /// the runtime has no format of.
 pub fn views_without_usage(raw: u64, view: u64) -> bool {
-    let format = |raw: u64| {
-        u32::try_from(raw)
-            .ok()
-            .and_then(|r| PixelFormat::try_from(r).ok())
-    };
-    match (format(raw), format(view)) {
+    match (runtime_pixel_format(raw), runtime_pixel_format(view)) {
         (Some(pf), Some(view)) => metal2vulkan::metal::format::views_without_usage(pf, view),
         _ => false,
     }
@@ -67,12 +62,7 @@ pub fn views_without_usage(raw: u64, view: u64) -> bool {
 /// bytes a texel (`metal2vulkan::metal::format::views_with_usage`). False for a value the runtime
 /// has no format of.
 pub fn views_with_usage(raw: u64, view: u64) -> bool {
-    let format = |raw: u64| {
-        u32::try_from(raw)
-            .ok()
-            .and_then(|r| PixelFormat::try_from(r).ok())
-    };
-    match (format(raw), format(view)) {
+    match (runtime_pixel_format(raw), runtime_pixel_format(view)) {
         (Some(pf), Some(view)) => metal2vulkan::metal::format::views_with_usage(pf, view),
         _ => false,
     }
