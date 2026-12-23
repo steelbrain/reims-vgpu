@@ -348,7 +348,7 @@ reims_vgpu::graphics::summary::on
 <reims_vgpu_graphics::device::CompleteAnswer>::answer
 <reims_vgpu_graphics::device::CompleteAnswer>::answer_at
 <reims_vgpu_graphics::device::Shared>::post_unwaiting
-<reims_vgpu_graphics::device::Shared>::post_telling
+<reims_vgpu_graphics::device::Shared>::post_held
 <reims_vgpu::graphics::decode::completions::CompletionTurn>::finish
 <reims_vgpu::graphics::decode::completions::Completions>::finish
 <<reims_vgpu::graphics::decode::GraphicsDecoder<reims_vgpu_vulkan::rt_platform::RtPlatform>>::completed_handler::{closure#1}::{closure#3} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}

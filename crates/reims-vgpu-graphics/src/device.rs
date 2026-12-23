@@ -1879,6 +1879,26 @@ impl Pointer {
         pointer
     }
 
+    /// Forgets the distances of the motion and the scrolling owed, which waited out the device's
+    /// quiesce: a guest that goes on is not to jump by them. The buttons as they were left stay
+    /// owed, and so do the beginnings and ends of gestures and the end of a glide, so nothing is
+    /// left held or begun in the guest.
+    fn forget_owed_distances(&mut self) {
+        self.motion.drain(..self.motion.len().saturating_sub(1));
+        for motion in &mut self.motion {
+            (motion.dx, motion.dy, motion.wheel) = (0, 0, 0);
+        }
+        self.scroll.retain_mut(|step| {
+            *step = ScrollStep {
+                end: step.end,
+                phase: step.phase,
+                momentum: step.momentum,
+                ..ScrollStep::default()
+            };
+            !step.is_empty()
+        });
+    }
+
     /// The `POINTER_OVER` told of display `display` is posted: where the guest reports where its
     /// hidden cursor goes and hides it on every display, in a hide that is no game's, it is the
     /// crossing carried out, the cursor on `display` and the pointer's positions over it going
@@ -3167,10 +3187,10 @@ impl Device {
     }
 
     /// Stops the device for a save of the VM: its threads take no more of the guest's messages and
-    /// its displays raise no VBLANK, until [`Self::unquiesce`]. What the guest has published by
-    /// then is taken on the calling thread, which may raise there, and the device's work under
-    /// way, ring 0's take and the lanes' jobs, is waited for, within 5 s: refused past that
-    /// ([`QuiesceRefused`]), the device's quiesce left as the call found it.
+    /// it posts no event, a display's VBLANK among them, until [`Self::unquiesce`]. What the guest
+    /// has published by then is taken on the calling thread, which may raise there, and the
+    /// device's work under way, ring 0's take and the lanes' jobs, is waited for, within 5 s:
+    /// refused past that ([`QuiesceRefused`]), the device's quiesce left as the call found it.
     pub fn quiesce(&self) -> Result<(), QuiesceRefused> {
         let _call = HostCall::enter();
         let was_quiesced = self.is_quiesced();
@@ -3253,9 +3273,9 @@ pub struct HoldWaker {
 impl HoldWaker {
     /// Posts a [`RGFX_EVT_SURFACE_HOLD_LOWERED`] of the block at `block_offset` onto the control
     /// completion ring, which raises its vector, waiting for nothing: where another thread posts
-    /// onto the ring, an answer is handed over before it, or the ring has no room, nothing is
-    /// posted, and the lock looks at the word again within 1 ms. Nothing where the device has
-    /// ended or is not started.
+    /// onto the ring, an answer is handed over before it, the device is quiesced, or the ring has
+    /// no room, nothing is posted, and the lock looks at the word again within 1 ms. Nothing where
+    /// the device has ended or is not started.
     pub fn lowered(&self, block_offset: u64) {
         let Some(shared) = self.shared.upgrade() else {
             return;
@@ -3265,7 +3285,7 @@ impl HoldWaker {
             block_offset,
         };
         let epoch = shared.epoch.load(Ordering::Acquire);
-        let _ = shared.post_on(&sized(&event), epoch, false);
+        let _ = shared.post_event(&sized(&event), epoch, false);
     }
 }
 
@@ -3618,15 +3638,15 @@ impl CompletionPoster {
     }
 
     /// [`Self::post`], waiting for nothing: false, with nothing posted, where another thread is
-    /// posting onto the ring or it has no room; true where `message` is posted, or dropped as
-    /// `post` drops it.
+    /// posting onto the ring, it has no room, or the device is quiesced; true where `message` is
+    /// posted, or dropped as `post` drops it.
     pub fn try_post(&self, message: &[u8]) -> bool {
         let Some(shared) = self.shared.upgrade() else {
             return true;
         };
         let epoch = self.epoch;
         let posted = match &self.queue {
-            None => shared.post_on(message, epoch, false),
+            None => shared.post_event(message, epoch, false),
             Some((queue, _)) => match queue.upgrade() {
                 Some(queue) => shared.post_queue_on(&queue, message, epoch, false),
                 None => Post::Dropped,
@@ -3877,7 +3897,8 @@ enum Post {
     /// Dropped: a reset came after the work began, the device is not started, or the ring is
     /// broken.
     Dropped,
-    /// Not posted: another thread held the ring, and the post waits for nothing.
+    /// Not posted: another thread held the ring, and the post waits for nothing, or the device is
+    /// quiesced, and the post is an event's ([`Shared::post_event`]).
     Busy,
 }
 
@@ -3948,7 +3969,11 @@ impl Shared {
         self.wake.wake();
         let active_queues: Vec<Arc<QueueShared>> =
             { self.queues.lock().by_obj.values().cloned().collect() };
+        // An event whose post looked at the flag before it was set is whole on its ring once that
+        // ring's lock has been held here, and none goes on after ([`Self::post_event`]).
+        drop(self.completion.lock());
         for q in &active_queues {
+            drop(q.complete.lock());
             q.wake.wake();
         }
         drop(self.take_ring0(by).ok_or(refused)?);
@@ -3994,7 +4019,14 @@ impl Shared {
         }
     }
 
+    /// The device goes on, a save or its refusal behind it, with the distances the person moved
+    /// and scrolled meanwhile forgotten ([`Pointer::forget_owed_distances`]).
     fn unquiesce(&self) {
+        if self.quiesced.load(Ordering::Acquire) {
+            let _posting = self.motion_posting.lock();
+            let epoch = self.epoch.load(Ordering::Acquire);
+            self.pointer.lock().at(epoch).forget_owed_distances();
+        }
         self.quiesced.store(false, Ordering::Release);
         self.wake.wake();
         self.wake_refreshes();
@@ -4705,7 +4737,7 @@ impl Shared {
             display: id,
             reserved_14: 0,
         };
-        if matches!(self.post_on(&sized(&look), epoch, false), Post::Done) {
+        if matches!(self.post_event(&sized(&look), epoch, false), Post::Done) {
             let mut pointer = self.pointer.lock();
             let pointer = pointer.at(epoch);
             if pointer.hidden_since.is_some() {
@@ -4886,7 +4918,7 @@ impl Shared {
                 return;
             }
             if !matches!(
-                self.post_on(&sized(&event), epoch, wait),
+                self.post_event(&sized(&event), epoch, wait),
                 Post::Done | Post::Dropped
             ) {
                 return;
@@ -4925,9 +4957,9 @@ impl Shared {
                 return;
             }
             let posted = if glides {
-                self.post_on(&sized(&scroll_step_event(&step)), epoch, wait)
+                self.post_event(&sized(&scroll_step_event(&step)), epoch, wait)
             } else {
-                self.post_on(&sized(&scroll_event(&step)), epoch, wait)
+                self.post_event(&sized(&scroll_event(&step)), epoch, wait)
             };
             if !matches!(posted, Post::Done | Post::Dropped) {
                 return;
@@ -5028,7 +5060,7 @@ impl Shared {
         if self.control_handing.load(Ordering::Acquire) {
             return;
         }
-        let post = self.post_on(&sized(&event), epoch, wait);
+        let post = self.post_event(&sized(&event), epoch, wait);
         if matches!(post, Post::Done | Post::Dropped) {
             let mut pointer = self.pointer.lock();
             let pointer = pointer.at(epoch);
@@ -5580,26 +5612,41 @@ impl Shared {
     /// the ring is told at its first post that finds no room
     /// ([`RingDegradation::ControlRingFull`]).
     fn post(&self, message: &[u8], epoch: u64) -> Post {
-        self.post_on(message, epoch, true)
+        self.post_held(self.completion.lock(), message, epoch, true)
     }
 
-    /// [`Self::post`], which waits for the ring held elsewhere where `wait`, and else is
-    /// [`Post::Busy`], as it is where an answer is handed over before it.
-    fn post_on(&self, message: &[u8], epoch: u64, wait: bool) -> Post {
+    /// [`Self::post`] of `message`, an event: what the device tells the guest unasked, and no
+    /// answer a snapshot's quiesce waits for. It waits for the ring held elsewhere where `wait`,
+    /// and else is [`Post::Busy`], as it is where an answer is handed over before it. It is
+    /// [`Post::Busy`] while the device is quiesced too: the host that saves the VM may have
+    /// written the ring's page by then, and the snapshot's count of the ring would hold an event
+    /// the page does not, so the resumed guest would read what lay there before as events.
+    fn post_event(&self, message: &[u8], epoch: u64, wait: bool) -> Post {
         if !wait && self.control_handing.load(Ordering::Acquire) {
             return Post::Busy;
         }
-        self.post_telling(message, epoch, wait, true)
+        let Some(completion) = lock_ring(&self.completion, wait) else {
+            return Post::Busy;
+        };
+        // With the ring held, as [`Self::quiesce`] holds it once it has set the flag.
+        if self.quiesced.load(Ordering::Acquire) {
+            return Post::Busy;
+        }
+        self.post_held(completion, message, epoch, true)
     }
 
-    /// [`Self::post_on`], which tells a full spell that begins at this post only where `tells`:
-    /// an answer that waits for nothing leaves it to the control thread's post of it, so the
-    /// spell's line is never written on the platform's threads.
-    fn post_telling(&self, message: &[u8], epoch: u64, wait: bool, tells: bool) -> Post {
+    /// [`Self::post`] onto the ring held as `completion`, let go of before the raise, which tells
+    /// a full spell that begins at this post only where `tells`: an answer that waits for nothing
+    /// leaves it to the control thread's post of it, so the spell's line is never written on the
+    /// platform's threads.
+    fn post_held(
+        &self,
+        mut completion: MutexGuard<'_, Producer>,
+        message: &[u8],
+        epoch: u64,
+        tells: bool,
+    ) -> Post {
         let raise = {
-            let Some(mut completion) = lock_ring(&self.completion, wait) else {
-                return Post::Busy;
-            };
             if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
                 return Post::Dropped;
             }
@@ -7158,7 +7205,8 @@ impl Shared {
     }
 
     /// [`Self::post_queue`], which waits for the ring held elsewhere where `wait`, and else is
-    /// [`Post::Busy`].
+    /// [`Post::Busy`], as it is while the device is quiesced: the poster keeps what it did not
+    /// post, and a snapshot takes it from there ([`Self::post_event`]).
     fn post_queue_on(&self, queue: &QueueShared, message: &[u8], epoch: u64, wait: bool) -> Post {
         // A post that waits for nothing goes behind no record handed over: busy until they are
         // posted.
@@ -7170,6 +7218,9 @@ impl Shared {
             let Some(mut completion) = lock_ring(&queue.complete, wait) else {
                 return Post::Busy;
             };
+            if !wait && self.quiesced.load(Ordering::Acquire) {
+                return Post::Busy;
+            }
             if self.epoch.load(Ordering::Acquire) != epoch || !self.started() || queue.ended() {
                 return Post::Dropped;
             }
@@ -7577,7 +7628,7 @@ impl Shared {
             let posted = if self.control_handing.load(Ordering::Acquire) {
                 Post::NoRoom
             } else {
-                self.post(&sized(&event), epoch)
+                self.post_event(&sized(&event), epoch, true)
             };
             if posted == Post::NoRoom {
                 log::warn!(
@@ -7596,7 +7647,7 @@ impl Shared {
             };
             // Told again at the next refresh where answers handed over wait before it.
             if !self.control_handing.load(Ordering::Acquire)
-                && self.post(&sized(&event), epoch) == Post::Done
+                && self.post_event(&sized(&event), epoch, true) == Post::Done
             {
                 display.state.lock().changed = false;
             }
@@ -7626,7 +7677,7 @@ impl Shared {
         let event = RgfxStopRequest {
             header: event_header(RGFX_EVT_STOP_REQUEST),
         };
-        if self.post(&sized(&event), epoch) == Post::Done {
+        if self.post_event(&sized(&event), epoch, true) == Post::Done {
             let _ = (self.stop_asked).compare_exchange(
                 epoch + 1,
                 0,
@@ -7771,7 +7822,7 @@ impl Shared {
     fn post_unwaiting(&self, message: &[u8], epoch: u64) {
         if !self.control_handing.load(Ordering::Acquire)
             && raises_here()
-            && self.post_telling(message, epoch, true, false) != Post::NoRoom
+            && self.post_held(self.completion.lock(), message, epoch, false) != Post::NoRoom
         {
             return;
         }

@@ -1028,6 +1028,12 @@ their addresses in another process.
   Where the driver gives no import back at its address (Mesa's for Intel), a buffer over one is made
   again at another, and the save is refused while something of the guest's may hold the old one
   (`graphics/decode/imports.rs`).
+- **The rings meanwhile.** The host writes the guest's RAM, the rings' pages among it, before it asks
+  for the device's state, which counts the rings. So nothing goes onto a completion ring between the
+  quiesce and the end of the save: an event is owed instead (`Shared::post_event` in
+  `reims-vgpu-graphics`). The distance the person moves the pointer or scrolls in that time is
+  dropped as the device goes on; the buttons as they were left, and a gesture's beginning and end,
+  reach the guest then.
 - **An open video** is saved as the part of its stream that the next pictures predict from, which its
   decode session keeps as it decodes (`reims-vgpu-video`'s `codec/kept.rs`), and not as the
   hardware's pictures. The session made again hands them to its decoder before its next picture

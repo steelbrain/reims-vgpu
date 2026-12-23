@@ -666,6 +666,62 @@ fn scrolling_goes_to_the_devices_the_guest_names() {
     assert!(rig.quiet_for(100));
 }
 
+/// While the device is quiesced no event reaches the control completion ring, which the host that
+/// saves the VM may have written already: the snapshot counts the ring as the quiesce left it.
+/// Once the device goes on, the guest gets the buttons as they were left and the gesture's
+/// beginning and end, each once, and none of the distance moved and scrolled meanwhile
+#[test]
+fn a_quiesced_device_posts_no_event_and_forgets_the_distances() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    moved(&mut rig, scroll_devices(ALL_SCROLL_DEVICES));
+    let link = rig.device.pointer_link();
+    assert!(link.motion(1, 2, 0, 0));
+    assert_eq!(motion(&mut rig), (1, 2, 0, 0));
+    let published =
+        |rig: &Rig| (rig.region().atomic_u64(RGFX_CONTROL_COMPLETE_OFFSET)).load(Ordering::SeqCst);
+
+    rig.device.quiesce().unwrap();
+    let saved = published(&rig);
+    let gesture = |fine, phase| ScrollStep {
+        phase,
+        ..swiped(fine)
+    };
+    assert!(link.motion(5, 6, 1, 0));
+    assert!(link.motion(0, 0, 0, RGFX_POINTER_BUTTON_LEFT));
+    assert!(link.motion(700, 0, 0, RGFX_POINTER_BUTTON_LEFT));
+    assert!(link.scroll(turned((3, 0))));
+    assert!(link.scroll(gesture((10, 0), RGFX_SCROLL_PHASE_BEGAN)));
+    assert!(link.scroll(gesture((900, 0), RGFX_SCROLL_PHASE_CHANGED)));
+    assert!(link.scroll(gesture((0, 0), RGFX_SCROLL_PHASE_ENDED)));
+    rig.refresh();
+    // One of a thread already past its own look at the quiesce.
+    let event = sized(&RgfxVblank {
+        header: event_header(RGFX_EVT_VBLANK),
+        ..Default::default()
+    });
+    let epoch = rig.device.shared.epoch.load(Ordering::SeqCst);
+    assert_eq!(
+        rig.device.shared.post_event(&event, epoch, true),
+        Post::Busy
+    );
+    assert_eq!(published(&rig), saved, "an event posted while quiesced");
+    assert_eq!(rig.device.export_snapshot().control_completion_count, saved);
+
+    rig.device.unquiesce();
+    rig.refresh();
+    assert_eq!(motion(&mut rig), (0, 0, 0, RGFX_POINTER_BUTTON_LEFT));
+    for phase in [RGFX_SCROLL_PHASE_BEGAN, RGFX_SCROLL_PHASE_ENDED] {
+        assert_eq!(
+            stepped(&mut rig),
+            ((0, 0, 0, 0), (0, phase, RGFX_SCROLL_PHASE_NONE))
+        );
+    }
+    assert!(rig.quiet_for(100), "nothing more");
+    assert!(link.motion(4, 0, 0, RGFX_POINTER_BUTTON_LEFT));
+    assert_eq!(motion(&mut rig), (4, 0, 0, RGFX_POINTER_BUTTON_LEFT));
+}
+
 /// A guest with a mouse and no precise device gets a precise device's distance as notches, one
 /// per 10 points (a line of SDL's) each way, the rest counted on and counted afresh where the
 /// scrolling turns back; a distance of i32's range overruns nothing
