@@ -1042,7 +1042,7 @@ compute commands add 5 into an output.
   and writes its live buffers.
 - **What a released buffer reads** *(class 2)*. Metal's documentation has an encoder name each
   buffer the commands reach (`useResource:usage:`), which an app cannot do for one it released,
-  and says nothing of what the command then reads. A command's record on the host is its buffers'
+  and leaves undefined what the command then reads. A command's record on the host is its buffers'
   addresses, and neither the bundle, the library nor metal2vulkan-runtime keeps a buffer for it.
   So a draw reads what lies at the address as it runs: the buffer's last bytes while its memory
   stays, as on the Intel 630 and the M3, with no error
@@ -1052,9 +1052,8 @@ compute commands add 5 into an output.
   fault, and a fault can lose the GPU device that every process of the guest shares, where each
   Mac's command buffer completes.
 - **A buffer made since at the same address** *(class 2 for the lane)*. All three Macs reuse the
-  address, and a command reads the buffer made there, as ours does (the same test). The guest's
-  next-fit picks do not reuse a range soon after its release, so an app's commands do not reach a
-  buffer made soon after.
+  address. The guest's next-fit picks do not reuse a range soon after its release, so an app's
+  commands do not reach a buffer made soon after.
 - **Dispatches.** The runtime makes no indirect command buffer of dispatches: the guest gets nil,
   so the dispatch rows above are the Macs' alone.
 

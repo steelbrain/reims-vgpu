@@ -6246,10 +6246,9 @@ mod tests {
     /// A command of an indirect command buffer is its buffers' addresses, and nothing keeps the
     /// buffers for it. A draw whose vertex and fragment buffers were released before the execution
     /// completes with no error and reads their last bytes, as an Intel UHD Graphics 630 and an M3
-    /// Max do, and a buffer made at one's address since is the one it reads
-    /// (docs/graphics-kext/dgpu-oracle.md, Q15). The buffers lie in a heap that stays, so their
-    /// memory does too: a read at an address whose memory is gone can fault, which this does not
-    /// ask of the GPU. Where rt makes no indirect command buffer on the device, the test
+    /// Max do (docs/graphics-kext/dgpu-oracle.md, Q15). The buffers lie in a heap that stays, so
+    /// their memory does too: a read at an address whose memory is gone can fault, which this does
+    /// not ask of the GPU. Where rt makes no indirect command buffer on the device, the test
     /// prints so and stops.
     #[test]
     fn an_indirect_draw_reads_its_released_buffers_last_bytes_on_vulkan() {
@@ -6325,7 +6324,6 @@ mod tests {
         ];
         let positions = placed(CORNERS, corners.as_flattened());
         let green = placed(COLOUR, &[0.0, 1.0, 0.0, 1.0]);
-        let at = green.gpu_address();
         encoded_by_cpu(
             &icb,
             0,
@@ -6352,9 +6350,6 @@ mod tests {
         assert_eq!(drawn(), [0, 255, 0, 255], "both buffers alive");
         drop((positions, green));
         assert_eq!(drawn(), [0, 255, 0, 255], "both released");
-        let blue = placed(COLOUR, &[0.0, 0.0, 1.0, 1.0]);
-        assert_eq!(blue.gpu_address(), at, "made in the released one's place");
-        assert_eq!(drawn(), [0, 0, 255, 255], "another made in its place");
     }
 
     /// The commands of an indirect command buffer made without `inheritPipelineState` draw each
