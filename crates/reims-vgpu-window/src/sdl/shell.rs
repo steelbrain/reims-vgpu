@@ -270,13 +270,6 @@ pub(crate) fn close(id: u64) {
 }
 
 /// Window `id`'s render thread let its surface go: SDL's window goes where the display has ended.
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
-    expect(
-        dead_code,
-        reason = "only the SDL thread's render thread holds SDL's window (Linux, Windows)"
-    )
-)]
 pub(crate) fn released(id: u64) {
     let gone = with_shell(id, |shell| {
         shell.released = true;

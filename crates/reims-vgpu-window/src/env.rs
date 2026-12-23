@@ -31,8 +31,9 @@ pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
 pub const HOST_DROP_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_URL";
 /// The host-drop post's bearer token's variable.
 pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN";
+
 /// What the variables say.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     /// Borderless windows that fill their screens.
     pub borderless: bool,
@@ -65,18 +66,6 @@ impl std::fmt::Debug for HostDropToken {
     /// Nothing: the token is never written by a `{:?}`.
     fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Ok(())
-    }
-}
-
-impl Default for Settings {
-    fn default() -> Settings {
-        Settings {
-            borderless: false,
-            screens: Vec::new(),
-            refresh_mhz: None,
-            host_drop_url: None,
-            host_drop_token: None,
-        }
     }
 }
 

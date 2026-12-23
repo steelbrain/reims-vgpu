@@ -379,7 +379,6 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         ok &= make(&["-C", "guest", "prebuilt-check"])?;
     }
     if !flag(args, "--no-cargo") && lints {
-        let features = TESTED_FEATURES;
         ok &= cargo(&["fmt", "--all", "--check"])?;
         let clippy = |more: &[&str]| {
             let mut args = vec!["clippy", "--workspace", "--all-targets"];

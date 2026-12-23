@@ -241,7 +241,7 @@ mod tests {
     use reims_vgpu_vulkan::core::sync::Mutex;
 
     use super::*;
-    use crate::geometry::{self, Insets};
+    use crate::geometry::Insets;
     use crate::handle::ImagePlace;
     use crate::present::{Drawn, Presenter};
 
