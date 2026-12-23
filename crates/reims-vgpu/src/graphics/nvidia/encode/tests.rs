@@ -1549,9 +1549,9 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
         Err("the fake's buffers export nothing".to_owned()),
     );
     encoder.state.lock().fail_makes = 1;
-    let session =
-        HostEncodeSession::<FakePlatform>::new(&p.device(), codec, "NVENC", Box::new(encoder))
-            .expect("a session");
+    let (device, clock) = (p.device(), StdRuntime::shared());
+    let session = HostEncodeSession::new(&device, clock, codec, "NVENC", Box::new(encoder))
+        .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),
