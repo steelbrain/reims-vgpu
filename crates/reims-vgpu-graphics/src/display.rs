@@ -576,6 +576,16 @@ pub trait Screen: Send + Sync + 'static {
         None
     }
 
+    /// Whether the modes the screen answers are its own yet. A window a load of a snapshot opens
+    /// answers false until it first draws, as it learns its size, its screen's scale and rates
+    /// only by then, and the guest goes on with the modes it was told before the save: until the
+    /// screen answers true no change of them is told, and then only where they differ. Asked
+    /// before [`Screen::mode`]; a change of it wakes the thread ([`Screen::watch`]). True by
+    /// default.
+    fn settled(&self) -> bool {
+        true
+    }
+
     /// The device's handle to wake the display's refresh thread ([`ScreenWake`]), given once,
     /// as the device is made, before the thread asks anything. A screen whose answers to
     /// [`Screen::mode`], [`Screen::rates`], [`Screen::fixed_rate`], [`Screen::shape_step`] or

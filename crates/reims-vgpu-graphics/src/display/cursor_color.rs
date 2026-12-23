@@ -148,6 +148,8 @@ pub(crate) struct CursorColor {
     matrix: [[f64; 3]; 3],
     /// The blend space's curves, red, green and blue.
     blend: [Curve; 3],
+    /// The command that set it, its header zeroed: what a snapshot keeps of it.
+    command: RgfxCursorColor,
 }
 
 /// The matrix of `rows`, nine `f32`s as bits, row by row.
@@ -203,7 +205,16 @@ impl CursorColor {
             source,
             matrix,
             blend,
+            command: RgfxCursorColor {
+                header: Default::default(),
+                ..*command
+            },
         }))
+    }
+
+    /// The `CURSOR_COLOR` that sets the chain again ([`Self::read`]), its header zeroed.
+    pub(crate) fn command(&self) -> &RgfxCursorColor {
+        &self.command
     }
 
     /// The straight colour `rgb` converted (the module doc).

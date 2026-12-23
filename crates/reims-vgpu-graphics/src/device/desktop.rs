@@ -27,6 +27,12 @@ impl Bounds {
         })
     }
 
+    /// Its left, top, right and bottom edges, as the `DISPLAY_BOUNDS` that gave it had them.
+    pub(crate) fn edges(&self) -> [i32; 4] {
+        // Whole numbers of an `i32`'s range, which an `f64` holds.
+        [self.min.0, self.min.1, self.max.0, self.max.1].map(|edge| edge as i32)
+    }
+
     /// Whether `point` lies in it: on its left and top edges, short of its right and bottom.
     fn holds(&self, point: (f64, f64)) -> bool {
         (self.min.0..self.max.0).contains(&point.0) && (self.min.1..self.max.1).contains(&point.1)

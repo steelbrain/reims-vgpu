@@ -47,7 +47,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 12;
+pub(crate) const SNAPSHOT_VERSION: u32 = 13;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";

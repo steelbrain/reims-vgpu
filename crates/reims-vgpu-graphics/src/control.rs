@@ -539,7 +539,7 @@ fn set_cursor(shared: &Shared, command: &RgfxSetCursor) -> u32 {
 }
 
 /// `image` as the screen shows it: converted through `color` where the cursor has a chain.
-fn converted(image: &CursorImage, color: Option<&CursorColor>) -> CursorImage {
+pub(crate) fn converted(image: &CursorImage, color: Option<&CursorColor>) -> CursorImage {
     let mut shown = image.clone();
     if let Some(color) = color {
         color.convert(&mut shown.rgba);

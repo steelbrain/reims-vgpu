@@ -1254,7 +1254,10 @@ fn a_load_opens_the_window_at_the_size_the_guest_was_told() {
         scale: 1.0,
     });
     ask_displays(&saver);
-    let told = || saver.device.export_snapshot().displays[0].told;
+    let told = || {
+        let told = saver.device.export_snapshot().displays[0].told.clone();
+        told.and_then(|modes| modes.first().copied())
+    };
     for _ in 0..10_000 {
         if told().is_some() {
             break;
@@ -1281,6 +1284,19 @@ fn a_load_opens_the_window_at_the_size_the_guest_was_told() {
     let mode = loader.plugs.slots[0].slot.screen().mode();
     assert_eq!((mode.width, mode.height), (1600, 900));
     assert_eq!(told().map(|m| (m.width, m.height)), Some((1600, 900)));
+    // Its scale and its screen's rates are its own once it has drawn: until then the guest is told
+    // of no other mode than before the save.
+    let settled = |device: &GraphicsDevice<FakePlatform>| {
+        let screen = device.plugs.slots[0].slot.screen();
+        screen.settled()
+    };
+    assert!(settled(&saver), "opened at the device's start");
+    assert!(!settled(&loader), "opened by the load, not drawn yet");
+    loader.plugs.slots[0].shown.drawn(Drawable {
+        pixels: (1600, 900),
+        scale: 1.0,
+    });
+    assert!(settled(&loader), "drawn");
 }
 
 /// Blocks a load takes again at their addresses, each take in the platform's call log.

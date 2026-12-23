@@ -1036,9 +1036,18 @@ their addresses in another process.
   every block and import at its address first, then makes the objects in the order they were first
   made, checks what each answers against what the guest read of the first one, and gives the bytes
   back. A load that fails returns what it took, and the guest does not run.
+- **What the guest says once.** The guest goes on where it stopped, so a command its driver sends as
+  it starts, or as something of it changes, is not sent again: the devices it scrolls with, that it
+  reports its hidden cursor's places, its displays' places in its desktop, its cursor, the cursor's
+  colour chain and the refresh rate it set. The device's snapshot holds each
+  (`reims-vgpu-graphics`'s `snapshot.rs`). The device's state is taken apart by name for it, so a new
+  field does not compile until it is kept or let go of there, and
+  `every_command_s_state_survives_a_load` fails for a command of the wire with no line of its own.
 - **The windows across it.** While the device is quiesced a window's close tells the host nothing: it
   says that the VM is being saved (`reims-vgpu-window`'s `close.rs`). A load opens each window at the
   size the guest was last told of its display, so a window the person resized comes back at its size.
+  The guest is told of no other modes until the window has drawn, and then only where they differ
+  from those it knew.
 - **Nothing ends the VM by accident meanwhile.** QEMU holds a shutdown until the migration has ended
   ([qemu.md](qemu.md)), a stop of reims-ctl waits for the save, and a forced one gives it up.
 - **The same GPU, driver and build alone:** the replay identity (`pool/replay_identity.rs`) goes in the

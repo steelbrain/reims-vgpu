@@ -125,6 +125,28 @@ fn the_cursor_shows_its_image_through_its_chain() {
     assert_eq!(rig.told(), [image(STRAIGHT)]);
 }
 
+/// A device loaded from a snapshot shows the cursor through the chain the guest set before the
+/// save, at the load and at each image after it, and the image as it is once the chain is off
+#[test]
+fn a_load_keeps_the_cursor_s_chain() {
+    let mut saver = color_rig(true);
+    saver.region().write(IMAGE, &BGRA);
+    unanswered(&mut saver, &cursor_color(0, true, SWAP));
+    cursor(&mut saver);
+    let mut rig = Rig::with_host(Box::new(ColorHost));
+    load(&saver, &mut rig);
+    let cursors = |rig: &Rig| -> Vec<Told> {
+        let told = rig.told().into_iter();
+        told.filter(|t| matches!(t, Told::Cursor(_))).collect()
+    };
+    assert_eq!(cursors(&rig), [image(SWAPPED)]);
+    rig.region().write(IMAGE, &BGRA);
+    cursor(&mut rig);
+    assert_eq!(cursors(&rig), [image(SWAPPED)]);
+    unanswered(&mut rig, &cursor_color(0, false, SWAP));
+    assert_eq!(cursors(&rig), [image(STRAIGHT)]);
+}
+
 /// A chain set before the first image converts that image; one of a curve the device cannot read
 /// is dropped and the cursor keeps its chain; a removed image is not handed again at a new chain
 #[test]

@@ -300,6 +300,9 @@ use crate::display::{
 use crate::ops::RgfxCommandBuffer;
 use crate::region::Region;
 use crate::ring::{Consumer, Message, Posted, Producer, RingAt, sized};
+use crate::snapshot::{
+    DeviceSnapshot, DisplayPointerSnapshot, DisplaySnapshot, PointerSnapshot, QueueSnapshot,
+};
 use crate::trip;
 use crate::wake::{self, Doorbell, RawDoorbell, Wake};
 use crate::wire::*;
@@ -1718,6 +1721,15 @@ pub(crate) struct CursorShape {
 }
 
 impl CursorShape {
+    /// The shape of `image`.
+    pub(crate) fn of(image: &CursorImage) -> CursorShape {
+        CursorShape {
+            width: image.width,
+            height: image.height,
+            hot_spot: image.hot_spot,
+        }
+    }
+
     /// Whether this image with its hot spot at pixel (`x`, `y`) of a scanout of `pixels` is the
     /// part of the cursor over the scanout's edge from the display beside it, not its hot spot:
     /// the hot spot on the image's first column (or row) at the scanout's first, or on its last
@@ -1776,6 +1788,95 @@ impl Pointer {
             };
         }
         self
+    }
+
+    /// What a snapshot keeps of it, of a device of `displays` displays: what the guest told the
+    /// device, which it tells once. A crossing or a drag under way, the events not posted yet and
+    /// what still glides are of the windows the save ends, and the cursor's images are the
+    /// displays' (`DisplaySnapshot::cursor_image`). A field added here is kept or let go of by
+    /// name.
+    fn saved(&self, displays: usize) -> PointerSnapshot {
+        let Pointer {
+            epoch: _,
+            cursor,
+            told: _,
+            told_at: _,
+            owed: _,
+            buttons: _,
+            bounds,
+            away: _,
+            shown,
+            shapes: _,
+            over_edge,
+            // Counted from the load, where the displays' cursors are hidden.
+            hidden_since: _,
+            places,
+            hidden_places,
+            place:
+                HiddenPlace {
+                    followed,
+                    looked_at: _,
+                },
+            motion: _,
+            scroll_devices,
+            scroll: _,
+            glides_until: _,
+            fine_left: _,
+        } = self;
+        PointerSnapshot {
+            scroll_devices: *scroll_devices,
+            hidden_places: *hidden_places,
+            followed: *followed,
+            cursor: *cursor,
+            displays: (0..displays.min(bounds.len()))
+                .map(|i| DisplayPointerSnapshot {
+                    bounds: bounds[i].map(|bounds| bounds.edges()),
+                    moved: shown[i].zip(places[i]).map(|(shown, (x, y))| (x, y, shown)),
+                    over_edge: over_edge[i],
+                })
+                .collect(),
+        }
+    }
+
+    /// The state of reset count `epoch` that `snap` keeps ([`Self::saved`]), loaded at `now` on
+    /// the device's clock into a device whose guest sees `seen` displays. A cursor the guest hides
+    /// on every one of them is hidden from now.
+    fn loaded(epoch: u64, snap: &DeviceSnapshot, seen: usize, now: u64) -> Pointer {
+        let saved = &snap.pointer;
+        let mut pointer = Pointer {
+            epoch,
+            cursor: saved.cursor,
+            hidden_places: saved.hidden_places,
+            place: HiddenPlace {
+                followed: saved.followed,
+                looked_at: None,
+            },
+            scroll_devices: saved.scroll_devices,
+            ..Pointer::default()
+        };
+        let count = pointer.bounds.len();
+        for (i, display) in saved.displays.iter().enumerate().take(count) {
+            pointer.bounds[i] = display.bounds.and_then(|[min_x, min_y, max_x, max_y]| {
+                Bounds::of(&RgfxDisplayBounds {
+                    min_x,
+                    min_y,
+                    max_x,
+                    max_y,
+                    ..Default::default()
+                })
+            });
+            pointer.shown[i] = display.moved.map(|(_, _, shown)| shown);
+            pointer.places[i] = display.moved.map(|(x, y, _)| (x, y));
+            pointer.over_edge[i] = display.over_edge;
+        }
+        for (shape, display) in pointer.shapes.iter_mut().zip(&snap.displays) {
+            *shape = display.cursor_image.as_ref().map(CursorShape::of);
+        }
+        let shown = &pointer.shown[..seen.min(count)];
+        if !shown.contains(&Some(true)) && shown.contains(&Some(false)) {
+            pointer.hidden_since = Some(now);
+        }
+        pointer
     }
 
     /// The `POINTER_OVER` told of display `display` is posted: where the guest reports where its
@@ -2813,10 +2914,7 @@ impl Device {
     /// Why this device cannot be the one `snap` is of, in words for a user, where its displays are
     /// others: another count of them, or a connected state on one of the two alone. `None` where
     /// they are the same.
-    pub fn snapshot_other_displays(
-        &self,
-        snap: &crate::snapshot::DeviceSnapshot,
-    ) -> Option<String> {
+    pub fn snapshot_other_displays(&self, snap: &DeviceSnapshot) -> Option<String> {
         let what = |count: usize, connect: bool| {
             let plugs = if connect {
                 ", which can be plugged in and out"
@@ -2843,7 +2941,7 @@ impl Device {
     /// device would not carry it out, so [`Self::import_snapshot`] refuses such a snapshot.
     /// `None` where it offers them all, as it does for every snapshot a device made as it was
     /// wrote.
-    pub fn snapshot_unoffered(&self, snap: &crate::snapshot::DeviceSnapshot) -> Option<(u64, u32)> {
+    pub fn snapshot_unoffered(&self, snap: &DeviceSnapshot) -> Option<(u64, u32)> {
         let shared = &self.shared;
         let taken = snap.driver_features;
         let lo_hi = taken & !(KNOWN_FEATURES & shared.offered_to(taken));
@@ -3110,14 +3208,14 @@ impl Device {
     }
 
     /// Exports the quiescent device's BAR0/ring/display/queue/region state.
-    pub fn export_snapshot(&self) -> crate::snapshot::DeviceSnapshot {
+    pub fn export_snapshot(&self) -> DeviceSnapshot {
         let _call = HostCall::enter();
         self.shared.export_snapshot()
     }
 
     /// The region's blocks of `snap` and their holders alone, ahead of
     /// [`Self::import_snapshot`], for a host that makes objects over them before it.
-    pub fn import_region_blocks(&self, snap: &crate::snapshot::DeviceSnapshot) {
+    pub fn import_region_blocks(&self, snap: &DeviceSnapshot) {
         self.shared.region.import_blocks(&snap.region_blocks);
     }
 
@@ -3128,10 +3226,7 @@ impl Device {
     /// holds a driver feature taken that this device does not offer ([`Self::snapshot_unoffered`]),
     /// is of a device with other displays ([`Self::snapshot_other_displays`]), or its guest held
     /// the scanouts' tail and the host refuses its memory.
-    pub fn import_snapshot(
-        &self,
-        snap: &crate::snapshot::DeviceSnapshot,
-    ) -> Result<(), &'static str> {
+    pub fn import_snapshot(&self, snap: &DeviceSnapshot) -> Result<(), &'static str> {
         let _call = HostCall::enter();
         if self.snapshot_unoffered(snap).is_some() {
             return Err("snapshot's driver took a feature this device does not offer");
@@ -3910,8 +4005,7 @@ impl Shared {
         }
     }
 
-    fn export_snapshot(&self) -> crate::snapshot::DeviceSnapshot {
-        use crate::snapshot::{DeviceSnapshot, DisplaySnapshot, QueueSnapshot};
+    fn export_snapshot(&self) -> DeviceSnapshot {
         let status = self.status.load(Ordering::Acquire);
         let driver_features = self.driver_features.load(Ordering::Acquire);
         let control_done = self.control_done.load(Ordering::Acquire);
@@ -3931,18 +4025,38 @@ impl Shared {
             .iter()
             .map(|d| {
                 let st = d.state.lock();
+                // By name, so a field added is kept or let go of here.
+                let DisplayState {
+                    scanout,
+                    vblank,
+                    asleep,
+                    refreshes,
+                    told,
+                    rate_mhz,
+                    changed,
+                    // The load shows what the display showed as a present of its own.
+                    presented: _,
+                    cursor_image,
+                    cursor_color,
+                } = &*st;
                 DisplaySnapshot {
                     connected: d.connected.load(Ordering::Acquire),
-                    scanout: st.scanout,
-                    vblank: st.vblank,
-                    asleep: st.asleep,
-                    refreshes: st.refreshes,
-                    told: st.told.as_ref().and_then(|modes| modes.first().copied()),
-                    changed: st.changed,
-                    cursor_image: st.cursor_image.clone(),
+                    scanout: *scanout,
+                    vblank: *vblank,
+                    asleep: *asleep,
+                    refreshes: *refreshes,
+                    told: told.clone(),
+                    changed: *changed,
+                    cursor_image: cursor_image.clone(),
+                    rate_mhz: *rate_mhz,
+                    cursor_color: cursor_color.as_ref().map(|color| *color.command()),
                 }
             })
             .collect();
+        let pointer = {
+            let epoch = self.epoch.load(Ordering::Acquire);
+            self.pointer.lock().at(epoch).saved(self.displays.len())
+        };
         let region_blocks = self.region.export_blocks();
         let mut queue_list: Vec<Arc<QueueShared>> =
             self.queues.lock().by_obj.values().cloned().collect();
@@ -3979,10 +4093,11 @@ impl Shared {
             queues,
             connect: self.connect,
             scanouts_used: self.tail_used.load(Ordering::Acquire),
+            pointer,
         }
     }
 
-    fn import_snapshot(&self, snap: &crate::snapshot::DeviceSnapshot) -> Result<(), &'static str> {
+    fn import_snapshot(&self, snap: &DeviceSnapshot) -> Result<(), &'static str> {
         self.quiesced.store(true, Ordering::Release);
         self.region.import_blocks(&snap.region_blocks);
         self.driver_features
@@ -4017,7 +4132,18 @@ impl Shared {
         self.vt_ring.lock().set_count(snap.vt_ring_count);
         self.reset_owed.store(false, Ordering::Release);
         self.tail_used.store(snap.scanouts_used, Ordering::Release);
-        for (display, ds) in self.displays.iter().zip(snap.displays.iter()) {
+        *self.pointer.lock() = Pointer::loaded(
+            self.epoch.load(Ordering::Acquire),
+            snap,
+            self.displays_seen() as usize,
+            now_ns(),
+        );
+        for (i, (display, ds)) in self.displays.iter().zip(snap.displays.iter()).enumerate() {
+            let cursor_color = (ds.cursor_color.as_ref())
+                .and_then(|command| CursorColor::read(command).ok())
+                .flatten();
+            let shown = (ds.cursor_image.as_ref())
+                .map(|image| control::converted(image, cursor_color.as_ref()));
             {
                 let mut st = display.state.lock();
                 display.connected.store(ds.connected, Ordering::Release);
@@ -4025,12 +4151,17 @@ impl Shared {
                 st.vblank = ds.vblank;
                 st.asleep = ds.asleep;
                 st.refreshes = ds.refreshes;
-                st.told = ds.told.map(|mode| vec![mode]);
+                st.told = ds.told.clone();
+                st.rate_mhz = ds.rate_mhz;
                 st.changed = ds.changed;
                 st.cursor_image = ds.cursor_image.clone();
+                st.cursor_color = cursor_color;
             }
             display.screen.scanout(ds.scanout);
-            display.screen.cursor_image(ds.cursor_image.clone());
+            display.screen.cursor_image(shown);
+            if let Some((x, y, visible)) = (snap.pointer.displays.get(i)).and_then(|p| p.moved) {
+                display.screen.cursor_moved(x, y, visible);
+            }
             display.screen.power(!ds.asleep);
             // Its refresh thread may wait as the display it was made as.
             display.wake_refresh();
@@ -7232,9 +7363,10 @@ impl Shared {
     /// Waits, with no timer, while display `id` (`display`), plugged in, has nothing a refresh
     /// would give: no `VBLANK` to send, no `DISPLAY_CHANGED` owed or due, no present since its
     /// last refresh, no scanout a refresh would show, and nothing else a refresh sends or tells
-    /// ([`Self::idle_now`], [`Self::idle_state`], [`Self::idle_screen`]). The ticks of its grid
-    /// pass meanwhile ([`RefreshGrid::pass`]), counted in the next refresh's, so its `VBLANK`s
-    /// keep the grid's phase and count. Its thread wakes ([`Display::wake_refresh`]) for a
+    /// ([`Self::idle_now`], [`Self::idle_state`], [`Self::told_modes`],
+    /// [`Self::idle_scanout`]). The ticks of its grid pass meanwhile ([`RefreshGrid::pass`]),
+    /// counted in the next refresh's, so its `VBLANK`s keep the grid's phase and count. Its thread
+    /// wakes ([`Display::wake_refresh`]) for a
     /// `SET_VBLANK`, `SET_SCANOUT`, `SET_DISPLAY_POWER` or `SET_DISPLAY_RATE` of the display, a
     /// present of it ([`Self::present_answer`]), a change of what its screen answers
     /// ([`ScreenWake`]), a plug or an unplug, a take of the driver's features, the driver's
@@ -7251,14 +7383,17 @@ impl Shared {
             {
                 break;
             }
-            // Asked with no lock held, as a refresh asks them.
+            // Asked with no lock held, as a refresh asks them, and in its order.
+            let settled = display.screen.settled();
             let modes = self.offered_modes(display);
             let shows = display.screen.shows_scanout();
             let mut state = display.state.lock();
             if display.nudges.load(Ordering::Acquire) != nudged {
                 continue;
             }
-            if !self.idle_state(id, display, &state) || !Self::idle_screen(&state, &modes, shows) {
+            let told = !settled || Self::told_modes(&state, &modes);
+            if !self.idle_state(id, display, &state) || !told || !Self::idle_scanout(&state, shows)
+            {
                 break;
             }
             #[cfg(test)]
@@ -7298,13 +7433,17 @@ impl Shared {
             && !state.presented
     }
 
-    /// What of a display's wait ([`Self::wait_idle`]) its screen answers, `state` its state:
-    /// `modes`, those it offers now, are those the guest was last told, or it was told none, so
-    /// no `DISPLAY_CHANGED` is due; and it has no scanout a refresh would show (none, or a screen
-    /// that shows none, `shows`).
-    fn idle_screen(state: &DisplayState, modes: &[Mode], shows: bool) -> bool {
+    /// Whether `modes`, those a display of state `state` offers now, are those the guest was last
+    /// told, or it was told none, so no `DISPLAY_CHANGED` is due once its screen is settled
+    /// ([`Screen::settled`]).
+    fn told_modes(state: &DisplayState, modes: &[Mode]) -> bool {
         state.told.as_deref().is_none_or(|told| told == modes)
-            && (state.scanout.is_none() || !shows)
+    }
+
+    /// Whether a display of state `state` has no scanout a refresh would show: none, or a screen
+    /// that shows none (`shows`).
+    fn idle_scanout(state: &DisplayState, shows: bool) -> bool {
+        state.scanout.is_none() || !shows
     }
 
     /// Whether display `id`'s (`display`'s) refresh at `now` shows its scanout again
@@ -7401,6 +7540,8 @@ impl Shared {
             self.watch_version_leave(now);
         }
         let epoch = self.epoch.load(Ordering::Acquire);
+        // Before the modes, so those of a screen that settles meanwhile are not taken for its own.
+        let settled = display.screen.settled();
         let modes = self.offered_modes(display);
         let seen = id < self.displays_seen();
         // Read under the display's lock, which a plug or an unplug changes it under.
@@ -7409,7 +7550,7 @@ impl Shared {
             let mut display = display.state.lock();
             display.presented = false;
             display.refreshes = display.refreshes.wrapping_add(ticks);
-            if display.told.as_ref().is_some_and(|told| *told != modes) {
+            if settled && !Self::told_modes(&display, &modes) {
                 display.told = Some(modes);
                 display.changed = true;
             }

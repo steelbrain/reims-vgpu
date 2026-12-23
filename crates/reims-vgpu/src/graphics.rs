@@ -1642,6 +1642,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                             window_config.clone(),
                             display.to_u64(),
                             &shown,
+                            false,
                         );
                         log::info!(
                             target: "reims_vgpu::graphics",
@@ -1984,7 +1985,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// to it, told what the guest last told the display ([`ScreenSlot::swap`]). At a load, `told`
     /// is the mode the guest was told of it before the save, the window's size then, which it opens
     /// at in place of its config's: so the guest keeps its mode, and a window the person had
-    /// resized its size.
+    /// resized its size. The guest is told of no other mode until the window has drawn
+    /// ([`WindowScreen::loaded`]).
     fn open_window(&self, at: usize, told: Option<Mode>) {
         let plugs = &self.plugs;
         let (Some(Some(config)), Some(display)) = (plugs.configs.get(at), plugs.slots.get(at))
@@ -2005,6 +2007,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             config,
             at.to_u64(),
             &display.shown,
+            told.is_some(),
         );
         plugs.desktop.set_window(at, Some(link.weak()));
         drop(display.slot.swap(Arc::new(screen), &display.shown));
@@ -2105,7 +2108,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     target: "reims_vgpu::graphics",
                     "display {at}'s window opens at {when}"
                 );
-                self.open_window(at, displays.get(at).and_then(|saved| saved.told));
+                self.open_window(at, displays.get(at).and_then(told_first));
             }
         }
     }
@@ -2121,7 +2124,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         for at in 0..self.reads.len() {
             let open = self.windows.lock().get(at).is_some_and(Option::is_some);
             if opens_first(at, connectable) && !open {
-                self.open_window(at, displays.get(at).and_then(|saved| saved.told));
+                self.open_window(at, displays.get(at).and_then(told_first));
             }
         }
     }
@@ -7933,8 +7936,15 @@ pub(crate) struct WindowScreen {
     /// rate until its OS's side finds the screen it is on (`Window::screen`), titled or
     /// borderless, whose rate it is from then on.
     refresh_mhz: u32,
+    /// A load opened it for a guest that was told the display's modes before the save.
+    loaded: bool,
     /// The guest's cursor, as last told.
     cursor: Mutex<CursorState>,
+}
+
+/// The mode the guest was told first of the display `saved` is of, which it prefers.
+fn told_first(saved: &DisplaySnapshot) -> Option<Mode> {
+    saved.told.as_ref()?.first().copied()
 }
 
 /// The guest's cursor, as the window shows it: over the image while the guest has an image and
@@ -8208,6 +8218,10 @@ impl Screen for SharedScreen {
         self.screen.shape_step()
     }
 
+    fn settled(&self) -> bool {
+        self.screen.settled()
+    }
+
     fn scanout(&self, scanout: Option<Scanout>) {
         let (offset, span) = scanout.map(|s| (s.offset, s.span())).unzip();
         let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
@@ -8333,6 +8347,10 @@ impl Screen for ScreenSlot {
         self.state.lock().screen.shape_step()
     }
 
+    fn settled(&self) -> bool {
+        self.state.lock().screen.settled()
+    }
+
     fn scanout(&self, scanout: Option<Scanout>) {
         self.state.lock().screen.scanout(scanout);
     }
@@ -8395,7 +8413,7 @@ impl WindowScreen {
     /// `platform` where the platform draws one (no sink: the window never opens), and the screen
     /// over it, which draws what `shown` keeps. The window is titled as the port's, and opens on
     /// the port's host screen (`reims-vgpu-window`'s `handle::title` and
-    /// `screens::screen_for_port`).
+    /// `screens::screen_for_port`). `loaded` where a load opens it ([`Self::loaded`]).
     fn open<P: ApiPlatform>(
         platform: &Arc<P>,
         region: &Arc<Region>,
@@ -8403,6 +8421,7 @@ impl WindowScreen {
         mut config: WindowConfig,
         port: u64,
         shown: &Arc<Shown>,
+        loaded: bool,
     ) -> (WindowLink, WindowScreen) {
         config.keeps_its_size = true;
         // A window that keeps a shape opens at whole steps of it: inside the size it is given,
@@ -8442,6 +8461,7 @@ impl WindowScreen {
             shown,
             shows_surface: Box::new(move || presented.shows_surface()),
             refresh_mhz,
+            loaded,
             cursor: Mutex::new(CursorState {
                 image: false,
                 visible: true,
@@ -8629,6 +8649,12 @@ impl Screen for WindowScreen {
     fn shape_step(&self) -> Option<(u32, u32)> {
         let (w, h) = self.window.shape()?.step();
         Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))
+    }
+
+    /// A window a load opened knows its scale, and its screen's rates, once it has drawn
+    /// ([`Shown::drawn`], which wakes the display's refresh thread).
+    fn settled(&self) -> bool {
+        !self.loaded || self.shown.drawable.lock().is_some()
     }
 
     /// The window takes the scanout's size as the guest's mode, and draws it.

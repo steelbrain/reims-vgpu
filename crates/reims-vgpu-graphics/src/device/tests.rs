@@ -20,6 +20,7 @@ mod posting;
 mod redraws;
 mod resumed;
 mod stop;
+mod suspended;
 mod vt;
 
 /// How many times [`eventually`] polls, a millisecond's sleep apart, for a state the device's own
@@ -80,6 +81,8 @@ struct TestScreen {
     paced: Arc<AtomicBool>,
     /// It shows the scanout (`Screen::shows_scanout`), which the test sets: true at first.
     shows: Arc<AtomicBool>,
+    /// Its modes are its own (`Screen::settled`), which the test sets: true at first.
+    settled: Arc<AtomicBool>,
 }
 
 impl Screen for TestScreen {
@@ -101,6 +104,9 @@ impl Screen for TestScreen {
     }
     fn shows_scanout(&self) -> bool {
         self.shows.load(Ordering::SeqCst)
+    }
+    fn settled(&self) -> bool {
+        self.settled.load(Ordering::SeqCst)
     }
     fn present(&self) {
         self.told.lock().push(Told::Present);
@@ -245,6 +251,8 @@ struct Rig {
     by_display: ByDisplay,
     /// Display 0's screen shows the scanout (`Screen::shows_scanout`): true at first.
     shows: Arc<AtomicBool>,
+    /// Display 0's screen's modes are its own (`Screen::settled`): true at first.
+    settled: Arc<AtomicBool>,
     /// What the host was asked of the scanout's pages, and its log, which a test keeps.
     scanout_log: Arc<Mutex<ScanoutLog>>,
     /// The time of its next refresh ([`Self::refresh`]).
@@ -369,6 +377,7 @@ impl Rig {
         let rates = Arc::new(Mutex::new(Vec::new()));
         let fixed = Arc::new(Mutex::new(None));
         let shows = Arc::new(AtomicBool::new(true));
+        let settled = Arc::new(AtomicBool::new(true));
         let boxed = (screens.iter().enumerate())
             .map(|(i, (mode, told))| {
                 let screen: Box<dyn Screen> = Box::new(TestScreen {
@@ -387,6 +396,11 @@ impl Rig {
                     paced: Arc::clone(&paced[i]),
                     shows: if i == 0 {
                         Arc::clone(&shows)
+                    } else {
+                        Arc::new(AtomicBool::new(true))
+                    },
+                    settled: if i == 0 {
+                        Arc::clone(&settled)
                     } else {
                         Arc::new(AtomicBool::new(true))
                     },
@@ -417,6 +431,7 @@ impl Rig {
             degraded: Arc::new(Mutex::new(Vec::new())),
             by_display: Arc::new(Mutex::new(Vec::new())),
             shows,
+            settled,
             scanout_log: Arc::default(),
             clock: AtomicU64::new(RIG_FIRST_REFRESH),
             produced: 0,
@@ -608,6 +623,26 @@ impl Rig {
         let now = self.clock.fetch_add(RIG_REFRESH_STEP, Ordering::SeqCst);
         self.device.shared.refresh(0, now);
     }
+}
+
+/// The device of `loader`, which nothing has used yet, takes the state of `saver`'s, written and
+/// read as a suspended VM's snapshot, and the guest goes on there: the control rings are BAR 2's
+/// bytes, which the host moves.
+fn load(saver: &Rig, loader: &mut Rig) {
+    saver.device.quiesce().unwrap();
+    let mut bytes = Vec::new();
+    saver.device.export_snapshot().encode(&mut bytes);
+    let mut left = bytes.as_slice();
+    let snap = DeviceSnapshot::decode(&mut left).unwrap();
+    assert!(left.is_empty());
+    let rings = (saver.region())
+        .read(0, RGFX_ALLOCATIONS_OFFSET as usize)
+        .unwrap();
+    assert!(loader.region().write(0, &rings));
+    assert_eq!(loader.device.import_snapshot(&snap), Ok(()));
+    loader.device.unquiesce();
+    (loader.produced, loader.consumed, loader.seqno) =
+        (saver.produced, saver.consumed, saver.seqno);
 }
 
 fn set_size_of(bytes: &mut [u8]) {
