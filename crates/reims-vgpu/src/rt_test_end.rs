@@ -214,7 +214,7 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::types::NsRange;
     use reims_vgpu_vulkan::core::raise::OnFault;
-    use reims_vgpu_vulkan::core::testkit::death::{exit_signal, no_core_at_spawn};
+    use reims_vgpu_vulkan::core::testkit::child::{exit_signal, no_core_at_spawn};
     use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
 
     use crate::platform::ApiPlatform;

@@ -421,8 +421,8 @@ process, among them the answer layer's deaths that name a selector, 4.6); and
 `HostRaised` (6.7).
 
 In tests (`cfg(any(test, feature = "testkit"))`) with capture on, `fatal` records the death's
-`DeathSite` in the test's `DeathSlot` and panics with a `Death` payload (`testkit::capture`); the
-subprocess harness (`testkit::death`) turns capture off to see what a real death leaves behind.
+`DeathSite` in the test's `DeathSlot` and panics with a `Death` payload (`testkit::capture`);
+a test of a real death runs its own test binary again and turns capture off there.
 `DeathSite` and its `DeathKind` class are that test identity only: production never computes them.
 
 ### 6.5 Panics
@@ -886,8 +886,8 @@ which type-checks every Windows file the same way.
 - **Memory**: `GuestRam`, a VM model with remap aliasing and maximum protection, `VirtualClock`
   with both deadlines.
 - **Threads**: `FakeThreads` (std threads, recorded).
-- **Harnesses**: `capture` (`catch_death`, `expect_death`, `expect_hang`), and `death`, which re-runs
-  one test in a child process to see what a real death leaves behind; `logs`, a capture of the `log`
+- **Harnesses**: `capture` (`catch_death`, `expect_death`, `expect_hang`), and `child`, which re-runs
+  one test in a child process to read what it writes on stderr; `logs`, a capture of the `log`
   crate's lines.
 
 Tests assert what the guest and host observe: guest bytes, MMIO reads, interrupts, host calls in
@@ -1101,8 +1101,8 @@ what the guest or host observes, and may name a test.
 Core denies `unsafe_code` at its root (D43). It is allowed, with a `// SAFETY:` comment per block
 (`clippy::undocumented_unsafe_blocks`), only in:
 - `platform/host_range.rs`: `HostRange`'s constructor;
-- the testkit (`clock.rs`, `guest_ram.rs`, `death.rs`: `mmap` over live pages, async-signal-safe
-  handlers and `_exit`).
+- the testkit (`clock.rs`, `guest_ram.rs`, and `child.rs`, which sets a child's core limit before it
+  runs).
 
 The Vulkan crate, the window crate, the API and the C API use `unsafe` at their
 FFI edges and where they make a no-copy buffer over memory they hold mapped.

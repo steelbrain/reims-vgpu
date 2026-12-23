@@ -11,7 +11,7 @@
 //! test capture's identity only: production never computes them. Under
 //! `cfg(any(test, feature = "testkit"))` with capture on (the default), `fatal` records the
 //! site for `testkit::capture` and panics with a `testkit::capture::Death` payload instead; with
-//! capture off (the subprocess harness, `testkit::death`) its line also carries the site.
+//! capture off, as the tests' own child processes turn it, it ends the process as production does.
 
 use std::fmt;
 
@@ -31,7 +31,7 @@ pub struct DeathSite {
 }
 
 /// The kinds of death, as the test capture classes them. Part of a death's identity in the test
-/// capture and the subprocess harness only; every death ends the same way, in `abort()`.
+/// capture only; every death ends the same way, in `abort()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeathKind {
     /// A failed assertion (`__assert_rtn`).
@@ -187,33 +187,16 @@ pub fn fatal_with_detail(id: impl Into<DeathId>, detail: &str) -> ! {
 pub(crate) fn die(id: DeathId, detail: Option<&str>) -> ! {
     // A death inside a refusal scope (the graphics lane's ops) refuses the op instead.
     crate::core::raise::refusals::trap(id, detail);
+    // One write after the line's time, so the line never interleaves with another thread's.
+    crate::core::logging::write_stderr(&format!("{}\n", message(&id, detail)));
+    // A captured death unwinds quietly; its line shows what a test that dies where it should not
+    // died of.
     #[cfg(any(test, feature = "testkit"))]
     if crate::core::testkit::capture::capture_enabled() {
-        // A captured death unwinds quietly, before its line below is written: the line goes to
-        // stderr first, so a test that dies where it should not shows what it died of.
-        crate::core::logging::write_stderr(&format!("{}\n", message(&id, detail)));
         crate::core::testkit::capture::capture(id.site())
     }
-    let mut line = message(&id, detail);
-    // The subprocess harness names the death by its site (`testkit::death::parse_death_line`).
-    #[cfg(any(test, feature = "testkit"))]
-    {
-        let DeathSite {
-            kind,
-            file,
-            line: at,
-        } = id.site();
-        line = format!("{line} [site {kind:?} {file}:{at}]");
-    }
-    line.push('\n');
-    // One write after the line's time, so the line never interleaves with another thread's.
-    crate::core::logging::write_stderr(&line);
     // The trace's last lines, the events that led here (a diagnostic).
     crate::core::trace::flush_before_death();
-    // The subprocess harness's mark of the death on the dying thread, on Windows, where the abort
-    // below is a fast fail that no handler sees (`testkit::death`).
-    #[cfg(all(windows, any(test, feature = "testkit")))]
-    crate::core::testkit::death::dying();
     #[allow(clippy::disallowed_methods)] // the one fatal path's abort (6.4)
     std::process::abort()
 }

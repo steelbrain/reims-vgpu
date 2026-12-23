@@ -335,8 +335,8 @@ mod tests {
         assert!(!is_refusing());
     }
 
-    /// A panic in a scope is its refusal, a bug's, where scopes answer panics (the product, and the
-    /// subprocess harness with the capture off); under the capture it is a test's failure, and
+    /// A panic in a scope is its refusal, a bug's, where scopes answer panics (the product, and a
+    /// test's child with the capture off); under the capture it is a test's failure, and
     /// passes every scope by
     #[test]
     fn a_panic_in_a_scope_is_its_refusal() {

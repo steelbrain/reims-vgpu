@@ -905,9 +905,7 @@ mod tests {
         const TEST: &str = "rt_platform::tests::\
             on_vulkan_a_quiesce_with_the_device_live_stops_it_and_answers_false";
         unsafe extern "C" {
-            /// The C library's `_exit`, which ends the process with no exit handler run; `safe`,
-            /// as the testkit's death tests declare it on Linux and macOS, since a declaration of
-            /// another signature clashes with theirs.
+            /// The C library's `_exit`, which ends the process with no exit handler run.
             safe fn _exit(status: i32) -> !;
         }
         let say = |line: &str| eprintln!("{line}");

@@ -780,40 +780,34 @@ mod tests {
     /// whose stderr is its own)
     #[test]
     fn an_unspecialized_function_s_refusal_names_no_function() {
-        use crate::core::testkit::death::{Expect, Options, Outcome, run};
+        use crate::core::testkit::child::said_by_a_child;
         const NAME: &str = "optional_constant";
-        run(
-            Expect::Any,
-            Options::default(),
+        let out = said_by_a_child(
             module_path!(),
             "an_unspecialized_function_s_refusal_names_no_function",
-            |_| {
+            || {
                 let library = rt::Library::from_metallib(OPTIONAL).expect("a library");
                 let kernel = library.function(NAME).expect("the kernel");
                 let stage = rt::FunctionDescriptor::new(kernel);
                 let refused = specialized(WITH_FUNCTION, &stage).expect_err("a refusal");
                 super::super::unbuilt::say(&format!("test: NSError: {}\n", refused.description));
             },
-            |r| {
-                assert_eq!(r.outcome(), &Outcome::Returned, "{}", r.stderr());
-                let out = r.stderr();
-                let said = "a function that declares function constants was made unspecialized";
-                let line = format!(
-                    "reims-vgpu: {WITH_FUNCTION}: metal2vulkan-runtime refused it ({said}); \
-                     refused (rt-refused-metal), the first of its kind"
-                );
-                let answered = format!(
-                    "test: NSError: metal2vulkan-runtime refused it: {said} \
-                     (rt-refused-metal)"
-                );
-                // A line ends with what was written: the child's first line starts with
-                // libtest's own "test NAME ... ".
-                let lines: Vec<&str> = out.lines().collect();
-                assert!(lines.iter().any(|l| l.ends_with(&line)), "{out}");
-                assert!(lines.iter().any(|l| l.ends_with(&answered)), "{out}");
-                assert!(!out.contains(NAME), "{out}");
-            },
         );
+        let Some(out) = out else { return };
+        let said = "a function that declares function constants was made unspecialized";
+        let line = format!(
+            "reims-vgpu: {WITH_FUNCTION}: metal2vulkan-runtime refused it ({said}); \
+             refused (rt-refused-metal), the first of its kind"
+        );
+        let answered = format!(
+            "test: NSError: metal2vulkan-runtime refused it: {said} \
+             (rt-refused-metal)"
+        );
+        // Each line starts with its time.
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines.iter().any(|l| l.ends_with(&line)), "{out}");
+        assert!(lines.iter().any(|l| l.ends_with(&answered)), "{out}");
+        assert!(!out.contains(NAME), "{out}");
     }
 
     /// Each value of a stage-input descriptor is the translator's, a dynamic stride none; a value

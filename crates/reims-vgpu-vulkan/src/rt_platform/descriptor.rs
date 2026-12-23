@@ -1538,13 +1538,11 @@ mod tests {
     /// child, whose stderr is its own).
     #[test]
     fn the_first_differing_sample_positions_name_their_count_and_positions() {
-        use crate::core::testkit::death::{Expect, Options, Outcome, run};
-        run(
-            Expect::Any,
-            Options::default(),
+        use crate::core::testkit::child::said_by_a_child;
+        let out = said_by_a_child(
             module_path!(),
             "the_first_differing_sample_positions_name_their_count_and_positions",
-            |_| {
+            || {
                 let pass = RtObj::new(PassFields::default());
                 let defaults = [at(0.75, 0.75), at(0.25, 0.25)];
                 let left = [
@@ -1557,22 +1555,18 @@ mod tests {
                     assert_eq!(pass.set_sample_positions(set), Ok(()));
                 }
             },
-            |r| {
-                assert_eq!(r.outcome(), &Outcome::Returned, "{}", r.stderr());
-                let out = r.stderr();
-                let lines: Vec<&str> = (out.lines())
-                    .filter(|l| l.contains("rt-unbuilt-render-pass"))
-                    .collect();
-                // A line ends with what was written: the child's first line starts with
-                // libtest's own "test NAME ... ".
-                let said = "reims-vgpu: setSamplePositions:count:: a render pass's memory \
-                            lengths, tiles or samples is not built on metal2vulkan-runtime; \
-                            refused (rt-unbuilt-render-pass), the first of its kind: sample \
-                            positions, count 4: (0.125, 0.125) (0.375, 0.375) (0.125, 0.625) \
-                            (0.375, 0.875)";
-                assert_eq!(lines.len(), 1, "{out}");
-                assert!(lines.iter().all(|l| l.ends_with(said)), "{out}");
-            },
         );
+        let Some(out) = out else { return };
+        let lines: Vec<&str> = (out.lines())
+            .filter(|l| l.contains("rt-unbuilt-render-pass"))
+            .collect();
+        // Each line starts with its time.
+        let said = "reims-vgpu: setSamplePositions:count:: a render pass's memory \
+                    lengths, tiles or samples is not built on metal2vulkan-runtime; \
+                    refused (rt-unbuilt-render-pass), the first of its kind: sample \
+                    positions, count 4: (0.125, 0.125) (0.375, 0.375) (0.125, 0.625) \
+                    (0.375, 0.875)";
+        assert_eq!(lines.len(), 1, "{out}");
+        assert!(lines.iter().all(|l| l.ends_with(said)), "{out}");
     }
 }

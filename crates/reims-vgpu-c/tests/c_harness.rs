@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use reims_vgpu_vulkan::core::testkit::death::{exit_signal, no_core_at_spawn};
+use reims_vgpu_vulkan::core::testkit::child::{exit_signal, no_core_at_spawn};
 
 #[path = "support/cdylib.rs"]
 mod cdylib;

@@ -8,6 +8,8 @@
 //!   over real memory;
 //! - [`clock::VirtualClock`]: virtual time for core's timed waits;
 //! - [`threads`]: a thread recorder;
+//! - [`capture`]: deaths and hangs caught in the test's own process; [`child`]: a test run again
+//!   in a process of its own;
 //! - [`logs`]: a capture of the `log` crate's lines.
 
 // The testkit is outside core's production lint set.
@@ -16,8 +18,8 @@
 
 pub mod calllog;
 pub mod capture;
+pub mod child;
 pub mod clock;
-pub mod death;
 pub mod faults;
 pub mod guest_ram;
 pub mod impls;
