@@ -8,8 +8,16 @@ thread_local! {
     pub(super) static FAIL: Cell<Option<Step>> = const { Cell::new(None) };
     /// A stand-in for the file system's count of a file's unshared bytes ([`private_bytes`]).
     pub(super) static PRIVATE: Cell<Option<Unshared>> = const { Cell::new(None) };
+    /// The file system a test's disk is on ([`file_system_of`]): one that makes no clones, unless
+    /// the test names another.
+    pub(super) static FILE_SYSTEM: Cell<&'static str> = const { Cell::new("NTFS") };
     /// How many times [`PRIVATE`]'s stand-in was asked.
     static CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The file system the test names ([`FILE_SYSTEM`]), whatever drive it runs on.
+pub(super) fn file_system_of(_dir: &Path) -> Option<String> {
+    Some(FILE_SYSTEM.with(|f| f.get()).into())
 }
 
 /// What tells a file's unshared bytes, as `crate::os::private_bytes` does.
@@ -31,11 +39,14 @@ fn qi(img: &Path, line: &str, paths: &[&Path]) {
     run_qemu_img(img, &args);
 }
 
-/// Writes `fill` over the whole of the 8 MiB qcow2 disk `disk`, through qemu-img.
+/// Writes `fill` over the whole of the 8 MiB qcow2 disk `disk`, through qemu-img, which syncs it as
+/// a VM's QEMU does as it ends. `convert` does not unless told to, and ReFS then told fewer bytes on
+/// disk than the disk takes (measured).
 fn write(img: &Path, disk: &Path, fill: u8) {
     let src = disk.with_extension(format!("fill-{fill}"));
     std::fs::write(&src, vec![fill; 8 * MIB]).unwrap();
-    qi(img, "convert -n -f raw -O qcow2 @ @", &[&src, disk]);
+    let convert = "convert -n -t writeback -f raw -O qcow2 @ @";
+    qi(img, convert, &[&src, disk]);
     std::fs::remove_file(src).unwrap();
 }
 
@@ -555,6 +566,27 @@ fn a_disk_with_snapshots_is_left_as_it_is_saying_why() {
     told(&said, "its disk takes ");
     let reason = ", but it has 2 snapshots, which a compacted copy would not keep";
     assert!(said[0].ends_with(reason), "{said:?}");
+    assert!(std::fs::read(&disk).unwrap() == file);
+    assert!(left_copies(&disk).is_empty());
+}
+
+/// A disk the rule picks on ReFS, whose clones share bytes that Windows tells of no file, is left
+/// byte for byte as it was, saying why.
+#[test]
+fn a_disk_on_refs_is_left_as_it_is_saying_why() {
+    let env = Env::new("compact-refs");
+    let Some(img) = qemu_img_for(&env, "a_disk_on_refs_is_left") else {
+        return;
+    };
+    let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+    let disk = vm.disk();
+    let file = std::fs::read(&disk).unwrap();
+    FILE_SYSTEM.with(|f| f.set("ReFS"));
+    let ((compacted, said), _) = faking(|_| None, || compacting(&vm));
+    assert!(!compacted.unwrap());
+    assert_eq!(said.len(), 1, "{said:?}");
+    told(&said, "its disk takes ");
+    assert!(said[0].contains(", but it is on ReFS, where "), "{said:?}");
     assert!(std::fs::read(&disk).unwrap() == file);
     assert!(left_copies(&disk).is_empty());
 }

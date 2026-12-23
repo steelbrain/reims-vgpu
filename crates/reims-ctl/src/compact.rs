@@ -46,6 +46,8 @@
 //! two can: each writes a copy of its own name, and renames it only over the
 //! file it copied, so the disk is never one's unfinished copy, nor an older one of the other's.
 
+#[cfg(not(test))]
+use crate::copy::file_system_of;
 use crate::paths;
 use crate::reims_util::size;
 use crate::vm::{ImageFormat, Vm};
@@ -54,6 +56,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+#[cfg(test)]
+use tests::file_system_of;
 
 #[cfg(any(windows, test))]
 mod holes;
@@ -491,7 +495,7 @@ impl Place {
             path: disk.to_path_buf(),
             own: crate::snapshot::own(vm, &vm.config.disk).is_some(),
             link: meta.is_ok_and(|m| !m.is_file()),
-            file_system: crate::copy::file_system_of(dir),
+            file_system: file_system_of(dir),
             private,
         }
     }
