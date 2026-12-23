@@ -503,6 +503,10 @@ comes from the host's RAM too, and in our tests a VM used up to 2.5 GiB for grap
 RAM. An app that asks for more can take more, so leave your host at least that much beyond what you
 give the VM.
 
+The VM's own RAM isn't given back while the VM runs, even when macOS frees it: on a Linux host QEMU
+holds all of it from the start, and on a Windows host or a Mac all that macOS has used so far. Shut
+the VM down to get it back.
+
 ## An app can pause when it asks for a lot of graphics memory at once
 
 When an app in the guest asks for more graphics memory at once than QEMU has spare, the host's GPU
@@ -817,6 +821,9 @@ can't save a VM it says why, and the VM runs on as it was. These are the usual c
   at another address when the VM comes back. That's fine as long as only we know the address, but an
   app can ask for it, or give the memory to a shader. Quit that app and suspend again. If you don't
   know which one it is, quit your apps one by one, or shut the VM down.
+- **An app keeps GPU commands that each choose their own shaders.** Metal calls them an indirect
+  command buffer, and a game or a 3D app can use one. reims-ctl then says that an app uses graphics
+  memory that a suspend can't save: quit that app and suspend again.
 - **The VM has one of your disks:** a whole disk of the host's, or a USB disk. Take it back first.
 - **The VM has your Wi-Fi or Bluetooth.** Their connections can't be saved. Shut the VM down instead,
   or turn wireless off with `reims-ctl set mac --wireless false`, start it again and suspend it then.
