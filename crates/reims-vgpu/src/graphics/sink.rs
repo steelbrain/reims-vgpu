@@ -748,9 +748,8 @@ impl<P: ApiPlatform> KnownScanout<P> {
         // making until its last reference goes, and the import holds one until it is freed.
         let first = HostPtr::from_ptr(unsafe { self.region.base().add(start as usize) });
         let then = Box::new(move || drop(keep));
-        let known = Kind::Scanout.making(|| {
-            (self.imports)(&device, first, length, PagesAccess::Writable, then)
-        });
+        let known = Kind::Scanout
+            .making(|| (self.imports)(&device, first, length, PagesAccess::Writable, then));
         if let Some((_, forget, _)) = known {
             *held = Some(KnownPages {
                 start,
