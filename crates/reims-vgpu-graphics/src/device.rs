@@ -6117,7 +6117,7 @@ impl Shared {
             let Some(mut completion) = self.completion.try_lock() else {
                 return;
             };
-            // As a post checks it (`post_on`): a reset under way drops the answer.
+            // As a post checks it ([`Self::post_held`]): a reset under way drops the answer.
             if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
                 return;
             }
