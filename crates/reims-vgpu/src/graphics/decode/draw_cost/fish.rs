@@ -598,7 +598,7 @@ fn objects<P: ApiPlatform>(
     for n in 0..SPECIES {
         let skin = texture(BGRA8, (TEXTURE_SIDE, TEXTURE_SIDE), 1, SAMPLED_USAGE, None);
         let mut texels = vec![0u8; (TEXTURE_SIDE * TEXTURE_SIDE * 4) as usize];
-        for texel in texels.chunks_exact_mut(4) {
+        for texel in texels.as_chunks_mut::<4>().0 {
             noise ^= noise << 13;
             noise ^= noise >> 17;
             noise ^= noise << 5;
