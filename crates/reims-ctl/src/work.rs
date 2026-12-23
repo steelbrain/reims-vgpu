@@ -1,6 +1,6 @@
 //! What this process has under way: counted, so that whoever ends the process can wait for it (the
-//! compactions of disks, the takes and restores of snapshots, the creates, and the suspends), and
-//! how often it says how far it is.
+//! compactions of disks, the takes and restores of snapshots, the creates, and the suspends), how
+//! often it says how far it is, and how long it has waited ([`Waited`]).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -47,6 +47,40 @@ impl Drop for Counted {
     }
 }
 
+/// How long a wait that looks again and again has lasted while the computer was awake. Windows'
+/// `Instant` runs on while the computer sleeps, where Linux's and macOS's stop: a wait for a VM to
+/// shut down would be over at the wake, in the middle of the guest's shutdown.
+pub struct Waited {
+    awake: Duration,
+    looked: Instant,
+}
+
+impl Waited {
+    /// The most the time between two looks counts, longer than a look and the pause after it: what
+    /// is over it was the computer's sleep.
+    const STEP: Duration = Duration::from_secs(1);
+
+    /// A wait that starts now.
+    pub fn new() -> Waited {
+        Waited {
+            awake: Duration::ZERO,
+            looked: Instant::now(),
+        }
+    }
+
+    /// Looks: how long the wait has lasted now.
+    pub fn look(&mut self) -> Duration {
+        self.look_at(Instant::now())
+    }
+
+    fn look_at(&mut self, now: Instant) -> Duration {
+        let since = now.saturating_duration_since(self.looked);
+        self.awake += since.min(Waited::STEP);
+        self.looked = now;
+        self.awake
+    }
+}
+
 /// How far a step is, told at most once a second but for its first and its last.
 #[derive(Default)]
 pub struct Paced(Option<(u64, Instant)>);
@@ -62,5 +96,25 @@ impl Paced {
             self.0 = Some((at, Instant::now()));
         }
         due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sleep of an hour between two looks of a wait counts for a second of it, and the looks
+    /// while the computer is awake count whole.
+    #[test]
+    fn a_wait_does_not_count_the_computers_sleep() {
+        let mut waited = Waited::new();
+        let start = waited.looked;
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(waited.look_at(at(0)), Duration::ZERO);
+        assert_eq!(waited.look_at(at(300)), Duration::from_millis(300));
+        assert_eq!(waited.look_at(at(900)), Duration::from_millis(900));
+        const HOUR: u64 = 3_600_000;
+        assert_eq!(waited.look_at(at(900 + HOUR)), Duration::from_millis(1900));
+        assert_eq!(waited.look_at(at(1200 + HOUR)), Duration::from_millis(2200));
     }
 }

@@ -3517,15 +3517,19 @@ fn stop_qemu(
                 false
             }
         };
-        let start = Instant::now();
+        let mut waited = crate::work::Waited::new();
         let button_at = timeout.unwrap_or(DEFAULT_STOP_TIMEOUT) / 3;
         let mut button = false;
         // The stop request goes beside the button a third of a timeout in, never sooner: it
         // skips the save prompts the keys ask, so a desktop gets those first.
         let request_at = request_at(timeout);
         let mut requested = false;
-        let mut looked = start;
-        while timeout.is_none_or(|t| start.elapsed() < t) {
+        let mut looked = Instant::now();
+        loop {
+            let spent = waited.look();
+            if timeout.is_some_and(|t| spent >= t) {
+                break;
+            }
             if !alive(p) {
                 progress("shut down");
                 return Ok(());
@@ -3534,7 +3538,7 @@ fn stop_qemu(
                 unpaused()?;
                 looked = Instant::now();
             }
-            if !button && (!asked || start.elapsed() >= button_at) {
+            if !button && (!asked || spent >= button_at) {
                 button = true;
                 match qmp::run(&sock, "system_powerdown", None) {
                     Ok(_) => progress("still running: pressed its power button"),
@@ -3551,7 +3555,7 @@ fn stop_qemu(
             }
             if let Some(at) = request_at
                 && !requested
-                && start.elapsed() >= at
+                && spent >= at
             {
                 requested = true;
                 // A refusal (older drivers, another display device, an older QEMU) says nothing:
@@ -3686,10 +3690,10 @@ fn end_wait(end: &crate::os::End, quit: bool) -> Duration {
     }
 }
 
-/// Whether process `p` ended within `t`.
+/// Whether process `p` ended within `t`, of the time the computer was awake.
 pub fn wait_gone(p: i32, t: Duration) -> bool {
-    let deadline = Instant::now() + t;
-    while Instant::now() < deadline {
+    let mut waited = crate::work::Waited::new();
+    while waited.look() < t {
         if !alive(p) {
             return true;
         }
