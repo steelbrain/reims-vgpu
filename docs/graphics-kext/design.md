@@ -5811,7 +5811,7 @@ instead:
   as a press makes it (measured, 26.7.2, potluck job m3-max-110011). With them,
   a key or a click as the fingers lift, 315 points into a swipe at 650 a
   second, left AppKit's view, Safari and Chrome within 40 points of there, and
-  a page's top stretched under the fingers and settled, on 26.7.2 and 11.7.11
+  Safari's page stretched at its top and settled, on 26.7.2 and 11.7.11
   (m3-max-110089 and m3-max-110090; Chrome on 26.7.2 alone).
 - **A sideways gesture** moves pages as far and coasts, but with no phase and
   no momentum's (`RgfxToldGesture`), as an app that knows gestures takes it for
