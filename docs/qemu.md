@@ -4793,12 +4793,12 @@ lacks the patch.
   is stopped at once. `console`: the module's early console. `ssh`: a login
   within 90 s of QEMU's start under HVF, 450 s under TCG. `sip`, `boot-args`:
   `csrutil status` enabled and `kern.bootargs` empty. `kexts`: `kmutil
-  showloaded` lists the three identifiers. `windowserver-metal`: the lane
-  gate's reading of it, the desktop's processes up, `bench -l` listing a
+  showloaded` lists the three identifiers. `windowserver-metal`: the
+  desktop's processes up, `bench -l` listing a
   Metal device that is not Apple's paravirtual one, WindowServer's pid kept,
   and the host's log showing an IOSurface the guest presented.
-  `metal-app`: `present_probe` full-screen in the user's session, under
-  `report.py`'s bar, measured from a second after its window is first shown,
+  `metal-app`: `present_probe` full-screen in the user's session, with
+  at most a tenth of its frames lost, measured from a second after its window is first shown,
   which it waits up to 60 s for (`-v 60`, the line's `visible_s`): under TCG
   the guest's post-login launches can hold a new window back for seconds
   ([lessons.md](lessons.md)), and a window not shown in that time fails,

@@ -31,7 +31,7 @@
 #
 # The guest runs with 8 GiB and 4 CPUs, as Ambrosia's tested boots do, with QEMU's
 # REIMS_VGPU_WINDOW=0 (no window on the host) and REIMS_VGPU_LOG=info with the display's flips
-# (reims_vgpu::graphics::shown at debug), as the lane gate runs it.
+# (reims_vgpu::graphics::shown at debug).
 # Under TCG and KVM, on Linux, its RAM is a shared memfd, as reims-ctl's VMs on Linux have it. The
 # device maps the memfd-backed main RAM in place and leaves out vmapple's firmware and configuration
 # regions, which have no file behind them and hold no IOSurface, so every surface still maps in place
@@ -50,23 +50,21 @@
 #              on, and the wait for the desktop have 5 times their HVF limits.
 #              A check whose reading in the guest printed nothing (its command failed or ran
 #              out of time) fails as unread: no reading passes as an empty one.
-#   sip        `csrutil status` says enabled (the lane gate's sip).
+#   sip        `csrutil status` says enabled.
 #   boot-args  `sysctl kern.bootargs` is empty.
-#   kexts      `kmutil showloaded` lists Graft and our two kexts (stage-config.py's identifiers),
-#              as the lane gate's kexts lists ReimsGraphics.
+#   kexts      `kmutil showloaded` lists Graft and our two kexts (stage-config.py's identifiers).
 #   windowserver-metal
-#              WindowServer composites with Metal on our device, as the lane gate's guest checks
-#              and boot read it: the desktop came up (WindowServer, Dock and Finder) within 60 s
+#              WindowServer composites with Metal on our device: the desktop came up (WindowServer, Dock and Finder) within 60 s
 #              of SSH under HVF, 300 s under TCG, each of the three read as a pid; `bench -l`
 #              lists a Metal device, not Apple's paravirtual one; WindowServer kept its pid to
 #              the end; and the host's log says the display shows an IOSurface the guest
 #              presented.
 #   metal-app  present_probe, an on-screen Metal app, ran full-screen for 10 s in the user's
-#              session, as the lane gate's present phase, from a second after its window was first
+#              session, from a second after its window was first
 #              shown: it waits up to 60 s for that (-v 60), as under TCG the guest's post-login
 #              launches can hold a new window back for seconds (docs/lessons.md), and visible_s on
 #              its line is the wait. It passes on OK, frames presented, and at most a tenth dropped
-#              or unanswered (report.py's bar for the correctness boot). Under TCG it passes on OK,
+#              or unanswered. Under TCG it passes on OK,
 #              frames presented and at most 3 unanswered; its drops and rates are printed but not
 #              judged, as the emulated CPU sets the rate WindowServer composites at, and pacing is
 #              judged under HVF and KVM only. Beside the probe's line, the host's count of display flips
@@ -677,7 +675,7 @@ if [[ -n $ssh_s ]]; then
     flips=$(tail -n +"$((q0 + 1))" "$out/qemu.log" | grep -c -E 'the display shows IOSurface [1-9]') secs=$((SECONDS - probe_t0))
     ws_say="WindowServer: $flips display flips in the probe's ${secs} s call ($(perl -e 'printf "%.1f", $ARGV[0] / ($ARGV[1] || 1)' "$flips" "$secs")/s)"
     [[ -n $p0 ]] && ws_say="$ws_say; host over it: $(host_pressure_say "$p0" "$(host_pressure)" "$secs")"
-    # report.py's bar for the correctness boot: frames presented, and at most a tenth lost, a
+    # Frames presented, and at most a tenth lost, a
     # loss being a drop or an answer still missing beyond the last 3. Under TCG: frames
     # presented and at most 3 answers missing; drops are not judged.
     if [[ $probe == "present_probe: OK "* ]] && perl -e '

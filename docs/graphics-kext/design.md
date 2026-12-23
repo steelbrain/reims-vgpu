@@ -390,7 +390,7 @@ Stages:
     open the gate` once the sites and vtables are written while no such nub
     is published yet, and `bound: imports and vtables committed; activation
     gate open on a provider of personality <name>` once the property is set
-    on one, which the lane gate's `graft-bind` check requires. Until then the passive property match fails,
+    on one. Until then the passive property match fails,
     so IOKit does not even construct ReimsGraphics' classes, whose parent
     constructors run through the sites (an `IOResourceMatch` would hold
     back only `start()`). On a missing symbol or a layout that
@@ -6716,8 +6716,8 @@ write another driver started before the app removed write for good, still
 landing after the make, is the clause's residual. The rules it rests on were
 read in the published kernel source of every release from macOS 11.0.1 to 26.5
 (xnu-7195.50.7.100.1 to xnu-12377.121.6); later releases are checked by test:
-`guest/bundle/tools/sole_holder_probe.c`, which the lane gate's guest checks
-(its info phase) and Ambrosia's `check-boot.sh` run at each boot, reads the
+`guest/bundle/tools/sole_holder_probe.c`, which Ambrosia's `check-boot.sh`
+runs at each boot, reads the
 count as 2 with a second holder and 1 once it goes, and sees the kext's
 writable wire of memory with no write in its maximum protection refused.
 

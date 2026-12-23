@@ -23,7 +23,7 @@
 #                kvm.plist's Kernel > Patch, which a guest under KVM on an arm64 Linux host
 #                needs (kvm.plist says why), for check-boot.sh -k
 #   make guest-tools
-#                build/guest-tools: the lane gate's guest probes that check-boot.sh runs
+#                build/guest-tools: the guest probes that check-boot.sh runs
 #                in an arm64 guest, built on a Mac for arm64 and macOS 13 and later from
 #                ../../guest/bundle/tools: bench, whose -l lists the Metal devices,
 #                present_probe, an on-screen Metal app, and sole_holder_probe, the
@@ -72,7 +72,7 @@ config-bundle: $(BUILD)/ReimsGraphics.elf
 	cd $(BUILD)/config && { echo config.plist; echo Drivers/ReimsGraphics.elf; \
 		find Kexts -type f | LC_ALL=C sort; } | cpio -o -H newc > ../Config.cpio
 
-# As lane-gate.sh builds them for an x86-64 guest, but for arm64, and for macOS 13 and later.
+# The guest probes, for arm64 and macOS 13 and later.
 GUEST_TOOLS = ../../guest/bundle/tools
 TOOLCC = xcrun clang -arch arm64 -mmacosx-version-min=13.0 -fobjc-arc -O2 -Wall -Wextra -Werror \
 	-Wno-unused-parameter

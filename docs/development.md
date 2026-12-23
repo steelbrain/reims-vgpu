@@ -36,7 +36,9 @@ scripts/internal/           what developing the project runs
   dev-env.sh                the environment a developer's builds run in,
                             through kache where it is installed (below)
   new-worktree.sh           a new worktree on a new branch
-  lane-gate.sh, lane-gate/  the graphics lane's landing gate
+  lane-gate/guest/webgl.html
+                            a page that checks a guest's WebGL, which the
+                            app walks open in Safari
   opencore-add-kexts.sh     a copy of a VM's OpenCore image with kexts added
   guest-minibuddy-off.sh    keeps Setup Assistant's panes from a guest's
                             next login

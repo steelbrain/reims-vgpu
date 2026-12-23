@@ -220,8 +220,8 @@ repeats the ones code cites.
   - No line at info or above fires per present, frame, draw, command
     buffer, ring message, interrupt or other per-event path: such a line is
     debug or trace, under a target of its own where a tool counts it
-    (`reims_vgpu::graphics::shown`, `::library` and `::queues`, which the
-    lane gate's boots log at debug). Info keeps state changes (modes, the
+    (`reims_vgpu::graphics::shown`, `::library` and `::queues`, which a
+    test boot logs at debug). Info keeps state changes (modes, the
     display between the scanout and a surface, starts and stops, a new kind
     of degradation) and summaries, at most once a minute.
   - QEMU's `reims-graphics-pci` says a failure the guest can repeat with

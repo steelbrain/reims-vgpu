@@ -1,6 +1,6 @@
 <!doctype html>
-<!-- The lane gate's WebGL check (guest-run.sh serves it with webgl-serve.pl and opens it in
-Safari). It renders five known images into a 64 x 64 canvas, reads each back with readPixels and
+<!-- A guest's WebGL check, which a boot's walk serves on the guest's loopback and opens in Safari.
+It renders five known images into a 64 x 64 canvas, reads each back with readPixels and
 compares it with the value it must have, counts requestAnimationFrame callbacks for two seconds,
 and sends what it found to /result as JSON. Every expected value is exact in 8 bits but for the
 gradient and the blend, which allow 1 for rounding. -->
