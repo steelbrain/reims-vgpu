@@ -662,7 +662,7 @@ BENCHBIN = $(BUILD)/bench-$(ARCH)
 
 bench: $(BENCHBIN)
 
-$(BENCHBIN): tools/bench/bench.m Makefile
+$(BENCHBIN): tools/bench/bench.m tools/probe_common.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=14.0 -fobjc-arc -O2 \
 		-Wall -Wextra -Werror -Wno-unused-parameter tools/bench/bench.m -framework Foundation \
@@ -675,7 +675,7 @@ RESBIN = $(BUILD)/res-$(ARCH)
 
 res: $(RESBIN)
 
-$(RESBIN): tools/res/res.m Makefile
+$(RESBIN): tools/res/res.m tools/probe_common.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=14.0 -fobjc-arc -O2 \
 		-Wall -Wextra -Werror -Wno-unused-parameter tools/res/res.m -framework Foundation \
@@ -701,7 +701,7 @@ UPLOADBIN = $(BUILD)/upload_probe-$(ARCH)
 
 upload-probe: $(UPLOADBIN)
 
-$(UPLOADBIN): tools/upload_probe.m Makefile
+$(UPLOADBIN): tools/upload_probe.m tools/probe_common.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=14.0 -fobjc-arc -O2 \
 		-Wall -Wextra -Werror -Wno-unused-parameter tools/upload_probe.m -framework Foundation \
@@ -752,7 +752,7 @@ ICBBIN = $(BUILD)/icb_probe-$(ARCH)
 
 icb-probe: $(ICBBIN)
 
-$(ICBBIN): tools/icb_probe.m Makefile
+$(ICBBIN): tools/icb_probe.m tools/probe_common.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=14.0 -fobjc-arc -O2 \
 		-Wall -Wextra -Werror -Wno-unused-parameter tools/icb_probe.m -framework Foundation \
@@ -789,7 +789,7 @@ $(BUILD)/pipelines_source.h: tools/pipelines/pipelines.metal Makefile
 	@mkdir -p $(@D)
 	cd tools/pipelines && xxd -i -n pipelines_metal pipelines.metal > ../../$@
 
-$(PIPELINESBIN): tools/pipelines/pipelines.m $(BUILD)/pipelines_source.h Makefile
+$(PIPELINESBIN): tools/pipelines/pipelines.m tools/probe_common.h $(BUILD)/pipelines_source.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=14.0 -fobjc-arc -O2 \
 		-Wall -Wextra -Werror -Wno-unused-parameter -I $(BUILD) tools/pipelines/pipelines.m \

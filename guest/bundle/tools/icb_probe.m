@@ -49,6 +49,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#import "probe_common.h"
+
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
 
 static id<MTLDevice> gDevice;
@@ -90,27 +92,6 @@ static id<MTLBuffer> gCells, gColours, gInputs, gZeroCell;
 static id<MTLTexture> gTarget;
 
 // --- helpers ------------------------------------------------------------------------------------
-
-static double now(void)
-{
-	static mach_timebase_info_data_t tb;
-	if (tb.denom == 0)
-		mach_timebase_info(&tb);
-	return (double)mach_absolute_time() * tb.numer / tb.denom / 1e9;
-}
-
-static double unixNow(void)
-{
-	struct timeval tv;
-	gettimeofday(&tv, NULL);
-	return tv.tv_sec + tv.tv_usec / 1e6;
-}
-
-static int cmpDouble(const void *a, const void *b)
-{
-	const double x = *(const double *)a, y = *(const double *)b;
-	return x < y ? -1 : x > y;
-}
 
 // The median and the least of `n` samples (sorted in place).
 static double median(double *v, int n)

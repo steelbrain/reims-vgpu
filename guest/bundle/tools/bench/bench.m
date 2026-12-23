@@ -58,6 +58,8 @@
 #include <stdatomic.h>
 #include <sys/sysctl.h>
 
+#import "../probe_common.h"
+
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
 
 static id<MTLDevice> gDevice;
@@ -135,14 +137,6 @@ static NSString *const kShaders = @"#include <metal_stdlib>\n"
 "                      uint gid [[thread_position_in_grid]]) { out[gid] = gid ^ seed; }\n";
 
 // --- helpers ------------------------------------------------------------------------------------
-
-static double now(void)
-{
-	static mach_timebase_info_data_t tb;
-	if (tb.denom == 0)
-		mach_timebase_info(&tb);
-	return (double)mach_absolute_time() * tb.numer / tb.denom / 1e9;
-}
 
 // Whether a case runs its repetition `r`: the first REPS, then more until it has run -m seconds
 // (at most 10,000).

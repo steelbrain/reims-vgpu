@@ -76,6 +76,8 @@
 
 #include "pipelines_source.h"
 
+#import "../probe_common.h"
+
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
 
 static id<MTLDevice> gDevice;
@@ -101,14 +103,6 @@ static NSString *const kSystemLibraries[] = {
 };
 
 // --- helpers ------------------------------------------------------------------------------------
-
-static double now(void)
-{
-	static mach_timebase_info_data_t tb;
-	if (tb.denom == 0)
-		mach_timebase_info(&tb);
-	return (double)mach_absolute_time() * tb.numer / tb.denom / 1e9;
-}
 
 static double ms(double since)
 {
