@@ -81,9 +81,9 @@
 # Mac has none to skip: its one check for VMs, of its macOS release, decides
 # whether mesa, a dependency, is installed. It never skips what the build needs
 # or refuses: the host's OS and architecture, the CLANG64 shell, a path with a
-# space or a letter the build cannot read, the dependencies and their installs,
-# rustup, vendor/qemu, and --skip-qemu's need of an installed QEMU. reims-ctl
-# doctor checks the host whenever you run it.
+# space, an apostrophe or a letter the build cannot read, the dependencies and
+# their installs, rustup, vendor/qemu, and --skip-qemu's need of an installed
+# QEMU. reims-ctl doctor checks the host whenever you run it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -466,6 +466,24 @@ checkout_refused() {
   [[ $WINDOWS == 0 ]] || without="a folder without spaces (install.ps1 -Checkout C:\\reims-vgpu)"
   echo "the checkout's path, $(shown "$ROOT"), has a space or a colon, which QEMU's build and SDL3's refuse: clone the repository into $without, and run it there"
 }
+# On Windows no Rust program links with an apostrophe in a path of its build, as
+# all have for a user's folder such as C:\Users\O'Brien: rustc gives clang the
+# linker's arguments in a file there and escapes no apostrophe in it, so clang
+# reads two paths as one. Rust's own libraries, in RUSTUP_HOME, are among them.
+# apostrophe_refused: why nothing builds, naming the first such folder; none
+# where it can.
+apostrophe_refused() {
+  local dir
+  [[ $WINDOWS == 1 ]] || return 0
+  for dir in "${RUSTUP_HOME:-$USER_HOME/.rustup}" "${CARGO_HOME:-$USER_HOME/.cargo}" "$CACHE" \
+    "${CARGO_TARGET_DIR:-}" "$ROOT"; do
+    [[ $dir == *\'* ]] || continue
+    echo "$(shown "$dir") has an apostrophe in its path, and Rust can't build there on Windows: use a prebuilt archive, which needs no build (https://github.com/steelbrain/reims-vgpu/releases), or run this as a Windows user whose folder has no apostrophe"
+    return 0
+  done
+}
+refused="$(apostrophe_refused)"
+[[ -z $refused ]] || die "$refused"
 if [[ $SKIP_QEMU == 0 ]]; then
   refused="$(checkout_refused)"
   [[ -z $refused ]] || die "$refused"

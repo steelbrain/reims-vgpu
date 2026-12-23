@@ -75,6 +75,19 @@ if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -
     Die "reims-ctl runs VMs on x86-64 Windows; this is $env:PROCESSOR_ARCHITECTURE"
 }
 
+# The folder of $dirs whose path has an apostrophe, the first: Rust can't build there on Windows,
+# and install-ctl.sh refuses it ("paths"), which this asks before it installs anything.
+function Get-ApostropheFolder($dirs) {
+    return $dirs | Where-Object { $_ -and $_.Contains("'") } | Select-Object -First 1
+}
+$rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$cache = if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $env:USERPROFILE ".cache" }
+$refused = Get-ApostropheFolder @($rustup, $cargo, $cache, $env:CARGO_TARGET_DIR)
+if ($refused) {
+    Die "$refused has an apostrophe in its path, and Rust can't build there on Windows: use a prebuilt archive, which needs no build (https://github.com/steelbrain/reims-vgpu/releases), or run this as a Windows user whose folder has no apostrophe"
+}
+
 # 1. MSYS2 and Git, with winget.
 $bash = Join-Path $Msys2 "usr\bin\bash.exe"
 $haveMsys2 = (Test-Path $bash) -and -not ($pretend -contains "msys2")
@@ -257,11 +270,12 @@ function Test-CloneUpdate($dir, $branch, $dry) {
     return $true
 }
 
-# Whether QEMU's build takes the path $path: it refuses one that holds a space, and some of its
+# Whether the build takes the path $path: QEMU's refuses one that holds a space, and some of its
 # programs read their arguments in Windows' code page, so one with a letter that page lacks names
-# another folder there (scripts/install-ctl.sh, "paths").
+# another folder there; and Rust can't build in one with an apostrophe (scripts/install-ctl.sh,
+# "paths").
 function Test-BuildPath($path) {
-    if ($path -match "\s") { return $false }
+    if ($path -match "[\s']") { return $false }
     $page = [int](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage").ACP
     $encoding = [Text.Encoding]::GetEncoding($page)
     return [string]::Equals($encoding.GetString($encoding.GetBytes($path)), $path, [StringComparison]::Ordinal)
@@ -296,12 +310,12 @@ if ($Checkout -eq "") {
         if (-not (Test-BuildPath $Checkout)) {
             $Checkout = Join-Path "$env:SystemDrive\" "reims-vgpu"
             $atRoot = $true
-            Say "Your user folder's path has a space or a letter that QEMU's build can't take: the checkout goes in $Checkout"
+            Say "Your user folder's path has a space, an apostrophe or a letter that the build can't take: the checkout goes in $Checkout"
         }
     }
 }
 if (-not (Test-BuildPath $Checkout)) {
-    Die "$Checkout has a space or a letter in its path that QEMU's build can't take: give another folder with -Checkout, such as $(Join-Path "$env:SystemDrive\" "reims-vgpu")"
+    Die "$Checkout has a space, an apostrophe or a letter in its path that the build can't take: give another folder with -Checkout, such as $(Join-Path "$env:SystemDrive\" "reims-vgpu")"
 }
 if ($atRoot) { Step "make $Checkout yours alone" { Protect-Folder $Checkout } }
 $branch = if ($Channel -eq "development") { "development" } else { "master" }

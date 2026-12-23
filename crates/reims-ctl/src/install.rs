@@ -1721,8 +1721,64 @@ mod tests {
         assert!(text.contains("|| export CARGO_TARGET_DIR=\"$(cygpath -w \"$BUILDS\")\"\n"));
     }
 
-    /// Where install.ps1 clones: a folder QEMU's build takes, one with no space and no letter that
-    /// Windows' code page lacks; and one at the drive's root, where Windows lets every user write,
+    /// On Windows the installer builds nothing with an apostrophe in a path of its build, which
+    /// rustc does not escape in the file it gives the linker its arguments in: it names the first
+    /// such folder before it installs anything, as install.ps1 does. Off Windows it takes them all.
+    #[test]
+    fn the_installer_refuses_a_folder_with_an_apostrophe_first_on_windows() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let read = |f: &str| {
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts").join(f)).unwrap()
+        };
+        let (sh, ps1) = (read("install-ctl.sh"), read("install.ps1"));
+        let check = "\nrefused=\"$(apostrophe_refused)\"\n[[ -z $refused ]] || die \"$refused\"\n";
+        assert!(sh.find(check).unwrap() < sh.find("--- dependencies\n").unwrap());
+        let check = "\n$refused = Get-ApostropheFolder ";
+        assert!(ps1.find(check).unwrap() < ps1.find("\n# 1. MSYS2 and Git").unwrap());
+        let why = " has an apostrophe in its path, and Rust can't build there on Windows: ";
+        let advice = |text: &str| {
+            let said = &text[text.find(why).expect(why)..];
+            said[..said.find('"').unwrap()].to_string()
+        };
+        assert_eq!(advice(&sh), advice(&ps1));
+        let function = script_function(&sh, "apostrophe_refused");
+        let run = |windows: &str, home: &str, moved: &[(&str, &str)]| {
+            let mut c = bash();
+            for v in ["RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
+                c.env_remove(v);
+            }
+            let out = c
+                .arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\nshown() {{ printf '%s' \"$1\"; }}\n{function}\
+                     apostrophe_refused"
+                ))
+                .env("USER_HOME", home)
+                .env("CACHE", "/c/cache/reims-ctl")
+                .env("ROOT", "/c/reims-vgpu")
+                .env("WINDOWS", windows)
+                .envs(moved.iter().copied())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let (plain, odd) = ("/c/Users/José Brien", "/c/Users/O'Brien");
+        let away = [("RUSTUP_HOME", "/c/rustup"), ("CARGO_HOME", "/c/cargo")];
+        assert_eq!(run("1", plain, &[]), "");
+        assert_eq!(run("0", odd, &[]), "");
+        assert_eq!(run("1", odd, &away), "");
+        let named = |dir: &str| format!("{dir}{}\n", advice(&sh));
+        assert_eq!(run("1", odd, &[]), named("/c/Users/O'Brien/.rustup"));
+        assert_eq!(run("1", odd, &away[..1]), named("/c/Users/O'Brien/.cargo"));
+        for v in ["CACHE", "CARGO_TARGET_DIR", "ROOT"] {
+            assert_eq!(run("1", plain, &[(v, "/d/it's")]), named("/d/it's"), "{v}");
+        }
+    }
+
+    /// Where install.ps1 clones: a folder the build takes, one with no space, no apostrophe and no
+    /// letter that Windows' code page lacks; and one at the drive's root, where Windows lets every user write,
     /// is made the user's alone, a folder that is there too.
     #[cfg(windows)]
     #[test]
@@ -1741,7 +1797,7 @@ mod tests {
                 "$ErrorActionPreference = 'Stop'; {}\
                  $page = [int](Get-ItemProperty \
                  'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage').ACP; \
-                 foreach ($n in 'First', 'First Last', [char]::ConvertFromUtf32(0x1F600)) \
+                 foreach ($n in 'First', 'First Last', 'O''Brien', [char]::ConvertFromUtf32(0x1F600)) \
                  {{ Test-BuildPath \"C:\\Users\\$n\\reims-vgpu\" }}; $page -eq 65001; \
                  foreach ($i in 1, 2) {{ Protect-Folder $env:T_FOLDER; \
                  $acl = Get-Acl -LiteralPath $env:T_FOLDER; $acl.AreAccessRulesProtected; \
@@ -1755,9 +1811,9 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
         let said = String::from_utf8(out.stdout).unwrap();
         let said: Vec<_> = said.split_whitespace().collect();
-        assert_eq!(said[..2], ["True", "False"]);
-        assert_eq!(said[2], said[3], "only UTF-8 has the third's letter");
-        assert_eq!(said[4..], ["True", "3", "True", "3"]);
+        assert_eq!(said[..3], ["True", "False", "False"]);
+        assert_eq!(said[3], said[4], "only UTF-8 has the fourth's letter");
+        assert_eq!(said[5..], ["True", "3", "True", "3"]);
     }
 
     /// A fetch of vendor/qemu stopped while git wrote its files, as by Ctrl-C, leaves some of them
