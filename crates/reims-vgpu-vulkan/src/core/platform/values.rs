@@ -459,6 +459,13 @@ impl<P: Platform> fmt::Debug for DynamicLibrariesDesc<P> {
     }
 }
 
+/// Adds each field named of a value to a struct's print, under its own name.
+macro_rules! print_fields {
+    ($s:ident, $of:expr, $($name:ident),+ $(,)?) => {
+        $($s.field(stringify!($name), &$of.$name);)+
+    };
+}
+
 /// A whole `MTLRenderPipelineDescriptor`, as a value: what the graphics lane carries of a guest's
 /// descriptor. The display's own pipelines take [`RenderPipelineDesc`].
 pub struct FullRenderPipelineDesc<'a, P: Platform> {
@@ -618,16 +625,39 @@ impl<'a, P: Platform> FullRenderPipelineDesc<'a, P> {
     }
 }
 
+/// The replay stream's record of the descriptor is read from this print: its keys are flat, in the
+/// order the format gives them.
 impl<P: Platform> fmt::Debug for FullRenderPipelineDesc<'_, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FullRenderPipelineDesc")
-            .field("label", &self.label)
+        let mut s = f.debug_struct("FullRenderPipelineDesc");
+        s.field("label", &self.label)
             .field("vertex", &self.vertex.id())
-            .field("fragment", &self.fragment.map(|f| f.id()))
-            .field("vertex_linked", &self.vertex_linked)
-            .field("fragment_linked", &self.fragment_linked)
-            .field("fields", &self.fields)
-            .finish()
+            .field("fragment", &self.fragment.map(|f| f.id()));
+        print_fields!(
+            s,
+            self.fields,
+            vertex_descriptor,
+            colors,
+            depth_pixel_format,
+            stencil_pixel_format,
+            raster_sample_count,
+            alpha_to_coverage,
+            alpha_to_one,
+            rasterization_enabled,
+            input_primitive_topology,
+            max_vertex_amplification_count,
+            support_indirect_command_buffers,
+        );
+        print_fields!(s, self, vertex_linked, fragment_linked);
+        print_fields!(
+            s,
+            self.fields,
+            private_state,
+            tessellation,
+            max_vertex_call_stack_depth,
+            max_fragment_call_stack_depth,
+        );
+        s.finish()
     }
 }
 
@@ -733,18 +763,37 @@ impl<'a, P: Platform> FullMeshRenderPipelineDesc<'a, P> {
     }
 }
 
+/// Flat, as [`FullRenderPipelineDesc`]'s.
 impl<P: Platform> fmt::Debug for FullMeshRenderPipelineDesc<'_, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FullMeshRenderPipelineDesc")
-            .field("label", &self.label)
+        let mut s = f.debug_struct("FullMeshRenderPipelineDesc");
+        s.field("label", &self.label)
             .field("object", &self.object.map(|f| f.id()))
             .field("mesh", &self.mesh.id())
-            .field("fragment", &self.fragment.map(|f| f.id()))
-            .field("object_linked", &self.object_linked)
-            .field("mesh_linked", &self.mesh_linked)
-            .field("fragment_linked", &self.fragment_linked)
-            .field("fields", &self.fields)
-            .finish()
+            .field("fragment", &self.fragment.map(|f| f.id()));
+        print_fields!(
+            s,
+            self.fields,
+            colors,
+            depth_pixel_format,
+            stencil_pixel_format,
+            raster_sample_count,
+            alpha_to_coverage,
+            alpha_to_one,
+            rasterization_enabled,
+            max_total_threads_per_object_threadgroup,
+            max_total_threads_per_mesh_threadgroup,
+            max_total_threadgroups_per_mesh_grid,
+            object_threadgroup_size_is_multiple_of_execution_width,
+            mesh_threadgroup_size_is_multiple_of_execution_width,
+            payload_memory_length,
+            max_vertex_amplification_count,
+            required_threads_per_object_threadgroup,
+            required_threads_per_mesh_threadgroup,
+            support_indirect_command_buffers,
+        );
+        print_fields!(s, self, object_linked, mesh_linked, fragment_linked);
+        s.finish()
     }
 }
 
@@ -813,15 +862,24 @@ impl<'a, P: Platform> FullComputePipelineDesc<'a, P> {
     }
 }
 
+/// Flat, as [`FullRenderPipelineDesc`]'s.
 impl<P: Platform> fmt::Debug for FullComputePipelineDesc<'_, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FullComputePipelineDesc")
-            .field("label", &self.label)
-            .field("function", &self.function.id())
-            .field("linked", &self.linked)
-            .field("libraries", &self.libraries)
-            .field("fields", &self.fields)
-            .finish()
+        let mut s = f.debug_struct("FullComputePipelineDesc");
+        s.field("label", &self.label)
+            .field("function", &self.function.id());
+        print_fields!(
+            s,
+            self.fields,
+            threadgroup_size_is_multiple_of_execution_width,
+            max_total_threads_per_threadgroup,
+            max_call_stack_depth,
+            support_indirect_command_buffers,
+            stage_input,
+        );
+        print_fields!(s, self, linked, libraries);
+        print_fields!(s, self.fields, open_cl_mode);
+        s.finish()
     }
 }
 
@@ -1358,5 +1416,53 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The replay stream's record of a pipeline's descriptor is read from its print, whose keys
+    /// the format gives flat and in this order: a player finds none that is a level down.
+    #[test]
+    fn a_pipeline_descriptor_prints_its_fields_flat_in_the_replay_format_s_order() {
+        use crate::recorder::{debug_value, format::Value};
+        let p = FakePlatform::new();
+        p.world().set_library_functions(vec!["f".to_owned()]);
+        let library = p.device().new_shader_library().unwrap().unwrap();
+        let f = library.new_function(OnFault::Die, "f").unwrap().unwrap();
+        let render = FullRenderPipelineDesc::<FakePlatform>::new(&f, Some(&f));
+        let mesh = FullMeshRenderPipelineDesc::<FakePlatform>::new(&f);
+        let compute = FullComputePipelineDesc::<FakePlatform>::new(&f);
+        for (print, keys) in [
+            (
+                format!("{render:?}"),
+                "label vertex fragment vertexDescriptor colors depthPixelFormat \
+                 stencilPixelFormat rasterSampleCount alphaToCoverage alphaToOne \
+                 rasterizationEnabled inputPrimitiveTopology maxVertexAmplificationCount \
+                 supportIndirectCommandBuffers vertexLinked fragmentLinked privateState \
+                 tessellation maxVertexCallStackDepth maxFragmentCallStackDepth",
+            ),
+            (
+                format!("{mesh:?}"),
+                "label object mesh fragment colors depthPixelFormat stencilPixelFormat \
+                 rasterSampleCount alphaToCoverage alphaToOne rasterizationEnabled \
+                 maxTotalThreadsPerObjectThreadgroup maxTotalThreadsPerMeshThreadgroup \
+                 maxTotalThreadgroupsPerMeshGrid \
+                 objectThreadgroupSizeIsMultipleOfExecutionWidth \
+                 meshThreadgroupSizeIsMultipleOfExecutionWidth payloadMemoryLength \
+                 maxVertexAmplificationCount requiredThreadsPerObjectThreadgroup \
+                 requiredThreadsPerMeshThreadgroup supportIndirectCommandBuffers objectLinked \
+                 meshLinked fragmentLinked",
+            ),
+            (
+                format!("{compute:?}"),
+                "label function threadgroupSizeIsMultipleOfExecutionWidth \
+                 maxTotalThreadsPerThreadgroup maxCallStackDepth supportIndirectCommandBuffers \
+                 stageInput linked libraries openClMode",
+            ),
+        ] {
+            let (Value::Map(fields), _) = debug_value::parse(&print, &|_| None) else {
+                panic!("a map: {print}");
+            };
+            let found: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
+            assert_eq!(found, keys.split(' ').collect::<Vec<_>>());
+        }
     }
 }
