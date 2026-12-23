@@ -2870,19 +2870,13 @@ fn disks(host: Host, name: Option<&str>, add: &[String], remove: &[String]) -> R
 /// A line of `disks`' list: its number, whether the VM has it, its name and size, its file and
 /// notes. `own` are the devices that hold the VM's images.
 fn disk_line(i: usize, chosen: Option<bool>, r: &crate::disks::Row, own: &[(u32, u32)]) -> String {
-    let mark = match chosen {
-        Some(true) => "[x] ",
-        Some(false) => "[ ] ",
-        None => "",
-    };
-    let mut line = format!("{:>2}. {mark}{}  {}", i + 1, r.name(), r.path().display());
     let notes = r.notes(own);
-    if !notes.is_empty() {
-        line.push_str("  (");
-        line.push_str(&notes.join(", "));
-        line.push(')');
-    }
-    line
+    let notes = match notes.is_empty() {
+        true => String::new(),
+        false => format!("  ({})", notes.join(", ")),
+    };
+    let (row, file) = (numbered(i, chosen, &r.name()), r.path());
+    format!("{row}  {}{notes}", file.display())
 }
 
 /// A line of `usb`'s list: its number, whether the VM has it, its name, IDs and notes.
@@ -2892,18 +2886,23 @@ fn usb_line(
     r: &crate::usb::Row,
     devices: &[crate::usb::HostDevice],
 ) -> String {
+    let notes = r.notes(devices);
+    let notes = match notes.is_empty() {
+        true => String::new(),
+        false => format!("  {}", notes.join(", ")),
+    };
+    format!("{}  [{}]{notes}", numbered(i, chosen, r.name()), r.id())
+}
+
+/// How a line of either list starts: its number, whether the VM has it, where the list is a VM's,
+/// and its name.
+fn numbered(i: usize, chosen: Option<bool>, name: &str) -> String {
     let mark = match chosen {
         Some(true) => "[x] ",
         Some(false) => "[ ] ",
         None => "",
     };
-    let mut line = format!("{:>2}. {mark}{}  [{}]", i + 1, r.name(), r.id());
-    let notes = r.notes(devices);
-    if !notes.is_empty() {
-        line.push_str("  ");
-        line.push_str(&notes.join(", "));
-    }
-    line
+    format!("{:>2}. {mark}{name}", i + 1)
 }
 
 /// doctor's line of the checkout reims-ctl was built from: whether its install is recorded, and

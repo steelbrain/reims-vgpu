@@ -1571,25 +1571,11 @@ pub fn find(rows: &[Row], arg: &str) -> Result<usize> {
         return Ok(n - 1);
     }
     let low = a.to_ascii_lowercase();
-    let by = |f: &dyn Fn(&Row) -> bool| -> Vec<usize> {
-        rows.iter()
-            .enumerate()
-            .filter(|(_, r)| f(r))
-            .map(|(i, _)| i)
-            .collect()
-    };
-    for hits in [
-        by(&|r| r.device.as_ref().is_some_and(|d| d.port == a)),
-        by(&|r| r.id() == low),
-        by(&|r| r.name().to_ascii_lowercase().contains(&low)),
-    ] {
-        match hits.len() {
-            0 => continue,
-            1 => return Ok(hits[0]),
-            _ => bail!("{a:?} names several USB devices: give its number or its port"),
-        }
-    }
-    bail!("no USB device matches {a:?}: reims-ctl usb lists them")
+    let at_port = |r: &Row| r.device.as_ref().is_some_and(|d| d.port == a);
+    let of_name = |r: &Row| r.name().to_ascii_lowercase().contains(&low);
+    let found = crate::disks::pick(rows, &[&at_port, &|r| r.id() == low, &of_name])
+        .with_context(|| format!("{a:?} names several USB devices: give its number or its port"))?;
+    found.with_context(|| format!("no USB device matches {a:?}: reims-ctl usb lists them"))
 }
 
 #[cfg(test)]

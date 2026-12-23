@@ -774,30 +774,31 @@ pub fn find(rows: &[Row], arg: &str) -> Result<usize> {
         path: PathBuf::from(a),
         name: String::new(),
     };
-    let by = |f: &dyn Fn(&Row) -> bool| -> Vec<usize> {
-        rows.iter()
-            .enumerate()
-            .filter(|(_, r)| f(r))
-            .map(|(i, _)| i)
-            .collect()
+    let of_file = |r: &Row| {
+        r.path() == Path::new(a)
+            || r.path().file_name() == Some(std::ffi::OsStr::new(a))
+            || (r.disk.as_ref()).is_some_and(|d| d.kernel == a || d.is(&given))
     };
-    for hits in [
-        by(&|r| {
-            r.path() == Path::new(a)
-                || r.path().file_name() == Some(std::ffi::OsStr::new(a))
-                || r.disk
-                    .as_ref()
-                    .is_some_and(|d| d.kernel == a || d.is(&given))
-        }),
-        by(&|r| r.name().to_ascii_lowercase().contains(&low)),
-    ] {
-        match hits.len() {
-            0 => continue,
-            1 => return Ok(hits[0]),
-            _ => bail!("{a:?} names several disks: give its number or its file"),
+    let of_name = |r: &Row| r.name().to_ascii_lowercase().contains(&low);
+    let found = pick(rows, &[&of_file, &of_name])
+        .with_context(|| format!("{a:?} names several disks: give its number or its file"))?;
+    found.with_context(|| {
+        format!("no disk of this host's matches {a:?}: reims-ctl disks lists them")
+    })
+}
+
+/// Which of `rows` the first of `tests` that any passes names: Some(None) where none passes one, and
+/// None where several pass it.
+pub(crate) fn pick<R>(rows: &[R], tests: &[&dyn Fn(&R) -> bool]) -> Option<Option<usize>> {
+    for test in tests {
+        let mut hits = (0..rows.len()).filter(|&i| test(&rows[i]));
+        match (hits.next(), hits.next()) {
+            (None, _) => continue,
+            (one, None) => return Some(one),
+            _ => return None,
         }
     }
-    bail!("no disk of this host's matches {a:?}: reims-ctl disks lists them")
+    Some(None)
 }
 
 #[cfg(test)]
