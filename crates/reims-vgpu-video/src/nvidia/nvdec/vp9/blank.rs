@@ -41,9 +41,10 @@ pub(super) fn reads_an_empty_map(h: &FrameHeader, mapped: Option<(u32, u32)>) ->
 /// segment map is of that size and all segment 0. It changes nothing else a
 /// later frame reads: it fills no slot and saves no probabilities, and the
 /// next frame takes no motion vectors from a hidden intra frame, as it takes
-/// none from the frame of another size before it (7.2). Its compressed header and its tiles are zeros, from which the arithmetic
-/// decoder reads each symbol's 0 (9.2): blocks of 64x64 in segment 0,
-/// predicted from their edges' mean, with no residual.
+/// none from the frame of another size before it (7.2). Its compressed
+/// header and its tiles are zeros, from which the arithmetic decoder reads
+/// each symbol's 0 (9.2): blocks of 64x64 in segment 0, predicted from
+/// their edges' mean, with no residual.
 pub(super) fn blank_frame(h: &FrameHeader) -> Vec<u8> {
     let mut w = BitWriter::new();
     // frame_marker, and the profile's low bit first.
