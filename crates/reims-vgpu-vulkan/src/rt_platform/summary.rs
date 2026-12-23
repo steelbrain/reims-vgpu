@@ -63,7 +63,8 @@
 //!   of the sparse ones among them and their count; and the bytes of the Private allocations that
 //!   hold taken blocks, of the taken blocks in them, and of the sparse allocations among them and
 //!   their count; and the surface planes imported (a dma-buf's on Unix, a Direct3D 11 texture's on
-//!   Windows, each a dedicated import) and their bytes.
+//!   Windows, each a dedicated import) and their bytes; and the bytes of the specialized entries
+//!   and module decodes the device keeps for its pipeline creations.
 //!
 //! A device made after the one before reads as counted from none again: each count is what it rose
 //! by, or what it is where it fell.
@@ -266,6 +267,7 @@ pub(crate) fn line(
         private_take_sparse_allocations,
         surface_imports,
         surface_import_bytes,
+        stage_entry_bytes,
     );
     format!(
         "rt: pipelines made {}, finished {} in {:.1} ms; first-use waits {} in {:.1} ms (variants \
@@ -474,6 +476,7 @@ mod tests {
         gauges.private_take_sparse_allocations = 1;
         gauges.surface_imports = 2;
         gauges.surface_import_bytes = 12_441_600;
+        gauges.stage_entry_bytes = 41_943_040;
         gauges.chroma_textures = 1;
         assert_eq!(
             line(&before, &now, &gauges, 13_345_000_000),
@@ -503,7 +506,8 @@ mod tests {
              texture_block_held_bytes 50331648, texture_block_sparse_bytes \
              16777216, texture_block_sparse_blocks 1, private_take_held_bytes 33554432, \
              private_take_bytes 18874368, private_take_sparse_bytes 16777216, \
-             private_take_sparse_allocations 1, surface_imports 2, surface_import_bytes 12441600"
+             private_take_sparse_allocations 1, surface_imports 2, surface_import_bytes 12441600, \
+             stage_entry_bytes 41943040"
         );
         let mut fresh = rt::Metrics::default();
         fresh.pipelines_created = 2;
@@ -534,7 +538,7 @@ mod tests {
                  resolve_image_bytes 0, texture_block_held_bytes 0, texture_block_sparse_bytes 0, \
                  texture_block_sparse_blocks 0, private_take_held_bytes 0, private_take_bytes 0, \
                  private_take_sparse_bytes 0, private_take_sparse_allocations 0, \
-                 surface_imports 0, surface_import_bytes 0"
+                 surface_imports 0, surface_import_bytes 0, stage_entry_bytes 0"
             ),
             "{part}"
         );
