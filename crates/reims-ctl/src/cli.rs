@@ -1589,6 +1589,19 @@ fn paused(vm: &Vm) -> Option<runtime::Paused> {
     runtime::paused(vm, runtime::PAUSE_WAIT).ok().flatten()
 }
 
+/// Why the stopped `vm` stands as it does, for `list --json`: what its last run's log tells, or
+/// that its first boot is left. That boot ends at the guest's reset, which QEMU does not trace, so
+/// the log alone would say QEMU ended without shutting it down.
+fn stopped_why(vm: &Vm) -> Option<String> {
+    if crate::first_boot::left(vm) {
+        return Some(format!(
+            "its first boot is unfinished: reims-ctl start {} finishes it",
+            vm.name()
+        ));
+    }
+    runtime::stopped_why(vm)
+}
+
 fn list(json: bool) -> Result<()> {
     let reg = Registry::load()?;
     if json {
@@ -1604,7 +1617,7 @@ fn list(json: bool) -> Result<()> {
                         None => ("running", Some(p), None, runtime::started_headless(&vm)),
                     },
                     None if crate::suspend::saved(&vm) => ("suspended", None, None, false),
-                    None => ("stopped", None, runtime::stopped_why(&vm), false),
+                    None => ("stopped", None, stopped_why(&vm), false),
                 },
                 Err(_) => ("broken", None, None, false),
             };
@@ -3466,6 +3479,33 @@ fn plural(n: usize, what: &str) -> String {
 mod tests {
     use super::*;
     use crate::testenv::Env;
+
+    /// An arm64 VM whose first boot is left stands stopped for that in `list --json`, not for a
+    /// crash, which its log alone tells of; any other VM for what its log tells.
+    #[test]
+    fn a_list_says_a_first_boot_is_left_not_that_qemu_crashed() {
+        use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+        let env = Env::new("list-first-boot");
+        let vm = Vm {
+            dir: env.path("t"),
+            ..screenless_vm("t", "", &[])
+        };
+        std::fs::create_dir_all(vm.logs_dir()).unwrap();
+        let log = "exec qemu -trace qemu_system_shutdown_request\n----\n";
+        std::fs::write(vm.qemu_log(), log).unwrap();
+        let crashed = stopped_why(&vm).unwrap();
+        assert!(
+            crashed.starts_with("QEMU ended without shutting it down"),
+            "{crashed}"
+        );
+        for f in [EACS_ISC, EACS_AUX] {
+            std::fs::write(vm.dir.join(f), "x").unwrap();
+        }
+        assert_eq!(
+            stopped_why(&vm).as_deref(),
+            Some("its first boot is unfinished: reims-ctl start t finishes it")
+        );
+    }
 
     /// A start from the command line says nothing more of a window that shows, or of one no
     /// window system lets open; it says that it runs headless, why none shows where reims-vgpu
