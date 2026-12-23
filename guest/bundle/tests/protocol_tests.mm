@@ -13,6 +13,7 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -4412,7 +4413,8 @@ void test_shared_event_wait()
 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
 			ev.signaledValue = 9;
 		});
-		CHECK([ev waitUntilSignaledValue:9 timeoutMS:5000] == YES);
+		// The longest timeout, which no clock reaches.
+		CHECK([ev waitUntilSignaledValue:9 timeoutMS:UINT64_MAX] == YES);
 		setter.join();
 
 		[ev rgfxRegisterWithReplyReader:&reader];
@@ -4426,6 +4428,48 @@ void test_shared_event_wait()
 		CHECK(ev.signaledValue == 12);
 		CHECK([ev waitUntilSignaledValue:13 timeoutMS:10] == NO);
 	} // @autoreleasepool: ev drains while ser and reader live
+}
+
+NSTimeInterval (*g_sinceNow)(id, SEL);
+
+// -[NSDate timeIntervalSinceNow] where the time of day has moved on by an hour since the date was
+// made.
+NSTimeInterval anHourOn(id date, SEL name)
+{
+	return g_sinceNow(date, name) - 3600;
+}
+
+// waitUntilSignaledValue:timeoutMS: keeps to its timeout where the time of day moves on under it,
+// as it does at a VM's resume by as long as it was suspended: a signal that is not yet its value
+// wakes it, and it goes on to its own.
+void test_shared_event_wait_over_a_moved_clock()
+{
+	TestRing control(0x8000);
+	control.setConsumerIdle(1);
+	RgfxRingWriter writer(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
+	                      TestRing::doorbell, nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	@autoreleasepool {
+		RgfxSharedEvent *ev = [RgfxSharedEvent sharedEventWithInitialValue:5
+		                                                             device:nil
+		                                                         serializer:&ser];
+		Method method = class_getInstanceMethod([[NSDate dateWithTimeIntervalSinceNow:1] class],
+		                                        @selector(timeIntervalSinceNow));
+		g_sinceNow = reinterpret_cast<NSTimeInterval (*)(id, SEL)>(
+		    method_setImplementation(method, reinterpret_cast<IMP>(anHourOn)));
+		CHECK([[NSDate dateWithTimeIntervalSinceNow:1] timeIntervalSinceNow] < -3000);
+		std::thread setter([ev] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			ev.signaledValue = 7;
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			ev.signaledValue = 9;
+		});
+		CHECK([ev waitUntilSignaledValue:9 timeoutMS:5000] == YES);
+		setter.join();
+		CHECK([ev waitUntilSignaledValue:10 timeoutMS:20] == NO);
+		method_setImplementation(method, reinterpret_cast<IMP>(g_sinceNow));
+	} // @autoreleasepool: ev drains while ser lives
 }
 
 // --- heap placement sizes ------------------------------------------------------------
@@ -4643,6 +4687,7 @@ void rgfxProtocolTests(const char *self)
 	test_argument_encoders_of_bindings();
 	test_sampler_resource_ids();
 	test_shared_event_wait();
+	test_shared_event_wait_over_a_moved_clock();
 	test_heap_sizes();
 	test_surface_texture_alloc_sizes();
 	test_queue_barriers();

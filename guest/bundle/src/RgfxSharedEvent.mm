@@ -9,6 +9,7 @@
 #import <objc/runtime.h>
 
 #include "RgfxReplyReader.hpp"
+#include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
 
 #include <mach/mach.h>
@@ -429,26 +430,33 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
 // unit test), the wait takes the ring meanwhile; the device's reader reads none, its signals
 // coming from the queues' readers, which the completion thread drives. Its deadline is the
 // caller's, Metal's own API, so it stays where the device's other waits for the host have none
-// (RgfxAnswerWait.hpp): NO past it is Metal's answer too.
+// (RgfxAnswerWait.hpp): NO past it is Metal's answer too. It is on the guest's clock and not on the
+// time of day, which moves forward at a resume of the VM by as long as it was suspended, and
+// either way when it is set.
 - (BOOL)waitUntilSignaledValue:(uint64_t)value timeoutMS:(uint64_t)milliseconds
 {
 	if (_original != nil)
 		return [_original waitUntilSignaledValue:value timeoutMS:milliseconds];
-	NSDate *deadline =
-	    [NSDate dateWithTimeIntervalSinceNow:static_cast<double>(milliseconds) / 1000.0];
+	uint64_t deadline;
+	if (__builtin_mul_overflow(milliseconds, NSEC_PER_MSEC, &deadline) ||
+	    __builtin_add_overflow(deadline, rgfxGuestClockNs(), &deadline)) {
+		deadline = UINT64_MAX;
+	}
 	for (;;) {
 		[_valueChanged lock];
 		BOOL reached = _signaledValue >= value;
 		BOOL pumps = _reader != nullptr && _reader->hasRing() && !_reader->driven();
-		if (!reached && !pumps) {
-			[_valueChanged waitUntilDate:deadline];
+		const uint64_t now = rgfxGuestClockNs();
+		if (!reached && !pumps && now < deadline) {
+			const double left = static_cast<double>(deadline - now) / NSEC_PER_SEC;
+			[_valueChanged waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:left]];
 		}
 		reached = _signaledValue >= value;
 		[_valueChanged unlock];
 		if (reached) {
 			return YES;
 		}
-		if ([deadline timeIntervalSinceNow] <= 0) {
+		if (rgfxGuestClockNs() >= deadline) {
 			return NO;
 		}
 		if (pumps && _reader->pump() == 0) {
