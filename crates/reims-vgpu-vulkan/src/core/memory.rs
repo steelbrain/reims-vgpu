@@ -15,8 +15,7 @@
 //!   checked against the previous range's end only.
 //! - **Lookups** (`map`): the first containing range decides and a straddle is refused, while a
 //!   range mapping splits across contiguous ranges. Guest physical 0 is refused even with
-//!   length 0. A failed protect deallocates and still returns the mapping; a length of 0 passes
-//!   the page assert.
+//!   length 0. A length of 0 passes the page assert.
 //! - **Mappings** (`mapping`): the last release runs the teardown.
 //!
 //! # Outcomes

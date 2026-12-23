@@ -303,8 +303,8 @@ impl<P: Platform> MemoryMap<P> {
     }
 
     /// A fresh VM allocation with each request range remapped into it, in request order; every
-    /// refusal after the allocation deallocates it, except a failed protect. A length that is not
-    /// whole pages dies.
+    /// refusal after the allocation deallocates it, a failed protect among them. A length that is
+    /// not whole pages dies.
     pub fn new_range_mapping(
         &self,
         ranges: &[PhysRange],
@@ -395,8 +395,8 @@ impl<P: Platform> MemoryMap<P> {
             VmProt::READ | VmProt::WRITE
         };
         if vm.protect_max(address, total_length, prot).is_err() {
-            // Deallocated, then the mapping is made anyway.
             free_all();
+            return None;
         }
         // Writable unless read-only; making the mapping never fails.
         Some(Mapping::new(
@@ -1093,15 +1093,15 @@ mod tests {
             assert_eq!(c[2].sel, "mach_vm_deallocate");
         }
 
-        /// A failed protect deallocates, then returns the mapping anyway.
+        /// A failed protect refuses the mapping, whose addresses it deallocates once: no mapping
+        /// answers over freed addresses, nor frees them again at its last release
         #[test]
-        fn a_failed_protect_still_returns_the_mapping() {
+        fn a_failed_protect_is_refused() {
             let p = plat();
             let (_ram, m) = ram_map(&p, &[(0x4000, 0x8000)]);
             p.script()
                 .push("mach_vm_protect", Step::value(KernReturn(4)));
-            let mp = m.new_range_mapping(&[pr(0x4000, PAGE)], PAGE, 1).unwrap();
-            assert!(!mp.writable());
+            assert!(m.new_range_mapping(&[pr(0x4000, PAGE)], PAGE, 1).is_none());
             assert_eq!(
                 sels(&p),
                 vec![
@@ -1111,8 +1111,6 @@ mod tests {
                     "mach_vm_deallocate"
                 ]
             );
-            drop(mp);
-            assert_eq!(p.call_log().count("mach_vm_deallocate"), 2);
         }
 
         #[test]
