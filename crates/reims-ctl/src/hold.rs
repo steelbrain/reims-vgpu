@@ -113,10 +113,10 @@ impl Refused {
     }
 }
 
-/// What holds a VM another command wants.
+/// What holds a VM another command wants, or the list of VMs ([`crate::vm::Registry::change`]).
 #[derive(Debug)]
-struct Holder {
-    /// What it does, "starting it"; None where [`BY`] doesn't say.
+pub struct Holder {
+    /// What it does, "starting it"; None where the file that names it ([`by`]) doesn't say.
     doing: Option<String>,
     /// Who it is, "another reims-ctl (pid 12, reims-ctl start)"; None for this process.
     other: Option<String>,
@@ -124,7 +124,7 @@ struct Holder {
 
 impl Holder {
     /// "another reims-ctl (pid 12, reims-ctl start) is starting it".
-    fn is_doing(&self) -> String {
+    pub fn is_doing(&self) -> String {
         let who = self.other.as_deref().unwrap_or("this reims-ctl");
         let doing = self.doing.as_deref().unwrap_or("working on it");
         format!("{who} is {doing}")
@@ -132,7 +132,7 @@ impl Holder {
 
     /// The refusal of a command on `what`, a VM's name or its disk, while this holds it, with the
     /// way on, which calls it `it`.
-    fn refusal(&self, what: &str, it: &str) -> String {
+    pub fn refusal(&self, what: &str, it: &str) -> String {
         let end = match self.other {
             Some(_) => format!(". If it never ends, end that process: {it} is then free at once"),
             None => String::new(),
@@ -260,7 +260,7 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
         match reims_restore::download::try_lock_let_go(&file) {
             Ok(true) => {}
             // `hold` goes, holding nothing.
-            Ok(false) => return Err(Refused::Held(other(&hold.dir))),
+            Ok(false) => return Err(Refused::Held(holder(&hold.dir.join(BY)))),
             Err(_) => return Ok(hold),
         }
         // The lock of a file a delete removed while this waited for it keeps nobody out: the VM is
@@ -272,8 +272,7 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
             return Err(Refused::Deleted);
         }
     };
-    let by = format!("{}\n{}\n{doing}\n", std::process::id(), command());
-    let _ = std::fs::write(hold.dir.join(BY), by);
+    let _ = std::fs::write(hold.dir.join(BY), by(doing));
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(h) = held.iter_mut().find(|h| h.dir == hold.dir) {
         h.file = Some(file);
@@ -289,11 +288,21 @@ fn is_at(file: &File, path: &Path) -> bool {
     std::fs::metadata(path).is_ok() && id(file.metadata()) == id(std::fs::metadata(path))
 }
 
-/// Who holds the VM in `dir`, whose lock another process has, as [`BY`] says it.
-fn other(dir: &Path) -> Holder {
-    let text = std::fs::read_to_string(dir.join(BY)).unwrap_or_default();
+/// This process as the holder of a lock for what it is `doing`, for [`holder`] in another.
+pub fn by(doing: &str) -> String {
+    format!("{}\n{}\n{doing}\n", std::process::id(), command())
+}
+
+/// Who holds the lock whose holder the file `by` names ([`by`]).
+pub fn holder(by: &Path) -> Holder {
+    let text = std::fs::read_to_string(by).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     match lines[..] {
+        // Another thread of this process.
+        [pid, _, doing] if pid == std::process::id().to_string() => Holder {
+            doing: Some(doing.to_string()),
+            other: None,
+        },
         [pid, command, doing] => Holder {
             doing: Some(doing.to_string()),
             other: Some(format!("another reims-ctl (pid {pid}, {command})")),

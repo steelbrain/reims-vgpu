@@ -1920,12 +1920,13 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
         );
     }
     // Read again: another reims-ctl may have put a VM on the list since.
-    Registry::change(|reg| Ok(reg.remove(name)))?;
+    let mut notes = String::new();
+    Registry::change(&mut |n| notes += &format!("\nnote: {n}"), |reg| {
+        Ok(reg.remove(name))
+    })?;
+    let dir = paths::tilde(&entry.dir);
     if keep_files {
-        return Ok(format!(
-            "{name} deleted; its files stay in {}",
-            paths::tilde(&entry.dir)
-        ));
+        return Ok(format!("{name} deleted; its files stay in {dir}{notes}"));
     }
     if entry.dir.join(vm::CONFIG_FILE).is_file() {
         let gone =
@@ -1938,11 +1939,10 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
         }
         let _held = (!cfg!(windows)).then_some(held);
         gone(std::fs::remove_dir_all(&entry.dir))?;
-        Ok(format!("{name} deleted, with {}", paths::tilde(&entry.dir)))
+        Ok(format!("{name} deleted, with {dir}{notes}"))
     } else {
         Ok(format!(
-            "{name} deleted; {} holds no vm.toml, so it stays",
-            paths::tilde(&entry.dir)
+            "{name} deleted; {dir} holds no vm.toml, so it stays{notes}"
         ))
     }
 }

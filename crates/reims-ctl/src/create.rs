@@ -558,7 +558,7 @@ fn finish(
     }
     drop(taken);
     // Read again: VMs may have come and gone while this one was made, over a download.
-    Registry::change(|reg| reg.add(name, dir))?;
+    Registry::change_once_free(progress, |reg| reg.add(name, dir))?;
     progress("done");
     Ok(vm)
 }
