@@ -1659,7 +1659,7 @@ mod tests {
         IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _,
     };
     use crate::core::platform::resource::{
-        Buffer as _, Library as _, RenderPipeline as _, Texture as _,
+        Buffer as _, Heap as _, Library as _, RenderPipeline as _, Texture as _,
     };
     use crate::core::platform::types::{
         ClearColor, CommandBufferStatus, MtlSize, NsRange, VertexAmplificationViewMapping,
@@ -6241,6 +6241,120 @@ mod tests {
         encoded_by_cpu(icb, 2, [strided(16)]);
         assert_eq!(drawn(2, 1), red);
         assert_eq!(since(), [metal, gaps, 2]);
+    }
+
+    /// A command of an indirect command buffer is its buffers' addresses, and nothing keeps the
+    /// buffers for it. A draw whose vertex and fragment buffers were released before the execution
+    /// completes with no error and reads their last bytes, as an Intel UHD Graphics 630 and an M3
+    /// Max do, and a buffer made at one's address since is the one it reads
+    /// (docs/graphics-kext/dgpu-oracle.md, Q15). The buffers lie in a heap that stays, so their
+    /// memory does too: a read at an address whose memory is gone can fault, which this does not
+    /// ask of the GPU. Where rt makes no indirect command buffer on the device, the test
+    /// prints so and stops.
+    #[test]
+    fn an_indirect_draw_reads_its_released_buffers_last_bytes_on_vulkan() {
+        const CORNERS: u64 = 0;
+        const COLOUR: u64 = 0x1000;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        if !makes_commands(&device) {
+            return;
+        }
+        let desc = IcbDesc {
+            command_types: 1,
+            ..icb_desc(1)
+        };
+        let icb = device.new_indirect_command_buffer(&desc, 1, 0);
+        let icb = icb
+            .expect("never a raise")
+            .expect("a buffer of plain draws");
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        let state = icb_state(&device, "icb_vertex", true);
+        // The colour the command leaves on the whole target, cleared to opaque red.
+        let drawn = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            let made = made.expect("a command buffer");
+            assert_eq!(
+                run(&made, &pass(&target, 2), executed(&state, &icb, (0, 1))),
+                CommandBufferStatus::COMPLETED
+            );
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            let first = [texels[0], texels[1], texels[2], texels[3]];
+            assert!(texels.chunks(4).all(|texel| texel == first), "{texels:?}");
+            first
+        };
+        let heap = device.new_heap(&HeapDesc {
+            size: 0x4000,
+            // MTLHeapTypePlacement.
+            heap_type: 1,
+            options: vec![OptionSet::ResourceOptions(0)],
+            pinned_gpu_address: None,
+            pin_block: None,
+        });
+        let heap = heap.expect("never a raise").heap.expect("a Shared heap");
+        let placed = |offset: u64, values: &[f32]| -> RtObj<RtBuffer> {
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let buffer = heap.new_buffer_of_length(bytes.len().to_u64(), 0, offset);
+            let buffer = buffer
+                .expect("never a raise")
+                .expect("a buffer in the heap");
+            // SAFETY: the Shared buffer's contents are mapped, as long as `bytes`, and no command
+            // buffer in flight reads them.
+            unsafe {
+                let at = buffer.contents().as_ptr::<u8>();
+                at.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            }
+            buffer
+        };
+        let corners = [
+            [-1.0f32, -1.0, 0.0, 1.0],
+            [3.0, -1.0, 0.0, 1.0],
+            [-1.0, 3.0, 0.0, 1.0],
+        ];
+        let positions = placed(CORNERS, corners.as_flattened());
+        let green = placed(COLOUR, &[0.0, 1.0, 0.0, 1.0]);
+        let at = green.gpu_address();
+        encoded_by_cpu(
+            &icb,
+            0,
+            [
+                IcbRenderCmd::SetVertexBuffer {
+                    buffer: Some(&positions),
+                    offset: 0,
+                    index: 0,
+                },
+                IcbRenderCmd::SetFragmentBuffer {
+                    buffer: Some(&green),
+                    offset: 0,
+                    index: 0,
+                },
+                IcbRenderCmd::DrawPrimitives {
+                    primitive_type: TRIANGLE,
+                    vertex_start: 0,
+                    vertex_count: 3,
+                    instance_count: 1,
+                    base_instance: 0,
+                },
+            ],
+        );
+        assert_eq!(drawn(), [0, 255, 0, 255], "both buffers alive");
+        drop((positions, green));
+        assert_eq!(drawn(), [0, 255, 0, 255], "both released");
+        let blue = placed(COLOUR, &[0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(blue.gpu_address(), at, "made in the released one's place");
+        assert_eq!(drawn(), [0, 0, 255, 255], "another made in its place");
     }
 
     /// The commands of an indirect command buffer made without `inheritPipelineState` draw each

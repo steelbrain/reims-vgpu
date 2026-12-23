@@ -1040,20 +1040,23 @@ compute commands add 5 into an output.
 
 - **No error, and the command runs** *(class 3)*. Every case completes, and every dispatch runs
   and writes its live buffers.
-- **What a released buffer reads** *(class 2)*. The lane's Metal arm reads what the host's Metal
-  reads. Its Vulkan arm reads zero, the runtime resolving the address to no live buffer, except
-  in an indirect command buffer resident for writing, which runs nothing there yet (below).
+- **What a released buffer reads** *(class 2)*. Metal's documentation has an encoder name each
+  buffer the commands reach (`useResource:usage:`), which an app cannot do for one it released,
+  and says nothing of what the command then reads. A command's record on the host is its buffers'
+  addresses, and neither the bundle, the library nor metal2vulkan-runtime keeps a buffer for it.
+  So a draw reads what lies at the address as it runs: the buffer's last bytes while its memory
+  stays, as on the Intel 630 and the M3, with no error
+  (`an_indirect_draw_reads_its_released_buffers_last_bytes_on_vulkan`).
+- **Where the memory is gone too** *(class 4; read from code, not measured)*. The runtime gives an
+  allocation back to the driver once nothing has lain in it for 250 ms or more. A read there can
+  fault, and a fault can lose the GPU device that every process of the guest shares, where each
+  Mac's command buffer completes.
 - **A buffer made since at the same address** *(class 2 for the lane)*. All three Macs reuse the
-  address. The guest's next-fit picks do not reuse a range soon after its release, so the lane's
-  commands do not reach a buffer made soon after.
-- **The command a miss skips** *(class 4)*. On the Vulkan arm over MoltenVK, a dispatch whose
-  input was released runs nothing, with no error and no notice, where an encoder made its
-  indirect command buffer resident for writing: the runtime then executes the buffer from its
-  records on the host. Made resident for reading alone, the dispatch runs, reading zero there,
-  as it does through a nil buffer at the same index. Skipping the command is no Mac's answer.
-  It is handed to metal2vulkan, whose host replay is to run the command with the slot reading
-  zero. This was measured on a runtime since deleted (`1ef5403e51`), and its test went with it:
-  on metal2vulkan-runtime it is not measured.
+  address, and a command reads the buffer made there, as ours does (the same test). The guest's
+  next-fit picks do not reuse a range soon after its release, so an app's commands do not reach a
+  buffer made soon after.
+- **Dispatches.** The runtime makes no indirect command buffer of dispatches: the guest gets nil,
+  so the dispatch rows above are the Macs' alone.
 
 ## Q16: the order of IOSurface accesses across queues and processes, and its records
 
