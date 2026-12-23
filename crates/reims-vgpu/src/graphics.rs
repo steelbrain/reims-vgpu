@@ -68,7 +68,6 @@ use std::sync::{Arc, OnceLock, Weak};
 use metal2vulkan_runtime::host_time;
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{RawRwLock, RwLock};
-use reims_vgpu_graphics::clock::runtime;
 use reims_vgpu_graphics::ops::RgfxCommandBuffer;
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::snapshot::DisplaySnapshot;
@@ -7793,11 +7792,10 @@ fn ran_before_now(times: (u64, u64), handled: present::Handled) -> Option<presen
     present::Ran::before(rt_now(), times.0, times.1, handled)
 }
 
-/// rt's host clock now, as `runtime::gpu_times` places it, the clock the decoder places a
-/// completion record's GPU times on (`decode/cmdbuf.rs`), for the presents' late-show lines.
+/// rt's host clock now, the clock a completion record's GPU times count (`decode/cmdbuf.rs`),
+/// for the presents' late-show lines.
 fn rt_now() -> u64 {
-    let now = host_time();
-    runtime::gpu_times((now, now)).0
+    host_time()
 }
 
 /// Whether this thread runs a submission handler inside a platform commit

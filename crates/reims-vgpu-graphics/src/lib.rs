@@ -17,8 +17,7 @@
 //!   modes, scanout and cursor, and [`region`] the region's memory.
 //! - [`keep`] is how long the device's pools of threads, and the host's, keep a thread with
 //!   nothing to do.
-//! - [`clock`] is the device's clock, `HOST_TIME`'s, and [`clock::runtime`] places the
-//!   platform's GPU times on it before they reach the guest.
+//! - `clock` is the device's clock, `HOST_TIME`'s.
 //! - [`threads`] is what each thread the device starts runs first, which the host sets.
 //! - [`trip`] times a command buffer's completion's trip down to the guest and the guest's next
 //!   buffer's up, by stage: a diagnostic, off unless reims-vgpu turns it on.
@@ -26,7 +25,7 @@
 // Tests start threads of their own (`clippy.toml`).
 #![cfg_attr(test, allow(clippy::disallowed_types))]
 
-pub mod clock;
+mod clock;
 mod control;
 pub mod device;
 pub mod display;

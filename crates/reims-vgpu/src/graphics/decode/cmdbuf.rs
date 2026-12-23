@@ -121,7 +121,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use reims_vgpu_graphics::clock::runtime;
 use reims_vgpu_graphics::ops::blit::{
     RGFX_BLIT_RESOURCE_TEXTURE, RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
     RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER, RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
@@ -3242,13 +3241,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         Box::new(move |info: CompletedInfo| {
             // For the presents' late-show lines, where they are on: rt's host clock as the handler
             // enters, and, where the walk could cut the buffer into parts, its last part's own GPU
-            // end, each on the clock the record's GPU times are placed on, which the post carries
+            // end, each on the clock the record's GPU times count, which the post carries
             // to the completion's sink (`present::with_handled`).
             let handled = if present::late_lines() {
                 let cut = match super::split::last_part_end() {
                     None => present::Cut::Whole,
                     Some(0) => present::Cut::Parts(None),
-                    Some(end) => present::Cut::Parts(Some(runtime::gpu_times((end, end)).1)),
+                    Some(end) => present::Cut::Parts(Some(end)),
                 };
                 present::Handled {
                     entered: rt_now(),
@@ -3331,9 +3330,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 return;
             };
-            // The GPU times on the device's clock, the one the guest's kext maps the device's
-            // times by; none is 0 for each.
-            let (start, end) = info.gpu_times_ns.map(runtime::gpu_times).unwrap_or((0, 0));
+            // The GPU times as the platform answers them, none 0 for each, on rt's host clock:
+            // `CLOCK_MONOTONIC` on Linux, where the device's (`HOST_TIME`) is
+            // `CLOCK_MONOTONIC_RAW`, and the device's elsewhere. The guest takes a run's length
+            // alone from them (`rgfxNoteGPUTimes:`), which no offset of the clocks changes.
+            let (start, end) = info.gpu_times_ns.unwrap_or((0, 0));
             // Each decode's outcome is fixed as posted here ([`video::Landed::post`]).
             let unlanded = (landings.iter()).fold(false, |any, landed| {
                 landed.post().unwrap_or_else(|| landed.failed()) | any
@@ -10124,8 +10125,7 @@ mod tests {
     /// A command buffer's completion record carries the GPU times the platform answers as its
     /// completed handler runs, in nanoseconds of the host's clock, which the guest bundle reports
     /// as `GPUStartTime` and `GPUEndTime`; a failed buffer the platform gives none of carries 0.
-    /// They are the platform's values bit for bit, as the platform's clock is the device's
-    /// (`PLATFORM` in `reims_vgpu_graphics::clock::runtime`).
+    /// They are the platform's values bit for bit.
     #[test]
     fn a_completion_record_carries_the_platforms_gpu_times() {
         use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
