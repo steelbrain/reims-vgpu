@@ -1,7 +1,7 @@
 //! What this process has under way: counted, so that whoever ends the process can wait for it (the
 //! compactions of disks, the takes and restores of snapshots, the creates, and the suspends), how
-//! often it says how far it is, how much longer a download takes ([`Download`]), and how long it has
-//! waited ([`Waited`]).
+//! often it says how far it is, how much longer a download takes ([`DownloadLine`]), and how long it
+//! has waited ([`Waited`]).
 
 use crate::reims_util::size;
 use std::collections::VecDeque;
@@ -104,16 +104,16 @@ impl Paced {
 
 /// How far a download is, in the lines it is told by: "`what`: 41% of 25.9 GB, about 21 min
 /// left", a whole percent on and at most once a second ([`Paced`]). The time is left out where
-/// [`Download::left`] knows none, and the percent where the size isn't known yet.
+/// [`DownloadLine::left`] knows none, and the percent where the size isn't known yet.
 #[derive(Default)]
-pub struct Download {
+pub struct DownloadLine {
     shown: Paced,
     /// How many bytes were there at what time, oldest first: a second or more apart, the oldest
-    /// [`Download::SPAN`] ago at most, none from before a pause.
+    /// [`DownloadLine::SPAN`] ago at most, none from before a pause.
     seen: VecDeque<(Instant, u64)>,
 }
 
-impl Download {
+impl DownloadLine {
     /// The time whose speed tells what is left.
     const SPAN: Duration = Duration::from_secs(60);
     /// How long bytes must have come before their speed tells anything, and the pause after which
@@ -150,7 +150,7 @@ impl Download {
     /// as long, and at the end.
     fn left(&mut self, now: Instant, done: u64, total: u64) -> Option<f64> {
         let paused = |&(at, had): &(Instant, u64)| {
-            now.saturating_duration_since(at) > Download::SETTLED || done < had
+            now.saturating_duration_since(at) > DownloadLine::SETTLED || done < had
         };
         if self.seen.back().is_some_and(paused) {
             self.seen.clear();
@@ -159,12 +159,12 @@ impl Download {
         if (self.seen.back()).is_none_or(|&(at, _)| since(at) >= Duration::from_secs(1)) {
             self.seen.push_back((now, done));
         }
-        while (self.seen.front()).is_some_and(|&(at, _)| since(at) > Download::SPAN) {
+        while (self.seen.front()).is_some_and(|&(at, _)| since(at) > DownloadLine::SPAN) {
             self.seen.pop_front();
         }
         let &(at, had) = self.seen.front()?;
         let (took, came) = (since(at), done - had);
-        if took < Download::SETTLED || came == 0 || done >= total {
+        if took < DownloadLine::SETTLED || came == 0 || done >= total {
             return None;
         }
         Some(took.as_secs_f64() * (total - done) as f64 / came as f64)
@@ -198,7 +198,7 @@ mod tests {
     /// 10 s, then the rest at the speed of the bytes this one fetched.
     #[test]
     fn a_download_tells_the_time_left_at_its_own_speed() {
-        let (mut d, start) = (Download::default(), Instant::now());
+        let (mut d, start) = (DownloadLine::default(), Instant::now());
         for s in 0..=20 {
             let now = start + Duration::from_secs(s);
             let left = d.left(now, 10 * GB + s * GB / 10, 25 * GB);
@@ -214,7 +214,7 @@ mod tests {
     /// A slower network shows within a minute, and a pause starts the measure anew.
     #[test]
     fn a_download_forgets_the_speed_of_before() {
-        let (mut d, start) = (Download::default(), Instant::now());
+        let (mut d, start) = (DownloadLine::default(), Instant::now());
         let at = |s| start + Duration::from_secs(s);
         let mut done = 0;
         for s in 0..30 {
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn a_downloads_lines_name_its_size_and_the_time_left() {
         let start = Instant::now();
-        let mut d = Download::default();
+        let mut d = DownloadLine::default();
         let mut say = |s, done, total| {
             d.shown = Paced::default();
             d.line_at(start + Duration::from_secs(s), "macOS", done, total)
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(say(16, 0, None), None);
         assert_eq!(say(17, 1_100_000_000, None).unwrap(), "macOS: 1.1 GB");
         // A percent said is not said again.
-        let mut d = Download::default();
+        let mut d = DownloadLine::default();
         assert!(d.line("macOS", 1, total).is_some());
         assert_eq!(d.line("macOS", 2, total), None);
     }

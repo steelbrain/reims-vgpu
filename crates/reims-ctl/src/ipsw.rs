@@ -103,7 +103,7 @@ impl Source for Apple {
         progress: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<PathBuf> {
-        let mut shown = crate::work::Download::default();
+        let mut shown = crate::work::DownloadLine::default();
         reims_restore::download::download(
             &Client::apple(),
             e,

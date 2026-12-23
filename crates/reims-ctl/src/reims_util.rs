@@ -35,7 +35,7 @@ use crate::opencore::Identity;
 use crate::paths;
 use crate::prebuilt::{self, Kext};
 use crate::vm::Graphics;
-use crate::work::Download;
+use crate::work::DownloadLine;
 use anyhow::{Context, Result, bail};
 pub(crate) use reims_restore::pipeline::size;
 use serde::Deserialize;
@@ -567,7 +567,7 @@ enum Event {
 }
 
 /// Runs reims-util with `--json` and `args`, passing its steps and notes to `progress`, and its
-/// progress as [`Download`] tells it, at most once a second but for the first and the last;
+/// progress as [`DownloadLine`] tells it, at most once a second but for the first and the last;
 /// returns its result.
 fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Value> {
     let bin = binary()?;
@@ -598,7 +598,7 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
         s
     });
     let mut step = String::new();
-    let mut shown = Download::default();
+    let mut shown = DownloadLine::default();
     let mut result = None;
     let stdout = child.stdout.take().context("reims-util's output")?;
     for line in BufReader::new(stdout).lines() {
@@ -608,7 +608,7 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
         match event {
             Event::Step { message } => {
                 step = lower_first(&message);
-                shown = Download::default();
+                shown = DownloadLine::default();
                 progress(&step);
             }
             Event::Note { message } => progress(&message),
