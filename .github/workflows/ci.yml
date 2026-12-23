@@ -617,8 +617,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Xcode's Metal compiler
         run: xcrun -sdk macosx metal --version
+      # The builds at once, one for each core; the checks run one after another whatever -j says.
       - name: make -C guest test
-        run: make -C guest test
+        run: make -j"$(sysctl -n hw.ncpu)" -C guest test
 
   # Windows, in MSYS2's CLANG64 with the pinned nightly's x86_64-pc-windows-gnullvm host
   # toolchain, as scripts/install-ctl.sh builds there.
