@@ -796,6 +796,9 @@ pub fn stopped(log: &str) -> Option<Stopped> {
         (Some(2), _) => {
             "QEMU was told to quit (reims-ctl stop's power off, or another QMP client)".into()
         }
+        (Some(4) | None, Some(signal)) if by_systemd(signal) => {
+            "this computer shut down, or its user logged out, which cut the VM's power".into()
+        }
         (Some(4) | None, Some(signal)) => format!("QEMU ended on a signal ({signal})"),
         (Some(4), None) => "QEMU ended on a signal".into(),
         (Some(8), _) => "its guest panicked".into(),
@@ -819,6 +822,13 @@ pub fn stopped(log: &str) -> Option<Stopped> {
         false => End::Untold,
     };
     Some(Stopped { why, end })
+}
+
+/// Whether `signal`, QEMU's line of the signal that ended it ("terminating on signal 15 from pid
+/// 1234 (/usr/lib/systemd/systemd)"), says that systemd sent it, the system's or the user's: it
+/// ends what still runs as the computer shuts down and as its user's last session ends.
+fn by_systemd(signal: &str) -> bool {
+    signal.contains(" from pid 1 (") || signal.ends_with("/systemd)")
 }
 
 /// What is wrong with the host or the VM's files for a start, if anything.
@@ -6851,6 +6861,17 @@ mod tests {
             why(&format!("qemu_system_shutdown_request reason=4\n{signal}")).as_deref(),
             Some(signalled)
         );
+        // systemd's own, the user's manager and the computer's.
+        for sender in ["1234 (/usr/lib/systemd/systemd)", "1 (/sbin/init)"] {
+            let signal = format!("qemu-system-x86_64: terminating on signal 15 from pid {sender}");
+            assert_eq!(
+                why(&format!(
+                    "qemu_system_shutdown_request reason=4\n{signal}\n"
+                ))
+                .as_deref(),
+                Some("this computer shut down, or its user logged out, which cut the VM's power")
+            );
+        }
         assert_eq!(cause(4).as_deref(), Some("QEMU ended on a signal"));
         let killed =
             "QEMU ended without shutting it down, as it does when killed or when it crashes";
