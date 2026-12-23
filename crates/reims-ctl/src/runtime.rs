@@ -6218,6 +6218,67 @@ mod tests {
         assert_eq!(stop_reason(""), None);
     }
 
+    /// The user's own systemd manager, on this host: a VM's scope asks systemd-oomd to choose it
+    /// last, and the end of a VM whose scope a process was killed in for memory says so, from the
+    /// journal. The memory is the scope's own limit, so nothing else on the host is touched.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs the user's systemd manager, with its journal, and python3"]
+    fn a_vm_ended_for_memory_says_so_from_the_users_journal() {
+        let manager = UserManager::current();
+        assert!(manager.answers, "no systemd manager of this user's answers");
+        let f = FakeQemu::new("oom-scope", "running", false);
+        let unit = scope_unit(f.vm.name());
+        std::fs::create_dir_all(f.vm.logs_dir()).unwrap();
+        let log = "exec qemu \\\n  -trace qemu_system_shutdown_request\n----\n";
+        std::fs::write(f.vm.qemu_log(), log).unwrap();
+        let scoped = |script: &str, limits: &[&str]| {
+            let mut inv = qemu_invocation();
+            inv.program = "python3".into();
+            inv.args = vec!["-c".to_owned(), script.to_owned()];
+            let scope = Launch::Scope(unit.clone());
+            let mut run = launched(inv, f.vm.name(), &scope, manager.systemd_run);
+            let at = run.args.iter().position(|a| a == "--").unwrap();
+            let limits = limits.iter().map(|l| format!("--property={l}"));
+            run.args.splice(at..at, limits);
+            run.command()
+        };
+        let mut quiet = scoped("import time; time.sleep(3)", &[]).spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let show = std::process::Command::new("systemctl")
+            .args([
+                "--user",
+                "show",
+                "--value",
+                "--property=ManagedOOMPreference",
+            ])
+            .arg(&unit)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&show.stdout).trim(), "avoid");
+        assert!(quiet.wait().unwrap().success());
+        let told = |vm: &Vm| ended(vm, log).unwrap();
+        assert_eq!(told(&f.vm).end, End::Untold, "it ended by itself");
+        scope_ended(
+            f.vm.name(),
+            &unit,
+            SCOPE_END_WAIT,
+            || unit_active(&unit),
+            || None,
+        )
+        .unwrap();
+        let takes = "b = b'x' * (1 << 28); import time; time.sleep(20)";
+        let limits = ["MemoryMax=64M", "MemorySwapMax=0"];
+        assert!(!scoped(takes, &limits).status().unwrap().success());
+        let asked = Instant::now();
+        while told(&f.vm).end != End::OutOfMemory {
+            let journal = scope_journal(&f.vm);
+            assert!(asked.elapsed() < Duration::from_secs(20), "{journal:?}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        println!("{}", state_line(&f.vm, None, None));
+    }
+
     /// A VM that crashed says so after a long run too, whose log's head, with the run's command, is
     /// far from its end, and what to do then.
     #[test]
