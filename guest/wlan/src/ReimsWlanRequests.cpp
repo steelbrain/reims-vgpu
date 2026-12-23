@@ -314,7 +314,7 @@ IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 	});
 }
 
-IOReturn ReimsWlanInterface::setWCL_JOIN_ABORT(apple80211_wcl_abort_join *)
+IOReturn ReimsWlanInterface::setWCL_JOIN_ABORT(RwlnAbortJoin *)
 {
 	counted(kRequest_setWCL_JOIN_ABORT);
 	return gated([this] {

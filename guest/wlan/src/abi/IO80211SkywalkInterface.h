@@ -2,10 +2,11 @@
 // Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
-// IO80211SkywalkInterface, a class of Apple's on macOS 26.7 (x86-64): its size, its virtual
-// methods in their slots' order and the methods it exports. A number is a slot, counted from the
-// vtable's first word. A return type is not in a method's exported name, so those of methods we
-// neither call nor override are a guess.
+// IO80211SkywalkInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
+// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
+// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
+// more or less, its slots from there on are a few off. A return type is not in a method's exported
+// name, so those of methods we neither call nor override are a guess.
 
 #pragma once
 
@@ -56,13 +57,23 @@ struct ifnet_init_eparams;
 struct packet_info_tag;
 struct sockaddr_dl;
 struct userPrintCtx;
+#ifndef RWLN_ENUM_IO80211LinkState
+#define RWLN_ENUM_IO80211LinkState
+enum IO80211LinkState : uint32_t {};
+#endif
 #ifndef RWLN_ENUM_apple80211_wme_ac
 #define RWLN_ENUM_apple80211_wme_ac
 enum apple80211_wme_ac : uint32_t {};
 #endif
 
+static constexpr unsigned long kIO80211SkywalkInterfaceSize = RWLN_MACOS >= 26 ? 0x128 : 0x118;
+
 class IO80211SkywalkInterface : public IOSkywalkEthernetInterface {
+#if RWLN_MACOS >= 26
 	OSDeclareDefaultStructors(IO80211SkywalkInterface)
+#else
+	OSDeclareAbstractStructors(IO80211SkywalkInterface)
+#endif
 
 public:
 	// Apple overrides these, so a qualified call must name this class's own.
@@ -98,7 +109,7 @@ public:
 	IOReturn setHardwareAddress(ether_addr *a1) override; // 336
 	void setPromiscuousModeEnable(bool a1, uint32_t a2) override; // 341
 
-	// Its own, slots 355 to 462.
+	// Its own, slots 355 to 462, and 354 to 461 on macOS 15.
 	virtual IO80211PeerManager *createPeerManager(); // 355
 	virtual IO80211Peer *createPeer(uint8_t const *a1, IO80211PeerManager *a2); // 356
 	virtual IOReturn postMessage(uint32_t a1, void *a2, unsigned long a3, bool a4); // 357
@@ -127,6 +138,10 @@ public:
 	virtual IOReturn packetSpace(uint8_t a1); // 368
 	virtual bool isChipInterfaceReady(); // 369
 	virtual bool isDebounceOnGoing(); // 370
+#if RWLN_MACOS < 26
+	// 370 on macOS 15
+	virtual bool setLinkState(IO80211LinkState a1, uint32_t a2, bool a3, uint32_t a4);
+#endif
 	virtual uint32_t linkState(); // 371
 	// 372
 	virtual IOReturn setScanningState(uint32_t a1, bool a2, apple80211_scan_data *a3, int a4);
@@ -157,8 +172,10 @@ public:
 	// 391
 	virtual void setInfraSpecificFrameStats(apple80211_stat_report *a1,
 	        apple80211_infra_specific_stats *a2);
+#if RWLN_MACOS >= 26
 	// 392
 	virtual void setRxDataStallStats(apple80211_stat_report *a1, apple80211_rx_data_stall_report *a2);
+#endif
 	virtual IOReturn getWmeTxCounters(uint64_t *a1); // 393
 	virtual void setPeerManagerLogFlag(uint32_t a1, uint32_t a2, uint32_t a3); // 394
 	virtual bool setWoWEnabled(bool a1); // 395
@@ -175,7 +192,11 @@ public:
 	virtual bool shouldLog(uint64_t a1); // 405
 	virtual void vlogDebug(uint64_t a1, char const *a2, __builtin_va_list a3); // 406
 	virtual void vlogDebugBPF(uint64_t a1, char const *a2, __builtin_va_list a3); // 407
+#if RWLN_MACOS >= 26
 	virtual IOReturn createLinkQualityMonitor(IO80211Peer *a1, bool a2); // 408
+#else
+	virtual IOReturn createLinkQualityMonitor(IO80211Peer *a1, IOService *a2);
+#endif
 	virtual IOReturn releaseLinkQualityMonitor(IO80211Peer *a1); // 409
 	virtual IO80211PeerManager *getP2PSkywalkPeerMgr(); // 410
 	virtual int isCommandProhibited(int a1); // 411
@@ -185,6 +206,9 @@ public:
 	virtual bool init(IOService *a1, ether_addr *a2); // 415
 	virtual bool isInterfaceEnabled(); // 416
 	virtual ether_addr *getSelfMacAddr(); // 417
+#if RWLN_MACOS < 26
+	virtual IOReturn setMacAddress(ether_addr &a1) = 0; // 417 on macOS 15
+#endif
 	virtual IOSkywalkPacketBufferPool *getPacketPool(OSString *a1); // 418
 	virtual CCLogStream *getLogger() const; // 419
 	virtual IOReturn handleSIOCSIFADDR(); // 420
@@ -232,7 +256,9 @@ public:
 	        apple80211_latency_all_ac *a2);
 	virtual IOReturn getLastTxTimeStamp(uint64_t &a1); // 460
 	virtual IOReturn getLastRxTimeStamp(uint64_t &a1); // 461
+#if RWLN_MACOS >= 26
 	virtual IOReturn syncDPSStats(apple82011_postMessage_dps *a1); // 462
+#endif
 
 	uint32_t getInterfaceRole();
 	void setInterfaceRole(uint32_t role);
@@ -241,7 +267,9 @@ public:
 	void setInterfaceId(uint32_t id);
 
 protected:
-	uint8_t opaqueIO80211SkywalkInterface[0x128 - sizeof(IOSkywalkEthernetInterface)];
+	uint8_t opaqueIO80211SkywalkInterface[kIO80211SkywalkInterfaceSize -
+	                                      sizeof(IOSkywalkEthernetInterface)];
 };
 
-static_assert(sizeof(IO80211SkywalkInterface) == 0x128, "IO80211SkywalkInterface has another size");
+static_assert(sizeof(IO80211SkywalkInterface) == kIO80211SkywalkInterfaceSize,
+              "IO80211SkywalkInterface has another size");

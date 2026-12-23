@@ -1,8 +1,8 @@
 # The kext's native tests (`make test`): its rules that need no kernel, built for this Mac, one
 # program a tests/*_test.cpp. A test that reads the kext's sources finds them at RWLN_SRC.
 
-TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRWLN_SRC="$(CURDIR)/src"' -Isrc \
-	-I$(WIRE)
+TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRWLN_SRC="$(CURDIR)/src"' \
+	-DRWLN_MACOS=$(RWLN_MACOS) -Isrc -I$(WIRE)
 TEST_DEPS = $(HEADERS) $(WIRE)/reims_wlan_wire_sizes.h src/Info.plist tests/check.hpp Makefile \
 	tests.mk
 TESTS = $(patsubst tests/%.cpp,$(BUILD)/tests/%,$(wildcard tests/*_test.cpp))

@@ -2,14 +2,16 @@
 // Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
-// IOSkywalkNetworkInterface, a class of Apple's on macOS 26.7 (x86-64): its size, its virtual
-// methods in their slots' order and the methods it exports. A number is a slot, counted from the
-// vtable's first word. A return type is not in a method's exported name, so those of methods we
-// neither call nor override are a guess.
+// IOSkywalkNetworkInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
+// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
+// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
+// more or less, its slots from there on are a few off. A return type is not in a method's exported
+// name, so those of methods we neither call nor override are a guess.
 
 #pragma once
 
 #include "IOSkywalkInterface.h"
+#include "Release.h"
 #include <stdint.h>
 
 struct ether_addr;
@@ -24,6 +26,8 @@ struct ifnet_init_eparams;
 struct ifnet_traffic_descriptor_common;
 struct sockaddr_dl;
 
+static constexpr unsigned long kIOSkywalkNetworkInterfaceSize = RWLN_MACOS >= 26 ? 0xe0 : 0xd0;
+
 class IOSkywalkNetworkInterface : public IOSkywalkInterface {
 	OSDeclareAbstractStructors(IOSkywalkNetworkInterface)
 
@@ -33,14 +37,16 @@ public:
 	// Apple overrides these, so a qualified call must name this class's own.
 	void free() override; // 20
 	bool init(OSDictionary *a1) override; // 75
+#if RWLN_MACOS >= 26
 	bool willTerminate(IOService *a1, uint32_t a2) override; // 130
+#endif
 	void stop(IOService *a1) override; // 187
 	void joinPMtree(IOService *a1) override; // 246
 	IOReturn setAggressiveness(unsigned long a1, unsigned long a2) override; // 250
 	IOReturn enable(uint32_t a1) override; // 268
 	IOReturn disable(uint32_t a1) override; // 269
 
-	// Its own, slots 284 to 334.
+	// Its own, slots 284 to 334, and to 333 on macOS 15.
 	// 284
 	virtual IOReturn registerNetworkInterfaceWithLogicalLink(
 	        IOSkywalkNetworkInterface::RegistrationInfo const *a1, IOSkywalkLogicalLink *a2,
@@ -56,8 +62,10 @@ public:
 	virtual IOReturn processBSDCommand(__ifnet *a1, uint32_t a2, void *a3); // 292
 	virtual IOReturn processInterfaceCommand(ifdrv *a1); // 293
 	virtual IOReturn interfaceAdvisoryEnable(bool a1); // 294
+#if RWLN_MACOS >= 26
 	// 295
 	virtual void setRxFlowSteering(uint32_t a1, ifnet_traffic_descriptor_common *a2, uint32_t a3);
+#endif
 	virtual void setInterfaceEnable(bool a1); // 296
 	virtual void setRunningState(bool a1); // 297
 	virtual IOReturn handleChosenMedia(uint32_t a1); // 298
@@ -101,8 +109,9 @@ public:
 	virtual void _RESERVEDIOSkywalkNetworkInterface9();
 
 protected:
-	uint8_t opaqueIOSkywalkNetworkInterface[0xe0 - sizeof(IOSkywalkInterface)];
+	uint8_t opaqueIOSkywalkNetworkInterface[kIOSkywalkNetworkInterfaceSize -
+	                                        sizeof(IOSkywalkInterface)];
 };
 
-static_assert(sizeof(IOSkywalkNetworkInterface) == 0xe0,
+static_assert(sizeof(IOSkywalkNetworkInterface) == kIOSkywalkNetworkInterfaceSize,
               "IOSkywalkNetworkInterface has another size");

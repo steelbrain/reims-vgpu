@@ -17,6 +17,8 @@
 
 NAME     = ReimsWlan
 VERSION  = 1.0.0
+# The macOS whose Wi-Fi classes the kext declares (src/abi/Release.h).
+RWLN_MACOS = 26
 SDK     ?= $(shell xcrun --sdk macosx --show-sdk-path)
 KERNEL   = $(SDK)/System/Library/Frameworks/Kernel.framework/Headers
 
@@ -32,7 +34,7 @@ WIRE = ../../crates/reims-vgpu-wireless/include
 # A method of Apple's classes often shares its name with one of a parent's: the declarations keep
 # both, as the slots do.
 FLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I$(WIRE) \
-	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' \
+	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' -DRWLN_MACOS=$(RWLN_MACOS) \
 	-Os -Wall -Wextra -Wshadow-all -Werror -Wno-unused-parameter \
 	-Wno-overloaded-virtual -Wno-deprecated-declarations
 

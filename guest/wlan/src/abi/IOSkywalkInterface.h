@@ -2,7 +2,7 @@
 // Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
-// IOSkywalkInterface, a class of Apple's on macOS 26.7 (x86-64): its size, its virtual
+// IOSkywalkInterface, a class of Apple's on macOS 15.8 and 26.7 (x86-64): its size, its virtual
 // methods in their slots' order and the methods it exports. A number is a slot, counted from the
 // vtable's first word. A return type is not in a method's exported name, so those of methods we
 // neither call nor override are a guess.

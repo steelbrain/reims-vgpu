@@ -2,10 +2,11 @@
 // Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
-// IOSkywalkEthernetInterface, a class of Apple's on macOS 26.7 (x86-64): its size, its virtual
-// methods in their slots' order and the methods it exports. A number is a slot, counted from the
-// vtable's first word. A return type is not in a method's exported name, so those of methods we
-// neither call nor override are a guess.
+// IOSkywalkEthernetInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
+// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
+// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
+// more or less, its slots from there on are a few off. A return type is not in a method's exported
+// name, so those of methods we neither call nor override are a guess.
 
 #pragma once
 
@@ -19,6 +20,8 @@ struct ifnet_init_eparams;
 struct nicproxy_info_s;
 struct nicproxy_limits_info_s;
 struct sockaddr_dl;
+
+static constexpr unsigned long kIOSkywalkEthernetInterfaceSize = RWLN_MACOS >= 26 ? 0x120 : 0x110;
 
 class IOSkywalkEthernetInterface : public IOSkywalkNetworkInterface {
 	OSDeclareDefaultStructors(IOSkywalkEthernetInterface)
@@ -72,8 +75,9 @@ public:
 	IOReturn initRegistrationInfo(RegistrationInfo *info, uint32_t version, unsigned long size);
 
 protected:
-	uint8_t opaqueIOSkywalkEthernetInterface[0x120 - sizeof(IOSkywalkNetworkInterface)];
+	uint8_t opaqueIOSkywalkEthernetInterface[kIOSkywalkEthernetInterfaceSize -
+	                                         sizeof(IOSkywalkNetworkInterface)];
 };
 
-static_assert(sizeof(IOSkywalkEthernetInterface) == 0x120,
+static_assert(sizeof(IOSkywalkEthernetInterface) == kIOSkywalkEthernetInterfaceSize,
               "IOSkywalkEthernetInterface has another size");

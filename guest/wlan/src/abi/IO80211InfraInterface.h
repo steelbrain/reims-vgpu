@@ -2,10 +2,11 @@
 // Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
-// IO80211InfraInterface, a class of Apple's on macOS 26.7 (x86-64): its size, its virtual
-// methods in their slots' order and the methods it exports. A number is a slot, counted from the
-// vtable's first word. A return type is not in a method's exported name, so those of methods we
-// neither call nor override are a guess.
+// IO80211InfraInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
+// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
+// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
+// more or less, its slots from there on are a few off. A return type is not in a method's exported
+// name, so those of methods we neither call nor override are a guess.
 
 #pragma once
 
@@ -53,8 +54,14 @@ enum IO80211LinkState : uint32_t {};
 enum apple80211_wme_ac : uint32_t {};
 #endif
 
+static constexpr unsigned long kIO80211InfraInterfaceSize = RWLN_MACOS >= 26 ? 0x130 : 0x120;
+
 class IO80211InfraInterface : public IO80211SkywalkInterface {
+#if RWLN_MACOS >= 26
 	OSDeclareAbstractStructors(IO80211InfraInterface)
+#else
+	OSDeclareDefaultStructors(IO80211InfraInterface)
+#endif
 
 public:
 	// Apple overrides these, so a qualified call must name this class's own.
@@ -92,6 +99,10 @@ public:
 	IOReturn pendingPackets(uint8_t a1) override; // 367
 	IOReturn packetSpace(uint8_t a1) override; // 368
 	bool isDebounceOnGoing() override; // 370
+#if RWLN_MACOS < 26
+	// 370 on macOS 15
+	bool setLinkState(IO80211LinkState a1, uint32_t a2, bool a3, uint32_t a4) override;
+#endif
 	uint32_t linkState() override; // 371
 	// 372
 	IOReturn setScanningState(uint32_t a1, bool a2, apple80211_scan_data *a3, int a4) override;
@@ -120,36 +131,51 @@ public:
 	// 391
 	void setInfraSpecificFrameStats(apple80211_stat_report *a1,
 	        apple80211_infra_specific_stats *a2) override;
+#if RWLN_MACOS >= 26
 	// 392
 	void setRxDataStallStats(apple80211_stat_report *a1, apple80211_rx_data_stall_report *a2) override;
+#endif
 	IOReturn getWmeTxCounters(uint64_t *a1) override; // 393
 	void setPeerManagerLogFlag(uint32_t a1, uint32_t a2, uint32_t a3) override; // 394
 	bool setWoWEnabled(bool a1) override; // 395
 	bool wowEnabled() override; // 396
+#if RWLN_MACOS >= 26
 	IOReturn createLinkQualityMonitor(IO80211Peer *a1, bool a2) override; // 408
+#else
+	IOReturn createLinkQualityMonitor(IO80211Peer *a1, IOService *a2) override;
+#endif
 	IOReturn releaseLinkQualityMonitor(IO80211Peer *a1) override; // 409
 	uint32_t getAssocState() override; // 429
 	IOReturn getLQMSummary(apple80211_lqm_summary *a1) override; // 440
 
-	// Its own, slots 463 to 470.
+	// Its own, slots 463 to 470, and 462 to 466 on macOS 15.
+#if RWLN_MACOS >= 26
 	// 463
 	virtual bool setLinkState(IO80211LinkState a1, uint32_t a2, bool a3, uint32_t a4, uint32_t a5);
 	// 464
 	virtual bool setLinkStateInternal(IO80211LinkState a1, uint32_t a2, bool a3, uint32_t a4,
 	        uint32_t a5);
+#else
+	virtual bool setLinkStateInternal(IO80211LinkState a1, uint32_t a2, bool a3, uint32_t a4);
+#endif
 	virtual void setCurrentApAddress(ether_addr *a1); // 465
 	virtual IOReturn setWCL_ADVISORTY_INFO(apple80211_wcl_advisory_info *a1); // 466
 	virtual IOReturn getWCL_TX_RX_LATENCY(apple80211_wcl_tx_rx_latency *a1); // 467
+#if RWLN_MACOS >= 26
 	virtual IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *a1); // 468
+#endif
 	virtual IOReturn createLQMData(); // 469
+#if RWLN_MACOS >= 26
 	virtual IOReturn setMacAddress(mloAddrArray &a1) = 0; // 470
+#endif
 
 	IOReturn registerInfraEthernetInterface(IOSkywalkEthernetInterface::RegistrationInfo *info,
 	        IOSkywalkPacketQueue **queues, uint32_t count, IOSkywalkPacketBufferPool *txPool,
 	        IOSkywalkPacketBufferPool *rxPool);
 
 protected:
-	uint8_t opaqueIO80211InfraInterface[0x130 - sizeof(IO80211SkywalkInterface)];
+	uint8_t opaqueIO80211InfraInterface[kIO80211InfraInterfaceSize - sizeof(IO80211SkywalkInterface)];
 };
 
-static_assert(sizeof(IO80211InfraInterface) == 0x130, "IO80211InfraInterface has another size");
+static_assert(sizeof(IO80211InfraInterface) == kIO80211InfraInterfaceSize,
+              "IO80211InfraInterface has another size");

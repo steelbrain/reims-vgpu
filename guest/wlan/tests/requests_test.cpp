@@ -1,0 +1,71 @@
+// The requests the family makes of an adapter's interface (abi/Requests.h): how many there are, and
+// the slot of the first and the last of each run of them. The kernel's vtable leaves these slots
+// unnamed, so nothing in a guest could tell a request that slipped into its neighbour's.
+#include <cstring>
+
+#include "abi/Requests.h"
+#include "check.hpp"
+
+namespace {
+
+const char *const kNames[] = {
+#define RWLN_NAME(kind, method, argument) #method,
+    RWLN_REQUESTS(RWLN_NAME)
+#undef RWLN_NAME
+};
+
+// Slots counted from the first method, two fewer than from the vtable's first word.
+struct Place {
+	const char *method;
+	uint32_t in26, in15; // 0: the release has no such request
+};
+constexpr uint32_t kFirst26 = 469, kFirst15 = 465;
+constexpr uint32_t kFirst = RWLN_MACOS == 26 ? kFirst26 : kFirst15;
+const Place kPlaces[] = {
+    {"getCHANNEL", 469, 465},
+    {"getSIB_COEX_STATUS", 530, 526},
+    {"getWIFI_BT_5G_POLICY", 0, 527},
+    {"getWCL_EXTENDED_BSS_INFO", 531, 528},
+    {"getSYSTEM_SLEEP_CONFIG", 538, 535},
+    {"getSMARTCCA_OPMODE", 539, 0},
+    {"getPOWERTABLE_VERSION", 545, 0},
+    {"setCIPHER_KEY", 546, 536},
+    {"setSENSING_DISABLE", 589, 579},
+    {"set6G_MODE", 0, 580},
+    {"setWCL_LEAVE_NETWORK", 590, 581},
+    {"setWCL_JOIN_ABORT", 599, 590},
+    {"setWCL_SCAN_REQ", 601, 592},
+    {"setWCL_ASSOCIATE", 602, 593},
+    {"setVOICE_IND_STATE", 606, 597},
+    {"setWCL_LINK_STATE_UPDATE", 0, 598},
+    {"setRSN_XE", 607, 599},
+    {"setWIFI_BT_5G_POLICY", 0, 600},
+    {"setMWS_ACCESSORY_POWER_LIMIT_WIFI_ENH", 608, 654},
+    {"setWCL_ULOFDMA_STATE", 609, 601},
+    {"setSDB_ENABLE", 661, 653},
+    {"setBTCOEX_EXT_PROFILE", 662, 0},
+    {"setMITIGATE_INTERFERENCE", 667, 0},
+};
+
+uint32_t slotOf(const char *method)
+{
+	uint32_t found = 0;
+	for (uint32_t i = 0; i < kRwlnRequests; i++) {
+		if (std::strcmp(kNames[i], method) != 0)
+			continue;
+		check(found == 0, "a request is there once");
+		found = kFirst + i;
+	}
+	return found;
+}
+
+} // namespace
+
+int main()
+{
+	check(kRwlnRequests == (RWLN_MACOS == 26 ? 199 : 190), "how many requests there are");
+	for (const Place &place : kPlaces)
+		check(slotOf(place.method) == (RWLN_MACOS == 26 ? place.in26 : place.in15), place.method);
+	std::printf("requests_test: OK (%d checks)\n", checks);
+	return 0;
+}
