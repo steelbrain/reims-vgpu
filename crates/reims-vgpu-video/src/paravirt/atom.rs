@@ -105,14 +105,6 @@ impl AtomWriter {
         Self::default()
     }
 
-    /// A writer that appends to `bytes`.
-    pub fn with_bytes(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes,
-            open: Vec::new(),
-        }
-    }
-
     /// Starts an atom of type `kind`; its payload is what is written until
     /// the matching [`end`](Self::end).
     pub fn begin(&mut self, kind: FourCc) -> &mut Self {

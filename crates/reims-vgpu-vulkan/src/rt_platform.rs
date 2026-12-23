@@ -68,7 +68,7 @@ pub(crate) mod precision;
 pub(crate) mod queue;
 pub(crate) mod render;
 pub(crate) mod render_pipeline;
-pub(crate) mod stage;
+pub mod stage;
 pub(crate) mod state;
 pub mod summary;
 pub(crate) mod surface;
