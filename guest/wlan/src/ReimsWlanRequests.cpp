@@ -218,6 +218,7 @@ IOReturn ReimsWlanInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link
 			counters.familyLinkDown++;
 		if (up && hostLink.taken())
 			counters.hosts++;
+		device->link(up && hostLink.told);
 		reportSoon();
 		return kIOReturnSuccess;
 	});

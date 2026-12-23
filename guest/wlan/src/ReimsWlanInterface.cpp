@@ -736,6 +736,7 @@ void ReimsWlanInterface::announce()
 void ReimsWlanInterface::withdraw()
 {
 	hostLink.ended();
+	device->link(false);
 	counters.linkDowns++;
 	controller->setLinkStatus(kIONetworkLinkValid, nullptr, 0);
 	setLinkState(static_cast<IO80211LinkState>(1), 0, false, 0, 0);

@@ -180,7 +180,7 @@ void RwlnDevice::stop()
 	// Also a device a boot before this one left running.
 	write(RWL_REG_CONTROL, RWL_CONTROL_STOP);
 	(void)read(RWL_REG_STATUS); // the stop is done before the memory is anything else's
-	started = false;
+	started = linked = false;
 }
 
 void RwlnDevice::close()

@@ -51,6 +51,15 @@ public:
 			write(RWL_REG_DOORBELL, rings);
 	}
 
+	// Says whether macOS has the link, by its own account: where it has not, the guest needs its
+	// wired card.
+	void link(bool up)
+	{
+		if (started && linked != up)
+			write(RWL_REG_LINK, up ? 1 : 0);
+		linked = started && up;
+	}
+
 	RwlnProducer transmit, request;
 	RwlnConsumer receive, event;
 	uint8_t *transmitBuffer(uint32_t slot) const { return buffers(RWL_RING_TRANSMIT, slot); }
@@ -76,4 +85,5 @@ private:
 	uint8_t station[6] = {};
 	RwlnMemory control, data;
 	bool started = false;
+	bool linked = false; // as the device was last told
 };
