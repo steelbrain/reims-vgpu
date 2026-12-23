@@ -1,6 +1,7 @@
 //! The rt platform's render pipeline states ([`RtRenderPipeline`]): rt's, made of the display's
-//! value ([`RenderPipelineDesc`]) or of core's whole descriptor ([`FullRenderPipelineDesc`]), with
-//! the sampler indices their samplers take, as a compute state's (`super::pipeline`).
+//! value ([`RenderPipelineDesc`]), of core's whole descriptor ([`FullRenderPipelineDesc`]) or of
+//! its mesh one ([`FullMeshRenderPipelineDesc`]), with the sampler indices their samplers take, as
+//! a compute state's (`super::pipeline`).
 //!
 //! - **The descriptor** is rt's of core's values: each function as it was made
 //!   (`super::library`), with the functions its stage links; the vertex descriptor's layouts and
@@ -23,23 +24,31 @@
 //!   (`rt-refused-gap`); the translator's refusals (`rt-refused-translation`). A state for
 //!   indirect command buffers is rt's on every device: it pulls every vertex attribute its vertex
 //!   function reads, and its vertex function skips the commands outside an execution's range.
+//! - **A mesh descriptor** ([`of_mesh_descriptor`]) is rt's mesh descriptor in the same way, its
+//!   object, mesh and fragment functions with those their stages link. A maximum, a payload length
+//!   or a required threadgroup size of 0 is Metal's own, none in rt's. rt makes the state where
+//!   device creation enabled `VK_EXT_mesh_shader` with its task and mesh stages
+//!   ([`makes_mesh_states`]), and elsewhere refuses every one (`rt-refused-translation`,
+//!   `Unsupported` of `MeshShading`), as a device whose `supportsMeshShaders` is NO. An object or
+//!   mesh function with a threadgroup memory argument is rt's gap (`rt-refused-gap`).
 //! - **Its samplers' indices** are taken as a compute state's are, the vertex function's samplers
-//!   first, then the fragment function's.
+//!   first, then the fragment function's; a mesh state's, the object function's, the mesh
+//!   function's, then the fragment function's.
 //! - **Its answers** are a drawing state's. `maxTotalThreadsPerThreadgroup` is 0 and
 //!   `threadgroupSizeMatchesTileSize` NO, as Metal's drawing state answers (metal2vulkan's
-//!   measurement on an M3 Max and an M4). The object and mesh stages' answers are 0, as Metal's
-//!   for a state with neither stage. `gpuResourceID` and `resourceIndex` are 0.
+//!   measurement on an M3 Max and an M4). The object and mesh stages' maxima and execution widths
+//!   are rt's: a mesh state's are Metal's, a stage's threads held to the device's limit of its
+//!   Vulkan stage, below Metal's 1024 on some; 0 for a stage the state has none of, and for every
+//!   one of a vertex function's state. `gpuResourceID` and `resourceIndex` are 0.
 //!   `supportIndirectCommandBuffers` is rt's, the descriptor's. `uniqueIdentifier` is one of
 //!   the compute states' count. `imageblockSampleLength` and
 //!   `imageblockMemoryLengthForDimensions:` are rt's: the colour attachments' texels as Metal
 //!   packs them, and that times the dimensions' width and height and the sample count. Where rt
 //!   refuses one (`Gap::ImageblockLength`: a colour format with no measured place in Metal's
 //!   record), the answer is 0, counted (`rt-refused-gap`).
-//! - **Its slots' writes** are the vertex and fragment functions' own, as a compute state's are
-//!   its kernel's (rt's interface of each, `texture_accesses`). A drawing state has no tile,
-//!   object or mesh function, so it writes no slot of theirs.
-//! - **Mesh render pipeline states** are unbuilt: rt has none. The creator answers its `NSError`,
-//!   counted (`rt-unbuilt-mesh-pipeline`).
+//! - **Its slots' writes** are its functions' own, as a compute state's are its kernel's (rt's
+//!   interface of each, `texture_accesses`). A state writes no slot of a stage it has no function
+//!   of, and none has a tile function.
 
 use metal2vulkan::metal::{
     BlendFactor, BlendOperation, ColorWriteMask, PixelFormat, PrimitiveTopologyClass,
@@ -55,24 +64,22 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::resource::{RenderFunction, RenderPipeline};
 use crate::core::platform::types::{MtlSize, NsErrorText};
 use crate::core::platform::values::{
-    ColorAttachmentDesc, FullMeshRenderPipelineDesc, FullRenderPipelineDesc, PrivateRenderDesc,
-    RenderPipelineDesc, TessellationDesc, VertexDesc,
+    ColorAttachmentDesc, FullMeshRenderPipelineDesc, FullRenderPipelineDesc, LinkedFunctionsDesc,
+    PrivateRenderDesc, RenderPipelineDesc, TessellationDesc, VertexDesc,
 };
 use crate::core::raise::RaiseResult;
 use crate::core::trace;
 
 use super::device::RtDevice;
-use super::diag::FunctionName;
 use super::pipeline::{
     IMAGEBLOCK_MEMORY_LENGTH, Lease, Taking, dimensions, linked_functions, next_identifier,
     specialized, writes, written_slots,
 };
 use super::state::value;
 use super::unbuilt::{
-    Named, RtRefusal, Unbuilt, naming_functions, refused_error, refused_error_as,
-    rt_refused_imageblock, stage_function,
+    Named, RtRefusal, naming_functions, refused_error_as, rt_refused_imageblock, stage_function,
 };
-use super::{RtObj, RtPlatform};
+use super::{RtFunction, RtObj, RtPlatform};
 
 /// `newRenderPipelineStateWithDescriptor:error:`.
 pub const WITH_DESCRIPTOR: &str = "newRenderPipelineStateWithDescriptor:error:";
@@ -99,6 +106,12 @@ pub struct RtRenderPipeline {
     vertex_written: Box<[u32]>,
     /// The texture slots the fragment function may write.
     fragment_written: Box<[u32]>,
+    /// The texture slots the object function may write.
+    object_written: Box<[u32]>,
+    /// The texture slots the mesh function may write.
+    mesh_written: Box<[u32]>,
+    /// Whether it is a mesh state, which has a mesh function and no vertex function.
+    mesh: bool,
     /// Its colour attachments' pixel formats, by index, and its sample count, as the guest's
     /// descriptor gave them: what the boot diagnostics key its `imageblockSampleLength` asks by.
     colors: ([u32; 8], u32),
@@ -108,7 +121,7 @@ pub struct RtRenderPipeline {
     /// Its attachment formats and raster sample count, for the first line of rt's refusals of a
     /// draw of it into a pass of other formats (`super::render`).
     formats: Formats,
-    /// Its vertex and fragment functions' names, by their roles, which the first line of each
+    /// Its functions' names, by their roles, which the first line of each
     /// kind of rt's refusals of a draw of it names (`super::render`): the names alone, which keep
     /// none of a library the guest released.
     functions: Named,
@@ -120,7 +133,7 @@ pub struct RtRenderPipeline {
 pub struct Raster {
     /// `rasterizationEnabled`.
     pub enabled: bool,
-    /// `inputPrimitiveTopology`.
+    /// `inputPrimitiveTopology`, which a mesh descriptor has none of: `Unspecified`.
     pub topology: PrimitiveTopologyClass,
     /// `rasterSampleCount`.
     pub samples: u32,
@@ -142,6 +155,18 @@ impl Raster {
             alpha_to_coverage: d.alpha_to_coverage,
             alpha_to_one: d.alpha_to_one,
             open_gl_mode: d.private.open_gl_mode_enabled,
+        }
+    }
+
+    /// The fields of rt's mesh descriptor `d`.
+    fn of_mesh(d: &rt::MeshPipelineDescriptor) -> Raster {
+        Raster {
+            enabled: d.rasterization_enabled,
+            topology: PrimitiveTopologyClass::Unspecified,
+            samples: d.raster_sample_count,
+            alpha_to_coverage: d.alpha_to_coverage,
+            alpha_to_one: d.alpha_to_one,
+            open_gl_mode: false,
         }
     }
 }
@@ -182,11 +207,28 @@ pub struct Formats {
 impl Formats {
     /// The formats of rt's descriptor `d`.
     fn of(d: &rt::RenderPipelineDescriptor) -> Formats {
+        let depth_stencil = (d.depth_format, d.stencil_format);
+        Formats::new(&d.color_attachments, depth_stencil, d.raster_sample_count)
+    }
+
+    /// The formats of rt's mesh descriptor `d`.
+    fn of_mesh(d: &rt::MeshPipelineDescriptor) -> Formats {
+        let depth_stencil = (d.depth_format, d.stencil_format);
+        Formats::new(&d.color_attachments, depth_stencil, d.raster_sample_count)
+    }
+
+    /// The formats of `colors`, of the depth and stencil formats `(depth, stencil)`, and
+    /// `samples`.
+    fn new(
+        colors: &[Option<rt::ColorAttachmentDescriptor>; 8],
+        (depth, stencil): (Option<PixelFormat>, Option<PixelFormat>),
+        samples: u32,
+    ) -> Formats {
         Formats {
-            colors: (d.color_attachments.each_ref()).map(|c| c.as_ref().map(|c| c.pixel_format)),
-            depth: d.depth_format,
-            stencil: d.stencil_format,
-            samples: d.raster_sample_count,
+            colors: (colors.each_ref()).map(|c| c.as_ref().map(|c| c.pixel_format)),
+            depth,
+            stencil,
+            samples,
         }
     }
 }
@@ -233,6 +275,23 @@ impl RtRenderPipeline {
         self.functions.clone()
     }
 
+    /// The buffer slots a draw of it may write, by stage. rt answers the vertex and fragment
+    /// functions' alone (`writable_buffer_masks`), so a mesh state's object and mesh functions may
+    /// write every slot of theirs.
+    pub(super) fn writable_buffers(&self) -> StageMasks {
+        let (vertex, fragment) = self.rt.writable_buffer_masks();
+        let all = match self.mesh {
+            true => u32::MAX,
+            false => 0,
+        };
+        StageMasks {
+            vertex,
+            fragment,
+            object: all,
+            mesh: all,
+        }
+    }
+
     /// The samplers it numbers, in rt's order.
     pub fn samplers(&self) -> &[rt::NumberedSampler] {
         self.lease.samplers()
@@ -242,6 +301,26 @@ impl RtRenderPipeline {
     pub fn sampler_indices(&self) -> &[u32] {
         self.lease.indices()
     }
+}
+
+/// A mask of buffer slots of each stage of a render encoder but the tile stage, bit `i` slot `i`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct StageMasks {
+    /// The vertex function's.
+    pub vertex: u32,
+    /// The fragment function's.
+    pub fragment: u32,
+    /// The object function's.
+    pub object: u32,
+    /// The mesh function's.
+    pub mesh: u32,
+}
+
+/// Whether rt makes mesh states on `device`: where its device creation enabled the mesh extension,
+/// which it does with the task and mesh stages and multi-draw indirect all there, and with none of
+/// them otherwise (its README, "Mesh stages").
+pub(super) fn makes_mesh_states(device: &rt::Device) -> bool {
+    (device.extensions().iter()).any(|name| name.as_c_str() == ash::ext::mesh_shader::NAME)
 }
 
 #[cfg(test)]
@@ -271,7 +350,8 @@ pub fn of_value(
         pixel_format: desc.color0_pixel_format,
         ..ColorAttachmentDesc::default()
     };
-    d.color_attachments[0] = color_attachment(&color0).map_err(refused)?;
+    d.color_attachments[0] =
+        color_attachment(&color0).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
     let mut formats = [0; 8];
     formats[0] = u32::try_from(desc.color0_pixel_format).unwrap_or(u32::MAX);
     make(device, &d, (formats, 1))
@@ -296,38 +376,125 @@ pub fn of_descriptor(
     };
     let mut d = rt::RenderPipelineDescriptor::new(rt::StageSource::Function(vertex));
     d.fragment = fragment;
-    fields(&mut d, desc).map_err(refused)?;
+    fields(&mut d, desc).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
+    make(
+        device,
+        &d,
+        raw_colors(&desc.colors, desc.raster_sample_count),
+    )
+}
+
+/// The raw pixel formats of `colors`, by index, and the sample count `samples`, as
+/// [`RtRenderPipeline::colors`] holds them.
+fn raw_colors(colors: &[(u64, ColorAttachmentDesc)], samples: u64) -> ([u32; 8], u32) {
     let mut formats = [0; 8];
-    for (index, c) in &desc.colors {
+    for (index, c) in colors {
         let slot = usize::try_from(*index).ok();
         if let Some(format) = slot.and_then(|i| formats.get_mut(i)) {
             *format = u32::try_from(c.pixel_format).unwrap_or(u32::MAX);
         }
     }
-    let samples = u32::try_from(desc.raster_sample_count).unwrap_or(u32::MAX);
-    make(device, &d, (formats, samples))
+    (formats, u32::try_from(samples).unwrap_or(u32::MAX))
 }
 
-/// Unbuilt ([`Unbuilt::MeshPipeline`]): the creator's `NSError`, the first refusal's line naming
-/// the descriptor's functions (`super::unbuilt::naming_functions`).
+/// The mesh state of core's whole descriptor `desc` (the module's docs).
 pub fn of_mesh_descriptor(
+    device: &RtObj<RtDevice>,
     desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
-    let stages = [
-        ("object", desc.object),
-        ("mesh", Some(desc.mesh)),
-        ("fragment", desc.fragment),
-    ];
-    let named = (stages.into_iter())
-        .filter_map(|(role, f)| f.map(|f| (role, FunctionName::of(&f.linked().function))))
-        .collect();
-    let refused = || refused_error(Unbuilt::MeshPipeline, WITH_MESH_DESCRIPTOR);
-    Err(naming_functions(named, refused))
+    let mut d = rt::MeshPipelineDescriptor::new(mesh_stage(desc.mesh, &desc.mesh_linked)?);
+    if let Some(object) = desc.object {
+        d.object = Some(mesh_stage(object, &desc.object_linked)?);
+    }
+    if let Some(fragment) = desc.fragment {
+        d.fragment = Some(mesh_stage(fragment, &desc.fragment_linked)?);
+    }
+    mesh_fields(&mut d, desc).map_err(|why| refused(WITH_MESH_DESCRIPTOR, &why))?;
+    make_mesh(
+        device,
+        &d,
+        raw_colors(&desc.colors, desc.raster_sample_count),
+    )
 }
 
-/// The `NSError` of Metal's refusal of the value named by `why`, counted.
-fn refused(why: String) -> NsErrorText {
-    refused_error_as(WITH_DESCRIPTOR, RtRefusal::Refused, &why)
+/// `function` as a stage of a mesh descriptor, with the functions the stage links.
+fn mesh_stage(
+    function: &RtObj<RtFunction>,
+    linked: &LinkedFunctionsDesc<RtPlatform>,
+) -> Result<rt::StageSource, NsErrorText> {
+    let mut stage = function.stage();
+    specialized(WITH_MESH_DESCRIPTOR, &stage)?;
+    stage.linked = linked_functions(linked);
+    Ok(rt::StageSource::Function(stage))
+}
+
+/// The `NSError` of Metal's refusal by the creator `sel` of the value named by `why`, counted.
+fn refused(sel: &'static str, why: &str) -> NsErrorText {
+    refused_error_as(sel, RtRefusal::Refused, &why)
+}
+
+/// Sets `d`'s fields past its functions from `desc`'s (the module's docs).
+///
+/// Err: the first value rt's descriptor has no value of, named.
+fn mesh_fields(
+    d: &mut rt::MeshPipelineDescriptor,
+    desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
+) -> Result<(), String> {
+    color_attachments(&mut d.color_attachments, &desc.colors)?;
+    d.depth_format = format("depth pixel format", desc.depth_pixel_format)?;
+    d.stencil_format = format("stencil pixel format", desc.stencil_pixel_format)?;
+    d.raster_sample_count = count("raster sample count", desc.raster_sample_count)?;
+    d.alpha_to_coverage = desc.alpha_to_coverage;
+    d.alpha_to_one = desc.alpha_to_one;
+    d.rasterization_enabled = desc.rasterization_enabled;
+    d.max_total_threads_per_object_threadgroup = set_count(
+        "maximum total threads per object threadgroup",
+        desc.max_total_threads_per_object_threadgroup,
+    )?;
+    d.max_total_threads_per_mesh_threadgroup = set_count(
+        "maximum total threads per mesh threadgroup",
+        desc.max_total_threads_per_mesh_threadgroup,
+    )?;
+    // Metal takes any count, and holds no draw to it: one past 32 bits is as good as the largest.
+    d.max_total_threadgroups_per_mesh_grid =
+        Some(u32::try_from(desc.max_total_threadgroups_per_mesh_grid).unwrap_or(u32::MAX))
+            .filter(|&n| n != 0);
+    d.object_threadgroup_size_is_multiple_of_thread_execution_width =
+        desc.object_threadgroup_size_is_multiple_of_execution_width;
+    d.mesh_threadgroup_size_is_multiple_of_thread_execution_width =
+        desc.mesh_threadgroup_size_is_multiple_of_execution_width;
+    d.payload_memory_length = set_count("payload memory length", desc.payload_memory_length)?;
+    d.max_vertex_amplification_count = count(
+        "maximum vertex amplification count",
+        desc.max_vertex_amplification_count,
+    )?;
+    d.required_threads_per_object_threadgroup = set_size(
+        "required threads per object threadgroup",
+        desc.required_threads_per_object_threadgroup,
+    )?;
+    d.required_threads_per_mesh_threadgroup = set_size(
+        "required threads per mesh threadgroup",
+        desc.required_threads_per_mesh_threadgroup,
+    )?;
+    d.support_indirect_command_buffers = desc.support_indirect_command_buffers;
+    Ok(())
+}
+
+/// Sets rt's `attachments` from `colors`, each at its index.
+///
+/// Err: the first index past the eighth or value rt's attachment has no value of, named.
+fn color_attachments(
+    attachments: &mut [Option<rt::ColorAttachmentDescriptor>; 8],
+    colors: &[(u64, ColorAttachmentDesc)],
+) -> Result<(), String> {
+    for (index, c) in colors {
+        let slot = usize::try_from(*index).ok();
+        let Some(slot) = slot.and_then(|i| attachments.get_mut(i)) else {
+            return Err(format!("colour attachment {index}"));
+        };
+        *slot = color_attachment(c)?;
+    }
+    Ok(())
 }
 
 /// Sets `d`'s fields past its functions from `desc`'s.
@@ -340,14 +507,7 @@ fn fields(
     if let Some(v) = &desc.vertex_descriptor {
         d.vertex_descriptor = Some(vertex_descriptor(v)?);
     }
-    for (index, c) in &desc.colors {
-        let slot = usize::try_from(*index).ok();
-        let slot = slot.and_then(|i| d.color_attachments.get_mut(i));
-        let Some(slot) = slot else {
-            return Err(format!("colour attachment {index}"));
-        };
-        *slot = color_attachment(c)?;
-    }
+    color_attachments(&mut d.color_attachments, &desc.colors)?;
     d.depth_format = format("depth pixel format", desc.depth_pixel_format)?;
     d.stencil_format = format("stencil pixel format", desc.stencil_pixel_format)?;
     d.raster_sample_count = count("raster sample count", desc.raster_sample_count)?;
@@ -379,6 +539,21 @@ fn fields(
 /// `raw` as a count rt holds in 32 bits, or the error naming it as `what`.
 fn count(what: &str, raw: u64) -> Result<u32, String> {
     u32::try_from(raw).map_err(|_| format!("{what} {raw}"))
+}
+
+/// `raw` as [`count`], none for 0, which leaves Metal's own.
+fn set_count(what: &str, raw: u64) -> Result<Option<u32>, String> {
+    Ok(Some(count(what, raw)?).filter(|&n| n != 0))
+}
+
+/// `size` as [`count`]s, none for a size of zeros, which leaves none required.
+fn set_size(what: &str, size: MtlSize) -> Result<Option<[u32; 3]>, String> {
+    let size = [
+        count(what, size.width)?,
+        count(what, size.height)?,
+        count(what, size.depth)?,
+    ];
+    Ok(Some(size).filter(|&size| size != [0; 3]))
 }
 
 /// The pixel format `raw` names: none for `MTLPixelFormatInvalid`.
@@ -490,42 +665,105 @@ fn make(
     colors: ([u32; 8], u32),
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut taking = Taking::new(device);
+    let made = timed(|| (device.rt()).new_render_pipeline_state(descriptor, |all| taking.ids(all)));
+    if let Err(error) = &made {
+        super::diag::keep_refused_render(WITH_DESCRIPTOR, error, descriptor);
+    }
+    let shape = Shape {
+        mesh: false,
+        colors,
+        raster: Raster::of(descriptor),
+        formats: Formats::of(descriptor),
+        functions: names([
+            ("vertex", Some(&descriptor.vertex)),
+            ("fragment", descriptor.fragment.as_ref()),
+        ]),
+    };
+    state(WITH_DESCRIPTOR, taking, made, shape)
+}
+
+/// As [`make`], of a mesh descriptor.
+fn make_mesh(
+    device: &RtObj<RtDevice>,
+    descriptor: &rt::MeshPipelineDescriptor,
+    colors: ([u32; 8], u32),
+) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
+    let mut taking = Taking::new(device);
+    let made =
+        timed(|| (device.rt()).new_mesh_render_pipeline_state(descriptor, |all| taking.ids(all)));
+    if let Err(error) = &made {
+        super::diag::keep_refused_mesh_render(WITH_MESH_DESCRIPTOR, error, descriptor);
+    }
+    let shape = Shape {
+        mesh: true,
+        colors,
+        raster: Raster::of_mesh(descriptor),
+        formats: Formats::of_mesh(descriptor),
+        functions: names([
+            ("object", descriptor.object.as_ref()),
+            ("mesh", Some(&descriptor.mesh)),
+            ("fragment", descriptor.fragment.as_ref()),
+        ]),
+    };
+    state(WITH_MESH_DESCRIPTOR, taking, made, shape)
+}
+
+/// `make`'s answer, its time traced.
+fn timed<T>(make: impl FnOnce() -> T) -> T {
     let started = trace::on().then(trace::now);
-    let made = (device.rt()).new_render_pipeline_state(descriptor, |samplers| taking.ids(samplers));
+    let made = make();
     if let Some(started) = started {
         // rtpso: the nanoseconds rt's make of the state took
         trace::event("rtpso", &[trace::now().saturating_sub(started)]);
     }
-    if let Err(error) = &made {
-        super::diag::keep_refused_render(WITH_DESCRIPTOR, error, descriptor);
-    }
-    let fragment = descriptor.fragment.as_ref().and_then(stage_function);
-    let stages = [
-        ("vertex", stage_function(&descriptor.vertex)),
-        ("fragment", fragment),
-    ];
-    let functions: Named = (stages.into_iter())
-        .filter_map(|(role, f)| f.map(|f| (role, f)))
-        .collect();
+    made
+}
+
+/// The names of the functions of `stages`, by their roles.
+fn names<const N: usize>(stages: [(&'static str, Option<&rt::StageSource>); N]) -> Named {
+    (stages.into_iter())
+        .filter_map(|(role, f)| f.and_then(stage_function).map(|f| (role, f)))
+        .collect()
+}
+
+/// What a state keeps of its descriptor.
+struct Shape {
+    mesh: bool,
+    colors: ([u32; 8], u32),
+    raster: Raster,
+    formats: Formats,
+    functions: Named,
+}
+
+/// The state of rt's answer `made` of the creator `sel`, with the indices `taking` took and what
+/// it keeps of its descriptor, `shape`. `Err` as [`make`]'s.
+fn state(
+    sel: &'static str,
+    taking: Taking<'_>,
+    made: Result<rt::RenderPipelineState, rt::Error>,
+    shape: Shape,
+) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let named = if made.is_err() {
-        functions.clone()
+        shape.functions.clone()
     } else {
         Vec::new()
     };
-    let (rt, lease) = naming_functions(named, || taking.made(WITH_DESCRIPTOR, made))?;
-    super::precision::noted(WITH_DESCRIPTOR, rt.precision_notes());
-    let vertex_written = written_slots(rt.texture_accesses(rt::Stage::Vertex));
-    let fragment_written = written_slots(rt.texture_accesses(rt::Stage::Fragment));
+    let (rt, lease) = naming_functions(named, || taking.made(sel, made))?;
+    super::precision::noted(sel, rt.precision_notes());
+    let written = |stage| written_slots(rt.texture_accesses(stage));
     Ok(RtObj::new(RtRenderPipeline {
+        vertex_written: written(rt::Stage::Vertex),
+        fragment_written: written(rt::Stage::Fragment),
+        object_written: written(rt::Stage::Object),
+        mesh_written: written(rt::Stage::Mesh),
         rt,
         lease,
         unique_identifier: next_identifier(),
-        vertex_written,
-        fragment_written,
-        colors,
-        raster: Raster::of(descriptor),
-        formats: Formats::of(descriptor),
-        functions,
+        mesh: shape.mesh,
+        colors: shape.colors,
+        raster: shape.raster,
+        formats: shape.formats,
+        functions: shape.functions,
     }))
 }
 
@@ -566,29 +804,29 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
         0
     }
 
-    /// 0: no object stage.
+    /// rt's, 0 without an object function.
     fn max_total_threads_per_object_threadgroup(&self) -> u64 {
-        0
+        self.rt.max_total_threads_per_object_threadgroup().into()
     }
 
-    /// 0: no mesh stage.
+    /// rt's, 0 without a mesh function.
     fn max_total_threads_per_mesh_threadgroup(&self) -> u64 {
-        0
+        self.rt.max_total_threads_per_mesh_threadgroup().into()
     }
 
-    /// 0: no object stage.
+    /// rt's, 0 without an object function.
     fn object_thread_execution_width(&self) -> u64 {
-        0
+        self.rt.object_thread_execution_width().into()
     }
 
-    /// 0: no mesh stage.
+    /// rt's, 0 without a mesh function.
     fn mesh_thread_execution_width(&self) -> u64 {
-        0
+        self.rt.mesh_thread_execution_width().into()
     }
 
-    /// 0: no mesh stage.
+    /// rt's, 0 without a mesh function.
     fn max_total_threadgroups_per_mesh_grid(&self) -> u64 {
-        0
+        self.rt.max_total_threadgroups_per_mesh_grid().into()
     }
 
     /// 0, as [`gpu_resource_id`](Self::gpu_resource_id).
@@ -609,16 +847,15 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
         self.unique_identifier
     }
 
-    /// As a compute state answers of its kernel, of the vertex or fragment function's slot
-    /// `index`; `Some(false)` for a tile, object or mesh function's slot: a drawing state has
-    /// none of them.
+    /// As a compute state answers of its kernel, of `function`'s slot `index`; `Some(false)` for a
+    /// tile function's slot, which no state has.
     fn texture_slot_writes(&self, function: RenderFunction, index: u64) -> Option<bool> {
         let written = match function {
             RenderFunction::Vertex => &self.vertex_written,
             RenderFunction::Fragment => &self.fragment_written,
-            RenderFunction::Tile | RenderFunction::Object | RenderFunction::Mesh => {
-                return Some(false);
-            }
+            RenderFunction::Object => &self.object_written,
+            RenderFunction::Mesh => &self.mesh_written,
+            RenderFunction::Tile => return Some(false),
         };
         Some(writes(written, index))
     }
@@ -642,9 +879,8 @@ mod tests {
     use super::*;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::Library as _;
-    use crate::core::platform::values::{AttributeDesc, BufferLayoutDesc, LinkedFunctionsDesc};
+    use crate::core::platform::values::{AttributeDesc, BufferLayoutDesc};
     use crate::core::raise::OnFault;
-    use crate::rt_platform::RtFunction;
     use crate::rt_platform::unbuilt::IMAGEBLOCK_LENGTH;
 
     /// `numbered_samplers.metal`'s functions, compiled by build.rs.
@@ -659,6 +895,9 @@ mod tests {
 
     /// A fragment function that returns the interpolated colour.
     const COLOR: &[u8] = include_bytes!("../../../../tests/shaders/render_color.metallib");
+
+    /// `mesh.metal`'s functions, compiled by build.rs.
+    const MESH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mesh.metallib"));
 
     fn counted(code: &str) -> u64 {
         (crate::answer::degradation_counts().into_iter())
@@ -788,9 +1027,9 @@ mod tests {
     }
 
     /// On the GPU: the display's value and whole descriptors make rt's states, whose samplers take
-    /// indices as compute states' do; what Metal refuses, what rt refuses and what is unbuilt is
-    /// the creator's `NSError`, counted under its kind; a state answers a drawing state's
-    /// answers, its imageblock lengths unbuilt.
+    /// indices as compute states' do; what Metal refuses and what rt refuses is the creator's
+    /// `NSError`, counted under its kind; a state answers a drawing state's answers, its
+    /// imageblock lengths unbuilt.
     #[test]
     fn render_pipeline_states_on_vulkan() {
         let platform = RtPlatform::new();
@@ -828,6 +1067,7 @@ mod tests {
         assert_eq!((state.gpu_resource_id(), state.resource_index()), (0, 0));
         assert!(!state.support_indirect_command_buffers());
         assert_eq!(state.max_total_threads_per_object_threadgroup(), 0);
+        assert_eq!(state.max_total_threads_per_mesh_threadgroup(), 0);
         assert_eq!(state.max_total_threadgroups_per_mesh_grid(), 0);
         assert_ne!(state.unique_identifier(), 0);
         // One BGRA8Unorm attachment, one sample: a texel of 4 bytes, as Metal packs it
@@ -998,38 +1238,174 @@ mod tests {
         refused.raster_sample_count = 3;
         assert!(device.new_render_pipeline_state_full(&refused).is_err());
         assert_eq!(counted(gap), before + 1);
+    }
 
-        // Mesh states: unbuilt.
-        let mesh = Unbuilt::MeshPipeline.code();
-        let before = counted(mesh);
-        let desc = FullMeshRenderPipelineDesc {
-            label: None,
-            object: None,
-            mesh: &vdesc,
-            fragment: Some(&color),
-            colors: Vec::new(),
-            depth_pixel_format: 0,
-            stencil_pixel_format: 0,
-            raster_sample_count: 1,
-            alpha_to_coverage: false,
-            alpha_to_one: false,
-            rasterization_enabled: true,
-            max_total_threads_per_object_threadgroup: 0,
-            max_total_threads_per_mesh_threadgroup: 0,
-            max_total_threadgroups_per_mesh_grid: 0,
-            object_threadgroup_size_is_multiple_of_execution_width: false,
-            mesh_threadgroup_size_is_multiple_of_execution_width: false,
-            payload_memory_length: 0,
-            max_vertex_amplification_count: 1,
-            required_threads_per_object_threadgroup: MtlSize::new(0, 0, 0),
-            required_threads_per_mesh_threadgroup: MtlSize::new(0, 0, 0),
-            support_indirect_command_buffers: false,
-            object_linked: LinkedFunctionsDesc::default(),
-            mesh_linked: LinkedFunctionsDesc::default(),
-            fragment_linked: LinkedFunctionsDesc::default(),
+    /// Each field of a whole mesh descriptor is rt's, 0 and a size of zeros leaving Metal's own;
+    /// a value rt has none of is named.
+    #[test]
+    fn mesh_descriptor_values_are_rt_s() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let library = device.new_library(MESH).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let made = library.new_function(OnFault::Return, "m_plain");
+        let plain = made
+            .expect("never a raise")
+            .expect("a function of the table");
+        let mut desc = FullMeshRenderPipelineDesc::new(&plain);
+        let fresh = || rt::MeshPipelineDescriptor::new(rt::StageSource::Function(plain.stage()));
+        let mut d = fresh();
+        assert_eq!(mesh_fields(&mut d, &desc), Ok(()));
+        assert_eq!(d, fresh());
+
+        desc.colors = vec![(
+            1,
+            ColorAttachmentDesc {
+                pixel_format: 70,
+                ..ColorAttachmentDesc::default()
+            },
+        )];
+        desc.depth_pixel_format = 252;
+        desc.stencil_pixel_format = 253;
+        desc.raster_sample_count = 4;
+        desc.alpha_to_coverage = true;
+        desc.alpha_to_one = true;
+        desc.rasterization_enabled = false;
+        desc.max_total_threads_per_object_threadgroup = 64;
+        desc.max_total_threads_per_mesh_threadgroup = 32;
+        desc.max_total_threadgroups_per_mesh_grid = 8;
+        desc.object_threadgroup_size_is_multiple_of_execution_width = true;
+        desc.payload_memory_length = 48;
+        desc.required_threads_per_object_threadgroup = MtlSize::new(4, 2, 1);
+        desc.required_threads_per_mesh_threadgroup = MtlSize::new(32, 1, 1);
+        desc.support_indirect_command_buffers = true;
+        assert_eq!(mesh_fields(&mut d, &desc), Ok(()));
+        let mut want = fresh();
+        want.color_attachments[1] =
+            Some(rt::ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
+        want.depth_format = Some(PixelFormat::Depth32Float);
+        want.stencil_format = Some(PixelFormat::Stencil8);
+        want.raster_sample_count = 4;
+        want.alpha_to_coverage = true;
+        want.alpha_to_one = true;
+        want.rasterization_enabled = false;
+        want.max_total_threads_per_object_threadgroup = Some(64);
+        want.max_total_threads_per_mesh_threadgroup = Some(32);
+        want.max_total_threadgroups_per_mesh_grid = Some(8);
+        want.object_threadgroup_size_is_multiple_of_thread_execution_width = true;
+        want.payload_memory_length = Some(48);
+        want.required_threads_per_object_threadgroup = Some([4, 2, 1]);
+        want.required_threads_per_mesh_threadgroup = Some([32, 1, 1]);
+        want.support_indirect_command_buffers = true;
+        assert_eq!(d, want);
+        desc.max_total_threadgroups_per_mesh_grid = u64::MAX;
+        want.max_total_threadgroups_per_mesh_grid = Some(u32::MAX);
+        assert_eq!(mesh_fields(&mut d, &desc), Ok(()));
+        assert_eq!(d, want);
+
+        desc.payload_memory_length = 1 << 32;
+        assert_eq!(
+            mesh_fields(&mut d, &desc).err().as_deref(),
+            Some("payload memory length 4294967296")
+        );
+        desc.colors = vec![(8, ColorAttachmentDesc::default())];
+        assert_eq!(
+            mesh_fields(&mut d, &desc).err().as_deref(),
+            Some("colour attachment 8")
+        );
+    }
+
+    /// A mesh state, on the GPU the test holds: made where rt makes them, with the answers of a
+    /// mesh state, an object stage's 0 without one, and its functions' slot writes; and elsewhere
+    /// the creator's `NSError` for each, the translator's refusal, counted, as a device whose
+    /// `supportsMeshShaders` is NO. An object function with a threadgroup memory argument is
+    /// refused on both.
+    #[test]
+    fn mesh_states_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let library = device.new_library(MESH).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = |name: &str| {
+            let made = library.new_function(OnFault::Return, name);
+            made.expect("never a raise")
+                .expect("a function of the table")
         };
-        assert!(device.new_mesh_render_pipeline_state_full(&desc).is_err());
-        assert_eq!(counted(mesh), before + 1);
+        let [plain, cells, object, memory, color] =
+            ["m_plain", "m_cells", "o_cells", "o_fn", "f_col"].map(function);
+        let make = |desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>| {
+            let made = device.new_mesh_render_pipeline_state_full(desc);
+            made.map(|state| state.expect("a state, or its error"))
+        };
+        let colored = |mesh, object| FullMeshRenderPipelineDesc {
+            object,
+            fragment: Some(&color),
+            colors: vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: 70,
+                    ..ColorAttachmentDesc::default()
+                },
+            )],
+            ..FullMeshRenderPipelineDesc::new(mesh)
+        };
+        let translation = RtRefusal::Translation.code();
+
+        if !makes_mesh_states(device.rt()) {
+            println!("mesh states: the device has no mesh extension: each is refused");
+            for desc in [colored(&plain, None), colored(&cells, Some(&object))] {
+                let before = counted(translation);
+                assert!(make(&desc).is_err());
+                assert_eq!(counted(translation), before + 1);
+            }
+            return;
+        }
+        println!("mesh states: the device has the mesh extension");
+        let alone = make(&colored(&plain, None)).expect("a mesh state");
+        assert_eq!(alone.finish(), Ok(()));
+        assert_eq!(alone.max_total_threads_per_threadgroup(), 0);
+        assert_eq!(alone.max_total_threads_per_object_threadgroup(), 0);
+        assert_eq!(alone.object_thread_execution_width(), 0);
+        // Metal's 1024, or the device's limit of its mesh stage, which Vulkan holds to 128 or
+        // more.
+        let threads = alone.max_total_threads_per_mesh_threadgroup();
+        assert!((128..=1024).contains(&threads), "{threads}");
+        assert_eq!(alone.mesh_thread_execution_width(), 32);
+        assert_eq!(alone.max_total_threadgroups_per_mesh_grid(), 1 << 20);
+        assert!(!alone.support_indirect_command_buffers());
+
+        let mut desc = colored(&cells, Some(&object));
+        desc.max_total_threads_per_object_threadgroup = 64;
+        desc.max_total_threads_per_mesh_threadgroup = 32;
+        desc.max_total_threadgroups_per_mesh_grid = 8;
+        let under = make(&desc).expect("a mesh state with an object function");
+        assert_eq!(under.finish(), Ok(()));
+        assert_eq!(under.max_total_threads_per_object_threadgroup(), 64);
+        assert_eq!(under.max_total_threads_per_mesh_threadgroup(), 32);
+        assert_eq!(under.object_thread_execution_width(), 32);
+        assert_eq!(under.max_total_threadgroups_per_mesh_grid(), 8);
+        // The object function samples its slot 0.
+        for function in [
+            RenderFunction::Object,
+            RenderFunction::Mesh,
+            RenderFunction::Fragment,
+            RenderFunction::Vertex,
+            RenderFunction::Tile,
+        ] {
+            assert_eq!(under.texture_slot_writes(function, 0), Some(false));
+        }
+        let every = StageMasks {
+            object: u32::MAX,
+            mesh: u32::MAX,
+            ..StageMasks::default()
+        };
+        assert_eq!(under.writable_buffers(), every);
+
+        // rt's gap: a threadgroup memory argument of the object function.
+        let gap = RtRefusal::Gap.code();
+        let before = counted(gap);
+        assert!(make(&colored(&cells, Some(&memory))).is_err());
+        assert_eq!(counted(gap), before + 1);
     }
 
     /// The `VkPipeline`s one finish of a render state makes on `device`: its main one, made

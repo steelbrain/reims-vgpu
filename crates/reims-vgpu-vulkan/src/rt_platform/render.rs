@@ -62,6 +62,20 @@
 //!   module `super::icb`'s "The commands' slots"), counted (`rt-refused-gap`), each drawing
 //!   nothing. The first line of each kind of rt's refusals of an execution names the buffer's
 //!   bind counts and the device's tokens (`super::icb::ExecutionDetail`).
+//! - **Mesh draws** (`drawMeshThreadgroups:...`, `drawMeshThreads:...` and
+//!   `drawMeshThreadgroupsWithIndirectBuffer:...`) are rt's, through a mesh state
+//!   (`super::render_pipeline`), and the object and mesh functions' buffers, textures and samplers
+//!   are rt's object and mesh tables, bound as the vertex function's are. A draw of primitives or
+//!   patches with a mesh state and a mesh draw with a vertex function's (`Refusal::MeshDraw`), a
+//!   threadgroup of no threads or of more than Metal's 1024 (`Refusal::ThreadgroupSize`), and an
+//!   indirect draw's offset as the other indirect draws', are refused. rt refuses a threadgroup
+//!   within Metal's maximum and past the device's of its Vulkan stage
+//!   (`Limit::MeshThreadgroupThreads`, `rt-refused-limit`), which the state's
+//!   `maxTotalThreadsPerObjectThreadgroup` and `maxTotalThreadsPerMeshThreadgroup` answer, and an
+//!   indirect draw through a state with an object function (`Gap::Draw`, `rt-refused-gap`). Each
+//!   draws nothing. The buffers bound to the two functions that lie over a copy
+//!   (`super::copied`) are each written back after a mesh draw, read or written, as rt does not say
+//!   which it may write (`RtRenderPipeline::writable_buffers`).
 //! - **`useResources:`** in each form is rt's `use_resource` of each resource it names but nil, as
 //!   the compute encoder's is (`super::compute`): the command buffer keeps the resource until it
 //!   retires, and rt records nothing. A tiled texture the platform takes itself that it names is
@@ -85,9 +99,10 @@
 //!   resource ID, and the draw's writes reach the host: rt flushes only what the consumer
 //!   declares. On a device whose Shared type is host-coherent rt makes neither call.
 //! - **Nothing to record**: the store action options (the one option is custom sample positions,
-//!   which rt's pass keeps none of: `super::descriptor`); the object, mesh and tile functions'
-//!   buffers, textures, samplers and threadgroup memory, and the tile threadgroup memory length
-//!   (rt makes no state with such functions); and, each at Metal's default, a resolve texture of
+//!   which rt's pass keeps none of: `super::descriptor`); the tile function's buffers, textures and
+//!   samplers, and the tile and object threadgroup memory lengths (rt makes no state with a tile
+//!   function, or with an object function that takes threadgroup memory as an argument); and, each
+//!   at Metal's default, a resolve texture of
 //!   nil, a line width of 1, primitive restart enabled, the viewport transform enabled and one
 //!   vertex amplification view.
 //! - **The visibility result mode** is rt's: `Boolean` and `Counting` count the encoder's later
@@ -106,7 +121,7 @@
 //! - **The alpha test's reference** (`setAlphaTestReferenceValue:`) is rt's, which a state of
 //!   rt's private alpha test reads at its draws. No state of the platform's has that test
 //!   (`super::render_pipeline`'s private state has none), so no draw reads the reference.
-//! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: mesh draws, tile
+//! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: tile
 //!   dispatches, a resolve texture, and the private settings of other than Metal's default rt has
 //!   none of (a point size, the provoking vertex, primitive restart disabled, the viewport
 //!   transform disabled, vertex amplification, and an attachment marked cleared). So is a line
@@ -122,7 +137,7 @@
 //!
 //! A command rt refuses encodes nothing, counted under the refusal's kind; in a list, the entries
 //! before the refused one are bound. The first line of each kind of rt's refusals of a draw of
-//! primitives or patches, and of an unbuilt one, names the vertex and fragment functions of the
+//! primitives, patches or a mesh, and of an unbuilt one, names the functions of the
 //! pipeline state set (`super::unbuilt::naming_functions`). The first line of each of rt's draw
 //! gaps names the draw's primitive type and the state's rasterization fields; a state of other
 //! formats than its pass's (`Draw-AttachmentFormats`), the state's colour, depth and stencil
@@ -148,11 +163,11 @@ use crate::core::sync::ReentrantMutex;
 
 use super::blit::{Stop, report};
 use super::command::{Kept, OpenMark};
-use super::compute::{declared, resource_usage, slots, small};
+use super::compute::{declared, resource_usage, size, slots, small};
 use super::copied::Used;
 use super::diag::{self, Bound, Point, Target, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
-use super::render_pipeline::{Formats, Raster, RtRenderPipeline};
+use super::render_pipeline::{Formats, Raster, RtRenderPipeline, StageMasks};
 use super::texture::RtTexture;
 use super::unbuilt::{Named, Unbuilt, naming_functions};
 use super::{RtBuffer, RtObj, RtPlatform};
@@ -192,7 +207,7 @@ struct Open {
     /// What its pass and commands name, for a lost device's lines (`super::fault`'s docs, "The
     /// command buffers in flight"), which join its command buffer's as it ends or goes.
     naming: Naming,
-    /// The vertex and fragment buffers over copies that a later draw can write.
+    /// The buffers over copies, by stage, that a later draw can write.
     copied_buffers: CopiedBuffers,
 }
 
@@ -200,14 +215,18 @@ struct Open {
 struct CopiedBuffers {
     vertex: CopiedSlots,
     fragment: CopiedSlots,
+    object: CopiedSlots,
+    mesh: CopiedSlots,
     /// The last pipeline's writable slots, including when it preceded the first bind.
-    writable: (u32, u32),
+    writable: StageMasks,
 }
 
 impl CopiedBuffers {
     fn draw(&mut self, used: &Used) {
-        self.vertex.write(self.writable.0, used);
-        self.fragment.write(self.writable.1, used);
+        self.vertex.write(self.writable.vertex, used);
+        self.fragment.write(self.writable.fragment, used);
+        self.object.write(self.writable.object, used);
+        self.mesh.write(self.writable.mesh, used);
     }
 }
 
@@ -604,10 +623,39 @@ impl RtRenderEncoder {
                 let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
                 e.draw_indexed_patches_indirect(points, indices, arguments, offset)?;
             }
-            RenderCmd::DrawMeshThreadgroups { .. }
-            | RenderCmd::DrawMeshThreadgroupsIndirect { .. }
-            | RenderCmd::DrawMeshThreads { .. }
-            | RenderCmd::DispatchThreadsPerTile { .. }
+            RenderCmd::DrawMeshThreadgroups {
+                threadgroups_per_grid,
+                threads_per_object_threadgroup,
+                threads_per_mesh_threadgroup,
+            } => {
+                set(*pipeline)?;
+                let object = size(threads_per_object_threadgroup)?;
+                let mesh = size(threads_per_mesh_threadgroup)?;
+                e.draw_mesh_threadgroups(size(threadgroups_per_grid)?, object, mesh)?;
+            }
+            RenderCmd::DrawMeshThreads {
+                threads_per_grid,
+                threads_per_object_threadgroup,
+                threads_per_mesh_threadgroup,
+            } => {
+                set(*pipeline)?;
+                let object = size(threads_per_object_threadgroup)?;
+                let mesh = size(threads_per_mesh_threadgroup)?;
+                e.draw_mesh_threads(size(threads_per_grid)?, object, mesh)?;
+            }
+            RenderCmd::DrawMeshThreadgroupsIndirect {
+                indirect_buffer,
+                indirect_buffer_offset,
+                threads_per_object_threadgroup,
+                threads_per_mesh_threadgroup,
+            } => {
+                set(*pipeline)?;
+                let object = size(threads_per_object_threadgroup)?;
+                let mesh = size(threads_per_mesh_threadgroup)?;
+                let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
+                e.draw_mesh_threadgroups_indirect(arguments, offset, object, mesh)?;
+            }
+            RenderCmd::DispatchThreadsPerTile { .. }
             | RenderCmd::DispatchThreadsPerTileInRegion { .. }
             | RenderCmd::DispatchThreadsPerTileInRegionIndex { .. }
             | RenderCmd::SetPointSize { .. }
@@ -656,16 +704,6 @@ impl RtRenderEncoder {
             | RenderCmd::SetStencilStoreActionOptions { .. }
             | RenderCmd::SetThreadgroupMemoryLength { .. }
             | RenderCmd::SetObjectThreadgroupMemoryLength { .. }
-            | RenderCmd::SetMeshBufferOffset { .. }
-            | RenderCmd::SetMeshBuffers { .. }
-            | RenderCmd::SetMeshSamplerStatesLodClamps { .. }
-            | RenderCmd::SetMeshSamplerStates { .. }
-            | RenderCmd::SetMeshTextures { .. }
-            | RenderCmd::SetObjectBufferOffset { .. }
-            | RenderCmd::SetObjectBuffers { .. }
-            | RenderCmd::SetObjectSamplerStatesLodClamps { .. }
-            | RenderCmd::SetObjectSamplerStates { .. }
-            | RenderCmd::SetObjectTextures { .. }
             | RenderCmd::SetTileBufferOffset { .. }
             | RenderCmd::SetTileBuffers { .. }
             | RenderCmd::SetTileSamplerStatesLodClamps { .. }
@@ -749,14 +787,14 @@ impl RtRenderEncoder {
             RenderCmd::SetRenderPipelineState { pipeline_state } => {
                 let Some(state) = pipeline_state else {
                     *pipeline = None;
-                    copied_buffers.writable = (0, 0);
+                    copied_buffers.writable = StageMasks::default();
                     seen.state = None;
                     return Ok(());
                 };
                 e.set_render_pipeline_state(state.rt())?;
                 let id = state.id();
                 if *pipeline != Some(id) {
-                    copied_buffers.writable = state.rt().writable_buffer_masks();
+                    copied_buffers.writable = state.writable_buffers();
                     self.kept.keep(id, || Box::new(state.clone_ref()));
                     *pipeline = Some(id);
                     seen.state = Some(state.clone_ref());
@@ -921,6 +959,92 @@ impl RtRenderEncoder {
                     e.set_fragment_sampler_state_with_lod_clamps(sampler, min, max, index)?;
                 }
             }
+            RenderCmd::SetObjectBuffers {
+                buffers,
+                offsets,
+                range,
+            } => {
+                let at = slots(range, &[buffers.len(), offsets.len()])?;
+                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
+                    e.set_object_buffer(buffer.map(|b| b.rt()), offset, index)?;
+                    (copied_buffers.object).bind(index, *buffer, self.kept.copies());
+                }
+            }
+            RenderCmd::SetObjectBufferOffset { offset, index } => {
+                e.set_object_buffer_offset(offset, small(index)?)?;
+            }
+            RenderCmd::SetObjectTextures { textures, range } => {
+                let at = slots(range, &[textures.len()])?;
+                for (texture, index) in textures.iter().zip(at) {
+                    e.set_object_texture(texture.map(|t| t.rt()), index)?;
+                    if let Some(t) = texture {
+                        self.kept.used(t, Use::DrawSlot);
+                    }
+                }
+            }
+            RenderCmd::SetObjectSamplerStates { samplers, range } => {
+                let at = slots(range, &[samplers.len()])?;
+                for (sampler, index) in samplers.iter().zip(at) {
+                    e.set_object_sampler_state(sampler.map(|s| s.rt()), index)?;
+                }
+            }
+            RenderCmd::SetObjectSamplerStatesLodClamps {
+                samplers,
+                lod_min_clamps,
+                lod_max_clamps,
+                range,
+            } => {
+                let lengths = [samplers.len(), lod_min_clamps.len(), lod_max_clamps.len()];
+                let at = slots(range, &lengths)?;
+                let clamps = lod_min_clamps.iter().zip(lod_max_clamps);
+                for ((sampler, (&min, &max)), index) in samplers.iter().zip(clamps).zip(at) {
+                    let sampler = sampler.map(|s| s.rt());
+                    e.set_object_sampler_state_with_lod_clamps(sampler, min, max, index)?;
+                }
+            }
+            RenderCmd::SetMeshBuffers {
+                buffers,
+                offsets,
+                range,
+            } => {
+                let at = slots(range, &[buffers.len(), offsets.len()])?;
+                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
+                    e.set_mesh_buffer(buffer.map(|b| b.rt()), offset, index)?;
+                    (copied_buffers.mesh).bind(index, *buffer, self.kept.copies());
+                }
+            }
+            RenderCmd::SetMeshBufferOffset { offset, index } => {
+                e.set_mesh_buffer_offset(offset, small(index)?)?;
+            }
+            RenderCmd::SetMeshTextures { textures, range } => {
+                let at = slots(range, &[textures.len()])?;
+                for (texture, index) in textures.iter().zip(at) {
+                    e.set_mesh_texture(texture.map(|t| t.rt()), index)?;
+                    if let Some(t) = texture {
+                        self.kept.used(t, Use::DrawSlot);
+                    }
+                }
+            }
+            RenderCmd::SetMeshSamplerStates { samplers, range } => {
+                let at = slots(range, &[samplers.len()])?;
+                for (sampler, index) in samplers.iter().zip(at) {
+                    e.set_mesh_sampler_state(sampler.map(|s| s.rt()), index)?;
+                }
+            }
+            RenderCmd::SetMeshSamplerStatesLodClamps {
+                samplers,
+                lod_min_clamps,
+                lod_max_clamps,
+                range,
+            } => {
+                let lengths = [samplers.len(), lod_min_clamps.len(), lod_max_clamps.len()];
+                let at = slots(range, &lengths)?;
+                let clamps = lod_min_clamps.iter().zip(lod_max_clamps);
+                for ((sampler, (&min, &max)), index) in samplers.iter().zip(clamps).zip(at) {
+                    let sampler = sampler.map(|s| s.rt());
+                    e.set_mesh_sampler_state_with_lod_clamps(sampler, min, max, index)?;
+                }
+            }
         }
         Ok(())
     }
@@ -998,8 +1122,8 @@ fn drawn_primitive(cmd: &RenderCmd<'_, RtPlatform>) -> Option<u64> {
     }
 }
 
-/// Whether `cmd` is a draw of primitives or patches, which runs the vertex and fragment functions
-/// of the pipeline state set.
+/// Whether `cmd` is a draw of primitives, patches or a mesh, which runs the functions of the
+/// pipeline state set.
 fn draws(cmd: &RenderCmd<'_, RtPlatform>) -> bool {
     drawn_primitive(cmd).is_some()
         || matches!(
@@ -1008,6 +1132,9 @@ fn draws(cmd: &RenderCmd<'_, RtPlatform>) -> bool {
                 | RenderCmd::DrawPatchesIndirect { .. }
                 | RenderCmd::DrawIndexedPatches { .. }
                 | RenderCmd::DrawIndexedPatchesIndirect { .. }
+                | RenderCmd::DrawMeshThreadgroups { .. }
+                | RenderCmd::DrawMeshThreads { .. }
+                | RenderCmd::DrawMeshThreadgroupsIndirect { .. }
         )
 }
 
@@ -1296,6 +1423,10 @@ fn note_copies(buffers: &mut CopiedBuffers, used: &Used, cmd: &RenderCmd<'_, RtP
             indirect_buffer: buffer,
             ..
         }
+        | RenderCmd::DrawMeshThreadgroupsIndirect {
+            indirect_buffer: buffer,
+            ..
+        }
         | RenderCmd::ExecuteCommandsIndirect {
             indirect_range_buffer: buffer,
             ..
@@ -1317,10 +1448,10 @@ fn note_copies(buffers: &mut CopiedBuffers, used: &Used, cmd: &RenderCmd<'_, RtP
 }
 
 /// Notes in `names` what `cmd` names (`super::fault`'s docs, "The command buffers in flight"): the
-/// buffers it binds to a vertex or fragment slot or as the tessellation factor buffer, and the
-/// heaps and resources it declares, by their names (rt keeps no mesh, object or tile buffers);
+/// buffers it binds to a vertex, fragment, object or mesh slot or as the tessellation factor
+/// buffer, and the heaps and resources it declares, by their names (rt keeps no tile buffers);
 /// and, where the encoder names its operands, in a command buffer of the host's own, the textures
-/// it binds to a vertex or fragment slot.
+/// it binds to a slot of those stages.
 fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
     match cmd {
         RenderCmd::SetFragmentBuffer { buffer, .. }
@@ -1331,6 +1462,8 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
             }
         }
         RenderCmd::SetFragmentBuffers { buffers, .. }
+        | RenderCmd::SetMeshBuffers { buffers, .. }
+        | RenderCmd::SetObjectBuffers { buffers, .. }
         | RenderCmd::SetVertexBuffersAttributeStrides { buffers, .. }
         | RenderCmd::SetVertexBuffers { buffers, .. } => {
             for buffer in buffers.iter().flatten() {
@@ -1343,6 +1476,8 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
             }
         }
         RenderCmd::SetFragmentTextures { textures, .. }
+        | RenderCmd::SetMeshTextures { textures, .. }
+        | RenderCmd::SetObjectTextures { textures, .. }
         | RenderCmd::SetVertexTextures { textures, .. } => {
             if let Some(operands) = &mut names.operands {
                 for texture in textures.iter().flatten() {
@@ -1542,13 +1677,15 @@ mod tests {
     use crate::core::platform::icb::{
         IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _,
     };
-    use crate::core::platform::resource::{Buffer as _, Library as _, Texture as _};
+    use crate::core::platform::resource::{
+        Buffer as _, Library as _, RenderPipeline as _, Texture as _,
+    };
     use crate::core::platform::types::{ClearColor, CommandBufferStatus, MtlSize, NsRange};
     use crate::core::platform::values::IcbDesc;
     use crate::core::platform::values::{
         AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, ColorAttachmentSet, DepthStencilDesc,
-        FullRenderPipelineDesc, HeapDesc, OptionSet, PassSet, SamplerDesc, TessellationDesc,
-        TextureDesc, VertexDesc,
+        FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, OptionSet, PassSet,
+        SamplerDesc, TessellationDesc, TextureDesc, VertexDesc,
     };
     use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{
@@ -1591,6 +1728,9 @@ mod tests {
     /// 28 (`icb_vertex_29`); and a fragment function that returns the colour at fragment buffer 0
     /// (`icb_fragment`).
     const ICB: &[u8] = include_bytes!("../../../../tests/shaders/icb_indexed.metallib");
+
+    /// `mesh.metal`'s functions, compiled by build.rs.
+    const MESH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mesh.metallib"));
 
     /// `MTLPrimitiveTypeTriangle`.
     const TRIANGLE: u64 = 3;
@@ -5911,5 +6051,427 @@ mod tests {
             encoded_by_cpu(icb, 1, [bound(), whole()]);
             assert_eq!(commanded(), triangle, "encoded again");
         }
+    }
+
+    /// The mesh state of `mesh.metal`'s functions `object`, `mesh` and `f_col` on `device`, into
+    /// one `RGBA8Unorm` colour attachment.
+    fn mesh_state(
+        device: &RtObj<RtDevice>,
+        object: Option<&str>,
+        mesh: &str,
+    ) -> RtObj<RtRenderPipeline> {
+        let object = object.map(|name| function(device, MESH, name));
+        let (mesh, color) = (
+            function(device, MESH, mesh),
+            function(device, MESH, "f_col"),
+        );
+        let desc = FullMeshRenderPipelineDesc {
+            object: object.as_ref(),
+            fragment: Some(&color),
+            colors: vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: 70,
+                    ..ColorAttachmentDesc::default()
+                },
+            )],
+            ..FullMeshRenderPipelineDesc::new(&mesh)
+        };
+        let state = device.new_mesh_render_pipeline_state_full(&desc);
+        state.expect("a mesh state").expect("a mesh state")
+    }
+
+    /// Whether rt makes mesh states on `device`, said in the test's output, so a run names the
+    /// GPUs that drew and those that did not.
+    fn draws_meshes(device: &RtObj<RtDevice>) -> bool {
+        let makes = super::super::render_pipeline::makes_mesh_states(device.rt());
+        println!("mesh draws: the device makes mesh states: {makes}");
+        makes
+    }
+
+    /// `colours` as `float4`s, little-endian.
+    fn floats(colours: &[[f32; 4]]) -> Vec<u8> {
+        (colours.iter().flatten())
+            .flat_map(|c| c.to_le_bytes())
+            .collect()
+    }
+
+    /// `x` threads or threadgroups in a row.
+    const fn row(x: u64) -> MtlSize {
+        MtlSize::new(x, 1, 1)
+    }
+
+    /// Mesh draws draw the pixels their functions' builtins name, on a device that makes mesh
+    /// states: by threadgroups, by threads and by an indirect buffer's counts, each mesh
+    /// threadgroup a column of the target, with the mesh function's buffer (at the offset set
+    /// last), texture and sampler, set with and without LOD clamps; and with an object function,
+    /// whose payload carries what its own buffer, texture and sampler hold to the two mesh
+    /// threadgroups each object threadgroup launches, by threadgroups and by threads. The pixels
+    /// are the oracle's (docs/graphics-kext/dgpu-oracle.md, Q22): a mesh threadgroup covers its
+    /// column.
+    #[test]
+    fn mesh_draws_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        if !draws_meshes(&device) {
+            return;
+        }
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let texture = |side: u64| {
+            let made = device.new_texture(
+                on,
+                &platform.texture_descriptor(&TextureDesc {
+                    width: side,
+                    height: side,
+                    usage: 5,
+                    ..TextureDesc::default()
+                }),
+            );
+            made.expect("never a raise").expect("a render target")
+        };
+        let target = texture(4);
+        let commands = |pass: &RtObj<PassFields>, cmds: Vec<RenderCmd<'_, RtPlatform>>| {
+            let made = queue.command_buffer(on).expect("never a raise");
+            let made = made.expect("a command buffer");
+            assert_eq!(run(&made, pass, cmds), CommandBufferStatus::COMPLETED);
+        };
+        // The target's columns after `cmds` in a pass cleared to red, every row the same.
+        let drawn = |cmds: Vec<RenderCmd<'_, RtPlatform>>| -> [[u8; 4]; 4] {
+            commands(&pass(&target, 2), cmds);
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            let rows = texels.as_chunks::<16>().0;
+            assert!(rows.iter().all(|row| row == &rows[0]), "{texels:?}");
+            std::array::from_fn(|x| std::array::from_fn(|c| rows[0][4 * x + c]))
+        };
+        let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+        let before = refusals();
+
+        // Blue at byte 0 and green at byte 256, past every device's constant offset alignment.
+        let mut bytes = floats(&[[0.0, 0.0, 1.0, 1.0]]);
+        bytes.resize(256, 0);
+        bytes.extend(floats(&[[0.0, 1.0, 0.0, 1.0]]));
+        let colours = shared(&device, &bytes);
+        let state = |state| RenderCmd::SetRenderPipelineState {
+            pipeline_state: Some(state),
+        };
+        let bound = [Some(&colours)];
+        let buffer = RenderCmd::SetMeshBuffers {
+            buffers: &bound,
+            offsets: &[0],
+            range: NsRange::new(0, 1),
+        };
+        let plain = mesh_state(&device, None, "m_plain");
+        let columns = |n| RenderCmd::DrawMeshThreadgroups {
+            threadgroups_per_grid: row(n),
+            threads_per_object_threadgroup: row(1),
+            threads_per_mesh_threadgroup: row(4),
+        };
+        assert_eq!(drawn(vec![state(&plain), buffer, columns(4)]), [blue; 4]);
+        let at = RenderCmd::SetMeshBufferOffset {
+            offset: 256,
+            index: 0,
+        };
+        assert_eq!(
+            drawn(vec![buffer, state(&plain), at, columns(2)]),
+            [green; 4]
+        );
+        assert_eq!(drawn(vec![state(&plain), buffer, columns(0)]), [red; 4]);
+
+        // Sixteen threads in groups of four: four threadgroups, and `threads_per_grid` in alpha.
+        let grid = mesh_state(&device, None, "m_grid");
+        let slot_1 = RenderCmd::SetMeshBuffers {
+            buffers: &bound,
+            offsets: &[256],
+            range: NsRange::new(1, 1),
+        };
+        let threads = |n, object, mesh| RenderCmd::DrawMeshThreads {
+            threads_per_grid: row(n),
+            threads_per_object_threadgroup: row(object),
+            threads_per_mesh_threadgroup: row(mesh),
+        };
+        assert_eq!(
+            drawn(vec![state(&grid), slot_1, threads(16, 1, 4)]),
+            [[0, 255, 0, 16]; 4]
+        );
+
+        // The counts at byte 4 of the indirect buffer; counts of nothing draw nothing.
+        let counts = shared(&device, &words(&[0, 2, 1, 1, 0, 1, 1]));
+        let indirect = |offset| RenderCmd::DrawMeshThreadgroupsIndirect {
+            indirect_buffer: &counts,
+            indirect_buffer_offset: offset,
+            threads_per_object_threadgroup: row(1),
+            threads_per_mesh_threadgroup: row(4),
+        };
+        for (offset, wanted) in [(4, [blue; 4]), (16, [red; 4])] {
+            assert_eq!(
+                drawn(vec![state(&plain), buffer, indirect(offset)]),
+                wanted,
+                "at {offset}"
+            );
+        }
+
+        // A texel of blue, sampled by the mesh function and by the object function.
+        let texel = texture(1);
+        let clear = ClearColor {
+            blue: 1.0,
+            alpha: 1.0,
+            ..ClearColor::default()
+        };
+        commands(&pass_cleared(&texel, 2, clear), Vec::new());
+        let sampler = device.new_sampler_state(&SamplerDesc::default());
+        let sampler = sampler.expect("never a raise").expect("a sampler state");
+        let (textures, samplers) = ([Some(&texel)], [Some(&sampler)]);
+        let range = NsRange::new(0, 1);
+        let samples = mesh_state(&device, None, "m_tex");
+        for set in [
+            RenderCmd::SetMeshSamplerStates {
+                samplers: &samplers,
+                range,
+            },
+            RenderCmd::SetMeshSamplerStatesLodClamps {
+                samplers: &samplers,
+                lod_min_clamps: &[0.0],
+                lod_max_clamps: &[1.0],
+                range,
+            },
+        ] {
+            let textures = RenderCmd::SetMeshTextures {
+                textures: &textures,
+                range,
+            };
+            assert_eq!(
+                drawn(vec![state(&samples), textures, set, columns(4)]),
+                [blue; 4]
+            );
+        }
+
+        // Each object threadgroup's colour, the sampled blue and each mesh threadgroup's colour,
+        // added: red of object threadgroup 0, green of mesh threadgroup 0 of each pair.
+        let cells = mesh_state(&device, Some("o_cells"), "m_cells");
+        let object = shared(
+            &device,
+            &floats(&[[0.0; 4], [1.0, 0.0, 0.0, 0.0], [0.0; 4]]),
+        );
+        let mesh = shared(&device, &floats(&[[0.0, 1.0, 0.0, 0.0], [0.0; 4]]));
+        let (object, mesh) = ([Some(&object)], [Some(&mesh)]);
+        let wanted = [
+            [255, 255, 255, 255],
+            [255, 0, 255, 255],
+            [0, 255, 255, 255],
+            [0, 0, 255, 255],
+        ];
+        for draw in [
+            RenderCmd::DrawMeshThreadgroups {
+                threadgroups_per_grid: row(2),
+                threads_per_object_threadgroup: row(1),
+                threads_per_mesh_threadgroup: row(4),
+            },
+            threads(8, 4, 4),
+        ] {
+            for set in [
+                RenderCmd::SetObjectSamplerStates {
+                    samplers: &samplers,
+                    range,
+                },
+                RenderCmd::SetObjectSamplerStatesLodClamps {
+                    samplers: &samplers,
+                    lod_min_clamps: &[0.0],
+                    lod_max_clamps: &[1.0],
+                    range,
+                },
+            ] {
+                let cmds = vec![
+                    state(&cells),
+                    RenderCmd::SetObjectBuffers {
+                        buffers: &object,
+                        offsets: &[0],
+                        range,
+                    },
+                    RenderCmd::SetObjectBufferOffset {
+                        offset: 16,
+                        index: 0,
+                    },
+                    RenderCmd::SetObjectTextures {
+                        textures: &textures,
+                        range,
+                    },
+                    set,
+                    RenderCmd::SetMeshBuffers {
+                        buffers: &mesh,
+                        offsets: &[0],
+                        range,
+                    },
+                    draw,
+                ];
+                assert_eq!(drawn(cmds), wanted);
+            }
+        }
+        assert_eq!(refusals(), before, "nothing refused");
+    }
+
+    /// Mesh draws refused, each drawing nothing and counted under its kind, on a device that
+    /// makes mesh states: a mesh draw with no state, a threadgroup of no threads and an indirect
+    /// buffer's offset off a multiple of 4 are Metal's; a mesh draw with a vertex function's state
+    /// and a draw of primitives with a mesh state are rt's; a mesh threadgroup within Metal's
+    /// 1024 threads and past the state's maximum is the device's limit, and draws where the
+    /// maximum is Metal's; and an indirect draw with an object function is rt's gap.
+    #[test]
+    fn refused_mesh_draws_are_counted_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        if !draws_meshes(&device) {
+            return;
+        }
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 1,
+                height: 1,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        let colour = shared(&device, &floats(&[[0.0, 0.0, 1.0, 1.0]]));
+        let colour = [Some(&colour)];
+        let vertices = triangle(&device);
+        let counts = shared(&device, &words(&[1, 1, 1, 1]));
+        let plain = mesh_state(&device, None, "m_plain");
+        let cells = mesh_state(&device, Some("o_cells"), "m_cells");
+        let vertex = vdesc_state(&device, &function(&device, COLOR, "render_color"));
+        // The texel of a pass cleared to red after `draw` with `state`, and how much `code`'s
+        // count rose.
+        let drawn = |state: Option<&RtObj<RtRenderPipeline>>, draw, code: &str| {
+            let made = queue.command_buffer(on).expect("never a raise");
+            let made = made.expect("a command buffer");
+            let mut cmds = vec![
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&vertices),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::SetMeshBuffers {
+                    buffers: &colour,
+                    offsets: &[0],
+                    range: NsRange::new(0, 1),
+                },
+            ];
+            cmds.extend(state.map(|state| RenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(state),
+            }));
+            cmds.push(draw);
+            let before = counted(code);
+            let status = run(&made, &pass(&target, 2), cmds);
+            assert_eq!(status, CommandBufferStatus::COMPLETED);
+            let mut texel = [0u8; 4];
+            target.read_pixels(&mut texel, 4);
+            (texel, counted(code) - before)
+        };
+        let groups = |mesh| RenderCmd::DrawMeshThreadgroups {
+            threadgroups_per_grid: row(1),
+            threads_per_object_threadgroup: row(1),
+            threads_per_mesh_threadgroup: row(mesh),
+        };
+        let indirect = |offset| RenderCmd::DrawMeshThreadgroupsIndirect {
+            indirect_buffer: &counts,
+            indirect_buffer_offset: offset,
+            threads_per_object_threadgroup: row(1),
+            threads_per_mesh_threadgroup: row(4),
+        };
+        let primitives = RenderCmd::DrawPrimitives {
+            primitive_type: TRIANGLE,
+            vertex_start: 0,
+            vertex_count: 3,
+        };
+        let (metal, ours) = (RtRefusal::Refused.code(), RtRefusal::Ours.code());
+        let (limit, gap) = (RtRefusal::Limit.code(), RtRefusal::Gap.code());
+        assert_eq!(drawn(None, groups(4), metal), (red, 1));
+        assert_eq!(drawn(Some(&plain), groups(0), metal), (red, 1));
+        assert_eq!(drawn(Some(&plain), groups(1025), metal), (red, 1));
+        assert_eq!(drawn(Some(&plain), indirect(2), metal), (red, 1));
+        assert_eq!(drawn(Some(&vertex), groups(4), ours), (red, 1));
+        assert_eq!(drawn(Some(&plain), primitives, ours), (red, 1));
+        assert_eq!(drawn(Some(&cells), indirect(0), gap), (red, 1));
+        let most = plain.max_total_threads_per_mesh_threadgroup();
+        println!("mesh draws: the device's most threads of a mesh threadgroup: {most}");
+        assert_eq!(drawn(Some(&plain), groups(most), limit), (blue, 0));
+        if most < 1024 {
+            assert_eq!(drawn(Some(&plain), groups(most + 1), limit), (red, 1));
+        }
+    }
+
+    /// What a mesh function writes into a buffer over a copy of the guest's pages
+    /// (`super::copied`) reaches the pages as the command buffer completes, on a device that makes
+    /// mesh states: rt says of no object or mesh slot whether a draw may write it, so each is
+    /// taken as written.
+    #[test]
+    fn a_mesh_function_s_writes_reach_a_copy_s_pages_on_vulkan() {
+        use super::super::copied::{self, CHUNK};
+        use std::ptr::NonNull;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        if !draws_meshes(&device) {
+            return;
+        }
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let mut pages = vec![0u8; 16 * CHUNK];
+        let len = pages.len().to_u64();
+        let home = NonNull::new(pages.as_mut_ptr()).expect("nonempty pages");
+        // SAFETY: the vector keeps its allocation, mapped and writable until the copy goes.
+        let block = unsafe {
+            copied::import(
+                device.rt(),
+                (home, len),
+                (copied::Kind::Merges, None),
+                Box::new(move || drop(pages)),
+            )
+        };
+        let block = block.map_err(|_| "a copy").expect("a copy of the pages");
+        let _fresh = copied::Fresh(block.id);
+        let rt = (device.rt().new_buffer(block.id, 0, len, None)).expect("a buffer in the copy");
+        let copy = copied::of(block.id).expect("a copy");
+        let out = super::super::buffer::buffer_of(&device, rt, 0, (false, Some(copy)), None);
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 1,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        let colour = shared(&device, &floats(&[[0.0, 1.0, 0.0, 1.0]]));
+        let state = mesh_state(&device, None, "m_writes");
+        let buffers = [Some(&colour), None, Some(&out)];
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        let cmds = vec![
+            RenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(&state),
+            },
+            RenderCmd::SetMeshBuffers {
+                buffers: &buffers,
+                offsets: &[0, 0, 0],
+                range: NsRange::new(0, 3),
+            },
+            RenderCmd::DrawMeshThreadgroups {
+                threadgroups_per_grid: row(4),
+                threads_per_object_threadgroup: row(1),
+                threads_per_mesh_threadgroup: row(4),
+            },
+        ];
+        let status = run(&made, &pass(&target, 2), cmds);
+        assert_eq!(status, CommandBufferStatus::COMPLETED);
+        // SAFETY: the command buffer finished, and the pages live as long as the copy.
+        let written = unsafe { home.as_ptr().cast::<[u8; 16]>().read() };
+        assert_eq!(written.to_vec(), words(&[1, 2, 3, 4]));
     }
 }

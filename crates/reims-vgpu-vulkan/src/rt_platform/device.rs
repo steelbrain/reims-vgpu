@@ -4323,7 +4323,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded_answer
     }
 
-    /// Unbuilt ([`Unbuilt::MeshPipeline`]): the `NSError`.
+    /// The mesh state of the whole descriptor (`super::render_pipeline`).
     fn new_mesh_render_pipeline_state_full(
         &self,
         desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
@@ -4335,7 +4335,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         );
         let recorded_answer = crate::recorder::run(
             || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
-                render_pipeline::of_mesh_descriptor(desc).map(Some)
+                render_pipeline::of_mesh_descriptor(self, desc).map(Some)
             },
         );
         crate::recorder::rec_done!(recorded_call, recorded_answer);

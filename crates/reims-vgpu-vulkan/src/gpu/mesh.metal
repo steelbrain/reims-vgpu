@@ -1,7 +1,8 @@
-// The mesh render pipelines' functions of the tests (`gpu::encode_render::tests::mesh`): those of
-// the graphics lane's mesh oracle (guest/bundle/tools/oracle/oracle_mesh.m), so a draw here
-// compares with what it measured on Metal, a mesh function that writes a buffer, and a vertex
-// function.
+// The mesh render pipelines' functions of the tests (`rt_platform`'s `render` and
+// `render_pipeline`): those of the graphics lane's mesh oracle
+// (guest/bundle/tools/oracle/oracle_mesh.m), so a draw here compares with what it measured on
+// Metal, a mesh function that writes a buffer, an object and a mesh function that read each of
+// their tables, and a vertex function.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -96,6 +97,35 @@ static void column(M m, uint t, uint x, uint n, float4 c) {
         p.n = n;
         g.set_threadgroups_per_grid(uint3(2, 1, 1));
     }
+}
+
+struct Cells {
+    float4 c;
+    uint at;
+    uint of;
+};
+
+// Object threadgroup ot of n puts into the payload the colour at object buffer 0 at its position
+// plus the one sampled from object texture 0 through object sampler 0, and launches two mesh
+// threadgroups, whose columns are 2 * ot and the next of 2 * n.
+[[object]] void o_cells(object_data Cells &p [[payload]], mesh_grid_properties g,
+                        uint t [[thread_index_in_threadgroup]],
+                        uint ot [[threadgroup_position_in_grid]],
+                        uint n [[threadgroups_per_grid]], constant float4 *c [[buffer(0)]],
+                        texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
+    if (t == 0) {
+        p.c = c[ot] + tex.sample(s, float2(0.5), level(0));
+        p.at = 2 * ot;
+        p.of = 2 * n;
+        g.set_threadgroups_per_grid(uint3(2, 1, 1));
+    }
+}
+
+// Column p.at + tg.x of p.of, in the payload's colour plus the one at mesh buffer 0 at tg.x.
+[[mesh]] void m_cells(M m, const object_data Cells &p [[payload]],
+                      uint t [[thread_index_in_threadgroup]],
+                      uint3 tg [[threadgroup_position_in_grid]], constant float4 *c [[buffer(0)]]) {
+    column(m, t, p.at + tg.x, p.of, p.c + c[tg.x]);
 }
 
 fragment float4 f_col(V in [[stage_in]]) { return in.c; }

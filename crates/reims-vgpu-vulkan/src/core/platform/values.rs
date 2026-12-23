@@ -768,6 +768,41 @@ pub struct FullMeshRenderPipelineDesc<'a, P: Platform> {
     pub fragment_linked: LinkedFunctionsDesc<P>,
 }
 
+impl<'a, P: Platform> FullMeshRenderPipelineDesc<'a, P> {
+    /// The value of `mesh` with Metal's defaults elsewhere: no label, no object or fragment
+    /// function, no colour attachment, no depth or stencil format, one sample, rasterization on,
+    /// Metal's own maxima and payload length, an amplification count of one, no required
+    /// threadgroup size, no indirect command buffer support and no linked functions.
+    pub fn new(mesh: &'a P::Function) -> Self {
+        FullMeshRenderPipelineDesc {
+            label: None,
+            object: None,
+            mesh,
+            fragment: None,
+            colors: Vec::new(),
+            depth_pixel_format: 0,
+            stencil_pixel_format: 0,
+            raster_sample_count: 1,
+            alpha_to_coverage: false,
+            alpha_to_one: false,
+            rasterization_enabled: true,
+            max_total_threads_per_object_threadgroup: 0,
+            max_total_threads_per_mesh_threadgroup: 0,
+            max_total_threadgroups_per_mesh_grid: 0,
+            object_threadgroup_size_is_multiple_of_execution_width: false,
+            mesh_threadgroup_size_is_multiple_of_execution_width: false,
+            payload_memory_length: 0,
+            max_vertex_amplification_count: 1,
+            required_threads_per_object_threadgroup: MtlSize::new(0, 0, 0),
+            required_threads_per_mesh_threadgroup: MtlSize::new(0, 0, 0),
+            support_indirect_command_buffers: false,
+            object_linked: LinkedFunctionsDesc::default(),
+            mesh_linked: LinkedFunctionsDesc::default(),
+            fragment_linked: LinkedFunctionsDesc::default(),
+        }
+    }
+}
+
 impl<P: Platform> fmt::Debug for FullMeshRenderPipelineDesc<'_, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FullMeshRenderPipelineDesc")

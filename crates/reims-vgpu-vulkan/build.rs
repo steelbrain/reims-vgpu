@@ -94,7 +94,7 @@ const TEST_LIBRARIES: [(&str, Reader); 22] = [
     ("argument_probe", Reader::Guest),
     ("linked_caller", Reader::Tests),
     ("linked_callee", Reader::Tests),
-    ("mesh", Reader::Guest),
+    ("mesh", Reader::Tests),
     ("optional_constant", Reader::Tests),
     ("visible_tables", Reader::Tests),
 ];

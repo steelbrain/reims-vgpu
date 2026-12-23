@@ -435,7 +435,7 @@ pub(super) fn small(value: u64) -> Result<u32, Stop> {
 }
 
 /// A grid's or a threadgroup's size as rt's.
-fn size(size: MtlSize) -> Result<[u32; 3], Stop> {
+pub(super) fn size(size: MtlSize) -> Result<[u32; 3], Stop> {
     Ok([small(size.width)?, small(size.height)?, small(size.depth)?])
 }
 
