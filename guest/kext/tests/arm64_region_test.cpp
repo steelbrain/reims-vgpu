@@ -44,8 +44,7 @@ std::string readFile(const char *path)
 // lengths that are whole window pages already, a block's as allocated (`bytes`, `bytes -
 // combined` and `combined`, split by rgfxWindowWriteBackPart), a new block's zeroed spans
 // (`spans[i].length`, rgfxBlockZeroSpans's split of its bytes by rgfxWindowWriteBackPart, and
-// `span.length`, rgfxSurfaceZeroSpan's rgfxWindowSpanLength; block_zero_test checks both), and a
-// grant's of the scanout (`scanout->length`, `g.length`), which currentScanout rounds.
+// `span.length`, rgfxSurfaceZeroSpan's rgfxWindowSpanLength; block_zero_test checks both).
 void spansRounded(const char *path)
 {
 	const std::string source = readFile(path);
@@ -53,9 +52,7 @@ void spansRounded(const char *path)
 	                             "bytes - combined",
 	                             "combined",
 	                             "spans[i].length, spans[i].writeCombined",
-	                             "span.length",
-	                             "scanout->length",
-	                             "g.length"};
+	                             "span.length"};
 	for (const char *call : {"mapSpan(", "unmapSpan("}) {
 		for (size_t at = source.find(call); at != std::string::npos;
 		     at = source.find(call, at + 1)) {
@@ -145,12 +142,6 @@ int main()
 		          rgfxSurfaceHoldFrom(size) + RGFX_SURFACE_HOLD_ROOM == rgfxSurfaceRunsFrom(size),
 		      "the hold page lies past the span, before the runs");
 	}
-	// The scanout's grant: its rows of a mode, whole 16 KiB pages from the region's head, inside
-	// the scanout's span.
-	const uint64_t scanout = rgfxWindowSpanLength(7680ull * 1080);
-	check(scanout == 0x7ec000 && rgfxWindowSpan(0x10000000, RGFX_ALLOCATIONS_OFFSET, scanout) &&
-	          rgfxWindowSpanLength(RGFX_SCANOUT_SPAN) == RGFX_SCANOUT_SPAN,
-	      "a 1920x1080 scanout's grant is a span, as is the largest");
 	// A block's write-combined split, offered on x86-64 alone, falls on a block page or leaves
 	// the block whole.
 	check(rgfxWindowWriteBackPart(0x5000, 0x8000, 0x6000) == 0x8000 &&
@@ -158,7 +149,6 @@ int main()
 	      "the write-back part of a block is a span");
 	// And every caller of mapSpan and unmapSpan passes a span's length.
 	spansRounded("src/RgfxAcceleratorContexts.cpp");
-	spansRounded("src/RgfxAcceleratorSurfaces.cpp");
 
 	std::printf("arm64_region_test: %d checks passed\n", checks);
 	return 0;

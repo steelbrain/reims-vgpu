@@ -150,7 +150,6 @@ static const Selector kSelectors[] = {
 	{"kRgfxAccelMethodSubmit", kRgfxAccelMethodSubmit, false},
 	{"kRgfxAccelMethodResourceIds", kRgfxAccelMethodResourceIds, false},
 	{"kRgfxAccelMethodWaitCompletions", kRgfxAccelMethodWaitCompletions, false},
-	{"kRgfxAccelMethodSurfaceScanout", kRgfxAccelMethodSurfaceScanout, false},
 	{"kRgfxAccelMethodSurfaceBlock", kRgfxAccelMethodSurfaceBlock, false},
 	{"kRgfxAccelMethodDeviceInfo", kRgfxAccelMethodDeviceInfo, false},
 	{"kRgfxAccelMethodSurfaceWrites", kRgfxAccelMethodSurfaceWrites, false},

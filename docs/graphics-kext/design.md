@@ -4501,24 +4501,24 @@ display has its own:
 each for two, 0x2aa_0000 bytes (42.6 MiB) each for three and 32 MiB each for
 four. The host refuses (`INVALID_ARGUMENT`) a display's `SET_SCANOUT` outside
 its own room. Nothing else of the region moves: the accelerator's blocks start
-at `RGFX_CONTEXT_ALLOCATIONS_OFFSET`, and a scanout's grant (`BLOCK_GRANT` in
-the scanout's span) lies in the span, as now. Growing the span with the count
-was weighed and declined: each display would take 128 MiB of the blocks' room,
-about 892 MiB of the 1 GiB region with one display and 508 MiB with four,
-whose last 160 MiB is WindowServer's reserve ("WindowServer's reserve", above).
-On a device of more than one display the host offers each display only modes
-whose rows, `width × 4` bytes rounded up to `RGFX_SCANOUT_STRIDE_ALIGN` (256,
-the kexts' and the option ROM's row alignment), fit its room `height` times:
-a window too large for its room is offered first the largest mode of the
-window's ratio that fits, in the same steps of 16 and 2, which the window draws
-as it draws any mode of other pixels (the window crate's `geometry`), and its
-smaller modes follow that one. So four
-displays take up to 3840 × 2160 each (31.6 MiB of 32), and two up to
-5120 × 2880 each (56.3 MiB of 64). With one display the host offers what it
-offers today. The option ROM and Ambrosia's module scan out display 0 at
-`RGFX_ALLOCATIONS_OFFSET` in display 0's preferred mode, which the host's
-sizing keeps inside display 0's room. The module, where it takes the bit (A1),
-also fits its mode to display 0's share of the span, as the host splits it.
+at `RGFX_CONTEXT_ALLOCATIONS_OFFSET`, and a `BLOCK_GRANT` of a scanout, which
+the device takes and our kext never sends, lies in the span, as now. Growing the
+span with the count was weighed and declined: each display would take 128 MiB of
+the blocks' room, about 892 MiB of the 1 GiB region with one display and 508 MiB
+with four, whose last 160 MiB is WindowServer's reserve ("WindowServer's
+reserve", above). On a device of more than one display the host offers each
+display only modes whose rows, `width × 4` bytes rounded up to
+`RGFX_SCANOUT_STRIDE_ALIGN` (256, the kexts' and the option ROM's row
+alignment), fit its room `height` times: a window too large for its room is
+offered first the largest mode of the window's ratio that fits, in the same
+steps of 16 and 2, which the window draws as it draws any mode of other pixels
+(the window crate's `geometry`), and its smaller modes follow that one. So four
+displays take up to 3840 × 2160 each (31.6 MiB of 32), and two up to 5120 × 2880
+each (56.3 MiB of 64). With one display the host offers what it offers today.
+The option ROM and Ambrosia's module scan out display 0 at
+`RGFX_ALLOCATIONS_OFFSET` in display 0's preferred mode, which the host's sizing
+keeps inside display 0's room. The module, where it takes the bit (A1), also
+fits its mode to display 0's share of the span, as the host splits it.
 
 **One cursor slot.** The region keeps one cursor slot (`RGFX_CURSOR_SPAN` at
 its end). The host copies a `SET_CURSOR`'s image out of the region before it
@@ -4918,11 +4918,9 @@ alone listed, display 1 stayed black, WindowServer logging "Unable to find
 display pipe for IOFB service"). With one display the control answers as it did
 before (`tests/agdc_displays_test.cpp`). Each display pipe client works on the
 framebuffer whose index IOPresentment associates it with, the framebuffer's
-index in 0x980's list (X3), and the scanout grant (selector 0x108) grants the
-room of the display the surface is drawn for. `DisplayPortCount` is the count
-where the bit was taken (X4). The x86-64 build carries the bit
-(`kRgfxCarriedFeatures`) only once all of this lands, and the arm64e build once
-its own lane lands.
+index in 0x980's list (X3). `DisplayPortCount` is the count where the bit was
+taken (X4). The x86-64 build carries the bit (`kRgfxCarriedFeatures`) only once
+all of this lands, and the arm64e build once its own lane lands.
 
 **The arm64e kext.** `ReimsGraphics` stays display 0's IOMobileFramebuffer, on
 `/arm-io/reims-display0`, and each display i from 1 gets a head of the same
@@ -5890,82 +5888,77 @@ charged every Metal process the region's size at its open, past many
 processes' memory high watermarks. The spans are device memory, which no
 footprint counts. Region offset `o` of what the process is given lies at the
 base plus `o`, so the bundle's pointers stay base plus offset. The kext maps
-in, over the window at the span's own offset, only the process's blocks, the
-shared blocks of the surface planes it holds, and the scanout it is granted.
+in, over the window at the span's own offset, only the process's blocks and the
+shared blocks of the surface planes it holds.
 It maps a span in before the process learns of it. Before the span can go to
 anyone else, it maps the window's own memory back over the span, read-only:
-before a block's free marks it freed, and when a hold ends, a scanout grant
-goes or a mode change moves the scanout. At the close the whole window goes,
-every span in it, before the context's blocks are freed. The framebuffer's
-own mappings of the device (its rings, control data, cursor slot, registers
-and region) stay until it is freed, not just stopped: the accelerator and its
-clients, which are not its clients and may stop after it, post on its rings
-and ring its doorbell up to their own stops, so a post that runs past its stop
-meets no mapping gone. So do the accelerator's region and registers, which a
-surface's CPU lock in any process and the release worker reach with no client
-of their own. Each span is whole
-pages past the region's head, so no mapped page holds a byte of anything else.
-A page here is the process's: 4 KiB on x86-64 and 16 KiB on arm64, where the
-kext maps the whole 16 KiB pages of a block's part a process uses (a plane's
-bytes, whole 4 KiB guest pages) and of the scanout's rows. Every block is whole
-such pages, and a surface block's runs start past the mapped pages.
-The device info shares its page with the control completion ring's tail, so
-the kext reads it for the process (selector 0x10b), and the region's own map
+before a block's free marks it freed, and when a hold ends. At the close the
+whole window goes, every span in it, before the context's blocks are freed. The
+framebuffer's own mappings of the device (its rings, control data, cursor slot,
+registers and region) stay until it is freed, not just stopped: the accelerator
+and its clients, which are not its clients and may stop after it, post on its
+rings and ring its doorbell up to their own stops, so a post that runs past its
+stop meets no mapping gone. So do the accelerator's region and registers, which
+a surface's CPU lock in any process and the release worker reach with no client
+of their own. Each span is whole pages past the region's head, so no mapped page
+holds a byte of anything else. A page here is the process's: 4 KiB on x86-64 and
+16 KiB on arm64, where the kext maps the whole 16 KiB pages of a block's part a
+process uses (a plane's bytes, whole 4 KiB guest pages). Every block is whole
+such pages, and a surface block's runs start past the mapped pages. The device
+info shares its page with the control completion ring's tail, so the kext reads
+it for the process (selector 0x10b), and the region's own map
 (`kRgfxAccelMemoryRegion`) is refused. One difference from Apple's: a process
-that touches a block after releasing it reads zeros, and faults only on a
-write, where Apple's faults on both. Only a guest that uses memory it released
-sees it. A mapping that fails fails its op; a span that cannot be taken back
-closes the window, so the process reaches nothing of the region from then on.
-A placed mapping is IOKit's overwrite mapping, which IOKit never takes down
-itself (read from the public xnu source, `IOMemoryDescriptor::doUnmap`), so
-only another mapping over it takes a span back; vm_protect is not a KPI a
-third-party kext may link.
+that touches a block after releasing it reads zeros, and faults only on a write,
+where Apple's faults on both. Only a guest that uses memory it released sees it.
+A mapping that fails fails its op; a span that cannot be taken back closes the
+window, so the process reaches nothing of the region from then on. A placed
+mapping is IOKit's overwrite mapping, which IOKit never takes down itself (read
+from the public xnu source, `IOMemoryDescriptor::doUnmap`), so only another
+mapping over it takes a span back; vm_protect is not a KPI a third-party kext
+may link.
 
 **The scanout is its owner's.** The scanout holds the display's pixels, so
 only the process that drives the display reaches it: the task that holds the
 framebuffer's server connection (`kIOFBServerConnectType`), WindowServer. The
-kext grants the scanout (selector 0x108), locks an IOSurface with no backing
-of its own over it, and gives out the framebuffer's VRAM range (which
-IOFramebuffer maps on its server connection, and on its shared connection into
-any process of the console's user) to that task and the kernel alone. Any
-other process gets `kIOReturnNotPermitted`, or no memory for the VRAM range,
-and nothing is mapped. The server connection is the test because IOFramebuffer
-opens it for one task at a time, and the task that holds it maps the scanout
-through it already (the system aperture), so the rule gives no process what
-IOFramebuffer does not. An open in flight counts too, since IOFramebuffer sets
-the display up inside it. A new connection's task replaces the last one, and
-every other task's hold of the scanout is taken back then: each grant, its
-span mapped back out of the context's window, and each lock's mapping,
-unmapped from the task. What IOFramebuffer itself mapped for a task (the VRAM
-range on its connections) is IOFramebuffer's, and goes only with its
-connection. The room keeps what its last owner left there, so a task that is
-not the last owner (the next WindowServer, after a crash or a logout) owns
-nothing until the framebuffer has taken every other task's hold back and
-written zeros over the display's room, through a write-back mapping, the mode
-the windows and the locks map it in (`RgfxScanoutOwner.hpp`). The display
-shows black, not the last owner's frame, until the new owner presents. The
-last owner opening again keeps its bytes, and the first owner finds the boot
+kext gives out the framebuffer's VRAM range (which IOFramebuffer maps on its
+server connection, and on its shared connection into any process of the
+console's user) to that task alone, on the connection it holds. Any other
+process gets no memory for it, and nothing is mapped. The accelerator maps the
+scanout into no process: it makes no IOAccel surface (user client type 0),
+through which CoreDisplay would draw into the display, and CoreDisplay maps the
+framebuffer's memory where it is refused one. The server connection is the test
+because IOFramebuffer opens it for one task at a time, and the task that holds
+it maps the scanout through it already (the system aperture), so the rule gives
+no process what IOFramebuffer does not. A new connection's task replaces the
+last one. What IOFramebuffer itself mapped for a task (the VRAM range on its
+connections) is IOFramebuffer's, and goes only with its connection. The room
+keeps what its last owner left there, so a task that is not the last owner (the
+next WindowServer, after a crash or a logout) gets its connection only once the
+framebuffer has written zeros over the display's room, through a write-back
+mapping, the mode the region's other mappings have (`RgfxScanoutOwner.hpp`). The
+display shows black, not the last owner's frame, until the new owner presents.
+The last owner opening again keeps its bytes, and the first owner finds the boot
 screen, which no process wrote and which the first present clears. A room the
 kernel will not map for the zeros fails the open. So the zeros are written only
-when a new WindowServer process opens the server connection: never at boot,
-and never when the same WindowServer opens it again. The new owner maps the
-whole room through the VRAM range, so the pass zeroes the display's whole share
-of the region (128 MiB in the boots measured here), and the host then backs all
-of it (on a device whose displays are plugged in and out, a room past display
-0's is zeroed only where its display was plugged in since its last zeros, as
-"The scanouts' BAR" says): up to 128 MiB of the host's RAM committed per VM from its first
-WindowServer replacement on, where the last owner's frames had touched only a
-frame or two of it. The stores took 103 ms on a Linux host under KVM (Radeon
-780M, job m3-max-49882) and 802 ms on a Windows host under WHP (UHD 630, job
-m3-max-50087), and the room's mapping 1.2 ms and 3.8 ms. How often the pass
-comes was measured on a Linux host under KVM (RTX 3090, job m3-max-50552),
-with the guest's kernel buffer read before and after each step and each read
-found to continue the one before it. A logout, with autologin turned off,
-replaced WindowServer, and the new one made one pass over display 0's room and
-was given the VRAM range once. The login typed at the login window kept that
-WindowServer and made no pass. So a session costs one pass per logout, and a
-login none. The boot's own count was not read: its lines had left the guest's
-128 KiB buffer before the first read.
+when a new WindowServer process opens the server connection: never at boot, and
+never when the same WindowServer opens it again. The new owner maps the whole
+room through the VRAM range, so the pass zeroes the display's whole share of the
+region (128 MiB in the boots measured here), and the host then backs all of it
+(on a device whose displays are plugged in and out, a room past display 0's is
+zeroed only where its display was plugged in since its last zeros, as "The
+scanouts' BAR" says): up to 128 MiB of the host's RAM committed per VM from its
+first WindowServer replacement on, where the last owner's frames had touched
+only a frame or two of it. The stores took 103 ms on a Linux host under KVM
+(Radeon 780M, job m3-max-49882) and 802 ms on a Windows host under WHP (UHD 630,
+job m3-max-50087), and the room's mapping 1.2 ms and 3.8 ms. How often the pass
+comes was measured on a Linux host under KVM (RTX 3090, job m3-max-50552), with
+the guest's kernel buffer read before and after each step and each read found to
+continue the one before it. A logout, with autologin turned off, replaced
+WindowServer, and the new one made one pass over display 0's room and was given
+the VRAM range once. The login typed at the login window kept that WindowServer
+and made no pass. So a session costs one pass per logout, and a login none. The
+boot's own count was not read: its lines had left the guest's 128 KiB buffer
+before the first read.
 
 Command buffers do not pass through the kext, so the host checks each
 object a message names: it must be
@@ -9271,7 +9264,6 @@ Map 1:
 | 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 27 `ManagedTwoCopies` (a `MANAGED_TEXTURE_CREATE` that may ask for two copies in its flags, set where the kext took `MANAGED_TWO_COPIES`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage") | one lifecycle message onto ring 0 |
 | 0x106 | `ResourceIds` | | a chunk of texture resource ids, and with a second output its size |
 | 0x107 | `WaitCompletions` | | waits for the client's completions |
-| 0x108 | `SurfaceScanout` | | the scanout an IOAccel surface is drawn into |
 | 0x109 | `SurfaceBlock` | | an IOSurface plane's shared block |
 | 0x10b | `DeviceInfo` | | the device info and video caps |
 | 0x10c | `SurfaceWrites` | | the surfaces a command buffer writes |

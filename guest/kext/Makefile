@@ -102,8 +102,6 @@ OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
 	$(BUILD)/obj/kmod_info.o \
 	$(BUILD)/obj/RgfxAcceleratorContexts.o \
 	$(BUILD)/obj/RgfxAcceleratorUserClientContexts.o \
-	$(BUILD)/obj/RgfxAcceleratorSurfaces.o \
-	$(BUILD)/obj/RgfxSurfaceUserClient.o \
 	$(BUILD)/obj/RgfxAcceleratorUserClientWindow.o \
 	$(BUILD)/obj/RgfxAcceleratorLocks.o \
 	$(BUILD)/obj/RgfxSharedEventUserClient.o \
@@ -139,7 +137,7 @@ check: $(BINARY) $(BUILD)/obj/layout.o
 
 # The native tests: header-only rules of the kext's, built for this Mac.
 TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surface_blocks_test \
-	$(BUILD)/tests/surface_test $(BUILD)/tests/pipe_clients_test $(BUILD)/tests/pipe_transactions_test \
+	$(BUILD)/tests/pipe_clients_test $(BUILD)/tests/pipe_transactions_test \
 	$(BUILD)/tests/window_test $(BUILD)/tests/scanout_owner_test \
 	$(BUILD)/tests/display_modes_test $(BUILD)/tests/display_identity_test \
 	$(BUILD)/tests/surface_locks_test \

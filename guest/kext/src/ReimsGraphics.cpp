@@ -2006,17 +2006,6 @@ IOReturn ReimsGraphics::setScanout(const Mode &mode)
 	return kIOReturnSuccess;
 }
 
-bool ReimsGraphics::ownsScanout(task_t task)
-{
-	if (!task || !stateLock)
-		return false;
-	IOLockLock(stateLock);
-	const IOUserClient *client = static_cast<const IOUserClient *>(scanoutOwner.client);
-	bool owns = scanoutOwner.owns(task, client && !client->isInactive());
-	IOLockUnlock(stateLock);
-	return owns;
-}
-
 bool ReimsGraphics::currentScanout(UInt32 *width, UInt32 *height, UInt32 *bytesPerRow,
                                    UInt64 *offset)
 {
@@ -2037,18 +2026,6 @@ bool ReimsGraphics::currentScanout(UInt32 *width, UInt32 *height, UInt32 *bytesP
 
 // MARK: - IOService
 
-// IOFramebuffer makes the connection; a server connection's task is the scanout's owner from
-// then on, in place of the one before it, and while the open is in flight
-// (RgfxScanoutOwner.hpp).
-void ReimsGraphics::scanoutOwnerMoved(task_t owner)
-{
-	RgfxAccelerator *accelerator = copyAccelerator();
-	if (!accelerator)
-		return;
-	accelerator->scanoutOwnerMoved(owner);
-	accelerator->release();
-}
-
 RgfxAccelerator *ReimsGraphics::copyAccelerator()
 {
 	if (!pci)
@@ -2068,6 +2045,8 @@ RgfxAccelerator *ReimsGraphics::copyAccelerator()
 }
 
 #if defined(__x86_64__)
+// IOFramebuffer makes the connection; a server connection's task is the scanout's owner from
+// then on, in place of the one before it (RgfxScanoutOwner.hpp).
 IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt32 type,
                                       IOUserClient **clientH)
 {
@@ -2094,12 +2073,10 @@ IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt3
 	IOLockUnlock(stateLock);
 	if (clear) {
 		// A task that is not the scanout's last owner: the room holds what that owner left, which
-		// goes before this task owns it (RgfxScanoutOwner.hpp). Every other task's hold of the
-		// scanout goes first, so none of theirs lands after the zeros. A room the kernel will not
-		// map for the zeros fails the open, as a block's does its grant. A room whose display was
-		// not plugged in since its last zeros holds no owner's bytes, and is left unwritten, so
-		// the host commits none of its pages (RgfxRoomWrites).
-		scanoutOwnerMoved(owningTask);
+		// goes before this task owns it (RgfxScanoutOwner.hpp). A room the kernel will not map
+		// for the zeros fails the open, as a block's does its grant. A room whose display was not
+		// plugged in since its last zeros holds no owner's bytes, and is left unwritten, so the
+		// host commits none of its pages (RgfxRoomWrites).
 		const bool zeroed = zero ? zeroScanoutRoom() : true;
 		if (!zero)
 			IOLog("ReimsGraphics: display %u: the scanout's room kept for its new owner: not "
@@ -2107,10 +2084,9 @@ IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt3
 			      displayId);
 		const void *oldTask = nullptr, *oldClient = nullptr;
 		IOLockLock(stateLock);
-		if (zeroed) {
-			scanoutOwner.endClear();
+		if (zeroed)
 			roomWrites.ownerMoved(connected);
-		} else
+		else
 			scanoutOwner.endOpen(owningTask, nullptr, marked, &oldTask, &oldClient);
 		IOLockUnlock(stateLock);
 		if (!zeroed)
@@ -2137,9 +2113,6 @@ IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt3
 		task_deallocate(static_cast<task_t>(const_cast<void *>(oldTask)));
 	if (oldClient)
 		static_cast<const IOUserClient *>(oldClient)->release();
-	// The owner moved: every other task's hold of the scanout is taken back.
-	if (made)
-		scanoutOwnerMoved(owningTask);
 	RgfxCaller caller;
 	if (made)
 		IOLog("ReimsGraphics: the scanout's owner is %s[%d], which holds the server connection\n",

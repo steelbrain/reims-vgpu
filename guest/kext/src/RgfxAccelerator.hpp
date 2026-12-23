@@ -71,8 +71,6 @@
 
 // Our own user-client type (kRgfxAccelUserClientType), the selectors of our own protocol and
 // the shared block header's CPU generation word are the bundle's too: RgfxUserClientABI.hpp.
-// The IOAccel surface client, the public kIOAccelSurfaceClientType (RgfxSurfaceUserClient).
-static const UInt32 kRgfxSurfaceUserClientType = 0;
 // The type Apple's IOGPUMetalDevice base opens to build its device
 // (RgfxAcceleratorUserClient::deviceMethod).
 static const UInt32 kRgfxIOGPUDeviceUserClientType = 5;
@@ -127,7 +125,6 @@ class RgfxAcceleratorUserClient;
 struct RgfxSurfaceEntry;
 // How a SURFACE_PAGES naming a block's pages ended (RgfxSurfaceBlocks.hpp).
 enum RgfxPagesNaming : uint32_t;
-class RgfxSurfaceUserClient;
 class ReimsGraphics;
 
 // A surface's shared block goes (RgfxAcceleratorContexts.cpp): its device cache's pending writes
@@ -773,43 +770,6 @@ public:
 	                                      OSObject **surface, bool *inPlace);
 	void retireSurfaceWrites(UInt64 queue, UInt64 seqno);
 	void forgetQueueWrites(UInt64 queue);
-
-	// The IOAccel surfaces (RgfxAcceleratorSurfaces.cpp). registerSurface names `surface`'s id
-	// (kIOReturnExclusiveAccess where another surface holds it); unregisterSurface drops it and
-	// the grants made for it.
-	IOReturn registerSurface(RgfxSurfaceUserClient *surface, UInt32 surfaceId);
-	void unregisterSurface(RgfxSurfaceUserClient *surface);
-	// The framebuffer's scanout as it is now: its place and bytes in the region, its shape.
-	struct Scanout {
-		UInt64 offset;
-		UInt64 length;
-		UInt32 width;
-		UInt32 height;
-		UInt32 rowBytes;
-	};
-	// Of display `display`'s framebuffer (copyDisplay); false where no framebuffer drives it.
-	bool currentScanout(Scanout *scanout, UInt32 display = 0);
-	// Whether `task` owns the scanout of display `display`'s framebuffer
-	// (ReimsGraphics::ownsScanout), or of display 0's where none drives it: only the owner locks a
-	// surface over it or is granted it.
-	bool ownsScanout(task_t task, UInt32 display = 0);
-	// The display an IOAccel surface of framebuffer index `index` is drawn for: the display of
-	// that index where a framebuffer drives it, else display 0, as before several displays.
-	UInt32 surfaceDisplay(UInt32 index);
-	// For our user client `client` in `task`, of context `context`: the scanout surface
-	// `surfaceId` of that task is drawn into, whose span `client` may name from then on
-	// (grantedRange) until revokeGrants or the surface goes. The device is told the span is
-	// `context`'s (BLOCK_GRANT) before this returns, and the span is mapped in the client's
-	// window while the grant lasts. kIOReturnNotPermitted where `task` does not own the scanout.
-	IOReturn grantSurfaceScanout(RgfxAcceleratorUserClient *client, UInt32 context, task_t task,
-	                             UInt32 surfaceId, Scanout *scanout);
-	void revokeGrants(const void *client);
-	bool grantedRange(const void *client, UInt64 offset, UInt64 length);
-	// The scanout's owner moved to `owner` (a new server connection, ReimsGraphics): every other
-	// task's grant of the scanout goes, its span out of the client's window, and so does every
-	// other task's lock mapping of it (RgfxScanoutOwner.hpp, rgfxKeepsScanout). Called with no
-	// lock of the framebuffer's held.
-	void scanoutOwnerMoved(task_t owner);
 
 #if RGFX_FB_TRACE || defined(__arm64e__)
 	// A trace build logs the properties processes read of the accelerator. On arm64 a process's

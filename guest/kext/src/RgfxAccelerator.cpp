@@ -9,7 +9,6 @@
 #include "RgfxAcceleratorUserClient.hpp"
 #include "RgfxDisplayPipeUserClient.hpp"
 #include "RgfxGLUserClients.hpp"
-#include "RgfxSurfaceUserClient.hpp"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/graphics/IOGraphicsInterfaceTypes.h>
@@ -933,30 +932,6 @@ IOReturn RgfxAccelerator::newGLClient(task_t owningTask, void *securityID, UInt3
 	if (!client->initWithTask(owningTask, securityID, type, properties)) {
 		client->release();
 		return kIOReturnNoResources;
-	}
-	if (!client->attach(this)) {
-		client->release();
-		return kIOReturnInternalError;
-	}
-	if (!client->start(this)) {
-		client->detach(this);
-		client->release();
-		return kIOReturnInternalError;
-	}
-	*handler = client;
-	return kIOReturnSuccess;
-}
-
-// An IOAccel surface (RgfxSurfaceUserClient).
-IOReturn RgfxAccelerator::newSurface(task_t owningTask, void *securityID, UInt32 type,
-                                     OSDictionary *properties, IOUserClient **handler)
-{
-	RgfxSurfaceUserClient *client = OSTypeAlloc(RgfxSurfaceUserClient);
-	if (!client)
-		return kIOReturnNoMemory;
-	if (!client->initWithTask(owningTask, securityID, type, properties)) {
-		client->release();
-		return kIOReturnBadArgument;
 	}
 	if (!client->attach(this)) {
 		client->release();

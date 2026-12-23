@@ -9,8 +9,8 @@
  * made volatile, so the process's footprint grows by the window's pages it reads, and not by the
  * region's size at the open (RgfxWindowSpans.hpp, kRgfxWindowMemoryOptions, says why); the
  * region's spans are device memory, which no footprint counts. The process sees the region only
- * where the kext maps it in, over the window at the span's own offset (mapSpan): its blocks, the
- * shared blocks of the surface planes it holds, and the scanout it is granted. The kext maps a
+ * where the kext maps it in, over the window at the span's own offset (mapSpan): its blocks
+ * and the shared blocks of the surface planes it holds. The kext maps a
  * span in before the process learns of it, and maps the window's own memory back over it,
  * read-only, before the span can go to anyone else (unmapSpan): a released span reads zeros and
  * a write there faults. So a process never maps a byte of the region that is not its own: no

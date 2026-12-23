@@ -92,7 +92,6 @@ const Mapped kMapped[] = {
     {"ReimsGraphics.cpp", "of", kWriteBack, 1},
     {"RgfxAccelerator.cpp", "region", kWriteBack, 2},
     {"RgfxAcceleratorContexts.cpp", "region", kWriteBack, 3},
-    {"RgfxSurfaceUserClient.cpp", "span", kWriteBack, 1},
     // The region's and its write-combined descriptor, each with its own mode.
     {"RgfxAcceleratorContexts.cpp", "from", kChosen, 2},
     {"RgfxAcceleratorUserClientWindow.cpp", "region", kChosen, 1},
@@ -164,10 +163,8 @@ int main()
 		          count(text, "const IOOptionBits cache = combined ? kIOMapWriteCombineCache : "
 		                      "kIOMapCopybackCache;"),
 		      file + ": `cache` is the descriptor's mode");
-		// A sub-range's mappings are its parent's object's: only the surface client's, mapped
-		// write-back as its parent is.
-		check(count(text, "withSubRange") == (file == "RgfxSurfaceUserClient.cpp" ? 1u : 0u),
-		      file + ": no other sub-range of a descriptor is made");
+		// A sub-range's mappings are its parent's object's, so none is made.
+		check(count(text, "withSubRange") == 0, file + ": no sub-range of a descriptor is made");
 	}
 	for (size_t i = 0; i < std::size(kMapped); i++)
 		check(seen[i] == kMapped[i].calls, std::string(kMapped[i].file) + ": the mappings of " +

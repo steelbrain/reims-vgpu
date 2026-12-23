@@ -181,7 +181,8 @@ public:
 	IOReturn setInterruptState(void *interruptRef, UInt32 state) override;
 
 	// IOService: the user clients IOFramebuffer makes. The task a server connection
-	// (kIOFBServerConnectType) is made for owns the scanout from then on (ownsScanout).
+	// (kIOFBServerConnectType) is made for owns the scanout from then on
+	// (RgfxScanoutOwner.hpp).
 	IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type,
 	                       IOUserClient **clientH) override;
 	// IOFramebuffer's setup for the current mode, which gets no VRAM range (getVRAMRange).
@@ -280,12 +281,6 @@ public:
 	// The scanout as it is now (setScanout): its shape, bytes per row and offset in the region.
 	// False before a mode is set.
 	bool currentScanout(UInt32 *width, UInt32 *height, UInt32 *bytesPerRow, UInt64 *offset);
-	// Whether `task` owns the scanout: it holds the framebuffer's server connection, or its open
-	// of one is in flight (RgfxScanoutOwner.hpp). Only the owner reaches the display's pixels.
-	bool ownsScanout(task_t task);
-	// The scanout's owner moved to `owner`: the accelerator takes every other task's hold of the
-	// scanout back (RgfxAccelerator::scanoutOwnerMoved). With no lock held.
-	void scanoutOwnerMoved(task_t owner);
 #if defined(__arm64e__)
 	// The accelerator made WindowServer's client for process `pid` (RgfxAcceleratorUserClient,
 	// RgfxLateDisplays.hpp).

@@ -739,7 +739,7 @@ newTextureWithBytesNoCopy:length:descriptor:deallocator: absent the M3 answers i
 newTextureWithDescriptor: implemented
 newTextureWithDescriptor:iosurface:plane: implemented
 newTextureWithDescriptor:iosurface:plane:slice: implemented
-newTextureWithSurface:buffer: implemented
+newTextureWithSurface:buffer: metal nil: the accelerator makes no IOAccel surface, so no id names one (what Metal's own devices answer for such an id is unmeasured)
 newTileRenderPipelineDescriptorWithSerializedData:deserializationContext: base %base-creator
 newTiledTextureWithBytesNoCopy:length:deallocator:descriptor:offset:bytesPerRow: partial tiled textures with a deallocator of another type
 newTiledTextureWithBytesNoCopy:length:descriptor:offset:bytesPerRow: implemented

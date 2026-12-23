@@ -353,29 +353,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return takeAnswersMethod(a);
 	case kRgfxAccelMethodWaitCompletions:
 		return waitCompletionsMethod(a);
-	case kRgfxAccelMethodSurfaceScanout: {
-		if (a->scalarInputCount != 2 || a->scalarOutputCount != 5)
-			return kIOReturnBadArgument;
-		// The surface's one buffer.
-		if (in[0] == 0 || in[0] > UINT32_MAX || in[1] != 0)
-			return kIOReturnBadArgument;
-		// An ask, so no grant outlives the close's revokeGrants.
-		UInt32 ctx = 0;
-		Ask ask = {this, beginAsk(&ctx)};
-		if (!ask.begun)
-			return kIOReturnBadArgument;
-		RgfxAccelerator::Scanout scanout = {};
-		IOReturn r = owner->grantSurfaceScanout(this, ctx, task, static_cast<UInt32>(in[0]),
-		                                        &scanout);
-		if (r != kIOReturnSuccess)
-			return r;
-		a->scalarOutput[0] = scanout.offset;
-		a->scalarOutput[1] = scanout.length;
-		a->scalarOutput[2] = scanout.width;
-		a->scalarOutput[3] = scanout.height;
-		a->scalarOutput[4] = scanout.rowBytes;
-		return kIOReturnSuccess;
-	}
 	case kRgfxAccelMethodSurfaceBlock: {
 		// Three inputs ask for a copy block; a fourth of 1, for one in place; a fifth and a
 		// sixth name the surface and whether it may be cached, and a struct input with them is
@@ -1074,7 +1051,7 @@ bool RgfxAcceleratorUserClient::destroyQueueIfTracked(UInt64 objId)
 void RgfxAcceleratorUserClient::keepQueueHeader(UInt64 objId, UInt64 block, UInt64 ring)
 {
 	// Only a ring in a block of the client's own, which its free names (a shared surface's block
-	// or a granted scanout goes another way), and whose offset is a doorbell id.
+	// goes another way), and whose offset is a doorbell id.
 	if (ring > UINT32_MAX || !owner->ownsBlock(this, block))
 		return;
 	volatile UInt8 *header = nullptr;
@@ -1378,7 +1355,6 @@ void RgfxAcceleratorUserClient::releaseContext()
 		accel->dropSurfaceBlocks(this, false);
 		break;
 	}
-	accel->revokeGrants(this);
 	IOLockUnlock(queueLock);
 	// The device dropped this context's objects at its close: a block whose release it refused
 	// because an object lay in it may now be free to go.

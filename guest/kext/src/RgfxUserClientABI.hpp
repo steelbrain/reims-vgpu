@@ -10,8 +10,8 @@
 #ifndef RGFX_USER_CLIENT_ABI_HPP_
 #define RGFX_USER_CLIENT_ABI_HPP_
 
-// Our own user-client type: a private one ('RGFX'), clear of the public IOAccel surface type 0
-// (kRgfxSurfaceUserClientType) and of the types Apple's frameworks open.
+// Our own user-client type: a private one ('RGFX'), clear of the public IOAccel surface type 0,
+// which the accelerator refuses, and of the types Apple's frameworks open.
 enum {
 	kRgfxAccelUserClientType = 0x52474658,
 	// A shared event's port ('RGSE', RgfxSharedEventUserClient.hpp): a connection the process
@@ -327,12 +327,7 @@ enum {
 	// scalar in may follow: the GPU time of the client's command buffers completed since its last
 	// call, charged before the wait.
 	kRgfxAccelMethodWaitCompletions = 0x107,
-	// The scanout an IOAccel surface of the client's process is drawn into, for a texture over
-	// it: in the surface's id and its buffer (0, the one buffer); out its region offset, its
-	// bytes, its width, height and bytes per row (BGRA8 pixels). The surface must be the
-	// framebuffer's whole scanout (RgfxSurfaceUserClient::isScanout); from then on the client's
-	// lifecycle messages may name the span, until its context is released or the surface goes.
-	kRgfxAccelMethodSurfaceScanout = 0x108,
+	// 0x108 was the scanout an IOAccel surface is drawn into, and is not given again.
 	// The shared block of an IOSurface plane the client's process holds (RgfxSurfaceBlocks.hpp):
 	// in the plane's CPU address in the process, its bytes there, and the block's size (whole
 	// pages, at least those bytes); out the block's region offset, its size, its serial (unique
@@ -402,7 +397,6 @@ static inline int rgfxAccelContextSelector(unsigned selector)
 	case kRgfxAccelMethodSubmit:
 	case kRgfxAccelMethodResourceIds:
 	case kRgfxAccelMethodWaitCompletions:
-	case kRgfxAccelMethodSurfaceScanout:
 	case kRgfxAccelMethodSurfaceBlock:
 	case kRgfxAccelMethodDeviceInfo:
 	case kRgfxAccelMethodSurfaceWrites:

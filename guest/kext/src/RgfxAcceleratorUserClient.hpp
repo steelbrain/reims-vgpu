@@ -4,8 +4,8 @@
  * doorbell, the process's context and its window.
  *   - The window (RgfxAcceleratorUserClientWindow.cpp): the range of the process where its part
  *     of the region lies, each byte at the window's base plus its region offset. The kext maps
- *     in only what is the client's: its blocks, the shared blocks of the surface planes it
- *     holds and the scanout it is granted, and nothing of the rings, the device page or another
+ *     in only what is the client's: its blocks and the shared blocks of the surface planes it
+ *     holds, and nothing of the rings, the device page or another
  *     process's. The bundle's RgfxRegion and RgfxRingWriter write rings and resources there,
  *     in place in the device's memory. The device info comes from a selector.
  *   - externalMethod(kRgfxAccelMethodDoorbell): writes a ring id to RGFX_REG_DOORBELL
@@ -212,7 +212,7 @@ private:
 	// them, never wait behind another thread's wait for the device.
 	//
 	// The asks a close must not overtake (a surface's block, a pages block, a block, a chunk of
-	// resource ids, a queue, the scanout's grant) are counted under listLock (`asks`,
+	// resource ids, a queue) are counted under listLock (`asks`,
 	// RgfxAskGate.hpp) and run beside each other, under no lock of the client's but a queue's
 	// create, which takes queueLock among the queue creates and destroys for the queue list. The
 	// close waits for those in flight before it takes queueLock, and none begins after.
