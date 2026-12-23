@@ -2901,6 +2901,26 @@ saved VM keeps the barriers that wait
 and 0.5 to 0.6 ms while the device answered barriers without doing them;
 `fsync` and the time to a login were the same (**measured**, two boots each).
 
+### arm64 guests: the disk's space given back
+
+macOS TRIMs what it frees on the machine's disk, and the free space of its
+volumes as it starts. QEMU punches those ranges out of a raw disk's file, as
+the drive macOS writes to has `discard=unmap`; without it, `virtio-blk` still
+offers the guest TRIM, and QEMU drops each one and calls it done. The
+firmware's `pflash` drive on the same file only reads. A qcow2 disk drops
+them: the `pflash` drive keeps its own copy of the image's cluster tables, so
+a cluster freed and used again would read there as another's data.
+
+**Measured** on 2026-12-23 under HVF on an M3 Max, macOS 27.3 with its disk on
+APFS, one VM for each setting. TRIMs for 32 GiB came within 60 s of QEMU's
+start. A 2 GiB file written and deleted brought TRIMs for 2,054 MiB in 5
+requests, and the disk's file took 2,047 MiB less within a second; without
+`discard=unmap` it took as much as before. Of 4 KiB writes with `fsync` made
+every 50 ms, the longest took 54 ms beside the deletion and 20 ms before it. A
+file kept beside the deleted one read the same after a second start.
+
+**Unknown**: an arm64 guest's TRIMs on a Linux or Windows host.
+
 ### arm64 guests: the Neural Engine
 
 `vmapple` gives a guest no Neural Engine. Virtualization.framework gives

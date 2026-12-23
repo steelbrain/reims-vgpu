@@ -449,28 +449,32 @@ VM](wireless.md)):
 
 ## Some disk files don't get smaller when you delete files in macOS
 
-A VM's disk file grows as macOS writes to it. Space you free in an Intel Mac VM goes back to the
-host while the VM runs: on Linux hosts, and on Windows hosts where the VM is on an NTFS or ReFS
-drive. In our test on a Linux host, a 4 GiB file deleted in macOS gave the host back 4 GiB. We
-haven't tried it with macOS running on a Windows host yet, so we can't say how much comes back
-there or whether giving it back slows the VM's disk. The file's size as listed stays the same;
-what it takes on your disk shrinks (`du` on Linux, "Size on disk" in the file's properties on
-Windows).
+A VM's disk file grows as macOS writes to it. Space you free in macOS goes back to the host while
+the VM runs: on Linux and Mac hosts, and on Windows hosts where the VM is on an NTFS or ReFS drive.
+In our test of an Intel Mac VM on a Linux host, a 4 GiB file deleted in macOS gave the host back 4
+GiB, and in one of an Apple silicon VM on a Mac, a 2 GiB file gave back 2 GiB. We haven't tried an
+Apple silicon VM on a Linux host yet, or either kind on a Windows host, so we can't say how much
+comes back there or whether giving it back slows the VM's disk. The file's size as listed stays the
+same; what it takes on your disk shrinks (`du` on Linux and on a Mac, "Size on disk" in the file's
+properties on Windows).
+
+An Apple silicon VM made with an older reims-ctl gives space back once you've updated, shut it down
+and started it again.
 
 The file keeps the space where the drive it's on can't hold a file with holes in it, as an exFAT
 drive can't, and where the disk image is in qcow2's older version 2 format, which reims-ctl never
-makes but you may have brought in. macOS writes new files over the space it freed, so the file
-grows to about the most the guest has held at once, and no further. In our test, a new 4 GiB file
-took only 0.1 GiB more on the host, written over space macOS had freed.
+makes but you may have brought in. macOS writes new files over the space it freed, so the file grows
+to about the most the guest has held at once, and no further. In our test, a new 4 GiB file took
+only 0.1 GiB more on the host, written over space macOS had freed.
 
-When you start a VM, reims-ctl checks whether its disk file takes at least twice the space its
-data needs. If it does, the start copies the disk into a new, smaller file and puts it in place
-of the old one before macOS boots. While it copies, the start says so and shows how far it has
+When you start an Intel Mac VM, reims-ctl checks whether its disk file takes at least twice the
+space its data needs. If it does, the start copies the disk into a new, smaller file and puts it in
+place of the old one before macOS boots. While it copies, the start says so and shows how far it has
 got; then it tells you how much space that gave back and starts the VM. It copies only where the
 drive with the VM has twice the disk's data free, so the drive never fills while it copies; with
-less, the start says how much it needs and goes on without copying. A disk with snapshots is left
-as it is, since the copy would lose them, and the start tells you that too. We haven't run this
-on a Windows host yet.
+less, the start says how much it needs and goes on without copying. A disk with snapshots is left as
+it is, since the copy would lose them, and the start tells you that too. We haven't run this on a
+Windows host yet.
 
 An Apple silicon (arm64) VM's disk file never gives back the space macOS frees, neither while the
 VM runs nor at a start: it keeps all the space macOS has ever written to.
