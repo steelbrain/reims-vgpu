@@ -57,13 +57,13 @@
 //!   carried out of a block described cached ([`RGFX_SURFACE_PAGES_CACHED`]) whose runs share a
 //!   page with its own: the release copies that block's device cache into the pages, and the
 //!   host's `SURFACE_PAGES` waits for that copy only once the release has asked for it. The kext
-//!   makes a surface's new block over the same pages once it has waited 10 s for the release's
-//!   answer (its `kRgfxWriteBackWaitMs`), and a release behind a slow message on its context's
-//!   lane is not carried out by then. The lanes keep each block's last `SURFACE_PAGES`
-//!   marked cached, where its runs lie, until a `SURFACE_PAGES` of a block over its span (the
-//!   kext gives a block's span out again only once its release is answered OK), and read both
-//!   blocks' runs out of the region as the new one is handed: a block's runs stay in the block
-//!   until then.
+//!   makes a surface's new block over the same pages once the release is answered, however long
+//!   that takes; but where the thread that asks for it is killed meanwhile, at once, and a release
+//!   behind a slow message on its context's lane may still come after it. The lanes keep each
+//!   block's last `SURFACE_PAGES` marked cached, where its runs lie, until a `SURFACE_PAGES` of a
+//!   block over its span (the kext gives a block's span out again only once its release is answered
+//!   OK), and read both blocks' runs out of the region as the new one is handed: a block's runs
+//!   stay in the block until then.
 //!
 //! **What names a block.** Every message that names a region block, or the pages it describes, by
 //! its offset, and what orders it against the block's lane:
