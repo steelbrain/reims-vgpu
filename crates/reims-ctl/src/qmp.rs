@@ -203,22 +203,6 @@ pub fn run(socket: &Path, command: &str, arguments: Option<Value>) -> Result<Val
 mod tests {
     use super::*;
 
-    /// A QMP socket at `sock` served as QEMU serves one: a client at a time, greeted and each of
-    /// its commands answered, and the next accepted only once that one has left (the module's
-    /// doc).
-    fn one_client_qmp(sock: &Path) {
-        let listener = crate::os::UnixListener::bind(sock).unwrap();
-        std::thread::spawn(move || {
-            for mut conn in listener.incoming().map_while(Result::ok) {
-                let _ = conn.write_all(b"{\"QMP\": {}}\n");
-                let reader = BufReader::new(conn.try_clone().unwrap());
-                for _ in reader.lines().map_while(Result::ok) {
-                    let _ = conn.write_all(b"{\"return\": {}}\n");
-                }
-            }
-        });
-    }
-
     /// While a client is connected to a QEMU's QMP socket, another hears nothing and says so at
     /// its timeout, naming the socket and why, where the OS says only EAGAIN ("Resource
     /// temporarily unavailable (os error 11)" on Linux); the connected client is answered
@@ -227,7 +211,7 @@ mod tests {
     fn a_client_qemu_does_not_answer_says_why_at_its_timeout() {
         let dir = crate::testenv::SocketDir::new("qmp-held");
         let sock = dir.0.join("qmp.sock");
-        one_client_qmp(&sock);
+        crate::testenv::one_client_qmp(&sock);
         let mut first = Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
         let second = Qmp::connect(&sock, Duration::from_millis(200))
             .err()
@@ -255,7 +239,7 @@ mod tests {
     fn a_program_started_while_a_client_is_connected_does_not_hold_its_connection() {
         let dir = crate::testenv::SocketDir::new("qmp-inherit");
         let sock = dir.0.join("qmp.sock");
-        one_client_qmp(&sock);
+        crate::testenv::one_client_qmp(&sock);
         let first = Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
         let mut program = crate::runtime::test_qemu(&dir.0.join("qemu.pid"), 30);
         drop(first);

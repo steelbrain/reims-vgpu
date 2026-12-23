@@ -7,8 +7,14 @@
 //! each removes its directory as it starts or ends (`no_two_tests_name_one_temporary_directory`).
 
 use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::os::{UnixListener, UnixStream};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -98,6 +104,75 @@ impl SocketDir {
 impl Drop for SocketDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A QMP server at `sock` that greets, replies to each command but qmp_capabilities with the whole
+/// reply `reply` gives for it, its `return` or QMP's `error`, and records those commands' names.
+/// Each client is served on a thread of its own, where QEMU serves one at a time (qmp.rs,
+/// [`one_client_qmp`]), so a client whose close the fake has not read yet holds up none after it;
+/// a line that is not JSON, or a client whose socket can't be cloned, ends that client alone, and
+/// a failed accept the next accept, never the fake. A command is recorded before its reply is
+/// sent, so a client's commands come before those of each client it connects after it has its
+/// replies.
+pub fn fake_qmp(
+    sock: &Path,
+    reply: impl Fn(&Value) -> Value + Send + 'static,
+) -> Arc<Mutex<Vec<String>>> {
+    let listener = UnixListener::bind(sock).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let reply = Arc::new(Mutex::new(reply));
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            let (record, reply) = (record.clone(), reply.clone());
+            std::thread::spawn(move || {
+                serve_qmp(conn, |asked| {
+                    let command = asked["execute"].as_str().unwrap_or_default();
+                    record.lock().unwrap().push(command.to_string());
+                    (*reply.lock().unwrap_or_else(|e| e.into_inner()))(asked)
+                })
+            });
+        }
+    });
+    seen
+}
+
+/// A QMP server at `sock` as QEMU serves one: a client at a time, greeted and each of its
+/// commands answered, and the next accepted only once that one has left (qmp.rs).
+pub fn one_client_qmp(sock: &Path) {
+    let listener = UnixListener::bind(sock).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().map_while(Result::ok) {
+            serve_qmp(conn, |_| json!({ "return": {} }));
+        }
+    });
+}
+
+/// Serves one client of a fake QMP server: greets it, then replies to each command it sends,
+/// qmp_capabilities with an empty `return` and every other with what `reply` gives for it, until
+/// it leaves or sends a line that is not JSON.
+fn serve_qmp(mut conn: UnixStream, reply: impl Fn(&Value) -> Value) {
+    let _ = conn.write_all(b"{\"QMP\": {}}\n");
+    let Ok(read) = conn.try_clone() else {
+        return;
+    };
+    for line in BufReader::new(read).lines().map_while(Result::ok) {
+        let Ok(asked) = serde_json::from_str::<Value>(&line) else {
+            return;
+        };
+        let reply = if asked["execute"] == "qmp_capabilities" {
+            json!({ "return": {} })
+        } else {
+            reply(&asked)
+        };
+        let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
+        bytes.push(b'\n');
+        let _ = conn.write_all(&bytes);
     }
 }
 

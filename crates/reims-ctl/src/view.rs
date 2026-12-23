@@ -1092,19 +1092,9 @@ mod tests {
     /// as its last frame is still being drawn too.
     #[test]
     fn the_viewer_leaves_qmp_to_others_between_its_exchanges() {
-        use std::io::BufRead;
         let dir = crate::testenv::SocketDir::new("view-qmp");
         let sock = dir.0.join("qmp.sock");
-        let listener = crate::os::UnixListener::bind(&sock).unwrap();
-        std::thread::spawn(move || {
-            for mut conn in listener.incoming().map_while(Result::ok) {
-                let _ = conn.write_all(b"{\"QMP\": {}}\n");
-                let reader = std::io::BufReader::new(conn.try_clone().unwrap());
-                for _ in reader.lines().map_while(Result::ok) {
-                    let _ = conn.write_all(b"{\"return\": {}}\n");
-                }
-            }
-        });
+        crate::testenv::one_client_qmp(&sock);
         let sh = Arc::new(Shared {
             stop: AtomicBool::new(false),
             // The frame captured last is still being drawn.

@@ -2172,10 +2172,8 @@ mod tests {
     /// devices, and buses that are not a controller of reims-ctl's, are not counted.
     #[test]
     fn a_running_vms_usb_devices_are_counted_by_controller_over_qmp() {
-        use std::io::{BufRead, BufReader, Write};
         let dir = crate::testenv::SocketDir::new("usb-qom");
         let sock = dir.0.join("qmp.sock");
-        let listener = crate::os::UnixListener::bind(&sock).unwrap();
         let on = |dev: &str| match dev {
             "usb-1050-0407" | "usb-0403-6001" | "usb-046d-c52b" | "usb-05ac-12a8" => {
                 "/machine/peripheral/xhci/xhci.0"
@@ -2183,37 +2181,29 @@ mod tests {
             "usb-0e8d-7902" | "usb-1d6b-0104" => "/machine/peripheral/xhci1/xhci1.0",
             _ => "/machine/unattached/device[9]/usb-bus.0",
         };
-        std::thread::spawn(move || {
-            let Some(Ok(mut conn)) = listener.incoming().next() else {
-                return;
+        crate::testenv::fake_qmp(&sock, move |asked| {
+            let ret = match asked["execute"].as_str().unwrap() {
+                "qom-list" => json!([
+                    { "name": "type", "type": "string" },
+                    { "name": "xhci", "type": "child<qemu-xhci>" },
+                    { "name": "xhci1", "type": "child<qemu-xhci>" },
+                    { "name": "kbd", "type": "child<usb-kbd>" },
+                    { "name": "gfx", "type": "child<reims-graphics-pci>" },
+                    { "name": "usb-1050-0407", "type": "child<usb-host>" },
+                    { "name": "usb-0403-6001", "type": "child<usb-host>" },
+                    { "name": "usb-046d-c52b", "type": "child<usb-host>" },
+                    { "name": "usb-05ac-12a8", "type": "child<usb-host>" },
+                    { "name": "usb-0e8d-7902", "type": "child<usb-host>" },
+                    { "name": "usb-1d6b-0104", "type": "child<usb-host>" },
+                    { "name": "usb-ffff-0001", "type": "child<usb-host>" },
+                ]),
+                "qom-get" => {
+                    let path = asked["arguments"]["path"].as_str().unwrap();
+                    json!(on(path.rsplit('/').next().unwrap()))
+                }
+                _ => json!({}),
             };
-            let _ = conn.write_all(b"{\"QMP\": {}}\n");
-            let reader = BufReader::new(conn.try_clone().unwrap());
-            for line in reader.lines().map_while(Result::ok) {
-                let m: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let ret = match m["execute"].as_str().unwrap() {
-                    "qom-list" => json!([
-                        { "name": "type", "type": "string" },
-                        { "name": "xhci", "type": "child<qemu-xhci>" },
-                        { "name": "xhci1", "type": "child<qemu-xhci>" },
-                        { "name": "kbd", "type": "child<usb-kbd>" },
-                        { "name": "gfx", "type": "child<reims-graphics-pci>" },
-                        { "name": "usb-1050-0407", "type": "child<usb-host>" },
-                        { "name": "usb-0403-6001", "type": "child<usb-host>" },
-                        { "name": "usb-046d-c52b", "type": "child<usb-host>" },
-                        { "name": "usb-05ac-12a8", "type": "child<usb-host>" },
-                        { "name": "usb-0e8d-7902", "type": "child<usb-host>" },
-                        { "name": "usb-1d6b-0104", "type": "child<usb-host>" },
-                        { "name": "usb-ffff-0001", "type": "child<usb-host>" },
-                    ]),
-                    "qom-get" => {
-                        let path = m["arguments"]["path"].as_str().unwrap();
-                        json!(on(path.rsplit('/').next().unwrap()))
-                    }
-                    _ => json!({}),
-                };
-                let _ = conn.write_all(format!("{}\n", json!({ "return": ret })).as_bytes());
-            }
+            json!({ "return": ret })
         });
         let mut q = qmp::Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
         let used = running_usb(&mut q).unwrap();

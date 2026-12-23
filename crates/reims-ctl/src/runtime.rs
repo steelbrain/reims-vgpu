@@ -6567,79 +6567,6 @@ mod tests {
         crate::vm::check_socket_path(&Path::new("/run").join("s.qmp")).unwrap();
     }
 
-    /// A QMP server at `sock` that greets, answers every command, and records each command but
-    /// qmp_capabilities.
-    fn fake_qmp(sock: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-        fake_qmp_answering(sock, |_| json!({}))
-    }
-
-    /// [`fake_qmp`], answering each command but qmp_capabilities with what `answer` gives for
-    /// its name.
-    fn fake_qmp_answering(
-        sock: &Path,
-        answer: impl Fn(&str) -> serde_json::Value + Send + 'static,
-    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-        fake_qmp_replying(sock, move |command| json!({ "return": answer(command) }))
-    }
-
-    /// [`fake_qmp`], replying to each command but qmp_capabilities with the whole reply `reply`
-    /// gives for its name: its `return`, or QMP's `error`. Each client is served on a thread of
-    /// its own, where QEMU serves one at a time (qmp.rs), so a client whose close the fake has not
-    /// read yet holds up none after it; a line that is not JSON, or a client whose socket can't
-    /// be cloned, ends that client alone, and a failed accept the next accept, never the fake.
-    /// A command is recorded before its reply is sent, so a client's commands come before those
-    /// of each client it connects after it has its replies.
-    fn fake_qmp_replying(
-        sock: &Path,
-        reply: impl Fn(&str) -> serde_json::Value + Send + 'static,
-    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-        let listener = crate::os::UnixListener::bind(sock).unwrap();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let record = seen.clone();
-        let reply = std::sync::Arc::new(std::sync::Mutex::new(reply));
-        std::thread::spawn(move || {
-            for conn in listener.incoming() {
-                let Ok(conn) = conn else {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                };
-                let (record, reply) = (record.clone(), reply.clone());
-                std::thread::spawn(move || {
-                    serve_qmp(conn, |command| {
-                        record.lock().unwrap().push(command.to_string());
-                        (*reply.lock().unwrap_or_else(|e| e.into_inner()))(command)
-                    })
-                });
-            }
-        });
-        seen
-    }
-
-    /// Serves one client of a fake QMP server ([`fake_qmp_replying`]): greets it, then replies to
-    /// each command it sends, qmp_capabilities with an empty `return` and every other with what
-    /// `reply` gives for its name, until it leaves or sends a line that is not JSON.
-    fn serve_qmp(mut conn: crate::os::UnixStream, reply: impl Fn(&str) -> serde_json::Value) {
-        use std::io::BufRead;
-        let _ = conn.write_all(b"{\"QMP\": {}}\n");
-        let Ok(read) = conn.try_clone() else {
-            return;
-        };
-        for line in std::io::BufReader::new(read).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-                return;
-            };
-            let command = v["execute"].as_str().unwrap_or_default();
-            let reply = if command == "qmp_capabilities" {
-                json!({ "return": {} })
-            } else {
-                reply(command)
-            };
-            let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
-            bytes.push(b'\n');
-            let _ = conn.write_all(&bytes);
-        }
-    }
-
     /// The file a [`FakeQemu`]'s disk writes, which `query-block` names.
     const FULL_FILE: &str = "/vms/t/disk.qcow2";
 
@@ -6714,7 +6641,8 @@ mod tests {
             let writes = migrating.clone();
             let broke_off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let broke = broke_off.clone();
-            let asked = fake_qmp_replying(&vm.qmp_socket(), move |command| {
+            let asked = crate::testenv::fake_qmp(&vm.qmp_socket(), move |asked| {
+                let command = asked["execute"].as_str().unwrap_or_default();
                 if refused.contains(&command) {
                     let desc = format!("The command {command} has not been found");
                     return json!({ "error": { "class": "CommandNotFound", "desc": desc } });
@@ -7878,7 +7806,7 @@ mod tests {
         let mut running = qemu();
         // Outside the VM's directory on Windows, as every VM's (vm::qmp_socket_outside).
         std::fs::create_dir_all(vm.qmp_socket().parent().unwrap()).unwrap();
-        let asked = fake_qmp(&vm.qmp_socket());
+        let asked = crate::testenv::fake_qmp(&vm.qmp_socket(), |_| json!({ "return": {} }));
         let (tx, rx) = std::sync::mpsc::channel();
         let stopping = {
             let vm = vm.clone();
