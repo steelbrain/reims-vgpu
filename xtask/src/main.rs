@@ -3,7 +3,6 @@
 // xtask is tooling, not product behaviour: it keeps its own tables in std's maps and sorts freely.
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)]
 
-mod codes;
 mod dist;
 #[cfg(test)]
 mod handovers;
@@ -44,11 +43,6 @@ const COMMANDS: &[Command] = &[
         run: header::cmd_header,
     },
     Command {
-        name: "codes",
-        about: "write docs/degradation-codes.md, the register of every degradation code, from the library's sources; --check fails when the committed register differs, or when a count names its code in a shape the scanner does not read",
-        run: codes::cmd_codes,
-    },
-    Command {
         name: "dist",
         about: "the library as a plain library in target/dist-vulkan: libreims_vgpu.a and the shared library, reims_vgpu.h and reims-vgpu.pc; --profile <p>, --out DIR",
         run: dist::cmd_dist,
@@ -66,7 +60,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "paths, testkit, header --check, codes --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
+        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
         run: cmd_check,
     },
 ];
@@ -377,7 +371,6 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         ok &= cmd_paths(&[])?;
         ok &= cmd_testkit(&[])?;
         ok &= header::cmd_header(&["--check".to_owned()])?;
-        ok &= codes::cmd_codes(&["--check".to_owned()])?;
         // The option ROM and the guest's kexts reims-ctl carries are built from the tree's
         // sources: a change to what they are built from (the wire header among them) without
         // them built again fails here, though the library's checks reach neither

@@ -2578,8 +2578,7 @@ only where no negotiation can carry it.
   (`reims_vgpu::graphics::asked_pitch`) and counts each creator's textures,
   their asked storage modes, those over a heap's buffer, those the platform
   lays in place with their bytes, and their `TEXTURE_DID_MODIFY_DATA`s by
-  cause (`texture-over-buffer-*` and `texture-modified-*`,
-  docs/degradation-codes.md). Every host offers it, and the x86-64 and arm64e
+  cause (`texture-over-buffer-*` and `texture-modified-*`). Every host offers it, and the x86-64 and arm64e
   kexts take it and pass it to the bundle as their feature bit 1 << 25
   `TextureCreator`. A kext built before it, or one on a host before it, takes
   nothing, and its bundle sends today's bytes: no record, and

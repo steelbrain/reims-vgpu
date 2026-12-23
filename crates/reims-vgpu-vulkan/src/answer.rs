@@ -150,10 +150,9 @@ pub fn out_of_host_memory_count() -> u64 {
     OUT_OF_HOST_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times. Every
-/// code and what it counts is docs/degradation-codes.md, which `cargo xtask codes` writes from the
-/// sources; the counts line's rules are docs/conventions.md ("Each degradation is logged once per
-/// boot, then counted").
+/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times. What a
+/// code counts is said where it is declared, which a search of the sources for it finds; the counts
+/// line's rules are docs/conventions.md ("Each degradation is logged once per boot, then counted").
 static COUNTED: crate::core::sync::Mutex<Vec<(&'static str, Count)>> =
     crate::core::sync::Mutex::new(Vec::new());
 

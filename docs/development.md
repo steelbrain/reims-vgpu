@@ -58,8 +58,6 @@ docs/
   accuracy-ledger.md        where the Vulkan platform's answers can
                             differ from Metal's, and what it has not
                             built or rt refuses
-  degradation-codes.md      every degradation code the library counts,
-                            which cargo xtask codes writes
   graphics-kext/            the reims-graphics device: its design, the dGPU
                             oracle and the benchmark
   video/                    the device's host video: what it answers, its
@@ -503,10 +501,9 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 |---|---|
 | `testkit` | core's `testkit` module is gated, and only dev-dependencies turn a crate's `testkit` feature on (D50) |
 | `header [--check]` | `include/reims_vgpu.h` from cbindgen; `--check` fails when the committed header drifts from cbindgen's output |
-| `codes [--check]` | [degradation-codes.md](degradation-codes.md), the register of every degradation code, from the library's sources; `--check` fails when the committed register differs from them, or when a count names its code in a shape the scanner does not read |
 | `dist` | the library as a plain library, below |
 | `metallibs` | the Vulkan platform's metallibs and their record, `metallibs.toml`, compiled on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build elsewhere takes them from |
-| `check` | `testkit`, `header --check`, `codes --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--no-cargo` skips the cargo steps, `--lints` runs every step but the tests, and `--tests` the tests alone |
+| `check` | `testkit`, `header --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--no-cargo` skips the cargo steps, `--lints` runs every step but the tests, and `--tests` the tests alone |
 
 `cargo xtask check` tests with the testkit features, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
 and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`; it adds both to the

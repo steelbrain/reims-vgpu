@@ -862,7 +862,6 @@ Before a branch merges: the paths' check (`cargo xtask paths`: every path `git l
 reims-ctl and reims-restore workspaces' among them, checks out on Windows, with no device name
 Windows keeps, such as `aux.rs`, no character it refuses, no name ending in a dot or a space and no
 two paths that differ only by case), the testkit manifest check (D50), `header --check` (11.2),
-`codes --check` (the degradation-code register, [degradation-codes.md](degradation-codes.md)),
 the prebuilt records' checks (the option ROM's and the guest's kext set's), `cargo fmt --check`,
 `clippy -D warnings` over every target, once with every feature and once with the tested features
 without the default ones, `cargo nextest run --workspace --no-fail-fast` (each test in its own

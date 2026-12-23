@@ -38,9 +38,6 @@ use zerocopy::FromBytes;
 
 use super::DecodeError;
 
-// The codes' structs come first: `cargo xtask codes` gives each code that `form_codes!` and
-// `creator_codes!` make the doc of the first public field of its name in the file.
-
 /// A [`Form`]'s codes, counted at each texture the platform makes over a buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct FormCodes {

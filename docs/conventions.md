@@ -170,20 +170,21 @@ repeats the ones code cites.
     running VM), two lines give the counts. `reims-vgpu: degradation counts: <code> <n>, <code> <n>, …`,
     on stderr, sorted by code, is every kind relayed or counted since the
     process began, rt's precision notes (`metal2vulkan-degrade-<note>`)
-    among them. Every code the library counts, each with the doc comment
-    where it is declared, which says what it counts, is
-    [degradation-codes.md](degradation-codes.md): `cargo xtask codes`
-    writes it from the sources, and `cargo xtask check` fails where it
-    differs from them. A boot's degradations are read from its last such
-    line. `reims-vgpu INFO reims_vgpu_vulkan::core::logging: lines
-    repeated since the last count: <n> more of <file>:<line>[ [<kind>]]
-    (<target>: <the first line's message>); …` is how many lines of each
-    kind the logger wrote at debug since its last such line. Besides, every
-    minute where the counts changed since the library last wrote them
+    among them. What a code counts is said in the doc comment where it
+    is declared, which `git grep '"<code>"' crates` finds. A code whose
+    last part the library fills in as it counts
+    (`destroys-at-rt-address-in-flight-<kind>`) is found by the part
+    before it, and a precision note's in metal2vulkan's sources. A
+    boot's degradations are read from its last such line. `reims-vgpu
+    INFO reims_vgpu_vulkan::core::logging: lines repeated since the last
+    count: <n> more of <file>:<line>[ [<kind>]] (<target>: <the first
+    line's message>); …` is how many lines of each kind the logger wrote
+    at debug since its last such line. Besides, every minute where the
+    counts changed since the library last wrote them
     (`answer::COUNTS_REWRITE`, on a thread the process's first device
-    starts), the counts line alone is written again, so a process killed or
-    crashed, which writes nothing at its end, leaves counts at most a minute
-    old in its log.
+    starts), the counts line alone is written again, so a process killed
+    or crashed, which writes nothing at its end, leaves counts at most a
+    minute old in its log.
   - **The pacing line.** At a host's ask for the counts, after them, the
     library writes its build, `reims-vgpu: build <commit> on metal2vulkan
     <commit>`, and, where the ask before it was 2 to 60 s earlier
