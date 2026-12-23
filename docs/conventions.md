@@ -45,20 +45,15 @@ where core may use `unsafe` and which lints it denies.
     block maps, is rt's import of its pages, by their pointer or as a
     dma-buf of their files, and only where rt takes neither a copy synced
     at the commits that use it (`rt_platform::copied`). One exception: where
-    the host says its hypervisor takes no cacheable mapping of the GPU's own
-    memory as guest memory (QEMU under Linux's KVM on arm64 without
-    `KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`; the C API's
-    `pool_host_memory`), the pool's blocks are memfds of the library's
-    own that rt imports as dma-bufs (`pool::HostMemoryBlocks`), rt's existing
-    import with no new form of its own; the guest's Private blocks stay rt's.
-    Its known gap: it is built and unit-tested here, and run only by its
-    contributor, on an M1 Pro under Fedora Asahi Remix; no lab host is of
-    that kind, and its speed is not measured by us. One VkDevice per
-    process serves everything, the window's presents included, and no path
-    shares objects across devices. The guest's processes are therefore not
-    isolated from each other on the device: every byte on it is
-    guest-writable, and the host never parses or trusts host data it keeps
-    there.
+    the host asks for it (the C API's `pool_host_memory`;
+    [qemu.md](qemu.md), "arm64 guests"), the pool's blocks are memfds of the
+    library's own that rt imports as dma-bufs (`pool::HostMemoryBlocks`),
+    rt's existing import with no new form of its own; the guest's Private
+    blocks stay rt's. One VkDevice per process serves everything, the
+    window's presents included, and no path shares objects across devices.
+    The guest's processes are therefore not isolated from each other on the
+    device: every byte on it is guest-writable, and the host never parses or
+    trusts host data it keeps there.
   - **Stalls are fixed on the Vulkan side**: in this crate (caches, their
     keys, when states are made) and in the runtime (translation speed,
     sharing, making ahead), never by making core or the device's lanes

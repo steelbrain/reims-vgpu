@@ -3,7 +3,8 @@
 The reims-graphics device's video runs on one of the host's arms: NVDEC or VA-API on Linux and
 Windows, and VideoToolbox's hardware decoders and encoders on a Mac host
 ([devices.md](devices.md), "Which hardware"). This file is how they are put together: the
-crate, the traits between them, and how each is tested.
+crate, the traits between them, and how each is tested. Every point where one API writes a picture
+and another reads it is in [hand-overs.md](hand-overs.md).
 
 ## The crate
 

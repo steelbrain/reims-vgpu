@@ -327,22 +327,6 @@ It was built in stages, which the sections are named after:
      guest blends its generic shader against a destination it reads by
      framebuffer fetch, which it compiles in by this answer: with no, the
      menu bar drew black (2026-11-09).
-   - It also decides the class of Mac the host's GPU device presents to
-     metal2vulkan's runtime (`GuestArch::mac_class`), whose GPU results
-     Metal leaves to the Mac's GPU: an Apple silicon Mac's for an arm64
-     guest, an Intel or AMD Mac's for an x86-64 guest, whatever GPU the
-     host has. On Apple silicon a new `Private` texture reads Metal's
-     fixed pattern where Metal keeps it compressed (an `RGBA8Unorm` one
-     opaque magenta), blits through such a texture write three formats'
-     canonical encodings, a `half` NaN clear keeps its sign, and a `Clear`
-     load in a pass without a draw call reaches the whole level of a
-     compressed texture and the render area's 32x32 tiles of another; on
-     an Intel or AMD Mac a new `Private` texture holds what its memory held
-     (zero, filled so, on an Apple GPU), blits keep their bytes, the NaN
-     clear goes through `half`, and the `Clear` load reaches the whole
-     level. The runtime fixes the class of a device as it makes it, so it
-     is the process's, taken from its first graphics device; QEMU makes
-     every device of a process for its own target's guests.
 11. **Stage 2 lays the final transport.** The rings, doorbells, interrupts,
     contexts and the display path are the final ones from stage 2 on, and
     stage 3 adds commands to them. The stage 2 display scans out host memory
@@ -7384,15 +7368,9 @@ that means another call there.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the
-region's blocks and the kext's chunked pages. A take waits for the host's
-answer with no deadline, `THREAD_UNINT`, where the kext's other asks behind the host's work
-wait with none interruptibly (*How a waiter waits*): the host answers each take of an open
-context, and the context's close waits for its takes in flight. Where the host stops answering,
-each taking thread waits until it answers, holding one of the kext's 16 waiters for the
-device's own asks, and a kill of its process completes only then; other threads and
-processes go on, their asks ending at their processes' kills. A paused VM runs no guest thread. The device's reset ends a take
-unanswered, but the kext resets the device only at its start and its stop,
-when no process holds it open, and a VM's reset restarts the guest.
+region's blocks and the kext's chunked pages. A take's wait has no deadline ("No
+deadline", above): the host answers each take of an open context, and the
+context's close waits for its takes in flight.
 
 **A GL window: the drawable (type 7) and the window surface (type 0x20).**
 These are IOGPU's types, not ours. The bundle leaves `newGLDrawable` to its

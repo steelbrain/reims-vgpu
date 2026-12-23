@@ -1277,12 +1277,12 @@ What our stack does:
 - *(outside the envelope, the host's limit)* Metal's buffer creator answers nil for a BC1 or BC7
   texture over the buffer that stands for a surface's plane, as the M3's own IOSurface creator
   does (measured on the M3 under macOS 27).
-- What the x86 Macs make, the Vulkan runtime still refuses in places, as its
-  `NotImplemented(SurfacePlaneShape)` at stack 34, where the three GPUs lay the texels out no one
-  way: over a planar surface's plane, a texture wider than its rows, a mipmapped one, a 2DArray of
+- What the x86 Macs make, metal2vulkan's runtime refused in places at its stack 34, where the
+  three GPUs lay the texels out no one way (what it refuses now is
+  [accuracy-ledger.md](../accuracy-ledger.md)'s): over a planar surface's plane, a texture wider than its rows, a mipmapped one, a 2DArray of
   more than one slice, a 3D, Cube or 2DMultisample one, a 1D one wider than a row, and a BC
   texture or a TextureBuffer at an offset or rows off 16 bytes; and, over any surface, a texture
-  past the surface's end (`TexelsPastBufferLength`). The bundle sends these, posted, and the
+  past the surface's end. The bundle sends these, posted, and the
   host's refusal fails the command buffers that name them (`refused.rs`). They are the host
   runtime's gaps. Stack 34 makes a TextureBuffer over any surface, and over a planar surface's
   plane a 1D texture whose row fits and a 2DArray of one slice, each laid out as the 2D texture of
@@ -1455,9 +1455,7 @@ host is asked, in the x86 Macs' domain and codes *(class 2)*:
 - the archive miss in their words, without the key;
 - every function of another stage, with the validation layer's words in place of the XPC ones.
 
-The host refuses a function of another stage too, before its GPU's Metal sees it (the Metal
-platform's `wrong_mesh_stage`), since the M3's Metal ends the host's process at three of them.
-With no archive named it makes the pipeline, as the M3 does *(class 2)*.
+With no archive named the host makes the pipeline, as the M3 does *(class 2)*.
 
 **The draws**, into a 16 x 4 target, each mesh threadgroup covering its column of the grid in
 the colour its draw names:
@@ -1684,7 +1682,7 @@ What our stack does:
   `maxTexelBufferElements`: 2^29 on RADV (the RX 7900 XTX and both 780Ms, Mesa 26.2.6), 2^28 on
   NVIDIA's 620.70.06 (the RTX 3090 and 2080) and on the RTX 5080 (metal2vulkan's profile), and 2^27
   on ANV (the Iris Xe of Raptor Lake-P, Mesa 26.2.6), below Metal's 2^28. On ANV, metal2vulkan
-  refuses a binding of one past 2^27 elements (`TexelBufferTooLarge`), which is metal2vulkan's to
+  refuses such a texture past 2^27 elements (`TextureSize`), which is metal2vulkan's to
   carry. Over a buffer, its rules past the buffer's end stay as they were (`rgfxPastAllocation:`,
   RgfxBuffer.mm), and at rows of 2^32 bytes it takes the AMD's answer, sending the create.
 - *(class 3)* Every texture creator runs one copy of the validation before it sends the host
@@ -2408,8 +2406,7 @@ YCbCr texture, of 503, 507, 542 and 545, whose slot writes it stores, and of 500
 writes it drops as Metal does, among them, ending the process at the dispatch *(class 4: the M3
 Max stores them as through a slot, below; metal2vulkan takes them on)*. Measured on an Iris
 Xe (ANV), jobs 29517 and 29593, over
-textures made as the device makes them over a guest's surface plane
-(`gpu::ycbcr::plane_writes`). Only an arm64 guest reaches it: the x86 guests' bundle ends the
+textures made as the device makes them over a guest's surface plane. Only an arm64 guest reaches it: the x86 guests' bundle ends the
 process at a texture of a two-plane format's creation, as the x86 Macs do (Q13; read from code,
 `guest/bundle/src/RgfxTexture.mm`'s descriptor check).
 
@@ -2453,16 +2450,11 @@ each GPU answers as for a texture of its own: what decides the resolve is the fo
 the texture's memory *(class 2: the M3 Max leaves the texture untouched where the x86 Macs write
 it)*.
 
-What our stack does: a resolve into a texture of another format that the M3 Max leaves untouched
-is dropped (`gpu::encode_render`'s `untouched_resolves`): the pass is made without it, its
-samples kept as the M3 Max keeps them, and the texture keeps its texels, the M3 Max's answer,
-which costs nothing, as the runtime resolves into no other format. A texture the guest makes
-over a surface's plane, which the device makes over the buffer that stands for the surface
-(`new_texture_over_surface_plane`), Private over a device cache whatever the guest asked, is
-dropped into alike, over a surface without planes or a plane of one with planes, in any storage
-mode, and so is one over read-only memory, whose pass completes with the memory unchanged as the
-M3 Max completes it (Q38). Until 11-14 such a pass ended the process at its making, as a
-resolve into a texture over a buffer, a shape not measured.
+What our stack does: the runtime builds no resolve into a texture of another format than its
+attachment's (metal2vulkan-runtime's `Gap::RenderPass`, `Resolve`), so the whole pass is skipped
+([accuracy-ledger.md](../accuracy-ledger.md), "skipped whole"; read from code). The texture keeps
+its texels, the M3 Max's answer, where the x86 Macs write the drawn colour; and the pass's draws
+are lost, where every GPU above keeps their samples after `StoreAndMultisampleResolve`.
 
 ## Q42: the device's compiler target, and Metal's archive readers
 

@@ -341,7 +341,7 @@ the device info (`GraphicsDevice::with_platform`, in `graphics.rs`):
   elsewhere it asks them uncached. A cache made for a surface whose first plane starts past its
   first byte, as CoreVideo's 32 bytes into their surface, has the platform place that byte where
   its textures over the cache's memory may start in place (on the Vulkan platform a multiple of
-  256 bytes, `BufferDescriptor::with_aligned_byte`), so textures over the planes lie in the cache
+  256 bytes), so textures over the planes lie in the cache
   rather than in the runtime's shadows (`surface_cache::aligned_byte`): from the layout
   a cached or deferred block's `SURFACE_PAGES` carries, the exportable caches NVDEC lands its pictures in among them. That
   holds where the runtime binds images in the cache's memory: on the RTX 5080 metal2vulkan makes

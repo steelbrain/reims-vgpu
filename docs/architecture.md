@@ -11,29 +11,13 @@ metal2vulkan-runtime, a Metal-shaped runtime on Vulkan: on the host's Vulkan dri
 Windows, and on Mesa's KosmicKrisp on a Mac. The device's wire protocol and what the guest sees are
 [graphics-kext/design.md](graphics-kext/design.md); its C API is [api.md](api.md).
 
-What crosses the API, and the wire, is the contract: the C API's results and refusals; the host
-callbacks with their arguments, their order and the threads the header names for them; the order
-of operations on guest memory and on retained objects; guest memory and MMIO reads; interrupts, in
-their order against the guest-visible writes; the display's frames, modes and cursor; GPU results;
-every value that reaches the guest; and where a run dies or hangs. Everything else is free: which
-library thread runs what where the header names no thread, internal locking, the retention
-machinery where the order of releases the host sees is unchanged, Metal's internal call order where
-no result or guest-visible value changes, and diagnostics (log lines, thread names, Metal labels,
-crash messages, signals). Much of the structure below is there because the contract fixes it; each
+What crosses the API, and the wire, is the contract, and the rest is free: AGENTS.md, "The
+contract", lists both. Much of the structure below is there because the contract fixes it; each
 such place says what fixes it, and section 16 collects them.
 
 Where the rest is:
-- `README.md`: what the project is; [development.md](development.md): how it is laid out;
-- [api.md](api.md): the C API's rules across its functions, the lines the library writes, its
-  settings, and the Rust API;
-- [graphics-kext/design.md](graphics-kext/design.md): the reims-graphics device, its protocol and
-  the guest's stack;
-- [testing.md](testing.md): how the code is tested, and the tags a claim about Metal carries;
-- [conventions.md](conventions.md): the coding conventions (17 repeats the ones code cites);
-- [qemu.md](qemu.md): QEMU on the library, its build and VM boots;
-- [lessons.md](lessons.md): traps that tests, reviews and boots found;
-- [accuracy-ledger.md](accuracy-ledger.md): where the Vulkan platform's answers can differ from
-  Metal's, and what it has not built or rt refuses;
+- `README.md`: what the project is; [development.md](development.md): how the repository is laid
+  out, with every page of `docs/` and what it holds;
 - `crates/reims-vgpu-window/features.md`: what the device's window does for the person at the host;
 - module `//!` docs: each area's ordering contracts and the odd behaviours it keeps, each naming its
   test, and the platform facts the area relies on.
@@ -935,9 +919,8 @@ source is `pool::HostMemoryBlocks`: memfds of the library's own that rt imports 
 existing import, which the host maps into the guest as it maps the guest's RAM. The device's start
 imports one and gives it back, and is refused (`RVG_ERR_HOST_RESOURCES`) with one line where the GPU
 refuses it; it never falls back to the GPU's own memory, which that hypervisor refuses. The start
-line names the form taken (`graphics.rs`, `PoolMemory`). Its known gap: it is built and unit-tested
-here, and run only by its contributor, on an M1 Pro under Fedora Asahi Remix; no lab host is of that
-kind, and its speed is not measured by us. A piece the pool asks for
+line names the form taken (`graphics.rs`, `PoolMemory`). Its known gap is [qemu.md](qemu.md)'s,
+"arm64 guests". A piece the pool asks for
 itself is one of metal2vulkan-runtime's units, 16 MiB (`BLOCK_LEN`, read from rt), and a take longer
 than a unit has a piece of its own length. A piece's length is its block's, the source's rounding of
 the length asked (rt's 64 KiB, or the GPU's `bufferImageGranularity` where larger), and need not be whole 2 MiB: pieces start 2 MiB-aligned (`PIECE_ALIGN`),

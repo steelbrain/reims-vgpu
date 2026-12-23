@@ -1571,17 +1571,12 @@ picture: the first sample carries the record it belongs with, and
   references and L1 one, where frames may be reordered and held back. A
   run of B pictures is closed with a P before an IDR. HEVC and Constrained
   Baseline are I and P only.
-- **Frames in coding order** (`EncoderSettings::coding_order`) come as an
-  encoder above sends them, each at its own place (its PTS a whole number
-  of frame durations from 0), and are planned as they come (`CodingOrder`):
-  an IDR picture at the first frame, a forced key frame, the interval, or
-  a place not past its IDR picture's; a reference P picture where the
-  place is past every place since its IDR picture; else a picture nothing
-  predicts from, a B picture between the references before and after it
-  where the profile has B slices, or a P picture. Two references are held,
-  and the SPS says one frame may come out of display order
-  (`max_num_reorder_frames`, `sps_max_num_reorder_pics`). The samples'
-  DTSes are a grid of frame durations from one before the first frame's.
+- **Frames in coding order** (`EncoderSettings::coding_order`) come as
+  an encoder above sends them, each at its own place (its PTS a whole
+  number of frame durations from 0), and are planned as they come
+  (`CodingOrder`), each as the kind of picture [devices.md](devices.md)
+  gives for its place. Two references are held. The samples' DTSes are a
+  grid of frame durations from one before the first frame's.
 - **Time stamps.** Each sample's DTS is the PTS of the frame sent in its
   place: without reordering DTS equals PTS, and with it `I0 P2 B1` gets
   DTSes 0, 1 and 2 frames, so a B picture's is after its PTS. The DTSes
