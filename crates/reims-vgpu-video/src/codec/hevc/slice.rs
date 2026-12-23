@@ -129,6 +129,7 @@ fn chroma_offset(denom: u8, delta_weight: i8, delta_offset: i16) -> Option<i16> 
 
 /// A slice segment header, with what it implies (7.4.7.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct SliceHeader {
     /// The NAL unit's `nal_unit_type`.
     pub nal_unit_type: u8,
@@ -138,24 +139,19 @@ pub struct SliceHeader {
     pub(crate) sps: Arc<Sps>,
     /// The slice's PPS.
     pub(crate) pps: Arc<Pps>,
-    /// `first_slice_segment_in_pic_flag`.
     pub first_slice_segment_in_pic_flag: bool,
     /// `no_output_of_prior_pics_flag` (IRAP pictures).
     pub(crate) no_output_of_prior_pics_flag: bool,
     /// `dependent_slice_segment_flag`: the fields below
     /// `slice_segment_address` are the independent segment's before it.
     pub dependent_slice_segment_flag: bool,
-    /// `slice_segment_address`.
     pub slice_segment_address: u32,
-    /// `slice_type`.
     pub slice_type: SliceType,
     /// `pic_output_flag` (1 when absent).
     pub pic_output_flag: bool,
-    /// `colour_plane_id`.
     pub colour_plane_id: u8,
     /// `slice_pic_order_cnt_lsb` (0 for an IDR picture).
     pub slice_pic_order_cnt_lsb: u32,
-    /// `short_term_ref_pic_set_sps_flag`.
     pub short_term_ref_pic_set_sps_flag: bool,
     /// The short-term set in force: the SPS's
     /// `short_term_ref_pic_set_idx`th, or the header's own. Empty for an
@@ -171,11 +167,8 @@ pub struct SliceHeader {
     /// The long-term pictures, `num_long_term_sps` from the SPS's list
     /// first, then `num_long_term_pics`.
     pub long_term: Vec<LongTermPicture>,
-    /// `slice_temporal_mvp_enabled_flag`.
     pub slice_temporal_mvp_enabled_flag: bool,
-    /// `slice_sao_luma_flag`.
     pub slice_sao_luma_flag: bool,
-    /// `slice_sao_chroma_flag`.
     pub slice_sao_chroma_flag: bool,
     /// `num_ref_idx_l0_active_minus1`, the PPS's default when not
     /// overridden.
@@ -185,9 +178,7 @@ pub struct SliceHeader {
     /// `list_entry_l0[]` and `list_entry_l1[]`, when
     /// `ref_pic_list_modification_flag_lX`.
     pub list_entries: [Option<Vec<u8>>; 2],
-    /// `mvd_l1_zero_flag`.
     pub mvd_l1_zero_flag: bool,
-    /// `cabac_init_flag`.
     pub cabac_init_flag: bool,
     /// `collocated_from_l0_flag` (1 when absent).
     pub collocated_from_l0_flag: bool,
@@ -195,13 +186,9 @@ pub struct SliceHeader {
     pub collocated_ref_idx: u8,
     /// `pred_weight_table()`, when the PPS weights this slice type.
     pub pred_weight_table: Option<PredWeightTable>,
-    /// `five_minus_max_num_merge_cand`.
     pub five_minus_max_num_merge_cand: u8,
-    /// `slice_qp_delta`.
     pub slice_qp_delta: i8,
-    /// `slice_cb_qp_offset`.
     pub slice_cb_qp_offset: i8,
-    /// `slice_cr_qp_offset`.
     pub slice_cr_qp_offset: i8,
     /// `cu_chroma_qp_offset_enabled_flag`, of a PPS with `chroma_qp_offset_list_enabled_flag`.
     pub cu_chroma_qp_offset_enabled_flag: bool,

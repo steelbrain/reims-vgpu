@@ -22,7 +22,6 @@ use super::volume::{Counts, Stream, blocks_of};
 
 /// `INODE_WAS_CLONED`: the inode was made by cloning another, or another by cloning it.
 const INODE_WAS_CLONED: u64 = 0x10;
-/// `INODE_WAS_EVER_CLONED`.
 const INODE_WAS_EVER_CLONED: u64 = 0x400;
 /// An attribute's value is stored in the record (`XATTR_DATA_EMBEDDED`).
 const XATTR_EMBEDDED: u16 = crate::fs::XATTR_DATA_EMBEDDED;

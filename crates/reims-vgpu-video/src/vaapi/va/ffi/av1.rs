@@ -16,7 +16,6 @@ use super::{BitField, VA_PADDING_LOW, VA_PADDING_MEDIUM, VAProfile, VASurfaceID}
 
 pub(crate) const VAProfileAV1Profile0: VAProfile = 32;
 
-/// `VASegmentationStructAV1`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct VASegmentationStructAV1 {
@@ -26,7 +25,6 @@ pub(crate) struct VASegmentationStructAV1 {
     pub(crate) va_reserved: [u32; VA_PADDING_LOW],
 }
 
-/// `VAFilmGrainStructAV1`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct VAFilmGrainStructAV1 {
@@ -53,7 +51,6 @@ pub(crate) struct VAFilmGrainStructAV1 {
     pub(crate) va_reserved: [u32; VA_PADDING_LOW],
 }
 
-/// `VAWarpedMotionParamsAV1`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct VAWarpedMotionParamsAV1 {
@@ -64,7 +61,6 @@ pub(crate) struct VAWarpedMotionParamsAV1 {
     pub(crate) va_reserved: [u32; VA_PADDING_LOW],
 }
 
-/// `VADecPictureParameterBufferAV1`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VADecPictureParameterBufferAV1 {
@@ -176,7 +172,6 @@ impl VADecPictureParameterBufferAV1 {
     }
 }
 
-/// `VASliceParameterBufferAV1`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct VASliceParameterBufferAV1 {

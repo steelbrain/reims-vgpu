@@ -63,7 +63,6 @@ const IID_IUNKNOWN: Guid = guid(
 /// `E_FAIL`'s bits.
 const E_FAIL: Hresult = 0x8000_4005_u32.cast_signed();
 
-/// `PAGE_READWRITE`.
 const PAGE_READWRITE: u32 = 0x04;
 
 #[link(name = "kernel32")]

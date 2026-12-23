@@ -177,11 +177,8 @@ const RING: [u8; 4] = [0xa8, 0xc8, 0xff, 0xff];
 const RETURN: u16 = 0x28;
 /// The keypad's Enter.
 const KEYPAD_ENTER: u16 = 0x58;
-/// Escape.
 const ESCAPE: u16 = 0x29;
-/// Tab.
 const TAB: u16 = 0x2B;
-/// Space.
 const SPACE: u16 = 0x2C;
 /// The right arrow.
 const RIGHT: u16 = 0x4F;
@@ -456,7 +453,6 @@ pub(super) fn draw(shape: &Shape, focus: Button) -> Glyph {
 /// What a key or a click did to the question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
-    /// Nothing.
     Nothing,
     /// The focus moved: the question is drawn again ([`Question::overlay`]).
     Redraw,

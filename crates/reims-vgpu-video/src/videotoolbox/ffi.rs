@@ -10,63 +10,41 @@ use std::ffi::c_void;
 pub(super) type CFTypeRef = *const c_void;
 /// `CFAllocatorRef`; null is the default allocator.
 pub(super) type CFAllocatorRef = *const c_void;
-/// `CFDictionaryRef`.
 pub(super) type CFDictionaryRef = *const c_void;
-/// `CFStringRef`.
 pub(super) type CFStringRef = *const c_void;
-/// `CFNumberRef`.
 pub(super) type CFNumberRef = *const c_void;
-/// `CFBooleanRef`.
 pub(super) type CFBooleanRef = *const c_void;
-/// `CFIndex`.
 pub(super) type CFIndex = isize;
 /// `OSStatus`: 0 is `noErr`.
 pub(super) type OSStatus = i32;
 /// `CMFormatDescriptionRef`, a `CMVideoFormatDescriptionRef` here.
 pub(super) type CMFormatDescriptionRef = *const c_void;
-/// `CMBlockBufferRef`.
 pub(super) type CMBlockBufferRef = *const c_void;
-/// `CMSampleBufferRef`.
 pub(super) type CMSampleBufferRef = *const c_void;
 /// `CVImageBufferRef`, which is a `CVPixelBufferRef` here.
 pub(super) type CVPixelBufferRef = *const c_void;
-/// `IOSurfaceRef`.
 pub(super) type IOSurfaceRef = *const c_void;
-/// `VTDecompressionSessionRef`.
 pub(super) type VTDecompressionSessionRef = *const c_void;
 /// `VTCompressionSessionRef`, a `VTSessionRef`.
 pub(super) type VTCompressionSessionRef = *const c_void;
-/// `CVPixelBufferPoolRef`.
 pub(super) type CVPixelBufferPoolRef = *const c_void;
-/// `CFArrayRef`.
 pub(super) type CFArrayRef = *const c_void;
-/// `CFDataRef`.
 pub(super) type CFDataRef = *const c_void;
-/// `CFTypeID`.
 pub(super) type CFTypeID = usize;
 
-/// `kCFNumberSInt32Type`.
 pub(super) const kCFNumberSInt32Type: CFIndex = 3;
-/// `kCFNumberSInt64Type`.
 pub(super) const kCFNumberSInt64Type: CFIndex = 4;
-/// `kCFNumberFloat64Type`.
 pub(super) const kCFNumberFloat64Type: CFIndex = 6;
-/// `kCFStringEncodingUTF8`.
 pub(super) const kCFStringEncodingUTF8: u32 = 0x0800_0100;
-/// `kCMTimeFlags_Valid`.
 pub(super) const kCMTimeFlags_Valid: u32 = 1;
-/// `kVTEncodeInfo_FrameDropped`.
 pub(super) const kVTEncodeInfo_FrameDropped: u32 = 1 << 1;
-/// `kCMBlockBufferAssureMemoryNowFlag`.
 pub(super) const kCMBlockBufferAssureMemoryNowFlag: u32 = 1;
-/// `kIOSurfaceLockReadOnly`.
 pub(super) const kIOSurfaceLockReadOnly: u32 = 1;
 /// `kCMVideoCodecType_H264`, `avc1`.
 pub(super) const kCMVideoCodecType_H264: u32 = u32::from_be_bytes(*b"avc1");
 /// `kCMVideoCodecType_HEVC`, `hvc1`.
 pub(super) const kCMVideoCodecType_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
 
-/// `CMTime`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct CMTime {
@@ -76,7 +54,6 @@ pub(super) struct CMTime {
     pub(super) epoch: i64,
 }
 
-/// `VTDecompressionOutputCallback`.
 pub(super) type VTDecompressionOutputCallback = unsafe extern "C" fn(
     decompression_output_ref_con: *mut c_void,
     source_frame_ref_con: *mut c_void,
@@ -87,14 +64,12 @@ pub(super) type VTDecompressionOutputCallback = unsafe extern "C" fn(
     presentation_duration: CMTime,
 );
 
-/// `VTDecompressionOutputCallbackRecord`.
 #[repr(C)]
 pub(super) struct VTDecompressionOutputCallbackRecord {
     pub(super) decompression_output_callback: Option<VTDecompressionOutputCallback>,
     pub(super) decompression_output_ref_con: *mut c_void,
 }
 
-/// `VTCompressionOutputCallback`.
 pub(super) type VTCompressionOutputCallback = unsafe extern "C" fn(
     output_callback_ref_con: *mut c_void,
     source_frame_ref_con: *mut c_void,

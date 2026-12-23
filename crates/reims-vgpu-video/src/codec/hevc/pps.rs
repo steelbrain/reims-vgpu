@@ -16,54 +16,32 @@ const MAX_TILE_ROWS: u8 = 22;
 
 /// A picture parameter set.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct Pps {
-    /// `pps_pic_parameter_set_id`.
     pub pps_pic_parameter_set_id: u8,
-    /// `pps_seq_parameter_set_id`.
     pub pps_seq_parameter_set_id: u8,
-    /// `dependent_slice_segments_enabled_flag`.
     pub dependent_slice_segments_enabled_flag: bool,
-    /// `output_flag_present_flag`.
     pub output_flag_present_flag: bool,
-    /// `num_extra_slice_header_bits`.
     pub num_extra_slice_header_bits: u8,
-    /// `sign_data_hiding_enabled_flag`.
     pub sign_data_hiding_enabled_flag: bool,
-    /// `cabac_init_present_flag`.
     pub cabac_init_present_flag: bool,
-    /// `num_ref_idx_l0_default_active_minus1`.
     pub num_ref_idx_l0_default_active_minus1: u8,
-    /// `num_ref_idx_l1_default_active_minus1`.
     pub num_ref_idx_l1_default_active_minus1: u8,
-    /// `init_qp_minus26`.
     pub init_qp_minus26: i8,
-    /// `constrained_intra_pred_flag`.
     pub constrained_intra_pred_flag: bool,
-    /// `transform_skip_enabled_flag`.
     pub transform_skip_enabled_flag: bool,
-    /// `cu_qp_delta_enabled_flag`.
     pub cu_qp_delta_enabled_flag: bool,
-    /// `diff_cu_qp_delta_depth`.
     pub diff_cu_qp_delta_depth: u8,
-    /// `pps_cb_qp_offset`.
     pub pps_cb_qp_offset: i8,
-    /// `pps_cr_qp_offset`.
     pub pps_cr_qp_offset: i8,
-    /// `pps_slice_chroma_qp_offsets_present_flag`.
     pub pps_slice_chroma_qp_offsets_present_flag: bool,
-    /// `weighted_pred_flag`.
     pub weighted_pred_flag: bool,
-    /// `weighted_bipred_flag`.
     pub weighted_bipred_flag: bool,
-    /// `transquant_bypass_enabled_flag`.
     pub transquant_bypass_enabled_flag: bool,
-    /// `tiles_enabled_flag`.
     pub tiles_enabled_flag: bool,
     /// `entropy_coding_sync_enabled_flag`: wavefront parallel processing.
     pub entropy_coding_sync_enabled_flag: bool,
-    /// `num_tile_columns_minus1`.
     pub num_tile_columns_minus1: u8,
-    /// `num_tile_rows_minus1`.
     pub num_tile_rows_minus1: u8,
     /// `uniform_spacing_flag` (1 when there are no tiles).
     pub uniform_spacing_flag: bool,
@@ -73,33 +51,20 @@ pub struct Pps {
     pub(crate) row_height_minus1: Vec<u32>,
     /// `loop_filter_across_tiles_enabled_flag` (1 when absent).
     pub loop_filter_across_tiles_enabled_flag: bool,
-    /// `pps_loop_filter_across_slices_enabled_flag`.
     pub pps_loop_filter_across_slices_enabled_flag: bool,
-    /// `deblocking_filter_control_present_flag`.
     pub deblocking_filter_control_present_flag: bool,
-    /// `deblocking_filter_override_enabled_flag`.
     pub deblocking_filter_override_enabled_flag: bool,
-    /// `pps_deblocking_filter_disabled_flag`.
     pub pps_deblocking_filter_disabled_flag: bool,
-    /// `pps_beta_offset_div2`.
     pub pps_beta_offset_div2: i8,
-    /// `pps_tc_offset_div2`.
     pub pps_tc_offset_div2: i8,
     /// The PPS's own lists, when `pps_scaling_list_data_present_flag`.
     pub scaling_lists: Option<ScalingLists>,
-    /// `lists_modification_present_flag`.
     pub lists_modification_present_flag: bool,
-    /// `log2_parallel_merge_level_minus2`.
     pub log2_parallel_merge_level_minus2: u8,
-    /// `slice_segment_header_extension_present_flag`.
     pub slice_segment_header_extension_present_flag: bool,
-    /// `pps_range_extension_flag`.
     pub(crate) pps_range_extension_flag: bool,
-    /// `pps_multilayer_extension_flag`.
     pub(crate) pps_multilayer_extension_flag: bool,
-    /// `pps_3d_extension_flag`.
     pub(crate) pps_3d_extension_flag: bool,
-    /// `pps_scc_extension_flag`.
     pub(crate) pps_scc_extension_flag: bool,
     /// The range extensions' tools, all off without `pps_range_extension_flag`.
     pub range_extension: PpsRangeExtension,
@@ -108,21 +73,17 @@ pub struct Pps {
 /// `pps_range_extension()` (7.3.2.3.2), each tool off where the PPS has none. Its ranges that
 /// depend on the SPS are checked when a picture uses the PPS.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct PpsRangeExtension {
     /// `log2_max_transform_skip_block_size_minus2`, 0 without `transform_skip_enabled_flag`.
     pub log2_max_transform_skip_block_size_minus2: u8,
-    /// `cross_component_prediction_enabled_flag`.
     pub cross_component_prediction_enabled_flag: bool,
-    /// `chroma_qp_offset_list_enabled_flag`.
     pub chroma_qp_offset_list_enabled_flag: bool,
-    /// `diff_cu_chroma_qp_offset_depth`.
     pub diff_cu_chroma_qp_offset_depth: u8,
     /// `cb_qp_offset_list[]` and `cr_qp_offset_list[]`, one pair an entry: up to 6
     /// (`chroma_qp_offset_list_len_minus1` + 1), none without the list.
     pub chroma_qp_offset_lists: Vec<(i8, i8)>,
-    /// `log2_sao_offset_scale_luma`.
     pub log2_sao_offset_scale_luma: u8,
-    /// `log2_sao_offset_scale_chroma`.
     pub log2_sao_offset_scale_chroma: u8,
 }
 

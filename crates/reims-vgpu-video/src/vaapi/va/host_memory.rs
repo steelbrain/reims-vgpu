@@ -44,7 +44,6 @@ const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
 /// `UDMABUF_CREATE` (linux/udmabuf.h): `_IOW('u', 0x42, struct
 /// udmabuf_create)`, the struct being 24 bytes.
 const UDMABUF_CREATE: c_ulong = (1 << 30) | (24 << 16) | ((b'u' as c_ulong) << 8) | 0x42;
-/// `UDMABUF_FLAGS_CLOEXEC`.
 const UDMABUF_FLAGS_CLOEXEC: u32 = 0x01;
 const PAGE: usize = 4096;
 

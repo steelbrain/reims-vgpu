@@ -34,16 +34,14 @@ const DEFAULT_REF_DELTAS: [i8; 4] = [1, 0, -1, -1];
 /// A frame's colour configuration (7.2.2): what a key frame and a
 /// profile's intra-only frame code, and what inter frames take from them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct ColorConfig {
     /// `BitDepth`: 8, 10 or 12.
     pub bit_depth: u8,
-    /// `color_space`.
     pub color_space: u8,
     /// `color_range`.
     pub full_range: bool,
-    /// `subsampling_x`.
     pub subsampling_x: bool,
-    /// `subsampling_y`.
     pub subsampling_y: bool,
 }
 
@@ -65,14 +63,12 @@ pub struct LoopFilter {
 
 /// `quantization_params()` (7.2.9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct Quantization {
-    /// `base_q_idx`.
     pub base_q_idx: u8,
     /// `delta_q_y_dc`: −15 to 15.
     pub delta_q_y_dc: i8,
-    /// `delta_q_uv_dc`.
     pub delta_q_uv_dc: i8,
-    /// `delta_q_uv_ac`.
     pub delta_q_uv_ac: i8,
 }
 
@@ -156,6 +152,7 @@ impl State {
 
 /// A frame's uncompressed header.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct FrameHeader {
     /// `Profile`: 0 to 3.
     pub profile: u8,
@@ -164,11 +161,8 @@ pub struct FrameHeader {
     pub show_existing_frame: Option<u8>,
     /// `frame_type` is `KEY_FRAME`.
     pub key_frame: bool,
-    /// `show_frame`.
     pub show_frame: bool,
-    /// `error_resilient_mode`.
     pub error_resilient_mode: bool,
-    /// `intra_only`.
     pub intra_only: bool,
     /// `reset_frame_context`: 0 where not coded.
     pub reset_frame_context: u8,
@@ -194,9 +188,7 @@ pub struct FrameHeader {
     /// `interp_filter`, in libvpx's numbering ([`SWITCHABLE`]); 0 in an
     /// intra frame.
     pub interp_filter: u8,
-    /// `refresh_frame_context`.
     pub refresh_frame_context: bool,
-    /// `frame_parallel_decoding_mode`.
     pub frame_parallel_decoding_mode: bool,
     /// `frame_context_idx` as coded, but 0 in a key frame and an intra-only
     /// frame, which libvpx and ffmpeg hand their hardware so.
@@ -207,9 +199,7 @@ pub struct FrameHeader {
     pub quantization: Quantization,
     /// The segmentation.
     pub segmentation: Segmentation,
-    /// `tile_cols_log2`.
     pub tile_cols_log2: u8,
-    /// `tile_rows_log2`.
     pub tile_rows_log2: u8,
     /// `header_size_in_bytes`: the compressed header's.
     pub header_size_in_bytes: u16,

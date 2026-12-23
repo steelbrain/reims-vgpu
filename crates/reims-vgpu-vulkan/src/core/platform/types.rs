@@ -8,12 +8,10 @@
 /// `MTLSize` (`{?=QQQ}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(C)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct MtlSize {
-    /// `width`.
     pub width: u64,
-    /// `height`.
     pub height: u64,
-    /// `depth`.
     pub depth: u64,
 }
 
@@ -31,12 +29,10 @@ impl MtlSize {
 /// `MTLOrigin` (`{?=QQQ}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(C)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct MtlOrigin {
-    /// `x`.
     pub x: u64,
-    /// `y`.
     pub y: u64,
-    /// `z`.
     pub z: u64,
 }
 
@@ -161,14 +157,11 @@ pub struct ArgumentLayout {
 /// `MTLClearColor` (`{?=dddd}`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct ClearColor {
-    /// `red`.
     pub red: f64,
-    /// `green`.
     pub green: f64,
-    /// `blue`.
     pub blue: f64,
-    /// `alpha`.
     pub alpha: f64,
 }
 
@@ -176,46 +169,37 @@ pub struct ClearColor {
 /// unvalidated as core forwards it (4.2 item 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(C)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct Swizzle {
-    /// `red`.
     pub red: u8,
-    /// `green`.
     pub green: u8,
-    /// `blue`.
     pub blue: u8,
-    /// `alpha`.
     pub alpha: u8,
 }
 
 /// `MTLViewport` (`{?=dddddd}`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct MtlViewport {
     /// `originX`.
     pub origin_x: f64,
     /// `originY`.
     pub origin_y: f64,
-    /// `width`.
     pub width: f64,
-    /// `height`.
     pub height: f64,
-    /// `znear`.
     pub znear: f64,
-    /// `zfar`.
     pub zfar: f64,
 }
 
 /// `MTLScissorRect` (`{?=QQQQ}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(C)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct MtlScissorRect {
-    /// `x`.
     pub x: u64,
-    /// `y`.
     pub y: u64,
-    /// `width`.
     pub width: u64,
-    /// `height`.
     pub height: u64,
 }
 

@@ -217,16 +217,14 @@ impl std::fmt::Debug for BufferModel {
 
 /// A texture descriptor's values (Metal's defaults where nothing was set).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct TexDesc {
     /// `textureType` (default `MTLTextureType2D`).
     pub texture_type: u64,
     /// `pixelFormat` (default `MTLPixelFormatRGBA8Unorm`).
     pub pixel_format: u64,
-    /// `width`.
     pub width: u64,
-    /// `height`.
     pub height: u64,
-    /// `depth`.
     pub depth: u64,
     /// `mipmapLevelCount`.
     pub mipmap_level_count: u64,

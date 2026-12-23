@@ -26,7 +26,6 @@ const MAX_TILE_AREA: u32 = 4096 * 2304;
 const SUPERRES_NUM: u32 = 8;
 const SUPERRES_DENOM_MIN: u32 = 9;
 const WARPEDMODEL_PREC_BITS: u32 = 16;
-/// `SEG_LVL_ALT_Q`.
 const SEG_LVL_ALT_Q: usize = 0;
 /// `Segmentation_Feature_Bits`, `_Signed` and `_Max` (5.9.14).
 const SEGMENTATION_FEATURES: [(u32, bool, i16); 8] = [
@@ -157,8 +156,8 @@ impl TileInfo {
 
 /// `quantization_params()` (5.9.12).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct Quantization {
-    /// `base_q_idx`.
     pub base_q_idx: u8,
     /// `DeltaQYDc`.
     pub delta_q_y_dc: i8,
@@ -170,13 +169,9 @@ pub struct Quantization {
     pub delta_q_v_dc: i8,
     /// `DeltaQVAc`.
     pub delta_q_v_ac: i8,
-    /// `using_qmatrix`.
     pub using_qmatrix: bool,
-    /// `qm_y`.
     pub qm_y: u8,
-    /// `qm_u`.
     pub qm_u: u8,
-    /// `qm_v`.
     pub qm_v: u8,
 }
 
@@ -289,36 +284,25 @@ impl Default for GlobalMotion {
 
 /// `film_grain_params()` (5.9.30), as in force: coded, or loaded from a reference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct FilmGrainParams {
-    /// `apply_grain`.
     pub apply_grain: bool,
-    /// `grain_seed`.
     pub grain_seed: u16,
-    /// `update_grain`.
     pub update_grain: bool,
     /// `num_y_points`, at most 14.
     pub num_y_points: u8,
-    /// `point_y_value`.
     pub point_y_value: [u8; 14],
-    /// `point_y_scaling`.
     pub point_y_scaling: [u8; 14],
-    /// `chroma_scaling_from_luma`.
     pub chroma_scaling_from_luma: bool,
     /// `num_cb_points`, at most 10.
     pub num_cb_points: u8,
-    /// `point_cb_value`.
     pub point_cb_value: [u8; 10],
-    /// `point_cb_scaling`.
     pub point_cb_scaling: [u8; 10],
     /// `num_cr_points`, at most 10.
     pub num_cr_points: u8,
-    /// `point_cr_value`.
     pub point_cr_value: [u8; 10],
-    /// `point_cr_scaling`.
     pub point_cr_scaling: [u8; 10],
-    /// `grain_scaling_minus_8`.
     pub grain_scaling_minus_8: u8,
-    /// `ar_coeff_lag`.
     pub ar_coeff_lag: u8,
     /// `ar_coeffs_y_plus_128`, less 128.
     pub ar_coeffs_y: [i8; 24],
@@ -326,25 +310,15 @@ pub struct FilmGrainParams {
     pub ar_coeffs_cb: [i8; 25],
     /// `ar_coeffs_cr_plus_128`, less 128.
     pub ar_coeffs_cr: [i8; 25],
-    /// `ar_coeff_shift_minus_6`.
     pub ar_coeff_shift_minus_6: u8,
-    /// `grain_scale_shift`.
     pub grain_scale_shift: u8,
-    /// `cb_mult`.
     pub cb_mult: u8,
-    /// `cb_luma_mult`.
     pub cb_luma_mult: u8,
-    /// `cb_offset`.
     pub cb_offset: u16,
-    /// `cr_mult`.
     pub cr_mult: u8,
-    /// `cr_luma_mult`.
     pub cr_luma_mult: u8,
-    /// `cr_offset`.
     pub cr_offset: u16,
-    /// `overlap_flag`.
     pub overlap_flag: bool,
-    /// `clip_to_restricted_range`.
     pub clip_to_restricted_range: bool,
 }
 
@@ -383,56 +357,40 @@ pub struct ReferenceState {
 
 /// A frame header.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct FrameHeader {
     /// The OBU extension's `temporal_id`, 0 without one.
     pub temporal_id: u8,
     /// The OBU extension's `spatial_id`, 0 without one.
     pub spatial_id: u8,
-    /// `show_existing_frame`.
     pub show_existing_frame: bool,
-    /// `frame_to_show_map_idx`.
     pub frame_to_show_map_idx: u8,
     /// `frame_type`; a shown frame's, where `show_existing_frame` is set.
     pub frame_type: FrameType,
-    /// `show_frame`.
     pub show_frame: bool,
-    /// `showable_frame`.
     pub showable_frame: bool,
-    /// `error_resilient_mode`.
     pub error_resilient_mode: bool,
-    /// `disable_cdf_update`.
     pub disable_cdf_update: bool,
-    /// `allow_screen_content_tools`.
     pub allow_screen_content_tools: bool,
-    /// `force_integer_mv`.
     pub force_integer_mv: bool,
-    /// `current_frame_id`.
     pub current_frame_id: u32,
-    /// `frame_size_override_flag`.
     pub frame_size_override_flag: bool,
     /// `OrderHint`.
     pub order_hint: u8,
-    /// `primary_ref_frame`.
     pub primary_ref_frame: u8,
-    /// `refresh_frame_flags`.
     pub refresh_frame_flags: u8,
     /// `ref_frame_idx`, for `LAST_FRAME` to `ALTREF_FRAME`.
     pub ref_frame_idx: [u8; 7],
     /// The frame's size.
     pub size: FrameSize,
-    /// `allow_intrabc`.
     pub allow_intrabc: bool,
-    /// `allow_high_precision_mv`.
     pub allow_high_precision_mv: bool,
     /// `interpolation_filter`: 4 is `SWITCHABLE`.
     pub interpolation_filter: u8,
-    /// `is_motion_mode_switchable`.
     pub is_motion_mode_switchable: bool,
-    /// `use_ref_frame_mvs`.
     pub use_ref_frame_mvs: bool,
     /// `OrderHints`, for `LAST_FRAME` to `ALTREF_FRAME` at 1 to 7.
     pub order_hints: [u8; 8],
-    /// `disable_frame_end_update_cdf`.
     pub disable_frame_end_update_cdf: bool,
     /// `tile_info()`.
     pub tile_info: TileInfo,
@@ -440,15 +398,10 @@ pub struct FrameHeader {
     pub quantization: Quantization,
     /// `segmentation_params()`.
     pub segmentation: Segmentation,
-    /// `delta_q_present`.
     pub delta_q_present: bool,
-    /// `delta_q_res`.
     pub delta_q_res: u8,
-    /// `delta_lf_present`.
     pub delta_lf_present: bool,
-    /// `delta_lf_res`.
     pub delta_lf_res: u8,
-    /// `delta_lf_multi`.
     pub delta_lf_multi: bool,
     /// `CodedLossless`.
     pub coded_lossless: bool,
@@ -462,15 +415,11 @@ pub struct FrameHeader {
     pub loop_restoration: LoopRestoration,
     /// `TxMode`: `ONLY_4X4` 0, `TX_MODE_LARGEST` 1, `TX_MODE_SELECT` 2.
     pub tx_mode: u8,
-    /// `reference_select`.
     pub reference_select: bool,
-    /// `skip_mode_present`.
     pub skip_mode_present: bool,
     /// `SkipModeFrame`, where skip mode is allowed: two of `LAST_FRAME` to `ALTREF_FRAME`.
     pub skip_mode_frame: [u8; 2],
-    /// `allow_warped_motion`.
     pub allow_warped_motion: bool,
-    /// `reduced_tx_set`.
     pub reduced_tx_set: bool,
     /// The global motion parameters of `LAST_FRAME` to `ALTREF_FRAME`, at 1 to 7.
     pub global_motion: [GlobalMotion; 8],

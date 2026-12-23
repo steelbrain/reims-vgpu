@@ -38,24 +38,17 @@ pub(crate) use crate::nvidia::dl::Zeroed;
 
 /// `NVENCSTATUS`: 0 is success.
 pub(crate) type NVENCSTATUS = c_int;
-/// `NV_ENC_CAPS`.
 pub(crate) type NV_ENC_CAPS = c_int;
-/// `NV_ENC_BUFFER_FORMAT`.
 pub(crate) type NV_ENC_BUFFER_FORMAT = c_int;
-/// `NV_ENC_TUNING_INFO`.
 pub(crate) type NV_ENC_TUNING_INFO = c_int;
-/// `NV_ENC_PARAMS_RC_MODE`.
 pub(crate) type NV_ENC_PARAMS_RC_MODE = c_int;
-/// `NV_ENC_PIC_TYPE`.
 pub(crate) type NV_ENC_PIC_TYPE = c_int;
-/// `NV_ENC_PIC_STRUCT`.
 pub(crate) type NV_ENC_PIC_STRUCT = c_int;
 /// The `NV_ENC_*` enums this crate passes through without naming their
 /// values: one alias, since each is a C enum the size of an `int`. Name is
 /// ours.
 pub(crate) type NvEncEnum = c_int;
 
-/// `NVENCAPI_MAJOR_VERSION`.
 pub(crate) const NVENCAPI_MAJOR_VERSION: u32 = 13;
 /// `NVENCAPI_MINOR_VERSION`: the minor version sessions ask, 13.0, which a
 /// driver whose NVENC answers 13.0 takes as well as a later one.
@@ -98,7 +91,6 @@ pub(crate) const NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER: u32 = struct_version(
 pub(crate) const NV_ENCODE_API_FUNCTION_LIST_VER: u32 = struct_version(2);
 pub(crate) const NV_ENC_RESTORE_ENCODER_STATE_PARAMS_VER: u32 = struct_version(2);
 
-/// `NVENC_INFINITE_GOPLENGTH`.
 pub(crate) const NVENC_INFINITE_GOPLENGTH: u32 = 0xffff_ffff;
 
 pub(crate) const NV_ENC_SUCCESS: NVENCSTATUS = 0;
@@ -134,7 +126,6 @@ pub(crate) const NVENCSTATUS_NAMES: [&str; 27] = [
     "NV_ENC_ERR_NEED_MORE_OUTPUT",
 ];
 
-/// `NV_ENC_DEVICE_TYPE_CUDA`.
 pub(crate) const NV_ENC_DEVICE_TYPE_CUDA: NvEncEnum = 1;
 
 pub(crate) const NV_ENC_BUFFER_FORMAT_NV12: NV_ENC_BUFFER_FORMAT = 0x1;
@@ -166,7 +157,6 @@ pub(crate) const NV_ENC_PIC_FLAG_FORCEIDR: u32 = 0x2;
 pub(crate) const NV_ENC_PIC_FLAG_OUTPUT_SPSPPS: u32 = 0x4;
 pub(crate) const NV_ENC_PIC_FLAG_DISABLE_ENC_STATE_ADVANCE: u32 = 0x10;
 
-/// `NV_ENC_STATE_RESTORE_TYPE`.
 pub(crate) type NV_ENC_STATE_RESTORE_TYPE = c_int;
 pub(crate) const NV_ENC_STATE_RESTORE_FULL: NV_ENC_STATE_RESTORE_TYPE = 0x01;
 
@@ -278,7 +268,6 @@ pub(crate) const BUFFER_FORMAT_NAMES: [(NV_ENC_BUFFER_FORMAT, &str); 14] = [
     (0x4000_0002, "P210"),
 ];
 
-/// `GUID`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct GUID {
@@ -424,7 +413,6 @@ pub(crate) const NV_ENC_PRESET_P7_GUID: GUID = guid(
     [0x93, 0x1b, 0x53, 0xe2, 0x83, 0xf5, 0x79, 0x74],
 );
 
-/// `NV_ENC_CAPS_PARAM`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_CAPS_PARAM {
@@ -433,7 +421,6 @@ pub(crate) struct NV_ENC_CAPS_PARAM {
     pub(crate) reserved: [u32; 62],
 }
 
-/// `NV_ENC_CREATE_INPUT_BUFFER`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_CREATE_INPUT_BUFFER {
@@ -449,7 +436,6 @@ pub(crate) struct NV_ENC_CREATE_INPUT_BUFFER {
     pub(crate) reserved2: [*mut c_void; 63],
 }
 
-/// `NV_ENC_CREATE_BITSTREAM_BUFFER`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_CREATE_BITSTREAM_BUFFER {
@@ -463,7 +449,6 @@ pub(crate) struct NV_ENC_CREATE_BITSTREAM_BUFFER {
     pub(crate) reserved2: [*mut c_void; 64],
 }
 
-/// `NV_ENC_QP`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct NV_ENC_QP {
@@ -472,7 +457,6 @@ pub(crate) struct NV_ENC_QP {
     pub(crate) qpIntra: u32,
 }
 
-/// `NV_ENC_RC_PARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_RC_PARAMS {
@@ -532,10 +516,8 @@ pub(crate) struct NV_ENC_CONFIG_H264_VUI_PARAMETERS {
     pub(crate) reserved: [u32; 12],
 }
 
-/// `NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED`.
 pub(crate) const NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED: NvEncEnum = 5;
 
-/// `NV_ENC_CONFIG_H264`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_CONFIG_H264 {
@@ -574,7 +556,6 @@ pub(crate) struct NV_ENC_CONFIG_H264 {
     pub(crate) reserved2: [*mut c_void; 64],
 }
 
-/// `NV_ENC_CONFIG_HEVC`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_CONFIG_HEVC {
@@ -620,7 +601,6 @@ pub(crate) union NV_ENC_CODEC_CONFIG {
     pub(crate) reserved: [u64; 224],
 }
 
-/// `NV_ENC_CONFIG`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct NV_ENC_CONFIG {
@@ -645,7 +625,6 @@ pub(crate) struct NVENC_EXTERNAL_ME_HINT_COUNTS_PER_BLOCKTYPE {
     pub(crate) reserved1: [u32; 3],
 }
 
-/// `NV_ENC_INITIALIZE_PARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_INITIALIZE_PARAMS {
@@ -678,7 +657,6 @@ pub(crate) struct NV_ENC_INITIALIZE_PARAMS {
     pub(crate) reserved2: [*mut c_void; 64],
 }
 
-/// `NV_ENC_RECONFIGURE_PARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_RECONFIGURE_PARAMS {
@@ -691,7 +669,6 @@ pub(crate) struct NV_ENC_RECONFIGURE_PARAMS {
     pub(crate) reserved2: u32,
 }
 
-/// `NV_ENC_PRESET_CONFIG`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct NV_ENC_PRESET_CONFIG {
@@ -742,7 +719,6 @@ impl NV_ENC_CODEC_PIC_PARAMS {
     }
 }
 
-/// `NV_ENC_PIC_PARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_PIC_PARAMS {
@@ -780,7 +756,6 @@ pub(crate) struct NV_ENC_PIC_PARAMS {
     pub(crate) reserved6: [*mut c_void; 57],
 }
 
-/// `NV_ENC_RESTORE_ENCODER_STATE_PARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_RESTORE_ENCODER_STATE_PARAMS {
@@ -794,7 +769,6 @@ pub(crate) struct NV_ENC_RESTORE_ENCODER_STATE_PARAMS {
     pub(crate) reserved2: [*mut c_void; 64],
 }
 
-/// `NV_ENC_LOCK_BITSTREAM`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_LOCK_BITSTREAM {
@@ -832,7 +806,6 @@ pub(crate) struct NV_ENC_LOCK_BITSTREAM {
     pub(crate) reservedInternal: [u32; 8],
 }
 
-/// `NV_ENC_LOCK_INPUT_BUFFER`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_LOCK_INPUT_BUFFER {
@@ -846,7 +819,6 @@ pub(crate) struct NV_ENC_LOCK_INPUT_BUFFER {
     pub(crate) reserved2: [*mut c_void; 64],
 }
 
-/// `NV_ENC_REGISTER_RESOURCE`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_REGISTER_RESOURCE {
@@ -867,7 +839,6 @@ pub(crate) struct NV_ENC_REGISTER_RESOURCE {
     pub(crate) reserved2: [*mut c_void; 61],
 }
 
-/// `NV_ENC_MAP_INPUT_RESOURCE`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_MAP_INPUT_RESOURCE {
@@ -881,7 +852,6 @@ pub(crate) struct NV_ENC_MAP_INPUT_RESOURCE {
     pub(crate) reserved2: [*mut c_void; 63],
 }
 
-/// `NV_ENC_SEQUENCE_PARAM_PAYLOAD`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_SEQUENCE_PARAM_PAYLOAD {
@@ -895,7 +865,6 @@ pub(crate) struct NV_ENC_SEQUENCE_PARAM_PAYLOAD {
     pub(crate) reserved2: [*mut c_void; 64],
 }
 
-/// `NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS {

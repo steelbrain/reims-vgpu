@@ -805,7 +805,6 @@ mod tests {
     enum Releases {
         /// After this long.
         After(u64),
-        /// Never.
         Never,
     }
 

@@ -28,21 +28,13 @@ use crate::nvidia::dl::functions;
 pub(crate) mod av1;
 pub(crate) mod vp9;
 
-/// `CUvideodecoder`.
 pub(crate) type CUvideodecoder = *mut c_void;
-/// `CUvideoctxlock`.
 pub(crate) type CUvideoctxlock = *mut c_void;
-/// `CUvideotimestamp`.
 pub(crate) type CUvideotimestamp = i64;
-/// `cudaVideoCodec`.
 pub(crate) type cudaVideoCodec = c_uint;
-/// `cudaVideoChromaFormat`.
 pub(crate) type cudaVideoChromaFormat = c_uint;
-/// `cudaVideoSurfaceFormat`.
 pub(crate) type cudaVideoSurfaceFormat = c_uint;
-/// `cudaVideoDeinterlaceMode`.
 pub(crate) type cudaVideoDeinterlaceMode = c_uint;
-/// `cuvidDecodeStatus`.
 pub(crate) type cuvidDecodeStatus = c_uint;
 
 pub(crate) const cudaVideoCodec_H264: cudaVideoCodec = 4;
@@ -108,7 +100,6 @@ pub(crate) struct CuvidRect {
     pub(crate) bottom: c_short,
 }
 
-/// `CUVIDDECODECREATEINFO`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CUVIDDECODECREATEINFO {
@@ -136,7 +127,6 @@ pub(crate) struct CUVIDDECODECREATEINFO {
     pub(crate) Reserved2: [c_ulong; 3],
 }
 
-/// `CUVIDH264DPBENTRY`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CUVIDH264DPBENTRY {
@@ -200,7 +190,6 @@ pub(crate) struct CUVIDH264PICPARAMS {
     pub(crate) mvcext: [u64; 18],
 }
 
-/// `CUVIDHEVCPICPARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CUVIDHEVCPICPARAMS {
@@ -376,7 +365,6 @@ pub(crate) struct CUVIDPROCPARAMS {
     pub(crate) pCuvidProcExt: *mut c_void,
 }
 
-/// `CUVIDGETDECODESTATUS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CUVIDGETDECODESTATUS {
@@ -385,7 +373,6 @@ pub(crate) struct CUVIDGETDECODESTATUS {
     pub(crate) pReserved: [*mut c_void; 8],
 }
 
-/// `CUVIDRECONFIGUREDECODERINFO`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CUVIDRECONFIGUREDECODERINFO {

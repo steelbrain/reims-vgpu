@@ -21,15 +21,10 @@ pub(crate) type CUresult = c_int;
 pub(crate) type CUdevice = c_int;
 /// `CUdeviceptr`: a device address, 64 bits on a 64-bit host.
 pub(crate) type CUdeviceptr = c_ulonglong;
-/// `CUcontext`.
 pub(crate) type CUcontext = *mut c_void;
-/// `CUstream`.
 pub(crate) type CUstream = *mut c_void;
-/// `CUarray`.
 pub(crate) type CUarray = *mut c_void;
-/// `CUdevice_attribute`.
 pub(crate) type CUdevice_attribute = c_int;
-/// `CUmemorytype`.
 pub(crate) type CUmemorytype = c_int;
 
 pub(crate) const CUDA_SUCCESS: CUresult = 0;
@@ -146,9 +141,7 @@ functions! {
     }
 }
 
-/// `CUexternalMemory`.
 pub(crate) type CUexternalMemory = *mut c_void;
-/// `CUexternalMemoryHandleType`.
 pub(crate) type CUexternalMemoryHandleType = c_int;
 
 /// `CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD`: a POSIX file descriptor of

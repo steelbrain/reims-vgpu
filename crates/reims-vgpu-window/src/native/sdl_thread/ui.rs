@@ -570,11 +570,9 @@ struct FocusChange {
     _send_event: std::ffi::c_int,
     /// `display`.
     _display: *mut std::ffi::c_void,
-    /// `window`.
     window: std::ffi::c_ulong,
     /// `mode`: `NotifyNormal`, `NotifyGrab`, `NotifyUngrab` or `NotifyWhileGrabbed`.
     mode: std::ffi::c_int,
-    /// `detail`.
     detail: std::ffi::c_int,
 }
 

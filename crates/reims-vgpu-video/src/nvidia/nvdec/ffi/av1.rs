@@ -27,7 +27,6 @@ pub(crate) struct CuvidAv1GlobalMotion {
     pub(crate) wmmat: [c_int; 6],
 }
 
-/// `CUVIDAV1PICPARAMS`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CUVIDAV1PICPARAMS {

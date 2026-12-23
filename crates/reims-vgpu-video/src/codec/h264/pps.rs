@@ -9,39 +9,26 @@ use super::sps::Sps;
 
 /// A picture parameter set.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct Pps {
-    /// `pic_parameter_set_id`.
     pub pic_parameter_set_id: u8,
-    /// `seq_parameter_set_id`.
     pub seq_parameter_set_id: u8,
     /// `entropy_coding_mode_flag`: CABAC.
     pub entropy_coding_mode_flag: bool,
-    /// `bottom_field_pic_order_in_frame_present_flag`.
     pub bottom_field_pic_order_in_frame_present_flag: bool,
     /// `num_slice_groups_minus1`: above 0 is FMO, which is refused at the
     /// first slice that uses this PPS.
     pub num_slice_groups_minus1: u8,
-    /// `num_ref_idx_l0_default_active_minus1`.
     pub num_ref_idx_l0_default_active_minus1: u8,
-    /// `num_ref_idx_l1_default_active_minus1`.
     pub num_ref_idx_l1_default_active_minus1: u8,
-    /// `weighted_pred_flag`.
     pub weighted_pred_flag: bool,
-    /// `weighted_bipred_idc`.
     pub weighted_bipred_idc: u8,
-    /// `pic_init_qp_minus26`.
     pub pic_init_qp_minus26: i8,
-    /// `pic_init_qs_minus26`.
     pub pic_init_qs_minus26: i8,
-    /// `chroma_qp_index_offset`.
     pub chroma_qp_index_offset: i8,
-    /// `deblocking_filter_control_present_flag`.
     pub deblocking_filter_control_present_flag: bool,
-    /// `constrained_intra_pred_flag`.
     pub constrained_intra_pred_flag: bool,
-    /// `redundant_pic_cnt_present_flag`.
     pub redundant_pic_cnt_present_flag: bool,
-    /// `transform_8x8_mode_flag`.
     pub transform_8x8_mode_flag: bool,
     /// `second_chroma_qp_index_offset` (`chroma_qp_index_offset` when not
     /// coded).

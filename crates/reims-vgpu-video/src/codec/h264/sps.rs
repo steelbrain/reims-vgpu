@@ -10,33 +10,24 @@ use crate::codec::num::ToUsize;
 
 /// A sequence parameter set.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct Sps {
-    /// `profile_idc`.
     pub profile_idc: u8,
     /// `constraint_set0_flag` to `constraint_set5_flag`, in bits 7 to 2.
     pub constraint_flags: u8,
-    /// `level_idc`.
     pub level_idc: u8,
-    /// `seq_parameter_set_id`.
     pub seq_parameter_set_id: u8,
     /// `chroma_format_idc` (1, 4:2:0, when the profile does not code it).
     pub chroma_format_idc: u8,
-    /// `separate_colour_plane_flag`.
     pub separate_colour_plane_flag: bool,
-    /// `bit_depth_luma_minus8`.
     pub bit_depth_luma_minus8: u8,
-    /// `bit_depth_chroma_minus8`.
     pub bit_depth_chroma_minus8: u8,
-    /// `qpprime_y_zero_transform_bypass_flag`.
     pub qpprime_y_zero_transform_bypass_flag: bool,
     /// The sequence-level scaling lists: flat unless
     /// `seq_scaling_matrix_present_flag`, else resolved by fall-back rule A.
     pub scaling_lists: ScalingLists,
-    /// `seq_scaling_matrix_present_flag`.
     pub seq_scaling_matrix_present_flag: bool,
-    /// `log2_max_frame_num_minus4`.
     pub log2_max_frame_num_minus4: u8,
-    /// `pic_order_cnt_type`.
     pub pic_order_cnt_type: u8,
     /// `log2_max_pic_order_cnt_lsb_minus4` (type 0).
     pub log2_max_pic_order_cnt_lsb_minus4: u8,
@@ -48,19 +39,12 @@ pub struct Sps {
     pub offset_for_top_to_bottom_field: i32,
     /// `offset_for_ref_frame[]` (type 1).
     pub offset_for_ref_frame: Vec<i32>,
-    /// `max_num_ref_frames`.
     pub max_num_ref_frames: u8,
-    /// `gaps_in_frame_num_value_allowed_flag`.
     pub gaps_in_frame_num_value_allowed_flag: bool,
-    /// `pic_width_in_mbs_minus1`.
     pub pic_width_in_mbs_minus1: u16,
-    /// `pic_height_in_map_units_minus1`.
     pub pic_height_in_map_units_minus1: u16,
-    /// `frame_mbs_only_flag`.
     pub frame_mbs_only_flag: bool,
-    /// `mb_adaptive_frame_field_flag`.
     pub mb_adaptive_frame_field_flag: bool,
-    /// `direct_8x8_inference_flag`.
     pub direct_8x8_inference_flag: bool,
     /// `frame_crop_{left,right,top,bottom}_offset`, in crop units.
     pub frame_crop: [u32; 4],

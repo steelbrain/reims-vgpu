@@ -6,24 +6,16 @@ use super::Error;
 
 /// An `AV1CodecConfigurationRecord`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct DecoderConfiguration<'a> {
-    /// `seq_profile`.
     pub seq_profile: u8,
-    /// `seq_level_idx_0`.
     pub seq_level_idx_0: u8,
-    /// `seq_tier_0`.
     pub seq_tier_0: bool,
-    /// `high_bitdepth`.
     pub high_bitdepth: bool,
-    /// `twelve_bit`.
     pub twelve_bit: bool,
-    /// `monochrome`.
     pub monochrome: bool,
-    /// `chroma_subsampling_x`.
     pub chroma_subsampling_x: bool,
-    /// `chroma_subsampling_y`.
     pub chroma_subsampling_y: bool,
-    /// `chroma_sample_position`.
     pub chroma_sample_position: u8,
     /// `configOBUs`: the OBUs after the four fixed bytes, a sequence header among them where
     /// the record has one.

@@ -23,37 +23,28 @@ pub struct OperatingPoint {
 
 /// `decoder_model_info()` (5.5.4): the field lengths frame headers read by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct DecoderModelInfo {
-    /// `buffer_delay_length_minus_1`.
     pub buffer_delay_length_minus_1: u8,
-    /// `buffer_removal_time_length_minus_1`.
     pub buffer_removal_time_length_minus_1: u8,
-    /// `frame_presentation_time_length_minus_1`.
     pub frame_presentation_time_length_minus_1: u8,
 }
 
 /// `color_config()` (5.5.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct ColorConfig {
     /// `BitDepth`: 8, 10 or 12.
     pub bit_depth: u8,
-    /// `mono_chrome`.
     pub mono_chrome: bool,
-    /// `color_primaries`.
     pub color_primaries: u8,
-    /// `transfer_characteristics`.
     pub transfer_characteristics: u8,
-    /// `matrix_coefficients`.
     pub matrix_coefficients: u8,
     /// `color_range`: full range where set.
     pub color_range: bool,
-    /// `subsampling_x`.
     pub subsampling_x: bool,
-    /// `subsampling_y`.
     pub subsampling_y: bool,
-    /// `chroma_sample_position`.
     pub chroma_sample_position: u8,
-    /// `separate_uv_delta_q`.
     pub separate_uv_delta_q: bool,
 }
 
@@ -83,12 +74,11 @@ impl FrameIdNumbers {
 
 /// A sequence header.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct SequenceHeader {
     /// `seq_profile`: 0 (Main), 1 (High) or 2 (Professional).
     pub seq_profile: u8,
-    /// `still_picture`.
     pub still_picture: bool,
-    /// `reduced_still_picture_header`.
     pub reduced_still_picture_header: bool,
     /// `decoder_model_info()`, where `decoder_model_info_present_flag` is set.
     pub decoder_model_info: Option<DecoderModelInfo>,
@@ -106,25 +96,15 @@ pub struct SequenceHeader {
     pub max_frame_height: u32,
     /// The frame id lengths, where `frame_id_numbers_present_flag` is set.
     pub frame_id_numbers: Option<FrameIdNumbers>,
-    /// `use_128x128_superblock`.
     pub use_128x128_superblock: bool,
-    /// `enable_filter_intra`.
     pub enable_filter_intra: bool,
-    /// `enable_intra_edge_filter`.
     pub enable_intra_edge_filter: bool,
-    /// `enable_interintra_compound`.
     pub enable_interintra_compound: bool,
-    /// `enable_masked_compound`.
     pub enable_masked_compound: bool,
-    /// `enable_warped_motion`.
     pub enable_warped_motion: bool,
-    /// `enable_dual_filter`.
     pub enable_dual_filter: bool,
-    /// `enable_order_hint`.
     pub enable_order_hint: bool,
-    /// `enable_jnt_comp`.
     pub enable_jnt_comp: bool,
-    /// `enable_ref_frame_mvs`.
     pub enable_ref_frame_mvs: bool,
     /// `seq_force_screen_content_tools`: 0, 1 or [`SELECT`].
     pub seq_force_screen_content_tools: u8,
@@ -132,15 +112,11 @@ pub struct SequenceHeader {
     pub seq_force_integer_mv: u8,
     /// `OrderHintBits`: 0 where `enable_order_hint` is clear, else 1 to 8.
     pub order_hint_bits: u32,
-    /// `enable_superres`.
     pub enable_superres: bool,
-    /// `enable_cdef`.
     pub enable_cdef: bool,
-    /// `enable_restoration`.
     pub enable_restoration: bool,
     /// `color_config()`.
     pub color: ColorConfig,
-    /// `film_grain_params_present`.
     pub film_grain_params_present: bool,
 }
 

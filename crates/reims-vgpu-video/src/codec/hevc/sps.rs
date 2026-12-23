@@ -13,7 +13,6 @@ use std::num::NonZeroU32;
 /// The general profile, tier and level (7.3.3), as the SPS codes them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileTierLevel {
-    /// `general_profile_space`.
     pub(crate) general_profile_space: u8,
     /// `general_tier_flag`.
     pub general_tier_flag: bool,
@@ -104,24 +103,16 @@ pub struct Pcm {
 /// `sps_range_extension()` (7.3.2.2.2): the range extensions' coding tools, each off where the
 /// SPS has none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct SpsRangeExtension {
-    /// `transform_skip_rotation_enabled_flag`.
     pub transform_skip_rotation_enabled_flag: bool,
-    /// `transform_skip_context_enabled_flag`.
     pub transform_skip_context_enabled_flag: bool,
-    /// `implicit_rdpcm_enabled_flag`.
     pub implicit_rdpcm_enabled_flag: bool,
-    /// `explicit_rdpcm_enabled_flag`.
     pub explicit_rdpcm_enabled_flag: bool,
-    /// `extended_precision_processing_flag`.
     pub extended_precision_processing_flag: bool,
-    /// `intra_smoothing_disabled_flag`.
     pub intra_smoothing_disabled_flag: bool,
-    /// `high_precision_offsets_enabled_flag`.
     pub high_precision_offsets_enabled_flag: bool,
-    /// `persistent_rice_adaptation_enabled_flag`.
     pub persistent_rice_adaptation_enabled_flag: bool,
-    /// `cabac_bypass_alignment_enabled_flag`.
     pub cabac_bypass_alignment_enabled_flag: bool,
 }
 
@@ -161,77 +152,52 @@ pub struct Vui {
 
 /// A sequence parameter set.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each field is the syntax element or API field it is named after
 pub struct Sps {
-    /// `sps_video_parameter_set_id`.
     pub sps_video_parameter_set_id: u8,
-    /// `sps_max_sub_layers_minus1`.
     pub sps_max_sub_layers_minus1: u8,
-    /// `sps_temporal_id_nesting_flag`.
     pub sps_temporal_id_nesting_flag: bool,
     /// The general profile, tier and level.
     pub profile_tier_level: ProfileTierLevel,
-    /// `sps_seq_parameter_set_id`.
     pub sps_seq_parameter_set_id: u8,
     /// `chroma_format_idc`: 0 monochrome, 1 4:2:0, 2 4:2:2, 3 4:4:4.
     pub chroma_format_idc: u8,
-    /// `separate_colour_plane_flag`.
     pub separate_colour_plane_flag: bool,
-    /// `pic_width_in_luma_samples`.
     pub pic_width_in_luma_samples: u32,
-    /// `pic_height_in_luma_samples`.
     pub pic_height_in_luma_samples: u32,
     /// `conf_win_{left,right,top,bottom}_offset`, in chroma samples.
     pub conformance_window: [u32; 4],
-    /// `bit_depth_luma_minus8`.
     pub bit_depth_luma_minus8: u8,
-    /// `bit_depth_chroma_minus8`.
     pub bit_depth_chroma_minus8: u8,
-    /// `log2_max_pic_order_cnt_lsb_minus4`.
     pub log2_max_pic_order_cnt_lsb_minus4: u8,
     /// Each sub-layer's ordering limits, those `sps_sub_layer_ordering_info_present_flag`
     /// leaves out inferred from the highest's.
     pub sub_layer_ordering: Vec<SubLayerOrdering>,
-    /// `log2_min_luma_coding_block_size_minus3`.
     pub log2_min_luma_coding_block_size_minus3: u8,
-    /// `log2_diff_max_min_luma_coding_block_size`.
     pub log2_diff_max_min_luma_coding_block_size: u8,
-    /// `log2_min_luma_transform_block_size_minus2`.
     pub log2_min_luma_transform_block_size_minus2: u8,
-    /// `log2_diff_max_min_luma_transform_block_size`.
     pub log2_diff_max_min_luma_transform_block_size: u8,
-    /// `max_transform_hierarchy_depth_inter`.
     pub max_transform_hierarchy_depth_inter: u8,
-    /// `max_transform_hierarchy_depth_intra`.
     pub max_transform_hierarchy_depth_intra: u8,
-    /// `scaling_list_enabled_flag`.
     pub scaling_list_enabled_flag: bool,
     /// The SPS's own lists, when `sps_scaling_list_data_present_flag`.
     pub scaling_lists: Option<ScalingLists>,
-    /// `amp_enabled_flag`.
     pub amp_enabled_flag: bool,
-    /// `sample_adaptive_offset_enabled_flag`.
     pub sample_adaptive_offset_enabled_flag: bool,
     /// The PCM parameters, when `pcm_enabled_flag`.
     pub pcm: Option<Pcm>,
     /// The `num_short_term_ref_pic_sets` sets.
     pub short_term_ref_pic_sets: Vec<ShortTermRps>,
-    /// `long_term_ref_pics_present_flag`.
     pub long_term_ref_pics_present_flag: bool,
     /// `lt_ref_pic_poc_lsb_sps[]` with `used_by_curr_pic_lt_sps_flag[]`.
     pub long_term_ref_pics: Vec<(u32, bool)>,
-    /// `sps_temporal_mvp_enabled_flag`.
     pub sps_temporal_mvp_enabled_flag: bool,
-    /// `strong_intra_smoothing_enabled_flag`.
     pub strong_intra_smoothing_enabled_flag: bool,
     /// The VUI, when present and readable.
     pub vui: Option<Vui>,
-    /// `sps_range_extension_flag`.
     pub(crate) sps_range_extension_flag: bool,
-    /// `sps_multilayer_extension_flag`.
     pub(crate) sps_multilayer_extension_flag: bool,
-    /// `sps_3d_extension_flag`.
     pub(crate) sps_3d_extension_flag: bool,
-    /// `sps_scc_extension_flag`.
     pub(crate) sps_scc_extension_flag: bool,
     /// The range extensions' tools, all off without `sps_range_extension_flag`.
     pub range_extension: SpsRangeExtension,

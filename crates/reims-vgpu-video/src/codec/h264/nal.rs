@@ -25,9 +25,7 @@ pub mod nal_type {
     pub const PPS: u8 = 8;
     /// Access unit delimiter.
     pub(crate) const AUD: u8 = 9;
-    /// End of sequence.
     pub(crate) const END_OF_SEQUENCE: u8 = 10;
-    /// End of stream.
     pub(crate) const END_OF_STREAM: u8 = 11;
 }
 

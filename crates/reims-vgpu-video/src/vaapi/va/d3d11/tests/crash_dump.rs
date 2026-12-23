@@ -54,13 +54,9 @@ const MINI_DUMP_WITH_THREAD_INFO: u32 = 0x1000;
 
 /// `EXCEPTION_CONTINUE_SEARCH`: the process goes on to end as it would have.
 const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
-/// `INFINITE`.
 const INFINITE: u32 = u32::MAX;
-/// `GENERIC_WRITE`.
 const GENERIC_WRITE: u32 = 0x4000_0000;
-/// `CREATE_ALWAYS`.
 const CREATE_ALWAYS: u32 = 2;
-/// `FILE_ATTRIBUTE_NORMAL`.
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 
 /// A top-level exception filter (`LPTOP_LEVEL_EXCEPTION_FILTER`), given the exception's

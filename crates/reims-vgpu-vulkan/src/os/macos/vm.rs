@@ -152,11 +152,8 @@ mod tests {
     use super::*;
     use crate::core::platform::os::vm::HostVm;
 
-    /// `KERN_INVALID_ADDRESS`.
     const KERN_INVALID_ADDRESS: i32 = 1;
-    /// `KERN_INVALID_ARGUMENT`.
     const KERN_INVALID_ARGUMENT: i32 = 4;
-    /// `KERN_PROTECTION_FAILURE`.
     const KERN_PROTECTION_FAILURE: i32 = 2;
 
     fn vm() -> MacVm {
