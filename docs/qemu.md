@@ -2880,7 +2880,13 @@ start waited for the chime's 2.5 s. The codec's `ahead-ms`, a property of
 reims-vgpu's QEMU, takes up to that much of the guest's sound ahead of what
 it plays, at 16 times the sound's rate, and plays the rest once the guest
 has stopped the stream. OpenCore still decides whether there is a chime and
-how loud it is, from the guest's `StartupMute` and `SystemAudioVolume`.
+how loud it is, from the guest's `StartupMute` and `SystemAudioVolume`. It
+is off by default, and reims-ctl alone sets it, on this codec. A guest that
+stops the stream early, or resets the codec with the controller, sees what it
+would without it, and what the codec had taken plays to its end unless
+another sound starts. The held sound is not in a saved VM's state: a VM
+suspended during its chime comes back without the rest of it
+(`tests/qtest/intel-hda-test.c`, `/intel-hda/ahead`).
 
 A VM that names no backend gets one chosen at each start, from what answers
 on the host then, among the backends its QEMU was built with
