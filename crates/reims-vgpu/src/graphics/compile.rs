@@ -1622,6 +1622,7 @@ fn pipelines_named(message: &[u8]) -> impl Iterator<Item = u64> + '_ {
 #[allow(clippy::disallowed_methods)] // test scaffolding: real-time waits for the pool's threads
 mod tests {
     use std::sync::LazyLock;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Instant;
 
