@@ -33,25 +33,11 @@ use crate::core::rt::SerialQueue;
 /// The fake's device registry ID (`-[MTLDevice registryID]`).
 pub const FAKE_REGISTRY_ID: u64 = 0x1_0000_0f00;
 
-/// The fake's handle types, by `Platform` associated type.
+/// The fake's handle type that tests name.
 pub mod types {
     use super::super::objects::{Fk, kind};
-    /// `id<MTLDevice>`.
-    pub type FakeDevice = Fk<kind::Device>;
-    /// `id<MTLCommandQueue>`.
-    pub type FakeCommandQueue = Fk<kind::CommandQueue>;
-    /// `id<MTLCommandBuffer>`.
-    pub type FakeCommandBuffer = Fk<kind::CommandBuffer>;
     /// `id<MTLBuffer>`.
     pub type FakeBuffer = Fk<kind::Buffer>;
-    /// `id<MTLTexture>`.
-    pub type FakeTexture = Fk<kind::Texture>;
-    /// `id<MTLHeap>`.
-    pub type FakeHeap = Fk<kind::Heap>;
-    /// `id<MTLSharedEvent>`.
-    pub type FakeSharedEvent = Fk<kind::SharedEvent>;
-    /// `MTLTextureDescriptor *`.
-    pub type FakeTextureDescriptor = Fk<kind::TextureDescriptor>;
 }
 
 /// The fake platform: one fake process.

@@ -17,11 +17,6 @@ use crate::core::sync::Mutex;
 use crate::core::host::{HostPtr, PhysicalMemoryRange};
 use crate::core::num::{ToU64, ToUsize};
 
-// A vCPU's one 16-byte store and load, in one file per architecture.
-#[cfg_attr(target_arch = "aarch64", path = "guest_ram/raw/aarch64.rs")]
-#[cfg_attr(target_arch = "x86_64", path = "guest_ram/raw/x86_64.rs")]
-mod raw;
-
 /// The page size of the fake's memory: the host's `vm_page_size`, 16 KiB on the suite's arm64 host
 /// and 4 KiB on an x86-64 one.
 pub const PAGE_SIZE: u64 = if cfg!(target_arch = "x86_64") {
@@ -221,32 +216,6 @@ impl RawRegion {
     pub fn write_u64(&self, off: u64, v: u64) -> bool {
         self.write(off, &v.to_le_bytes())
     }
-
-    /// A vCPU's one 16-byte store at a 16-byte-aligned `off` (`stp lo, hi` on arm64, `movdqa` on
-    /// x86-64; single-copy atomic there): what a concurrent guest writes whole. False when `off` is
-    /// not aligned or the 16 bytes are not all inside the region.
-    pub fn store_16_atomic(&self, off: u64, lo: u64, hi: u64) -> bool {
-        let Some(a) = self.aligned_16(off) else {
-            return false;
-        };
-        // SAFETY: `a..a+16` is inside the allocation and 16-aligned (`aligned_16`).
-        unsafe { raw::store_16(a, lo, hi) };
-        true
-    }
-
-    /// A vCPU's one 16-byte load at a 16-byte-aligned `off` (`ldp` on arm64, `movdqa` on
-    /// x86-64; single-copy atomic there): `(bytes 0..8, bytes 8..16)`, little-endian.
-    pub fn load_16_atomic(&self, off: u64) -> Option<(u64, u64)> {
-        let a = self.aligned_16(off)?;
-        // SAFETY: as `store_16_atomic`.
-        Some(unsafe { raw::load_16(a) })
-    }
-
-    /// The address of `off` when it is 16-aligned and 16 bytes from it are inside the region.
-    fn aligned_16(&self, off: u64) -> Option<*mut u8> {
-        let a = self.addr().wrapping_add(off);
-        (a.addr() & 0xf == 0 && self.contains(a, 16)).then(|| a.as_ptr::<u8>())
-    }
 }
 
 impl Drop for RawRegion {
@@ -285,16 +254,6 @@ pub fn copy_between(
     // SAFETY: both ranges are inside their allocations (checked above); `copy` allows overlap.
     unsafe { std::ptr::copy(s, d, n) };
     true
-}
-
-/// Writes `src` to the raw host address `dst`: a host block (`readMemory`) filling core's buffer.
-///
-/// # Safety
-/// `dst..dst+src.len()` must be writable memory the caller owns for the duration of the call
-/// (the contract of the host block the fake stands in for).
-pub unsafe fn write_raw(dst: HostPtr, src: &[u8]) {
-    // SAFETY: the caller's contract.
-    unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_ptr::<u8>(), src.len()) };
 }
 
 /// One guest-physical range backed by a region.
@@ -449,7 +408,7 @@ mod tests {
         assert!(!e.write(0, &[1]));
     }
 
-    /// Copies between regions, and the raw write
+    /// Copies between regions
     #[test]
     fn copies() {
         let a = RawRegion::new(0x4000).unwrap();
@@ -458,9 +417,6 @@ mod tests {
         assert!(copy_between(&a, 0, &b, 10, 5));
         assert_eq!(b.read_vec(10, 5).unwrap(), b"hello");
         assert!(!copy_between(&a, 0x3fff, &b, 0, 2));
-        // SAFETY: the address is inside `b`, which outlives the call.
-        unsafe { write_raw(b.addr().wrapping_add(20), b"xy") };
-        assert_eq!(b.read_vec(20, 2).unwrap(), b"xy");
     }
 
     /// Guest-physical addressing over several ranges
