@@ -549,7 +549,8 @@ access unit AppleGVA reads as the final pass's schedule returns, with no status 
 guest's video driver lists the pair, with the process function beside it (0x800), on an x86-64
 guest of Darwin 25 or later (`kern.osrelease`; x86-64 macOS ends at 26), where the host's H.264
 entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`, which NVENC's alone
-sets. The analysis pass needs no host encode. The final pass is taken only where its block
+sets: with an AMD or Intel GPU such a session fails ([bugs.md](bugs.md), B106).
+The analysis pass needs no host encode. The final pass is taken only where its block
 holds that build's layout, checked at each schedule: its bitstream buffer one of the driver's,
 an IOSurface source of a format and size the host encodes, a slice table, a NAL record of a
 coded slice (`nal_unit_type` 1 or 5, `nal_ref_idc` 0 to 3), a QP of 0 to 51 and an SPS of that
