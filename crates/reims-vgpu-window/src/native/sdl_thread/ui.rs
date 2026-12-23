@@ -33,7 +33,7 @@
 //! wait answers at once, as the connection's error reads as an event, and looks again until its
 //! time is up (`Wayland_WaitEventTimeout`, `SDL_WaitEventTimeoutNS`; all read from SDL 3.4.22's
 //! code), which took a whole core for the rest of the VM's life. So the thread waits in SDL no
-//! more, but for work posted, as with no window ([`desktop_ended`]): the VM runs on with no window,
+//! more, but for work posted, as with no window (`desktop_ended`): the VM runs on with no window,
 //! the input lets every key and button go, and the host is told (`crate::told`). An X server's end
 //! ends the process instead, inside Xlib.
 //!
