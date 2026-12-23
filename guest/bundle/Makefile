@@ -79,8 +79,9 @@
 #   make pipeline-reflection-check
 #                   pipelines' reflection the bundle builds against Metal's own,
 #                   build/pipeline_reflection_check-x86_64 (ARCH=arm64 likewise) over
-#                   build/oracle_reflection.metallib (and its c_atomic_texture case over
-#                   build/oracle_reflection_31.metallib).
+#                   build/oracle_reflection.metallib (its c_atomic_texture case over
+#                   build/oracle_reflection_31.metallib, c_width over oracle_reflection_24.metallib,
+#                   and c_ab_depth over oracle_bundle_ds.metallib).
 #   make peer-test-build, make peer-test
 #                   the wire round trip of the bundle's ring code against the host's library
 #                   (tests/peer_tests.mm; native arch, this Mac's GPU, never in `make test`):
@@ -386,6 +387,25 @@ $(ORACLE_REFLECTION_31_LIB): tools/oracle/oracle_reflection_31.metal Makefile
 	xcrun -sdk macosx metal -c -std=metal3.1 -mmacosx-version-min=26.0 tools/oracle/oracle_reflection_31.metal \
 		-o $(BUILD)/oracle_reflection_31.air
 	xcrun -sdk macosx metallib $(BUILD)/oracle_reflection_31.air -o $@
+
+# The library of its c_width case, of the last language that gives [[thread_execution_width]] an AIR
+# kind of its own (tools/oracle/oracle_reflection_24.metal); never committed.
+ORACLE_REFLECTION_24_LIB = $(BUILD)/oracle_reflection_24.metallib
+
+$(ORACLE_REFLECTION_24_LIB): tools/oracle/oracle_reflection_24.metal Makefile
+	@mkdir -p $(@D)
+	xcrun -sdk macosx metal -c -std=macos-metal2.4 -mmacosx-version-min=12.0 tools/oracle/oracle_reflection_24.metal \
+		-o $(BUILD)/oracle_reflection_24.air
+	xcrun -sdk macosx metallib $(BUILD)/oracle_reflection_24.air -o $@
+
+# The library of its c_ab_depth case (tools/oracle/oracle_bundle_ds.metal), of the first language
+# whose argument buffers hold a depth/stencil state that this toolchain has; never committed.
+ORACLE_BUNDLE_DS_LIB = $(BUILD)/oracle_bundle_ds.metallib
+
+$(ORACLE_BUNDLE_DS_LIB): tools/oracle/oracle_bundle_ds.metal Makefile
+	@mkdir -p $(@D)
+	xcrun -sdk macosx metal -std=metal3.2 -mmacosx-version-min=26.0 $< -o $@ 2> /dev/null || \
+		xcrun -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0 $< -o $@
 
 # The same reader over modules built for macOS 10.12, of LLVM 3.5's metadata nodes
 # (tests/air_arguments_old.metal).
@@ -806,7 +826,8 @@ $(REFLECTBIN): tools/reflection_check.mm src/RgfxReflection.mm src/RgfxAirArgume
 # bundle's are of), never in `make test`. Its library is ORACLE_REFLECTION_LIB.
 PIPEREFLECTBIN = $(BUILD)/pipeline_reflection_check-$(ARCH)
 
-pipeline-reflection-check: $(PIPEREFLECTBIN) $(ORACLE_REFLECTION_LIB) $(ORACLE_REFLECTION_31_LIB)
+pipeline-reflection-check: $(PIPEREFLECTBIN) $(ORACLE_REFLECTION_LIB) $(ORACLE_REFLECTION_31_LIB) \
+	$(ORACLE_REFLECTION_24_LIB) $(ORACLE_BUNDLE_DS_LIB)
 
 $(PIPEREFLECTBIN): tools/pipeline_reflection_check.mm tools/oracle/oracle_walk.h src/RgfxPipelineReflection.mm \
 	src/RgfxAirArguments.cpp $(HEADERS) Makefile

@@ -785,3 +785,55 @@ struct PatchIn {
 	o.uv = points[3].uv;
 	return o;
 }
+
+// Buffers of no pointee type, used and unused (pipeline_reflection_check's c_void).
+kernel void k_void(device void *raw [[buffer(0)]], constant void *fixed [[buffer(1)]],
+                   const device void *unread [[buffer(2)]], device float *out [[buffer(3)]],
+                   uint gid [[thread_position_in_grid]])
+{
+	device float4 *points = (device float4 *)raw;
+	out[gid] = points[gid].x + ((constant float *)fixed)[1];
+	points[gid] = 0;
+}
+
+// An argument buffer's pointers of no pointee type (c_ab_void).
+struct VoidMembers {
+	device void *raw [[id(0)]];
+	constant void *fixed [[id(1)]];
+	device float *out [[id(2)]];
+};
+
+kernel void k_ab_void(device VoidMembers &m [[buffer(0)]], uint gid [[thread_position_in_grid]])
+{
+	m.out[gid] = ((device float *)m.raw)[gid] + ((constant float *)m.fixed)[1];
+}
+
+// An argument buffer's command buffer and pipeline states, as a kernel that encodes an indirect
+// command buffer's commands takes them (c_ab_render_commands, c_ab_compute_commands).
+struct RenderCommands {
+	command_buffer commands [[id(0)]];
+	render_pipeline_state state [[id(1)]];
+	device float *out [[id(2)]];
+};
+
+kernel void k_ab_render_commands(device RenderCommands &m [[buffer(0)]], uint gid [[thread_position_in_grid]])
+{
+	render_command c(m.commands, gid);
+	c.set_render_pipeline_state(m.state);
+	c.draw_primitives(primitive_type::triangle, 0, 3, 1, 0);
+	m.out[gid] = 1;
+}
+
+struct ComputeCommands {
+	command_buffer commands [[id(0)]];
+	compute_pipeline_state state [[id(1)]];
+	device float *out [[id(2)]];
+};
+
+kernel void k_ab_compute_commands(device ComputeCommands &m [[buffer(0)]], uint gid [[thread_position_in_grid]])
+{
+	compute_command c(m.commands, gid);
+	c.set_compute_pipeline_state(m.state);
+	c.concurrent_dispatch_threadgroups(uint3(1), uint3(1));
+	m.out[gid] = 1;
+}

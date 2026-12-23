@@ -36,6 +36,14 @@
 //   r_rog_texture  v_buffers and f_rog_texture, which writes a texture in a raster order group
 //   c_atomic_texture  a texture of 64-bit atomics (its library, LIB, is
 //                tools/oracle/oracle_reflection_31.metal's)
+//   c_void       a kernel's device and constant buffers of no pointee type (void)
+//   c_ab_void    the same, as an argument buffer's members
+//   c_ab_render_commands, c_ab_compute_commands
+//                an argument buffer's command buffer and its render or compute pipeline state
+//   c_width      thread_execution_width and threads_per_simdgroup of a Metal 2.4 kernel (its LIB is
+//                tools/oracle/oracle_reflection_24.metal's)
+//   c_ab_depth   an argument buffer's depth/stencil state (its LIB is
+//                tools/oracle/oracle_bundle_ds.metal's)
 //   r_fetch      v_buffers and f_fetch, which reads its colour attachments (framebuffer fetch)
 //   r_fetch_group  v_buffers and f_fetch_group, which reads colour attachment 0 in raster order
 //                group 0
@@ -431,7 +439,10 @@ int main(int argc, char **argv)
 		                {"c_ab_tables", "k_ab_tables"}, {"c_more_textures", "k_more_textures"},
 		                {"c_imageblock", "k_imageblock"}, {"c_deep_ab", "k_deep_ab"},
 		                {"c_imageblock_explicit", "k_imageblock_explicit"}, {"c_imageblock_late", "k_imageblock_late"},
-		                {"c_dispatch_groups", "k_dispatch_groups"}};
+		                {"c_dispatch_groups", "k_dispatch_groups"},
+		                {"c_void", "k_void"}, {"c_ab_void", "k_ab_void"},
+		                {"c_ab_render_commands", "k_ab_render_commands"},
+		                {"c_ab_compute_commands", "k_ab_compute_commands"}};
 		for (const auto &k : kKernels)
 			if (CASE(k.name))
 				computeCase(k.name, Fn{k.kernel, {}}, nil, false);
@@ -446,6 +457,10 @@ int main(int argc, char **argv)
 			computeCase("c_imageblock_off", Fn{"k_imageblock_if", {constant(6, MTLDataTypeBool, 0)}}, nil, false);
 		if (only != nullptr && strcmp(only, "c_atomic_texture") == 0)
 			computeCase("c_atomic_texture", Fn{"k_atomic_texture", {}}, nil, false);
+		if (only != nullptr && strcmp(only, "c_width") == 0)
+			computeCase("c_width", Fn{"k_width", {}}, nil, false);
+		if (only != nullptr && strcmp(only, "c_ab_depth") == 0)
+			computeCase("c_ab_depth", Fn{"div_ds", {}}, nil, false);
 		const std::vector<RgfxFunctionConstant> on = {constant(0, MTLDataTypeBool, 1), constant(1, MTLDataTypeBool, 0),
 		                                              constant(2, MTLDataTypeInt, 5), constant(3, MTLDataTypeInt, 1)};
 		const std::vector<RgfxFunctionConstant> off = {constant(0, MTLDataTypeBool, 0), constant(1, MTLDataTypeBool, 0),
