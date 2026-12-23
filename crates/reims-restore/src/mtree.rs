@@ -71,7 +71,7 @@ impl<'a> Pbze<'a> {
         let size = u64::from_be_bytes(h[..8].try_into().unwrap()) as usize;
         let stored = u64::from_be_bytes(h[8..].try_into().unwrap()) as usize;
         ensure!(
-            self.at + 16 + stored <= self.b.len(),
+            stored <= self.b.len() - self.at - 16,
             "a pbze block runs past the payload"
         );
         Ok(Some((size, stored)))
@@ -365,6 +365,14 @@ mod tests {
                 "{block}"
             );
         }
+    }
+
+    #[test]
+    fn a_block_said_to_be_longer_than_any_payload_is_an_error() {
+        let mut b = pbze(b"some text", 64);
+        b[20..28].copy_from_slice(&u64::MAX.to_be_bytes());
+        let e = Pbze::new(&b).unwrap().decode_next().unwrap_err();
+        assert!(e.to_string().contains("runs past the payload"), "{e:#}");
     }
 
     #[test]

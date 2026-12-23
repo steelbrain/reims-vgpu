@@ -123,7 +123,10 @@ impl<S: ReadAt> Udif<S> {
             );
             let first = be64(data, 8);
             let count = be64(data, 16);
-            let base = data_fork + be64(data, 24);
+            // Offsets and lengths are added up as the image gives them: a sum past the largest
+            // number is past the image's end, or no disk's size.
+            let far = || format!("blkx {name:?} names sectors or bytes no image holds");
+            let base = data_fork.checked_add(be64(data, 24)).with_context(far)?;
             let n = be32(data, 200) as usize;
             ensure!(
                 data.len() >= 204 + n * 40,
@@ -146,11 +149,15 @@ impl<S: ReadAt> Udif<S> {
                 };
                 let ch = Chunk {
                     kind,
-                    start: first + be64(c, 8),
+                    start: first.checked_add(be64(c, 8)).with_context(far)?,
                     count: be64(c, 16),
-                    offset: base + be64(c, 24),
+                    offset: base.checked_add(be64(c, 24)).with_context(far)?,
                     len: be64(c, 32),
                 };
+                ch.start
+                    .checked_add(ch.count)
+                    .and_then(|end| end.checked_mul(SECTOR))
+                    .with_context(far)?;
                 // Zero and raw chunks are read in place, at any size; a compressed one is
                 // expanded whole.
                 ensure!(
@@ -166,11 +173,9 @@ impl<S: ReadAt> Udif<S> {
                     chunks.push(ch);
                 }
             }
-            partitions.push(Partition {
-                name,
-                offset: first * SECTOR,
-                len: count * SECTOR,
-            });
+            let offset = first.checked_mul(SECTOR).with_context(far)?;
+            let len = count.checked_mul(SECTOR).with_context(far)?;
+            partitions.push(Partition { name, offset, len });
         }
         chunks.sort_by_key(|c| c.start);
         for w in chunks.windows(2) {
@@ -457,6 +462,16 @@ pub(crate) mod tests {
         }
         let mut buf = [0u8; 4];
         assert_eq!(img.read_at(data.len() as u64, &mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_chunk_at_an_offset_no_image_has_is_an_error() {
+        let mut raw = synthetic(&pattern(2048 * 4));
+        // The koly trailer's data fork offset, which every chunk's is added to.
+        let koly = raw.len() - 512;
+        raw[koly + 24..koly + 32].copy_from_slice(&u64::MAX.to_be_bytes());
+        let e = Udif::open(raw).err().unwrap();
+        assert!(format!("{e:#}").contains("no image holds"), "{e:#}");
     }
 
     #[test]

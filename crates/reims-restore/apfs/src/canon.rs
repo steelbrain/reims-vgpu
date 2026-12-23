@@ -326,10 +326,15 @@ pub fn sealed_set_on(
     for (i, (k, v)) in source.iter().enumerate() {
         let (oid, ty) = fs::key_header(k);
         match ty {
-            rec::FILE_EXTENT => extents
-                .entry(oid)
-                .or_default()
-                .push(fs::FileExtent::parse(k, v)),
+            rec::FILE_EXTENT => {
+                if k.len() < 16 || v.len() < 24 {
+                    return Err(crate::corrupt(0, "short file extent record"));
+                }
+                extents
+                    .entry(oid)
+                    .or_default()
+                    .push(fs::FileExtent::parse(k, v));
+            }
             rec::INODE => inodes.push((oid, i)),
             rec::XATTR => xattrs.entry(oid).or_default().push(i),
             _ => {}

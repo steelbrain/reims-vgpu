@@ -147,25 +147,24 @@ pub struct FileSet<'a> {
     entries: Vec<(String, usize)>,
 }
 
+/// `len` bytes of `b` from `at`; None where they run past it, however large either is.
+fn slice(b: &[u8], at: usize, len: usize) -> Option<&[u8]> {
+    b.get(at..at.checked_add(len)?)
+}
+
 fn u32_at(b: &[u8], at: usize) -> Result<u32> {
-    let x = b
-        .get(at..at + 4)
-        .context("a Mach-O field past the file's end")?;
+    let x = slice(b, at, 4).context("a Mach-O field past the file's end")?;
     Ok(u32::from_le_bytes(x.try_into().unwrap()))
 }
 
 fn u64_at(b: &[u8], at: usize) -> Result<u64> {
-    let x = b
-        .get(at..at + 8)
-        .context("a Mach-O field past the file's end")?;
+    let x = slice(b, at, 8).context("a Mach-O field past the file's end")?;
     Ok(u64::from_le_bytes(x.try_into().unwrap()))
 }
 
 /// A fixed-width, NUL-padded name.
 fn name16(b: &[u8], at: usize) -> Result<&[u8]> {
-    let n = b
-        .get(at..at + 16)
-        .context("a Mach-O name past the file's end")?;
+    let n = slice(b, at, 16).context("a Mach-O name past the file's end")?;
     Ok(&n[..n.iter().position(|&c| c == 0).unwrap_or(16)])
 }
 
@@ -179,6 +178,10 @@ fn load_commands(b: &[u8], at: usize) -> Result<Vec<(u32, usize)>> {
     let size = u32_at(b, at + 20)? as usize;
     let end = at + MACH_HEADER_64 + size;
     ensure!(end <= b.len(), "Mach-O load commands past the file's end");
+    ensure!(
+        n <= size / 8,
+        "{n} Mach-O load commands in {size} bytes, of 8 bytes each at least"
+    );
     let mut out = Vec::with_capacity(n);
     let mut c = at + MACH_HEADER_64;
     for _ in 0..n {
@@ -249,9 +252,7 @@ impl<'a> FileSet<'a> {
             let name = String::from_utf8_lossy(name16(self.b, c + 8)?).into_owned();
             let off = usize::try_from(u64_at(self.b, c + 40)?)?;
             let size = usize::try_from(u64_at(self.b, c + 48)?)?;
-            let bytes = self
-                .b
-                .get(off..off + size)
+            let bytes = slice(self.b, off, size)
                 .with_context(|| format!("{id}'s segment {name} past the file's end"))?;
             out.push((name, bytes));
         }
@@ -276,9 +277,7 @@ impl<'a> FileSet<'a> {
                 }
                 let size = usize::try_from(u64_at(self.b, s + 40)?)?;
                 let off = u32_at(self.b, s + 48)? as usize;
-                return self
-                    .b
-                    .get(off..off + size)
+                return slice(self.b, off, size)
                     .with_context(|| format!("{id}'s {seg},{sect} past the file's end"));
             }
         }
@@ -398,6 +397,22 @@ pub(crate) mod tests {
             b.extend(k);
         }
         b
+    }
+
+    /// Offsets and sizes near the largest number there is are errors, as any past the file's end.
+    #[test]
+    fn offsets_and_sizes_no_file_has_are_errors() {
+        let far = macho(MH_FILESET, &[entry("far", u64::MAX - 1)]);
+        assert!(FileSet::parse(&far).unwrap().segments("far").is_err());
+        let at = macho(MH_FILESET, &[entry("wide", 0)]).len() as u64;
+        let mut wide = macho(MH_FILESET, &[entry("wide", at)]);
+        wide.extend(macho(0xb, &[segment("__TEXT", "__const", 8, u64::MAX)]));
+        let fs = FileSet::parse(&wide).unwrap();
+        assert!(fs.segments("wide").is_err());
+        assert!(fs.section("wide", "__TEXT", "__const").is_err());
+        let mut many = macho(MH_FILESET, &[]);
+        many[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(FileSet::parse(&many).is_err());
     }
 
     #[test]
