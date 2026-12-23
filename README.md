@@ -136,13 +136,13 @@ follow the nightly releases, one for each day that has changes. A source install
 branch for that: `reims-ctl update --channel development`. `--channel stable` goes back. If your
 nightly is newer than the newest weekly, it stays until a newer weekly is out.
 
-Archives from before `reims-ctl update` could do this, 2026-12-22 and earlier, are replaced by hand
-once: download a newer archive and use its folder instead of the old one. Your VMs aren't in it, so
-they stay as they are.
+If `reims-ctl update` in an archive says there's no install record, that archive is from before it
+could update itself. Replace it by hand once: download a newer archive and use its folder instead of
+the old one. Your VMs aren't in it, so they stay as they are.
 
-A Reims OS installed from an ISO that old needs this command in a terminal, once. It updates the
-system together with the newest nightly release, which sets up everything after it. From then on
-the system follows the weekly releases:
+If `reims-ctl update` on Reims OS only tells you to run `sudo pacman -Syu`, that system is from before
+the releases carried its packages. Run this command in a terminal, once. It updates the system
+together with the newest nightly release, and from then on the system follows the weekly releases:
 
 ```sh
 bash -c '
@@ -152,9 +152,8 @@ n=$(curl -fsL $r.atom | grep -om1 "nightly-[0-9a-f.-]*")
 sudo pacman -Syu --config $c'
 ```
 
-It works once a nightly release newer than 2026-12-22 is out. If it ends with error 404 for
-`reimsos.db`, the newest nightly has no Reims OS packages: nothing was changed, and you can run it
-again after the next one.
+If it ends with error 404 for `reimsos.db`, the newest nightly has no Reims OS packages: nothing was
+changed, and you can run it again after the next one.
 
 ### Set up a VM
 

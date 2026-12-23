@@ -283,14 +283,14 @@ the last one that `reims-ctl update` found, or the newest weekly once that night
   package against the SHA-256 in the database, and both come from GitHub over HTTPS, as the ISO
   did. A release that brings signatures can turn their check on in the same update that installs
   the key, since the rule is in the file that reimsos-channel writes.
-- The newest weekly may have no packages: the first releases after 2026-12-22 that carry them are
-  nightly ones, and a release whose Reims OS jobs failed has none. The last of the servers is
+- The newest weekly may have no packages: the first release to carry them is a nightly, and a
+  release whose Reims OS jobs failed has none. The last of the servers is
   `/var/lib/reimsos/no-repository`, an empty repository that reimsos-channel writes, so `pacman
   -Syu` then updates the rest of the system, as it does where GitHub is out of reach. A repository
   that answers with no database at all would stop it for every package.
-- An install from an ISO before the packages were in the releases, 2026-12-22 and earlier, has no
-  `[reimsos]`. This command, in bash or in fish, the shell CachyOS gives a user, brings it over,
-  once:
+- An install from an ISO before the packages were in the releases has no `[reimsos]`, and its
+  `reims-ctl update` only names `sudo pacman -Syu`. This command, in bash or in fish, the shell
+  CachyOS gives a user, brings it over, once:
 
   ```sh
   bash -c '
