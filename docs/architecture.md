@@ -873,10 +873,9 @@ process, in the order `.config/nextest.toml` sets) with the tested features, and
 (`cargo test --workspace --doc`). The tested features are the testkits' and the `vulkan` features
 of the API and the C API (`TESTED_FEATURES` in `xtask/src/main.rs`), which change nothing (11.1).
 On a Mac the check also runs clippy for
-`x86_64-unknown-linux-gnu`, which type-checks every Linux file with SDL left unbuilt, and, where
-Rosetta runs x86-64 code, core's tests (the Vulkan crate's unit tests below `core::`) as
-`x86_64-apple-darwin`. On the Mac and on Linux it runs clippy for `x86_64-pc-windows-gnullvm` too,
-the Windows the library is being brought up on, which type-checks every Windows file the same way.
+`x86_64-unknown-linux-gnu`, which type-checks every Linux file with SDL left unbuilt. On the Mac
+and on Linux it runs clippy for `x86_64-pc-windows-gnullvm` too, the Windows the library ships for,
+which type-checks every Windows file the same way.
 
 ### 13.2 The testkit
 

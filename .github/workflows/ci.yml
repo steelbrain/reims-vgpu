@@ -503,8 +503,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/development' }}
       - name: Fetch crates
         run: *fetch-crates
-      # The lab's tests on a Mac: also core's tests as x86_64-apple-darwin under Rosetta, which
-      # the image installs.
+      # The lab's tests on a Mac.
       - name: cargo xtask check --tests
         run: cargo xtask check --tests
       - name: Bound the cache

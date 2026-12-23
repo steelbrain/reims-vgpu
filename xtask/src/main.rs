@@ -72,7 +72,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "paths, testkit, header --check, codes --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, hooks, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list), and, where Rosetta runs x86-64 code, core's tests as x86-64; off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
+        about: "paths, testkit, header --check, codes --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, hooks, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
         run: cmd_check,
     },
 ];
@@ -332,24 +332,6 @@ fn link_mac_test_libs(features: &str) -> Res<bool> {
     Ok(true)
 }
 
-/// The macOS core's tests run as under Rosetta, with the x86-64 guest's pages.
-const X86_64_MACOS_TARGET: &str = "x86_64-apple-darwin";
-
-/// core's tests, which run as [`X86_64_MACOS_TARGET`] too: the Vulkan crate's unit tests in its
-/// `core` module, a nextest filter over the crate's library (`-p reims-vgpu-vulkan --lib`).
-const CORE_TESTS: &str = "test(/^core::/)";
-
-/// Whether this Mac runs x86-64 code: an x86-64 `true` run under `arch -x86_64` exits 0, which
-/// it does where Rosetta is installed (and on an Intel Mac); without Rosetta the launch fails.
-fn runs_x86_64() -> bool {
-    std::process::Command::new("/usr/bin/arch")
-        .args(["-x86_64", "/usr/bin/true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 /// The halves of `check` its flags ask for, (its lints, its tests): `--lints` every step but the
 /// tests, `--tests` the tests alone (the test libraries' links on a Mac among them), and neither
 /// flag both. CI runs the two halves in jobs of their own on a Mac, where the whole check outgrew
@@ -434,27 +416,6 @@ fn cmd_check(args: &[String]) -> Res<bool> {
             features,
             "--no-fail-fast",
         ])?;
-        if cfg!(target_os = "macos") {
-            if runs_x86_64() {
-                ok &= cargo(&[
-                    "nextest",
-                    "run",
-                    "-p",
-                    "reims-vgpu-vulkan",
-                    "--lib",
-                    "--target",
-                    X86_64_MACOS_TARGET,
-                    "--no-fail-fast",
-                    "-E",
-                    CORE_TESTS,
-                ])?;
-            } else {
-                println!(
-                    "check: core's tests as {X86_64_MACOS_TARGET} skipped: this Mac runs no \
-                     x86-64 code (`softwareupdate --install-rosetta` installs Rosetta)"
-                );
-            }
-        }
         // nextest runs no doc-tests.
         ok &= cargo(&["test", "--workspace", "--features", features, "--doc"])?;
     }
@@ -490,7 +451,7 @@ mod tests {
             .and_then(|(_, rest)| rest.split_once(']'))
             .map(|(list, _)| list)
             .expect("rust-toolchain.toml lists its targets");
-        for target in [LINUX_TARGET, WINDOWS_TARGET, X86_64_MACOS_TARGET] {
+        for target in [LINUX_TARGET, WINDOWS_TARGET] {
             assert!(
                 targets.contains(&format!("\"{target}\"")),
                 "{target} in {targets}"

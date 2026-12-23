@@ -124,7 +124,7 @@ in progress; on `development` and `master` a new run waits for the one in progre
 | Linux, QEMU and its unit tests | `make qemu`, then the fork's unit tests and qtests the lab runs for it (`test-cutils`, `test-dsound-ring`, `test-audio-rate`, `test-start-reserve`, `test-audio-trim`, `test-whpx-mmio`, `test-reims-pointer`, `intel-hda-test`, `virtio-pci-caps-test`, `usb-hcd-xhci-test`, `audio-pipewire-test`, `reims-wlan-pci-test`, `reims-bt-uart-test`) in that build, with the `pipewire` package installed and a skip of that test's cases failing the job |
 | Linux, device tests on lavapipe | the tests the `ci` profile leaves out, on Mesa's lavapipe in metal2vulkan's lavapipe image at the commit `Cargo.toml` pins, to which the job adds gcc and git from the image's own Arch Linux Archive date: every one but the tests `.github/lavapipe-expected-failures` names, each under its reason, must pass, and each of those must fail |
 | macOS, cargo xtask check --lints | every step of `cargo xtask check` but the tests, clippy for Linux among them |
-| macOS, cargo xtask check --tests | the check's tests, core's tests as `x86_64-apple-darwin` under Rosetta among them |
+| macOS, cargo xtask check --tests | the check's tests |
 | macOS, make check-ctl | `make check-ctl`, with Homebrew's `mingw-w64` |
 | macOS, rustdoc | `cargo doc --all-features --document-private-items` with `-D warnings` |
 | macOS, guest tests | `make -C guest test` on the `xcode-27` image, with its Xcode 27.2 and Metal compiler |
@@ -510,10 +510,7 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 
 `cargo xtask check` tests with every feature but `reims-vgpu-c/vulkan`, which puts the C API on the
 Vulkan platform, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
-and, where Rosetta is installed, runs core's tests (the Vulkan crate's unit tests below `core::`)
-as `x86_64-apple-darwin`, for the x86-64 guest's 4 KiB pages and instructions; it skips them,
-saying so, where Rosetta is not. On the Mac and on Linux it clippy-checks the Windows target,
-`x86_64-pc-windows-gnullvm`, too. Its cargo steps run in the environment it was started in,
+and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`. Its cargo steps run in the environment it was started in,
 incremental as cargo's dev and test profiles are, so a check run again after a fix rebuilds what
 the fix changed.
 
