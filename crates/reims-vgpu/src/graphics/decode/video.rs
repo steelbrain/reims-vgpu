@@ -337,13 +337,12 @@ pub trait GuestEncoder<P: Platform>: Send {
 /// frame is coded, where `asked` is asked for: its bitrate, as [`rate_past_first_frame`] says, its
 /// frame rate and its key-frame interval, the running sequence keeping the rest to its end.
 pub(crate) fn running_takes(running: &EncoderSettings, asked: &EncoderSettings) -> EncoderSettings {
-    EncoderSettings {
-        rate_control: rate_past_first_frame(running.rate_control, asked.rate_control),
-        frame_rate: asked.frame_rate,
-        key_frame_interval: asked.key_frame_interval,
-        key_frame_interval_duration: asked.key_frame_interval_duration,
-        ..running.clone()
-    }
+    let mut taken = running.clone();
+    taken.rate_control = rate_past_first_frame(running.rate_control, asked.rate_control);
+    taken.frame_rate = asked.frame_rate;
+    taken.key_frame_interval = asked.key_frame_interval;
+    taken.key_frame_interval_duration = asked.key_frame_interval_duration;
+    taken
 }
 
 /// The rate control a guest encoder running at `running` codes at from the next frame, once its
