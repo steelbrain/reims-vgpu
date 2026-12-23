@@ -18,6 +18,15 @@
 //! `malloc_trim(0)` hands back the free pages of every arena, below the top too. It took that
 //! make's 158 MiB to 32 MiB, and a larger kernel's 307 MiB to 32 MiB.
 //!
+//! **Which heap.** Those measurements are from before the library's allocator was jemalloc
+//! (`reims-vgpu-c`), which now holds what a make's lowering allocates. The trim reaches glibc's
+//! heap alone: the driver's compiler's, the rest of the process's C code's, and Rust's where a
+//! binary keeps glibc's allocator, as the tests do. jemalloc hands its own free pages back as they
+//! age. With a Tahoe guest at rest, after four rounds of opening and quitting six apps, 516 MiB of
+//! QEMU were anonymous, of which purging every jemalloc arena handed back 7 MiB and
+//! `malloc_trim(0)` after it 9 MiB (**measured** on a Radeon 780M, RADV), so nothing purges
+//! jemalloc's here. What it holds in the seconds after a burst of heavy makes is not measured.
+//!
 //! **Why not the allocator's settings.** `M_TRIM_THRESHOLD` and `M_TOP_PAD` decide only how much
 //! of a heap's free top glibc keeps. The memory here lies below the top, which no setting hands
 //! back. `M_MMAP_THRESHOLD` would give every block past it a mapping of its own, unmapped as it is
