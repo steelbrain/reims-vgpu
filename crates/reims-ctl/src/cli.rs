@@ -3125,10 +3125,21 @@ fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {
 /// doctor's /dev/kvm line, `opened` how its open went: a failure only where a VM this host runs
 /// needs KVM ([`needs_kvm`]). On x86-64 Linux arm64 VMs run on TCG, which needs none.
 fn kvm_line(host: Host, opened: std::io::Result<()>, vms: &[Vm]) -> (bool, String) {
-    const FIX: &str = "add yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again";
+    let fix = |e: &std::io::Error| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            "add yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again"
+        }
+        // No /dev/kvm, or no KVM behind it.
+        _ if host.arch == crate::host::Arch::X86_64 => {
+            "turn on virtualization (Intel VT-x, or AMD-V, also named SVM) in this host's firmware \
+             (BIOS/UEFI) settings; where it is on, load KVM (sudo modprobe kvm_intel, or kvm_amd \
+             on an AMD CPU)"
+        }
+        _ => "use a kernel with KVM, on a host whose firmware leaves virtualization to it",
+    };
     match opened {
         Ok(()) => (true, "usable".into()),
-        Err(e) if needs_kvm(host, vms) => (false, format!("{e}: {FIX}")),
+        Err(e) if needs_kvm(host, vms) => (false, format!("{e}: {}", fix(&e))),
         Err(e) => {
             let on_kvm: Vec<&str> = Profile::supported_on(host)
                 .iter()
@@ -3138,8 +3149,9 @@ fn kvm_line(host: Host, opened: std::io::Result<()>, vms: &[Vm]) -> (bool, Strin
             (
                 true,
                 format!(
-                    "{e}, and no VM here runs on KVM: {} VMs would, so for one, {FIX}",
-                    on_kvm.join(" and ")
+                    "{e}, and no VM here runs on KVM: {} VMs would, so for one, {}",
+                    on_kvm.join(" and "),
+                    fix(&e)
                 ),
             )
         }
@@ -4579,9 +4591,16 @@ mod tests {
 
         let denied = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         assert_eq!(kvm_line(x86, Ok(()), &[]), (true, "usable".to_string()));
-        let (ok, detail) = kvm_line(x86, denied(), &[q35]);
+        let (ok, detail) = kvm_line(x86, denied(), std::slice::from_ref(&q35));
         assert!(
             !ok && detail.ends_with("kvm $USER) and log in again"),
+            "{detail}"
+        );
+        // With no /dev/kvm, the kvm group changes nothing.
+        let none = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let (ok, detail) = kvm_line(x86, none(), &[q35]);
+        assert!(
+            !ok && detail.contains("turn on virtualization") && !detail.contains("kvm group"),
             "{detail}"
         );
         let (ok, detail) = kvm_line(x86, denied(), std::slice::from_ref(&arm64));
