@@ -2180,6 +2180,9 @@ enum RgfxStage : unsigned {
 	// The IOSurface views it uses, taken from its encoder at its commit, for its post to name its
 	// order by (rgfxIOSurfaceNameOrder); let go of there.
 	std::vector<std::shared_ptr<void>> _surfaceUses;
+	// Those of its uses that ask the host to fill a device cache again, until its post
+	// (rgfxIOSurfaceRefillsLost).
+	std::vector<RgfxSurfaceRefillAsk> _surfaceRefills;
 	// The IOSurface views it only reads, where the process names its buffers' order: named among
 	// their readers once it is posted, and held until it completes, so the slots stay named while
 	// it runs (rgfxIOSurfaceNameOrder).
@@ -2629,7 +2632,7 @@ enum RgfxStage : unsigned {
 	// The cached surfaces it uses are named before its first encoder, each with the CPU's
 	// generation of it as of this commit, so the host fills each one's device cache first where
 	// the CPU wrote it since. The buffers of other queues it runs after are named at its post.
-	_surfaceUses = rgfxIOSurfaceNameUses(_encoder, _surfaceWrites);
+	_surfaceUses = rgfxIOSurfaceNameUses(_encoder, _surfaceWrites, &_surfaceRefills);
 	// The surfaces it writes are named to the kext once it is posted, and retired at its
 	// completion, which may come before the naming: the kext then keeps nothing of them.
 	RgfxRegion *writesRegion = rgfxIOSurfaceWritesRegion(_surfaceWrites);
@@ -2725,6 +2728,8 @@ enum RgfxStage : unsigned {
 	// fails, as a GPU recovery's victim.
 	if (_reader != nullptr && _reader->stopped()) {
 		_surfaceUses.clear();
+		// The refills its uses asked are asked of no one: the surfaces' blocks may be gone too.
+		_surfaceRefills.clear();
 		CFTimeInterval unset = 0;
 		_kernelEnd.compare_exchange_strong(unset, rgfxHostTime());
 		static char stoppedSite;
@@ -2885,6 +2890,11 @@ enum RgfxStage : unsigned {
 		expectedAt = 0;
 	};
 	noteRefused();
+	// Its uses went with it, or go nowhere, its events alone taking its place below: a refill they
+	// asked is owed again, for the next buffer that uses the surface.
+	if (!posted && !(_reader != nullptr && _reader->stopped()))
+		rgfxIOSurfaceRefillsLost(_surfaceRefills);
+	_surfaceRefills.clear();
 	// No region block for its message, or behind an object or a write the kext never took: it
 	// fails, and what waits for an event it was to signal, on this queue or another, would wait for
 	// ever, its queue stopped behind it. So its waits and signals go in its place, which the ring

@@ -26225,7 +26225,32 @@ void test_iosurface_cached()
 		CHECK(is(read(), block, 16, 0) && kext.asked == 11);
 		CHECK(is(read(), block, 16, 0) && kext.asked == 12);
 		CHECK(is(read(), block, 16, 0) && kext.asked == 12);
+		// A buffer that asked the refill and never went, too large for its ring with no region
+		// block for its message: the record is owed again, so the next buffer asks it, once.
+		otherLock();
+		otherUnlock();
+		cb = [queue commandBuffer];
+		be = [cb blitCommandEncoder];
+		[be copyFromTexture:t
+		             sourceSlice:0
+		             sourceLevel:0
+		            sourceOrigin:MTLOriginMake(0, 0, 0)
+		              sourceSize:MTLSizeMake(16, 16, 1)
+		                toBuffer:buffer
+		       destinationOffset:0
+		  destinationBytesPerRow:64
+		destinationBytesPerImage:64 * 16];
+		for (NSUInteger i = 0; i < 2000; i++)
+			[be fillBuffer:buffer range:NSMakeRange(4 * (i % 256), 4) value:1];
+		[be endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		CHECK(cb.error.code == MTLCommandBufferErrorOutOfMemory && kext.asked == 13);
+		CHECK(is(read(), block, 17, refill) && kext.asked == 14);
+		CHECK(is(read(), block, 17, 0) && kext.asked == 14);
 		// Where the kext answers no seeds, the record settles at its first commit.
+		header[2] = 16;
+		kext.asked = 12;
 		kext.surface = nullptr;
 		otherLock();
 		CHECK(is(read(), block, 17, 0) && kext.asked == 13);

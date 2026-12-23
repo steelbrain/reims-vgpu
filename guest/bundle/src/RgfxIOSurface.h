@@ -294,6 +294,13 @@ void rgfxIOSurfaceNoteWrite(RgfxEncoder *_Nullable enc, __unsafe_unretained id _
 /// syncs it (rgfxIOSurfaceSyncBeforeCommit); otherwise nothing.
 void rgfxIOSurfaceNoteUse(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable resource);
 
+/// A use of a cached surface that asked the host to fill its device cache again
+/// (RGFX_SURFACE_USE_REFILL): its view, and the CPU generation it named.
+struct RgfxSurfaceRefillAsk {
+	std::shared_ptr<void> shadow;
+	uint64_t gen;
+};
+
 /// At a commit: names in `enc`'s op stream, before its first encoder, each cached surface the
 /// buffer uses (rgfxIOSurfaceNoteUse) or writes (`writes`, taken from `enc`), once each
 /// (RGFX_OP_SURFACE_USE): its block, its CPU generation as the kext left it at the surface's last
@@ -304,9 +311,16 @@ void rgfxIOSurfaceNoteUse(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nu
 /// surface's device cache from its pages before the buffer's work where the cache holds an older
 /// generation, or the use asks it again. The answer
 /// is every surface the buffer uses, taken from `enc`, for its post to name its order by
-/// (rgfxIOSurfaceNameOrder).
+/// (rgfxIOSurfaceNameOrder). The uses that ask a refill are added to `refills`, for a post that
+/// fails (rgfxIOSurfaceRefillsLost).
 std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
-    RgfxEncoder *_Nonnull enc, const std::vector<std::shared_ptr<void>> &writes);
+    RgfxEncoder *_Nonnull enc, const std::vector<std::shared_ptr<void>> &writes,
+    std::vector<RgfxSurfaceRefillAsk> *_Nonnull refills);
+
+/// The command buffer whose uses asked `refills` never went on its ring, or went with its events
+/// alone: each is owed again, for the next use of the surface in any process to ask, as a refill
+/// is asked once for each unlock.
+void rgfxIOSurfaceRefillsLost(const std::vector<RgfxSurfaceRefillAsk> &refills);
 
 /// At the post of the command buffer of queue `queueObjId`, just before it goes on its ring:
 /// where the buffer uses or writes a surface (`uses`, rgfxIOSurfaceNameUses' answer, and

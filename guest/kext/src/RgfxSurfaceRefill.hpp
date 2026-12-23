@@ -31,7 +31,9 @@
 // none written) is made as a commit names the generation first, as before the kext wrote one:
 // owed where a lock is held then, else unsure, and the next use asks once the unlock seed moves,
 // or settles it. A record of a newer generation (a lock moved it after the use read the
-// generation) is left as it is. Without the kext's seeds a record settles at once. Each write is
+// generation) is left as it is. Without the kext's seeds a record settles at once. A use that asked
+// the refill and settled the record, and then never reached the host with its command buffer, has
+// the record owed again (rgfxRefillLost), so that the next use of any process asks. Each write is
 // a compare-and-swap of the word as it was read, so a holder never writes over a newer record.
 //
 // Header-only and free of the kernel's headers: the kext and the bundle build it, and the kext's
@@ -134,6 +136,22 @@ inline RgfxRefillStep rgfxRefillStep(uint64_t word, uint64_t gen, bool seeds, ui
 	s.refill = released;
 	s.write = true;
 	s.word = rgfxRefillWord(gen, held ? kRgfxRefillOwed : kRgfxRefillSettled, unlockSeed);
+	return s;
+}
+
+// The refill a use at generation `gen` asked (rgfxRefillStep's `refill`) never reached the host: the
+// word that owes it again, in place of `word`, the header's now. Owed at the unlock seed before the
+// one the record settled at, so the next use finds the seed moved past it and asks. Nothing where
+// the record is no longer settled at `gen`: owed since, a lock being held, or a newer generation's.
+inline RgfxRefillStep rgfxRefillLost(uint64_t word, uint64_t gen)
+{
+	RgfxRefillStep s;
+	const RgfxRefillRecord r = rgfxRefillRead(word);
+	if (r.gen != (static_cast<uint32_t>(gen) & kRgfxRefillGenMask) ||
+	    r.state != kRgfxRefillSettled)
+		return s;
+	s.write = true;
+	s.word = rgfxRefillWord(gen, kRgfxRefillOwed, r.unlockSeed - 1);
 	return s;
 }
 

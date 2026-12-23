@@ -124,6 +124,16 @@ void refillRecords()
 	      "the first use after the unlock asks the refill, and settles the record");
 	header[3] = s.word;
 	check(rgfxRefillSettled(header[3], 2), "the next asks nothing");
+	// That use's command buffer never reached the host: owed again, so the next use asks, once.
+	s = rgfxRefillLost(header[3], 2);
+	check(s.write && !s.refill && !rgfxRefillSettled(s.word, 2), "a lost refill is owed again");
+	s = rgfxRefillStep(s.word, 2, true, 6, 6);
+	check(s.refill && s.write && s.word == header[3], "and asked by the next use, once");
+	check(!rgfxRefillLost(header[3], 1).write, "not where the record is a newer generation's");
+	check(!rgfxRefillLost(rgfxRefillWord(2, kRgfxRefillOwed, 6), 2).write,
+	      "nor where it is owed again already, a lock held");
+	s = rgfxRefillLost(rgfxRefillWord(2, kRgfxRefillSettled, 0), 2);
+	check(rgfxRefillStep(s.word, 2, true, 0, 0).refill, "nor lost across the seed's wrap");
 	// A GPU write moves both seeds: the next use asks again.
 	check(!rgfxRefillSettled(rgfxRefillWord(2, kRgfxRefillOwed, 6), 2), "owed again");
 	s = rgfxRefillStep(rgfxRefillWord(2, kRgfxRefillOwed, 6), 2, true, 7, 7);

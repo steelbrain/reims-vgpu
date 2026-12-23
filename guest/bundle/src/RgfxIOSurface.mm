@@ -1025,6 +1025,19 @@ struct RgfxSurfaceShadow {
 		return step.refill;
 	}
 
+	/// The refill refillAt answered a use at `gen` never reached the host: the generation's record
+	/// owes it again, unless another holder or the kext wrote a newer one (rgfxRefillLost).
+	void refillLost(uint64_t gen)
+	{
+		auto *at = reinterpret_cast<uint64_t *>(reinterpret_cast<char *>(header) +
+		                                        kRgfxSurfaceRefillOffset);
+		uint64_t word = __atomic_load_n(at, __ATOMIC_ACQUIRE);
+		const RgfxRefillStep step = rgfxRefillLost(word, gen);
+		if (step.write)
+			__atomic_compare_exchange_n(at, &word, step.word, false, __ATOMIC_ACQ_REL,
+			                            __ATOMIC_ACQUIRE);
+	}
+
 	/// Pages -> copy, under a read lock of the surface taken before `lock` (the views' lock
 	/// order, ViewLock), where `always` or the seed moved (changed) as `lock` is taken; records
 	/// the seed. Caller holds neither. Nothing in place.
@@ -2209,7 +2222,8 @@ static void nameSlots(const RgfxSurfaceWriters *rec, uint64_t own,
 }
 
 std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
-    RgfxEncoder *enc, const std::vector<std::shared_ptr<void>> &writes)
+    RgfxEncoder *enc, const std::vector<std::shared_ptr<void>> &writes,
+    std::vector<RgfxSurfaceRefillAsk> *refills)
 {
 	std::vector<std::shared_ptr<void>> uses = enc->takeSurfaceUses();
 	if (gCachedLive.load(std::memory_order_relaxed) == 0)
@@ -2234,8 +2248,10 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
 		op.flags = writes ? RGFX_SURFACE_USE_WRITES : 0;
 		// The read-write lock that moved the surface to this generation has been let go since its
 		// record settled: the host fills the cache again (refillAt).
-		if (gRefill.load(std::memory_order_relaxed) && s->refillAt(op.cpu_gen))
+		if (gRefill.load(std::memory_order_relaxed) && s->refillAt(op.cpu_gen)) {
 			op.flags |= RGFX_SURFACE_USE_REFILL;
+			refills->push_back({p, op.cpu_gen});
+		}
 		ops.push_back(op);
 	};
 	for (const auto &w : writes)
@@ -2245,6 +2261,12 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
 	if (!ops.empty())
 		enc->prependSurfaceUses(ops.data(), ops.size());
 	return uses;
+}
+
+void rgfxIOSurfaceRefillsLost(const std::vector<RgfxSurfaceRefillAsk> &refills)
+{
+	for (const RgfxSurfaceRefillAsk &r : refills)
+		static_cast<RgfxSurfaceShadow *>(r.shadow.get())->refillLost(r.gen);
 }
 
 std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameOrder(
