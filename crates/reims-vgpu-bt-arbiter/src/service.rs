@@ -139,8 +139,8 @@ pub fn let_go_where_failed(guests: &UnixListener, death: io::Result<Death>) -> i
     let well = matches!(death, Ok(Death::Stopped | Death::Idle | Death::SwitchedOff));
     if !well {
         match refuse(guests) {
-            Ok(n) => log::info!("the service fails: {n} waiting guests let go, to go on without it"),
-            Err(e) => log::error!("the service fails, and the guests that wait are not let go: {e}"),
+            Ok(n) => log::info!("the service fails: {n} waiting guests let go to go on without it"),
+            Err(e) => log::error!("the service fails, and the waiting guests are not let go: {e}"),
         }
     }
     death
