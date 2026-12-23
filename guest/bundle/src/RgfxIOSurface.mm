@@ -1272,7 +1272,7 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 		r.shadows[surfaceId] = shadow;
 	}
 	// The registry's lock is let go: the kext's asks below wire a new surface's pages and wait for
-	// the host, some tens of ms for a large one, and hold up only the threads that want this view.
+	// the host, and hold up only the threads that want this view.
 	// The GPU uses the surface's own pages where the host's textures lie over its planes and
 	// the kext gives the surface's block in place; else it copies them, as every holder of
 	// the surface then does (the kext gives a surface's blocks in one mode).
