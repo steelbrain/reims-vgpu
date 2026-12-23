@@ -427,7 +427,7 @@ fn create_until(
         bail!("{}", crate::host::UNSUPPORTED);
     }
     if spec.wireless {
-        crate::wireless::check(profile, spec.network, host)?;
+        crate::wireless::check(profile, graphics, spec.network, host)?;
     }
     if let Some(n) = old_kernel_note(&spec.name, host, graphics, crate::runtime::host_kernel()) {
         progress(&n);

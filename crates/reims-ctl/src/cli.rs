@@ -1961,6 +1961,11 @@ fn set_up_wireless(vm: &Vm, host: Host) {
             Err(e) => eprintln!("warning: {e:#}"),
         }
     }
+    tell_left_out(vm, host);
+}
+
+/// Prints what `vm`, with wireless on, does without on `host`, a line each.
+fn tell_left_out(vm: &Vm, host: Host) {
     for w in crate::wireless::left_out(vm, host) {
         println!("{}: {w}", vm.name());
     }
@@ -2613,6 +2618,8 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     }
     if a.wireless == Some(true) {
         set_up_wireless(&vm, host);
+    } else if a.graphics.is_some() {
+        tell_left_out(&vm, host);
     }
     // A graphics given makes the OpenCore image for it, where the VM is stopped; while it runs,
     // its next start makes one without reims-vgpu's kexts on another device, and one with this

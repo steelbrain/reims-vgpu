@@ -37,7 +37,7 @@ fn wifi(general: Answer, device: Answer, permissions: Answer) -> (Result<(), NoW
         sharing: &|| State::NotInstalled,
         qemu_has: &|_, _| true,
     };
-    let halves = halves_with(Profile::Q35X86_64, true, LINUX, &asks).unwrap();
+    let halves = halves_with(Profile::Q35X86_64, Graphics::ReimsVgpu, true, LINUX, &asks).unwrap();
     (halves.wifi, asked.into_inner())
 }
 
@@ -114,7 +114,8 @@ fn each_half_is_told_apart_from_the_other() {
             sharing: &|| sharing,
             qemu_has: &|_, _| qemu,
         };
-        let halves = halves_with(Profile::Q35X86_64, network, LINUX, &asks).unwrap();
+        let graphics = Graphics::ReimsVgpu;
+        let halves = halves_with(Profile::Q35X86_64, graphics, network, LINUX, &asks).unwrap();
         (halves.wifi, halves.bluetooth)
     };
     let off = Err(NoWifi::NetworkOff);
@@ -134,9 +135,9 @@ fn each_half_is_told_apart_from_the_other() {
     );
 }
 
-/// Other hosts and arm64 VMs are refused before the host is asked anything.
+/// Other hosts, arm64 VMs and VMs on VMware SVGA are refused before the host is asked anything.
 #[test]
-fn other_hosts_and_arm64_vms_are_refused() {
+fn vms_that_cannot_have_it_are_refused() {
     let nmcli = |args: &[&str]| -> Answer { panic!("{args:?}") };
     let asks = Asks {
         nmcli: &nmcli,
@@ -147,12 +148,25 @@ fn other_hosts_and_arm64_vms_are_refused() {
     for os in [Os::Mac, Os::Windows, Os::Other] {
         let host = Host { os, ..LINUX };
         for profile in [Profile::Q35X86_64, Profile::VmappleArm64] {
-            let refused = halves_with(profile, true, host, &asks);
+            let refused = halves_with(profile, Graphics::ReimsVgpu, true, host, &asks);
             assert_eq!(refused, Err(Refusal::NotLinux));
         }
     }
-    let arm64 = halves_with(Profile::VmappleArm64, true, LINUX, &asks);
+    let arm64 = halves_with(
+        Profile::VmappleArm64,
+        Graphics::ReimsVgpu,
+        true,
+        LINUX,
+        &asks,
+    );
     assert_eq!(arm64, Err(Refusal::Arm64));
+    let svga = halves_with(Profile::Q35X86_64, Graphics::VmwareSvga, true, LINUX, &asks);
+    assert_eq!(svga, Err(Refusal::VmwareSvga));
+    assert_eq!(
+        Refusal::VmwareSvga.to_string(),
+        "wireless gives a VM this host's Wi-Fi and Bluetooth through reims-vgpu's macOS drivers, \
+         which a VM on VMware SVGA doesn't have: --graphics reims-vgpu gives it those"
+    );
 }
 
 /// The toggle is refused only where neither half can be had, with both reasons. A Bluetooth

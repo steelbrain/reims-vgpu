@@ -23,7 +23,7 @@
 
 use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
-use crate::vm::Vm;
+use crate::vm::{Graphics, Vm};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -142,6 +142,10 @@ pub enum Refusal {
     /// The VM is an arm64 one: the guest's Wi-Fi driver and the names its Bluetooth takes are an
     /// x86-64 macOS's.
     Arm64,
+    /// The VM is on VMware SVGA, whose OpenCore image has none of reims-vgpu's macOS drivers: the
+    /// Wi-Fi card's is one of them, and RgfxGate, another, is what has macOS take the Bluetooth
+    /// adapter as it is.
+    VmwareSvga,
     /// Neither half can be had.
     Neither(NoWifi, NoBluetooth),
 }
@@ -152,6 +156,11 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::NotLinux => write!(f, "{GIVES}, and only Linux hosts have it"),
             Refusal::Arm64 => write!(f, "{GIVES}, and only x86-64 VMs have it"),
+            Refusal::VmwareSvga => write!(
+                f,
+                "{GIVES} through reims-vgpu's macOS drivers, which a VM on VMware SVGA doesn't \
+                 have: --graphics reims-vgpu gives it those"
+            ),
             Refusal::Neither(wifi, bluetooth) => write!(
                 f,
                 "{GIVES}, and neither can be had here. Wi-Fi: {wifi}. Bluetooth: {bluetooth}"
@@ -237,9 +246,14 @@ struct Asks<'a> {
     qemu_has: &'a dyn Fn(&str, &str) -> bool,
 }
 
-/// What a VM of `profile` on `host`, whose network is on where `network_on`, would get of the
-/// host's, or why wireless is not for it. The host is asked nothing in the second case.
-fn halves(profile: Profile, network_on: bool, host: Host) -> Result<Halves, Refusal> {
+/// What a VM of `profile` on `graphics` on `host`, whose network is on where `network_on`, would
+/// get of the host's, or why wireless is not for it. The host is asked nothing in the second case.
+fn halves(
+    profile: Profile,
+    graphics: Graphics,
+    network_on: bool,
+    host: Host,
+) -> Result<Halves, Refusal> {
     let files = bluetooth_sharing::Files::host();
     let qemu = crate::install::qemu_binary(profile).ok();
     let asks = Asks {
@@ -253,12 +267,13 @@ fn halves(profile: Profile, network_on: bool, host: Host) -> Result<Halves, Refu
             })
         },
     };
-    halves_with(profile, network_on, host, &asks)
+    halves_with(profile, graphics, network_on, host, &asks)
 }
 
 /// [`halves`], the host answering through `asks`.
 fn halves_with(
     profile: Profile,
+    graphics: Graphics,
     network_on: bool,
     host: Host,
     asks: &Asks,
@@ -268,6 +283,9 @@ fn halves_with(
     }
     if profile != Profile::Q35X86_64 {
         return Err(Refusal::Arm64);
+    }
+    if graphics != Graphics::ReimsVgpu {
+        return Err(Refusal::VmwareSvga);
     }
     let wifi = || {
         if !network_on {
@@ -347,11 +365,17 @@ fn permission<'a>(out: &'a str, action: &str) -> Option<&'a str> {
     })
 }
 
-/// Refuses wireless for a VM of `profile` on `host`, whose network is on where `network_on`, where
-/// it can have neither half: at its create, or as it is turned on ([`check_vm`]). A Bluetooth
-/// adapter whose sharing service is not there yet is one the VM can have.
-pub fn check(profile: Profile, network_on: bool, host: Host) -> Result<(), Refusal> {
-    refused(halves(profile, network_on, host)?)
+/// Refuses wireless for a VM of `profile` on `graphics` on `host`, whose network is on where
+/// `network_on`, where it can have neither half: at its create, or as it is turned on
+/// ([`check_vm`]). A Bluetooth adapter whose sharing service is not there yet is one the VM can
+/// have.
+pub fn check(
+    profile: Profile,
+    graphics: Graphics,
+    network_on: bool,
+    host: Host,
+) -> Result<(), Refusal> {
+    refused(halves(profile, graphics, network_on, host)?)
 }
 
 /// [`check`] of `vm`, as wireless is turned on in its settings.
@@ -371,7 +395,8 @@ fn refused(halves: Halves) -> Result<(), Refusal> {
 
 /// What `vm` would get of `host`'s with wireless on.
 fn halves_of(vm: &Vm, host: Host) -> Result<Halves, Refusal> {
-    halves(vm.config.profile, vm.config.network.enabled, host)
+    let c = &vm.config;
+    halves(c.profile, c.graphics(), c.network.enabled, host)
 }
 
 /// [`halves_of`]; None with wireless off.
@@ -401,17 +426,17 @@ pub fn lacks_the_service(vm: &Vm, host: Host) -> bool {
 /// each second of the VM it shows, and it takes three runs of `nmcli`.
 pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
     const KEPT_FOR: Duration = Duration::from_secs(5);
-    type Kept = (Instant, String, bool, Vec<String>);
+    type Kept = (Instant, String, (bool, Graphics), Vec<String>);
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     if !vm.config.wireless {
         return Vec::new();
     }
-    let network = vm.config.network.enabled;
+    let settings = (vm.config.network.enabled, vm.config.graphics());
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((at, name, on, said)) = &*kept
+    if let Some((at, name, of_settings, said)) = &*kept
         && at.elapsed() < KEPT_FOR
         && name == vm.name()
-        && *on == network
+        && *of_settings == settings
     {
         return said.clone();
     }
@@ -425,7 +450,7 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
         Some(Err(refusal)) => vec![format!("No Wi-Fi or Bluetooth of this host's: {refusal}")],
         None => Vec::new(),
     };
-    *kept = Some((Instant::now(), vm.name().into(), network, said.clone()));
+    *kept = Some((Instant::now(), vm.name().into(), settings, said.clone()));
     said
 }
 
