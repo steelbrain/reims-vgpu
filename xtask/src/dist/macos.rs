@@ -12,6 +12,9 @@
 //! ([`localize`]). `dist` then checks the archive installed: any other global it defines fails the
 //! build. The dylib needs no localizing: rustc exports the C API's functions alone.
 //!
+//! Apple's Clang makes a global that C declares with no value, as some of jemalloc's are, a common
+//! symbol, which `ld -r` leaves global: so the C the library links is built with [`C_FLAGS`].
+//!
 //! The object `ld -r` writes holds no DWARF of its own, only a debug map that names the built
 //! archive's members (`<target>/<profile>/libreims_vgpu_c.a`): a debugger finds the library's
 //! lines in a host linked with it while that build is the target dir's latest.
@@ -37,8 +40,9 @@ pub const DEPLOYMENT_TARGET: &str = "11.0";
 pub const INSTALL_NAME: &str = "@rpath/libreims_vgpu.dylib";
 
 /// The `cargo build` arguments: `reims-vgpu-c`'s libraries (cdylib and staticlib) in the profile,
-/// on the platform, for [`DEPLOYMENT_TARGET`]: an `[env]` entry, which rustc, its wrapper and every
-/// build script see, and which a value set in the environment overrides.
+/// on the platform, for [`DEPLOYMENT_TARGET`], its C with [`C_FLAGS`]: each an `[env]` entry,
+/// which rustc, its wrapper and every build script see, and which a value set in the environment
+/// overrides.
 pub fn cargo_args(o: &Options) -> Vec<String> {
     let mut args = vec!["build".to_owned()];
     args.extend(c_api_args(o));
@@ -47,7 +51,7 @@ pub fn cargo_args(o: &Options) -> Vec<String> {
 }
 
 /// The `cargo build` arguments that build the helper ([`super::HELPER`]) in the profile, with
-/// the library's `[env]` entry ([`cargo_args`]), so the crates the two share are built once.
+/// the library's `[env]` entries ([`cargo_args`]), so the crates the two share are built once.
 pub fn helper_build_args(o: &Options) -> Vec<String> {
     let mut args = vec!["build".to_owned()];
     args.extend(helper_args(o));
@@ -55,11 +59,17 @@ pub fn helper_build_args(o: &Options) -> Vec<String> {
     args
 }
 
-/// The `--config` arguments of [`cargo_args`]: its `[env]` entry.
+/// The C flags of the crates that build C for the library (the `cc` crate's
+/// `CFLAGS_aarch64_apple_darwin`): no common symbol, which `ld -r` leaves global (module doc).
+const C_FLAGS: &str = "-fno-common";
+
+/// The `--config` arguments of [`cargo_args`]: its `[env]` entries.
 fn configs() -> Vec<String> {
     vec![
         "--config".to_owned(),
         format!("env.MACOSX_DEPLOYMENT_TARGET=\"{DEPLOYMENT_TARGET}\""),
+        "--config".to_owned(),
+        format!("env.CFLAGS_aarch64_apple_darwin=\"{C_FLAGS}\""),
     ]
 }
 
@@ -271,7 +281,8 @@ mod tests {
         assert_eq!(
             cargo_args(&o).join(" "),
             "build --profile release -p reims-vgpu-c --lib \
-             --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\""
+             --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" \
+             --config env.CFLAGS_aarch64_apple_darwin=\"-fno-common\""
         );
     }
 
@@ -397,11 +408,13 @@ mod tests {
         let calls = tools.log.lines();
         assert!(calls[0].ends_with(
             " build --profile release -p reims-vgpu-c --lib \
-             --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\""
+             --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" \
+             --config env.CFLAGS_aarch64_apple_darwin=\"-fno-common\""
         ));
         assert!(calls[7].ends_with(
             " build --profile release -p reims-vgpu-c -p reims-vgpu-vulkan \
-             --bin reims-vgpu-compile --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\""
+             --bin reims-vgpu-compile --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" \
+             --config env.CFLAGS_aarch64_apple_darwin=\"-fno-common\""
         ));
         assert_eq!(
             calls[1..7],
