@@ -269,7 +269,7 @@ pub(super) unsafe fn hold_session(hwnd: *mut c_void) {
         unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, session_proc as *const () as isize) };
     if before == 0 {
         log::warn!(
-            target: "reims_vgpu_window";
+            target: "reims_vgpu_window",
             "a window can't hold a restart of Windows, which then turns the VM off at once"
         );
         return;
