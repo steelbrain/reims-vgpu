@@ -428,7 +428,7 @@ bytes, which kache keys by content, so a test includes a fixture unless the fixt
 worktree, and then reads it at run time. These are built again in each worktree:
 - `xtask` and its tests: the binary finds the repository from where it was built
   (`env!("CARGO_MANIFEST_DIR")`), so a run of another tree's binary acts on the tree that built it;
-- on a Mac, the Vulkan crate's build script, whose import metallibs name its `OUT_DIR`: a
+- on a Mac, the Vulkan crate's build script, whose AIR files name their sources' paths: a
   workspace package's hermetic run (below) is keyed by its manifest directory.
 
 A build script runs hermetically (`KACHE_BUILD_SCRIPT_HERMETIC=1`): kache runs it with its `OUT_DIR`

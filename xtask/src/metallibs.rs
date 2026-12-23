@@ -6,9 +6,9 @@
 //! `crates/reims-vgpu-vulkan/metallibs` ([`COMMITTED`]), which a build elsewhere takes by default;
 //! a `<dir>` of its own is for `RVG_METALLIB_DIR`.
 //!
-//! The command runs that build script with `RVG_METALLIB_EXPORT` set to `<dir>`: it compiles as
-//! it does on every Mac build, then copies each portable metallib and the record of what it was
-//! built from into `<dir>`.
+//! The command runs that build script with `RVG_METALLIB_EXPORT` set to `<dir>`: it compiles what
+//! every Mac build does and the metallibs the guest's tests alone read, then copies each one and
+//! the record of what it was built from into `<dir>`.
 
 use crate::util::{Res, repo_root};
 
