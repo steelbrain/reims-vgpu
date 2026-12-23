@@ -1109,6 +1109,15 @@ fn udmabuf_message(e: &std::io::Error, group: Option<(u32, String)>, over_ssh: b
              MODE=\"0660\", add yourself to kvm (sudo usermod -aG kvm $USER), and restart"
         );
     }
+    format!(
+        "You can't open /dev/udmabuf ({e}): {WHY}. {}",
+        join_group(&name, over_ssh)
+    )
+}
+
+/// What lets an account open a device node that group `name` owns; `over_ssh`, whether reims-ctl
+/// runs over ssh.
+fn join_group(name: &str, over_ssh: bool) -> String {
     let ssh = if over_ssh {
         ". Over ssh, the access a desktop session gets to it doesn't apply, so you need the \
          group there"
@@ -1116,8 +1125,53 @@ fn udmabuf_message(e: &std::io::Error, group: Option<(u32, String)>, over_ssh: b
         ""
     };
     format!(
-        "You can't open /dev/udmabuf ({e}): {WHY}. Add yourself to the {name} group that owns it \
-         (sudo usermod -aG {name} $USER) and log in again{ssh}"
+        "Add yourself to the {name} group that owns it (sudo usermod -aG {name} $USER) and log \
+         in again{ssh}"
+    )
+}
+
+/// Why a GPU's driver finds no GPU for this account though it is there and has one: a render node
+/// of Linux's, which every open source driver draws through, that the account may not open, and
+/// what lets it. None where each opens, or fails otherwise.
+pub fn closed_render_node() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let closed = |node: &PathBuf| {
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node);
+        opened.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    let nodes = std::fs::read_dir("/dev/dri").ok()?.flatten();
+    let node = nodes
+        .filter(|n| n.file_name().to_string_lossy().starts_with("renderD"))
+        .map(|n| n.path())
+        .filter(closed)
+        .min()?;
+    let gid = std::fs::metadata(&node)
+        .ok()
+        .and_then(|m| crate::os::gid(&m))?;
+    let over_ssh = std::env::var_os("SSH_CONNECTION").is_some();
+    Some(render_node_message(&node, gid, &group_name(gid), over_ssh))
+}
+
+/// [`closed_render_node`]'s message for `node`, which the group `gid`, named `group`, owns, and
+/// whether reims-ctl runs over ssh.
+fn render_node_message(node: &Path, gid: u32, group: &str, over_ssh: bool) -> String {
+    let node = node.display();
+    if gid == 0 {
+        return format!(
+            "only root can open {node}, which your GPU's driver needs. Give it to the render group \
+             with a udev rule, a file in /etc/udev/rules.d holding SUBSYSTEM==\"drm\", \
+             KERNEL==\"renderD*\", GROUP=\"render\", MODE=\"0660\", add yourself to render (sudo \
+             usermod -aG render $USER), and restart"
+        );
+    }
+    format!(
+        "you can't open {node}, which your GPU's driver needs. {}",
+        join_group(group, over_ssh)
     )
 }
 
@@ -3986,12 +4040,8 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
         ));
     }
     if log.contains(NO_GPU_OPENED) || log.contains(NO_DRIVER) {
-        said.push_str(&format!(
-            "\n{} can't run on this computer as it is: no GPU here has all that VMs need of its \
-             Vulkan driver. Install your GPU's own driver, or a newer one, or restart if you have \
-             just updated it; reims-ctl doctor says whether it will do",
-            vm.name()
-        ));
+        said.push('\n');
+        said.push_str(&no_gpu_opened(vm.name(), closed_render_node()));
     }
     if library_gone(log) && !crate::suspend::saved(vm) {
         said.push_str(
@@ -4006,6 +4056,20 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
 /// killed with its counts not written ([`crate::snapshot::counts_lazily`]; block/qcow2.c), before
 /// the system's reason.
 const REPAIR_FAILED: &str = "Could not repair dirty image";
+
+/// What a start of the VM `name` says where the library opened no GPU: `closed`
+/// ([`closed_render_node`]) where that is why, else what may help.
+fn no_gpu_opened(name: &str, closed: Option<String>) -> String {
+    let why = closed.unwrap_or_else(|| {
+        "no GPU here has all that VMs need of its Vulkan driver. Install your GPU's own driver, or \
+         a newer one, or restart if you have just updated it"
+            .into()
+    });
+    format!(
+        "{name} can't run on this computer as it is: {why}. reims-ctl doctor says whether that \
+         was enough"
+    )
+}
 
 /// Whether `log`, the tail of QEMU's log, says that a library QEMU loads isn't there: the last
 /// words of Linux's dynamic loader and of macOS's.
@@ -5946,6 +6010,34 @@ mod tests {
         let m = udmabuf_message(&no_module, Some((992, "kvm".into())), false);
         assert!(
             m.contains("doesn't open") && m.contains("modprobe udmabuf"),
+            "{m}"
+        );
+    }
+
+    /// An account that may not open its GPU's render node is told the group to join, and by a start
+    /// that found no GPU in place of a driver to install; where root alone may open it, how to give
+    /// it to a group.
+    #[test]
+    fn a_closed_render_node_is_told_with_the_group_that_opens_it() {
+        let node = Path::new("/dev/dri/renderD128");
+        let m = render_node_message(node, 992, "render", false);
+        assert_eq!(
+            m,
+            "you can't open /dev/dri/renderD128, which your GPU's driver needs. Add yourself to \
+             the render group that owns it (sudo usermod -aG render $USER) and log in again"
+        );
+        let said = no_gpu_opened("mac", Some(m));
+        assert!(
+            said.starts_with(
+                "mac can't run on this computer as it is: you can't open /dev/dri/renderD128, "
+            ) && !said.contains("Install"),
+            "{said}"
+        );
+        assert!(no_gpu_opened("mac", None).contains(". Install your GPU's own driver"));
+        assert!(render_node_message(node, 992, "render", true).contains("Over ssh"));
+        let m = render_node_message(node, 0, "root", false);
+        assert!(
+            m.starts_with("only root can open") && m.contains("GROUP=\"render\""),
             "{m}"
         );
     }

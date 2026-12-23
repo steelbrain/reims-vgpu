@@ -3156,7 +3156,12 @@ fn doctor_on(
             line(ok, "/dev/kvm", detail);
             let (ok, detail) = udmabuf_check();
             line(ok, "/dev/udmabuf", detail);
-            let (ok, detail) = vulkan_line(&gpus(), checked(), NO_LINUX_GPU);
+            let (ok, detail) = vulkan_line(
+                &gpus(),
+                checked(),
+                NO_LINUX_GPU,
+                runtime::closed_render_node,
+            );
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3192,7 +3197,12 @@ fn doctor_on(
                 let note = runtime::min_ttl_note(ms);
                 line(true, MIN_TTL_LINE, note.unwrap_or(ms.to_string()));
             }
-            let (ok, detail) = vulkan_line(&gpus(), checked(), NO_LINUX_GPU);
+            let (ok, detail) = vulkan_line(
+                &gpus(),
+                checked(),
+                NO_LINUX_GPU,
+                runtime::closed_render_node,
+            );
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3254,19 +3264,23 @@ fn doctor_on(
 /// doctor's vulkan line on Linux and Windows: `gpus`, and a failure where there are none, which
 /// `none` says what to do about; where every one is a CPU implementation; and where `checked`, the
 /// library's own check of them ([`gpu::checked`]), if there is one, finds no GPU a VM can run on.
+/// `closed` says so of a GPU this account may not open ([`runtime::closed_render_node`]), whose
+/// driver then names none.
 fn vulkan_line(
     gpus: &[gpu::GpuInfo],
     checked: Option<Vec<gpu::Checked>>,
     none: &str,
+    closed: fn() -> Option<String>,
 ) -> (bool, String) {
+    let none = || closed().unwrap_or_else(|| none.to_string());
     if gpus.is_empty() {
-        return (false, format!("no GPU found: {none}"));
+        return (false, format!("no GPU found: {}", none()));
     }
     let labels: Vec<String> = gpus.iter().map(|g| g.label()).collect();
     let labels = labels.join("; ");
-    let why = checked.and_then(|devices| gpu::no_usable_gpu(&devices).map(|(why, _)| why));
+    let why = checked.and_then(|devices| gpu::no_usable_gpu(&devices, closed).map(|(why, _)| why));
     if gpus.iter().all(|g| g.kind == "cpu") {
-        let why = why.unwrap_or_else(|| format!("no GPU was found: {none}"));
+        let why = why.unwrap_or_else(|| format!("no GPU was found: {}", none()));
         return (
             false,
             format!("{labels}: VMs are drawn on the CPU, which is very slow, as {why}"),
@@ -3425,6 +3439,7 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
         qemu.and_then(|qemu| gpu::checked(&qemu)),
         "install your GPU's own driver, whose Vulkan the VMs use, or restart if you have just \
          updated it",
+        || None,
     );
     line(ok, "vulkan", detail);
     let sound = crate::os::sound_devices();
@@ -4933,7 +4948,8 @@ mod tests {
             cpu,
             lacks: lacks.iter().map(|l| l.to_string()).collect(),
         };
-        let line = |gpus: &[gpu::GpuInfo], checked| vulkan_line(gpus, checked, "install it");
+        let line =
+            |gpus: &[gpu::GpuInfo], checked| vulkan_line(gpus, checked, "install it", || None);
         let cpu = listed("llvmpipe", "cpu");
         let (ok, said) = line(std::slice::from_ref(&cpu), None);
         assert!(!ok);
@@ -4956,6 +4972,16 @@ mod tests {
         );
         assert!(line(&both, Some(vec![checked("Old card", false, &[]), slow])).0);
         assert!(line(&both, None).0);
+        // A GPU this account may not open, whose driver needs no install.
+        let closed = || Some("you can't open it".to_string());
+        for (gpus, checked) in [
+            (&both[1..], None),
+            (&both[..0], None),
+            (&both[1..], Some(vec![])),
+        ] {
+            let (ok, said) = vulkan_line(gpus, checked, "install it", closed);
+            assert!(!ok && said.ends_with(" you can't open it"), "{said}");
+        }
     }
 
     /// Ctrl-C is a create's to take only while it makes the VM: the start after it, which can wait

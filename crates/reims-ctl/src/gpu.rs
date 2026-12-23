@@ -425,8 +425,12 @@ fn checked_in(said: &str) -> Option<Vec<Checked>> {
 }
 
 /// Why no VM can run on a GPU of the host's as it is, where `devices` ([`checked`]) hold none that
-/// can, with the CPU implementation a VM runs on instead, if there is one.
-pub fn no_usable_gpu(devices: &[Checked]) -> Option<(String, Option<&str>)> {
+/// can, with the CPU implementation a VM runs on instead, if there is one. `closed` says so of a
+/// GPU this account may not open ([`crate::runtime::closed_render_node`]), which `devices` lack.
+pub fn no_usable_gpu(
+    devices: &[Checked],
+    closed: fn() -> Option<String>,
+) -> Option<(String, Option<&str>)> {
     let usable = |cpu| devices.iter().find(|d| d.cpu == cpu && d.lacks.is_empty());
     if usable(false).is_some() {
         return None;
@@ -443,9 +447,11 @@ pub fn no_usable_gpu(devices: &[Checked]) -> Option<(String, Option<&str>)> {
         })
         .collect();
     let why = if lacking.is_empty() {
-        "no GPU with a Vulkan driver was found. Install your GPU's own driver, or restart if you \
-         have just updated it"
-            .to_string()
+        closed().unwrap_or_else(|| {
+            "no GPU with a Vulkan driver was found. Install your GPU's own driver, or restart if \
+             you have just updated it"
+                .to_string()
+        })
     } else {
         format!("{}. A newer driver may have it", lacking.join("; "))
     };
@@ -456,9 +462,13 @@ pub fn no_usable_gpu(devices: &[Checked]) -> Option<(String, Option<&str>)> {
 const MOST_NAMED: usize = 3;
 
 /// What a create says of `name` before its download, which can be 25 GB, where no GPU of `devices`
-/// ([`checked`]) can run it.
-pub fn no_gpu_note(name: &str, devices: &[Checked]) -> Option<String> {
-    Some(match no_usable_gpu(devices)? {
+/// ([`checked`]) can run it; `closed` as in [`no_usable_gpu`].
+pub fn no_gpu_note(
+    name: &str,
+    devices: &[Checked],
+    closed: fn() -> Option<String>,
+) -> Option<String> {
+    Some(match no_usable_gpu(devices, closed)? {
         (why, None) => format!("{name} won't start on this computer as it is: {why}"),
         (mut why, Some(cpu)) => {
             if let Some(first) = why.get_mut(..1) {
@@ -768,7 +778,7 @@ mod tests {
     /// cut short, one with a line of another form, and an older build's answer give no devices.
     #[test]
     fn a_host_whose_gpus_cannot_run_a_vm_is_told_why() {
-        let note = |said: &str| no_gpu_note("mac", &checked_in(said).unwrap());
+        let note = |said: &str| no_gpu_note("mac", &checked_in(said).unwrap(), || None);
         let old = "gpu\tOld card\tVulkan 1.3; it has 1.1.7\n";
         assert_eq!(
             note(&format!("{old}listed\n")).unwrap(),
@@ -799,6 +809,20 @@ mod tests {
         assert_eq!(
             note(&format!("{old}cpu\tllvmpipe\ngpu\tNew\nlisted\n")),
             None
+        );
+        // One this account may not open is not in the list, and its driver is there.
+        let closed = |said: &str| {
+            let closed = || Some("you can't open it. Add yourself to its group".to_string());
+            no_gpu_note("mac", &checked_in(said).unwrap(), closed).unwrap()
+        };
+        assert_eq!(
+            closed("listed\n"),
+            "mac won't start on this computer as it is: you can't open it. Add yourself \
+             to its group"
+        );
+        assert!(
+            closed("cpu\tllvmpipe\nlisted\n")
+                .ends_with("(llvmpipe). You can't open it. Add yourself to its group")
         );
         for not_whole in ["", old, "gpu\nlisted\n", "gpu\tCard listed\n"] {
             assert_eq!(checked_in(not_whole), None, "{not_whole:?}");

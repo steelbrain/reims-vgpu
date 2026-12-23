@@ -429,7 +429,7 @@ fn create_until(
     // So is a host with no GPU a VM can run on.
     if graphics == Graphics::ReimsVgpu
         && let Some(devices) = gpu::checked(&install::qemu_binary_or_default(profile))
-        && let Some(n) = gpu::no_gpu_note(&spec.name, &devices)
+        && let Some(n) = gpu::no_gpu_note(&spec.name, &devices, crate::runtime::closed_render_node)
     {
         progress(&n);
     }
