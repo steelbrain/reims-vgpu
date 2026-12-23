@@ -75,8 +75,14 @@ struct Release {
 };
 
 constexpr Release kReleases[] = {
+	{"14.0", 0x1880, 0x1628, {292, 289, 331, 332}},
+	{"14.3", 0x1888, 0x1628, {292, 289, 331, 332}},
 	{"14.6.1", 0x18a0, 0x1640, {292, 289, 331, 332}},
+	{"15.0", 0x1958, 0x16f0, {292, 289, 332, 333}},
+	{"15.2", 0x1980, 0x1718, {292, 289, 332, 333}},
 	{"15.6.1", 0x19c0, 0x1758, {292, 289, 334, 335}},
+	{"26.0", 0x1a78, 0x1810, {292, 289, 334, 335}},
+	{"26.1", 0x1aa8, 0x1840, {292, 289, 334, 335}},
 	{"26.6.2", 0x1af8, 0x1890, {293, 290, 335, 336}},
 	{"27.0.1", 0x1dd8, 0x1b80, {294, 291, 343, 344}},
 	{"27.2.1", 0x1de0, 0x1b80, {294, 291, 343, 344}},
@@ -100,7 +106,7 @@ constexpr OptionalMethod kOptional[] = {
 	  "*scalars,\n"
 	  "\t                        uint32_t count, const uint8_t *data, size_t size) override;",
 	  "__ZN25IOMobileFramebufferLegacy9set_blockEP4taskjjPKyjPKhm"},
-	 {327, 330, 331, 332, 332, 332}},
+	 {327, 327, 327, 328, 328, 330, 330, 330, 331, 332, 332, 332}},
 };
 
 // The SDK stand-in's virtual slots past its own: GRAFT_IOMFB_VTABLE_RESERVE.

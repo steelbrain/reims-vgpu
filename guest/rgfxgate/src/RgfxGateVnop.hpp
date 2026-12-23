@@ -17,7 +17,7 @@
 // index themselves, so the index is never a carried constant. The op vector's
 // byte offset in `struct vnode` is the one private layout fact (kRgfxVOpOffset,
 // 0xd0, measured on the config-2 Boot KCs from 13.6 to 27.0.1 and on 27.2.1's
-// and 27.3's).
+// and 27.3's, and on those of 14.0, 14.3, 15.0, 15.2, 26.0 and 26.1).
 // The install does not gate on a release allow-list for it -- Apple's version
 // numbering makes one brittle, and a release outside the list would refuse an
 // offset that is in fact correct (27.0.1's VMAPPLE kernel reports version_major

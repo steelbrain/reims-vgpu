@@ -171,7 +171,9 @@ struct RgfxICCRelease {
 // numbers here unmeasured: inferred from its IOMobileFramebufferUserClient, whose set_block lets
 // WindowServer set only the blocks of a list that holds 27.0.1's numbers, 0x33 for the matrix,
 // 0x34 for the curve and 0x6c, where 14.6.1 to 26.6.2 send 0x32, 0x33 and 0x6b (read from 26C62's
-// IOMobileGraphicsFamily); its bursts are not yet captured.
+// IOMobileGraphicsFamily); its bursts are not yet captured. The earlier releases of 14, 15 and 26
+// take their major's numbers unmeasured too: the user client's list holds 0x32, 0x33 and 0x6b on
+// 14.0, 14.3, 15.0, 15.2, 26.0 and 26.1 as well (read).
 inline bool rgfxICCReleaseOf(int kernelMajor, RgfxICCRelease *release)
 {
 	constexpr uint32_t toneMap = (1u << 3) | (1u << 6) | (1u << 7);

@@ -156,9 +156,10 @@ int main()
 	check(rgfxLegacySwapLayoutOf(0x1dd0) == nullptr && rgfxLegacySwapLayoutOf(0) == nullptr,
 	      "a size no release has tells none", "-");
 	// Where each release's get_display_size reads the width and the height, as its paravirtual
-	// display's set_digital_out_mode writes them (on 14.6.1, 15.6.1, 26.6.2, 27.0.1, 27.2.1 and
-	// 27.3).
-	const uint32_t sizes[] = {0x16b0, 0x17c8, 0x1900, 0x1bf0, 0x1bf0, 0x21b0};
+	// display's set_digital_out_mode writes them (on 14.0, 14.3, 14.6.1, 15.0, 15.2, 15.6.1, 26.0,
+	// 26.1, 26.6.2, 27.0.1, 27.2.1 and 27.3).
+	const uint32_t sizes[] = {0x1698, 0x1698, 0x16b0, 0x1760, 0x1788, 0x17c8,
+	                          0x1880, 0x18b0, 0x1900, 0x1bf0, 0x1bf0, 0x21b0};
 	static_assert(sizeof(sizes) / sizeof(sizes[0]) ==
 	                  sizeof(kRgfxLegacySwapLayouts) / sizeof(kRgfxLegacySwapLayouts[0]),
 	              "a size for each release");
@@ -166,8 +167,9 @@ int main()
 		check(kRgfxLegacySwapLayouts[i].displaySize == sizes[i],
 		      "the display's size is where the release keeps it", kRgfxLegacySwapLayouts[i].release);
 	// Where each release's paravirtual display's program_hardware_gated reads the place it hands
-	// program_hardware_cursor_gated (on 14.6.1, 15.6.1, 26.6.2, 27.0.1, 27.2.1 and 27.3).
-	const uint32_t cursors[] = {0x61, 0x61, 0x61, 0x61, 0x61, 0x61};
+	// program_hardware_cursor_gated (on the same releases).
+	const uint32_t cursors[] = {0x61, 0x61, 0x61, 0x61, 0x61, 0x61,
+	                            0x61, 0x61, 0x61, 0x61, 0x61, 0x61};
 	static_assert(sizeof(cursors) / sizeof(cursors[0]) ==
 	                  sizeof(kRgfxLegacySwapLayouts) / sizeof(kRgfxLegacySwapLayouts[0]),
 	              "a cursor's place for each release");
