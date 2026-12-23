@@ -1703,10 +1703,7 @@ pub fn stops(spec: &Spec, profile: Profile) -> bool {
 /// takes minutes over what they write meanwhile, so the copy would be of no one moment. Refused
 /// too where a restore of a snapshot of the VM was cut off, which may have left the disk half
 /// restored. A suspended VM's disk is whole, as after a power cut: `progress` is told so.
-fn hold_source(
-    spec: &Spec,
-    progress: &mut dyn FnMut(&str),
-) -> Result<Option<crate::hold::Hold>> {
+fn hold_source(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Result<Option<crate::hold::Hold>> {
     let Some(DiskSource::Existing {
         path,
         mode: ImportMode::Copy,
