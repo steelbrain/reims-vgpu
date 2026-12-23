@@ -393,7 +393,8 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
 - the background, which shows while no window is open: reims-vgpu's mark on black;
 - the bar (waybar, with reimsos-settings' `waybar.json` and `waybar.css`), which names the keys to
   open a terminal, open an app, close a window, and log out or shut down, and shows the network,
-  the sound, a laptop's battery and the time. A click on the network opens nmtui, and on the
+  the sound, a laptop's battery and the time. A click on the network opens the list of
+  networks (nmtui), and on the
   sound pavucontrol. The keys are Arch Linux's. While a VM's window has the
   keyboard they go to macOS, until Ctrl+Alt+Super, which the window's title and tab name;
 - Windows+D, which lists the installed apps (wofi), reims-ctl among them, where Arch Linux's

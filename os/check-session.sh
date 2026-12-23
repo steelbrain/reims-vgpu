@@ -167,7 +167,8 @@ check "Windows+Enter opens a terminal" soon in_front foot
 keys -M logo -k d -m logo
 check "Windows+D opens the list of apps" soon pgrep -u check -x wofi
 picture 5-apps
-keys reims-ctl -k Return
+# wofi narrows its list a moment after the last letter.
+keys reims-ctl -s 1000 -k Return
 check "which has reims-ctl" soon ctls 1
 picture 5-apps-reims-ctl
 keys q

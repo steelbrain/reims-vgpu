@@ -17,7 +17,7 @@
         "max-length": 24,
         "tooltip-format": "{ifname} {ipaddr}",
         "tooltip-format-disconnected": "Click to choose a network",
-        "on-click": "foot --title Network nmtui"
+        "on-click": "foot --title Network nmtui connect"
     },
     "pulseaudio": {
         "format": "Sound {volume}%",
