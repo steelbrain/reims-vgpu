@@ -1031,6 +1031,18 @@ mod tests {
         );
     }
 
+    /// Of the set embedded, where the checkout has one, a VM with wireless off is to have what every
+    /// VM had before reims-ctl had wireless, in that order.
+    #[test]
+    fn a_vm_without_wireless_has_the_kexts_it_had() {
+        let Some(set) = super::SET else { return };
+        let of_every_vm = set.iter().filter(|k| k.is_for(false));
+        assert_eq!(
+            of_every_vm.map(|k| k.bundle).collect::<Vec<_>>(),
+            ["Graft.kext", "ReimsGraphics.kext", "RgfxGate.kext"]
+        );
+    }
+
     /// The set embedded, where the checkout has one, is whole: each kext's executable is one of
     /// its files, and its bounds are X.Y.Z. Each driver of the Wi-Fi card it has is one of
     /// [`WIFI_KEXTS`], which a VM without the card would be given otherwise.

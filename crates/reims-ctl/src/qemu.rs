@@ -1771,10 +1771,23 @@ pub(crate) mod tests {
     }
 
     /// A q35 VM's whole command line on Linux, in order: what another host's profile leaves as
-    /// it is.
+    /// it is. The VM has wireless off, as each has unless told, so it is the one VMs had before
+    /// reims-ctl had wireless, byte for byte, with what a start asks of the host for it.
     #[test]
     fn q35_on_linux_is_this_command_line() {
-        let inv = invocation(&q35_vm(), &ctx(linux())).unwrap();
+        let vm = q35_vm();
+        assert!(!vm.config.wireless);
+        let wireless = crate::wireless::given(&vm, linux());
+        let ctx = Ctx {
+            bluetooth_address: crate::wireless::address_file(
+                &vm,
+                wireless.bluetooth,
+                Path::new("/q/bin/qemu"),
+            ),
+            wireless,
+            ..ctx(linux())
+        };
+        let inv = invocation(&vm, &ctx).unwrap();
         let osk = format!("isa-applesmc,osk={OSK}");
         let qmp = qmp_arg();
         let want = [
