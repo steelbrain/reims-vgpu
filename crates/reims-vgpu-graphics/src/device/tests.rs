@@ -3395,20 +3395,18 @@ fn a_process_s_messages_go_on_while_another_s_create_is_carried_out() {
 
 /// The ring-0 messages a [`QueueTestHost`] holds while its gate is shut: a buffer create, and the
 /// object messages past `BUFFER_OVER_PAGES`, a type the host does not know among them.
-const HELD: [u32; 6] = [
+const HELD: [u32; 5] = [
     RGFX_CMD_BUFFER_CREATE,
     RGFX_CMD_ICB_CREATE,
     RGFX_CMD_ICB_WRITE,
-    RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
     RGFX_CMD_ICB_SLOTS,
     RGFX_CMD_BUFFER_OVER_PAGES + 1,
 ];
 
 /// A command buffer waits for no object message of another process's past `BUFFER_OVER_PAGES`
-/// either: an indirect command buffer's create, write or slots, a Managed buffer placed in a heap,
-/// or a type the host does not know, each its object's context's, as the kext takes it from a
-/// process only with an object id of the process's. The buffer is decoded while the control thread
-/// is still in one published before it.
+/// either: an indirect command buffer's create, write or slots, or a type the host does not know,
+/// each its object's context's, as the kext takes it from a process only with an object id of the
+/// process's. The buffer is decoded while the control thread is still in one published before it.
 #[test]
 fn a_command_buffer_waits_for_no_other_process_s_later_object_messages() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;

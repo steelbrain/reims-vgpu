@@ -52,7 +52,7 @@ pub(crate) enum Kind {
     /// memory: rt's Private memory is the counts line's `rt-private-pool-bytes-most-at-take` and
     /// the Private peak of the gauges' log (`reims_vgpu::rt_gauges`).
     Private,
-    /// A `Managed` buffer (`MANAGED_BUFFER_CREATE`, `BUFFER_MANAGED_AT_OFFSET`, a `Managed`
+    /// A `Managed` buffer (`MANAGED_BUFFER_CREATE`, a `Managed`
     /// `BUFFER_OVER_HOST_MEMORY`) on a GPU of its own memory, whose GPU copy is at the pin.
     Managed,
     /// A `Managed` buffer on a GPU that shares the CPU's memory, which keeps one copy: its

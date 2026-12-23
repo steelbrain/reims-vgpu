@@ -52,14 +52,13 @@ use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
     RGFX_ARGUMENT_SOURCE_DESCRIPTORS, RGFX_ARGUMENT_SOURCE_FUNCTION, RGFX_CMD_ARGUMENT_LAYOUT,
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
-    RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-    RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
-    RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DEPTH_STENCIL_CREATE,
-    RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
-    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE, RGFX_CMD_FUNCTION_TABLE_SET,
-    RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES,
-    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE,
-    RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
+    RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
+    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+    RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE,
+    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
+    RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
+    RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
     RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
     RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
@@ -79,19 +78,19 @@ use reims_vgpu_graphics::wire::{
     RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
     RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE, RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor,
     RgfxArgumentLayoutQuery, RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferDidModifyRange,
-    RgfxBufferEscaped, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxBufferOverPages,
-    RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
-    RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxDynamicLibraryCreate,
-    RgfxFunctionHandleCreate, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate,
-    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate,
-    RgfxLibraryFromRegion, RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
-    RgfxManagedBufferCreate, RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
-    RgfxObjectCreate, RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate,
-    RgfxRateMapLayer, RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate,
-    RgfxSharedEventCreate, RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue,
-    RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate,
-    RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
-    RgfxTextureReplaceRegion, RgfxTextureView, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
+    RgfxBufferEscaped, RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages,
+    RgfxCbScheduled, RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
+    RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
+    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
+    RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
+    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
+    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
+    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
+    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate,
+    RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue, RgfxStencilDescriptor,
+    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
+    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
+    RgfxVideoCodecCaps, RgfxVideoSessionCreate,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -941,7 +940,6 @@ const SEEDED: [u32; 36] = [
     RGFX_CMD_HEAP_OVER_PAGES,
     RGFX_CMD_PAGES_BUFFER_ADDRESS,
     RGFX_CMD_MANAGED_TEXTURE_CREATE,
-    RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
     RGFX_CMD_MANAGED_BUFFER_CREATE,
     RGFX_CMD_TEXTURE_FROM_IOSURFACE,
     RGFX_CMD_HEAP_OVER_POOL,
@@ -1186,22 +1184,6 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
                 options: MANAGED,
                 ..desc(32, 32, 1) // ShaderRead
             },
-        }
-        .as_bytes()
-        .to_vec(),
-        RGFX_CMD_BUFFER_MANAGED_AT_OFFSET => RgfxBufferManagedAtOffset {
-            header: header(r#type, 0),
-            obj_id,
-            gpu_address: 0,
-            heap_obj_id: if rng.one_in(2) {
-                MEMORY_HEAP
-            } else {
-                PAGES_HEAP
-            },
-            offset: 0x1000 * rng.below(HEAP_PAGE / 0x1000),
-            length: 0x1000,
-            options: MANAGED,
-            reserved_3c: 0,
         }
         .as_bytes()
         .to_vec(),

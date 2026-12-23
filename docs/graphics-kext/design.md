@@ -2174,8 +2174,7 @@ only where no negotiation can carry it.
 - Bit 12, `INDIRECT_COMMAND_BUFFERS`, and bit 17, `ICB_SLOTS`.
 - Bit 13, `UNSHARED_QUEUES`: "WindowServer's queues are flagged", below. Its
   queue flag is `1 << 3`; `1 << 2` is reserved.
-- Bit 14, `MANAGED_AT_OFFSET`: the kexts do not take it, as their bundle's
-  Managed buffers lie over Shared copies (bit 22).
+- Bit 14 is reserved: a version 3 host once offered it.
 - Bit 15, `HEAP_OVER_PAGES`: the heap is made over the host's mapping of the
   guest's RAM rather than the block's view, so the buffers placed in it cost
   what those of a heap over host memory do.
@@ -5650,7 +5649,7 @@ that waits for its answer would close it, at the cost the known creates remove.
 
 | group | messages | `Platform` call |
 |---|---|---|
-| memory | `HEAP_OVER_HOST_MEMORY`, `HEAP_CREATE`, `BUFFER_CREATE`, `BUFFER_OVER_HOST_MEMORY`, `BUFFER_AT_OFFSET`, `BUFFER_MANAGED_AT_OFFSET`, `HEAP_OVER_PAGES`, `TEXTURE_CREATE`, `TEXTURE_FROM_BUFFER`, `TEXTURE_FROM_IOSURFACE`, `MANAGED_TEXTURE_CREATE`, `MANAGED_BUFFER_CREATE`, `*_DESTROY` | `new_heap_over_host_memory`, `new_heap`, `new_buffer`, `Heap::new_buffer_at_offset`, `new_texture`, `Buffer::new_texture`, `Buffer::new_tiled_texture`, drop |
+| memory | `HEAP_OVER_HOST_MEMORY`, `HEAP_CREATE`, `BUFFER_CREATE`, `BUFFER_OVER_HOST_MEMORY`, `BUFFER_AT_OFFSET`, `HEAP_OVER_PAGES`, `TEXTURE_CREATE`, `TEXTURE_FROM_BUFFER`, `TEXTURE_FROM_IOSURFACE`, `MANAGED_TEXTURE_CREATE`, `MANAGED_BUFFER_CREATE`, `*_DESTROY` | `new_heap_over_host_memory`, `new_heap`, `new_buffer`, `Heap::new_buffer_at_offset`, `new_texture`, `Buffer::new_texture`, `Buffer::new_tiled_texture`, drop |
 | Managed ranges | `BUFFER_DID_MODIFY_RANGE`, `TEXTURE_REPLACE_REGION` | `Buffer::did_modify_range`, `Texture::replace_region` |
 | a texture's bytes changed | `TEXTURE_DID_MODIFY_DATA` (not answered; carried out as a range message) | `Texture::did_modify_data` |
 | heap sizes | `HEAP_TEXTURE_SIZE_AND_ALIGN` (answered `SIZE_AND_ALIGN` on the control completion ring; makes nothing) | `heap_texture_size_and_align` |

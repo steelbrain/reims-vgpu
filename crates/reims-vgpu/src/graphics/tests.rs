@@ -12853,11 +12853,6 @@ fn a_gpu_of_its_own_memory_has_the_guest_align_its_surfaces_rows_too() {
     let asking = RGFX_FEATURE_SURFACE_CACHE_REFUSED | RGFX_FEATURE_SURFACE_DEFERRED_ASK;
     assert_eq!(low & (pages | asking), if sixteen { 0 } else { pages });
     assert_eq!(
-        low & RGFX_FEATURE_MANAGED_AT_OFFSET,
-        RGFX_FEATURE_MANAGED_AT_OFFSET,
-        "two copies of a Managed resource on a GPU of its own memory"
-    );
-    assert_eq!(
         high & RGFX_FEATURE_SURFACE_DEFERRED_CARRY != 0,
         !sixteen,
         "a deferral's carried pages"
@@ -19150,8 +19145,8 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
     assert_eq!(loaded(&loader, &all), Ok(()));
     assert_eq!(taken(&loader), all_taken);
 
-    // `MANAGED_TWO_COPIES` was `FEATURES_EXT`'s bit 9.
-    for (lo_hi, ext) in [(RGFX_FEATURE_MULTI_DISPLAY, 0), (0, 1 << 9)] {
+    // `MANAGED_TWO_COPIES` was `FEATURES_EXT`'s bit 9, and `MANAGED_AT_OFFSET` bit 14.
+    for (lo_hi, ext) in [(RGFX_FEATURE_MULTI_DISPLAY, 0), (0, 1 << 9), (1 << 14, 0)] {
         let mut snap = header_of(&all);
         let mut dev_slice: &[u8] = &snap.device_snapshot;
         let mut dev_snap =

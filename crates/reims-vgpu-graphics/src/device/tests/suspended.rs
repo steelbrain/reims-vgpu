@@ -207,7 +207,6 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
             "BUFFER_AT_OFFSET",
             "BUFFER_OVER_SURFACE_PAGES",
             "BUFFER_OVER_PAGES",
-            "BUFFER_MANAGED_AT_OFFSET",
             "MANAGED_BUFFER_CREATE",
             "TEXTURE_CREATE",
             "TEXTURE_FROM_BUFFER",

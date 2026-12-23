@@ -309,12 +309,6 @@ CHECK(offsetof(RgfxLinkedFunction, library_obj_id) == 0);
 CHECK(offsetof(RgfxPipelineLibrary, name_offset) == 8);
 CHECK(offsetof(RgfxPipelineLibrary, name_len) == 12);
 CHECK(offsetof(RgfxComputePipelineCreate, library_count) == 92);
-CHECK(RGFX_FEATURE_MANAGED_AT_OFFSET == (1 << 14));
-CHECK(offsetof(RgfxBufferManagedAtOffset, gpu_address) == 24);
-CHECK(offsetof(RgfxBufferManagedAtOffset, heap_obj_id) == 32);
-CHECK(offsetof(RgfxBufferManagedAtOffset, offset) == 40);
-CHECK(offsetof(RgfxBufferManagedAtOffset, length) == 48);
-CHECK(offsetof(RgfxBufferManagedAtOffset, options) == 56);
 CHECK(RGFX_FEATURE_HEAP_OVER_PAGES == (1 << 15));
 CHECK(offsetof(RgfxHeapOverPages, gpu_address) == 24);
 CHECK(offsetof(RgfxHeapOverPages, block_offset) == 32);
@@ -349,7 +343,8 @@ int main(void) { return 0; }
 /// The number of each message (`RGFX_CMD_*` and `RGFX_EVT_*`, one numbering), of each op of a
 /// command buffer (`RGFX_OP_*`) and of each of an indirect command buffer's (`RGFX_ICB_OP_*`), in
 /// order: what a guest built earlier sends and reads them by, so none ever moves, and a number
-/// that goes out of use is not given again. A new one adds its row.
+/// that goes out of use is not given again. A new one adds its row, and one that goes moves its row
+/// to [`RETIRED`].
 const NUMBERS: &str = "\
 RGFX_CMD_GET_DISPLAYS 0x1
 RGFX_CMD_SET_SCANOUT 0x2
@@ -409,7 +404,6 @@ RGFX_CMD_BUFFER_OVER_PAGES 0x21e
 RGFX_CMD_ICB_CREATE 0x228
 RGFX_CMD_ICB_WRITE 0x229
 RGFX_CMD_HEAP_OVER_PAGES 0x22a
-RGFX_CMD_BUFFER_MANAGED_AT_OFFSET 0x22b
 RGFX_CMD_ICB_SLOTS 0x22c
 RGFX_CMD_MANAGED_BUFFER_CREATE 0x22d
 RGFX_CMD_MESH_RENDER_PIPELINE_CREATE 0x22e
@@ -670,6 +664,12 @@ RGFX_ICB_OP_COMPUTE_RESET 0x2b
 RGFX_ICB_OP_COMPUTE_RESET_RANGE 0x2c
 ";
 
+/// The messages gone from the header, at the numbers no other message is given: a guest built with
+/// one still sends it, or waits for it, by its number.
+const RETIRED: &str = "\
+RGFX_CMD_BUFFER_MANAGED_AT_OFFSET 0x22b
+";
+
 /// Compiles [`CHECKS`] against the committed header with `cc`, in `language`, with `std`.
 fn compile(language: &str, std: &str) {
     let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
@@ -712,7 +712,8 @@ fn the_wire_header_compiles_as_cxx17() {
 }
 
 /// The header defines each message and op at the number [`NUMBERS`] gives it and none other, no
-/// two of one numbering alike, and each op in the group its name says
+/// two of one numbering alike, those [`RETIRED`] lists included, and each op in the group its name
+/// says
 #[test]
 fn every_message_and_op_keeps_its_number() {
     let header = std::fs::read_to_string(
@@ -736,12 +737,16 @@ fn every_message_and_op_keeps_its_number() {
         .filter(|(name, _)| numbering(name).is_some())
         .map(|(name, number)| (name, number.parse().unwrap()))
         .collect();
-    let pinned: BTreeMap<&str, u16> = NUMBERS
-        .lines()
-        .map(|l| l.split_once(" 0x").unwrap())
-        .map(|(name, number)| (name, u16::from_str_radix(number, 16).unwrap()))
-        .collect();
-    assert_eq!(NUMBERS.lines().count(), pinned.len(), "a name has two rows");
+    let rows = |table: &'static str| {
+        let rows: BTreeMap<&str, u16> = table
+            .lines()
+            .map(|l| l.split_once(" 0x").unwrap())
+            .map(|(name, number)| (name, u16::from_str_radix(number, 16).unwrap()))
+            .collect();
+        assert_eq!(table.lines().count(), rows.len(), "a name has two rows");
+        rows
+    };
+    let (pinned, retired) = (rows(NUMBERS), rows(RETIRED));
     let differ: Vec<_> = defined
         .iter()
         .filter(|(name, number)| pinned.get(*name) != Some(number))
@@ -754,7 +759,7 @@ fn every_message_and_op_keeps_its_number() {
     assert!(differ.is_empty(), "moved, new or gone: {differ:x?}");
 
     let mut taken = BTreeSet::new();
-    for (name, &number) in &pinned {
+    for (name, &number) in pinned.iter().chain(&retired) {
         assert!(
             taken.insert((numbering(name), number)),
             "{name}: {number:#x} is another's"

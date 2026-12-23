@@ -69,7 +69,6 @@ include = [
     "RgfxBufferCreate",
     "RgfxBufferDidModifyRange",
     "RgfxBufferEscaped",
-    "RgfxBufferManagedAtOffset",
     "RgfxBufferOverHostMemory",
     "RgfxBufferOverPages",
     "RgfxBufferOverSurfacePages",

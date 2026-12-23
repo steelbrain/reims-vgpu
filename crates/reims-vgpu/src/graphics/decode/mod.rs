@@ -109,13 +109,13 @@ use crate::pool::{PoolLedger, PrivateBlocks};
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
-    RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-    RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
-    RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE,
-    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE,
-    RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL,
-    RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE,
-    RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
+    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+    RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
+    RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS,
+    RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
+    RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
     RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
     RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
@@ -295,7 +295,7 @@ pub(crate) use surface_pages::count_create_answered;
 #[cfg(test)]
 pub(crate) use surface_pages::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
 pub(crate) use tables::TableCounts;
-use tables::{BytesKeep, Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
+use tables::{Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
 
 /// What follows a record handed to a [`CompletionSink`] or a [`SignalSink`], which the sink runs
 /// once the record is on the ring, or dropped, on the thread that posted it.
@@ -5686,7 +5686,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Ok(Ok(()))
             }
             RGFX_CMD_BUFFER_OVER_SURFACE_PAGES => self.buffer_over_surface_pages(device, message),
-            RGFX_CMD_BUFFER_MANAGED_AT_OFFSET => self.managed_buffer_at_offset(device, message),
             RGFX_CMD_HEAP_OVER_PAGES => self.heap_over_pages(device, message),
             RGFX_CMD_BUFFER_OVER_PAGES => self.buffer_over_pages(device, message),
             RGFX_CMD_BUFFER_DID_MODIFY_RANGE => {
@@ -5844,10 +5843,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // source, which `keep`, which the deallocator holds until the platform runs
                     // it, holds off.
                     let bytes = unsafe { HostRange::new(at, length) };
-                    let kept: BytesKeep = Arc::new(keep);
-                    let held = Arc::clone(&kept);
                     let made = unkept::Kind::Pool.making(|| {
-                        let deallocator: NoCopyDeallocator = Box::new(move || drop(held));
+                        let deallocator: NoCopyDeallocator = Box::new(move || drop(keep));
                         device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
                     })?;
                     let nil = made.nil;
@@ -5860,7 +5857,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                                 .over(Some((span, length)))
                                 .counted(live);
                             entry.ram = Some((at, length));
-                            entry.ram_kept = Some(kept);
                             self.store(m.obj_id, entry);
                         })
                         .ok_or(nil))
@@ -6753,12 +6749,6 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// (`HEAP_OVER_PAGES`): its first byte and length.
     fn ram_of(&self, obj_id: u64) -> Option<(HostPtr, u64)> {
         self.entry(obj_id).and_then(|e| e.ram)
-    }
-
-    /// What keeps the host bytes of the heap `obj_id` names mapped ([`Entry::ram_kept`]), where
-    /// the current context may name it and it lies over some.
-    fn ram_kept_of(&self, obj_id: u64) -> Option<BytesKeep> {
-        self.entry(obj_id).and_then(|e| e.ram_kept.clone())
     }
 
     /// Where the contents of the buffer over the guest's memory `obj_id` names lie, where the

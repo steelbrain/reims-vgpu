@@ -1236,10 +1236,10 @@ fn managed_objects_come_back_with_their_gpu_copies() {
     assert_eq!(vm.device.decoder_object_count(), 4);
 }
 
-/// On a GPU that shares the CPU's memory a `Managed` texture the host keeps in two copies comes back
-/// as two, its GPU copy with what the GPU held, which no synchronize had brought to the CPU copy,
-/// and a view of it on it; and one over its CPU copy comes back over it, whose bytes are the guest's
-/// and are not saved again
+/// On a GPU that shares the CPU's memory a `Managed` texture the host keeps in two copies comes
+/// back as two, its GPU copy with what the GPU held, which no synchronize had brought to the CPU
+/// copy, and a view of it on it; and one over its CPU copy comes back over it, whose bytes are the
+/// guest's and are not saved again
 #[test]
 fn a_managed_texture_of_two_copies_comes_back_with_its_gpu_copy() {
     let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE);

@@ -84,9 +84,8 @@ pub const RGFX_REG_VERSION: u32 = 0x004;
 /// [`RGFX_FEATURE_CB_SUBMITTED`], and from bit 3 the ones the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`] ([`RGFX_FEATURE_QUIET_SCHEDULED`] to
 /// [`RGFX_FEATURE_QUEUE_VECTORS`], [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`],
-/// [`RGFX_FEATURE_SURFACE_ORDER`],
-/// [`RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS`], [`RGFX_FEATURE_UNSHARED_QUEUES`],
-/// [`RGFX_FEATURE_MANAGED_AT_OFFSET`], [`RGFX_FEATURE_HEAP_OVER_PAGES`],
+/// [`RGFX_FEATURE_SURFACE_ORDER`], [`RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS`],
+/// [`RGFX_FEATURE_UNSHARED_QUEUES`], [`RGFX_FEATURE_HEAP_OVER_PAGES`],
 /// [`RGFX_FEATURE_SUBMIT_ROOM`], [`RGFX_FEATURE_ICB_SLOTS`], [`RGFX_FEATURE_COMMIT_ORDER`],
 /// [`RGFX_FEATURE_SURFACE_DEFERRED`], [`RGFX_FEATURE_HOST_TIME`],
 /// [`RGFX_FEATURE_MANAGED_TEXTURE_SLABS`], [`RGFX_FEATURE_MANAGED_BUFFER_SLABS`],
@@ -94,7 +93,7 @@ pub const RGFX_REG_VERSION: u32 = 0x004;
 /// [`RGFX_FEATURE_MESH_PIPELINES`], [`RGFX_FEATURE_SHARED_EVENT_NAMES`],
 /// [`RGFX_FEATURE_OPENCL_MODE`], [`RGFX_FEATURE_PRIVATE_RENDER_STATE`],
 /// [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`], [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`] and
-/// [`RGFX_FEATURE_UNCHANGING_PAGES`]). Bit 10 is reserved.
+/// [`RGFX_FEATURE_UNCHANGING_PAGES`]). Bits 10 and 14 are reserved.
 pub const RGFX_REG_FEATURES_LO: u32 = 0x008;
 /// `FEATURES_HI`, RO: feature bits 32 to 63, the ones the host offers, which the guest takes
 /// through [`RGFX_REG_DRIVER_FEATURES_HI`]: [`RGFX_FEATURE_SURFACE_DEFERRED_CARRY`],
@@ -199,12 +198,6 @@ pub const RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS: u32 = 1 << 12;
 /// where the platform shares no GPU queue between command queues (Metal, a Vulkan device that
 /// keeps a queue of its own for each), the queue is the one any create makes.
 pub const RGFX_FEATURE_UNSHARED_QUEUES: u32 = 1 << 13;
-/// `FEATURES_LO` bit 14, `MANAGED_AT_OFFSET`, which the guest takes through
-/// [`RGFX_REG_DRIVER_FEATURES_LO`]: ring 0 carries [`RGFX_CMD_BUFFER_MANAGED_AT_OFFSET`], a
-/// `Managed` buffer whose CPU copy is placed in a heap over host memory, so no buffer imports
-/// host memory of its own. Offered where a `Managed` buffer is two copies: where the host's GPU
-/// does not share the CPU's memory.
-pub const RGFX_FEATURE_MANAGED_AT_OFFSET: u32 = 1 << 14;
 /// `FEATURES_LO` bit 15, `HEAP_OVER_PAGES`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`]: ring 0 carries [`RGFX_CMD_HEAP_OVER_PAGES`], a heap over the
 /// one run of guest RAM a pages block of the process's holds ([`RGFX_FEATURE_PAGES_BUFFERS`]), so
@@ -601,16 +594,16 @@ pub const RGFX_FEATURE_SURFACE_REFILL: u64 = 0x400_0000_0000_0000;
 pub const RGFX_FEATURE_POOL_ADDRESSES: u64 = 0x800_0000_0000_0000;
 /// `FEATURES_HI` bit 28, feature bit 60, `PRIVATE_BLOCKS`: the host gives each context blocks of
 /// GPU addresses for its Private objects. Ring 0 carries [`RGFX_CMD_PRIVATE_TAKE`] and
-/// [`RGFX_CMD_PRIVATE_GIVE`], a context's ask for a block and its giving one back. Where the
-/// guest took it, the guest places its Private buffers and its heaps that are not Shared
+/// [`RGFX_CMD_PRIVATE_GIVE`], a context's ask for a block and its giving one back. Where the guest
+/// took it, the guest places its Private buffers and its heaps that are not Shared
 /// ([`RGFX_CMD_BUFFER_CREATE`], [`RGFX_CMD_HEAP_CREATE`]) and its Managed buffers' GPU copies
-/// ([`RGFX_CMD_MANAGED_BUFFER_CREATE`], [`RGFX_CMD_BUFFER_MANAGED_AT_OFFSET`]) at addresses inside
-/// blocks its context holds, rather than at addresses it picks in its context's range
-/// ([`RGFX_CONTEXT_VA_BASE`]). On metal2vulkan-runtime's device a block is device memory no one
-/// maps, and its address the memory's Vulkan device address; on a platform that gives no Private
-/// blocks (the testkit's), a range of addresses the host picks in `[2^44, 2^45)`, below the Shared
-/// pool's, with no memory of its own: the platform pins each object made there, as it pins the
-/// guest's picks. Every host offers it; the x86-64 and arm64e kexts take it.
+/// ([`RGFX_CMD_MANAGED_BUFFER_CREATE`]) at addresses inside blocks its context holds, rather than
+/// at addresses it picks in its context's range ([`RGFX_CONTEXT_VA_BASE`]). On
+/// metal2vulkan-runtime's device a block is device memory no one maps, and its address the memory's
+/// Vulkan device address; on a platform that gives no Private blocks (the testkit's), a range of
+/// addresses the host picks in `[2^44, 2^45)`, below the Shared pool's, with no memory of its own:
+/// the platform pins each object made there, as it pins the guest's picks. Every host offers it;
+/// the x86-64 and arm64e kexts take it.
 pub const RGFX_FEATURE_PRIVATE_BLOCKS: u64 = 0x1000_0000_0000_0000;
 /// `FEATURES_HI` bit 29, feature bit 61, `IMPORT_ADDRESSES`: the host gives each pages block of a
 /// process's own memory ([`RGFX_SURFACE_PAGES_PRIVATE`]) its GPU address. Where the guest took it
@@ -745,33 +738,31 @@ pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
 /// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take, but
 /// those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 /// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
-/// [`RGFX_FEATURE_EXT_STOP_REQUEST`],
-/// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-/// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_PLACE`]): a guest that sees one of the others may send the messages
+/// [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
+/// [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
+/// [`RGFX_FEATURE_EXT_MANAGED_PLACE`]): a guest that sees one of the others may send the messages
 /// it names, and the host carries out nothing else for a guest that does, so a guest that never
-/// reads it gets the wire it had before. It reads
-/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-/// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
-/// [`RGFX_FEATURE_EXT_STOP_REQUEST`],
+/// reads it gets the wire it had before. It reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`],
+/// [`RGFX_FEATURE_EXT_SURFACE_HOLD`], [`RGFX_FEATURE_EXT_DISPLAY_RATE`],
+/// [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
 /// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-/// [`RGFX_FEATURE_EXT_RESUMED`] and [`RGFX_FEATURE_EXT_MANAGED_PLACE`] where the host offers them; 0 from a host older than it, as
-/// at any offset a host does not know. A write is ignored.
-/// Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
+/// [`RGFX_FEATURE_EXT_RESUMED`] and [`RGFX_FEATURE_EXT_MANAGED_PLACE`] where the host offers them;
+/// 0 from a host older than it, as at any offset a host does not know. A write is ignored. Bit 1 is
+/// offered by no host: hosts built before the hold word left the block's header offered
 /// `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
-/// it takes nothing, so such a kext and this host, or this kext and such a host, take no hold.
-/// Bit 9 is offered by no host either, and is not to be used again.
+/// it takes nothing, so such a kext and this host, or this kext and such a host, take no hold. Bit
+/// 9 is offered by no host either, and is not to be used again.
 pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
 /// `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 /// `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 /// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
-/// [`RGFX_FEATURE_EXT_STOP_REQUEST`],
-/// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-/// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_PLACE`]). A write takes the bits written that `FEATURES_EXT` offers
-/// and that are taken, and a read answers the bits taken. As at
-/// `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is ignored, and
-/// a reset clears it. A guest that never writes it (the option ROM, a kext built before it) gets
-/// the wire it had before; a host older than it reads 0 there and ignores a write, as at any offset
-/// it does not know.
+/// [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
+/// [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
+/// [`RGFX_FEATURE_EXT_MANAGED_PLACE`]). A write takes the bits written that `FEATURES_EXT` offers
+/// and that are taken, and a read answers the bits taken. As at `DRIVER_FEATURES_LO`, a write while
+/// `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is ignored, and a reset clears it. A guest that
+/// never writes it (the option ROM, a kext built before it) gets the wire it had before; a host
+/// older than it reads 0 there and ignores a write, as at any offset it does not know.
 pub const RGFX_REG_DRIVER_FEATURES_EXT: u32 = 0x05c;
 /// `FEATURES_EXT` bit 0, feature bit 64, `SHARED_TEXTURE_NAMES`: ring 0 carries
 /// [`RGFX_CMD_SHARED_TEXTURE_CREATE`], a process's texture another process may open
@@ -920,11 +911,12 @@ pub const RGFX_FEATURE_EXT_RESUMED: u32 = 1 << 8;
 /// copies, an image of the GPU's own beside the CPU copy, which each
 /// [`RGFX_CMD_TEXTURE_REPLACE_REGION`] brings its texels to and each synchronize copies back. A
 /// texture over bytes the GPU could not use would have an image of its own anyway, copied whole at
-/// every submission that uses it. The guest predicts nothing, and asks which it is with [`RGFX_CMD_MANAGED_TEXTURE_PLACE`] where it has to know: whether the CPU's reads of
-/// the texture read its CPU copy. The pick stays for the texture's life, a suspend and a resume of
-/// the VM among it. A guest that does not take it is told nothing, and its creates are carried out
-/// as before. A host offers it where its GPU shares the CPU's memory, as every `Managed` texture
-/// is two copies on any other; the x86-64 and arm64e kexts take it.
+/// every submission that uses it. The guest predicts nothing, and asks which it is with
+/// [`RGFX_CMD_MANAGED_TEXTURE_PLACE`] where it has to know: whether the CPU's reads of the texture
+/// read its CPU copy. The pick stays for the texture's life, a suspend and a resume of the VM among
+/// it. A guest that does not take it is told nothing, and its creates are carried out as before. A
+/// host offers it where its GPU shares the CPU's memory, as every `Managed` texture is two copies
+/// on any other; the x86-64 and arm64e kexts take it.
 pub const RGFX_FEATURE_EXT_MANAGED_PLACE: u32 = 1 << 10;
 /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 /// and the accelerator registered for it.
@@ -1442,17 +1434,11 @@ pub const RGFX_CMD_ICB_CREATE: u32 = 0x228;
 /// buffer sees every encode posted before it. Not answered: a record the host cannot carry out
 /// is skipped alone.
 pub const RGFX_CMD_ICB_WRITE: u32 = 0x229;
-/// Command `BUFFER_MANAGED_AT_OFFSET` ([`RgfxBufferManagedAtOffset`]), where the guest took
-/// [`RGFX_FEATURE_MANAGED_AT_OFFSET`]: a `Managed` buffer at the guest's address, its CPU copy a
-/// `Shared` buffer placed at an offset in a heap over host memory of the sender's
-/// ([`RGFX_CMD_HEAP_OVER_HOST_MEMORY`]), whose bytes are the guest's copy. A host without the
-/// feature refuses the message as one it does not know.
-pub const RGFX_CMD_BUFFER_MANAGED_AT_OFFSET: u32 = 0x22b;
 /// Command `HEAP_OVER_PAGES` ([`RgfxHeapOverPages`]), where the guest took
 /// [`RGFX_FEATURE_HEAP_OVER_PAGES`]: a Shared heap over the guest's RAM a pages block of the
 /// sender's context holds, which must be one run, in place; buffers are placed in it as in a heap
-/// over host memory (`BUFFER_AT_OFFSET`, `BUFFER_MANAGED_AT_OFFSET`). A host without the feature
-/// refuses the message as one it does not know.
+/// over host memory (`BUFFER_AT_OFFSET`). A host without the feature refuses the message as one it
+/// does not know.
 pub const RGFX_CMD_HEAP_OVER_PAGES: u32 = 0x22a;
 /// Command `ICB_SLOTS` ([`RgfxIcbSlots`], then its runs, [`RgfxIcbSlotRun`]), where the guest took
 /// [`RGFX_FEATURE_ICB_SLOTS`]: for each run, the slots of `command_count` commands of indirect
@@ -3922,34 +3908,6 @@ pub struct RgfxHeapOverPages {
     pub options: u32,
     /// `MTLHeapType` (Automatic, Placement or Sparse); widened on decode.
     pub heap_type: i32,
-}
-
-/// `BUFFER_MANAGED_AT_OFFSET`: a `Managed` buffer of `length` bytes at the guest-picked
-/// `gpu_address`, its CPU copy the `length` bytes at `offset` in the heap `heap_obj_id`, a heap
-/// over host memory of the sender's. The host's GPU copy starts as the CPU copy's bytes;
-/// `BUFFER_DID_MODIFY_RANGE` and a synchronize copy between the two as for a
-/// [`RgfxBufferOverHostMemory`] of a `Managed` buffer.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBufferManagedAtOffset {
-    /// [`RGFX_CMD_BUFFER_MANAGED_AT_OFFSET`].
-    pub header: RgfxMsgHeader,
-    /// The new buffer's guest-picked id.
-    pub obj_id: u64,
-    /// The buffer's guest-picked GPU address.
-    pub gpu_address: u64,
-    /// The heap its CPU copy lies in.
-    pub heap_obj_id: u64,
-    /// The CPU copy's offset in the heap.
-    pub offset: u64,
-    /// The buffer's length in bytes.
-    pub length: u64,
-    /// `MTLResourceOptions` of the `Managed` buffer: storage mode, cache mode, hazard tracking.
-    pub options: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_3c: u32,
 }
 
 /// `MANAGED_BUFFER_CREATE`: a `Managed` buffer of `length` bytes at the guest-picked

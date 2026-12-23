@@ -354,15 +354,13 @@
 //! **Heaps over pages** (`RGFX_FEATURE_HEAP_OVER_PAGES`). A pages block, a slab of the guest's, can
 //! hold a `HEAP_OVER_PAGES`, the buffers placed in it costing what a heap over host memory's do. A
 //! block of one run holds it over that run where the guest's RAM is mapped for the host (the memory
-//! map's), not over the view, so the platform imports it as it does guest RAM. A block of more
-//! than one run, as a guest's slab of plain pages mostly is, holds it over the block's view, made as
-//! a `BUFFER_OVER_PAGES`'s is, on the surface worker where it is not made yet. Either way the heap
+//! map's), not over the view, so the platform imports it as it does guest RAM. A block of more than
+//! one run, as a guest's slab of plain pages mostly is, holds it over the block's view, made as a
+//! `BUFFER_OVER_PAGES`'s is, on the surface worker where it is not made yet. Either way the heap
 //! lies over the block, so the block is not released while it lives (its `BLOCK_RELEASE` is
 //! refused), and the heap's deallocator holds what keeps its bytes mapped, the platform's lease on
-//! the guest's RAM or the view, as its entry does (`Entry::ram_kept`, which a
-//! `BUFFER_MANAGED_AT_OFFSET` in it holds too): the platform runs it once it let go of its import
-//! of them, which may be well after the heap went, so the view, or a test's RAM, is unmapped only
-//! then.
+//! the guest's RAM or the view: the platform runs it once it let go of its import of them, which
+//! may be well after the heap went, so the view, or a test's RAM, is unmapped only then.
 //!
 //! **One import a view.** Each pages block's view is one import of its own. On
 //! metal2vulkan-runtime's platform, where the guest took `IMPORT_ADDRESSES`, it is made at the
@@ -3735,7 +3733,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
     /// module doc), in place, as a `HEAP_OVER_HOST_MEMORY` is over the region: its memory is the
     /// `size_bytes` from the pages' first byte, rounded up to Metal's 16 KiB page, where the
     /// guest's RAM is mapped for a block of one run, else in the block's view. It lies over the
-    /// block, and records its bytes, where a `BUFFER_MANAGED_AT_OFFSET` in it finds its CPU copy.
+    /// block, and records its bytes, where a buffer placed in it finds its contents.
     /// A block the sender does not hold is a guest protocol error; one that is no pages block of
     /// its context's, has no view, or is smaller than the heap, is refused, as is any heap over a
     /// block of pages its process maps read-only ([`Self::read_only_pages_admit`]).
@@ -3789,7 +3787,6 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         // the guest's RAM or the view, keeps mapped while it lives; the deallocator holds it until
         // the platform runs it.
         let bytes = unsafe { HostRange::new(at, length) };
-        let held = Arc::clone(&kept);
         let desc = HeapDesc {
             size: m.size_bytes,
             heap_type: super::host_heap_type(m.heap_type),
@@ -3799,7 +3796,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         };
         let kind = super::unkept::Kind::Pages;
         let made = kind.making(|| {
-            let deallocator: NoCopyDeallocator = Box::new(move || drop(held));
+            let deallocator: NoCopyDeallocator = Box::new(move || drop(kept));
             device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
         })?;
         match made.heap {
@@ -3830,7 +3827,6 @@ impl<P: Platform> super::GraphicsDecoder<P> {
                     .over(Some((m.block_offset, m.block_size)))
                     .counted(live);
                 entry.ram = Some((at, length));
-                entry.ram_kept = Some(kept);
                 entry.listed = listed;
                 self.store(m.obj_id, entry);
                 Ok(Ok(()))
@@ -3956,8 +3952,7 @@ pub(crate) mod whys;
 pub(super) mod tests {
     use reims_vgpu_graphics::region::Region;
     use reims_vgpu_graphics::wire::{
-        RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
-        RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
+        RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
         RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_HEAP_OVER_PAGES,
         RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_SURFACE_PAGES,
         RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT,
@@ -3965,9 +3960,9 @@ pub(super) mod tests {
         RGFX_STATUS_REFUSED, RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_CACHED,
         RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY,
         RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_SHIFT, RgfxBufferAtOffset,
-        RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxManagedBufferCreate,
-        RgfxMsgHeader, RgfxObjectDestroy, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
-        RgfxTextureDescriptor, RgfxTextureFromBuffer,
+        RgfxBufferOverHostMemory, RgfxManagedBufferCreate, RgfxMsgHeader, RgfxObjectDestroy,
+        RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout, RgfxTextureDescriptor,
+        RgfxTextureFromBuffer,
     };
     use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, GuestRam};
@@ -4245,28 +4240,6 @@ pub(super) mod tests {
                 size_bytes: size,
                 options: 0,
                 heap_type: 1,
-            };
-            self.dec.decode(&self.device, m.as_bytes()).unwrap()
-        }
-
-        /// A `BUFFER_MANAGED_AT_OFFSET` of `length` bytes at `offset` in the heap `heap`, at an
-        /// address of its id's.
-        fn managed_at(
-            &mut self,
-            obj_id: u64,
-            heap: u64,
-            offset: u64,
-            length: u64,
-        ) -> Result<(), DecodeError> {
-            let m = RgfxBufferManagedAtOffset {
-                header: header(RGFX_CMD_BUFFER_MANAGED_AT_OFFSET),
-                obj_id,
-                gpu_address: 0x1_0000_0000 + (obj_id & 0xff) * 0x10_0000,
-                heap_obj_id: heap,
-                offset,
-                length,
-                options: STORAGE_MODE_MANAGED_OPTION,
-                reserved_3c: 0,
             };
             self.dec.decode(&self.device, m.as_bytes()).unwrap()
         }
@@ -7375,56 +7348,9 @@ pub(super) mod tests {
         );
     }
 
-    /// A `Managed` buffer placed in a heap over a pages block's view (`BUFFER_MANAGED_AT_OFFSET`),
-    /// a no-copy buffer over the view's bytes, holds the view itself until the platform runs its
-    /// deallocator, though the heap, and the heap's own hold, went first
-    #[test]
-    fn a_managed_buffer_in_a_heap_over_a_view_keeps_it_mapped_until_its_deallocator_ran() {
-        let mut r = rig(64);
-        let page = r.page;
-        r.dec.set_unified_memory(false);
-        r.dec.hold_resource_ids(0, 0);
-        let private = RGFX_SURFACE_PAGES_PRIVATE;
-        assert_eq!(
-            r.pages_flagged(BLOCK, 0, &[(8, 1), (3, 2), (12, 1)], 4 * page, private),
-            RGFX_STATUS_OK
-        );
-        assert_eq!(r.pages_heap(20, BLOCK, 4 * page), Ok(()));
-        assert_eq!(r.managed_at(21, 20, page, 0x100), Ok(()));
-        let view = r.private_view(BLOCK);
-        let (at, gone) = (view.base().addr(), Arc::downgrade(&view));
-        drop(view);
-        // The heap goes, its deallocator run at once.
-        r.destroy(20);
-        r.p.world().run_deallocators_late();
-        r.destroy(21);
-        r.dec
-            .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        fill_the_cache(&mut r, BLOCK + 0x8000, 20);
-        r.dec.flush_surfaces();
-        assert!(
-            gone.upgrade().is_some(),
-            "the buffer's deallocator holds the view"
-        );
-        assert_eq!(r.torn_down(at), 0, "mapped until the deallocator ran");
-        r.p.world().run_late_deallocators();
-        r.dec.flush_surfaces();
-        assert!(
-            gone.upgrade().is_none(),
-            "the view went with the deallocator"
-        );
-        assert_eq!(r.torn_down(at), 1);
-        let dropped = r.p.world().handles_dropped_in_deallocators();
-        assert!(
-            dropped.is_empty(),
-            "let go of in a deallocator: {dropped:?}"
-        );
-    }
-
     /// A heap over a pages block of one run, over the guest's RAM itself, holds the platform's
-    /// lease on the RAM, which keeps it mapped, until the platform runs its deallocator, as a
-    /// `Managed` buffer placed in it does: their destroys let go of the entries' holds alone, and
-    /// the deallocators of the rest
+    /// lease on the RAM, which keeps it mapped, until the platform runs its deallocator: its
+    /// destroy lets go of none
     #[test]
     fn a_heap_over_a_run_of_the_guest_s_ram_holds_its_lease_until_its_deallocator_ran() {
         let lease: Lease = Arc::new(());
@@ -7441,16 +7367,13 @@ pub(super) mod tests {
         r.p.world().run_deallocators_late();
         let before = holds();
         assert_eq!(r.pages_heap(20, BLOCK, 4 * page), Ok(()));
-        assert_eq!(holds(), before + 2, "the heap's entry and its deallocator");
-        assert_eq!(r.managed_at(21, 20, page, 0x100), Ok(()));
-        assert_eq!(holds(), before + 3, "and the buffer's deallocator");
+        assert_eq!(holds(), before + 1, "the heap's deallocator");
         r.destroy(20);
-        r.destroy(21);
         r.dec.flush_surfaces();
         assert_eq!(
             holds(),
-            before + 2,
-            "the deallocators, not yet run, hold it"
+            before + 1,
+            "the deallocator, not yet run, holds it"
         );
         r.p.world().run_late_deallocators();
         assert_eq!(holds(), before);

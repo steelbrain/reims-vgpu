@@ -224,7 +224,6 @@ mod tests {
         for r#type in [
             RGFX_CMD_ICB_CREATE,
             RGFX_CMD_ICB_WRITE,
-            RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
             RGFX_CMD_ICB_SLOTS,
             RGFX_CMD_BUFFER_OVER_PAGES + 1,
             RGFX_CMD_CONTEXT_CLOSE - 1,
