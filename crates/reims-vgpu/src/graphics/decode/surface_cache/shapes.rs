@@ -862,11 +862,6 @@ pub(crate) struct ShapeUse {
     pub(crate) block: u64,
     pub(crate) writes: bool,
     pub(crate) reference: ShapeRef,
-    /// The plane of its cache's surface whose image the shape is, where it is a plane shape (a
-    /// video cache's, [`super::exported`]): the rt platform's boot diagnostics count the render
-    /// passes that take a view of one as an attachment
-    /// (`reims_vgpu_vulkan::rt_platform::diag::plane_pass`).
-    pub(crate) video_plane: Option<u64>,
 }
 
 impl ShapeUse {
@@ -876,7 +871,6 @@ impl ShapeUse {
             block: self.block,
             writes: self.writes,
             reference: self.reference.clone_ref(),
-            video_plane: self.video_plane,
         }
     }
 }

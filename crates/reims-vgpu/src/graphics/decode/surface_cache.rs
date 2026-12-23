@@ -11911,13 +11911,6 @@ impl<P: Platform> Caches<P> {
         (state.by_block.get(&block)).is_some_and(|cache| cache.surface.is_made())
     }
 
-    /// The plane of the block at `block`'s cache's surface whose image the shape `reference`
-    /// names is, where it is one of the cache's plane shapes ([`exported`]); `None` for any other.
-    pub(crate) fn video_plane(&self, block: u64, reference: &shapes::ShapeRef) -> Option<u64> {
-        let state = self.lock();
-        state.by_block.get(&block)?.shapes.plane_of(reference.id())
-    }
-
     /// Whether the shape `reference` names is a drawn plane shape of the block at `block`'s
     /// cache, its image rt's import of a Direct3D 11 texture ([`exported`],
     /// `shapes::ShapeTable::insert_drawn_plane`).

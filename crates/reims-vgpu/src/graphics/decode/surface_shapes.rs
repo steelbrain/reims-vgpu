@@ -387,7 +387,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let shape = ShapeUse {
             block,
             writes: takes_storage(m),
-            video_plane: caches.video_plane(block, &reference),
             reference,
         };
         Ok(Some((view, shape)))
@@ -502,7 +501,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             block,
             writes: takes_storage(m),
             reference,
-            video_plane: None,
         })
     }
 }
@@ -1463,15 +1461,10 @@ mod tests {
         r.dec.surface_caches.add_drawn_plane(BLOCK, key, plane);
         let code = format!("{DRAWN_FORMAT_STORAGE}-10-as-13");
         let was = counted(&code);
-        let video_plane = |r: &Rig, n: u64| {
-            let entry = r.dec.entry(n).unwrap();
-            entry.shape.as_ref().map(|s| s.video_plane)
-        };
 
         let own = texture_as_image(&mut r, 21, 10, (32, 8), 0x5);
         let sibling = texture_as_image(&mut r, 22, 11, (32, 8), 0x1);
         assert_eq!([own, sibling], [plane_id; 2], "views of the plane");
-        assert_eq!([21, 22].map(|n| video_plane(&r, n)), [Some(Some(0)); 2]);
         assert!(made.lock().is_empty(), "no image of their own");
         assert_eq!(r.dec.caches().counts().shapes.drawn_format_storage, 0);
         assert_eq!(counted(&code), was);
@@ -1479,7 +1472,6 @@ mod tests {
         let other = texture_as_image(&mut r, 23, 13, (32, 8), 0x5);
         assert_ne!(other, plane_id);
         assert_eq!(*made.lock(), [(13, 0)], "a storage shape of its extent");
-        assert_eq!(video_plane(&r, 23), Some(None), "no video plane");
         assert_eq!(texture_as_image(&mut r, 24, 10, (32, 8), 0x5), other);
         let counts = r.dec.caches().counts().shapes;
         assert_eq!((counts.drawn_format_storage, counts.format_storage), (1, 0));

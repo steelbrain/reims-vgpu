@@ -3576,8 +3576,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         events: &mut EventOps,
         split: &mut Option<Splitting>,
     ) -> RaiseResult<Result<(), DecodeError>> {
-        // The rt platform's boot diagnostics total a refused draw by its process.
-        reims_vgpu_vulkan::rt_platform::diag::walk_context(self.context);
         let mut encoder: Option<OpenEncoder<P>> = None;
         let walked = refusing(|| self.walk(ops, cb, &mut encoder, events, split));
         if let Some(open) = encoder.take() {
@@ -4923,9 +4921,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         if desc.flags & RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT != 0 {
             pass.default_raster_sample_count = desc.default_raster_sample_count;
         }
-        // The rt platform's boot diagnostics count the pass where it takes a view of a video plane
-        // image as an attachment, by its shape.
-        let mut attached = reims_vgpu_vulkan::rt_platform::diag::PassAttachments::default();
 
         let stride = size_of::<RgfxRenderPassColorAttachment>();
         let color_start = RGFX_RENDER_PASS_COLOR_OFFSET as usize;
@@ -4945,12 +4940,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             // The pass may write each attachment, and each resolve texture.
             self.texture_written(a.texture_obj_id);
             self.texture_written(a.resolve_texture_obj_id);
-            {
-                attached.colour(self.video_plane(a.texture_obj_id), false);
-                if resolve.is_some() {
-                    attached.colour(self.video_plane(a.resolve_texture_obj_id), true);
-                }
-            }
             let slot = pass.colors.get_mut(i).ok_or_else(|| {
                 // Metal's raise at the subscript past the last attachment.
                 Raise::platform("objectAtIndexedSubscript:")
@@ -5037,7 +5026,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             let resolve = self.get_texture(d.resolve_texture_obj_id)?;
             self.texture_written(d.texture_obj_id);
             self.texture_written(d.resolve_texture_obj_id);
-            attached.depth_or_stencil(self.video_plane(d.resolve_texture_obj_id));
             pass.depth = Some(AttachmentDesc {
                 texture: tex,
                 level: d.level,
@@ -5063,7 +5051,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             let resolve = self.get_texture(s.resolve_texture_obj_id)?;
             self.texture_written(s.texture_obj_id);
             self.texture_written(s.resolve_texture_obj_id);
-            attached.depth_or_stencil(self.video_plane(s.resolve_texture_obj_id));
             pass.stencil = Some(AttachmentDesc {
                 texture: tex,
                 level: s.level,
@@ -5083,7 +5070,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             });
         }
 
-        reims_vgpu_vulkan::rt_platform::diag::plane_pass(&attached);
         Ok((pass, facts))
     }
 }
