@@ -15561,8 +15561,8 @@ mod tests {
     fn a_long_pass_is_cut_in_parts_with_one_outcome() {
         use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
         let each = PASS_LOOK_OPS.to_u64();
-        // Its looks fall two ops short of each `each`th draw: the first tells no rate yet, and at
-        // the eighth two draws are left.
+        // A look comes after each `each` draws: the first tells no rate yet, and at the eighth no
+        // draw is left.
         let ops = pass_of(&many_draws(8 * each));
         let commands = |p: &Arc<FakePlatform>, mark| {
             (p.call_log().since(mark).into_iter())
