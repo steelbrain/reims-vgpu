@@ -66,17 +66,17 @@ struct RgfxLegacySwapLayout {
 // Every size the class has in the arm64 releases from macOS 14.0 to 27.3.1, whose first the arm64e
 // kext loads on (its MinKernel is 23). A row is named by the first release of its size, but "14"
 // (14.5 to 14.6.1), "15" (15.6 and 15.6.1), "26" (26.3 to 26.6.2) and "27" (27.0 and 27.0.1).
-// "14.0" holds to 14.2.1, "14.3" to 14.4.1, "15.0" to 15.1.1, "15.2" to 15.5, "26.0" to 26.0.1
-// and "26.1" to 26.2. Those six are read from the AppleParavirtGPU and IOMobileGraphicsFamily of
-// each one's first release (23A344, 23D56, 24A335, 24C101, 25A354 and 25B78): they keep the state,
+// "14.0" holds to 14.2.1, "14.3" to 14.4.1, "15.0" to 15.1.1, "15.2" to 15.5, "26.0" to 26.0.1 and
+// "26.1" to 26.2. Those six are read from the AppleParavirtGPU and IOMobileGraphicsFamily of each
+// one's first release (23A344, 23D56, 24A335, 24C101, 25A354 and 25B78): they keep the state,
 // layers, field_00 and flags words, the vblank time and the cursor's place where their major's last
-// release does, and the rest lies up to 0x80 bytes lower. 27.2's class is 8 bytes longer than 27.0's: its fields from 0x1ce8 on lie 8
-// bytes further in, and of the offsets here only the held halfword is one of them. 27.3's class is
-// 0x5c0 bytes longer than 27.2's, and its swaps are longer too: the swap being shown, the display's
-// size and the held halfword lie 0x5c0 bytes further in; in a swap, the state, layers, field_00
-// copy and flags words lie 0xa0 bytes further in, the surfaces 0x188 and the link 0x290. The vblank
-// time and the cursor's place stay where they were (read from 26C62's AppleParavirtGPU and
-// IOMobileGraphicsFamily).
+// release does, and the rest lies up to 0x80 bytes lower. 27.2's class is 8 bytes longer than
+// 27.0's: its fields from 0x1ce8 on lie 8 bytes further in, and of the offsets here only the held
+// halfword is one of them. 27.3's class is 0x5c0 bytes longer than 27.2's, and its swaps are longer
+// too: the swap being shown, the display's size and the held halfword lie 0x5c0 bytes further in;
+// in a swap, the state, layers, field_00 copy and flags words lie 0xa0 bytes further in, the
+// surfaces 0x188 and the link 0x290. The vblank time and the cursor's place stay where they were
+// (read from 26C62's AppleParavirtGPU and IOMobileGraphicsFamily).
 constexpr RgfxLegacySwapLayout kRgfxLegacySwapLayouts[] = {
     {"14.0", 0x1880, 0x1548, 0xb80, 0x32c, 0x318, 0xa30, 0x1698, 0x108, 0x2d0, 0x310, 0x187e, 0x61},
     {"14.3", 0x1888, 0x1548, 0xb80, 0x32c, 0x318, 0xa30, 0x1698, 0x108, 0x2d0, 0x310, 0x1886, 0x61},
