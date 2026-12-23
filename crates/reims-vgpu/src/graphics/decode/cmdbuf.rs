@@ -4321,19 +4321,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(())
     }
 
-    /// The block of the IOSurface texture `id` lies over, where it is one: a view of a shape's
-    /// image, a texture over a laid-out cache's plane or its wide home, or one over the surface's
-    /// buffer.
+    /// The block of the IOSurface texture `id` lies over, where it is one or a view of one: a
+    /// view of a shape's image, a texture over a laid-out cache's plane or its wide home, or one
+    /// over the surface's buffer, whose span is the block's in each.
     fn surface_block_of(&self, id: u64) -> Option<u64> {
         let entry = self.entry(id)?;
-        if let Some(used) = &entry.shape {
-            return Some(used.block);
+        if !entry.texels_in_cache() && entry.place.is_none() {
+            return None;
         }
-        if let Some(laid) = &entry.laid_use {
-            return Some(laid.block);
-        }
-        let place = entry.place?;
-        self.span_of(place.buffer_obj_id).map(|(block, _)| block)
+        entry.span.map(|(block, _)| block)
     }
 
     /// In the per-shape form, the encoder just ended in `cb` may have written the shapes its uses

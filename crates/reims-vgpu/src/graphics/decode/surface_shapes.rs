@@ -6142,6 +6142,54 @@ mod tests {
         assert_eq!(copies(&calls), [(cache, pages)]);
     }
 
+    /// A guest's synchronize of a view of a texture over the cache's buffer itself, which no shape
+    /// holds, copies the write into the surface's pages as one of the texture does: inside the
+    /// guest's blit encoder, by `synchronizeResource:` and by `synchronizeTexture:slice:level:`
+    #[test]
+    fn a_synchronize_of_a_view_over_the_buffer_copies_the_write_into_the_pages() {
+        use reims_vgpu_graphics::wire::{RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxTextureView};
+        use zerocopy::IntoBytes as _;
+        let mut r = shaped();
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        over_buffer(&mut r, 30, (32, 8));
+        let view = RgfxTextureView {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_TEXTURE_VIEW,
+                size: size_of::<RgfxTextureView>() as u32,
+                seqno: 0,
+            },
+            obj_id: 31,
+            parent_obj_id: 30,
+            resource_id: 0x40 + 31,
+            pixel_format: 252, // Depth32Float
+            ..RgfxTextureView::default()
+        };
+        assert_eq!(r.dec.decode(&r.device, view.as_bytes()).unwrap(), Ok(()));
+        source(&mut r);
+        let from = source_id(&r);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        for (n, (obj_id, resource)) in (1u64..).zip([(30, false), (31, false), (31, true)]) {
+            let mark = r.p.call_log().mark();
+            let ops = [write_op(30, (32, 8)), sync_op(obj_id, resource)];
+            blits_with(&mut r, 0x100 + n, true, &ops);
+            let calls = r.p.call_log().since(mark);
+            let of = format!("texture {obj_id}, resource {resource}");
+            let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
+            let write = (calls.iter())
+                .position(|c| c.sel == FILL && id(&c.args[0]) == from)
+                .expect("the guest's write");
+            let end = write + first(&calls[write..], "endEncoding");
+            assert!(
+                copies(&calls[write..end]).contains(&(cache, pages)),
+                "the buffer into the pages, in the guest's encoder: {of}"
+            );
+            assert_eq!(r.dec.caches().counts().synchronized, n, "{of}");
+            r.p.world().complete_all(CompleteOn::Caller);
+        }
+    }
+
     /// A guest's `synchronizeResource:` of a texture over a surface whose cache copies by the
     /// pages' runs copies the write into the pages by them, inside the guest's blit encoder: the
     /// texture's shape goes into the buffer, which took the pages from their runs at the command
