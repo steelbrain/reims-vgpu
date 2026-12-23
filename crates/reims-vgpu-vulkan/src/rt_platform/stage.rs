@@ -32,14 +32,14 @@
 //!   (its own failure's exit, `os::compile_helper::SERVED_NONE`, or an end another process asked
 //!   for, as a terminal's Ctrl+C), and a helper killed at a memory cap the host's room set below
 //!   the ceiling, as the same stage fits on a host with room.
-//! - **What the guest meets.** A fill's end is kept for the process's run, as every end is. A
-//!   failed or a breached fill alike fails the guest's create of the pipeline held for it, and
-//!   skips the dispatches that waited for it, counted under its end's code. After a failed fill,
-//!   each later make or dispatch of the stage in the run is answered the kept end as these were,
-//!   and the VM's next start asks a helper again. After a breach, each later make or dispatch of
-//!   the stage, in this run and as long as rt keeps the breach, is rt's refusal at once
-//!   (`Gap::StageSize`, counted under `rt-refused-gap`), with no helper asked: a create fails, and
-//!   a dispatch encodes nothing.
+//! - **What the guest meets.** A failed or a breached fill alike fails the guest's create of the
+//!   pipeline held for it, and skips the dispatches that waited for it, counted under its end's
+//!   code. After a failed fill, each make or dispatch of the stage within the next minute
+//!   (`FAILED_KEPT`) is answered the kept end as these were, and the first after it asks a helper
+//!   again: a stage refused while the host was short of memory compiles once it has room, with no
+//!   restart of the VM. After a breach, each later make or dispatch of the stage, in this run and as
+//!   long as rt keeps the breach, is rt's refusal at once (`Gap::StageSize`, counted under
+//!   `rt-refused-gap`), with no helper asked: a create fails, and a dispatch encodes nothing.
 //! - A cancel of the fill kills the helper.
 //!
 //! Where there is no helper to run, no fill starts, and the stage's fill ends
@@ -159,12 +159,18 @@ pub(crate) fn unfilled_at_dispatch(error: &rt::Error) -> Option<StageKey> {
     counted(UNFILLED_AT_DISPATCH, stage_of(error))
 }
 
+/// Fills that `start` runs ([`StageFills`]), their ends timed by the OS's clock.
+fn timed_fills<K: Eq + std::hash::Hash + Clone + Send + 'static>(start: Start<K>) -> StageFills<K> {
+    let clock = OsClock::new();
+    StageFills::new(start, Box::new(move || clock.now_mono()))
+}
+
 /// The fills of `device`, whose physical device's `deviceUUID` is `uuid`: each runs the helper
 /// ([`helper_run`]), hands its pipes to rt's `fill_stage`, and records the breach of a helper
 /// killed at the ceiling or its time cap, or dead before its reply (the module's docs).
 pub(crate) fn fills(device: rt::Device, uuid: [u8; 16]) -> StageFills<StageKey> {
     let talks = device.clone();
-    StageFills::new(stage_start(
+    timed_fills(stage_start(
         move || helper_run(uuid),
         move |request: &StageKey, to_helper, from_helper| {
             let clock = OsClock::new();
@@ -460,7 +466,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::core::platform::stage::StageFills;
     use crate::os::compile_helper::{Limits, end_with_parent, no_core_files};
 
     /// A refusal of a stage is counted under its site's code, and one of no stage is not
@@ -638,7 +643,7 @@ mod tests {
     #[test]
     fn a_stage_with_no_helper_fails_its_fill() {
         let (ends, ended) = mpsc::channel();
-        let fills = StageFills::new(helper_start(
+        let fills = timed_fills(helper_start(
             || Err("no helper here".to_owned()),
             |_: &u32, _, _| panic!("a talk with no helper"),
             move |_, end: &HelperEnd, _: Option<()>| {
@@ -657,7 +662,7 @@ mod tests {
     fn a_helper_that_does_not_start_ends_its_fill_as_on_end_says() {
         let test = "a_helper_that_does_not_start_ends_its_fill_as_on_end_says";
         let (ends, ended) = mpsc::channel();
-        let fills = StageFills::new(helper_start(
+        let fills = timed_fills(helper_start(
             move || {
                 let mut run = run_of(test, "echo");
                 run.program = PathBuf::from("/nonexistent/rvg-stage-helper");
@@ -685,7 +690,7 @@ mod tests {
         let test = "a_fill_talks_to_its_helper_and_ends_as_on_end_says";
         stand_in();
         let (ends, ended) = mpsc::channel();
-        let fills = StageFills::new(helper_start(
+        let fills = timed_fills(helper_start(
             move || Ok(run_of(test, "echo")),
             echo,
             move |key, end, said| {
@@ -801,7 +806,7 @@ mod tests {
 
     /// A helper killed at a cap the host's room set below the ceiling, here a room of nothing,
     /// fails its fill with no breach recorded, as the stage fits on a host with room, and the end
-    /// is kept: no helper is asked again in the process's run.
+    /// is kept: a refusal right after it asks no helper.
     #[test]
     fn a_helper_past_a_cap_the_room_set_fails_its_fill_with_nothing_recorded() {
         let test = "a_helper_past_a_cap_the_room_set_fails_its_fill_with_nothing_recorded";
@@ -809,7 +814,7 @@ mod tests {
         let (records, recorded) = mpsc::channel();
         let (talks, talked) = mpsc::channel();
         // The stand-in passes a cap of nothing at its first read.
-        let fills = StageFills::new(stage_start(
+        let fills = timed_fills(stage_start(
             move || Ok(grow_run(test, 1 << 30, 0)),
             move |key: &u32, stdin, stdout| {
                 talks.send(*key).unwrap();
@@ -832,7 +837,7 @@ mod tests {
         let test = "a_helper_past_the_ceiling_records_a_memory_breach";
         stand_in();
         let (records, recorded) = mpsc::channel();
-        let fills = StageFills::new(stage_start(
+        let fills = timed_fills(stage_start(
             move || Ok(grow_run(test, 256 << 20, 1 << 40)),
             no_reply,
             move |key, breach| records.send((*key, breach)).unwrap(),
@@ -854,7 +859,7 @@ mod tests {
         stand_in();
         let (records, recorded) = mpsc::channel();
         let (talks, talked) = mpsc::channel();
-        let fills = StageFills::new(stage_start(
+        let fills = timed_fills(stage_start(
             move || Ok(run_of(test, "abort")),
             move |key: &u32, stdin, stdout| {
                 talks.send(*key).unwrap();
@@ -875,13 +880,14 @@ mod tests {
     }
 
     /// A helper that ends of its own accord before its reply, with the code of a helper that
-    /// served none, fails its fill with nothing recorded, and the end is kept for the run.
+    /// served none, fails its fill with nothing recorded, and the end is kept: a refusal right
+    /// after it asks no helper.
     #[test]
     fn a_helper_that_served_no_reply_fails_its_fill_with_nothing_recorded() {
         let test = "a_helper_that_served_no_reply_fails_its_fill_with_nothing_recorded";
         stand_in();
         let (records, recorded) = mpsc::channel();
-        let fills = StageFills::new(stage_start(
+        let fills = timed_fills(stage_start(
             move || Ok(run_of(test, "unserved")),
             no_reply,
             move |key, breach| records.send((*key, breach)).unwrap(),
@@ -893,14 +899,15 @@ mod tests {
     }
 
     /// A helper of another build's wire, which rt's fill answers `StageFill::Version`, fails the
-    /// stage's fill with no breach recorded, and the end is kept: no helper is asked again.
+    /// stage's fill with no breach recorded, and the end is kept: a refusal right after it asks no
+    /// helper.
     #[test]
     fn a_helper_of_another_wire_version_fails_its_fill_with_nothing_recorded() {
         let test = "a_helper_of_another_wire_version_fails_its_fill_with_nothing_recorded";
         stand_in();
         let (records, recorded) = mpsc::channel();
         let (talks, talked) = mpsc::channel();
-        let fills = StageFills::new(stage_start(
+        let fills = timed_fills(stage_start(
             move || Ok(run_of(test, "echo")),
             move |key: &u32, stdin, stdout| {
                 talks.send(echo(key, stdin, stdout)).unwrap();
@@ -923,7 +930,7 @@ mod tests {
         let test = "a_helper_past_its_time_cap_records_a_time_breach";
         stand_in();
         let (records, recorded) = mpsc::channel();
-        let fills = StageFills::new(stage_start(
+        let fills = timed_fills(stage_start(
             move || {
                 let mut run = run_of(test, "sleep");
                 run.limits.time = Duration::from_millis(300);
@@ -980,7 +987,7 @@ mod tests {
         let test = "a_cancelled_fill_kills_its_helper";
         stand_in();
         let (ends, ended) = mpsc::channel();
-        let fills = StageFills::new(helper_start(
+        let fills = timed_fills(helper_start(
             move || Ok(run_of(test, "sleep")),
             |_: &u32, stdin, mut stdout| {
                 drop(stdin);

@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::core::platform::os::clock::MonoTime;
 use crate::core::platform::stage::{Cancel, FillDone, FillEnd, Site, StageFills};
 use crate::core::sync::Mutex;
 
@@ -62,7 +63,8 @@ impl FakeStages {
                 seen.cancels.fetch_add(1, Ordering::SeqCst);
             })
         };
-        let fills = StageFills::new(Box::new(start));
+        // Their clock stands still: a failed end is kept for the test.
+        let fills = StageFills::new(Box::new(start), Box::new(MonoTime::default));
         FakeStages { fills, seen }
     }
 
