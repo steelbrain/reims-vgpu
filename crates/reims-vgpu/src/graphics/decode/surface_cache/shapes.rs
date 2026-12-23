@@ -487,7 +487,6 @@ use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, PixelFormatInfo};
 use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc};
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
-use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use super::fold;
 use reims_vgpu_vulkan::gpu::no_texture::no_view;
@@ -2045,7 +2044,7 @@ pub(crate) fn fill<P: Platform>(
     table: &mut ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     fill_after::<P>(cb, buffer, table, pick, None, counts)
 }
 
@@ -2060,37 +2059,32 @@ pub(crate) fn fill_after<P: Platform>(
     pick: impl Fn(&Shape<P::Texture>) -> bool,
     fence: Option<&P::Fence>,
     counts: &mut ShapeCounts,
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     if !table.iter().any(&pick) {
-        return Ok(Encoded::RECORDED);
+        return Encoded::RECORDED;
     }
     let Some(blit) = cb.blit_encoder() else {
-        return Ok(Encoded::REFUSED);
+        return Encoded::REFUSED;
     };
     let mut whole = Encoded::RECORDED;
     if let Some(fence) = fence {
-        fold(
-            &mut whole,
-            blit.encode(BlitCmd::WaitForFence { fence }),
-        );
+        fold(&mut whole, blit.encode(BlitCmd::WaitForFence { fence }));
     }
     let mut copied = Vec::new();
     for shape in table.iter().filter(|s| pick(s)) {
         let key = shape.key;
-        let encoded = blit.encode(
-            BlitCmd::CopyBufferToTexture {
-                source_buffer: Some(buffer),
-                source_offset: key.offset,
-                source_bytes_per_row: key.bytes_per_row,
-                source_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
-                source_size: MtlSize::new(key.width, key.height, 1),
-                destination_texture: Some(&shape.image),
-                destination_slice: 0,
-                destination_level: 0,
-                destination_origin: MtlOrigin::default(),
-                options: None,
-            },
-        );
+        let encoded = blit.encode(BlitCmd::CopyBufferToTexture {
+            source_buffer: Some(buffer),
+            source_offset: key.offset,
+            source_bytes_per_row: key.bytes_per_row,
+            source_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
+            source_size: MtlSize::new(key.width, key.height, 1),
+            destination_texture: Some(&shape.image),
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::default(),
+            options: None,
+        });
         fold(&mut whole, encoded);
         if encoded.recorded() {
             copied.push(shape.id());
@@ -2105,7 +2099,7 @@ pub(crate) fn fill_after<P: Platform>(
             filled(shape, counts);
         }
     }
-    Ok(whole)
+    whole
 }
 
 /// Metal's `MTLTextureUsageRenderTarget` and `MTLLoadActionClear`: what a fill by clears asks of a
@@ -2144,7 +2138,7 @@ pub(crate) fn fill_clears<P: Platform>(
     table: &mut ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     let mut whole = Encoded::RECORDED;
     for shape in (table.iter_mut()).filter(|s| pick(s) && takes_clear::<P>(s)) {
         let Some(encoder) = cb.render_encoder(&zeros_pass(&shape.image)) else {
@@ -2160,7 +2154,7 @@ pub(crate) fn fill_clears<P: Platform>(
         counts.zero_cleared_bytes += shape.bytes;
         filled(shape, counts);
     }
-    Ok(whole)
+    whole
 }
 
 /// A render pass whose one colour attachment is `image`, loaded by a clear to 0.0 and stored: with
@@ -2210,7 +2204,7 @@ pub(crate) fn fill_from<P: Platform>(
     table: &mut ShapeTable<P::Texture>,
     pick: &dyn Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     let source_of = |byte: u64| sources.iter().find(|(_, held, _)| held.contains(&byte));
     let mut whole = Encoded::RECORDED;
     for shape in table.iter_mut().filter(|s| pick(s)) {
@@ -2229,20 +2223,18 @@ pub(crate) fn fill_from<P: Platform>(
                 let rows = ((held.end - end).checked_div(key.bytes_per_row))
                     .map_or(1, |more| more.saturating_add(1))
                     .min(key.height - y);
-                let encoded = blit.encode(
-                    BlitCmd::CopyBufferToTexture {
-                        source_buffer: Some(buffer),
-                        source_offset: at + (start - held.start),
-                        source_bytes_per_row: key.bytes_per_row,
-                        source_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
-                        source_size: MtlSize::new(key.width, rows, 1),
-                        destination_texture: Some(&shape.image),
-                        destination_slice: 0,
-                        destination_level: 0,
-                        destination_origin: MtlOrigin { x: 0, y, z: 0 },
-                        options: None,
-                    },
-                );
+                let encoded = blit.encode(BlitCmd::CopyBufferToTexture {
+                    source_buffer: Some(buffer),
+                    source_offset: at + (start - held.start),
+                    source_bytes_per_row: key.bytes_per_row,
+                    source_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+                    source_size: MtlSize::new(key.width, rows, 1),
+                    destination_texture: Some(&shape.image),
+                    destination_slice: 0,
+                    destination_level: 0,
+                    destination_origin: MtlOrigin { x: 0, y, z: 0 },
+                    options: None,
+                });
                 fold(&mut took, encoded);
                 counts.straight_copies += 1;
                 y += rows;
@@ -2255,24 +2247,22 @@ pub(crate) fn fill_from<P: Platform>(
                     break 'rows;
                 };
                 let part = held.end.min(end) - from;
-                let encoded = blit.encode(
-                    BlitCmd::CopyBufferToTexture {
-                        source_buffer: Some(buffer),
-                        source_offset: at + (from - held.start),
-                        source_bytes_per_row: part,
-                        source_bytes_per_image: part,
-                        source_size: MtlSize::new(part / key.texel_bytes, 1, 1),
-                        destination_texture: Some(&shape.image),
-                        destination_slice: 0,
-                        destination_level: 0,
-                        destination_origin: MtlOrigin {
-                            x: (from - start) / key.texel_bytes,
-                            y,
-                            z: 0,
-                        },
-                        options: None,
+                let encoded = blit.encode(BlitCmd::CopyBufferToTexture {
+                    source_buffer: Some(buffer),
+                    source_offset: at + (from - held.start),
+                    source_bytes_per_row: part,
+                    source_bytes_per_image: part,
+                    source_size: MtlSize::new(part / key.texel_bytes, 1, 1),
+                    destination_texture: Some(&shape.image),
+                    destination_slice: 0,
+                    destination_level: 0,
+                    destination_origin: MtlOrigin {
+                        x: (from - start) / key.texel_bytes,
+                        y,
+                        z: 0,
                     },
-                );
+                    options: None,
+                });
                 fold(&mut took, encoded);
                 counts.straight_copies += 1;
                 counts.straight_split_rows += u64::from(from == start);
@@ -2288,7 +2278,7 @@ pub(crate) fn fill_from<P: Platform>(
         counts.straight_bytes += shape.bytes;
         filled(shape, counts);
     }
-    Ok(whole)
+    whole
 }
 
 /// Encodes in `cb`, in a blit encoder of its own, a copy of each shape of `table` that `pick`
@@ -2303,20 +2293,20 @@ pub(crate) fn write_back<P: Platform>(
     buffer: &P::Buffer,
     table: &ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
-) -> RaiseResult<(Vec<u64>, Encoded)> {
+) -> (Vec<u64>, Encoded) {
     if !table.iter().any(&pick) {
-        return Ok((Vec::new(), Encoded::RECORDED));
+        return (Vec::new(), Encoded::RECORDED);
     }
     let Some(blit) = cb.blit_encoder() else {
-        return Ok((Vec::new(), Encoded::REFUSED));
+        return (Vec::new(), Encoded::REFUSED);
     };
-    let (mut ids, mut whole) = write_back_on::<P>(&blit, buffer, table, pick)?;
+    let (mut ids, mut whole) = write_back_on::<P>(&blit, buffer, table, pick);
     let ended = blit.encode(BlitCmd::EndEncoding);
     fold(&mut whole, ended);
     if !ended.recorded() {
         ids.clear();
     }
-    Ok((ids, whole))
+    (ids, whole)
 }
 
 /// [`write_back`]'s copies, encoded on `blit`, an encoder already open, which they leave open:
@@ -2327,31 +2317,29 @@ pub(crate) fn write_back_on<P: Platform>(
     buffer: &P::Buffer,
     table: &ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
-) -> RaiseResult<(Vec<u64>, Encoded)> {
+) -> (Vec<u64>, Encoded) {
     let mut ids = Vec::new();
     let mut whole = Encoded::RECORDED;
     for shape in table.iter().filter(|s| pick(s)) {
         let key = shape.key;
-        let encoded = blit.encode(
-            BlitCmd::CopyTextureToBuffer {
-                source_texture: Some(&shape.image),
-                source_slice: 0,
-                source_level: 0,
-                source_origin: MtlOrigin::default(),
-                source_size: MtlSize::new(key.width, key.height, 1),
-                destination_buffer: Some(buffer),
-                destination_offset: key.offset,
-                destination_bytes_per_row: key.bytes_per_row,
-                destination_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
-                options: None,
-            },
-        );
+        let encoded = blit.encode(BlitCmd::CopyTextureToBuffer {
+            source_texture: Some(&shape.image),
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::default(),
+            source_size: MtlSize::new(key.width, key.height, 1),
+            destination_buffer: Some(buffer),
+            destination_offset: key.offset,
+            destination_bytes_per_row: key.bytes_per_row,
+            destination_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
+            options: None,
+        });
         fold(&mut whole, encoded);
         if encoded.recorded() {
             ids.push(shape.id());
         }
     }
-    Ok((ids, whole))
+    (ids, whole)
 }
 
 /// Encodes on `blit` a copy of each shape of `table` that `pick` picks straight into `targets`,
@@ -2368,7 +2356,7 @@ pub(crate) fn download_into<P: Platform>(
     targets: &[Source<'_, P::Buffer>],
     table: &ShapeTable<P::Texture>,
     pick: &dyn Fn(&Shape<P::Texture>) -> bool,
-) -> RaiseResult<(Vec<u64>, Encoded)> {
+) -> (Vec<u64>, Encoded) {
     let mut ids = Vec::new();
     let mut whole = Encoded::RECORDED;
     for shape in table.iter().filter(|s| pick(s)) {
@@ -2389,20 +2377,18 @@ pub(crate) fn download_into<P: Platform>(
             let rows = ((held.end - end).checked_div(key.bytes_per_row))
                 .map_or(1, |more| more.saturating_add(1))
                 .min(key.height - y);
-            let encoded = blit.encode(
-                BlitCmd::CopyTextureToBuffer {
-                    source_texture: Some(&shape.image),
-                    source_slice: 0,
-                    source_level: 0,
-                    source_origin: MtlOrigin { x: 0, y, z: 0 },
-                    source_size: MtlSize::new(key.width, rows, 1),
-                    destination_buffer: Some(buffer),
-                    destination_offset: at + (start - held.start),
-                    destination_bytes_per_row: key.bytes_per_row,
-                    destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
-                    options: None,
-                },
-            );
+            let encoded = blit.encode(BlitCmd::CopyTextureToBuffer {
+                source_texture: Some(&shape.image),
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin { x: 0, y, z: 0 },
+                source_size: MtlSize::new(key.width, rows, 1),
+                destination_buffer: Some(buffer),
+                destination_offset: at + (start - held.start),
+                destination_bytes_per_row: key.bytes_per_row,
+                destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+                options: None,
+            });
             fold(&mut took, encoded);
             y += rows;
         }
@@ -2411,7 +2397,7 @@ pub(crate) fn download_into<P: Platform>(
             ids.push(shape.id());
         }
     }
-    Ok((ids, whole))
+    (ids, whole)
 }
 
 /// Encodes in `cb` rule 1's copy of the shape `source` of `table`, which the encoder just ended
@@ -2435,9 +2421,9 @@ pub(crate) fn copy_overlaps<P: Platform>(
     (source, into, whole_source): (u64, &[u64], bool),
     fence: Option<&P::Fence>,
     counts: &mut ShapeCounts,
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     let Some(from) = table.iter().find(|s| s.id() == source) else {
-        return Ok(Encoded::RECORDED);
+        return Encoded::RECORDED;
     };
     let key = from.key;
     let targets: Vec<&Shape<P::Texture>> = (table.iter())
@@ -2448,33 +2434,28 @@ pub(crate) fn copy_overlaps<P: Platform>(
         .chain(all)
         .reduce(|(b, r), (bytes, rows)| (b.max(bytes), r.max(rows)))
     else {
-        return Ok(Encoded::RECORDED);
+        return Encoded::RECORDED;
     };
     let Some(blit) = cb.blit_encoder() else {
-        return Ok(Encoded::REFUSED);
+        return Encoded::REFUSED;
     };
     let mut whole = Encoded::RECORDED;
     if let Some(fence) = fence {
-        fold(
-            &mut whole,
-            blit.encode(BlitCmd::WaitForFence { fence }),
-        );
+        fold(&mut whole, blit.encode(BlitCmd::WaitForFence { fence }));
     }
     if whole.recorded() {
-        let encoded = blit.encode(
-            BlitCmd::CopyTextureToBuffer {
-                source_texture: Some(&from.image),
-                source_slice: 0,
-                source_level: 0,
-                source_origin: MtlOrigin::default(),
-                source_size: MtlSize::new(bytes.div_ceil(key.texel_bytes), rows, 1),
-                destination_buffer: Some(buffer),
-                destination_offset: key.offset,
-                destination_bytes_per_row: key.bytes_per_row,
-                destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
-                options: None,
-            },
-        );
+        let encoded = blit.encode(BlitCmd::CopyTextureToBuffer {
+            source_texture: Some(&from.image),
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::default(),
+            source_size: MtlSize::new(bytes.div_ceil(key.texel_bytes), rows, 1),
+            destination_buffer: Some(buffer),
+            destination_offset: key.offset,
+            destination_bytes_per_row: key.bytes_per_row,
+            destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+            options: None,
+        });
         fold(&mut whole, encoded);
         if encoded.recorded() {
             let moved = bytes.div_ceil(key.texel_bytes) * key.texel_bytes * rows;
@@ -2490,10 +2471,10 @@ pub(crate) fn copy_overlaps<P: Platform>(
     fold(&mut whole, blit.encode(BlitCmd::EndEncoding));
     // The others take nothing of a buffer the source's overlap did not reach.
     if !whole.recorded() || targets.is_empty() {
-        return Ok(whole);
+        return whole;
     }
     let Some(blit) = cb.blit_encoder() else {
-        return Ok(Encoded::REFUSED);
+        return Encoded::REFUSED;
     };
     for target in targets {
         let (bytes, rows) = key.overlap(&target.key);
@@ -2505,20 +2486,18 @@ pub(crate) fn copy_overlaps<P: Platform>(
         if width == 0 || rows == 0 {
             continue;
         }
-        let encoded = blit.encode(
-            BlitCmd::CopyBufferToTexture {
-                source_buffer: Some(buffer),
-                source_offset: key.offset,
-                source_bytes_per_row: key.bytes_per_row,
-                source_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
-                source_size: MtlSize::new(width, rows, 1),
-                destination_texture: Some(&target.image),
-                destination_slice: 0,
-                destination_level: 0,
-                destination_origin: MtlOrigin::default(),
-                options: None,
-            },
-        );
+        let encoded = blit.encode(BlitCmd::CopyBufferToTexture {
+            source_buffer: Some(buffer),
+            source_offset: key.offset,
+            source_bytes_per_row: key.bytes_per_row,
+            source_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+            source_size: MtlSize::new(width, rows, 1),
+            destination_texture: Some(&target.image),
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::default(),
+            options: None,
+        });
         fold(&mut whole, encoded);
         counts.overlap_copies += 1;
         counts.overlap_bytes += width * rows * texel;
@@ -2532,7 +2511,7 @@ pub(crate) fn copy_overlaps<P: Platform>(
         }
     }
     fold(&mut whole, blit.encode(BlitCmd::EndEncoding));
-    Ok(whole)
+    whole
 }
 
 #[cfg(test)]
@@ -3226,11 +3205,7 @@ mod tests {
         let cb = queue.command_buffer().unwrap();
         let mark = platform.call_log().mark();
         let mut counts = ShapeCounts::default();
-        assert!(
-            fill_clears::<FakePlatform>(&cb, &mut table, |s| s.owed, &mut counts)
-                .unwrap()
-                .recorded()
-        );
+        assert!(fill_clears::<FakePlatform>(&cb, &mut table, |s| s.owed, &mut counts).recorded());
         let calls = platform.call_log().since(mark);
         let sels: Vec<&str> = calls.iter().map(|c| c.sel).collect();
         assert_eq!(
@@ -3379,11 +3354,7 @@ mod tests {
         }
         let mut counts = ShapeCounts::default();
         let cb = queue.command_buffer().unwrap();
-        assert!(
-            fill_clears::<V>(&cb, &mut table, |s| s.owed, &mut counts)
-                .unwrap()
-                .recorded()
-        );
+        assert!(fill_clears::<V>(&cb, &mut table, |s| s.owed, &mut counts).recorded());
         cb.commit().unwrap();
         cb.wait_until_completed();
         assert_eq!(counts.zero_cleared, 4, "each cleared");
@@ -3472,11 +3443,7 @@ mod tests {
         };
         let mut counts = ShapeCounts::default();
         let cb = queue.command_buffer().unwrap();
-        assert!(
-            fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts)
-                .unwrap()
-                .recorded()
-        );
+        assert!(fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts).recorded());
         cb.commit().unwrap();
         cb.wait_until_completed();
         assert_eq!(counts.fills, 3);
@@ -3487,30 +3454,23 @@ mod tests {
         {
             let view = (shape.image)
                 .new_texture_view_at_index(pixel_format, ids.next().unwrap())
-                
                 .unwrap();
             let row = width * texel_bytes;
-            let out = device
-                .new_buffer_of_length(row * height, 0)
-                
-                .unwrap();
+            let out = device.new_buffer_of_length(row * height, 0).unwrap();
             run(&|cb| {
                 let blit = cb.blit_encoder().unwrap();
-                blit.encode(
-                    BlitCmd::CopyTextureToBuffer {
-                        source_texture: Some(&view),
-                        source_slice: 0,
-                        source_level: 0,
-                        source_origin: MtlOrigin::default(),
-                        source_size: MtlSize::new(width, height, 1),
-                        destination_buffer: Some(&out),
-                        destination_offset: 0,
-                        destination_bytes_per_row: row,
-                        destination_bytes_per_image: row * height,
-                        options: None,
-                    },
-                )
-                
+                blit.encode(BlitCmd::CopyTextureToBuffer {
+                    source_texture: Some(&view),
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::default(),
+                    source_size: MtlSize::new(width, height, 1),
+                    destination_buffer: Some(&out),
+                    destination_offset: 0,
+                    destination_bytes_per_row: row,
+                    destination_bytes_per_image: row * height,
+                    options: None,
+                })
                 .go_on();
                 blit.encode(BlitCmd::EndEncoding).go_on();
             });
@@ -3537,7 +3497,7 @@ mod tests {
             assert!(table.mark_dirty(id));
         }
         let cb = queue.command_buffer().unwrap();
-        let (written, recorded) = write_back::<V>(&cb, &back, &table, |s| s.dirty).unwrap();
+        let (written, recorded) = write_back::<V>(&cb, &back, &table, |s| s.dirty);
         assert!(recorded.recorded());
         cb.commit().unwrap();
         cb.wait_until_completed();
@@ -3563,11 +3523,7 @@ mod tests {
         );
         // Nothing owes a fill now: nothing is encoded, nothing counted.
         let cb = queue.command_buffer().unwrap();
-        assert!(
-            fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts)
-                .unwrap()
-                .recorded()
-        );
+        assert!(fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts).recorded());
         cb.commit().unwrap();
         cb.wait_until_completed();
         assert_eq!(counts.fills, 3);
@@ -3658,27 +3614,21 @@ mod tests {
             let shape = table.iter().find(|s| s.id() == id).unwrap();
             let key = shape.key;
             let row = key.width * key.texel_bytes;
-            let out = device
-                .new_buffer_of_length(row * key.height, 0)
-                
-                .unwrap();
+            let out = device.new_buffer_of_length(row * key.height, 0).unwrap();
             run(&|cb| {
                 let blit = cb.blit_encoder().unwrap();
-                blit.encode(
-                    BlitCmd::CopyTextureToBuffer {
-                        source_texture: Some(&shape.image),
-                        source_slice: 0,
-                        source_level: 0,
-                        source_origin: MtlOrigin::default(),
-                        source_size: MtlSize::new(key.width, key.height, 1),
-                        destination_buffer: Some(&out),
-                        destination_offset: 0,
-                        destination_bytes_per_row: row,
-                        destination_bytes_per_image: row * key.height,
-                        options: None,
-                    },
-                )
-                
+                blit.encode(BlitCmd::CopyTextureToBuffer {
+                    source_texture: Some(&shape.image),
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::default(),
+                    source_size: MtlSize::new(key.width, key.height, 1),
+                    destination_buffer: Some(&out),
+                    destination_offset: 0,
+                    destination_bytes_per_row: row,
+                    destination_bytes_per_image: row * key.height,
+                    options: None,
+                })
                 .go_on();
                 blit.encode(BlitCmd::EndEncoding).go_on();
             });
@@ -3705,19 +3655,11 @@ mod tests {
         let mut counts = ShapeCounts::default();
         store(&p);
         let cb = queue.command_buffer().unwrap();
-        assert!(
-            fill::<V>(&cb, &buffer, &mut table, |s| s.id() == whole, &mut counts)
-                .unwrap()
-                .recorded()
-        );
+        assert!(fill::<V>(&cb, &buffer, &mut table, |s| s.id() == whole, &mut counts).recorded());
         commit(cb);
         store(&vec![0; LENGTH.to_usize()]);
         let cb = queue.command_buffer().unwrap();
-        assert!(
-            fill::<V>(&cb, &buffer, &mut table, |s| s.id() != whole, &mut counts)
-                .unwrap()
-                .recorded()
-        );
+        assert!(fill::<V>(&cb, &buffer, &mut table, |s| s.id() != whole, &mut counts).recorded());
         commit(cb);
         assert_eq!(
             rows_of(&table, wide),
@@ -3733,7 +3675,7 @@ mod tests {
             None,
             &mut counts,
         );
-        assert!(copied.unwrap().recorded());
+        assert!(copied.recorded());
         commit(cb);
         assert_eq!(rows_of(&table, wide), corner(&p, 32, 8));
         assert_eq!(rows_of(&table, narrow), corner(&p, 18, 2));
@@ -3762,11 +3704,7 @@ mod tests {
         // The narrow one takes `q`, then gives the whole its two rows.
         store(&q);
         let cb = queue.command_buffer().unwrap();
-        assert!(
-            fill::<V>(&cb, &buffer, &mut table, |s| s.id() == narrow, &mut counts)
-                .unwrap()
-                .recorded()
-        );
+        assert!(fill::<V>(&cb, &buffer, &mut table, |s| s.id() == narrow, &mut counts).recorded());
         commit(cb);
         let cb = queue.command_buffer().unwrap();
         assert!(
@@ -3778,7 +3716,6 @@ mod tests {
                 None,
                 &mut counts
             )
-            .unwrap()
             .recorded()
         );
         commit(cb);

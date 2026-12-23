@@ -899,7 +899,7 @@ mod tests {
             pages(&dec, slots, &[(32, 1), (40, 1)]);
             // The indirect command buffer's slots in their pages block of two runs, which the
             // host reads and writes in place (`ICB_SLOTS_IN_PAGES`), in the block's view.
-            let own = (dec.own_pages(&device, slots, 0x2000).unwrap()).expect("the slots' pages");
+            let own = (dec.own_pages(&device, slots, 0x2000)).expect("the slots' pages");
             let view = own.at().as_ptr::<u32>();
             // SAFETY: the first words of pages 32 and 40 of the RAM's 64, which `ram` keeps
             // mapped, and of the view's two pages, which `own` keeps mapped, used while no command
@@ -924,12 +924,7 @@ mod tests {
             }
         }
 
-        let shared = |length: u64| {
-            device
-                .new_buffer_of_length(length, 0)
-                
-                .unwrap()
-        };
+        let shared = |length: u64| device.new_buffer_of_length(length, 0).unwrap();
         let queue = device.new_command_queue().unwrap();
         // A blit of `size` bytes from `from` at `from_at` into `to` at `to_at`, waited for.
         let copy = |from: &P::Buffer, from_at: u64, to: &P::Buffer, to_at: u64, size: u64| {
@@ -943,9 +938,7 @@ mod tests {
                 size,
             };
             blit.encode(cmd).go_on();
-            blit.encode(BlitCmd::EndEncoding)
-                
-                .go_on();
+            blit.encode(BlitCmd::EndEncoding).go_on();
             cb.commit().unwrap();
             cb.wait_until_completed();
             assert!(cb.error().is_none(), "{:?}", cb.error());

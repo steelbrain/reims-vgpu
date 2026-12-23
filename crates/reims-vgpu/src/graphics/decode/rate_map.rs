@@ -37,7 +37,6 @@ use reims_vgpu_vulkan::core::raise::RaiseResult;
 use super::answers::answered;
 use super::{GraphicsDecoder, ObjHandle, read, read_at};
 
-
 /// `MTLStorageModePrivate`: a buffer the CPU cannot write, which Metal's copy of parameter data
 /// ends the process at.
 const PRIVATE: u64 = 2;
@@ -77,7 +76,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         message: &[u8],
         m: &RgfxRateMapCreate,
-    ) -> RaiseResult<Result<P::RateMapDescriptor, u32>> {
+    ) -> Result<P::RateMapDescriptor, u32> {
         let desc = self.platform.rate_map_descriptor(&RateMapDesc {
             screen_size: MtlSize::new(m.screen_width, m.screen_height, m.screen_depth),
             mutability: (m.flags & RGFX_RATE_MAP_MUTABILITY_SET != 0)
@@ -90,14 +89,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .ok()
                 .and_then(|at| read_at::<RgfxRateMapLayer>(message, at))
             else {
-                return Ok(Err(RGFX_STATUS_INVALID_ARGUMENT));
+                return Err(RGFX_STATUS_INVALID_ARGUMENT);
             };
             let h = layer.horizontal_count as usize;
             let Some(bits) = h
                 .checked_add(layer.vertical_count as usize)
                 .and_then(|n| samples(message, layer.samples_offset as usize, n))
             else {
-                return Ok(Err(RGFX_STATUS_INVALID_ARGUMENT));
+                return Err(RGFX_STATUS_INVALID_ARGUMENT);
             };
             layers.push((layer, bits));
         }
@@ -107,18 +106,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .platform
                 .new_rate_map_layer(MtlSize::new(h.into(), v.into(), 0))
             else {
-                return Ok(Err(RGFX_STATUS_REFUSED));
+                return Err(RGFX_STATUS_REFUSED);
             };
             let counts = made.sample_count();
             if counts.width != u64::from(h) || counts.height != u64::from(v) {
-                return Ok(Err(RGFX_STATUS_REFUSED));
+                return Err(RGFX_STATUS_REFUSED);
             }
             let (horizontal, vertical) = bits.split_at(h as usize);
             write_samples(made.horizontal_sample_storage().as_ptr(), horizontal);
             write_samples(made.vertical_sample_storage().as_ptr(), vertical);
             desc.set_layer(&made, index);
         }
-        Ok(Ok(desc))
+        Ok(desc)
     }
 
     /// `RATE_MAP_CREATE` or `RATE_MAP_RESET` (`reset`): the map made under the message's id, or
@@ -146,7 +145,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             } else {
                 None
             };
-            let desc = self.rate_map_descriptor(message, &m)??;
+            let desc = self.rate_map_descriptor(message, &m)?;
             let state = |map: &P::RateMap| {
                 let screen = map.screen_size();
                 let granularity = map.physical_granularity();
@@ -380,7 +379,7 @@ mod tests {
             &[(&[1.0, 0.5], &[0.25])],
         );
         let desc = RgfxRateMapCreate::read_from_prefix(&message).unwrap().0;
-        let made = dec.rate_map_descriptor(&message, &desc).unwrap().unwrap();
+        let made = dec.rate_map_descriptor(&message, &desc).unwrap();
         let layer = made.layer(0).unwrap();
         let read = |at: *mut u32, n: usize| {
             // SAFETY: the layer holds `n` samples at its storage.
@@ -546,7 +545,6 @@ mod tests {
                 deallocator: None,
                 zero_from: None,
             })
-            
             .unwrap();
         dec.insert(BUFFER, ObjHandle::Buffer(buffer)).unwrap();
         let copy = |at, buffer| {

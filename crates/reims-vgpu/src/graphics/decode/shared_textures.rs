@@ -234,19 +234,19 @@ fn view_over<P: Platform>(
     storage: &P::Texture,
     desc: &RgfxTextureDescriptor,
     resource_id: u64,
-) -> RaiseResult<Option<P::Texture>> {
+) -> Option<P::Texture> {
     let format = u64::from(desc.pixel_format);
     let Some(swizzle) = own_swizzle(desc.swizzle) else {
-        return Ok(storage.new_texture_view_at_index(format, resource_id));
+        return storage.new_texture_view_at_index(format, resource_id);
     };
-    Ok(storage.new_swizzled_texture_subview_at_index(
+    storage.new_swizzled_texture_subview_at_index(
         format,
         desc.texture_type.into(),
         NsRange::new(0, desc.mipmap_level_count.max(1).into()),
         NsRange::new(0, slices(desc)),
         swizzle,
         resource_id,
-    ))
+    )
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -265,11 +265,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Err(DecodeError::Refused.into());
         }
         // Refused for what the platform says it was ([`DecodeError::refused_for`]).
-        let storage = match self.shared_storage(device, &m.desc)? {
+        let storage = match self.shared_storage(device, &m.desc) {
             Ok(storage) => storage,
             Err(cause) => return Err(DecodeError::refused_for(cause).into()),
         };
-        let view = view_over::<P>(&storage, &m.desc, m.resource_id)?.ok_or(DecodeError::Refused)?;
+        let view = view_over::<P>(&storage, &m.desc, m.resource_id).ok_or(DecodeError::Refused)?;
         self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
         self.shared.shared_textures.made(m.obj_id, storage, m.desc);
         Ok(())
@@ -281,12 +281,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         desc: &RgfxTextureDescriptor,
-    ) -> RaiseResult<Result<P::Texture, NilCause>> {
+    ) -> Result<P::Texture, NilCause> {
         let mut desc = super::texture_desc(desc, 0);
         desc.swizzle = None;
         desc.resource_index = None;
         let descriptor = self.platform.texture_descriptor(&desc);
-        Ok(device.new_texture_or_cause(&descriptor))
+        device.new_texture_or_cause(&descriptor)
     }
 
     /// Makes the shared storages `saved` again, named as they were ([`SharedTextures::again`]).
@@ -297,7 +297,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         saved: &[SavedStorage],
     ) -> Result<(), String> {
         for one in saved {
-            let made = super::refusing(|| self.shared_storage(device, &one.desc));
+            let made = super::refusing(|| Ok(self.shared_storage(device, &one.desc)));
             let Ok(Ok(storage)) = made else {
                 return Err("a shared texture was refused".to_owned());
             };
@@ -321,7 +321,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> Result<(), String> {
         let shared = &self.shared.shared_textures;
         let (storage, desc) = shared.at(at).ok_or("no such shared texture")?;
-        let made = super::refusing(|| view_over::<P>(&storage, &desc, resource_id));
+        let made = super::refusing(|| Ok(view_over::<P>(&storage, &desc, resource_id)));
         let Ok(Some(view)) = made else {
             return Err("the view of the shared texture was refused".to_owned());
         };
@@ -384,7 +384,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .named(m.name)
                 .ok_or(RGFX_STATUS_NOT_FOUND)?;
             let view =
-                view_over::<P>(&storage, &desc, m.resource_id)?.ok_or(RGFX_STATUS_NOT_FOUND)?;
+                view_over::<P>(&storage, &desc, m.resource_id).ok_or(RGFX_STATUS_NOT_FOUND)?;
             if !self.shared.shared_textures.imported(m.obj_id, m.name) {
                 return Err(RGFX_STATUS_NOT_FOUND.into());
             }

@@ -44,7 +44,6 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{NsRange, PixelFormatInfo};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
-use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::counted;
 use reims_vgpu_vulkan::gpu::no_texture::{views_with_usage, views_without_usage};
@@ -209,17 +208,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         block: Option<u64>,
         info: &PixelFormatInfo,
         has_alpha_plane: bool,
-    ) -> RaiseResult<Option<(P::Texture, ShapeUse)>> {
+    ) -> Option<(P::Texture, ShapeUse)> {
         let caches = &self.surface_caches;
-        let Some(block) = block.filter(|&block| caches.has(block)) else {
-            return Ok(None);
-        };
+        let block = block.filter(|&block| caches.has(block))?;
         let unshaped = |count: fn(&mut ShapeCounts)| {
             caches.count_shapes(|c| {
                 count(c);
                 c.unshaped += 1;
             });
-            Ok(None)
+            None
         };
         if has_alpha_plane {
             return unshaped(|_| {});
@@ -311,7 +308,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             writes: takes_storage(m),
             reference,
         };
-        Ok(Some((view, shape)))
+        Some((view, shape))
     }
 
     /// Whether the plain shape of `shape_format` the texture `m` asks lies over takes it as a
@@ -526,7 +523,6 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::Step;
     use reims_vgpu_vulkan::core::testkit::impls::resource::{RETARGET, TEXTURE_SLOT_WRITES};
     use reims_vgpu_vulkan::rt_platform::RestoreFence;
-
 
     /// A shape's image (`ApiPlatform::own_texture`).
     const IMAGE: &str = "newTextureWithDescriptor:";
@@ -3419,9 +3415,7 @@ mod tests {
         }
 
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &first, first_uses.unwrap(), || {
-                first.commit()
-            })
+            .finish(&r.device, 1, &first, first_uses.unwrap(), || first.commit())
             .unwrap();
         drop(reader_uses);
         complete_staged(&r);

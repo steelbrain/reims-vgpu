@@ -85,9 +85,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let length = pipeline.visible_function_table_length(function_count);
                 let (own_block, table) =
                     self.in_a_block(obj_id, MemoryClass::Shared, length, || {
-                        Ok(pipeline.new_visible_function_table(function_count))
+                        pipeline.new_visible_function_table(function_count)
                     });
-                let table = table?.ok_or(RGFX_STATUS_REFUSED)?;
+                let table = table.ok_or(RGFX_STATUS_REFUSED)?;
                 let made = RgfxFunctionPointerState {
                     gpu_resource_id: table.gpu_resource_id(),
                     allocated_size: table.allocated_size(),
@@ -110,7 +110,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             if !listed {
                 return Err(RGFX_STATUS_INVALID_ARGUMENT.into());
             }
-            let function = match super::linked_functions::<P>(refs)? {
+            let function = match super::linked_functions::<P>(refs) {
                 Ok(mut made) => made.functions.pop(),
                 Err(reason) => {
                     reims_vgpu_vulkan::counted_warn!(
@@ -134,14 +134,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `FUNCTION_TABLE_SET`: the entries the message names set through the table's platform
     /// object. A table or handle the sender does not hold is a bad reference, and a message
     /// shorter than its handles malformed, each setting nothing; a range past the table, or a
-    /// handle the platform refuses, is the platform's call's refusal (a raise, or rt's refusal,
-    /// counted), which sets none either.
-    pub(crate) fn function_table_set(
-        &self,
-        message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
+    /// handle the platform refuses, is the platform's call's refusal, counted, which sets
+    /// none either.
+    pub(crate) fn function_table_set(&self, message: &[u8]) -> Result<(), DecodeError> {
         let Some(m) = read::<RgfxFunctionTableSet>(message) else {
-            return Ok(Err(DecodeError::Malformed));
+            return Err(DecodeError::Malformed);
         };
         let head = size_of::<RgfxFunctionTableSet>();
         let ids: Option<Vec<u64>> = usize::try_from(m.count)
@@ -157,10 +154,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                     .collect()
             });
         let Some(ids) = ids else {
-            return Ok(Err(DecodeError::Malformed));
+            return Err(DecodeError::Malformed);
         };
         let Some(ObjHandle::FunctionTable(table)) = self.named(m.obj_id) else {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference);
         };
         let mut handles = Vec::with_capacity(ids.len());
         for &id in &ids {
@@ -170,11 +167,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             match self.named(id) {
                 Some(ObjHandle::FunctionHandle(h)) => handles.push(Some(h)),
-                _ => return Ok(Err(DecodeError::BadReference)),
+                _ => return Err(DecodeError::BadReference),
             }
         }
         table.set_functions(&handles, NsRange::new(m.first, m.count));
-        Ok(Ok(()))
+        Ok(())
     }
 }
 
@@ -568,11 +565,11 @@ mod tests {
         let ours = || crate::platform::counted("rt-refused-ours");
         let before = ours();
         for set in [table_set(0x50, 1, &[0x41, 0]), table_set(0x50, 0, &[0x40])] {
-            assert_eq!(dec.function_table_set(&set).unwrap(), Ok(()));
+            assert_eq!(dec.function_table_set(&set), Ok(()));
         }
         assert_eq!(ours(), before);
         let past = table_set(0x50, 2, &[0x40, 0x40]);
-        assert_eq!(dec.function_table_set(&past).unwrap(), Ok(()));
+        assert_eq!(dec.function_table_set(&past), Ok(()));
         assert_eq!(ours(), before + 1);
     }
 }

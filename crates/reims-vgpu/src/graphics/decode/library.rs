@@ -44,7 +44,6 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
-use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 use sha2::{Digest, Sha256};
 
@@ -488,12 +487,8 @@ impl<P: Platform> LibraryJob<P> {
 /// from the bytes, unchanged. The platform's make needs nothing of the key, so the key is hashed
 /// beside it, on a thread of its own, where the bytes are at least [`KEY_BESIDE_MIN`], and
 /// joined before this returns: the library is stored, and its create answered, with its key
-/// known, as when the key is hashed first. A platform raise propagates; the caller then stores
-/// [`MadeLibrary::refused`].
-pub(crate) fn make_library<P: Platform>(
-    device: &P::Device,
-    job: &LibraryJob<P>,
-) -> RaiseResult<MadeLibrary<P>> {
+/// known, as when the key is hashed first.
+pub(crate) fn make_library<P: Platform>(device: &P::Device, job: &LibraryJob<P>) -> MadeLibrary<P> {
     let bytes = job.bytes.as_slice();
     let (key, made) = match job.guest_key {
         Some(guest) if bytes.len() >= KEY_BESIDE_MIN => std::thread::scope(|scope| {
@@ -532,14 +527,14 @@ pub(crate) fn make_library<P: Platform>(
             Some(format!("the platform answered an error: {}", e.description)),
         ),
     };
-    Ok(MadeLibrary {
+    MadeLibrary {
         obj_id: job.obj_id,
         library,
         key,
         slot: Arc::clone(&job.slot),
         resets: job.resets,
         refusal,
-    })
+    }
 }
 
 /// The key a library of `bytes`, which the guest sent with key `guest`, is kept under, and the
@@ -928,7 +923,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             LibraryStart::Chunk => return Ok(()),
             LibraryStart::Refused { error, .. } => return Err(error.into()),
         };
-        let made = match super::refusing(|| make_library::<P>(device, &job)) {
+        let made = match super::refusing(|| Ok(make_library::<P>(device, &job))) {
             Ok(made) => made,
             Err(raise) => {
                 self.finish_library(MadeLibrary::refused(job, raise.to_string()));

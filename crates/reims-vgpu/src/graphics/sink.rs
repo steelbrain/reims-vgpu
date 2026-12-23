@@ -220,7 +220,7 @@ use reims_vgpu_vulkan::core::platform::values::{
     AttachmentDesc, PagesAccess, RenderPassDesc, TextureDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
+use reims_vgpu_vulkan::core::raise::refusals;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::os::OsVm;
@@ -235,7 +235,6 @@ use super::color::DisplayColor;
 use super::decode::unkept::Kind;
 use super::fault_walk::{HostObject, name_role};
 use super::{DisplayHold, Drawable, DrawnPresents, Presented, Shown};
-use crate::entry::no_catch;
 use crate::platform::{ApiPlatform, ViewImports};
 use reims_vgpu_graphics::wire::{
     RGFX_COLOR_MATRIX, RGFX_COLOR_PLANE_GAMMA, RGFX_COLOR_POST_GAMMA, RGFX_COLOR_PRE_GAMMA,
@@ -386,12 +385,12 @@ pub(super) struct Open<E> {
     /// The encoder, until it is ended.
     encoder: Option<E>,
     /// Its end: `endEncoding`.
-    end: fn(&E) -> RaiseResult<()>,
+    end: fn(&E),
 }
 
 impl<E> Open<E> {
     /// `encoder`, open, which `end` ends.
-    pub(super) fn new(encoder: E, end: fn(&E) -> RaiseResult<()>) -> Open<E> {
+    pub(super) fn new(encoder: E, end: fn(&E)) -> Open<E> {
         Open {
             encoder: Some(encoder),
             end,
@@ -409,7 +408,7 @@ impl<E> Open<E> {
     /// Ends the encoder.
     pub(super) fn end(mut self) {
         if let Some(encoder) = self.encoder.take() {
-            no_catch((self.end)(&encoder));
+            (self.end)(&encoder);
         }
     }
 }
@@ -418,7 +417,7 @@ impl<E> Drop for Open<E> {
     fn drop(&mut self) {
         if let Some(encoder) = self.encoder.take() {
             let end = self.end;
-            if let Err(refusal) = refusals::refusing(|| no_catch(end(&encoder))) {
+            if let Err(refusal) = refusals::refusing(|| end(&encoder)) {
                 log::debug!(
                     target: "reims_vgpu::graphics",
                     "the end of a refused draw's encoder was refused too: {refusal}"
@@ -429,8 +428,8 @@ impl<E> Drop for Open<E> {
 }
 
 /// A render encoder's end.
-fn end_render<P: Platform>(encoder: &P::RenderEncoder) -> RaiseResult<()> {
-    Ok(encoder.encode(RenderCmd::EndEncoding).go_on())
+fn end_render<P: Platform>(encoder: &P::RenderEncoder) {
+    encoder.encode(RenderCmd::EndEncoding).go_on();
 }
 
 /// Folds `encoded`, the platform's answer to a pass or a command of a draw, into `recorded`, the
@@ -454,8 +453,8 @@ fn frame_refused<T>() -> Option<T> {
 }
 
 /// A blit encoder's end.
-pub(super) fn end_blit<P: Platform>(encoder: &P::BlitEncoder) -> RaiseResult<()> {
-    Ok(encoder.encode(BlitCmd::EndEncoding).go_on())
+pub(super) fn end_blit<P: Platform>(encoder: &P::BlitEncoder) {
+    encoder.encode(BlitCmd::EndEncoding).go_on();
 }
 
 /// How long a draw goes without asking again for what the platform refused it (the module doc, "A
@@ -1042,11 +1041,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             resource_options: Some(IMPORT_OPTIONS),
             ..TextureDesc::default()
         });
-        let made = buffer.new_texture(
-            &descriptor,
-            offset,
-            u64::from(scanout.stride),
-        );
+        let made = buffer.new_texture(&descriptor, offset, u64::from(scanout.stride));
         let Some(texture) = made else {
             reims_vgpu_vulkan::counted_warn!(
                 VIEW_REFUSED_CODE, target: "reims_vgpu::graphics",
@@ -1329,8 +1324,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             not_read("the row is too long");
             return;
         };
-        let Some(buffer) = self.device.new_buffer_of_length(length, 0)
-        else {
+        let Some(buffer) = self.device.new_buffer_of_length(length, 0) else {
             not_read("the platform refused its buffer");
             return;
         };
@@ -1339,8 +1333,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return;
         };
         let blit = Open::new(blit, end_blit::<P>);
-        let copied = blit.get().encode(
-            BlitCmd::CopyTextureToBuffer {
+        let copied = blit
+            .get()
+            .encode(BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(texture),
                 source_slice: 0,
                 source_level: 0,
@@ -1351,9 +1346,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 destination_bytes_per_row: length,
                 destination_bytes_per_image: length,
                 options: None,
-            },
-        )
-        .recorded();
+            })
+            .recorded();
         blit.end();
         if !copied {
             not_read("the platform refused its copy");
@@ -1744,7 +1738,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 Some((texture, drawn)) => (texture.clone_ref(), Arc::clone(drawn)),
             },
             _ => {
-                let texture = self.new_texture(format, values, TABLE_USAGE, Some(PRIVATE));
+                let texture = self.new_texture(format, values, TABLE_USAGE, Some(PRIVATE))?;
                 name_role::<P>(Role::ColorTable, HostObject::Texture(&texture));
                 let drawn = Arc::new(AtomicBool::new(false));
                 *kept = Some(ColorTable {
@@ -1776,13 +1770,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return None;
         }
         encoded?;
-        command_buffer.add_completed_handler(
-            Box::new(move |info| {
-                if info.status == CommandBufferStatus::COMPLETED {
-                    drawn.store(true, Ordering::Release);
-                }
-            }),
-        );
+        command_buffer.add_completed_handler(Box::new(move |info| {
+            if info.status == CommandBufferStatus::COMPLETED {
+                drawn.store(true, Ordering::Release);
+            }
+        }));
         Some(texture)
     }
 
@@ -1838,7 +1830,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return Some(ramp.clone_ref());
         }
         let (values, pixel) = table_values(format)?;
-        let ramp = self.new_texture(format, values, RAMP_USAGE, None);
+        let ramp = self.new_texture(format, values, RAMP_USAGE, None)?;
         name_role::<P>(Role::ColorRamp, HostObject::Texture(&ramp));
         let bytes: Vec<u8> = (0..u32::try_from(values).ok()?).flat_map(pixel).collect();
         let length = u64::try_from(bytes.len()).ok()?;
@@ -2176,6 +2168,7 @@ mod tests {
     use super::super::color::Table;
     use super::super::{DisplayHold, ShownTexture, ShownView};
     use super::*;
+    use crate::entry::no_catch;
 
     const FRAGMENT_BUFFER: &str = "setFragmentBuffer:offset:atIndex:";
     const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
@@ -3057,7 +3050,6 @@ mod tests {
         });
         let target = (platform.metal_device(None).unwrap())
             .new_texture(&descriptor)
-            
             .unwrap();
         let image = PixelRect {
             x: 0,
@@ -3114,10 +3106,7 @@ mod tests {
             height: 32,
             ..TextureDesc::default()
         });
-        draw.device
-            .new_texture(&descriptor)
-            
-            .unwrap()
+        draw.device.new_texture(&descriptor).unwrap()
     }
 
     /// A 64 × 32 BGRA8 drawable, which the display renders into: of
@@ -3130,10 +3119,7 @@ mod tests {
             usage: 0x1 | 0x4,
             ..TextureDesc::default()
         });
-        draw.device
-            .new_texture(&descriptor)
-            
-            .unwrap()
+        draw.device.new_texture(&descriptor).unwrap()
     }
 
     /// The bytes of a buffer the fake platform made.
@@ -3898,9 +3884,7 @@ mod tests {
                 resource_index: Some((7, true)),
                 ..TextureDesc::default()
             });
-            draw.device.new_texture(&descriptor)
-                
-                .unwrap()
+            draw.device.new_texture(&descriptor).unwrap()
         };
         let surface = placed();
         assert_eq!(surface.resource_index(), 7);
@@ -3989,10 +3973,7 @@ mod tests {
             height,
             ..TextureDesc::default()
         });
-        draw.device
-            .new_texture(&descriptor)
-            
-            .unwrap()
+        draw.device.new_texture(&descriptor).unwrap()
     }
 
     /// On Linux, a frame whose presented surface lies on an exported plane the compositor takes
@@ -4668,9 +4649,7 @@ mod tests {
                 resource_index: Some((PLACED, true)),
                 ..TextureDesc::default()
             });
-            let texture = device.new_texture(&descriptor)
-                
-                .unwrap();
+            let texture = device.new_texture(&descriptor).unwrap();
             assert_eq!(texture.resource_index(), PLACED);
             let bytes: Vec<u8> = rgba.repeat((W * H) as usize);
             let length = bytes.len() as u64;
@@ -4689,7 +4668,6 @@ mod tests {
                     u64::from(W) * 4,
                     length,
                 )
-                
                 .go_on();
             texture
         };
@@ -4716,9 +4694,7 @@ mod tests {
                 resource_options: Some(0),
                 ..TextureDesc::default()
             });
-            let target = device.new_texture(&descriptor)
-                
-                .unwrap();
+            let target = device.new_texture(&descriptor).unwrap();
             let (command_buffer, hold) = drawn_shown(&draw, &target, whole).expect("a draw");
             command_buffer.commit().unwrap();
             command_buffer.wait_until_completed();
@@ -4826,7 +4802,6 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                
                 .unwrap()
         };
         let whole = PixelRect {
@@ -4911,7 +4886,6 @@ mod tests {
                         u64::from(W) * 4,
                         length,
                     )
-                    
                     .go_on();
                 ShownTexture {
                     texture,
@@ -4996,7 +4970,6 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                
                 .unwrap()
         };
         let fill = |texture: &P::Texture, bytes: &[u8], (width, height): (u32, u32)| {
@@ -5016,7 +4989,6 @@ mod tests {
                     u64::from(width) * 4,
                     length,
                 )
-                
                 .go_on();
         };
         let swap: Table = Arc::from(vec![
@@ -5225,7 +5197,6 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                
                 .unwrap()
         };
         let surface = new_texture(0x1, side as u64);
@@ -5249,7 +5220,6 @@ mod tests {
                 side as u64 * 4,
                 pixels.len() as u64,
             )
-            
             .go_on();
         let rect = PixelRect {
             x: 0,
@@ -5361,7 +5331,6 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                
                 .unwrap()
         };
         let surface = |format: u64| {
@@ -5385,7 +5354,6 @@ mod tests {
                     (WIDTH * 4) as u64,
                     pixels.len() as u64,
                 )
-                
                 .go_on();
             surface
         };

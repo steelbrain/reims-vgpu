@@ -141,9 +141,8 @@ impl<P: Platform> SurfaceViews<P> {
             refusals::refusing(|| Self::private_view(views, platform, device, block, 0, None))
         });
         match made {
-            Ok(Ok(Some(_))) => {}
-            Ok(Ok(None)) => return Err("its view was not made".to_owned()),
-            Ok(Err(raise)) => return Err(raise.to_string()),
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("its view was not made".to_owned()),
             Err(refusal) => return Err(refusal.to_string()),
         }
         let mut v = views.lock();

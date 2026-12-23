@@ -340,9 +340,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         let desc = icb_desc(&m);
         let length = device.indirect_command_buffer_length(&desc, m.max_command_count);
         let (own_block, made) = self.in_a_block(m.obj_id, MemoryClass::Private, length, || {
-            Ok(device.new_indirect_command_buffer(&desc, m.max_command_count, m.options))
+            device.new_indirect_command_buffer(&desc, m.max_command_count, m.options)
         });
-        let Some(icb) = made? else {
+        let Some(icb) = made else {
             log::warn!(
                 target: "reims_vgpu::graphics",
                 "indirect command buffer {:#x} not made: the platform answered nil for {} \
@@ -498,7 +498,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             message,
             |run: &RgfxIcbSlotPagesRun, tally| {
                 let done = self.pages_slot_run(device, run, tally);
-                tally.count(run.icb_obj_id, run.first_command.into(), carried(done));
+                tally.count(run.icb_obj_id, run.first_command.into(), carried(Ok(done)));
             },
         )
     }
@@ -533,7 +533,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         slots_pipelines(message, pending, |run: &RgfxIcbSlotPagesRun| {
             let len = self.slots_len(&in_region(run))?;
             let pages = self.own_pages(device, run.block_offset, run.block_size);
-            let pages = pages.ok()?.ok()?;
+            let pages = pages.ok()?;
             if !pages.holds(run.pages_offset, len) {
                 return None;
             }
@@ -571,15 +571,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         device: &P::Device,
         run: &RgfxIcbSlotPagesRun,
         tally: &mut Tally,
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let pages = match self.own_pages(device, run.block_offset, run.block_size)? {
-            Ok(pages) => pages,
-            Err(why) => return Ok(Err(why)),
-        };
+    ) -> Result<(), DecodeError> {
+        let pages = self.own_pages(device, run.block_offset, run.block_size)?;
         let shape = in_region(run);
         let (offset, stride) = (run.pages_offset, u64::from(run.slot_bytes));
         let first = pages.at().wrapping_add(offset);
-        Ok(self.slots_of(
+        self.slots_of(
             &shape,
             |len| pages.holds(offset, len),
             // SAFETY: the run's slots lie in the block's pages (`holds`, which `slots_of` checks
@@ -587,7 +584,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             // long as the device, or the block's view, which it holds.
             |start, n| unsafe { take_records_at(first.wrapping_add(start * stride), stride, n, 2) },
             tally,
-        ))
+        )
     }
 
     /// One run of an `ICB_SLOTS`, refused whole, taking nothing, where its span cannot be read.
@@ -1405,12 +1402,7 @@ fn contain(
 /// `done`, an encode of command `index` carried out, as [`Dropped`] holds it: one that named an
 /// object whose create the host refused is dropped, the command reset (`reset`) and dropped.
 #[inline]
-fn settle(
-    dropped: &Dropped,
-    index: u64,
-    done: Carried,
-    reset: impl FnOnce(),
-) -> Carried {
+fn settle(dropped: &Dropped, index: u64, done: Carried, reset: impl FnOnce()) -> Carried {
     match done {
         Err(failure) => match failure.refused() {
             Some(cause) => {
@@ -3062,8 +3054,7 @@ mod tests {
         // Each case: the refused field's place, its selector, and how many of its sends to let
         // run before it.
         let cases = [(0, pipeline, 0), (2, VB, 1), (5, barrier, 0)];
-        let mut index = 0u32;
-        for (place, sel, skip) in cases {
+        for (index, (place, sel, skip)) in (0u32..).zip(cases) {
             assert!(region.write(SLOTS, &render_slot(&render, held)));
             let message = slots(&[run(RENDER_ICB_2, RGFX_ICB_SLOTS_RENDER, SLOTS, index, 1)]);
             p.script().after(sel, skip, Step::crash());
@@ -3076,11 +3067,7 @@ mod tests {
             let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB_2) else {
                 panic!("no indirect command buffer");
             };
-            let c = icb
-                .render_command(index.into())
-                
-                .unwrap()
-                .recorded();
+            let c = icb.render_command(index.into()).unwrap().recorded();
             let standing = [
                 c.pipeline != 0,
                 held_at(&c.vertex_buffers, 0) != 0,
@@ -3092,7 +3079,6 @@ mod tests {
             let mut stand = [true; 6];
             stand[place] = false;
             assert_eq!(standing, stand, "place {place}");
-            index += 1;
         }
 
         let compute = RgfxIcbComputeSlot {
@@ -3135,8 +3121,7 @@ mod tests {
             barrier,
         ];
         let cases = [(0, pipeline, 0), (3, length, 0), (7, barrier, 0)];
-        let mut index = 0u32;
-        for (place, sel, skip) in cases {
+        for (index, (place, sel, skip)) in (0u32..).zip(cases) {
             let slot = compute_slot(&compute, held, &[(0, 512)]);
             assert!(region.write(SLOTS, &slot));
             let message = slots(&[run(COMPUTE_ICB_2, RGFX_ICB_SLOTS_COMPUTE, SLOTS, index, 1)]);
@@ -3150,11 +3135,7 @@ mod tests {
             let Some(ObjHandle::Icb(icb)) = dec.named(COMPUTE_ICB_2) else {
                 panic!("no indirect command buffer");
             };
-            let c = icb
-                .compute_command(index.into())
-                
-                .unwrap()
-                .recorded();
+            let c = icb.compute_command(index.into()).unwrap().recorded();
             let standing = [
                 c.pipeline != 0,
                 held_at(&c.kernel_buffers, 0) != 0,
@@ -3168,7 +3149,6 @@ mod tests {
             let mut stand = [true; 8];
             stand[place] = false;
             assert_eq!(standing, stand, "place {place}");
-            index += 1;
         }
     }
 
@@ -4230,8 +4210,7 @@ mod tests {
                 vertex_count: 7,
                 instance_count: 1,
                 base_instance: 0,
-            })
-            ;
+            });
         }
         // The guest then sets vertex buffer 0 alone: the slot still holds the first draw's
         // fields, but not their bits.

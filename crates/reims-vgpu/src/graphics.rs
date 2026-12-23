@@ -153,7 +153,6 @@ use zerocopy::{FromBytes, IntoBytes};
 use crate::DefaultPlatform;
 use crate::cursor::{CursorGlyph, CursorGlyphFn, CursorMoveFn, CursorShowFn};
 use crate::entry;
-use crate::entry::no_catch;
 use crate::error::Error;
 use crate::graphics::color::{ColorChange, ColorStaging, DisplayColor};
 use crate::graphics::compile::{CompileKind, CompileOf, CompilePool, Pending, Ticket};
@@ -3543,22 +3542,20 @@ impl<P: Platform> Presented<P> {
             }
             let presented = Arc::clone(self);
             let finished = Arc::clone(&handed);
-            cb.add_completed_handler(
-                Box::new(move |info: CompletedInfo| {
-                    let Some((copy, let_go, then)) = finished.lock().take() else {
-                        return;
-                    };
-                    if info.status == CommandBufferStatus::COMPLETED {
-                        presented.shown_copied(at, Some(copy), None, let_go, then);
-                    } else {
-                        copy_not_shown(&format!(
-                            "its command buffer ended with status {:?} ({:?})",
-                            info.status, info.error
-                        ));
-                        presented.shown_copied(at, None, Some(copy), let_go, then);
-                    }
-                }),
-            );
+            cb.add_completed_handler(Box::new(move |info: CompletedInfo| {
+                let Some((copy, let_go, then)) = finished.lock().take() else {
+                    return;
+                };
+                if info.status == CommandBufferStatus::COMPLETED {
+                    presented.shown_copied(at, Some(copy), None, let_go, then);
+                } else {
+                    copy_not_shown(&format!(
+                        "its command buffer ended with status {:?} ({:?})",
+                        info.status, info.error
+                    ));
+                    presented.shown_copied(at, None, Some(copy), let_go, then);
+                }
+            }));
             // The command buffer holds the two textures from its encode to its end: these go
             // before its commit, so no hold of this thread's outlives the release's answer.
             drop((source, target));
@@ -6671,7 +6668,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let (ty, seqno, obj_id) = message_identity(message);
         let answer = entry::run(|| {
             let decoder = self.sender(poster, message);
-            refusing(|| decoder.argument_layout(&self.device, message))
+            refusing(|| Ok(decoder.argument_layout(&self.device, message)))
         });
         let (seqno, status) = answer.unwrap_or((Some(seqno), RGFX_STATUS_REFUSED));
         if status != RGFX_STATUS_OK {
@@ -6725,7 +6722,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn make(&self, job: LibraryJob<P>, poster: &CompletionPoster) {
         entry::run(|| {
             let (obj_id, seqno) = (job.obj_id, job.seqno);
-            let made = match refusing(|| make_library::<P>(&self.device, &job)) {
+            let made = match refusing(|| Ok(make_library::<P>(&self.device, &job))) {
                 Ok(made) => made,
                 Err(raise) => MadeLibrary::refused(job, raise.to_string()),
             };
@@ -6848,7 +6845,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let Some(staging) = self.colors.get(color.display as usize) else {
             return;
         };
-         if let Err(dropped) = staging.lock().part(color, entries) {
+        if let Err(dropped) = staging.lock().part(color, entries) {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:? = dropped;
                 "a display colour part of transaction {} (stage {}, entries {} on of {}, {} \

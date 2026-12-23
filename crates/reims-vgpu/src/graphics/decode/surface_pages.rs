@@ -423,7 +423,7 @@ use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, OptionSet, PagesAccess, PagesPlane};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
+use reims_vgpu_vulkan::core::raise::refusals;
 use reims_vgpu_vulkan::core::sync::{Mutex, MutexGuard};
 
 use crate::platform::{KnownSwitch, ViewImports};
@@ -1233,8 +1233,8 @@ impl<P: Platform> Unmade<P> {
         &self,
         device: &P::Device,
         view: &Arc<SurfaceView<P>>,
-    ) -> RaiseResult<Result<P::Buffer, PagesRefusal>> {
-        Ok(import_over(device, view, self.held)?.ok_or(PagesRefusal::NoBuffer))
+    ) -> Result<P::Buffer, PagesRefusal> {
+        import_over(device, view, self.held).ok_or(PagesRefusal::NoBuffer)
     }
 }
 
@@ -2049,16 +2049,13 @@ impl<P: Platform> SurfaceViews<P> {
         block: u64,
         block_size: u64,
         context: Option<u32>,
-    ) -> RaiseResult<Option<Arc<SurfaceView<P>>>> {
+    ) -> Option<Arc<SurfaceView<P>>> {
         let (runs, length, copies, imports, access, owner, load) = {
             let mut v = views.lock();
-            let Some(p) = (v.private.get(&block))
-                .filter(|p| block_size <= p.block_size && context.is_none_or(|c| c == p.context))
-            else {
-                return Ok(None);
-            };
+            let p = (v.private.get(&block))
+                .filter(|p| block_size <= p.block_size && context.is_none_or(|c| c == p.context))?;
             if let Some((view, _)) = &p.view {
-                return Ok(Some(Arc::clone(view)));
+                return Some(Arc::clone(view));
             }
             let (runs, length) = (p.runs.clone(), p.length);
             let (access, owner) = (p.access, p.context);
@@ -2079,11 +2076,11 @@ impl<P: Platform> SurfaceViews<P> {
                         runs.len()
                     );
                 }
-                return Ok(Some(view));
+                return Some(view);
             }
             if v.memory.is_none() {
                 v.refused(PagesRefusal::NoMemoryMap);
-                return Ok(None);
+                return None;
             }
             (
                 runs,
@@ -2122,9 +2119,9 @@ impl<P: Platform> SurfaceViews<P> {
                 mapped = now();
                 let held = trail::Held::over(Some(owner), Some(block), runs.iter().copied());
                 let import = match &imports {
-                    Some(imports) => known_import_over(imports, device, &view, access, held)?
+                    Some(imports) => known_import_over(imports, device, &view, access, held)
                         .map(|(import, switch)| (import, Some(switch))),
-                    None => import_over(device, &view, held)?.map(|import| (import, None)),
+                    None => import_over(device, &view, held).map(|import| (import, None)),
                 };
                 match import {
                     Some((import, switch)) => Ok((view, Some(import), switch)),
@@ -2159,7 +2156,7 @@ impl<P: Platform> SurfaceViews<P> {
             Ok(made) => made,
             Err(why) => {
                 v.refused(why);
-                return Ok(None);
+                return None;
             }
         };
         // The block's entry as it was taken, else it went meanwhile (a release, its context's
@@ -2168,14 +2165,14 @@ impl<P: Platform> SurfaceViews<P> {
         else {
             drop(v);
             drop((view, import, switch));
-            return Ok(None);
+            return None;
         };
         let imported = import.is_some();
         p.view = Some((Arc::clone(&view), import));
         p.known = imported && imports.is_some();
         p.switch = switch;
         v.counts.private += 1;
-        Ok(Some(view))
+        Some(view)
     }
 
     /// The cache's view of `runs`, taken to the back, with its import, as the view of the pages
@@ -2270,14 +2267,14 @@ impl<P: Platform> SurfaceViews<P> {
         (block, owner, runs): (u64, u32, &[(u64, u64)]),
         view: Arc<SurfaceView<P>>,
         (imports, access): (Option<ViewImports<P>>, PagesAccess),
-    ) -> RaiseResult<Option<Arc<SurfaceView<P>>>> {
+    ) -> Option<Arc<SurfaceView<P>>> {
         let clock = platform.clock();
         let begun = views_debug().then(|| clock.now_mono());
         let held = trail::Held::over(Some(owner), Some(block), runs.iter().copied());
         let made = match &imports {
             Some(imports) => known_import_over(imports, device, &view, access, held)
-                .map(|made| made.map(|(import, switch)| (import, Some(switch)))),
-            None => import_over(device, &view, held).map(|made| made.map(|import| (import, None))),
+                .map(|(import, switch)| (import, Some(switch))),
+            None => import_over(device, &view, held).map(|import| (import, None)),
         };
         let imported = begun.map(|begun| clock.now_mono().saturating_duration_since(begun));
         let stamp = |what: &str| {
@@ -2294,17 +2291,13 @@ impl<P: Platform> SurfaceViews<P> {
         };
         let mut v = views.lock();
         let (import, switch) = match made {
-            Ok(Some(made)) => made,
-            Ok(None) => {
+            Some(made) => made,
+            None => {
                 v.not_imported_again(&view);
                 v.refused(PagesRefusal::NoBuffer);
                 drop(v);
                 stamp("its import not made");
-                return Ok(None);
-            }
-            Err(raise) => {
-                v.not_imported_again(&view);
-                return Err(raise);
+                return None;
             }
         };
         // The block's entry as it was taken, else it went meanwhile (a release, its context's
@@ -2316,7 +2309,7 @@ impl<P: Platform> SurfaceViews<P> {
             drop(v);
             drop((import, switch));
             stamp("imported, the block gone,");
-            return Ok(None);
+            return None;
         };
         let known = imports.is_some();
         p.view = Some((Arc::clone(&view), Some(import.clone_ref())));
@@ -2327,7 +2320,7 @@ impl<P: Platform> SurfaceViews<P> {
         drop(v);
         drop(left);
         stamp("imported");
-        Ok(Some(view))
+        Some(view)
     }
 
     /// `import`, made again over `view`, the cache's, whose import was dropped (the module doc,
@@ -2881,7 +2874,7 @@ pub(crate) fn buffer_over<P: Platform>(
     length: u64,
     options: u64,
     pin: Option<u64>,
-) -> RaiseResult<Option<P::Buffer>> {
+) -> Option<P::Buffer> {
     over(device, view, (offset, length), options, pin, None)
 }
 
@@ -2892,12 +2885,12 @@ fn import_over<P: Platform>(
     device: &P::Device,
     view: &Arc<SurfaceView<P>>,
     held: trail::Held,
-) -> RaiseResult<Option<P::Buffer>> {
-    let made = over(device, view, (0, view.length()), 0, None, Some(held))?;
+) -> Option<P::Buffer> {
+    let made = over(device, view, (0, view.length()), 0, None, Some(held));
     if made.is_some() {
         trail::record(trail::Kind::ImportMade, held);
     }
-    Ok(made)
+    made
 }
 
 /// [`buffer_over`]'s buffer over the `length` bytes at `offset`, whose free is an event of the
@@ -2909,7 +2902,7 @@ fn over<P: Platform>(
     options: u64,
     pin: Option<u64>,
     freed: Option<trail::Held>,
-) -> RaiseResult<Option<P::Buffer>> {
+) -> Option<P::Buffer> {
     debug_assert!(
         offset
             .checked_add(length)
@@ -2920,7 +2913,7 @@ fn over<P: Platform>(
     let bytes = unsafe { HostRange::new(view.base().wrapping_add(offset), length) };
     let keep = Arc::clone(view);
     super::unkept::Kind::PagesView.making(|| {
-        Ok(device.new_buffer(BufferDesc {
+        device.new_buffer(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
@@ -2934,7 +2927,7 @@ fn over<P: Platform>(
                 drop(keep);
             })),
             zero_from: None,
-        }))
+        })
     })
 }
 
@@ -2954,7 +2947,7 @@ fn known_import_over<P: Platform>(
     view: &Arc<SurfaceView<P>>,
     access: PagesAccess,
     held: trail::Held,
-) -> RaiseResult<Option<(P::Buffer, KnownSwitch)>> {
+) -> Option<(P::Buffer, KnownSwitch)> {
     let (first, length) = (view.base(), view.length());
     let keep = Arc::clone(view);
     let made = super::unkept::Kind::PagesView.making(|| {
@@ -2962,9 +2955,7 @@ fn known_import_over<P: Platform>(
             trail::record(trail::Kind::ImportFreed, held);
             drop(keep);
         });
-        let Some((at, forget, switch)) = imports(device, first, length, access, then) else {
-            return Ok(None);
-        };
+        let (at, forget, switch) = imports(device, first, length, access, then)?;
         let forget = Arc::new(Mutex::new(Some(forget)));
         let on_free = Arc::clone(&forget);
         // SAFETY: the import holds the view, so its pages stay mapped until the platform frees
@@ -2989,12 +2980,12 @@ fn known_import_over<P: Platform>(
         {
             forget();
         }
-        Ok(made.map(|buffer| (buffer, switch)))
-    })?;
+        made.map(|buffer| (buffer, switch))
+    });
     if made.is_some() {
         trail::record(trail::Kind::ImportMade, held);
     }
-    Ok(made)
+    made
 }
 
 impl<P: Platform> super::GraphicsDecoder<P> {
@@ -3146,7 +3137,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             m.block_offset,
             m.block_size,
             self.context,
-        )?;
+        );
         let Some(view) = view.filter(|v| {
             m.length != 0 && (m.offset.checked_add(m.length)).is_some_and(|end| end <= v.length())
         }) else {
@@ -3175,7 +3166,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             None => super::unkept::Kind::Pages,
         };
         let options = m.options.into();
-        let made = kind.making(|| buffer_over(device, &view, m.offset, m.length, options, pin))?;
+        let made = kind.making(|| buffer_over(device, &view, m.offset, m.length, options, pin));
         let buffer = made.ok_or(super::DecodeError::Refused)?;
         let live = self.made_as(kind, pin, buffer.gpu_address());
         if at_view == Some(false) {
@@ -3316,22 +3307,22 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         device: &P::Device,
         block: u64,
         block_size: u64,
-    ) -> RaiseResult<Result<OwnPages<P>, super::DecodeError>> {
+    ) -> Result<OwnPages<P>, super::DecodeError> {
         if !self.in_own_block(block, block_size) {
-            return Ok(Err(super::DecodeError::BadReference));
+            return Err(super::DecodeError::BadReference);
         }
         // Its block's `SURFACE_PAGES` is carried out on the surface worker.
         self.settle_surface(block);
         if !self.read_only_pages_admit("ICB_SLOTS_IN_PAGES", block, None) {
-            return Ok(Err(super::DecodeError::Refused));
+            return Err(super::DecodeError::Refused);
         }
         let ram = (self.shared.surface_views.lock()).private_ram(block, block_size, self.context);
         if let Some((at, length)) = ram {
-            return Ok(Ok(OwnPages {
+            return Ok(OwnPages {
                 at,
                 length,
                 _view: None,
-            }));
+            });
         }
         let view = SurfaceViews::private_view(
             &self.shared.surface_views,
@@ -3340,14 +3331,12 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             block,
             block_size,
             self.context,
-        )?;
-        Ok(match view {
-            Some(view) => Ok(OwnPages {
-                at: view.base(),
-                length: view.length(),
-                _view: Some(view),
-            }),
-            None => Err(super::DecodeError::Refused),
+        );
+        let view = view.ok_or(super::DecodeError::Refused)?;
+        Ok(OwnPages {
+            at: view.base(),
+            length: view.length(),
+            _view: Some(view),
         })
     }
 }
@@ -3645,8 +3634,8 @@ pub(super) mod tests {
             }
             let views = &self.dec.shared.surface_views;
             match SurfaceViews::private_view(views, &*self.p, &self.device, block, 0, None) {
-                Ok(Some(_)) => RGFX_STATUS_OK,
-                _ => RGFX_STATUS_REFUSED,
+                Some(_) => RGFX_STATUS_OK,
+                None => RGFX_STATUS_REFUSED,
             }
         }
 
@@ -6042,12 +6031,9 @@ pub(super) mod tests {
         // An indirect command buffer's slots, which the host writes in place.
         assert!(matches!(
             r.dec.own_pages(&r.device, BLOCK, 0x2000),
-            Ok(Err(DecodeError::Refused))
+            Err(DecodeError::Refused)
         ));
-        assert!(matches!(
-            r.dec.own_pages(&r.device, writable, 0x2000),
-            Ok(Ok(_))
-        ));
+        assert!(r.dec.own_pages(&r.device, writable, 0x2000).is_ok());
         // A Managed buffer whose CPU copy is the buffer over the read-only pages, whose copies
         // would write them back.
         let managed = |obj_id: u64, cpu: u64| RgfxManagedBufferCreate {

@@ -111,7 +111,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer, Texture};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
-use reims_vgpu_vulkan::core::platform::{Encoded, Handle, HostRange, Platform};
+use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::counted;
 use zerocopy::IntoBytes as _;
@@ -244,7 +244,7 @@ struct Refill<P: Platform> {
 impl<P: Platform> Refill<P> {
     /// Every level and slice of the GPU copy replaced from the CPU copy's bytes, in the guest's
     /// RAM or in `region`, as a `TEXTURE_REPLACE_REGION` of each whole would.
-    fn upload(&self, region: &Region) -> RaiseResult<()> {
+    fn upload(&self, region: &Region) {
         let three_d = self.texture.texture_type() == TEXTURE_TYPE_3D;
         for (level, l) in (0u64..).zip(self.layout.levels()) {
             for slice in 0..self.layout.slices() {
@@ -276,7 +276,6 @@ impl<P: Platform> Refill<P> {
                     .go_on();
             }
         }
-        Ok(())
     }
 }
 
@@ -415,7 +414,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         length: u64,
         options: u64,
         pin: Option<u64>,
-    ) -> RaiseResult<Result<P::Buffer, NilCause>> {
+    ) -> Result<P::Buffer, NilCause> {
         let keep = std::sync::Arc::clone(&self.region);
         // SAFETY: the span lies inside the region (the caller checked), which stays mapped until
         // its last reference goes; the deallocator holds one until the platform frees the buffer.
@@ -425,7 +424,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 length,
             )
         };
-        Ok(device.new_buffer_or_cause(BufferDesc {
+        device.new_buffer_or_cause(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
@@ -434,7 +433,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| drop(keep))),
             zero_from: None,
-        }))
+        })
     }
 
     /// `BUFFER_OVER_HOST_MEMORY` of a `Managed` buffer, whose block the caller checked is the
@@ -448,8 +447,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         let options = u64::from(m.options);
         let pin = (m.gpu_address != 0).then_some(m.gpu_address);
         let kind = super::unkept::Kind::managed(self.unified());
-        let made = kind
-            .making(|| self.buffer_over_block(device, m.region_offset, m.length, options, pin))?;
+        let made =
+            kind.making(|| self.buffer_over_block(device, m.region_offset, m.length, options, pin));
         let buffer = match made {
             Ok(buffer) => buffer,
             Err(cause) => return Err(DecodeError::refused_for(cause).into()),
@@ -517,7 +516,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let made = kind.making(|| {
             self.buffer_over_bytes(device, bytes, m.length, options, pin, keep, zero_from)
-        })?;
+        });
         let buffer = match made {
             Ok(buffer) => buffer,
             Err(cause) => return Err(DecodeError::refused_for(cause).into()),
@@ -561,7 +560,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         pin: Option<u64>,
         keep: CopyBufferHold<P>,
         zero_from: Option<u64>,
-    ) -> RaiseResult<Result<P::Buffer, NilCause>> {
+    ) -> Result<P::Buffer, NilCause> {
         let region = Arc::clone(&self.region);
         let first = match bytes.ram {
             Some(first) => first.wrapping_add(bytes.at),
@@ -572,7 +571,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // region, which `region` keeps mapped; the deallocator holds both until the platform runs
         // it.
         let range = unsafe { HostRange::new(first, length) };
-        Ok(device.new_buffer_or_cause(BufferDesc {
+        device.new_buffer_or_cause(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
@@ -581,7 +580,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| drop((keep, region)))),
             zero_from,
-        }))
+        })
     }
 
     /// Stores the `Managed` buffer `obj_id`, whose CPU copy is `bytes`, lying over the region's
@@ -638,7 +637,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.after_submitted("BUFFER_DID_MODIFY_RANGE", m.obj_id, drain, move || {
             buffer.did_modify_range(NsRange::new(m.location, m.length));
             super::super::summary::managed::range_carried_out(m.length);
-            Ok(())
         });
         Ok(())
     }
@@ -916,7 +914,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             texture
                 .replace_region(whole, level, slice, bytes, bytes_per_row, bytes_per_image)
-                .go_on()
+                .go_on();
         });
         Ok(())
     }
@@ -977,7 +975,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         let bytes: u64 = refills.iter().map(|r| r.layout.size()).sum();
         let mut refused = 0usize;
         for refill in &refills {
-            if let Err(raise) = refusing(|| refill.upload(&self.region)) {
+            if let Err(raise) = refusing(|| {
+                refill.upload(&self.region);
+                Ok(())
+            }) {
                 refused += 1;
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = raise;
@@ -1008,7 +1009,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         obj_id: u64,
         which: Option<(u64, u64)>,
         enc: &P::BlitEncoder,
-        ) -> RaiseResult<bool> {
+    ) -> RaiseResult<bool> {
         let Some(part) = self.managed_part(obj_id) else {
             return Ok(false);
         };
@@ -1037,24 +1038,22 @@ impl<P: Platform> GraphicsDecoder<P> {
             let Some(l) = layout.level(level).filter(|_| slice < layout.slices()) else {
                 return Err(past_the_texture(slice, level));
             };
-            let copied = enc.encode(
-                BlitCmd::CopyTextureToBuffer {
-                    source_texture: Some(texture),
-                    source_slice: slice,
-                    source_level: level,
-                    source_origin: MtlOrigin { x: 0, y: 0, z: 0 },
-                    source_size: MtlSize {
-                        width: l.size[0],
-                        height: l.size[1],
-                        depth: l.size[2],
-                    },
-                    destination_buffer: Some(cpu),
-                    destination_offset: l.offset + slice * l.bytes_per_slice,
-                    destination_bytes_per_row: l.bytes_per_row,
-                    destination_bytes_per_image: if three_d { l.bytes_per_image } else { 0 },
-                    options: None,
+            let copied = enc.encode(BlitCmd::CopyTextureToBuffer {
+                source_texture: Some(texture),
+                source_slice: slice,
+                source_level: level,
+                source_origin: MtlOrigin { x: 0, y: 0, z: 0 },
+                source_size: MtlSize {
+                    width: l.size[0],
+                    height: l.size[1],
+                    depth: l.size[2],
                 },
-            );
+                destination_buffer: Some(cpu),
+                destination_offset: l.offset + slice * l.bytes_per_slice,
+                destination_bytes_per_row: l.bytes_per_row,
+                destination_bytes_per_image: if three_d { l.bytes_per_image } else { 0 },
+                options: None,
+            });
             self.sent(copied);
             copy_counts::managed_read_back(|| layout.texel_bytes(l.size));
         }
@@ -1309,7 +1308,7 @@ mod tests {
                 m.as_bytes(),
                 &self.dec,
                 &self.enc,
-                )
+            )
         }
 
         fn synchronize_texture(&self, obj_id: u64, slice: u64, level: u64) -> RaiseResult<bool> {
@@ -1323,7 +1322,7 @@ mod tests {
                 m.as_bytes(),
                 &self.dec,
                 &self.enc,
-                )
+            )
         }
 
         fn obj(&self, obj_id: u64) -> Arg {
@@ -2673,12 +2672,7 @@ mod tests {
             );
         }
 
-        let shared = |length: u64| {
-            device
-                .new_buffer_of_length(length, 0)
-                
-                .unwrap()
-        };
+        let shared = |length: u64| device.new_buffer_of_length(length, 0).unwrap();
         // The word the GPU reads from the buffer, and the one it writes into the buffer's second.
         let (out, from) = (shared(4), shared(4));
         // SAFETY: a Shared buffer of 4 bytes, which no command uses yet.
@@ -3376,19 +3370,12 @@ mod tests {
                 let op = RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE;
                 assert!(decode_op(op, m.as_bytes(), &dec, &e).unwrap());
             }
-            e.encode(BlitCmd::EndEncoding)
-                
-                .go_on();
+            e.encode(BlitCmd::EndEncoding).go_on();
             cb.commit().unwrap();
             cb.wait_until_completed();
             assert!(cb.error().is_none(), "{:?}", cb.error());
         };
-        let shared = || {
-            device
-                .new_buffer_of_length(W * H * 4, 0)
-                
-                .unwrap()
-        };
+        let shared = || device.new_buffer_of_length(W * H * 4, 0).unwrap();
         let out = shared();
         let whole = MtlSize::new(W, H, 1);
         run(
@@ -3614,11 +3601,7 @@ mod tests {
             };
             // The texture read whole by the GPU, its last texel written there, and the guest's
             // synchronizeResource: of it.
-            let shared = |length| {
-                device.new_buffer_of_length(length, 0)
-                    
-                    .unwrap()
-            };
+            let shared = |length| device.new_buffer_of_length(length, 0).unwrap();
             let (out, fill) = (shared(tight * u64::from(h)), shared(16));
             // Bytes that are a texel of every format here: 0x3c3c is no NaN of a half.
             // SAFETY: a Shared buffer's 16 bytes, which no command uses yet.
@@ -3661,9 +3644,7 @@ mod tests {
             let op = RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE;
             let encoded = decode_op(op, synchronize.as_bytes(), &dec, &e);
             assert!(encoded.unwrap(), "{case}");
-            e.encode(BlitCmd::EndEncoding)
-                
-                .go_on();
+            e.encode(BlitCmd::EndEncoding).go_on();
             cb.commit().unwrap();
             cb.wait_until_completed();
             assert!(cb.error().is_none(), "{case}: {:?}", cb.error());

@@ -576,7 +576,6 @@ type HashSet<K> = std::collections::HashSet<K, KeyBuild>;
 
 use shapes::{Held, ShapeCounts, ShapeKey, ShapeTable};
 
-
 /// `MTLResourceStorageModePrivate`, in `MTLResourceOptions`.
 pub(crate) const STORAGE_PRIVATE: u64 = 2 << 4;
 /// `MTLResourceStorageModeShared`, in `MTLResourceOptions`.
@@ -2088,12 +2087,12 @@ struct Reserve<P: Platform> {
 
 impl<P: Platform> Reserve<P> {
     /// Makes the pieces on `device` and reserves them for the block at `block` in `caches`; none
-    /// where the platform makes one not, or raises, as the copy then makes its own.
+    /// where the platform makes one not, as the copy then makes its own.
     fn make(self, caches: &Caches<P>, device: &P::Device, block: u64) {
         let made = self
             .spares
             .pieces(device, &self.lens, self.first, &self.timed);
-        if let Ok(Some(pieces)) = made {
+        if let Some(pieces) = made {
             let mut state = caches.lock();
             state.reserved.entry(block).or_default().extend(pieces);
         }
@@ -3076,15 +3075,11 @@ struct Transfer<P: Platform> {
 impl<P: Platform> Transfer<P> {
     /// A transfer queue and its event, its fills telling `hook`; `None` where the platform makes
     /// either not.
-    fn new(device: &P::Device, hook: &Arc<OnceLock<FillHook>>) -> RaiseResult<Option<Self>> {
+    fn new(device: &P::Device, hook: &Arc<OnceLock<FillHook>>) -> Option<Self> {
         let made = || device.new_command_queue_with_max_command_buffer_count(NO_MOST);
-        let Some(queue) = made() else {
-            return Ok(None);
-        };
-        let Some(event) = device.new_event() else {
-            return Ok(None);
-        };
-        Ok(Some(Transfer {
+        let queue = made()?;
+        let event = device.new_event()?;
+        Some(Transfer {
             queue,
             event,
             rounds: made(),
@@ -3097,7 +3092,7 @@ impl<P: Platform> Transfer<P> {
                 lost: Mutex::default(),
                 any_lost: AtomicBool::new(false),
             }),
-        }))
+        })
     }
 }
 
@@ -3719,27 +3714,21 @@ fn zero_on<P: Platform>(
     owed_commits: &mut Vec<P::CommandBuffer>,
     cache: &P::Buffer,
     length: u64,
-) -> RaiseResult<Option<u64>> {
-    let Some(cb) = transfer.queue.command_buffer() else {
-        return Ok(None);
-    };
-    let Some(blit) = cb.blit_encoder() else {
-        return Ok(None);
-    };
+) -> Option<u64> {
+    let cb = transfer.queue.command_buffer()?;
+    let blit = cb.blit_encoder()?;
     let range = NsRange::new(0, length);
-    let filled = blit.encode(
-        BlitCmd::FillBuffer {
-            buffer: cache,
-            range,
-            value: 0,
-        },
-    );
+    let filled = blit.encode(BlitCmd::FillBuffer {
+        buffer: cache,
+        range,
+        value: 0,
+    });
     let ended = blit.encode(BlitCmd::EndEncoding);
     // Refused, the fill is not made, its command buffer not committed (the module doc, "Refused
     // copies").
     if !filled.recorded() || !ended.recorded() {
         copy_refused(None, format_args!("a device cache's fill with zeros"));
-        return Ok(None);
+        return None;
     }
     transfer.signalled += 1;
     let value = transfer.signalled;
@@ -3751,7 +3740,7 @@ fn zero_on<P: Platform>(
     let seen = move |info: CompletedInfo| fills.ended(value, &info, None);
     cb.add_completion_seen_handler(Box::new(seen));
     owed_commits.push(cb);
-    Ok(Some(value))
+    Some(value)
 }
 
 /// What a command that names a cache's buffer itself finds of its memory
@@ -4464,7 +4453,7 @@ impl<P: Platform> SurfaceCaches<P> {
             return Ok(false);
         };
         let outside = video.is_some_and(exported::VideoMemory::written_outside);
-        let Some(filled_at) = self.zeros_of_new(device, &cache, outside, length)? else {
+        let Some(filled_at) = self.zeros_of_new(device, &cache, outside, length) else {
             return Ok(false);
         };
         let made = self.empty_cache((cache, life), video, layout, length, filled_at);
@@ -4701,7 +4690,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let zeroed = match &made {
             Some((cache, _)) => {
                 let outside = video.is_some_and(exported::VideoMemory::written_outside);
-                self.zeros_of_new(device, cache, outside, length)?
+                self.zeros_of_new(device, cache, outside, length)
             }
             None => None,
         };
@@ -4750,28 +4739,21 @@ impl<P: Platform> SurfaceCaches<P> {
         cache: &P::Buffer,
         outside: bool,
         length: u64,
-    ) -> RaiseResult<Option<u64>> {
+    ) -> Option<u64> {
         if outside && cache.memory_made() {
             return self.zero(device, cache, length);
         }
-        Ok(self.make_transfer(device)?.then_some(0))
+        self.make_transfer(device).then_some(0)
     }
 
     /// Fills `length` bytes of `cache` with zeros on the transfer queue: the transfer event's
     /// value at which it is done, `None` where the platform made no queue, command buffer or
     /// encoder for it.
-    fn zero(
-        &mut self,
-        device: &P::Device,
-        cache: &P::Buffer,
-        length: u64,
-    ) -> RaiseResult<Option<u64>> {
-        if !self.make_transfer(device)? {
-            return Ok(None);
+    fn zero(&mut self, device: &P::Device, cache: &P::Buffer, length: u64) -> Option<u64> {
+        if !self.make_transfer(device) {
+            return None;
         }
-        let Some(transfer) = self.transfer.as_mut() else {
-            return Ok(None);
-        };
+        let transfer = self.transfer.as_mut()?;
         zero_on::<P>(transfer, &mut self.owed_commits, cache, length)
     }
 
@@ -4788,27 +4770,25 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Nothing for any other cache, and where the caches have no transfer queue or the platform
     /// made no command buffer or encoder for the fill, or refused it: the zeros are then owed at
     /// the video's next use.
-    pub(super) fn zero_for_video(&mut self, block: u64) -> RaiseResult<()> {
+    pub(super) fn zero_for_video(&mut self, block: u64) {
         let (Some(transfer), Some(cache)) = (self.transfer.as_mut(), self.by_block.get_mut(&block))
         else {
-            return Ok(());
+            return;
         };
         if !cache.surface.written_outside() || !cache.device.memory_made() || cache.memory.zeroed {
-            return Ok(());
+            return;
         }
         let Some(value) = zero_on::<P>(
             transfer,
             &mut self.owed_commits,
             &cache.device,
             cache.length,
-        )?
-        else {
-            return Ok(());
+        ) else {
+            return;
         };
         cache.filled_at = cache.filled_at.max(value);
         cache.memory.zeroed = true;
         self.counts.shapes.video_zeroed += 1;
-        Ok(())
     }
 
     /// The pages of the deferred block at `block`, named by their `runs`, which `unmade` holds
@@ -5461,11 +5441,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// other texture. The runtime keys a fence on its identity alone, waits across queues for
     /// an update on another, and keeps it past a recovery. `None` where the platform made no
     /// fence.
-    pub(crate) fn writes_fence(&mut self, device: &P::Device) -> RaiseResult<Option<P::Fence>> {
+    pub(crate) fn writes_fence(&mut self, device: &P::Device) -> Option<P::Fence> {
         if self.fence.is_none() {
             self.fence = device.new_fence();
         }
-        Ok(self.fence.as_ref().map(|f| f.clone_ref()))
+        self.fence.as_ref().map(|f| f.clone_ref())
     }
 
     /// The command buffer whose counts among the caches' users are `counts`, which ended with
@@ -5646,10 +5626,10 @@ impl<P: Platform> SurfaceCaches<P> {
         block: u64,
         (written, over): (&[u64], &[std::ops::Range<u64>]),
         failed: &mut Failure,
-    ) -> RaiseResult<Vec<P::Texture>> {
+    ) -> Vec<P::Texture> {
         let since = self.dirty_since(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
         let to_buffer = cache.unshaped_live();
         let keys: Vec<(u64, ShapeKey)> = (written.iter())
@@ -5705,7 +5685,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     (source, &into, to_buffer),
                     self.fence.as_ref(),
                     &mut self.counts.shapes,
-                )?;
+                );
                 if to_buffer && copied.recorded() {
                     self.counts.shapes.unshaped_out += 1;
                 }
@@ -5730,9 +5710,9 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         }
         if !over.is_empty() {
-            gone.extend(self.take_unshaped_write(cb, block, over, &since, failed)?);
+            gone.extend(self.take_unshaped_write(cb, block, over, &since, failed));
         }
-        Ok(gone)
+        gone
     }
 
     /// An encoder just ended in `cb` may have written the bytes `over` of the block at `block`'s
@@ -5754,9 +5734,9 @@ impl<P: Platform> SurfaceCaches<P> {
         over: &[std::ops::Range<u64>],
         since: &[u64],
         failed: &mut Failure,
-    ) -> RaiseResult<Vec<P::Texture>> {
+    ) -> Vec<P::Texture> {
         let Some(cache) = self.by_block.get_mut(&block) else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
         let overlaps = |key: &ShapeKey| {
             let span = key.span();
@@ -5784,7 +5764,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 |s| taking.contains(&s.id()),
                 self.fence.as_ref(),
                 &mut self.counts.shapes,
-            )?;
+            );
             self.counts.shapes.unshaped_in += taking.len() as u64;
             if !copied.recorded() {
                 *failed = (*failed).max(Failure::Internal);
@@ -5816,7 +5796,7 @@ impl<P: Platform> SurfaceCaches<P> {
             counts.overlap_dropped += 1;
             gone.extend(shape.into_images());
         }
-        Ok(gone)
+        gone
     }
 
     /// The shape `key` of the block at `block`'s cache, where the cache holds it: a reference to
@@ -6105,7 +6085,7 @@ impl<P: Platform> SurfaceCaches<P> {
             PromotionTarget::None => return Ok(false),
         };
         let target = view.as_ref().unwrap_or(onto);
-        if !self.make_transfer(device)? {
+        if !self.make_transfer(device) {
             return Ok(false);
         }
         let (Some(transfer), Some(cache)) = (self.transfer.as_mut(), self.by_block.get_mut(&block))
@@ -6119,19 +6099,17 @@ impl<P: Platform> SurfaceCaches<P> {
         let Some(blit) = cb.blit_encoder() else {
             return Ok(false);
         };
-        let mut whole = blit.encode(
-            BlitCmd::CopyTextureRegion {
-                source_texture: from,
-                source_slice: 0,
-                source_level: 0,
-                source_origin: MtlOrigin::default(),
-                source_size: MtlSize::new(key.width, key.height, 1),
-                destination_texture: target,
-                destination_slice: 0,
-                destination_level: 0,
-                destination_origin: MtlOrigin::default(),
-            },
-        );
+        let mut whole = blit.encode(BlitCmd::CopyTextureRegion {
+            source_texture: from,
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::default(),
+            source_size: MtlSize::new(key.width, key.height, 1),
+            destination_texture: target,
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::default(),
+        });
         fold(&mut whole, blit.encode(BlitCmd::EndEncoding));
         if !whole.recorded() {
             return Ok(false);
@@ -6146,13 +6124,11 @@ impl<P: Platform> SurfaceCaches<P> {
             writers: cache.writers,
             whole: false,
         };
-        cb.add_completion_seen_handler(
-            Box::new(move |info: CompletedInfo| {
-                // The view the copy wrote through goes once the copy has run.
-                drop(view);
-                fills.ended(value, &info, Some(lost));
-            }),
-        );
+        cb.add_completion_seen_handler(Box::new(move |info: CompletedInfo| {
+            // The view the copy wrote through goes once the copy has run.
+            drop(view);
+            fills.ended(value, &info, Some(lost));
+        }));
         self.owed_commits.push(cb);
         cache.filled_at = value;
         cache.moved_at = value;
@@ -6886,7 +6862,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if cache.event.is_some() {
             return Some(event);
         }
-         event.set_signaled_value(cache.made) ;
+        event.set_signaled_value(cache.made);
         for d in self.deferred.get_mut(&block).into_iter().flatten() {
             if d.event.is_none() {
                 d.event = Some(event.clone_ref());
@@ -7199,7 +7175,7 @@ impl<P: Platform> SurfaceCaches<P> {
         number: u64,
     ) {
         let signalled = refusing(|| {
-            if !self.make_transfer(device)? {
+            if !self.make_transfer(device) {
                 return Ok(None);
             }
             let Some(transfer) = self.transfer.as_ref() else {
@@ -7226,7 +7202,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 "the IOSurface block at {block:#x}: no command buffer signalled its device cache's \
                  deferred copy {number} ({signalled:?}); its event is set on the CPU"
             );
-             event.set_signaled_value(number) ;
+            event.set_signaled_value(number);
         }
     }
 
@@ -7305,17 +7281,14 @@ impl<P: Platform> SurfaceCaches<P> {
         queue: u64,
         cb: &P::CommandBuffer,
         counts: &[Count],
-    ) -> RaiseResult<Option<u64>> {
+    ) -> Option<u64> {
         if counts.is_empty() {
-            return Ok(None);
+            return None;
         }
         let value = {
             let (event, value) = match self.ends.entry(queue) {
                 Entry::Occupied(end) => end.into_mut(),
-                Entry::Vacant(end) => match device.new_shared_event() {
-                    Some(event) => end.insert((event, 0)),
-                    None => return Ok(None),
-                },
+                Entry::Vacant(end) => end.insert((device.new_shared_event()?, 0)),
             };
             *value += 1;
             self.unsignalled.insert(queue);
@@ -7334,7 +7307,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 }
             }
         }
-        Ok(Some(value))
+        Some(value)
     }
 
     /// Command buffer `cb`'s end value `value` on queue `queue`, whose counts among the caches'
@@ -7451,7 +7424,7 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         let generation = refilled.unwrap_or(generation);
         const WHAT: &str = "a fill of its cache from its pages";
-        if !self.make_transfer(device)? {
+        if !self.make_transfer(device) {
             self.fill_not_made(block, WHAT, "no transfer queue");
             return Ok(None);
         }
@@ -7498,7 +7471,7 @@ impl<P: Platform> SurfaceCaches<P> {
         // Its staged read of the pages is made once the lock is let go of, before its command
         // buffer's commit ([`OwedRead`]).
         let mut read = None;
-        let staged = copy::<P>(
+        let (staged, copied) = copy::<P>(
             device,
             &cb,
             cache,
@@ -7510,7 +7483,6 @@ impl<P: Platform> SurfaceCaches<P> {
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
-        let (staged, copied) = staged?;
         if let Some(staged) = staged {
             cb.add_completed_handler(Box::new(move |_: CompletedInfo| staged.done()));
         }
@@ -7524,7 +7496,7 @@ impl<P: Platform> SurfaceCaches<P> {
             let (buffer, table) = (&cache.device, &mut cache.shapes);
             let pick = |s: &shapes::Shape<P::Texture>| s.in_place.is_none();
             let filled = shapes::fill::<P>(&cb, buffer, table, pick, &mut self.counts.shapes);
-            fold(&mut whole, filled?);
+            fold(&mut whole, filled);
         }
         if copied.recorded() {
             cache.shapes.in_place_took_pages();
@@ -7534,7 +7506,7 @@ impl<P: Platform> SurfaceCaches<P> {
         transfer.signalled += 1;
         let value = transfer.signalled;
         cb.encode_signal(Some(EventRef::Event(&transfer.event)), value);
-        signal_after::<P>(&cb, signal.as_ref())?;
+        signal_after::<P>(&cb, signal.as_ref());
         let fills = Arc::clone(&transfer.fills);
         let lost = LostFill {
             block,
@@ -7549,14 +7521,12 @@ impl<P: Platform> SurfaceCaches<P> {
         let gpu = (at.is_none()).then(|| (Arc::clone(&self.copy_gpu), shapes_of));
         // Told as the platform sees the fill done, with no handler thread woken between: the
         // presents and decodes waiting for it go on then.
-        cb.add_completion_seen_handler(
-            Box::new(move |info: CompletedInfo| {
-                if let Some((gpu, shapes)) = gpu {
-                    CopyGpu::add(&gpu.fills, &shapes, info.gpu_times_ns);
-                }
-                fills.ended(value, &info, Some(lost));
-            }),
-        );
+        cb.add_completion_seen_handler(Box::new(move |info: CompletedInfo| {
+            if let Some((gpu, shapes)) = gpu {
+                CopyGpu::add(&gpu.fills, &shapes, info.gpu_times_ns);
+            }
+            fills.ended(value, &info, Some(lost));
+        }));
         let at = at.unwrap_or_else(|| {
             self.owed_commits.push(cb);
             self.owed_commits.len() - 1
@@ -7627,7 +7597,7 @@ impl<P: Platform> SurfaceCaches<P> {
             return Ok(None);
         }
         const WHAT: &str = "a fill of its cache's shapes";
-        if !self.make_transfer(device)? {
+        if !self.make_transfer(device) {
             self.fill_not_made(block, WHAT, "no transfer queue");
             return Ok(None);
         }
@@ -7670,11 +7640,11 @@ impl<P: Platform> SurfaceCaches<P> {
         // Its staged read of the pages is made once the lock is let go of, before its command
         // buffer's commit ([`OwedRead`]).
         let mut read = None;
-        let mut filled = || -> RaiseResult<(Vec<u64>, Encoded)> {
+        let mut filled = || -> (Vec<u64>, Encoded) {
             if clearing {
                 let counts = &mut self.counts.shapes;
-                let cleared = shapes::fill_clears::<P>(&cb, &mut cache.shapes, owed, counts)?;
-                return Ok((Vec::new(), cleared));
+                let cleared = shapes::fill_clears::<P>(&cb, &mut cache.shapes, owed, counts);
+                return (Vec::new(), cleared);
             }
             let staging = (timed, &self.spares, &mut reserve);
             if straight {
@@ -7684,35 +7654,34 @@ impl<P: Platform> SurfaceCaches<P> {
                 let way = (Way::In, Some(owed));
                 let reads = (None, Some(&mut read));
                 let (staged, copied) =
-                    copy::<P>(device, &cb, cache, way, &mut self.counts, staging, reads)?;
+                    copy::<P>(device, &cb, cache, way, &mut self.counts, staging, reads);
                 if let Some(staged) = staged {
                     cb.add_completed_handler(Box::new(move |_: CompletedInfo| staged.done()));
                 }
-                return Ok((Vec::new(), copied));
+                return (Vec::new(), copied);
             }
             // A buffer that lacks the pages takes them first, the dirty shapes' writes over them,
             // and the shapes owed take the buffer once it holds both: none from a buffer whose
             // refill or write-back was refused (the module doc, "Refused copies").
             let staging = (staging.0, staging.1, staging.2, Some(&mut read));
             let counts = &mut self.counts;
-            let refilled = refill::<P>(device, &cb, cache, counts, staging, &ahead)?;
+            let refilled = refill::<P>(device, &cb, cache, counts, staging, &ahead);
             if !refilled.recorded() {
-                return Ok((Vec::new(), refilled));
+                return (Vec::new(), refilled);
             }
             let (buffer, table) = (&cache.device, &mut cache.shapes);
             let (back, mut whole) =
-                shapes::write_back::<P>(&cb, buffer, table, |s| s.dirty && !s.owed)?;
+                shapes::write_back::<P>(&cb, buffer, table, |s| s.dirty && !s.owed);
             if whole.recorded() {
                 let filled = shapes::fill::<P>(&cb, buffer, table, owed, &mut self.counts.shapes);
-                fold(&mut whole, filled?);
+                fold(&mut whole, filled);
             }
-            Ok((back, whole))
+            (back, whole)
         };
-        let filled = filled();
+        let (back, whole) = filled();
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
-        let (back, whole) = filled?;
         let read = read.map(|read| (read, shapes_of.clone()));
         #[cfg(windows)]
         if planes {
@@ -7721,7 +7690,7 @@ impl<P: Platform> SurfaceCaches<P> {
         transfer.signalled += 1;
         let value = transfer.signalled;
         cb.encode_signal(Some(EventRef::Event(&transfer.event)), value);
-        signal_after::<P>(&cb, signal.as_ref())?;
+        signal_after::<P>(&cb, signal.as_ref());
         let fills = Arc::clone(&transfer.fills);
         let lost = LostFill {
             block,
@@ -7730,12 +7699,10 @@ impl<P: Platform> SurfaceCaches<P> {
             whole: false,
         };
         let gpu = Arc::clone(&self.copy_gpu);
-        cb.add_completion_seen_handler(
-            Box::new(move |info: CompletedInfo| {
-                CopyGpu::add(&gpu.fills, &shapes_of, info.gpu_times_ns);
-                fills.ended(value, &info, Some(lost));
-            }),
-        );
+        cb.add_completion_seen_handler(Box::new(move |info: CompletedInfo| {
+            CopyGpu::add(&gpu.fills, &shapes_of, info.gpu_times_ns);
+            fills.ended(value, &info, Some(lost));
+        }));
         let at = self.owed_commits.len();
         self.owed_commits.push(cb);
         self.owed_reads.owe(block, Some(at), read);
@@ -8310,7 +8277,7 @@ impl<P: Platform> SurfaceCaches<P> {
             answers.done();
             return Ok(());
         }
-        if !self.make_transfer(device)? {
+        if !self.make_transfer(device) {
             self.not_copied_out(block, answers, "no transfer queue");
             return Ok(());
         }
@@ -8353,30 +8320,21 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut read = None;
         let staging = (timed, &self.spares, &mut reserve, Some(&mut read));
         let refilled = if moves_none || straight {
-            Ok(Encoded::RECORDED)
+            Encoded::RECORDED
         } else {
             let ahead = cache.shapes_ahead(&self.ends);
             refill::<P>(device, &cb, cache, &mut self.counts, staging, &ahead)
-        };
-        let refilled = match refilled {
-            Ok(refilled) => refilled,
-            Err(raise) => {
-                if !reserve.is_empty() {
-                    self.left_over.insert(block, reserve);
-                }
-                return Err(raise);
-            }
         };
         // The dirty shapes go into the buffer first, which takes them on to the pages (rule 3):
         // none into a buffer whose refill was refused, which would land over them as it is made
         // again, and no copy out of a buffer that lacks the pages or a shape's write (the module
         // doc, "Refused copies"). A straight copy takes them into the pages itself.
-        let back = match (refilled.recorded(), straight) {
+        let (back, mut whole) = match (refilled.recorded(), straight) {
             (true, false) => {
                 shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty)
             }
-            (true, true) => Ok((Vec::new(), Encoded::RECORDED)),
-            (false, _) => Ok((Vec::new(), Encoded::REFUSED)),
+            (true, true) => (Vec::new(), Encoded::RECORDED),
+            (false, _) => (Vec::new(), Encoded::REFUSED),
         };
         let dirty: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.dirty;
         let downloaded: Vec<u64> = match straight {
@@ -8386,18 +8344,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 .collect(),
             false => Vec::new(),
         };
-        let (back, mut whole) = match back {
-            Ok(back) => back,
-            Err(raise) => {
-                if !reserve.is_empty() {
-                    self.left_over.insert(block, reserve);
-                }
-                return Err(raise);
-            }
-        };
         cache.wrote_shapes(&back);
         let mut moved = cache.changed.clone();
-        let staged = match whole.recorded() {
+        let (mut staged, copied) = match whole.recorded() {
             true => copy::<P>(
                 device,
                 &cb,
@@ -8410,12 +8359,11 @@ impl<P: Platform> SurfaceCaches<P> {
                     None,
                 ),
             ),
-            false => Ok((None, Encoded::REFUSED)),
+            false => (None, Encoded::REFUSED),
         };
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
-        let (mut staged, copied) = staged?;
         if let Some(staged) = staged.as_mut() {
             staged.resets = Some((Arc::clone(&self.resets), begun));
         }
@@ -8433,7 +8381,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 rounds.signal =
                     (signal.as_ref()).map(|(event, number)| (event.clone_ref(), *number));
             }
-            None => signal_after::<P>(&cb, signal.as_ref())?,
+            None => signal_after::<P>(&cb, signal.as_ref()),
         }
         // The buffer lives until the copy is done, past the cache's own end at a release.
         let held = cache.device.clone_ref();
@@ -8488,38 +8436,34 @@ impl<P: Platform> SurfaceCaches<P> {
             // its command buffer ended in error ("Refused copies").
             (Some(staged), None) => {
                 let lands_out = Arc::clone(&self.lands_out);
-                cb.add_completed_handler(
-                    Box::new(move |info: CompletedInfo| {
-                        let gpu_times = info.gpu_times_ns;
-                        let failed = out_failed(&info, block);
-                        CopyGpu::add(&gpu.out, &shapes_of, gpu_times);
-                        let lands_now = move || {
-                            let at = now.as_ref().map(|now| now());
-                            match failed {
-                                true => staged.failed(),
-                                false => staged.done(),
-                            }
-                            drop(held);
-                            let took = (now.as_ref().zip(at))
-                                .map_or(std::time::Duration::ZERO, |(now, at)| {
-                                    now().saturating_duration_since(at)
-                                });
-                            lands.land(gpu_times, took, whole && !failed);
-                        };
-                        lands_out.submit_waitless(block, Box::new(lands_now));
-                    }),
-                );
+                cb.add_completed_handler(Box::new(move |info: CompletedInfo| {
+                    let gpu_times = info.gpu_times_ns;
+                    let failed = out_failed(&info, block);
+                    CopyGpu::add(&gpu.out, &shapes_of, gpu_times);
+                    let lands_now = move || {
+                        let at = now.as_ref().map(|now| now());
+                        match failed {
+                            true => staged.failed(),
+                            false => staged.done(),
+                        }
+                        drop(held);
+                        let took = (now.as_ref().zip(at))
+                            .map_or(std::time::Duration::ZERO, |(now, at)| {
+                                now().saturating_duration_since(at)
+                            });
+                        lands.land(gpu_times, took, whole && !failed);
+                    };
+                    lands_out.submit_waitless(block, Box::new(lands_now));
+                }));
             }
             // Else answered as the platform sees the copy done, with no handler thread woken
             // between; the buffers go in the completed handler.
             (None, _) => {
-                cb.add_completion_seen_handler(
-                    Box::new(move |info: CompletedInfo| {
-                        CopyGpu::add(&gpu.out, &shapes_of, info.gpu_times_ns);
-                        let whole = whole && !out_failed(&info, block);
-                        lands.land(info.gpu_times_ns, std::time::Duration::ZERO, whole);
-                    }),
-                );
+                cb.add_completion_seen_handler(Box::new(move |info: CompletedInfo| {
+                    CopyGpu::add(&gpu.out, &shapes_of, info.gpu_times_ns);
+                    let whole = whole && !out_failed(&info, block);
+                    lands.land(info.gpu_times_ns, std::time::Duration::ZERO, whole);
+                }));
                 cb.add_completed_handler(Box::new(move |_: CompletedInfo| drop(held)));
             }
         }
@@ -8645,7 +8589,6 @@ impl<P: Platform> SurfaceCaches<P> {
         // bytes beside the shapes' writes ("Straight fills"). Its staged read of the pages is
         // made once the lock is let go of, before the guest's command buffer is committed
         // ([`OwedRead`]).
-        let mut copied = Ok(());
         let mut read = None;
         let ahead = cache.shapes_ahead(&self.ends);
         if cache.lacks {
@@ -8653,7 +8596,7 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.changed = Changed::All;
             let ways = (Way::In, None);
             let staging = (timed, &self.spares, &mut reserve);
-            match copy_on::<P>(
+            let (staged, refilled) = copy_on::<P>(
                 device,
                 blit,
                 cache,
@@ -8661,41 +8604,32 @@ impl<P: Platform> SurfaceCaches<P> {
                 &mut self.counts,
                 staging,
                 (None, false, Some(&mut read)),
-            ) {
-                Ok((staged, refilled)) => {
-                    stagings.extend(staged);
-                    fold(&mut whole, refilled);
-                    if !cache.lacks {
-                        self.counts.buffer_refills += 1;
-                        self.counts.buffer_refilled_bytes += cache.moved(Way::In);
-                    }
-                    // The writes the pages may lack yet over them, as [`refill`] puts them.
-                    let pick = |s: &shapes::Shape<P::Texture>| ahead.contains(&s.id());
-                    match shapes::write_back_on::<P>(blit, &cache.device, &cache.shapes, pick) {
-                        Ok((_, put)) => fold(&mut whole, put),
-                        Err(raise) => copied = Err(raise),
-                    }
-                    cache.lacks |= !whole.recorded();
-                }
-                Err(raise) => copied = Err(raise),
+            );
+            stagings.extend(staged);
+            fold(&mut whole, refilled);
+            if !cache.lacks {
+                self.counts.buffer_refills += 1;
+                self.counts.buffer_refilled_bytes += cache.moved(Way::In);
             }
+            // The writes the pages may lack yet over them, as [`refill`] puts them.
+            let pick = |s: &shapes::Shape<P::Texture>| ahead.contains(&s.id());
+            let (_, put) = shapes::write_back_on::<P>(blit, &cache.device, &cache.shapes, pick);
+            fold(&mut whole, put);
+            cache.lacks |= !whole.recorded();
         }
         // The shapes' writes into the buffer, which takes them on to the pages (rule 3); none
         // into a buffer whose refill was refused, nor a copy out of one that lacks the pages.
-        if copied.is_ok() && whole.recorded() {
-            match shapes::write_back_on::<P>(blit, &cache.device, &cache.shapes, pick) {
-                Ok((back, wrote)) => {
-                    fold(&mut whole, wrote);
-                    cache.wrote_shapes(&back);
-                }
-                Err(raise) => copied = Err(raise),
-            }
+        if whole.recorded() {
+            let (back, wrote) =
+                shapes::write_back_on::<P>(blit, &cache.device, &cache.shapes, pick);
+            fold(&mut whole, wrote);
+            cache.wrote_shapes(&back);
         }
-        if copied.is_ok() && whole.recorded() {
+        if whole.recorded() {
             let changed = cache.changed.clone();
             let ways = (Way::Out, None);
             let staging = (timed, &self.spares, &mut reserve);
-            match copy_on::<P>(
+            let (mut staged, out) = copy_on::<P>(
                 device,
                 blit,
                 cache,
@@ -8703,16 +8637,12 @@ impl<P: Platform> SurfaceCaches<P> {
                 &mut self.counts,
                 staging,
                 (None, false, None),
-            ) {
-                Ok((mut staged, out)) => {
-                    if let Some(staged) = staged.as_mut() {
-                        staged.resets = Some((Arc::clone(&self.resets), begun));
-                    }
-                    stagings.extend(staged);
-                    fold(&mut whole, out);
-                }
-                Err(raise) => copied = Err(raise),
+            );
+            if let Some(staged) = staged.as_mut() {
+                staged.resets = Some((Arc::clone(&self.resets), begun));
             }
+            stagings.extend(staged);
+            fold(&mut whole, out);
             cache.changed = changed;
         }
         if !reserve.is_empty() {
@@ -8721,7 +8651,6 @@ impl<P: Platform> SurfaceCaches<P> {
         // The buffer's refill, which fills no shape.
         let read = read.map(|read| (read, shapes::Copied::default()));
         self.owed_reads.owe(block, None, read);
-        copied?;
         self.counts.synchronized += 1;
         if whole.recorded() {
             return Ok((Failure::None, stagings));
@@ -8759,11 +8688,11 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Makes the transfer queue where the first command queue's make did not
     /// ([`Caches::queue_made`]); whether there is one.
-    fn make_transfer(&mut self, device: &P::Device) -> RaiseResult<bool> {
+    fn make_transfer(&mut self, device: &P::Device) -> bool {
         if self.transfer.is_none() {
-            self.transfer = Transfer::new(device, &self.on_fill_done)?;
+            self.transfer = Transfer::new(device, &self.on_fill_done);
         }
-        Ok(self.transfer.is_some())
+        self.transfer.is_some()
     }
 
     /// Queue `queue` is gone: the end events to let go of, its own where no cache names it
@@ -8848,7 +8777,7 @@ impl<P: Platform> SurfaceCaches<P> {
         // What waits for a deferred copy, on the GPU or for a present, waits for it no more.
         for d in deferred.values().flatten() {
             if let Some(event) = &d.event {
-                 event.set_signaled_value(d.number);
+                event.set_signaled_value(d.number);
             }
             if let Asked::Fill { filled, .. } = &d.copy {
                 filled.set(None, Failure::None);
@@ -10690,23 +10619,15 @@ impl<P: Platform> Caches<P> {
                 fence.imports = false;
                 made
             }
-            Err(why) => Ok(Err(why)),
+            Err(why) => Err(why),
         };
         match made {
-            Ok(Ok(import)) => Ok(import),
-            Ok(Err(why)) => {
+            Ok(import) => Ok(import),
+            Err(why) => {
                 log::debug!(
                     target: "reims_vgpu::graphics",
                     "the IOSurface block at {block:#x}: no import of its pages for a shape in \
                      place ({why:?})"
-                );
-                Err("no-import")
-            }
-            Err(raise) => {
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
-                    "the IOSurface block at {block:#x}: the platform raised at the import of its \
-                     pages for a shape in place ({raise:?})"
                 );
                 Err("no-import")
             }
@@ -11005,7 +10926,7 @@ impl<P: Platform> Caches<P> {
         let mut end = device.new_shared_event();
         let mut made = match transfer {
             true => None,
-            false => Transfer::new(device, &self.on_fill_done)?,
+            false => Transfer::new(device, &self.on_fill_done),
         };
         let swept = {
             let mut state = self.lock();
@@ -11077,7 +10998,7 @@ impl<P: Platform> Caches<P> {
     /// The memory of the block at `block`'s cache zeroed for a use of the host's video where its
     /// first use since the cache's make made it ([`SurfaceCaches::zero_for_video`]); the use waits
     /// for it as for the cache's last fill ([`Self::wait_filled`]).
-    pub(crate) fn zero_for_video(&self, block: u64) -> RaiseResult<()> {
+    pub(crate) fn zero_for_video(&self, block: u64) {
         self.lock().zero_for_video(block)
     }
 
@@ -11203,7 +11124,7 @@ impl<P: Platform> Caches<P> {
 
     /// The fence an encoder that may have written a shape whose write another takes updates as it
     /// ends ([`SurfaceCaches::writes_fence`]).
-    pub(crate) fn writes_fence(&self, device: &P::Device) -> RaiseResult<Option<P::Fence>> {
+    pub(crate) fn writes_fence(&self, device: &P::Device) -> Option<P::Fence> {
         let mut state = self.lock();
         recover(&mut state, device);
         state.writes_fence(device)
@@ -11233,7 +11154,7 @@ impl<P: Platform> Caches<P> {
         cb: &P::CommandBuffer,
         written: &[(u64, shapes::ShapeRef)],
         over: &[(u64, std::ops::Range<u64>)],
-    ) -> RaiseResult<Failure> {
+    ) -> Failure {
         let mut blocks: Vec<u64> = (written.iter().map(|(block, _)| *block))
             .chain(over.iter().map(|(block, _)| *block))
             .collect();
@@ -11272,7 +11193,7 @@ impl<P: Platform> Caches<P> {
                 state = self.lock();
             }
             for (block, ids, spans) in &by_block {
-                gone.extend(state.reconcile_shapes(cb, *block, (ids, spans), &mut failure)?);
+                gone.extend(state.reconcile_shapes(cb, *block, (ids, spans), &mut failure));
             }
         }
         if !gone.is_empty()
@@ -11284,7 +11205,7 @@ impl<P: Platform> Caches<P> {
                  release was refused: {refusal}"
             );
         }
-        Ok(failure)
+        failure
     }
 
     /// The device's reset is under way, on the thread that resets it, before it waits for the
@@ -11304,7 +11225,7 @@ impl<P: Platform> Caches<P> {
         };
         for d in state.deferred.values().flatten() {
             if let Some(event) = &d.event {
-                 event.set_signaled_value(d.number);
+                event.set_signaled_value(d.number);
             }
         }
         true
@@ -11702,7 +11623,7 @@ impl<P: Platform> Caches<P> {
             state.unlocked(|| self.make_memory(unmade, MemoryFor::Command));
         }
         for block in made {
-            state.zero_for_video(block)?;
+            state.zero_for_video(block);
         }
         // The pieces the uses' staged fills would make for want of a spare are made with the
         // lock let go of, once, and reserved for their blocks (the module doc, "Staged copies").
@@ -11927,7 +11848,7 @@ impl<P: Platform> Caches<P> {
         for (drawn, memory) in undrawn {
             drawn.unwritten(&*memory);
         }
-        let done = signalled.and_then(|value| commit().map(|()| value));
+        let done = commit().map(|()| signalled);
         let mut state = self.lock();
         if let Ok(Some(value)) = done {
             state.unsignalled.remove(&queue);
@@ -11965,17 +11886,14 @@ impl<P: Platform> Caches<P> {
     /// that buffer's turn. Nothing where no value is left unsignalled so
     /// ([`SurfaceCaches::unsignalled`]), as where the buffer faulted in its walk. Where no
     /// stand-in is committed either, the queue's next buffer that uses a cache signals past it.
-    pub(super) fn signal_end(&self, queue: u64, cb: &P::CommandBuffer) -> RaiseResult<()> {
+    pub(super) fn signal_end(&self, queue: u64, cb: &P::CommandBuffer) {
         let mut state = self.lock();
         if !state.unsignalled.remove(&queue) {
-            return Ok(());
+            return;
         }
-        match state.ends.get_mut(&queue) {
-            Some((event, value)) => {
-                *value += 1;
-                Ok(cb.encode_signal(Some(EventRef::Shared(event)), *value))
-            }
-            None => Ok(()),
+        if let Some((event, value)) = state.ends.get_mut(&queue) {
+            *value += 1;
+            cb.encode_signal(Some(EventRef::Shared(event)), *value);
         }
     }
 
@@ -12006,7 +11924,7 @@ impl<P: Platform> Caches<P> {
             if let Some((_, lens, first)) = lacking {
                 let (spares, timed) = (Arc::clone(&state.spares), Arc::clone(&state.now));
                 let made = state.unlocked(|| spares.pieces(device, &lens, first, &timed));
-                if let Ok(Some(made)) = made {
+                if let Some(made) = made {
                     pieces.extend(made);
                 }
             }
@@ -12067,35 +11985,35 @@ impl<P: Platform> Caches<P> {
         device: &P::Device,
         block: u64,
         span: Range<u64>,
-    ) -> RaiseResult<Result<P::Buffer, String>> {
+    ) -> Result<P::Buffer, String> {
         let pages = {
             let state = self.lock();
             match (state.by_block.get(&block)).and_then(|cache| cache.pages.as_ref()) {
                 Some(copied) => Arc::clone(copied),
                 None => {
-                    return Ok(Err(format!(
+                    return Err(format!(
                         "the block at {block:#x} has no pages its cache copies by the host's CPU"
-                    )));
+                    ));
                 }
             }
         };
         let bytes = pages.prefix_ends.last().map_or(0, |&end| end);
         if span.is_empty() || span.end > bytes {
-            return Ok(Err(format!(
+            return Err(format!(
                 "the bytes {span:?} of the block at {block:#x}, whose pages hold {bytes}"
-            )));
+            ));
         }
         let length = span.end - span.start;
         let made = device.new_scratch_buffer_of_length(length, STORAGE_SHARED);
         let Some(buffer) = made.filter(|buffer| !buffer.contents().is_null()) else {
-            return Ok(Err(format!("no Shared buffer of {length} bytes")));
+            return Err(format!("no Shared buffer of {length} bytes"));
         };
         // SAFETY: the buffer is the host's own, `length` bytes from its contents, which no work
         // uses yet; the span lies in the pages (above): runs of the guest's RAM, held mapped by
         // the cache's pages, which the kext holds wired while the block is named and the guest's
         // CPU does not write while the command buffer whose encode reads them is in flight.
         unsafe { pages.copy(&[(span, buffer.contents().as_ptr::<u8>())], false) };
-        Ok(Ok(buffer))
+        Ok(buffer)
     }
 
     /// Returns all currently tracked surface cache block offsets for pre-snapshot flushing.
@@ -12159,10 +12077,7 @@ impl<P: Platform> Caches<P> {
             let queue = if dirty_blocks.is_empty() {
                 None
             } else {
-                if !state
-                    .make_transfer(device)
-                    .map_err(|_| "surface cache transfer init failed")?
-                {
+                if !state.make_transfer(device) {
                     return Err("surface cache transfer queue unavailable");
                 }
                 state
@@ -12176,8 +12091,8 @@ impl<P: Platform> Caches<P> {
             let mut submitted = Vec::new();
             let flushed = (|| {
                 for block in dirty_blocks {
-                    let cb = command_buffer(&queue)
-                        .ok_or("surface cache command buffer unavailable")?;
+                    let cb =
+                        command_buffer(&queue).ok_or("surface cache command buffer unavailable")?;
                     let mut state = self.lock();
                     let Some(cache) = state.by_block.get_mut(&block).filter(|cache| {
                         cache.pages.is_none() && cache.shapes.iter().any(|s| s.dirty)
@@ -12188,8 +12103,7 @@ impl<P: Platform> Caches<P> {
                         return Err("deferred surface cache allocation failed");
                     }
                     let (back, recorded) =
-                        shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty)
-                            .map_err(|_| "surface cache shape write_back failed")?;
+                        shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty);
                     if !recorded.recorded() || back.is_empty() {
                         return Err("surface cache blit encoder unavailable");
                     }
@@ -13063,7 +12977,7 @@ impl<P: Platform> Drop for WritersHeld<P> {
 /// Makes the pieces each `(block, lens, first)` of `lacking` names ([`SurfaceCaches::lacking`])
 /// with the caches' lock, `state`, let go of, and reserves them for their blocks
 /// ([`SurfaceCaches::reserved`]), so no copy makes them under it (the module doc, "Staged
-/// copies"). Pieces the platform raises at are left to their copy, which raises.
+/// copies"). Pieces the platform makes none of are left to their copy.
 fn reserve_unlocked<P: Platform>(
     state: &mut Locked<'_, P>,
     device: &P::Device,
@@ -13077,7 +12991,7 @@ fn reserve_unlocked<P: Platform>(
         (lacking.into_iter())
             .filter_map(|(block, lens, first)| {
                 let pieces = spares.pieces(device, &lens, first, &timed);
-                pieces.ok().flatten().map(|pieces| (block, pieces))
+                pieces.map(|pieces| (block, pieces))
             })
             .collect()
     });
@@ -13184,14 +13098,10 @@ fn wait_before<P: Platform>(
 
 /// Has `cb`, as [`wait_before`], signal the copy's number on the cache's event as it ends: the
 /// command buffers that follow the copy go on then.
-fn signal_after<P: Platform>(
-    cb: &P::CommandBuffer,
-    signal: Option<&(P::SharedEvent, u64)>,
-) -> RaiseResult<()> {
+fn signal_after<P: Platform>(cb: &P::CommandBuffer, signal: Option<&(P::SharedEvent, u64)>) {
     if let Some((event, number)) = signal {
         cb.encode_signal(Some(EventRef::Shared(event)), *number);
     }
-    Ok(())
 }
 
 /// Which way a copy goes: from the pages into the cache, or back.
@@ -13261,21 +13171,19 @@ fn between<P: Platform>(
     (cache, piece): (&P::Buffer, &P::Buffer),
     place: &Place,
     way: Way,
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     let (at, in_cache) = (place.at, place.bytes.start);
     let (source, source_offset, destination, destination_offset) = match way {
         Way::In => (piece, at, cache, in_cache),
         Way::Out => (cache, in_cache, piece, at),
     };
-    Ok(blit.encode(
-        BlitCmd::CopyBufferToBuffer {
-            source_buffer: Some(source),
-            source_offset,
-            destination_buffer: Some(destination),
-            destination_offset,
-            size: place.bytes.end - place.bytes.start,
-        },
-    ))
+    blit.encode(BlitCmd::CopyBufferToBuffer {
+        source_buffer: Some(source),
+        source_offset,
+        destination_buffer: Some(destination),
+        destination_offset,
+        size: place.bytes.end - place.bytes.start,
+    })
 }
 
 /// The longest piece of a staged copy (the module doc, "Staged copies"): metal2vulkan-runtime's
@@ -13767,26 +13675,19 @@ type Begun<P> = (
 fn rounds<P: Platform>(
     device: &P::Device,
     (transfer, queue): (&P::CommandQueue, &P::CommandQueue),
-) -> RaiseResult<Option<Begun<P>>> {
-    let Some(own) = device.new_shared_event() else {
-        return Ok(None);
-    };
-    let Some(cb) = transfer.command_buffer() else {
-        return Ok(None);
-    };
-    let Some(blit) = cb.blit_encoder() else {
-        return Ok(None);
-    };
-    Ok(Some((own, queue.clone_ref(), cb, blit)))
+) -> Option<Begun<P>> {
+    let own = device.new_shared_event()?;
+    let cb = transfer.command_buffer()?;
+    let blit = cb.blit_encoder()?;
+    Some((own, queue.clone_ref(), cb, blit))
 }
 
 /// Ends the encoder of a circulating copy begun and not used ([`rounds`]); its command buffer
 /// goes uncommitted.
-fn end_rounds<P: Platform>(begun: Option<Begun<P>>) -> RaiseResult<()> {
+fn end_rounds<P: Platform>(begun: Option<Begun<P>>) {
     if let Some((_, _, _, encoder)) = begun {
         encoder.encode(BlitCmd::EndEncoding).go_on();
     }
-    Ok(())
 }
 
 /// Lands a copy out ([`Circulation`]), given its last command buffer's GPU times, the CPU's time
@@ -13907,7 +13808,7 @@ impl<P: Platform> Circulation<P> {
                 sets.push((event, *number));
             }
             for (event, value) in sets {
-                 event.set_signaled_value(value) ;
+                event.set_signaled_value(value);
             }
         }
         give_back(staging.pieces);
@@ -13945,7 +13846,7 @@ impl<P: Platform> Circulation<P> {
         };
         let mut copied = Encoded::RECORDED;
         for part in parts {
-            let part = between::<P>(&blit, (&rounds.cache, &**piece), part, Way::Out)?;
+            let part = between::<P>(&blit, (&rounds.cache, &**piece), part, Way::Out);
             fold(&mut copied, part);
         }
         let ended = blit.encode(BlitCmd::EndEncoding);
@@ -13953,7 +13854,7 @@ impl<P: Platform> Circulation<P> {
             return Ok(false);
         }
         if round + 1 == rounds.count {
-            signal_after::<P>(&cb, rounds.signal.as_ref())?;
+            signal_after::<P>(&cb, rounds.signal.as_ref());
         }
         cb.add_completed_handler(round_ended(Arc::clone(self), round));
         cb.commit()?;
@@ -14162,7 +14063,7 @@ impl<P: Platform> Spares<P> {
     /// kept one where fewer than the most are kept, counted, timed by `timed`
     /// ([`spare_made`]); else a scratch one of `length` bytes. `None` where the platform made
     /// none.
-    fn make(&self, device: &P::Device, length: u64, timed: &Now) -> RaiseResult<Option<Piece<P>>> {
+    fn make(&self, device: &P::Device, length: u64, timed: &Now) -> Option<Piece<P>> {
         let keeps = {
             let mut kept = self.kept.lock();
             let keeps = kept.all < self.most;
@@ -14171,25 +14072,25 @@ impl<P: Platform> Spares<P> {
         };
         if !keeps {
             let made = device.new_scratch_buffer_of_length(length, STORAGE_SHARED);
-            return Ok(made.map(|buffer| Piece {
+            return made.map(|buffer| Piece {
                 buffer: Some(buffer),
                 home: None,
-            }));
+            });
         }
         let at = timed();
         match device.new_scratch_buffer_of_length(self.piece, STORAGE_SHARED) {
             Some(buffer) => {
                 spare_made(timed().saturating_duration_since(at), self.piece);
                 self.ask_ahead(device, timed);
-                Ok(Some(Piece {
+                Some(Piece {
                     buffer: Some(buffer),
                     home: Some(Arc::downgrade(&self.kept)),
-                }))
+                })
             }
             None => {
                 let mut kept = self.kept.lock();
                 kept.all = kept.all.saturating_sub(1);
-                Ok(None)
+                None
             }
         }
     }
@@ -14207,7 +14108,7 @@ impl<P: Platform> Spares<P> {
         lens: &[u64],
         first: bool,
         timed: &Now,
-    ) -> RaiseResult<Option<Vec<Piece<P>>>> {
+    ) -> Option<Vec<Piece<P>>> {
         self.pieces_from(device, &mut Vec::new(), lens, (first, false), timed)
     }
 
@@ -14223,7 +14124,7 @@ impl<P: Platform> Spares<P> {
         lens: &[u64],
         (first, locked): (bool, bool),
         timed: &Now,
-    ) -> RaiseResult<Option<Vec<Piece<P>>>> {
+    ) -> Option<Vec<Piece<P>>> {
         let mut pieces: Vec<Piece<P>> = Vec::with_capacity(lens.len());
         for &length in lens {
             let reserved = (reserve.iter().enumerate())
@@ -14240,13 +14141,7 @@ impl<P: Platform> Spares<P> {
             let piece = match kept {
                 Some(piece) => Some(piece),
                 None => {
-                    let made = match self.make(device, length, timed) {
-                        Ok(made) => made,
-                        Err(raise) => {
-                            give_back(pieces);
-                            return Err(raise);
-                        }
-                    };
+                    let made = self.make(device, length, timed);
                     if let Some(made) = &made {
                         piece_made(first, timed().saturating_duration_since(at), made.length());
                         if locked {
@@ -14258,12 +14153,12 @@ impl<P: Platform> Spares<P> {
             };
             let Some(piece) = piece else {
                 give_back(pieces);
-                return Ok(None);
+                return None;
             };
             piece_taken(from_kept, timed().saturating_duration_since(at));
             pieces.push(piece);
         }
-        Ok(Some(pieces))
+        Some(pieces)
     }
 
     /// The lengths of the idle kept pieces, and how many are kept in all (tests only).
@@ -14527,12 +14422,12 @@ fn copy<P: Platform>(
     counts: &mut CacheCounts,
     (timed, spares, reserve): (&Now, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
     (rounds_on, read_out): (RoundsOn<'_, P>, ReadOut<'_, P>),
-) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
+) -> (Option<Staging<P>>, Encoded) {
     if way == Way::In && cache.pages.is_some() {
         cache.changed = Changed::All;
     }
     let Some(blit) = cb.blit_encoder() else {
-        return Ok((None, Encoded::REFUSED));
+        return (None, Encoded::REFUSED);
     };
     let ways = (way, straight);
     let staging = (timed, spares, reserve);
@@ -14571,7 +14466,7 @@ fn copy_on<P: Platform>(
     counts: &mut CacheCounts,
     (timed, spares, reserve): (&Now, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
     (rounds_on, end, mut read_out): (RoundsOn<'_, P>, bool, ReadOut<'_, P>),
-) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
+) -> (Option<Staging<P>>, Encoded) {
     let mut whole = Encoded::RECORDED;
     let mut moved = false;
     let mut staged = None;
@@ -14622,7 +14517,7 @@ fn copy_on<P: Platform>(
     // A copy out longer than the pieces it circulates takes those alone ([`Rounds`]).
     let mut rounds = match (rounds_on, &packed, &cache.pages, way) {
         (Some(queues), Some(packed), Some(_), Way::Out) if packed.lens.len() > ROUND_PIECES => {
-            rounds::<P>(device, queues)?
+            rounds::<P>(device, queues)
         }
         _ => None,
     };
@@ -14632,12 +14527,12 @@ fn copy_on<P: Platform>(
                 Some(_) => circulated(&packed.lens),
                 None => packed.lens.clone(),
             };
-            spares.pieces_from(device, reserve, &lens, (first, true), timed)?
+            spares.pieces_from(device, reserve, &lens, (first, true), timed)
         }
         None => None,
     };
     if pieces.is_none() {
-        end_rounds::<P>(rounds.take())?;
+        end_rounds::<P>(rounds.take());
     }
     if let Some(copied) = &cache.pages
         && let Some(packed) = &packed
@@ -14670,7 +14565,7 @@ fn copy_on<P: Platform>(
                 .collect();
             let table = &mut cache.shapes;
             let filled = shapes::fill_from::<P>(blit, &sources, table, pick, &mut counts.shapes);
-            fold(&mut whole, filled?);
+            fold(&mut whole, filled);
         }
         // A straight download's shapes put their rows into the pieces, the buffer nothing.
         if let Some(pick) = straight.filter(|_| way == Way::Out) {
@@ -14678,7 +14573,7 @@ fn copy_on<P: Platform>(
                 .map(|p| (&*pieces[p.piece], p.bytes.clone(), p.at))
                 .collect();
             let table = &cache.shapes;
-            let (_, copied) = shapes::download_into::<P>(blit, &targets, table, pick)?;
+            let (_, copied) = shapes::download_into::<P>(blit, &targets, table, pick);
             fold(&mut whole, copied);
         }
         // The GPU's copy moves each place's bytes between its piece and the cache, the CPU's the
@@ -14698,7 +14593,7 @@ fn copy_on<P: Platform>(
             let piece = &*pieces[place.piece];
             fold(
                 &mut whole,
-                between::<P>(on, (&cache.device, piece), place, way)?,
+                between::<P>(on, (&cache.device, piece), place, way),
             );
         }
         let rounds = match rounds.take() {
@@ -14774,7 +14669,7 @@ fn copy_on<P: Platform>(
             let piece = &*pieces[place.piece];
             fold(
                 &mut whole,
-                between::<P>(blit, (&cache.device, piece), place, Way::In)?,
+                between::<P>(blit, (&cache.device, piece), place, Way::In),
             );
             from += bytes;
         }
@@ -14791,7 +14686,7 @@ fn copy_on<P: Platform>(
             resets: None,
         });
     }
-    end_rounds::<P>(rounds)?;
+    end_rounds::<P>(rounds);
     if end {
         fold(&mut whole, blit.encode(BlitCmd::EndEncoding));
     }
@@ -14806,7 +14701,7 @@ fn copy_on<P: Platform>(
             staging.into = None;
             staging.rounds = None;
         }
-        return Ok((staged, whole));
+        return (staged, whole);
     }
     if cache.pages.is_some() {
         cache.changed = Changed::none();
@@ -14816,7 +14711,7 @@ fn copy_on<P: Platform>(
             Way::Out => cache.lacks |= straight.is_some(),
         }
     }
-    Ok((staged, whole))
+    (staged, whole)
 }
 
 /// Where `cache`'s buffer lacks the pages' bytes its shapes took ([`SurfaceCache::lacks`]),
@@ -14837,9 +14732,9 @@ fn refill<P: Platform>(
     counts: &mut CacheCounts,
     (timed, spares, reserve, read_out): Restaging<'_, P>,
     ahead: &[u64],
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     if !cache.lacks {
-        return Ok(Encoded::RECORDED);
+        return Encoded::RECORDED;
     }
     let (staged, mut whole) = copy::<P>(
         device,
@@ -14849,7 +14744,7 @@ fn refill<P: Platform>(
         counts,
         (timed, spares, reserve),
         (None, read_out),
-    )?;
+    );
     if let Some(staged) = staged {
         cb.add_completed_handler(Box::new(move |_: CompletedInfo| staged.done()));
     }
@@ -14859,11 +14754,11 @@ fn refill<P: Platform>(
     }
     if whole.recorded() {
         let pick = |s: &shapes::Shape<P::Texture>| ahead.contains(&s.id());
-        let (_, put) = shapes::write_back::<P>(cb, &cache.device, &cache.shapes, pick)?;
+        let (_, put) = shapes::write_back::<P>(cb, &cache.device, &cache.shapes, pick);
         fold(&mut whole, put);
         cache.lacks |= !whole.recorded();
     }
-    Ok(whole)
+    whole
 }
 
 /// What a [`refill`] stages its copy with: the clock that times it, the spares and the pieces
@@ -15114,7 +15009,7 @@ pub(super) mod tests {
         let (spares, now) = (Arc::clone(&caches.spares), Arc::clone(&caches.now));
         drop(caches);
         let piece = (spares.take(1))
-            .or_else(|| spares.make(&r.device, 1, &now).unwrap())
+            .or_else(|| spares.make(&r.device, 1, &now))
             .expect("a kept piece");
         let id = Arg::obj(&*piece).as_obj().unwrap().0;
         assert!(piece.give_back().is_none(), "kept");
@@ -15281,13 +15176,8 @@ pub(super) mod tests {
                 read.iter().all(|&b| b == 0),
                 "{layout:?}: the buffer's bytes read zero"
             );
-            let texture = cache
-                .new_texture(&desc, 0, plane.bytes_per_row)
-                
-                .unwrap();
-            let out = device
-                .new_buffer_of_length(plane.row_bytes * plane.rows, 0)
-                ;
+            let texture = cache.new_texture(&desc, 0, plane.bytes_per_row).unwrap();
+            let out = device.new_buffer_of_length(plane.row_bytes * plane.rows, 0);
             let out = out.unwrap();
             on_vulkan_blit::<V>(
                 &queue,
@@ -17837,9 +17727,7 @@ pub(super) mod tests {
         // The first writer ends: the download is made, signalling the writer behind it.
         let mark = r.p.call_log().mark();
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &first, first_uses.unwrap(), || {
-                first.commit()
-            })
+            .finish(&r.device, 1, &first, first_uses.unwrap(), || first.commit())
             .unwrap();
         let calls = r.p.call_log().since(mark);
         assert_eq!(copies(&calls).len(), 1, "the download's copy");
@@ -19669,9 +19557,7 @@ pub(super) mod tests {
             );
             assert_eq!(held_generation(&r), Some(1), "behind {behind}: owed still");
             let span = 16..length - 16;
-            let copied = (caches.encode_pages(&r.device, BLOCK, span.clone()))
-                .unwrap()
-                .unwrap();
+            let copied = (caches.encode_pages(&r.device, BLOCK, span.clone())).unwrap();
             // SAFETY: the buffer's bytes, which no work uses.
             let bytes = unsafe {
                 std::slice::from_raw_parts(
@@ -19835,9 +19721,7 @@ pub(super) mod tests {
             let locked = counted(PIECE_MAKES_LOCKED);
             let mark = r.p.call_log().mark();
             match finished {
-                true => {
-                    (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit())).unwrap()
-                }
+                true => (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit())).unwrap(),
                 false => drop(uses),
             }
             let calls = r.p.call_log().since(mark);
@@ -21197,10 +21081,9 @@ pub(super) mod tests {
         let cb = queue.command_buffer().expect("a command buffer");
         let other = Arc::new(AtomicBool::new(false));
         let set = Arc::clone(&other);
-        cb.add_completed_handler(
-            Box::new(move |_: CompletedInfo| set.store(true, Ordering::SeqCst)),
-        )
-        ;
+        cb.add_completed_handler(Box::new(move |_: CompletedInfo| {
+            set.store(true, Ordering::SeqCst)
+        }));
         cb.commit().unwrap();
         r.p.world().complete_all(CompleteOn::Thread);
         assert!(
@@ -21603,7 +21486,7 @@ pub(super) mod tests {
         // and what lands as it is made.
         let owe = |state: &mut Locked<'_, FakePlatform>, byte: u8| {
             ram_bytes(&r, 1, length, Some(byte));
-            let piece = (spares.make(&r.device, length, &now).unwrap()).expect("a scratch piece");
+            let piece = (spares.make(&r.device, length, &now)).expect("a scratch piece");
             let from = CopiedPages::new(&[(page, length)], length).expect("the page's run");
             let places = [Place {
                 bytes: 0..length,
@@ -21817,13 +21700,9 @@ pub(super) mod tests {
         let (first, middle, last) = (buffer(), buffer(), buffer());
         let order = [first.id(), middle.id(), last.id()];
         let (committing, began) = std::sync::mpsc::channel();
-        first
-            .add_submission_handler(
-                Box::new(move || {
-                    let _ = committing.send(());
-                }),
-            )
-            ;
+        first.add_submission_handler(Box::new(move || {
+            let _ = committing.send(());
+        }));
         let commits = &r.dec.surface_caches.commits;
         let read = Landing::new();
         let one = commits.owe(vec![(first, vec![])]);
@@ -21865,9 +21744,7 @@ pub(super) mod tests {
             let (first, refused, next, last) = (buffer(), buffer(), buffer(), buffer());
             let order = [first.id(), refused.id(), next.id(), last.id()];
             let caches = Arc::clone(&r.dec.surface_caches);
-            first
-                .add_submission_handler(Box::new(move || caches.lock().owed_commits.push(last)))
-                ;
+            first.add_submission_handler(Box::new(move || caches.lock().owed_commits.push(last)));
             r.p.faults().on(
                 refused.id(),
                 "MTLCommandBuffer",
@@ -21944,9 +21821,7 @@ pub(super) mod tests {
 
         // The first copy needs a page: a whole piece, made on its thread and kept.
         let mark = r.p.call_log().mark();
-        let first = (spares.pieces(&r.device, &[page], true, &now))
-            .unwrap()
-            .expect("a piece");
+        let first = (spares.pieces(&r.device, &[page], true, &now)).expect("a piece");
         let calls = r.p.call_log().since(mark);
         assert_eq!(scratch_made(&calls), [piece], "whole");
         assert!(
@@ -21959,9 +21834,7 @@ pub(super) mod tests {
 
         // A second, while the first is in flight: the second kept piece, then a scratch one.
         let mark = r.p.call_log().mark();
-        let second = (spares.pieces(&r.device, &[page, page], false, &now))
-            .unwrap()
-            .expect("two pieces");
+        let second = (spares.pieces(&r.device, &[page, page], false, &now)).expect("two pieces");
         assert_eq!(
             scratch_made(&r.p.call_log().since(mark)),
             [piece, page],
@@ -21976,9 +21849,8 @@ pub(super) mod tests {
 
         // A third copy takes both and makes only what it lacks, of its own length.
         let mark = r.p.call_log().mark();
-        let mut third = (spares.pieces(&r.device, &[piece, page, page], false, &now))
-            .unwrap()
-            .expect("three pieces");
+        let mut third =
+            (spares.pieces(&r.device, &[piece, page, page], false, &now)).expect("three pieces");
         assert_eq!(
             scratch_made(&r.p.call_log().since(mark)),
             [page],
@@ -21991,9 +21863,7 @@ pub(super) mod tests {
         drop(third.swap_remove(0));
         assert_eq!(spares.held(), (vec![], 1), "one kept left");
         let mark = r.p.call_log().mark();
-        let fourth = (spares.pieces(&r.device, &[page], false, &now))
-            .unwrap()
-            .expect("a piece");
+        let fourth = (spares.pieces(&r.device, &[page], false, &now)).expect("a piece");
         assert_eq!(
             scratch_made(&r.p.call_log().since(mark)),
             [piece],
@@ -22024,7 +21894,6 @@ pub(super) mod tests {
         r.dec.surface_caches.set_staging_piece(piece);
         let spares = Arc::clone(&r.dec.caches().spares);
         let pieces = (spares.pieces(&r.device, &[page, page, page], false, &clock(&r)))
-            .unwrap()
             .expect("three pieces");
         let let_go = counted(SPARES_LET_GO.0);
         {
@@ -22064,11 +21933,7 @@ pub(super) mod tests {
         let page = r.page;
         let piece = 2 * page;
         let spares = Spares::<FakePlatform>::new(3 * piece, piece).made_ahead();
-        let copy = || {
-            (spares.pieces(&r.device, &[page], false, &clock(&r)))
-                .unwrap()
-                .expect("a piece")
-        };
+        let copy = || (spares.pieces(&r.device, &[page], false, &clock(&r))).expect("a piece");
         let last = HeldCall::new();
         for step in [Step::Default, Step::Default, Step::Hold(last.clone())] {
             r.p.script().push(SCRATCH_BUFFER, step);
@@ -22216,7 +22081,7 @@ pub(super) mod tests {
         assert!(r.dec.caches().lacks(BLOCK));
         let spares = Arc::clone(&r.dec.caches().spares);
         let kept = spares.pieces(&r.device, &[page / 2; 2], true, &clock(&r));
-        give_back(kept.unwrap().unwrap());
+        give_back(kept.unwrap());
         assert_eq!(spares.held(), (vec![page / 2; 2], 2));
         r
     }
@@ -23376,7 +23241,6 @@ pub(super) mod tests {
         give_back(
             spares
                 .pieces(&r.device, &[piece, piece], true, &clock(&r))
-                .unwrap()
                 .unwrap(),
         );
         let mut uses = Vec::new();
@@ -23421,7 +23285,6 @@ pub(super) mod tests {
         let spares = Arc::clone(&r.dec.caches().spares);
         let mut pieces = spares
             .pieces(&r.device, &[piece, piece, page], true, &clock(&r))
-            .unwrap()
             .unwrap();
         give_back(vec![pieces.remove(0)]);
         let mut state = r.dec.caches();
@@ -23466,7 +23329,6 @@ pub(super) mod tests {
         let spares = Arc::clone(&r.dec.caches().spares);
         let mut kept = spares
             .pieces(&r.device, &[4 * page; 2], true, &clock(&r))
-            .unwrap()
             .unwrap();
         give_back(kept.split_off(2 - idle));
         let codes = [PIECES_TAKEN, PIECES_SPARED, SPARES_DROPPED.0];

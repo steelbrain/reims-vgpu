@@ -230,7 +230,6 @@ use super::{
     render, video,
 };
 
-
 /// How many names of its op stream that its view has not found yet a command buffer's walk finds
 /// at its start ([`GraphicsDecoder::find_named`]): every object of a few dozen dispatches or draws,
 /// and no more of a longer buffer's, whose walk finds the rest as it reaches them.
@@ -2273,12 +2272,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         // its work, as a range message of each before it would bring them.
         let uploaded = self.uploads_written(&take.written);
         // Refused, the refills its uses ask, which the guest asks once, are owed to the next.
-        let cb = match queue.command_buffer() {
-            Some(cb) => cb,
-            refused => {
-                self.surface_caches.lost_refills(&take.uses);
-                return refused.map(|_| Err(DecodeError::Refused));
-            }
+        let Some(cb) = queue.command_buffer() else {
+            self.surface_caches.lost_refills(&take.uses);
+            return Ok(Err(DecodeError::Refused));
         };
         // Its commits, and its parts', bring up to date its process's escaped copies, which its
         // work may reach through memory with no use naming them ([`super::escape`]).
@@ -2928,7 +2924,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if let Some(shared) = shared {
                     let mid = last_wait.is_some_and(|wait| wait > at)
                         || last_handed.is_some_and(|before| before > at);
-                    self.note_signal(&mut events, shared, op, mid)?;
+                    self.note_signal(&mut events, shared, op, mid);
                 }
             } else {
                 cb.encode_wait(Some(event), op.value)?;
@@ -2948,7 +2944,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // In its queue's order ([`super::lane`]): its signals, its turn of its completion post,
         // and its commit.
         self.wait_turn();
-        self.surface_caches.signal_end(queue_obj_id, &cb)?;
+        self.surface_caches.signal_end(queue_obj_id, &cb);
         let turn = counts.completions.turn();
         let signalled =
             self.order_signal(device, queue_obj_id, &counts.order, seqno, names, &cb)?;
@@ -3332,16 +3328,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         event: &P::SharedEvent,
         op: RgfxOpEvent,
         mid: bool,
-    ) -> RaiseResult<()> {
+    ) {
         let fan_out: Arc<dyn FanOut> = self.shared.shares.clone();
         let signals = events.signals.signals(self.sinks.signal.as_ref(), &fan_out);
         let at = signals.push(op.event_obj_id, op.value);
         if !mid || !signals.posts() {
-            return Ok(());
+            return;
         }
         let signals = Arc::clone(signals);
         let listener = self.shared.listener();
-        Ok(event.notify_listener(listener, op.value, Box::new(move || signals.reached(at))))
+        event.notify_listener(listener, op.value, Box::new(move || signals.reached(at)))
     }
 
     /// Notes the buffer's signal `op` of a shared event whose create the host refused in
@@ -4181,16 +4177,13 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// walked noted a use that may write a shape whose plane has another or whose cache a texture
     /// over its buffer lies over ([`Self::note_shape`]), or such a texture
     /// ([`Self::note_unshaped`]), for it to update as it ends; `None` where it noted none.
-    fn writes_fence(&self, cb: &P::CommandBuffer) -> RaiseResult<Option<P::Fence>> {
+    fn writes_fence(&self, cb: &P::CommandBuffer) -> Option<P::Fence> {
         if !(self.surface_caches).shares_plane(&self.encoder_shapes.borrow())
             && self.encoder_unshaped.borrow().is_empty()
         {
-            return Ok(None);
+            return None;
         }
-        let Some(device) = cb.device() else {
-            return Ok(None);
-        };
-        self.surface_caches.writes_fence(&device)
+        self.surface_caches.writes_fence(&cb.device()?)
     }
 
     /// The guest's `synchronizeResource:` of a texture or `synchronizeTexture:slice:level:`, op
@@ -4261,15 +4254,14 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// buffer a texture lies over takes the shapes' writes and gives the shapes its own, so it
     /// reads the write through any texture over the plane, as the Macs' next encoders read it
     /// (docs/graphics-kext/dgpu-oracle.md, Q37).
-    fn reconcile_shapes(&self, cb: &P::CommandBuffer) -> RaiseResult<()> {
+    fn reconcile_shapes(&self, cb: &P::CommandBuffer) {
         self.slots_end();
         let written = std::mem::take(&mut *self.encoder_shapes.borrow_mut());
         let over = std::mem::take(&mut *self.encoder_unshaped.borrow_mut());
         if written.is_empty() && over.is_empty() {
-            return Ok(());
+            return;
         }
-        self.fail(self.surface_caches.reconcile_shapes(cb, &written, &over)?);
-        Ok(())
+        self.fail(self.surface_caches.reconcile_shapes(cb, &written, &over));
     }
 
     /// [`Self::walk_ops`]'s walk, `encoder` the one it holds open, `split` where it may commit
@@ -4301,7 +4293,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     self.framing_op((tag, body, &ops[len..]), cb, encoder, events)?;
                     if tag == RGFX_OP_ENCODER_END {
-                        self.reconcile_shapes(cb)?;
+                        self.reconcile_shapes(cb);
                     }
                     if tag == RGFX_OP_ENCODER_END && len < ops.len() {
                         self.split_here(cb, split, &ops[len..])?;
@@ -4411,7 +4403,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 && let Some((entry, len)) = self.gathered(ops)
             {
                 if run.is_full() {
-                    let sent = run.send(enc)?;
+                    let sent = run.send(enc);
                     if looks.due_after(sent) {
                         self.cut_pass_here(&mut looks, ops, enc, cb, split)?;
                     }
@@ -4420,7 +4412,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ops = &ops[len..];
                 continue;
             }
-            let sent = run.send(enc)?;
+            let sent = run.send(enc);
             if looks.due_after(sent + 1) {
                 self.cut_pass_here(&mut looks, ops, enc, cb, split)?;
             }
@@ -4440,7 +4432,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             ops = &ops[len..];
         }
-        run.send(enc)?;
+        run.send(enc);
         Ok(Ok(ops))
     }
 
@@ -4658,7 +4650,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // copies of its writes wait for ([`Self::reconcile_shapes`]).
                 let fence = match encoder {
                     Some(OpenEncoder::Video(_) | OpenEncoder::Skipped(_)) | None => None,
-                    Some(_) => self.writes_fence(cb)?,
+                    Some(_) => self.writes_fence(cb),
                 };
                 let fence = fence.as_ref();
                 match encoder.take() {
@@ -4755,7 +4747,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if signal {
                     cb.encode_signal(Some(event), op.value);
                     if let Some(shared) = shared {
-                        self.note_signal(events, shared, op, work_after(rest))?;
+                        self.note_signal(events, shared, op, work_after(rest));
                     }
                 } else {
                     cb.encode_wait(Some(event), op.value)?;
@@ -5427,16 +5419,16 @@ impl<'a, P: Platform> Run<'a, P> {
 
     /// Sends the entries held, which it then holds no more, and answers how many they were.
     #[inline]
-    fn send(&mut self, enc: &P::RenderEncoder) -> RaiseResult<usize> {
+    fn send(&mut self, enc: &P::RenderEncoder) -> usize {
         if self.len == 0 {
-            return Ok(0);
+            return 0;
         }
         let len = std::mem::take(&mut self.len);
         // SAFETY: the first `len` of `held` were written ([`Self::push`]), and `RunCmd` is
         // `Copy`, so they need no drop.
         let run = unsafe { std::slice::from_raw_parts(self.held.as_ptr().cast(), len) };
         enc.encode_run(run).go_on();
-        Ok(len)
+        len
     }
 }
 
@@ -5875,13 +5867,7 @@ mod tests {
         };
         /// What a case sets on its platform first.
         type Scripted<'s> = &'s dyn Fn(&FakePlatform);
-        let dies_at_third: Scripted<'_> = &|p| {
-            p.script().after(
-                SET,
-                2,
-                Step::crash(),
-            )
-        };
+        let dies_at_third: Scripted<'_> = &|p| p.script().after(SET, 2, Step::crash());
         let none: Scripted<'_> = &|_| {};
         let cases: [(&str, Vec<u8>, Scripted<'_>, usize); 9] = [
             (
@@ -11918,10 +11904,7 @@ mod tests {
         // A texture and a sampler state of the platform's own indices, made on the device, each
         // `None` where no index is left for it.
         let texture = || device.new_texture(&desc);
-        let sampler = || {
-            let made = device.new_sampler_state(&SamplerDesc::default());
-            made
-        };
+        let sampler = || device.new_sampler_state(&SamplerDesc::default());
         let made = || {
             let made = (texture(), sampler());
             (made.0.expect("a texture"), made.1.expect("a sampler state"))
@@ -12930,7 +12913,7 @@ mod tests {
         // The region's first 64 KiB, Shared, no pin: no known block maps them, so rt imports
         // their pages.
         let import = dec.buffer_over_block(&device, 0, 0x1_0000, 0, None);
-        let import = (import.unwrap()).expect("a no-copy buffer over the region's memory");
+        let import = import.expect("a no-copy buffer over the region's memory");
         outside("the host's import", import.gpu_address(), import.length());
         drop(import);
         let source = reims_vgpu_vulkan::RtPlatform::process().block_source(&device);
@@ -13120,7 +13103,6 @@ mod tests {
         let map = p
             .device()
             .new_rate_map(&p.rate_map_descriptor(&RateMapDesc::default()))
-            
             .unwrap();
         let id = map.id();
         dec.insert(0x40, ObjHandle::RateMap(map)).unwrap();

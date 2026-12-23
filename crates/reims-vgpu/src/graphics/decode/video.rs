@@ -1408,10 +1408,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         // the waits for the cache's last fill.
         let made = |(place, entry, buffer): (PlanePlace, &Entry<P>, &P::Buffer)| {
             self.cache_memory(place.buffer_obj_id, entry, buffer)?;
-            match (entry.over_cache, entry.span) {
-                (true, Some((block, _))) => self.surface_caches.zero_for_video(block),
-                _ => Ok(()),
+            if let (true, Some((block, _))) = (entry.over_cache, entry.span) {
+                self.surface_caches.zero_for_video(block);
             }
+            Ok(())
         };
         let luma_plane = self.plane_of(luma_id)?;
         self.note_over_cache(luma_plane.1);
@@ -1767,7 +1767,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             .and_then(|length| at.checked_add(length))
             .ok_or_else(|| fault(&format_args!("{} rows of {pitch} bytes", place.height)))?;
         let device = cb.device().ok_or_else(|| fault(&"no device"))?;
-        match (self.surface_caches).encode_pages(&device, block, at..end)? {
+        match (self.surface_caches).encode_pages(&device, block, at..end) {
             Ok(buffer) => Ok(Some((buffer, pitch))),
             Err(why) => Err(fault(&why)),
         }

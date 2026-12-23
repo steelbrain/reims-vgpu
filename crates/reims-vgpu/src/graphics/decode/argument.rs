@@ -27,7 +27,6 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::types::{ArgumentKind, ArgumentLayout};
 use reims_vgpu_vulkan::core::platform::values::ArgumentDesc;
-use reims_vgpu_vulkan::core::raise::RaiseResult;
 use zerocopy::IntoBytes;
 
 use super::{
@@ -142,11 +141,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// block that is not the sender's; not found for a library the sender does not hold; refused
     /// where the platform makes no encoder or no function; too small where the answer does not fit
     /// the block, whose first 8 bytes then say how many it takes.
-    pub(crate) fn argument_layout(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> (Option<u64>, u32) {
+    pub(crate) fn argument_layout(&self, device: &P::Device, message: &[u8]) -> (Option<u64>, u32) {
         let seqno = read::<RgfxMsgHeader>(message).map(|h| h.seqno);
         let Some(m) = read::<RgfxArgumentLayoutQuery>(message) else {
             return (seqno, RGFX_STATUS_INVALID_ARGUMENT);
@@ -175,7 +170,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let Some(ObjHandle::Library(library)) = self.named(m.library_obj_id) else {
                     return (seqno, RGFX_STATUS_NOT_FOUND);
                 };
-                let Some(function) = specialised::<P>(library, name, &constants)? else {
+                let Some(function) = specialised::<P>(library, name, &constants) else {
                     return (seqno, RGFX_STATUS_REFUSED);
                 };
                 device.function_argument_layout(&function, m.buffer_index.into())
@@ -341,10 +336,7 @@ mod tests {
             "",
             &[],
         );
-        assert_eq!(
-            dec.argument_layout(&device, &m),
-            (Some(9), RGFX_STATUS_OK)
-        );
+        assert_eq!(dec.argument_layout(&device, &m), (Some(9), RGFX_STATUS_OK));
         let (head, layouts, members) = answer(&region, reply);
         assert_eq!(head.needed, 16 + 24 + 3 * 48);
         assert_eq!((head.layout_count, head.member_count), (1, 3));
@@ -407,10 +399,7 @@ mod tests {
             "kernel_main",
             &[],
         );
-        assert_eq!(
-            dec.argument_layout(&device, &m),
-            (Some(9), RGFX_STATUS_OK)
-        );
+        assert_eq!(dec.argument_layout(&device, &m), (Some(9), RGFX_STATUS_OK));
         let (head, layouts, members) = answer(&region, reply);
         assert_eq!((head.layout_count, head.member_count), (2, 3));
         assert_eq!(
@@ -496,10 +485,7 @@ mod tests {
             &[],
         );
         index1[0x3c..0x40].copy_from_slice(&1u32.to_le_bytes()); // buffer_index
-        assert_eq!(
-            dec.argument_layout(&device, &index1).1,
-            RGFX_STATUS_REFUSED
-        );
+        assert_eq!(dec.argument_layout(&device, &index1).1, RGFX_STATUS_REFUSED);
         let short = &bad_source[..40];
         assert_eq!(
             dec.argument_layout(&device, short),
@@ -514,10 +500,7 @@ mod tests {
             "",
             &[],
         );
-        assert_eq!(
-            dec.argument_layout(&device, &empty).1,
-            RGFX_STATUS_REFUSED
-        );
+        assert_eq!(dec.argument_layout(&device, &empty).1, RGFX_STATUS_REFUSED);
     }
 
     /// The kernels of `tests/shaders/argument_buffers.metal`.
@@ -543,11 +526,7 @@ mod tests {
         let size = blocks + 0x10_0000 + RGFX_CURSOR_SPAN;
         let region = Arc::new(Region::new(size as usize).unwrap());
         let dec = GraphicsDecoder::<Rt>::new(Arc::clone(&platform), Arc::clone(&region));
-        let library = device
-            .new_library(ARGUMENT_BUFFERS)
-            
-            .unwrap()
-            .unwrap();
+        let library = device.new_library(ARGUMENT_BUFFERS).unwrap().unwrap();
         dec.store(
             0x10,
             super::super::tables::Entry::of(ObjHandle::Library(library)),
@@ -564,7 +543,6 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         let buffer = device
             .new_buffer_of_length((words * 4).max(16) as u64, 0)
-            
             .unwrap();
         let at = buffer.contents().as_ptr::<u32>();
         for i in 0..words {
@@ -601,15 +579,8 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
         use reims_vgpu_vulkan::core::platform::values::ComputePassDesc;
-        let library = device
-            .new_library(ARGUMENT_BUFFERS)
-            
-            .unwrap()
-            .unwrap();
-        let function = library
-            .new_function(kernel)
-            
-            .unwrap();
+        let library = device.new_library(ARGUMENT_BUFFERS).unwrap().unwrap();
+        let function = library.new_function(kernel).unwrap();
         let pipeline = device
             .new_compute_pipeline_state_for_function(Some(&function))
             .unwrap()
@@ -620,7 +591,6 @@ mod tests {
         let cb = queue.command_buffer().unwrap();
         let enc = cb
             .compute_encoder_for_pass(&ComputePassDesc::default())
-            
             .unwrap();
         for cmd in [
             ComputeCmd::SetComputePipelineState {
@@ -699,10 +669,7 @@ mod tests {
                 &[],
             ),
         ] {
-            assert_eq!(
-                dec.argument_layout(&device, &m),
-                (Some(9), RGFX_STATUS_OK)
-            );
+            assert_eq!(dec.argument_layout(&device, &m), (Some(9), RGFX_STATUS_OK));
             answers.push(answer(&region, reply));
         }
         for (head, layouts, members) in &answers {
@@ -782,10 +749,7 @@ mod tests {
             "mixed_args",
             &[],
         );
-        assert_eq!(
-            dec.argument_layout(&device, &m),
-            (Some(9), RGFX_STATUS_OK)
-        );
+        assert_eq!(dec.argument_layout(&device, &m), (Some(9), RGFX_STATUS_OK));
         let (head, layouts, members) = answer(&region, reply);
         assert_eq!((head.layout_count, head.member_count), (3, 7));
         assert_eq!((layouts[0].encoded_length, layouts[0].alignment), (40, 8));
@@ -837,7 +801,6 @@ mod tests {
                 N as u64 * 4,
                 0,
             )
-            
             .go_on();
         let inner = words(&device, layouts[2].encoded_length as usize / 4, |_| 0);
         let nested = members_of(&layouts, &members, 2);
@@ -900,10 +863,7 @@ mod tests {
             "mixed_args",
             &[],
         );
-        assert_eq!(
-            dec.argument_layout(&device, &m),
-            (Some(9), RGFX_STATUS_OK)
-        );
+        assert_eq!(dec.argument_layout(&device, &m), (Some(9), RGFX_STATUS_OK));
         let (_, layouts, members) = answer(&region, reply);
         const N: usize = 256;
         // Every word but the texture's reads zero: the kernel answers the texture's texels.
@@ -931,7 +891,6 @@ mod tests {
             };
             let bytes = HostRange::of_slice(texels.as_bytes());
             made.replace_region(whole, 0, 0, bytes, N as u64 * 4, 0)
-                
                 .go_on();
             made
         };
