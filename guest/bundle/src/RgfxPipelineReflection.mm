@@ -546,6 +546,7 @@ struct Maker {
 	const Classes &c;
 	bool appleGPU = false; // an Apple GPU's answers where they differ (RgfxStageReflectionOfEntry)
 	NSString *why = nil;
+	NSString *leftOut = nil; // the first built-in left out (RgfxStageReflection)
 
 	bool fail(NSString *w)
 	{
@@ -1173,8 +1174,15 @@ struct Maker {
 				known = true;
 			}
 		}
+		// A node at a location is a binding, which the public lists answer: none is left out.
+		if (!known && n.hasLocation) {
+			fail([NSString stringWithFormat:@"a binding of %s was not measured", n.kind.c_str()]);
+			return nil;
+		}
 		if (!known) {
-			fail([NSString stringWithFormat:@"a built-in %s was not measured", n.kind.c_str()]);
+			if (leftOut == nil)
+				leftOut = [NSString stringWithFormat:@"a built-in %s was not measured", n.kind.c_str()];
+			*listed = false;
 			return nil;
 		}
 		if (type == 0) {
@@ -1634,6 +1642,7 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 		bytes += entry.patch == RgfxAirPatch::Triangle ? 12 : entry.patch == RgfxAirPatch::Quad ? 8 : 0;
 	out.bindings = listOf(bindings);
 	out.builtIns = listOf(builtIns);
+	out.leftOut = m.leftOut;
 	out.outputBytes = bytes;
 	return true;
 }

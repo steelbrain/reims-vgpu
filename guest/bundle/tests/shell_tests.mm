@@ -10332,6 +10332,11 @@ void test_pipeline_reflection_before_macos13()
 			      number(arguments11[1], @"bufferAlignment") == 32 && number(arguments11[2], @"index") == 0 &&
 			      number(arguments11[2], @"threadgroupMemoryDataSize") == 4 &&
 			      number(arguments11[0], @"access") == MTLArgumentAccessReadWrite);
+		// A built-in of a kind not measured is left out of the built-ins, and of nothing else.
+		id width11 = RgfxComputePipelineReflectionOf([lib11 newFunctionWithName:@"k_width_11"], nil, both);
+		CHECK(shape(ask(width11, @"arguments")) == "out:0 scale:0 ");
+		NSArray *widthBuiltIns = ask(width11, @"builtInArguments");
+		CHECK(widthBuiltIns.count == 1 && [ask(widthBuiltIns[0], @"name") isEqualToString:@"gid"]);
 		id v11 = RgfxRenderPipelineReflectionOf([lib11 newFunctionWithName:@"v_11"], nil,
 		                                        [lib11 newFunctionWithName:@"f_11"], both);
 		CHECK(shape(ask(v11, @"vertexArguments")) == "mvp:0 " && shape(ask(v11, @"fragmentArguments")) == "color:2 smp:3 tint:0 " &&

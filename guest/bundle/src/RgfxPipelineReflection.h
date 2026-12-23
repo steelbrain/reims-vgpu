@@ -79,9 +79,13 @@
 //   - an argument at a binding index or of a count function constants compute, where the function
 //     has no value of a constant it needs (a count, made by name), or the module's code is not one
 //     the reader follows;
-//   - a binding, member, built-in or type of a kind no x86 Mac's answer was measured for, a
-//     kernel's imageblock among them on an x86 Mac's device (neither x86 Mac makes a pipeline of
-//     one), and on an Apple GPU's one of an implicit layout (the M3 Max makes no pipeline of it).
+//   - a binding, member or type of a kind no x86 Mac's answer was measured for, a kernel's
+//     imageblock among them on an x86 Mac's device (neither x86 Mac makes a pipeline of one), and
+//     on an Apple GPU's one of an implicit layout (the M3 Max makes no pipeline of it).
+// A built-in argument of a kind not measured is left out of the built-ins alone, logged once per
+// kind: MTLComputePipelineReflection and MTLRenderPipelineReflection list bindings only, so every
+// documented answer is whole without it (`air.thread_execution_width`, the kind Metal's compiler
+// gives [[thread_execution_width]] up to language 2.4, is one).
 // Where the module's code is not one the reader follows, an argument the AIR marks used whose only
 // reads are in code the function's constants remove is answered used, where Metal answers it
 // unused (it reflects the specialised code).
@@ -129,6 +133,7 @@ std::vector<RgfxDescriptorBuffer> RgfxStageInputBuffers(MTLStageInputOutputDescr
 struct RgfxStageReflection {
 	NSArray *_Nullable bindings = nil; // nil where there are none
 	NSArray *_Nullable builtIns = nil; // nil where there are none
+	NSString *_Nullable leftOut = nil; // the first built-in `builtIns` lacks, unmeasured; nil for none
 	uint64_t outputBytes = 0;          // a vertex function's outputs' size, its patch's position's
 	NSData *_Nullable pluginReturnData = nil; // a GL shader variant's (RgfxGLPluginReturnData)
 };

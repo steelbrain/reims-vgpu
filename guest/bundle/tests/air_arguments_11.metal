@@ -3,7 +3,8 @@
 // compiler of macOS 11 and 12 writes it: a kernel of a device buffer, a constant struct, threadgroup
 // memory, a texture and a sampler; a vertex function of stage input and a constant matrix; a
 // fragment function of a texture, a sampler and a constant colour; and a kernel, a vertex function
-// and a fragment function of argument buffers, whose members' nodes name none either. Built into a
+// and a fragment function of argument buffers, whose members' nodes name none either; and a kernel
+// of [[thread_execution_width]], which this language's AIR gives a kind of its own. Built into a
 // .metallib by Apple's Metal compiler at test time; never committed.
 #include <metal_stdlib>
 using namespace metal;
@@ -21,6 +22,13 @@ kernel void k_11(device float *out [[buffer(0)]], constant Params11 &params [[bu
 	tg[tid] = tex.sample(smp, float2(gid)).x;
 	threadgroup_barrier(mem_flags::mem_threadgroup);
 	out[gid.x] = params.scale.x * tg[0] + float(params.counts[1]);
+}
+
+// The width is air.thread_execution_width up to language 2.4, and air.threads_per_simdgroup later.
+kernel void k_width_11(device uint *out [[buffer(0)]], constant uint &scale [[buffer(1)]],
+                       uint width [[thread_execution_width]], uint gid [[thread_position_in_grid]])
+{
+	out[gid] = width * scale;
 }
 
 struct In11 {

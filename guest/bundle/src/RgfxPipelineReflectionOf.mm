@@ -18,14 +18,20 @@
 
 namespace {
 
-// Logs `why` for a pipeline of `what`, once per reason.
-void logOnce(NSString *what, NSString *why)
+// Whether `why` was not logged before.
+bool firstTime(NSString *why)
 {
 	// Never destroyed: a pipeline may be made on any thread while the process exits.
 	static std::mutex &lock = *new std::mutex();
 	static std::set<std::string> &said = *new std::set<std::string>();
 	std::lock_guard<std::mutex> hold(lock);
-	if (said.insert(why.UTF8String).second)
+	return said.insert(why.UTF8String).second;
+}
+
+// Logs `why` for a pipeline of `what`, once per reason.
+void logOnce(NSString *what, NSString *why)
+{
+	if (firstTime(why))
 		rgfxLogLine(@"RGFX: %@: no reflection (%@); answered nil", what, why);
 }
 
@@ -111,6 +117,8 @@ bool RgfxStageReflectionOf(id<MTLFunction> function, NSString *prefix, const std
 	if (!RgfxStageReflectionOfEntry(*module, entry, values.data(), static_cast<uint32_t>(values.size()), prefix,
 	                                buffers, out, why, rgfxAppleGPU(f.device), [f rgfxUnspecialised]))
 		return false;
+	if (out.leftOut != nil && firstTime(out.leftOut))
+		rgfxLogLine(@"RGFX: function %@: a reflection of all but one built-in (%@)", f.name, out.leftOut);
 	out.pluginReturnData = RgfxGLPluginReturnData(function);
 	return true;
 }
