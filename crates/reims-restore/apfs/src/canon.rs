@@ -439,7 +439,10 @@ pub fn sealed_set_on(
     let first = |s: &SealedStream| s.runs.iter().find_map(|r| r.phys).unwrap_or(u64::MAX);
     streams.sort_by_key(|s| (first(s), s.id));
 
-    // The file_info hashes, files read in the order of their first block in the source.
+    // The file_info hashes, files read in the order of their first block in the source, a
+    // compressed file's the first of its resource fork, where its content is. An IPSW's image is
+    // read through an archive of segments, each decoded whole, so any other order decodes a
+    // segment again for each file read after it left the reader's cache.
     let by_id: HashMap<u64, usize> = streams.iter().enumerate().map(|(n, s)| (s.id, n)).collect();
     let mut files: Vec<(u64, u64, usize)> = Vec::new();
     for &(oid, i) in &inodes {
@@ -449,8 +452,22 @@ pub fn sealed_set_on(
         if inode.mode & 0o170000 != 0o100000 {
             continue;
         }
-        let at = by_id
-            .get(&inode.private_id)
+        let content = if inode.bsd_flags & crate::decmpfs::UF_COMPRESSED == 0 {
+            Some(inode.private_id)
+        } else {
+            let own = xattrs.get(&oid).map_or(&[][..], Vec::as_slice);
+            own.iter().find_map(|&x| {
+                let (k, v) = &source[x];
+                match fs::parse_xattr(v)
+                    .filter(|_| fs::xattr_name(k) == crate::decmpfs::RESOURCE_FORK)
+                {
+                    Some((_, fs::XattrData::Stream(id, _))) => Some(id),
+                    _ => None,
+                }
+            })
+        };
+        let at = content
+            .and_then(|id| by_id.get(&id))
             .map_or(u64::MAX, |&n| first(&streams[n]));
         files.push((at, oid, i));
     }

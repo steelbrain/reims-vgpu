@@ -233,6 +233,82 @@ fn a_sealed_set_is_the_same_on_one_thread_and_on_several() {
     }
 }
 
+/// Where the resource fork of `e`, a compressed file of `v` that keeps its content there, starts
+/// in `image`.
+fn fork_at(image: &Sparse, v: &reims_apfs::Volume, e: &reims_apfs::file::Entry) -> u64 {
+    let fork = v
+        .xattr(e, reims_apfs::decmpfs::RESOURCE_FORK)
+        .unwrap()
+        .unwrap();
+    let head = &fork[..fork.len().min(PAGE as usize)];
+    let at: Vec<u64> = (image.pages.iter())
+        .filter(|(_, p)| p.starts_with(head))
+        .map(|(&n, _)| n * PAGE)
+        .collect();
+    assert_eq!(at.len(), 1, "the fork of {} found {} times", e.id, at.len());
+    at[0]
+}
+
+/// A source that lists where each read of it starts.
+struct Listing {
+    inner: Arc<dyn Source>,
+    reads: Arc<std::sync::Mutex<Vec<u64>>>,
+}
+
+impl Source for Listing {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.reads.lock().unwrap().push(off);
+        self.inner.read_at(off, buf)
+    }
+
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+}
+
+/// A sealed set reads its files in the order their content lies in the source, those whose
+/// content is a compressed file's resource fork among the others: an IPSW's archive decodes a
+/// whole segment for a read of any part of it and keeps few, so a file read out of that order
+/// costs a segment's decode again.
+#[test]
+fn a_sealed_set_reads_every_file_where_its_content_lies_compressed_ones_too() {
+    let image = container();
+    let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let c = open(Arc::new(Listing {
+        inner: source(image.clone()),
+        reads: reads.clone(),
+    }))
+    .unwrap();
+    let v = c.system_volume().unwrap();
+    let forks: Vec<u64> = ["/c/stored-fork", "/c/lzvn-raw-fork"]
+        .iter()
+        .map(|p| fork_at(&image, &v, &v.lookup(p).unwrap()))
+        .collect();
+    let mut content: Vec<u64> = (0..MANY)
+        .step_by(100)
+        .map(|i| format!("/many/f{i:05}"))
+        .chain([BOOTER.to_owned()])
+        .map(|p| {
+            v.extents(&v.lookup(&p).unwrap()).unwrap()[0]
+                .offset
+                .unwrap()
+        })
+        .chain(forks.iter().copied())
+        .collect();
+    content.sort_unstable();
+    assert!(
+        forks.iter().any(|at| at < content.last().unwrap()),
+        "every fork lies after every plain file: any order passes"
+    );
+    reads.lock().unwrap().clear();
+    reims_apfs::canon::sealed_set_on(&v, 0, &|| false, 1).unwrap();
+    let mut seen: Vec<u64> = (reads.lock().unwrap().iter().copied())
+        .filter(|at| content.binary_search(at).is_ok())
+        .collect();
+    seen.dedup();
+    assert_eq!(seen, content);
+}
+
 /// Where files fail, a sealed set's error is the first failing file's in the reading order,
 /// whichever number of threads hash the files. Two compressed files whose resource forks no
 /// longer decode, one early in that order and one late, give the early one's error on one thread
@@ -244,36 +320,15 @@ fn a_failing_seal_gives_its_first_failing_files_error_on_one_thread_and_on_sever
     let image = container();
     let c0 = open(source(image.clone())).unwrap();
     let v0 = c0.system_volume().unwrap();
-    // The reading order: by the first block of a file's data stream (a compressed file's has
-    // none), then by its inode number.
-    let order = |e: &Entry| {
-        let at = v0.extents(e).unwrap().iter().find_map(|x| x.offset);
-        (at.unwrap_or(u64::MAX), e.id)
-    };
-    let mut pair: Vec<Entry> = ["/c/stored-fork", "/c/lzvn-raw-fork"]
+    // In the reading order, the first block of each one's resource fork; and each fork's first
+    // page, its chunk table among it, read as zeros.
+    let mut pair: Vec<(u64, Entry)> = ["/c/stored-fork", "/c/lzvn-raw-fork"]
         .iter()
         .map(|p| v0.lookup(p).unwrap())
+        .map(|e| (fork_at(&image, &v0, &e), e))
         .collect();
-    pair.sort_by_key(order);
-    // Each one's resource fork with its first page, its chunk table among it, read as zeros.
-    let pages: Vec<u64> = pair
-        .iter()
-        .map(|e| {
-            let fork = v0
-                .xattr(e, reims_apfs::decmpfs::RESOURCE_FORK)
-                .unwrap()
-                .unwrap();
-            let head = &fork[..fork.len().min(PAGE as usize)];
-            let at: Vec<u64> = image
-                .pages
-                .iter()
-                .filter(|(_, p)| p.starts_with(head))
-                .map(|(&n, _)| n * PAGE)
-                .collect();
-            assert_eq!(at.len(), 1, "the fork of {} found {} times", e.id, at.len());
-            at[0]
-        })
-        .collect();
+    pair.sort_by_key(|(at, _)| *at);
+    let (pages, pair): (Vec<u64>, Vec<Entry>) = pair.into_iter().unzip();
     let c = open(Arc::new(Zeroed {
         inner: source(image),
         pages,
