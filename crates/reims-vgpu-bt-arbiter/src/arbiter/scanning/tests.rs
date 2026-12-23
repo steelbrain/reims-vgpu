@@ -78,7 +78,7 @@ fn r1_the_hosts_keyboard_reconnects_while_the_guest_holds_a_create_open() {
     assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
     assert!(
         rig.r.creating() && !rig.r.scanning(),
-        "R's scan off for the guest's address"
+        "R's scan off for the guest's create"
     );
     assert_eq!(rig.a.deadline(), Some(second));
     rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
@@ -138,7 +138,7 @@ fn r1_the_hosts_keyboard_reconnects_while_the_guest_holds_a_create_open() {
             peer: KEYBOARD,
         },
         Frame::Connect {
-            initiator: GUEST,
+            initiator: public,
             peer: PHONE,
         },
     ];

@@ -56,8 +56,8 @@ fn r_is_initialised_before_any_stack_command() {
 }
 
 /// The stacks' reads of R's identity and capabilities are answered from what the init read,
-/// equal to R's own answers but for each stack's share of R's LE buffers, and none reaches R;
-/// R's address is never told to the guest.
+/// equal to R's own answers but for each stack's share of R's buffers and sets, and none
+/// reaches R. Both stacks are told R's address, which the links of both go under.
 #[test]
 fn stacks_reads_are_answered_from_r_without_reaching_it() {
     let mut rig = ready(Caps::default());
@@ -76,6 +76,7 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
         vec![0, 1, 2, 0x0f, 0, 0, 0, 0, 0, 0, 0]
     );
     assert_eq!(rig.host(0x1009, &[]), with(&caps.public));
+    assert_eq!(rig.send(Stack::Guest, 0x1009, &[]), with(&caps.public));
     // Of R's eight BR/EDR buffers, the guest is told two and the host six; of R's one SCO
     // buffer, the host is told it.
     assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 6, 0, 1, 0]);
@@ -91,10 +92,6 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
     assert_eq!(rig.send(Stack::Guest, 0x203b, &[]), vec![0, 3]);
     assert_eq!(rig.send(Stack::Guest, 0x203a, &[]), vec![0, 0x72, 0x06]);
     assert_eq!(rig.r.commands.len(), before, "no read reached R");
-    assert_eq!(
-        rig.send(Stack::Guest, 0x1009, &[]),
-        vec![hci::COMMAND_DISALLOWED]
-    );
 }
 
 /// Neither stack is told of the stored link keys' commands, which the arbiter never sends R;

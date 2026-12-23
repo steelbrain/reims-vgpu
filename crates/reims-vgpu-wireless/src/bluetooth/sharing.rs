@@ -15,13 +15,13 @@
 //! While linked, the guest's commands that [`forwards`] names go to the arbiter, as do its ACL
 //! and SCO data, and the arbiter's answers, events and data come back to the guest as they
 //! arrive, on a thread of the link's own. That is every standard command, BR/EDR's as well as
-//! LE's, but the few the model keeps ([`KEPT`]): the reads of its identity, the stored link
-//! keys' commands, and the flow control and LE host support the guest sets toward its own
-//! controller. The model answers those itself, as without the arbiter, and refuses the vendor
-//! commands as unknown. Its claims are its own where it answers, the arbiter's where the
-//! arbiter does, and the link manager's features the arbiter's, as the guest's links are the
-//! host adapter's ([`merge`]): the guest's reads of them go to the arbiter, and its answer is
-//! merged with the model's on the way back.
+//! LE's, but the few the model keeps ([`KEPT`]): the read of its version, the stored link keys'
+//! commands, and what the guest sets toward its own controller alone. The model answers those
+//! itself, as without the arbiter, and refuses the vendor commands as unknown. The guest's
+//! address is then the host adapter's, under which its links go on the air. The model's claims
+//! are its own where it answers, the arbiter's where the arbiter does, and the link manager's
+//! features the arbiter's, as the guest's links are the host adapter's ([`merge`]): the guest's
+//! reads of them go to the arbiter, and its answer is merged with the model's on the way back.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -111,18 +111,16 @@ pub fn named(params: &[u8]) -> Option<[u8; 6]> {
 
 /// The standard commands the model answers itself while linked, as without the arbiter; every
 /// other standard command goes to the arbiter ([`forwards`]).
-/// - The reads of its identity, Read Local Version Information and Read BD_ADDR: the guest's
-///   controller is the model, at the VM's own address, whatever adapter the host has. The
-///   guest's LE identity is made from that address, and is never the host adapter's.
+/// - Read Local Version Information: the guest's controller is the model, whatever adapter the
+///   host has. Read BD_ADDR is the arbiter's ([`forwards`]).
 /// - The stored link keys' commands, which reach the host's adapter from neither stack: the
 ///   model keeps no key, and answers that it has none.
 /// - The flow control the guest sets toward its controller (Set Controller To Host Flow Control,
 ///   Host Buffer Size), which is between the guest and the model, and the guest's LE
 ///   host support, which the model's page 1 of the extended features answers back ([`merge`]):
 ///   the host adapter's own are the host's.
-pub const KEPT: [u16; 9] = [
+pub const KEPT: [u16; 8] = [
     0x1001, // Read Local Version Information
-    0x1009, // Read BD_ADDR
     0x0c0d, // Read Stored Link Key
     0x0c11, // Write Stored Link Key
     0x0c12, // Delete Stored Link Key
@@ -141,19 +139,27 @@ fn standard(opcode: u16) -> bool {
 /// Whether `opcode` is one the arbiter answers in its own way in the guest's view of the host's
 /// adapter, and whose bit in the map of supported commands is the arbiter's to tell: every
 /// standard command, BR/EDR's and LE's, but the ones the model keeps ([`KEPT`]), HCI Reset and
-/// the reads of claims, which the arbiter answers for every guest and whose bits are the
-/// model's.
+/// the reads of claims and of the address, which the arbiter answers for every guest and whose
+/// bits are the model's.
 pub fn shared(opcode: u16) -> bool {
-    standard(opcode) && !KEPT.contains(&opcode) && !matches!(opcode, RESET | 0x1002..=0x1005)
+    standard(opcode) && !KEPT.contains(&opcode) && !always(opcode)
+}
+
+/// Whether `opcode` is one the arbiter answers for every guest, beside the commands it shares
+/// ([`shared`]): HCI Reset, the reads of claims, and Read BD_ADDR.
+fn always(opcode: u16) -> bool {
+    matches!(opcode, RESET | 0x1002..=0x1005 | 0x1009)
 }
 
 /// Whether the model sends the guest's `opcode` to the arbiter while linked: every standard
 /// command but the ones it keeps ([`KEPT`]). That is the shared commands ([`shared`]); HCI Reset,
 /// which resets the guest's view there too and whose answer is the arbiter's; Read Buffer Size,
-/// whose buffers are the guest's share of the adapter's; and the reads of the commands and
-/// features the model claims, which are merged with the arbiter's ([`merge`]).
+/// whose buffers are the guest's share of the adapter's; Read BD_ADDR, as the guest's links go
+/// on the air under the host adapter's address, from which the guest's own host makes an LE
+/// pairing's check values (volume 3, part H, 2.2); and the reads of the commands and features
+/// the model claims, which are merged with the arbiter's ([`merge`]).
 pub fn forwards(opcode: u16) -> bool {
-    shared(opcode) || matches!(opcode, RESET | 0x1002 | 0x1003 | 0x1004 | 0x1005)
+    shared(opcode) || always(opcode)
 }
 
 /// Whether the model keeps the guest's `opcode`, which it forwards, in its own state too: the

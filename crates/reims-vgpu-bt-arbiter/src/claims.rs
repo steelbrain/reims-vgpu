@@ -138,8 +138,10 @@ pub fn company(id: u16) -> Option<&'static Company> {
     COMPANIES.iter().find(|c| c.id == id)
 }
 
-/// The reads the arbiter answers the host from its claims.
-const HOST_READS: [u16; 12] = [
+/// The reads the arbiter answers either stack from its claims. R's address is the guest's too:
+/// its links, BR/EDR's and LE's, go on the air under it, and the guest's own host makes an LE
+/// pairing's check values from it.
+const READS: [u16; 12] = [
     0x1001, // Read Local Version Information
     0x1002, // Read Local Supported Commands
     0x1003, // Read Local Supported Features
@@ -152,12 +154,6 @@ const HOST_READS: [u16; 12] = [
     0x202a, // LE Read Resolving List Size
     0x203a, // LE Read Maximum Advertising Data Length
     0x203b, // LE Read Number of Supported Advertising Sets
-];
-
-/// The reads the arbiter answers the guest: the host's but R's address, which is never the
-/// guest's (the guest has an identity of its own).
-const GUEST_READS: [u16; 11] = [
-    0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x2002, 0x2003, 0x200f, 0x202a, 0x203a, 0x203b,
 ];
 
 /// The commands the guest is told R has, where R has them and their bits are known
@@ -631,12 +627,9 @@ impl Claims {
         }
     }
 
-    /// Whether the arbiter answers `stack`'s `opcode` itself, from its claims, once it has them.
-    pub fn reads(stack: Stack, opcode: u16) -> bool {
-        match stack {
-            Stack::Host => HOST_READS.contains(&opcode),
-            Stack::Guest => GUEST_READS.contains(&opcode),
-        }
+    /// Whether the arbiter answers a stack's `opcode` itself, from its claims, once it has them.
+    pub fn reads(opcode: u16) -> bool {
+        READS.contains(&opcode)
     }
 
     /// The arbiter's own answer to `stack`'s `command`, its status first, where it answers it
@@ -652,7 +645,7 @@ impl Claims {
             let [lo, hi] = hci::handle_at(&command.params, 0).to_le_bytes();
             return with(&[lo, hi]);
         }
-        if !Claims::reads(stack, command.opcode) {
+        if !Claims::reads(command.opcode) {
             return None;
         }
         match command.opcode {

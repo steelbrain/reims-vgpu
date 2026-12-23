@@ -130,7 +130,8 @@ fn a_create_still_waiting_is_cancelled_here() {
     );
 }
 
-/// The guest's create borrows R's random address: the host's scan pauses, R takes the guest's
+/// The guest's create of a random own address type borrows R's random address: the host's scan
+/// pauses, R takes the guest's
 /// address and the create; the host's writes of its address and scan meanwhile are answered at
 /// once and kept; once the create ends, R has the host's address and scan back.
 #[test]
@@ -140,7 +141,7 @@ fn the_guests_create_borrows_rs_random_address() {
     assert_eq!(rig.host(0x2041, &ext_scan(1, 0, true)), vec![0]);
     assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
     assert!(rig.r.scanning());
-    let toward_phone = ext_create(0, 0, 0, PHONE);
+    let toward_phone = ext_create(0, 1, 0, PHONE);
     assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
     assert!(!rig.r.scanning(), "paused for the guest's address");
     assert!(rig.r.creating());
@@ -234,12 +235,12 @@ fn r2_the_guests_legacy_advertising_takes_its_connections() {
     assert_eq!(rig.a.owners.owner(handle), Stack::Guest);
 }
 
-/// R12: the air never carries R's public address for the guest. Its random addresses naming
-/// R's public one are refused, counted; its sets, its legacy advertising and its creates whose
-/// own address type names the public address carry its identity; the host's keep R's public
-/// address.
+/// R12: the guest's advertising never carries R's public address. Its random addresses naming
+/// R's public one are refused, counted; its sets and its legacy advertising whose own address
+/// type names the public address carry its identity; the host's keep R's public address. The
+/// guest's create of that type goes under R's public address, which its host knows as its own.
 #[test]
-fn r12_the_air_never_carries_rs_public_address_for_the_guest() {
+fn r12_the_guests_links_alone_go_under_rs_public_address() {
     let mut rig = rig(Caps::default());
     let public = rig.r.caps().public;
     assert_eq!(rig.send(Stack::Guest, 0x2005, &public), vec![0x12]);
@@ -270,7 +271,7 @@ fn r12_the_air_never_carries_rs_public_address_for_the_guest() {
             address: GUEST,
         },
         Frame::Connect {
-            initiator: GUEST,
+            initiator: public,
             peer: PHONE,
         },
         Frame::Advert {
@@ -282,9 +283,61 @@ fn r12_the_air_never_carries_rs_public_address_for_the_guest() {
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
 
-/// Without the guest's identity, its commands that would put an address of its on the air
-/// under the public or a private own address type are refused with Command Disallowed and
-/// counted, and make no set; those under its own random address go.
+/// An LE pairing's check values are made from the central's address as its own host knows it.
+/// So the guest's create of the public own address type, or of a private one resolved to it,
+/// connects under the address the guest reads as its own, and R's random address stays the
+/// host's.
+#[test]
+fn the_guests_link_goes_under_the_address_the_guest_reads() {
+    for own in [0, 2] {
+        let mut rig = rig(Caps::default());
+        let read = rig.send(Stack::Guest, 0x1009, &[]);
+        assert_eq!(read[0], 0);
+        rig.r.air.peers.push(Peer::connectable(1, PHONE));
+        let addresses = count(&rig.r.commands, 0x2005);
+        let toward_phone = ext_create(0, own, 1, PHONE);
+        assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+        rig.tick();
+        let connects: Vec<_> = rig.r.air.log.iter().cloned().collect();
+        let connect = Frame::Connect {
+            initiator: read[1..].try_into().unwrap(),
+            peer: PHONE,
+        };
+        assert_eq!(connects, vec![connect], "own address type {own}");
+        assert_eq!(count(&rig.r.commands, 0x2005), addresses);
+        assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+    }
+}
+
+/// The guest's create to a peer the host is linked to makes no second link and leaves the
+/// host's as it is: the peer does not advertise, so the create waits until the guest cancels
+/// it, and the host hears of none of it.
+#[test]
+fn the_guests_create_to_the_hosts_peer_leaves_the_hosts_link() {
+    let mut rig = rig(Caps::default());
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    let toward_keyboard = ext_create(0, 0, 0, KEYBOARD);
+    assert_eq!(rig.host(0x2043, &toward_keyboard), vec![0]);
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!((host.len(), host[0][1]), (1, 0), "{host:02x?}");
+    let handle = hci::handle_at(&host[0], 2);
+    rig.r.air.peers[0].advertising = false;
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_keyboard), vec![0]);
+    rig.tick();
+    assert!(rig.le_events(Stack::Guest).is_empty());
+    assert_eq!(rig.send(Stack::Guest, 0x200e, &[]), vec![0]);
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!((guest.len(), guest[0][1]), (1, hci::UNKNOWN_CONNECTION));
+    assert_eq!(rig.a.owners.owner(handle), Stack::Host);
+    assert!(rig.le_events(Stack::Host).is_empty());
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// Without the guest's identity, its advertising that would carry an address of its under the
+/// public or a private own address type, and its create under a random address it has not set,
+/// are refused with Command Disallowed and counted, and make no set; those under its own
+/// random address go.
 #[test]
 fn without_an_identity_the_guest_goes_only_under_its_random_address() {
     let mut rig = Rig::new(Caps::default());
@@ -292,15 +345,14 @@ fn without_an_identity_the_guest_goes_only_under_its_random_address() {
     let refused = vec![hci::COMMAND_DISALLOWED];
     let public_set = set_params(0, 0x0001, 0);
     assert_eq!(rig.send(Stack::Guest, 0x2036, &public_set), refused);
-    let public_create = ext_create(0, 0, 0, PHONE);
-    assert_eq!(rig.send(Stack::Guest, 0x2043, &public_create), refused);
+    let random_create = ext_create(0, 1, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &random_create), refused);
     assert_eq!(rig.send(Stack::Guest, 0x2006, &legacy_params(0)), refused);
     assert_eq!(rig.a.count(NO_IDENTITY), 3);
     assert!(rig.a.sets.is_empty(), "no set was made");
     let random_set = set_params(0, 0x0001, 1);
     assert_eq!(rig.send(Stack::Guest, 0x2036, &random_set), vec![0, 0]);
     assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
-    let random_create = ext_create(0, 1, 0, PHONE);
     assert_eq!(rig.send(Stack::Guest, 0x2043, &random_create), vec![0]);
     assert!(rig.r.creating());
 }
@@ -473,7 +525,7 @@ fn an_own_step_past_its_room_is_dropped() {
     assert_eq!(rig.host(0x2005, &HOST_RANDOM), vec![0]);
     assert_eq!(rig.host(0x2041, &ext_scan(1, 0, false)), vec![0]);
     assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
-    let toward_phone = ext_create(0, 0, 0, PHONE);
+    let toward_phone = ext_create(0, 1, 0, PHONE);
     assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
     assert_eq!(rig.send(Stack::Guest, 0x200e, &[]), vec![0]);
     let dropped = "a step of the arbiter's own past its room, dropped";

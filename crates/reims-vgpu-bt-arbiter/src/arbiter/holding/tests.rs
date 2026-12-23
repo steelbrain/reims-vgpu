@@ -297,7 +297,7 @@ fn a_resolving_write_with_resolution_on_holds_the_create_on_r() {
     assert!(rig.r.creating());
     let from = rig.r.commands.len();
     assert_eq!(rig.host(0x2027, &resolving(KEYBOARD, [1; 16])), vec![0]);
-    assert_eq!(since(&rig, from), vec![0x200e, 0x2027, 0x2005, 0x2043]);
+    assert_eq!(since(&rig, from), vec![0x200e, 0x2027, 0x2043]);
     assert_eq!(rig.a.count(PREEMPTED), 1);
     assert!(rig.le_events(Stack::Guest).is_empty());
     rig.r.air.peers.push(Peer::connectable(0, PHONE));

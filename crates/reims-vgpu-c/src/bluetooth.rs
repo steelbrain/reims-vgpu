@@ -59,7 +59,8 @@ unsafe impl sized::HostStruct for RvgBluetoothCallbacks {}
 pub struct RvgBluetoothDeviceConfig {
     /// sizeof(RvgBluetoothDeviceConfig) as the host was compiled.
     pub struct_size: u32,
-    /// The controller's address; not all zero.
+    /// The controller's address; not all zero. The guest reads the host adapter's in its place
+    /// while the device is linked to the arbiter.
     pub address: [u8; 6],
     /// The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
     /// where the Bluetooth sharing arbiter runs: at the guest's first packet after its create

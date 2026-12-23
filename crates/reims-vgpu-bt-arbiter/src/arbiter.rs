@@ -218,9 +218,10 @@ pub struct Config {
     /// How long the host's create waits behind the guest's, in milliseconds ([`PREEMPT_MS`]).
     pub preempt_ms: u64,
     /// The guest's identity address, a static random address: what the air carries for the
-    /// guest's advertising and connections whose own address type names the public address or
-    /// a resolvable private one, as R's public address is the host's. None: the guest's
-    /// commands that need it are refused ([`NO_IDENTITY`]).
+    /// guest's advertising whose own address type names the public address or a resolvable
+    /// private one, as the host advertises under R's public address, and for its creates of a
+    /// random type before it set a random address. None: the guest's commands that need it are
+    /// refused ([`NO_IDENTITY`]).
     pub guest_address: Option<[u8; 6]>,
     /// The most advertisers each stack's duplicate filter remembers ([`scan::SEEN`]).
     pub seen: usize,
@@ -276,8 +277,9 @@ const GUEST_SYNC_DATA: &str = "SCO or ISO data from G, dropped: the host's alone
 pub const NOT_SHARED: &str = "a command from a stack, refused: R could not be shared";
 
 /// The kind counted for each of the guest's commands refused for want of its identity
-/// ([`Config::guest_address`]): an advertising set, legacy advertising or a create whose own
-/// address type names the public address or a resolvable private one.
+/// ([`Config::guest_address`]): an advertising set or legacy advertising whose own address type
+/// names the public address or a resolvable private one, or a create of a random type before a
+/// random address was set.
 pub const NO_IDENTITY: &str = "an LE command from G that needs its identity, refused: none given";
 
 /// The kind counted for each advertising command of the guest's refused on an R with one
@@ -285,7 +287,7 @@ pub const NO_IDENTITY: &str = "an LE command from G that needs its identity, ref
 pub const NO_GUEST_SET: &str = "an advertising command from G, refused: R's one set is the host's";
 
 /// The kind counted for each address of the guest's refused for naming R's public address,
-/// which is the host's identity (R12).
+/// which its own address types name (R12).
 pub const PUBLIC_ADDRESS: &str = "an address from G naming R's public address, refused";
 
 /// The kind counted for each create the arbiter cancelled on R for the other stack: the
@@ -900,7 +902,7 @@ impl Arbiter {
                 },
             )),
             _ if self.refused.is_some() => Some((hci::COMMAND_DISALLOWED, NOT_SHARED)),
-            _ if Claims::reads(stack, opcode) => None,
+            _ if Claims::reads(opcode) => None,
             // Each stack's Reset is its own view's ([`reset`]).
             _ if opcode == hci::RESET => None,
             Class::Link(_) if stack == Stack::Guest && !guest_may_bredr(opcode) => {
@@ -1288,7 +1290,7 @@ impl Arbiter {
         if let Some(returns) = claims.answer(stack, command) {
             return Some(hci::command_complete(command.opcode, &returns));
         }
-        Claims::reads(stack, command.opcode)
+        Claims::reads(command.opcode)
             .then(|| hci::refusal(command.opcode, hci::UNKNOWN_COMMAND))
     }
 

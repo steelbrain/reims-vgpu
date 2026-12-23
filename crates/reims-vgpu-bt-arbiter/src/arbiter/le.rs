@@ -23,11 +23,16 @@
 //!   and advertising back once the create ends. Meanwhile the host's own writes of them are
 //!   answered here and kept for then. The guest's random address never reaches R otherwise.
 //!   The host's LE Set Random Address while R scans for the guest alone pauses that scan for it.
-//! - **The guest's identity.** The air never carries R's public address for the guest (R12):
-//!   the guest's own address types that name the public address or a resolvable private one
-//!   are carried as random with the guest's identity address (the one its model names,
-//!   [`Arbiter::attach_guest`], or else [`super::Config::guest_address`]), and the guest's random
-//!   addresses naming R's public one are refused with Invalid HCI Command Parameters.
+//!   Any other own address type of the guest's create goes as R's public address, which is the
+//!   guest's too ([`crate::claims`]): an LE pairing's check values are made by each side's host
+//!   from both devices' addresses (volume 3, part H, 2.2), so a link under another address than
+//!   the guest's host knows as its own never pairs.
+//! - **The guest's identity.** The guest's advertising never carries R's public address, under
+//!   which the host advertises (R12): its own address types that name the public address or a
+//!   resolvable private one are carried as random with the guest's identity address (the one its
+//!   model names, [`Arbiter::attach_guest`], or else [`super::Config::guest_address`]), and the
+//!   guest's random addresses naming R's public one are refused with Invalid HCI Command
+//!   Parameters.
 //! - **Advertising.** On R with LE extended advertising, the stacks' sets are mapped onto R's
 //!   ([`crate::adv`]), and the guest's legacy advertising goes on a set of its own. R's
 //!   peripheral connections go to the set's owner, under its handle: by the set LE Enhanced
@@ -76,6 +81,8 @@ const SET_REMOVE: u16 = 0x203c;
 /// LE Clear Advertising Sets.
 const SET_CLEAR: u16 = 0x203d;
 
+/// The own address type that names R's public address.
+const PUBLIC: u8 = 0x00;
 /// The own address type that names R's random address (or a set's).
 const RANDOM: u8 = 0x01;
 
@@ -198,9 +205,9 @@ impl Arbiter {
         self.preempt_at().is_some_and(|d| self.now >= d)
     }
 
-    /// The address the guest's create or legacy advertising with own address type `own` puts
-    /// on the air: its random address for a random type (its identity where it set none), its
-    /// identity for the others.
+    /// The address the guest's legacy advertising with own address type `own`, or its create
+    /// with a random one, puts on the air: its random address for a random type (its identity
+    /// where it set none), its identity for the others.
     fn guest_address_for(&self, own: u8) -> Option<[u8; 6]> {
         if own & RANDOM != 0 {
             self.guest_random.or(self.identity())
@@ -311,7 +318,8 @@ impl Arbiter {
             return;
         }
         let (policy, own) = conn::policy_and_own(c);
-        if stack == Stack::Guest && self.guest_address_for(own).is_none() {
+        let random = own & RANDOM != 0;
+        if stack == Stack::Guest && random && self.guest_address_for(own).is_none() {
             self.refuse(stack, op, hci::COMMAND_DISALLOWED, NO_IDENTITY);
             return;
         }
@@ -337,8 +345,9 @@ impl Arbiter {
         }
     }
 
-    /// `stack`'s create `c` goes onto R, which has none: the guest's after R's random address
-    /// is its own, R's scan and the host's legacy advertising held off meanwhile.
+    /// `stack`'s create `c` goes onto R, which has none: the guest's with R's scan and the
+    /// host's legacy advertising held off meanwhile, and where its own address type is random,
+    /// after R's random address is its own.
     pub(super) fn start_create(&mut self, stack: Stack, c: Command) {
         let extended = self.r_extended() && self.ext_create;
         let mut steps = Vec::new();
@@ -348,19 +357,24 @@ impl Arbiter {
             steps.push(Step::new(create, Then::Create(stack)));
         } else {
             let (_, own) = conn::policy_and_own(&c);
-            let Some(address) = self.guest_address_for(own) else {
+            let random = own & RANDOM != 0;
+            let address = self.guest_address_for(own).filter(|_| random);
+            if random && address.is_none() {
                 self.counts.note(NO_IDENTITY);
                 let failed = conn::failure(hci::COMMAND_DISALLOWED);
                 self.deliver_le(stack, &failed);
                 return;
-            };
+            }
             self.holds |= HOLD_CREATE;
             let pause = Then::Quiet(PAUSE_REFUSED);
             steps.push(Step::sync(Sync::ScanOff(false), pause));
             steps.push(Step::sync(Sync::HostAdv, pause));
-            let random = command(SET_RANDOM_ADDRESS, address.to_vec());
-            steps.push(Step::new(random, Then::Prefix(stack)));
-            let create = conn::create_on_r(extended, &c, Some(RANDOM));
+            if let Some(address) = address {
+                let set = command(SET_RANDOM_ADDRESS, address.to_vec());
+                steps.push(Step::new(set, Then::Prefix(stack)));
+            }
+            let own = if random { RANDOM } else { PUBLIC };
+            let create = conn::create_on_r(extended, &c, Some(own));
             steps.push(Step::new(create, Then::Create(stack)));
         }
         self.creating = Some(Creating {

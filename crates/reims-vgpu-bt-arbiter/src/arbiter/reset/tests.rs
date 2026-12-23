@@ -484,7 +484,7 @@ fn a_guest_that_goes_mid_command_takes_its_commands_and_bytes_with_it() {
 
 /// A guest's identity is the one its model names in its first command on attaching, which no
 /// one answers, until the guest goes: the next guest, whose model names none, has none, and its
-/// create under its identity is refused.
+/// create under it, one of a random own address type with no random address set, is refused.
 #[test]
 fn a_guests_identity_is_the_one_its_model_names_until_it_goes() {
     let mut rig = Rig::new(Caps::default());
@@ -495,7 +495,7 @@ fn a_guests_identity_is_the_one_its_model_names_until_it_goes() {
     let heard = rig.take_all(Stack::Guest);
     assert!(heard.is_empty(), "never answered: {heard:02x?}");
     assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);
-    let toward_phone = ext_create(0, 0, 0, PHONE);
+    let toward_phone = ext_create(0, 1, 0, PHONE);
     assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
     rig.tick();
     let made = rig.le_events(Stack::Guest);

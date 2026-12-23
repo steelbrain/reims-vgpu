@@ -275,7 +275,7 @@ fn the_model_names_its_guests_identity_and_sends_le_to_the_arbiter() {
 }
 
 /// While linked, the model answers its own commands at once and never sends them on: its
-/// identity's reads, the stored keys' commands and the vendor commands, which it refuses.
+/// version's read, the stored keys' commands and the vendor commands, which it refuses.
 #[test]
 fn the_model_answers_its_own_commands_while_linked() {
     let a = Arbiter::new();
@@ -285,13 +285,6 @@ fn the_model_answers_its_own_commands_while_linked() {
     d.write(&command(0x1001, &[]));
     let version = commands::complete(0x1001, &[0]).len() + 8;
     assert_eq!(returns(&take(&d, version), 0x1001)[0], 0);
-    d.write(&command(0x1009, &[]));
-    let address = returns(&take(&d, 6 + 7), 0x1009);
-    assert_eq!(
-        address,
-        [&[0][..], &ADDRESS].concat(),
-        "the model's address"
-    );
     d.write(&command(0x0c0d, &[0; 7]));
     assert_eq!(
         returns(&take(&d, 6 + 5), 0x0c0d),
@@ -303,6 +296,29 @@ fn the_model_answers_its_own_commands_while_linked() {
     assert_eq!(refused, vec![commands::UNKNOWN_COMMAND]);
     d.write(&command(0x2002, &[]));
     assert_eq!(link.command().0, 0x2002, "the LE read alone went on");
+}
+
+/// The guest reads the host adapter's address while linked, under which its links go on the
+/// air, and the VM's own while the model answers alone. A service that comes later is linked to
+/// at the next power-on, after which a guest's stack reads the address again, and not before.
+#[test]
+fn the_guests_address_is_the_host_adapters_while_linked() {
+    let adapter = [0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11];
+    let own = [&[0][..], &ADDRESS].concat();
+    let mut a = Arbiter::absent();
+    let d = a.device(&Arc::new(Told::default()));
+    d.write(&command(0x1009, &[]));
+    assert_eq!(returns(&take(&d, 6 + 7), 0x1009), own);
+    a.listener = Some(UnixListener::bind(&a.socket.0).unwrap());
+    d.write(&command(0x1009, &[]));
+    assert_eq!(returns(&take(&d, 6 + 7), 0x1009), own, "no power-on yet");
+    d.reset();
+    d.write(&command(0x1009, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    assert_eq!(link.command().0, 0x1009);
+    link.send(&commands::complete(0x1009, &adapter));
+    assert_eq!(returns(&take(&d, 6 + 7), 0x1009), adapter);
 }
 
 /// While linked, the guest's classic commands go to the arbiter, as its LE commands do: a
