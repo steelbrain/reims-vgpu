@@ -9,6 +9,8 @@
 //! its deadline on the platform's clock, and ends with the decoder ([`WaitWatch`]'s drop). The
 //! deadlines are in the queue's order, so a watch wakes the thread only where the queue was empty:
 //! otherwise the thread already sleeps until an earlier deadline, and takes the new buffer after.
+//! It logs [`WAITS_LOGGED`] a minute; a buffer past those is held until the minute ends and logged
+//! then where it still waits, so of the waits without end each is named in time.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -114,6 +116,9 @@ struct State {
     started: bool,
     /// The decoder went: the thread ends.
     closed: bool,
+    /// The buffers whose deadline came with the minute's lines spent, in their order: looked at
+    /// again as the minute ends, before any other.
+    held: VecDeque<(MonoTime, Arc<WaitingBuffer>)>,
     /// The waits logged in the minute under way, and when it began.
     logged: (u32, MonoTime),
 }
@@ -208,44 +213,59 @@ fn run<P: Platform>(shared: &Shared<P>) {
         if state.closed {
             return;
         }
-        let Some((deadline, buffer)) = state.queue.front().cloned() else {
+        while (state.queue.front())
+            .is_some_and(|(_, buffer)| buffer.state.load(Ordering::SeqCst) == FINISHED)
+        {
+            state.queue.pop_front();
+        }
+        let now = clock.now_mono();
+        let minute = state.logged.1.saturating_add(SAID_EVERY);
+        let front = state.queue.front().map(|&(deadline, _)| deadline);
+        let again = (!state.held.is_empty()).then_some(minute);
+        let Some(next) = front.into_iter().chain(again).min() else {
             clock.wait(&shared.wake, &mut state);
             continue;
         };
-        if buffer.state.load(Ordering::SeqCst) == FINISHED {
-            state.queue.pop_front();
+        if now < next {
+            clock.wait_until(&shared.wake, &mut state, Deadline::Mono(next));
             continue;
         }
-        if clock.now_mono() < deadline {
-            clock.wait_until(&shared.wake, &mut state, Deadline::Mono(deadline));
-            continue;
-        }
-        state.queue.pop_front();
-        let now = clock.now_mono();
-        if now.saturating_duration_since(state.logged.1) >= SAID_EVERY {
+        if now >= minute {
+            // Those held back came before every buffer still in the queue.
             state.logged = (0, now);
+            let mut first = std::mem::take(&mut state.held);
+            first.append(&mut state.queue);
+            state.queue = first;
+            continue;
         }
-        if state.logged.0 < WAITS_LOGGED
-            && buffer
-                .state
-                .compare_exchange(RUNNING, LOGGED, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
+        let Some((deadline, buffer)) = state.queue.pop_front() else {
+            continue;
+        };
+        if state.logged.0 >= WAITS_LOGGED {
+            state.held.push_back((deadline, buffer));
+            continue;
+        }
+        if buffer
+            .state
+            .compare_exchange(RUNNING, LOGGED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
         {
             state.logged.0 += 1;
             buffer.logged.store(true, Ordering::SeqCst);
+            let waited = now.saturating_duration_since(deadline) + WAIT_LOGGED_AFTER;
             log::info!(
                 target: "reims_vgpu::graphics",
                 "{} has waited {} s for {}: nothing has signalled or set those values yet, and \
                  its queue's later command buffers wait behind it",
                 buffer.named(),
-                WAIT_LOGGED_AFTER.as_secs(),
+                waited.as_secs(),
                 buffer.waits_named()
             );
             if state.logged.0 == WAITS_LOGGED {
                 log::info!(
                     target: "reims_vgpu::graphics",
-                    "{WAITS_LOGGED} command buffers' waits logged: further ones are not \
-                     for a minute"
+                    "{WAITS_LOGGED} command buffers' waits logged: one that still waits as the \
+                     minute ends is logged then"
                 );
             }
         }
@@ -291,7 +311,7 @@ mod tests {
         let p = Arc::new(FakePlatform::new());
         let watch = WaitWatch::new(Arc::clone(&p));
         let first = watch.watch(1, 1, None, vec![(6, 1)]);
-        let behind: Vec<_> = (2..10)
+        let behind: Vec<_> = (2..=u64::from(WAITS_LOGGED))
             .map(|n| watch.watch(n, n, None, vec![(6, n)]))
             .collect();
         assert_eq!(watch.shared.woken.load(Ordering::SeqCst), 1);
@@ -305,6 +325,28 @@ mod tests {
         assert_eq!(watch.shared.woken.load(Ordering::SeqCst), 2);
         p.virtual_clock().advance(WAIT_LOGGED_AFTER);
         assert!(eventually(|| after.was_logged()));
+    }
+
+    /// A buffer past the minute's lines is held back, not forgotten: one that still waits as the
+    /// minute ends is logged then, and one that finished meanwhile is not.
+    #[test]
+    fn a_buffer_past_the_minute_s_lines_is_logged_in_the_next() {
+        let p = Arc::new(FakePlatform::new());
+        p.virtual_clock().advance(SAID_EVERY);
+        let watch = WaitWatch::new(Arc::clone(&p));
+        let waits: Vec<_> = (1..=u64::from(WAITS_LOGGED) + 2)
+            .map(|n| watch.watch(n, n, None, vec![(6, n)]))
+            .collect();
+        let (first, past) = waits.split_at(WAITS_LOGGED as usize);
+        p.virtual_clock().advance(WAIT_LOGGED_AFTER);
+        assert!(eventually(|| first.iter().all(|b| b.was_logged())));
+        assert!(eventually(|| watch.shared.state.lock().held.len() == 2));
+        assert!(past.iter().all(|b| !b.was_logged()));
+        past[0].finished();
+        p.virtual_clock().advance(SAID_EVERY);
+        assert!(eventually(|| past[1].was_logged()));
+        assert!(!past[0].was_logged());
+        assert!(eventually(|| watch.shared.state.lock().queue.is_empty()));
     }
 
     /// The decoder's watch ends its thread when it goes.
