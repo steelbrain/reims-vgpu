@@ -47,6 +47,7 @@ enum RwlnMessage : uint32_t {
 	kRwlnJoinDone = 0xd3,         // kRwlnJoinDoneSize
 	kRwlnFirstBeacon = 0xd4,      // kRwlnFirstBeaconSize
 	kRwlnConnected = 0xd5,        // kRwlnConnectedSize
+	kRwlnJoinAborted = 0xd6,      // nothing
 	kRwlnLinkStatus = 0xd8,       // kRwlnLinkStatusSize
 	kRwlnScanDone = 0xed,         // u32 status
 };
@@ -263,24 +264,52 @@ inline void rwlnPutLinkStatus(void *data, const uint8_t bssid[6], bool up)
 	rwlnPut<uint32_t>(data, 8, up ? 0 : 1);
 }
 
-// The join's three later messages. `status` is 0 for a join that worked.
-inline void rwlnPutJoinDone(void *data, const uint8_t bssid[6], uint16_t status)
+// How a join ended. `status` is an access point's, 0 where the join worked; `reason` is 802.11's for
+// a link that ended, and `driver` the driver's own word.
+struct RwlnOutcome {
+	uint16_t status;
+	uint16_t reason;
+	uint32_t driver;
+};
+static constexpr RwlnOutcome kRwlnJoined = {0, 0, 0};
+
+// The device's reason, as the family is told of it: a refused key as the key handshake a network
+// lets run out, everything else as a failure with no reason of its own.
+inline RwlnOutcome rwlnJoinFailure(uint32_t reason)
+{
+	static constexpr uint32_t kError = 0xe00002bc, kTimeout = 0xe00002d6; // kIOReturnError, -Timeout
+	switch (reason) {
+	case RWL_JOIN_FAILED_KEY:
+		return {1, 15, kError};
+	case RWL_JOIN_FAILED_TIMEOUT:
+	case RWL_JOIN_FAILED_NOT_FOUND:
+		return {1, 0, kTimeout};
+	default:
+		return {1, 0, kError};
+	}
+}
+
+inline void rwlnPutJoinDone(void *data, const uint8_t bssid[6], const RwlnOutcome &outcome)
 {
 	memset(data, 0, kRwlnJoinDoneSize);
-	rwlnPut<uint16_t>(data, 0, status);
+	rwlnPut<uint16_t>(data, 0, outcome.status);
 	memcpy(static_cast<uint8_t *>(data) + 5, bssid, 6);
-	rwlnPut<uint32_t>(data, 0x14, status);
+	rwlnPut<uint32_t>(data, 0x14, outcome.driver);
 }
 inline void rwlnPutFirstBeacon(void *data, const uint8_t bssid[6])
 {
 	memset(data, 0, kRwlnFirstBeaconSize);
 	memcpy(static_cast<uint8_t *>(data) + 4, bssid, 6);
 }
-inline void rwlnPutConnected(void *data, const uint8_t bssid[6], uint16_t status)
+// The join's last word, which the family waits for after a join that failed as well: without it,
+// the join runs into macOS's own limit of 10 s, and the family refuses the joins after it.
+inline void rwlnPutConnected(void *data, const uint8_t bssid[6], const RwlnOutcome &outcome)
 {
 	memset(data, 0, kRwlnConnectedSize);
-	rwlnPut<uint16_t>(data, 0, status);
+	rwlnPut<uint16_t>(data, 0, outcome.status);
+	rwlnPut<uint16_t>(data, 2, outcome.reason);
 	memcpy(static_cast<uint8_t *>(data) + 4, bssid, 6);
+	rwlnPut<uint32_t>(data, 0xc, outcome.driver);
 }
 
 // The link's quality. The family ends a link whose beacons and traffic have both been silent for

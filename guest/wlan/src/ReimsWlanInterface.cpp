@@ -134,7 +134,7 @@ bool ReimsWlanInterface::makeSources()
 		IOLog("ReimsWlan: the device left a join unanswered (its state is %u)\n",
 		      self->device->status());
 		self->postBare(RWL_REQUEST_LEAVE, self->joinId); // that join alone
-		self->onJoinFailed();
+		self->onJoinFailed(RWL_JOIN_FAILED_TIMEOUT);
 	});
 	retryTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
 		static_cast<ReimsWlanInterface *>(owner)->serviceSoon();
@@ -520,6 +520,11 @@ void ReimsWlanInterface::service()
 	if (!published)
 		return;
 	completeSent();
+	// Its own message, from a pass: the family is still inside its request when it asks.
+	if (joinAborted) {
+		joinAborted = false;
+		tell(kRwlnJoinAborted, nullptr, 0);
+	}
 	if (!device->running()) {
 		restartTransmit();
 		return;
@@ -552,7 +557,7 @@ void ReimsWlanInterface::deviceFailed(const char *what)
 	if (told)
 		withdraw();
 	if (joinId != 0)
-		onJoinFailed();
+		onJoinFailed(RWL_JOIN_FAILED_OTHER);
 	if (scanId != 0) {
 		scanId = 0;
 		onScanDone(RWL_SCAN_FAILED);
@@ -587,7 +592,7 @@ bool ReimsWlanInterface::takeEvents()
 			}
 		} else if (header.kind == RWL_EVENT_JOIN_FAILED && length >= sizeof(RwlJoinFailed)) {
 			if (header.id != 0 && header.id == joinId)
-				onJoinFailed();
+				onJoinFailed(rwlnGet<uint32_t>(record, offsetof(RwlJoinFailed, reason)));
 		} else if (header.kind == RWL_EVENT_LINK) {
 			onLink(header, length);
 		} else if (header.kind == RWL_EVENT_QUALITY && length >= sizeof(RwlQualityEvent)) {
@@ -637,16 +642,19 @@ void ReimsWlanInterface::onScanDone(uint32_t status)
 	reportSoon();
 }
 
-void ReimsWlanInterface::onJoinFailed()
+void ReimsWlanInterface::onJoinFailed(uint32_t reason)
 {
 	joinId = 0;
 	joinTimer->cancelTimeout();
 	counters.joinsFailed++;
+	const RwlnOutcome outcome = rwlnJoinFailure(reason);
 	uint32_t associated[2] = {1, 0};
 	tell(kRwlnAssociated, associated, sizeof(associated));
-	uint8_t done[kRwlnJoinDoneSize];
-	rwlnPutJoinDone(done, joinAt, 1);
-	tell(kRwlnJoinDone, done, sizeof(done));
+	uint8_t data[kRwlnConnectedSize];
+	rwlnPutJoinDone(data, joinAt, outcome);
+	tell(kRwlnJoinDone, data, kRwlnJoinDoneSize);
+	rwlnPutConnected(data, joinAt, outcome);
+	tell(kRwlnConnected, data, kRwlnConnectedSize);
 	reportSoon();
 }
 
@@ -707,11 +715,11 @@ void ReimsWlanInterface::announce()
 	tell(kRwlnLinkStatus, data, kRwlnLinkStatusSize);
 	memset(data, 0, 8);
 	tell(kRwlnAssociated, data, 8);
-	rwlnPutJoinDone(data, network.bssid, 0);
+	rwlnPutJoinDone(data, network.bssid, kRwlnJoined);
 	tell(kRwlnJoinDone, data, kRwlnJoinDoneSize);
 	rwlnPutFirstBeacon(data, network.bssid);
 	tell(kRwlnFirstBeacon, data, kRwlnFirstBeaconSize);
-	rwlnPutConnected(data, network.bssid, 0);
+	rwlnPutConnected(data, network.bssid, kRwlnJoined);
 	tell(kRwlnConnected, data, kRwlnConnectedSize);
 	setMeasure(rwlnLinkMeasure(quality.signal));
 	reportSoon();
@@ -830,6 +838,7 @@ bool ReimsWlanInterface::postJoin(RwlJoin &join)
 	joinId = id;
 	joinTimer->setTimeoutMS(kJoinMs);
 	counters.joins++;
+	joinAborted = false;
 	if (device->request.waitUntilPast(slot))
 		clearSecret();
 	return true;

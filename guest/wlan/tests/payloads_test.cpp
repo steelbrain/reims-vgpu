@@ -167,12 +167,20 @@ void link()
 	check(std::memcmp(d, bssid, 6) == 0 && d[6] == 1 && rwlnGet<uint32_t>(d, 8) == 0, "a link up");
 	rwlnPutLinkStatus(d, bssid, false);
 	check(d[6] == 0 && rwlnGet<uint32_t>(d, 8) == 1, "a link down");
-	rwlnPutJoinDone(d, bssid, 1);
-	check(rwlnGet<uint16_t>(d, 0) == 1 && d[5] == 2 && d[10] == 7 && rwlnGet<uint32_t>(d, 0x14) == 1,
+	rwlnPutJoinDone(d, bssid, rwlnJoinFailure(RWL_JOIN_FAILED_OTHER));
+	check(rwlnGet<uint16_t>(d, 0) == 1 && d[5] == 2 && d[10] == 7 &&
+	          rwlnGet<uint32_t>(d, 0x14) == 0xe00002bc,
 	      "a join that failed");
+	rwlnPutConnected(d, bssid, rwlnJoinFailure(RWL_JOIN_FAILED_KEY));
+	check(rwlnGet<uint16_t>(d, 0) == 1 && rwlnGet<uint16_t>(d, 2) == 15 && d[4] == 2 && d[9] == 7 &&
+	          rwlnGet<uint32_t>(d, 0xc) == 0xe00002bc,
+	      "a refused key ends the join");
+	check(rwlnJoinFailure(RWL_JOIN_FAILED_TIMEOUT).driver == 0xe00002d6 &&
+	          rwlnJoinFailure(~0u).status == 1,
+	      "every reason is a failure");
 	rwlnPutFirstBeacon(d, bssid);
 	check(d[4] == 2 && d[9] == 7, "a first beacon");
-	rwlnPutConnected(d, bssid, 0);
+	rwlnPutConnected(d, bssid, kRwlnJoined);
 	check(rwlnGet<uint16_t>(d, 0) == 0 && d[4] == 2 && d[9] == 7, "a finished join");
 	rwlnPutLinkQuality(d, -60, 48, 7, 1000);
 	check(d[0] == 1 && rwlnGet<int32_t>(d, 4) == -60 && rwlnGet<uint32_t>(d, 0x14) == 7 &&

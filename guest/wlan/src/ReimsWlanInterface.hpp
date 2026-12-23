@@ -129,7 +129,7 @@ private:
 	// The events.
 	void onNetwork(const RwlHeader &header, uint32_t length);
 	void onScanDone(uint32_t status);
-	void onJoinFailed();
+	void onJoinFailed(uint32_t reason);
 	void onLink(const RwlHeader &header, uint32_t length);
 	void onQuality(const RwlQuality &quality);
 	void onReady();
@@ -166,6 +166,7 @@ private:
 	uint8_t station[6];
 	uint32_t lastId, scanId, joinId; // 0: none runs
 	uint8_t joinAt[6];               // the access point the join asked for
+	bool joinAborted;                // the family is owed the end of a join it gave up
 	uint32_t secretSlot; // the slot index of a join the device has not taken yet
 	bool secretKept;
 
