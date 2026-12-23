@@ -53,11 +53,6 @@ pub struct DriverLimits {
     pub variable_bit_rate: bool,
     /// Whether it takes a quality-defined variable bitrate (`VA_RC_QVBR`).
     pub quality_variable_bit_rate: bool,
-    /// Whether its own rate control keeps the HRD buffer it is given.
-    /// Where it does not, a stream held to a hard limit
-    /// ([`EncoderSettings::hard_limit`]) is coded at a constant QP that
-    /// ours picks for each picture ([`super::limit_rate`]).
-    pub keeps_buffer: bool,
     /// References each list takes.
     pub max_l0: u32,
     /// References list 1 takes: 0 where the driver has no B pictures.
@@ -310,8 +305,8 @@ pub struct Encoder<A: Accelerator> {
     /// A picture failed: the next frame is coded as an IDR picture, since
     /// the references the stream would predict from are gone.
     restart: bool,
-    /// Our rate control, where the stream is held to a hard limit that the
-    /// driver's own does not keep ([`DriverLimits::keeps_buffer`]).
+    /// Our rate control, where the stream is held to a hard limit
+    /// ([`picks_qp`]).
     limit_rate: Option<LimitRate>,
     /// Pictures kept since the last IDR picture, counting it.
     since_key: u32,
@@ -443,11 +438,11 @@ fn rates(rate_control: RateControl) -> Option<(u32, u32)> {
 }
 
 /// Whether ours picks each picture's QP: where the stream is held to a
-/// hard limit by a rate, the driver's rate control does not keep it, and
-/// the driver takes a constant QP.
+/// hard limit by a rate and the driver takes a constant QP. No driver is
+/// asked whether its own rate control would keep the limit: VA-API has no
+/// way to, and radeonsi passes the HRD buffer it is given.
 fn picks_qp(settings: &EncoderSettings, limits: &DriverLimits) -> bool {
     settings.hard_limit
-        && !limits.keeps_buffer
         && limits.constant_qp
         && rates(settings.rate_control).is_some()
 }
@@ -1571,7 +1566,6 @@ pub mod tests {
             constant_bit_rate: true,
             variable_bit_rate: true,
             quality_variable_bit_rate: false,
-            keeps_buffer: false,
             max_l0: 2,
             max_l1: 1,
             min_width: 128,
@@ -2322,17 +2316,13 @@ pub mod tests {
     }
 
     #[test]
-    fn a_driver_that_keeps_its_buffer_keeps_its_rate_control() -> Result<(), Unsupported> {
-        let mut keeps = limits();
-        keeps.keeps_buffer = true;
+    fn a_stream_with_no_hard_limit_keeps_the_drivers_rate_control() -> Result<(), Unsupported> {
         let mut unlimited = limited();
         unlimited.hard_limit = false;
-        for (settings, limits) in [(limited(), keeps), (unlimited, limits())] {
-            let (_, fake) = run_costly(settings, &limits, 30)?;
-            assert!(!fake.picture_qp);
-            assert_eq!(fake.calls, 30);
-            assert!(fake.qps.iter().all(|&qp| qp == PPS_QP));
-        }
+        let (_, fake) = run_costly(unlimited, &limits(), 30)?;
+        assert!(!fake.picture_qp);
+        assert_eq!(fake.calls, 30);
+        assert!(fake.qps.iter().all(|&qp| qp == PPS_QP));
         Ok(())
     }
 

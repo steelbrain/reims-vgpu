@@ -161,12 +161,6 @@ fn check_key_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Something that answers a key URL with the private key's PEM.
-pub trait KeyService {
-    /// Fetches `url`.
-    fn fetch_pem(&self, url: &str) -> Result<String>;
-}
-
 /// Apple's key service over HTTPS.
 pub struct AppleKeyService {
     agent: ureq::Agent,
@@ -183,7 +177,8 @@ impl Default for AppleKeyService {
     }
 }
 
-impl KeyService for AppleKeyService {
+impl AppleKeyService {
+    /// The private key's PEM that `url` answers.
     fn fetch_pem(&self, url: &str) -> Result<String> {
         check_key_url(url)?;
         let mut last = None;
@@ -238,7 +233,7 @@ pub fn unwrap_key(req: &KeyRequest, pem: &str) -> Result<[u8; 32]> {
 }
 
 /// Fetches and unwraps the key of the archive `src` holds.
-pub fn archive_key(src: &dyn ReadAt, service: &dyn KeyService) -> Result<[u8; 32]> {
+pub fn archive_key(src: &dyn ReadAt, service: &AppleKeyService) -> Result<[u8; 32]> {
     let req = KeyRequest::from_prologue(&Prologue::read(src)?)?;
     let pem = service.fetch_pem(&req.url)?;
     unwrap_key(&req, &pem)

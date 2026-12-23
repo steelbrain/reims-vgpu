@@ -349,9 +349,8 @@ pub struct EncoderSettings {
     pub buffer_milliseconds: u32,
     /// Whether the peak and the buffer are a hard limit, as
     /// `DataRateLimits` is: no second of the stream may hold more than the
-    /// buffer and a second at the peak. Where the driver's own rate control
-    /// does not keep the buffer ([`encoder::DriverLimits::keeps_buffer`]),
-    /// the encoder picks each picture's QP itself ([`limit_rate`]).
+    /// buffer and a second at the peak. The encoder picks each picture's QP
+    /// itself then, where the driver takes one ([`limit_rate`]).
     pub(crate) hard_limit: bool,
     /// At most this many frames from one key frame to the next; none for
     /// no limit (a key frame only at the start and when one is forced).

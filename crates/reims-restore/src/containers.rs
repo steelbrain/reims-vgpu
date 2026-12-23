@@ -13,7 +13,7 @@ use reims_apfs::canon::SourceRun;
 use reims_apfs::write::{self as apfs_write, VolumeDef, fsbuild, sealed, volume};
 use uuid::Uuid;
 
-use crate::aea::KeyService;
+use crate::aea::AppleKeyService;
 use crate::gpt::Partition;
 use crate::image;
 use crate::img4;
@@ -24,7 +24,7 @@ use crate::plan::{self, Content, Data, Node, Role};
 /// Where the writer reads what it writes.
 pub struct Sources<'a> {
     pub ipsw: &'a Ipsw,
-    pub keys: &'a dyn KeyService,
+    pub keys: &'a AppleKeyService,
     /// The system volume's root hash, once it is sealed: the boot directories' root hash
     /// objects are made from it.
     pub root_hash: Option<img4::RootHash>,

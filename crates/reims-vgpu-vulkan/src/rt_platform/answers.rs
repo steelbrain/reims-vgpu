@@ -295,7 +295,6 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
     Arc::new(DeviceCaps {
         name: Some(facts.name.clone()),
         registry_id: facts.registry_id,
-        gpu_core_count: None,
         max_threads_per_threadgroup: MtlSize::new(width, height, depth),
         max_vertex_amplification_count: VERTEX_AMPLIFICATION_COUNT,
         limits,
@@ -453,7 +452,6 @@ pub(crate) mod tests {
             MtlSize::new(1024, 1024, 1024)
         );
         assert_eq!(caps.name.as_deref(), Some("a GPU"));
-        assert_eq!(caps.gpu_core_count, None);
         let f = caps.flags;
         assert!(!f.is_depth24_stencil8_pixel_format_supported);
         assert!(f.is_framebuffer_read_supported);

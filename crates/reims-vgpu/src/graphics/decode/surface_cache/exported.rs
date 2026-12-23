@@ -175,10 +175,6 @@ use super::shapes::{Again, Held, ShapeCounts, ShapeKey, ShapeRef, ShapeTable};
 use super::spares::{SpareCodes, Spares};
 use super::{Caches, ON, SurfaceCaches};
 
-/// While a video cache's buffer is a copy of its own, apart from its surface's memory: a picture
-/// that lands in the surface leaves its plane shapes dirty ([`owe_video`]).
-const BUFFER_APART: bool = true;
-
 /// `MTLPixelFormatR8Unorm`, `RG8Unorm`, `R16Unorm` and `RG16Unorm`: a plane image's format, by
 /// the bytes of a luma sample.
 const PLANE_FORMATS: [(u64, [u64; 2]); 2] = [(1, [10, 30]), (2, [20, 60])];
@@ -481,7 +477,7 @@ impl<P: Platform> CacheSurface<P> {
 /// ([`ShapeTable::owe_all`]).
 pub(super) fn owe_video<T>(shapes: &mut ShapeTable<T>, landed: bool, counts: &mut ShapeCounts) {
     if landed {
-        shapes.owe_but_planes(BUFFER_APART, counts);
+        shapes.owe_but_planes(counts);
     } else {
         shapes.owe_all(counts);
     }

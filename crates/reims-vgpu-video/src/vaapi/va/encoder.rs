@@ -227,10 +227,6 @@ fn limits(
         constant_bit_rate: rc & enc::VA_RC_CBR != 0,
         variable_bit_rate: rc & enc::VA_RC_VBR != 0,
         quality_variable_bit_rate: rc & enc::VA_RC_QVBR != 0,
-        // Ours: VA-API has no way to ask. radeonsi passes the HRD buffer it
-        // is given, and our rate control holds it on any driver that takes
-        // a constant QP.
-        keeps_buffer: false,
         max_l0,
         max_l1,
         min_width: surfaces.min_width.unwrap_or(1),

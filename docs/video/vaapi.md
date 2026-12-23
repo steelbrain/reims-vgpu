@@ -1828,9 +1828,8 @@ so a stream held to a limit is not given to them. Ours (the codec module's
   DPB entries the picture's `ReferenceFrames` do not list, which are ones
   we have let go.
 
-It needs a driver with `VA_RC_CQP`. Where a driver keeps its buffer
-(`DriverLimits::keeps_buffer`), its own rate control is used; VA-API has
-no way to ask, and no driver here does.
+It needs a driver with `VA_RC_CQP`. VA-API has no way to ask whether a
+driver's own rate control keeps its buffer, and no driver here does.
 
 **What radeonsi does with the rate parameters**, measured on the RX 7900
 XTX (2026-10-24), each a parameter changed alone from a VBR with a buffer

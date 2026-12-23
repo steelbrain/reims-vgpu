@@ -481,7 +481,6 @@ mod tests {
         caps.limits.max_vertex_samplers = 3;
         caps.flags.supports_tile_shaders = false;
         caps.families[0] = Err(crate::core::raise::Raise::foreign("supportsFamily:"));
-        caps.gpu_core_count = None;
         d.set_caps(caps.clone());
         assert_eq!(*d.caps(), caps);
     }

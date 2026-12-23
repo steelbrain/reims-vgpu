@@ -412,12 +412,9 @@ pub(crate) enum Estimate {
 }
 
 impl Estimate {
-    /// Whether a walk cuts its part at an encoder's end, the part walked `walked`, `behind`
-    /// incomplete work its queue committed ("How many parts").
-    pub(crate) fn cuts(self, walked: Duration, behind: bool) -> bool {
-        if !behind {
-            return walked >= SPLIT_AFTER;
-        }
+    /// Whether a walk behind incomplete work its queue committed cuts its part at an encoder's
+    /// end, the part walked `walked` ("How many parts").
+    pub(crate) fn cuts(self, walked: Duration) -> bool {
         match self {
             Estimate::Rate(rate) => {
                 walked.as_secs_f64() * rate >= PART_GPU.as_secs_f64() || walked >= PART_WALK_MOST
@@ -1111,36 +1108,28 @@ mod tests {
         assert_eq!(last_part_end(), None);
     }
 
-    /// Where a walk cuts its part ("How many parts"): with nothing out, at [`SPLIT_AFTER`];
-    /// behind incomplete work, once the part's estimated GPU time reaches [`PART_GPU`], or with
-    /// nothing to estimate it from yet at [`SPLIT_AFTER`], and never where its parts had no GPU
-    /// times.
+    /// Where a walk behind incomplete work cuts its part ("How many parts"): once the part's
+    /// estimated GPU time reaches [`PART_GPU`], or with nothing to estimate it from yet at
+    /// [`SPLIT_AFTER`], and never where its parts had no GPU times.
     #[test]
     fn a_part_behind_incomplete_work_is_cut_at_its_estimated_gpu_time() {
         let ms = Duration::from_millis;
         let us = Duration::from_micros;
-        for estimate in [Estimate::Rate(0.1), Estimate::Unknown, Estimate::Untimed] {
-            assert!(!estimate.cuts(us(249), false), "{estimate:?}");
-            assert!(estimate.cuts(SPLIT_AFTER, false), "{estimate:?}");
-        }
-        assert!(!Estimate::Rate(0.1).cuts(us(1_999), true));
+        assert!(!Estimate::Rate(0.1).cuts(us(1_999)));
+        assert!(Estimate::Rate(0.1).cuts(PART_WALK_MOST), "its walk's bound");
+        assert!(!Estimate::Rate(10.0).cuts(us(1_599)));
         assert!(
-            Estimate::Rate(0.1).cuts(PART_WALK_MOST, true),
-            "its walk's bound"
-        );
-        assert!(!Estimate::Rate(10.0).cuts(us(1_599), true));
-        assert!(
-            Estimate::Rate(10.0).cuts(us(1_600), true),
+            Estimate::Rate(10.0).cuts(us(1_600)),
             "16 ms at 10 times its walk"
         );
         assert!(
-            !Estimate::Rate(55.0).cuts(us(290), true),
+            !Estimate::Rate(55.0).cuts(us(290)),
             "16 ms at 55 times its walk"
         );
-        assert!(Estimate::Rate(55.0).cuts(us(291), true));
-        assert!(!Estimate::Unknown.cuts(us(249), true));
-        assert!(Estimate::Unknown.cuts(SPLIT_AFTER, true));
-        assert!(!Estimate::Untimed.cuts(ms(1000), true));
+        assert!(Estimate::Rate(55.0).cuts(us(291)));
+        assert!(!Estimate::Unknown.cuts(us(249)));
+        assert!(Estimate::Unknown.cuts(SPLIT_AFTER));
+        assert!(!Estimate::Untimed.cuts(ms(1000)));
     }
 
     /// Where a walk waits after a cut ("How far ahead of the GPU"): never with one part out;

@@ -50,28 +50,23 @@ pub const TSS_URL: &str = "https://gs.apple.com/TSS/controller?action=2";
 const VERSION_INFO: &str = "libauthinstall-1104.0.9";
 
 /// The SEP nonce of Virtualization.framework's tickets (their `snon`): 20 bytes of 0xAA.
-pub const VZ_SEP_NONCE: [u8; 20] = [0xaa; 20];
+const VZ_SEP_NONCE: [u8; 20] = [0xaa; 20];
 
-/// The nonces a ticket is bound to.
+/// What a ticket is bound to beside [`VZ_SEP_NONCE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApNonces {
     /// The AP nonce: the manifest's `BNCH`, and the Cryptex1 ticket's `cnch` where the same
     /// nonce is sent for both, as Virtualization.framework's restore does.
     pub ap_nonce: [u8; 32],
-    /// The SEP nonce: the manifest's `snon`.
-    pub sep_nonce: [u8; 20],
 }
 
 impl ApNonces {
-    /// A random AP nonce and Virtualization.framework's SEP nonce.
+    /// A random AP nonce.
     pub fn generate() -> Result<Self> {
         let mut ap_nonce = [0; 32];
         getrandom::fill(&mut ap_nonce)
             .map_err(|e| anyhow::anyhow!("no random bytes for the AP nonce: {e}"))?;
-        Ok(Self {
-            ap_nonce,
-            sep_nonce: VZ_SEP_NONCE,
-        })
+        Ok(Self { ap_nonce })
     }
 }
 
@@ -509,7 +504,7 @@ pub fn ap_request(id: &Identity, kind: ApTicket, ecid: u64, n: &ApNonces) -> Res
     common_tags(&mut body, id, ecid)?;
     body.insert("@ApImg4Ticket".into(), Value::Boolean(true));
     body.insert("ApNonce".into(), Value::Data(n.ap_nonce.to_vec()));
-    body.insert("SepNonce".into(), Value::Data(n.sep_nonce.to_vec()));
+    body.insert("SepNonce".into(), Value::Data(VZ_SEP_NONCE.to_vec()));
     for (k, v) in id.dict() {
         if k.starts_with("Ap,") {
             body.insert(k.clone(), tss_value(v));
@@ -933,7 +928,6 @@ pub(crate) mod tests {
     const ECID: u64 = 0xc208_f7ea_febd_c581;
     const NONCES: ApNonces = ApNonces {
         ap_nonce: [0x11; 32],
-        sep_nonce: VZ_SEP_NONCE,
     };
 
     fn keys(d: &Dictionary) -> Vec<&str> {

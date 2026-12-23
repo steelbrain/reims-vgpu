@@ -65,8 +65,6 @@ pub struct DeviceCaps {
     pub name: Option<String>,
     /// `registryID`.
     pub registry_id: u64,
-    /// `gpuCoreCount`; `None` when the device does not respond to it.
-    pub gpu_core_count: Option<u64>,
     /// `maxThreadsPerThreadgroup`.
     pub max_threads_per_threadgroup: MtlSize,
     /// `maxVertexAmplificationCount`.

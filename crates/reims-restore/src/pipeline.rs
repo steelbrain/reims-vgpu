@@ -1955,7 +1955,6 @@ mod tests {
         let s = Secrets::generate(Some(0xabc), &t).unwrap();
         assert_eq!(s.ecid, 0xabc);
         assert_eq!(s.nvram.container, t.main().guid);
-        assert_eq!(s.nonces.sep_nonce, tss::VZ_SEP_NONCE);
         let other = Secrets::generate(None, &t).unwrap();
         assert_ne!(other.nvram.policy_nonces, s.nvram.policy_nonces);
         assert_ne!(other.nonces.ap_nonce, s.nonces.ap_nonce);

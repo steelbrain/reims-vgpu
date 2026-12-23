@@ -224,7 +224,7 @@ pub struct Ctx {
     /// Mac has them ([`crate::reims_util::model_memory_slots`]); None where QEMU does not take the
     /// options ([`crate::install::smbios_takes_memory_slots`]), or the VM's image presents a Mac
     /// whose slots reims-ctl does not know.
-    pub smbios_memory_slots: Option<crate::reims_util::MemorySlots>,
+    pub smbios_memory_slots: Option<u16>,
     /// The host CPU's brand string ([`crate::host::cpu_brand`]), which an x86-64 guest's CPU
     /// gives as its own (`model-id`); None where the host gives none.
     pub cpu_brand: Option<String>,
@@ -557,8 +557,9 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // The memory slots as the presented Mac has them: QEMU's memory array is the one DIMM RAM
     // fills, which System Information lists as the Mac's single slot, where an iMac20,1 has four
     // SO-DIMM slots. The options are reims-vgpu's QEMU's alone; another QEMU keeps one slot.
-    if let Some(s) = ctx.smbios_memory_slots {
-        memory.push_str(&format!(",slots={},form_factor={}", s.count, s.form_factor));
+    // Form Factor 13 is SMBIOS's SO-DIMM.
+    if let Some(slots) = ctx.smbios_memory_slots {
+        memory.push_str(&format!(",slots={slots},form_factor=13"));
     }
     push(&["-smbios", &memory]);
     let needs_ahci =
@@ -2683,12 +2684,8 @@ pub(crate) mod tests {
                 .map(|w| w[1].clone())
                 .collect::<Vec<_>>()
         };
-        let imac = crate::reims_util::MemorySlots {
-            count: 4,
-            form_factor: 13,
-        };
         assert_eq!(
-            smbios(Some(imac)),
+            smbios(Some(4)),
             [
                 "type=2",
                 "type=16,error_correction=3",

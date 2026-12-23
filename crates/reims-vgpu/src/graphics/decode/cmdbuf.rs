@@ -3360,7 +3360,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             |parts| parts.estimate(),
         );
         let cuts = if behind {
-            estimate.cuts(walked, true)
+            estimate.cuts(walked)
         } else {
             walked >= self.split_after()
         };

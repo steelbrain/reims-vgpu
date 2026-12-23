@@ -620,7 +620,8 @@ pub fn device_info(
     let mut info = RgfxDeviceInfo {
         version: RGFX_DEVICE_INFO_VERSION,
         registry_id: caps.registry_id,
-        gpu_core_count: caps.gpu_core_count.unwrap_or(0),
+        // The platform's device has no such answer: Vulkan gives no count of cores.
+        gpu_core_count: 0,
         max_vertex_amplification_count: caps.max_vertex_amplification_count,
         heap_buffer_page_private: match &caps.heap_buffer_page_private {
             Ok(sa) => [sa.size, sa.align],
@@ -837,7 +838,7 @@ mod tests {
             &info.name[..info.name_len as usize],
             caps.name.as_deref().unwrap().as_bytes()
         );
-        assert_eq!(info.gpu_core_count, caps.gpu_core_count.unwrap());
+        assert_eq!(info.gpu_core_count, 0);
         // The last limit a guest reads, by position, is max_vertex_samplers.
         assert_eq!(info.limits[24], caps.limits.max_vertex_samplers);
         // The first flag by position is are_raster_order_groups_supported.

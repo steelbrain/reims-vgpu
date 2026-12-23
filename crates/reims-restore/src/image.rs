@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 
-use crate::aea::{self, Aea, KeyService};
+use crate::aea::{self, Aea, AppleKeyService};
 use crate::ipsw::Ipsw;
 use crate::pipeline::cancelled;
 use crate::source::{Cursor, ReadAt, SubRange};
@@ -27,7 +27,7 @@ pub type Source = Arc<dyn ReadAt>;
 
 /// Opens member `name` of `ipsw`, a stored image: returns its plaintext (the archive decrypted,
 /// with its key from `keys`) and what it was.
-pub fn open_plain(ipsw: &Ipsw, name: &str, keys: &dyn KeyService) -> Result<(Source, Layers)> {
+pub fn open_plain(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(Source, Layers)> {
     let range = ipsw
         .range(name)?
         .with_context(|| format!("{name} is deflated in the IPSW, so it can't be read in place"))?;
@@ -98,7 +98,7 @@ pub fn check_stored(
 pub fn plain_stream(
     ipsw: &Ipsw,
     name: &str,
-    keys: &dyn KeyService,
+    keys: &AppleKeyService,
 ) -> Result<(u64, Box<dyn Read + Send>)> {
     let size = ipsw.member(name)?.size;
     let mut r = ipsw.reader(name)?;
@@ -119,7 +119,7 @@ pub fn plain_stream(
 }
 
 /// Opens member `name` as a disk: its plaintext, unpacked if it is a UDIF image.
-pub fn open_disk(ipsw: &Ipsw, name: &str, keys: &dyn KeyService) -> Result<(Source, Layers)> {
+pub fn open_disk(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(Source, Layers)> {
     let (plain, mut layers) = open_plain(ipsw, name, keys)?;
     if is_udif(&*plain)? {
         let img = Udif::open(plain).with_context(|| format!("open {name} as a UDIF image"))?;
@@ -132,7 +132,7 @@ pub fn open_disk(ipsw: &Ipsw, name: &str, keys: &dyn KeyService) -> Result<(Sour
 
 /// Opens member `name`'s APFS container: the `Apple_APFS` partition of its disk, or the whole
 /// disk where it is the container itself.
-pub fn open_apfs(ipsw: &Ipsw, name: &str, keys: &dyn KeyService) -> Result<(Source, Layers)> {
+pub fn open_apfs(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(Source, Layers)> {
     let (plain, mut layers) = open_plain(ipsw, name, keys)?;
     if is_udif(&*plain)? {
         let img = Udif::open(plain).with_context(|| format!("open {name} as a UDIF image"))?;
@@ -155,7 +155,7 @@ pub fn open_apfs(ipsw: &Ipsw, name: &str, keys: &dyn KeyService) -> Result<(Sour
 pub fn open_container(
     ipsw: &Ipsw,
     name: &str,
-    keys: &dyn KeyService,
+    keys: &AppleKeyService,
 ) -> Result<reims_apfs::Container> {
     Ok(open_container_source(ipsw, name, keys)?.1)
 }
@@ -166,7 +166,7 @@ pub fn open_container(
 pub fn open_container_source(
     ipsw: &Ipsw,
     name: &str,
-    keys: &dyn KeyService,
+    keys: &AppleKeyService,
 ) -> Result<(Source, reims_apfs::Container)> {
     let (src, _) = open_apfs(ipsw, name, keys)?;
     let c =
@@ -200,7 +200,6 @@ fn check_nxsb(src: &dyn ReadAt, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aea::AppleKeyService;
     use crate::ipsw::tests::zip_with;
 
     fn read_all(ipsw: &Ipsw, name: &str) -> Result<(u64, Vec<u8>)> {

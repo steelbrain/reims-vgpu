@@ -1074,7 +1074,6 @@ pub fn fake_caps() -> DeviceCaps {
     DeviceCaps {
         name: Some(String::from("FakeMTLDevice")),
         registry_id: super::super::platform::FAKE_REGISTRY_ID,
-        gpu_core_count: Some(10),
         max_threads_per_threadgroup: MtlSize::new(1024, 1024, 1024),
         max_vertex_amplification_count: 2,
         limits: caps::Limits {

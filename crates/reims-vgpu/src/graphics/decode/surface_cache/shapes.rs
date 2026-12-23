@@ -1844,16 +1844,16 @@ impl<T> ShapeTable<T> {
 
     /// A video command buffer wrote its decodes' pictures into the planes of the cache's surface,
     /// which the plane shapes' images are (the module doc, "Plane shapes"): each plane shape holds
-    /// them, and is dirty where `buffer_apart`, the buffer a copy of its own that lacks them;
-    /// every other shape owes a fill from the buffer, its own write before the picture's lost, as
-    /// [`Self::owe_all`]'s does; counted in `counts`.
-    pub(crate) fn owe_but_planes(&mut self, buffer_apart: bool, counts: &mut ShapeCounts) {
+    /// them, and is dirty, the buffer a copy of its own that lacks them; every other shape owes a
+    /// fill from the buffer, its own write before the picture's lost, as [`Self::owe_all`]'s does;
+    /// counted in `counts`.
+    pub(crate) fn owe_but_planes(&mut self, counts: &mut ShapeCounts) {
         counts.planes_landed += 1;
         for shape in &mut self.shapes {
             if shape.plane {
                 shape.owed = false;
                 shape.video = false;
-                shape.dirty = buffer_apart;
+                shape.dirty = true;
                 continue;
             }
             shape.owed = true;

@@ -1777,10 +1777,7 @@ fn smbios_memory_type(vm: &Vm, qemu: &Path) -> bool {
 /// [`crate::install::smbios_takes_memory_slots`]). None for an arm64 VM, whose command has no
 /// `-smbios`, and where the image cannot be read or presents a Mac whose RAM or slots reims-ctl
 /// does not know: QEMU then keeps its own, multi-bit ECC and one DIMM.
-fn smbios_of_the_model(
-    vm: &Vm,
-    qemu: &Path,
-) -> (Option<u8>, Option<crate::reims_util::MemorySlots>) {
+fn smbios_of_the_model(vm: &Vm, qemu: &Path) -> (Option<u8>, Option<u16>) {
     let q35 = vm.config.q35.as_ref();
     let Some(q) = q35.filter(|_| vm.config.profile == Profile::Q35X86_64) else {
         return (None, None);
