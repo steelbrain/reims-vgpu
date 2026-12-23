@@ -7803,8 +7803,7 @@ commit. Each outcome the new design allows is one of those two:
 
 ## Stage 3 guest stack
 
-How a Metal bundle plugs into macOS, in Apple's own terms (notes:
-`stage3-apple-metal-iface.md`):
+How a Metal bundle plugs into macOS, in Apple's own terms:
 
 - **Discovery/load.** The bundle installs under `/Library/GPUBundles/`. Metal
   does not scan that directory; it loads the bundle from two properties on the
