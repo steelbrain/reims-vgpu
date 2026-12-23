@@ -4581,6 +4581,7 @@ mod tests {
         use std::io::Read;
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::process::CommandExt;
+        use std::ptr::null_mut;
         const CHILD: &str = "REIMS_CTL_TEST_CLOSED_TERMINAL";
         if let Some(dir) = std::env::var_os(CHILD) {
             let dir = PathBuf::from(dir);
@@ -4603,8 +4604,7 @@ mod tests {
         // SAFETY: openpty fills the two descriptors, which these then own; the names, modes and
         // size are optional.
         let (ours, theirs) = unsafe {
-            let null = std::ptr::null_mut;
-            let made = libc::openpty(&mut ours, &mut theirs, null(), null(), null());
+            let made = libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut());
             assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
             // The child's copy of ours would keep the terminal open.
             libc::fcntl(ours, libc::F_SETFD, libc::FD_CLOEXEC);
