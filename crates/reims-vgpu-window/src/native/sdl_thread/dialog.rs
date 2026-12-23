@@ -215,6 +215,7 @@ pub(crate) fn end_of(id: u64) {
 #[cfg(target_os = "linux")]
 fn zenity(program: &OsStr, window: u64) -> Option<Answer> {
     use std::io::Read as _;
+    use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
 
     let version = Command::new(program)
@@ -223,12 +224,25 @@ fn zenity(program: &OsStr, window: u64) -> Option<Answer> {
         .output()
         .ok()?;
     let icon = zenity_icon_flag(&String::from_utf8_lossy(&version.stdout))?;
-    let mut child = Command::new(program)
+    let mut question = Command::new(program);
+    question
         .args(zenity_args(icon, close::topic()))
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
+        .stdout(Stdio::piped());
+    // The question ends with this process, killed or crashed: left up, it would keep the VM's
+    // systemd scope, which the next start waits on and then takes for a QEMU that still runs. The
+    // signal comes as this thread ends, which waits for the question below.
+    // SAFETY: the closure runs in the child between its fork and its exec, and calls only prctl,
+    // which is async-signal-safe; its error allocates nothing.
+    unsafe {
+        question.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = question.spawn().ok()?;
     shown(window, Ender::Process(child.id()));
     let mut said = Vec::new();
     if let Some(mut stdout) = child.stdout.take() {
@@ -515,6 +529,55 @@ mod tests {
         );
         assert_eq!(answer, None, "zenity ended by a signal");
         assert!(DIALOGS.lock().done(9), "the display ended it");
+    }
+
+    /// zenity's question ends with the process that asked it, killed with the question up. That
+    /// process is this test run again; the stand-in for zenity says its pid.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_question_ends_with_the_process_that_asked_it() {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::{Command, Stdio};
+
+        const TEST: &str = "native::sdl_thread::dialog::tests::\
+                            a_question_ends_with_the_process_that_asked_it";
+        const CHILD: &str = "RVG_QUESTION_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let waiting = FakeZenity::new("orphan", "echo $$ >&2; exec sleep 30");
+            DIALOGS.lock().opened(11);
+            zenity(waiting.program().as_os_str(), 11);
+            return;
+        }
+        let mut asker = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let question: Option<u32> = BufReader::new(asker.stderr.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.trim().parse().ok());
+        asker.kill().unwrap();
+        asker.wait().unwrap();
+        let left = format!("reims-vgpu-window-zenity-orphan-{}", asker.id());
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(left));
+        let question = question.expect("the question's pid");
+        // Gone, or a zombie its new parent has not reaped: state Z, after the name in brackets.
+        let up = || {
+            std::fs::read_to_string(format!("/proc/{question}/stat"))
+                .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+        };
+        let start = super::super::now();
+        while up() {
+            assert!(
+                super::super::now().saturating_duration_since(start)
+                    < std::time::Duration::from_secs(10),
+                "the question outlived the process that asked it"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Windows' message box, shown on a thread of its own: its OK says Turn Off, left of Cancel,

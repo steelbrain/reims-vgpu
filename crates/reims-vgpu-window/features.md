@@ -1463,12 +1463,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   zenity is installed, run as SDL runs it for a message box, else SDL's
   own X11 dialog. zenity's question is a window of another process, which
   the window does not own, so the display's end (the guest's own
-  shutdown, the host's stop) ends it, as Cancel, and none stays on the
-  screen after the VM. On Windows the system's message box, which the
-  window owns, its OK named Turn Off, left of Cancel; the display's end
-  ends it as Cancel too. Turn Off asks the host
-  to end the VM; Cancel, or the question dismissed, leaves the window and
-  the VM running, nothing held in the guest and the input released. From
+  shutdown, the host's stop) ends it, as Cancel, and QEMU's own death
+  ends it too: none stays on the screen after the VM. On Windows the
+  system's message box, which the window owns, its OK named Turn Off,
+  left of Cancel; the display's end ends it as Cancel too. Turn Off asks
+  the host to end the VM; Cancel, or the question dismissed, leaves the
+  window and the VM running, nothing held in the guest and the input
+  released. From
   the close to the answer nothing of the window's input reaches the guest:
   not a key that goes down after the close let the keys go (F4 of Alt+F4
   on Windows, which SDL hands over after the close), nor the keys and
@@ -1501,6 +1502,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::sdl::the_question_s_default_is_cancel`,
   `test: native::sdl_thread::sdl::an_answer_is_turn_off_only_by_its_button`,
   `test: native::sdl_thread::dialog::the_display_s_end_ends_its_question_s_zenity`,
+  `test: native::sdl_thread::dialog::a_question_ends_with_the_process_that_asked_it`,
   `test: native::sdl_thread::dialog::the_display_s_end_ends_its_dialog_shown_or_not`,
   `test: native::sdl_thread::dialog::zenity_asks_with_sdl_s_arguments_and_its_stdout_answers`,
   `test: native::sdl_thread::dialog::zenity_s_answer_is_turn_off_only_by_its_button`,
