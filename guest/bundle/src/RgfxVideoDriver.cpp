@@ -40,6 +40,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "RgfxLog.hpp"
@@ -713,6 +714,8 @@ struct Context {
 	std::atomic<bool> hevc_alpha{false};
 	// Whether its first output surface's layout was logged (outputSaid).
 	std::atomic<bool> output_said{false};
+	// The work that carried `sent`, held until it is seen done or failed (commitPicture).
+	void *sent_work = nullptr;
 };
 
 // The live sessions, whose output textures go when AppleGVA frees its frames' pool. Never
@@ -853,6 +856,8 @@ void deleteContext(Context *context)
 		}
 		rgfx::video::closeSession(context->session);
 	}
+	if (context)
+		rgfx::video::releaseToken(context->sent_work);
 	delete context;
 }
 
@@ -1108,13 +1113,19 @@ uint32_t pixelInfoSaid(const PixelRequirement &r, uint32_t status, uint32_t code
 
 // Commits `sets` and the access unit at `bytes` on `context`'s session, into `output` at `place`
 // (`width` by `height` of it there; RgfxVideoChannel.hpp), the sets sent only where they changed
-// since the session's last: the work on the host, or null.
+// since the session's last, or where the work that carried those failed, as it may have reached no
+// ring: the work on the host, or null. The host takes the sets it has again.
 void *commitPicture(Context *context, std::vector<uint8_t> &sets, const uint8_t *bytes,
                     size_t size, IOSurfaceRef output, Place place = {0, 0}, uint32_t width = 0,
                     uint32_t height = 0)
 {
 	if (!context->output_said.exchange(true))
 		outputSaid(context, output);
+	if (const int status = context->sent_work ? rgfx::video::tokenStatus(context->sent_work) : 0) {
+		if (status == -1)
+			context->sent.clear();
+		rgfx::video::releaseToken(std::exchange(context->sent_work, nullptr));
+	}
 	const bool changed = sets != context->sent;
 	rgfx::video::Decode d = {};
 	d.bytes = bytes;
@@ -1127,8 +1138,10 @@ void *commitPicture(Context *context, std::vector<uint8_t> &sets, const uint8_t 
 	d.width = width;
 	d.height = height;
 	void *work = rgfx::video::decode(context->session, d);
-	if (work && changed)
+	if (work && changed) {
 		context->sent = std::move(sets);
+		rgfx::video::releaseToken(std::exchange(context->sent_work, rgfx::video::retainToken(work)));
+	}
 	if (!work) {
 		static std::atomic<bool> said;
 		notSent(said, "no texture over its output, or no command buffer");

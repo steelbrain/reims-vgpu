@@ -244,6 +244,9 @@ int g_work;
 // for since a check cleared the count.
 int g_verdict = 1;
 int g_waits;
+// Where every work is (tokenStatus), and the holds of works taken (retainToken) less those let go.
+int g_status = 1;
+int g_holds;
 // The stand-in's decodes run on the schedules' threads, so what they record is under g_sentLock;
 // a decode on the session g_holdOn waits there until g_holdOn is cleared, as the driver's work for
 // a picture waits for the host (its output's first textures), g_held saying it is waiting.
@@ -439,14 +442,23 @@ bool encodeResult(void *token, RgfxVideoEncodeResult *result, const uint8_t **by
 	return false;
 }
 
-int tokenStatus(void *) { return 1; }
+int tokenStatus(void *) { return g_status; }
 int waitToken(void *)
 {
 	g_waits++;
 	return g_verdict;
 }
-void *retainToken(void *token) { return token; }
-void releaseToken(void *) {}
+void *retainToken(void *token)
+{
+	std::lock_guard<std::mutex> hold(g_sentLock);
+	g_holds += token != nullptr;
+	return token;
+}
+void releaseToken(void *token)
+{
+	std::lock_guard<std::mutex> hold(g_sentLock);
+	g_holds -= token != nullptr;
+}
 
 } // namespace rgfx::video
 
@@ -1085,6 +1097,58 @@ void checkHostVerdict()
 
 	ContextDelete del = {1, 0, &contexts[0]};
 	CHECK(call(kDeleteContexts, &del) == kOk, "DeleteContexts");
+	CHECK(callOn(g_driver, kFreeBitstreamBufferPool, (const void *)0) == kOk,
+	      "FreeBitstreamBufferPool");
+	CFRelease(surface);
+}
+
+// A picture carries its parameter sets where they changed, and the next one carries them again
+// where its work failed, as a command buffer that failed may have reached no ring: not while the
+// work still runs, and no more once it is done. A context's end lets go of the work it asks.
+void checkSetsOfAFailedWork()
+{
+	g_opened.clear();
+	std::vector<void *> contexts;
+	CHECK(makeContexts(1, contexts, kCodecHevc) == kOk, "a create of one HEVC decode");
+	const uint64_t bitstream = allocate(g_driver, 0, 0x10000);
+	CHECK(bitstream != 0, "the bitstream pool refused");
+	std::memset((void *)bitstream, 0x5a, 0x100);
+	IOSurfaceRef surface = canvas(1280, 720);
+	static rgfx::video::h265::Sps sps;
+	static rgfx::video::h265::Pps pps;
+	sps = {};
+	pps = {};
+	sps.chroma_format_idc = 1;
+	sps.log2_diff_max_min_luma_coding_block_size = 3; // CTBs of 64
+	sps.pic_width_in_luma_samples = 1280;
+	sps.pic_height_in_luma_samples = 720;
+	const std::vector<uint8_t> sets = setsOf(sps, pps);
+	// Whether the next picture carries the sets, the works before it at `status`.
+	auto carries = [&](int status) {
+		g_status = status;
+		g_sent.clear();
+		CHECK(scheduleHevc(contexts[0], HevcPicture(surface, sps, pps, 0, 0, 0x100)) == kOk,
+		      "a picture not scheduled");
+		CHECK(g_sent.size() == 1, "%zu decodes sent", g_sent.size());
+		CHECK(g_sent[0].sets.empty() || g_sent[0].sets == sets, "sets of %zu bytes",
+		      g_sent[0].sets.size());
+		return !g_sent[0].sets.empty();
+	};
+	CHECK(carries(1), "the first picture carried no sets");
+	CHECK(!carries(0), "the sets sent again while their picture runs");
+	CHECK(carries(-1), "the sets of a failed picture not sent again");
+	CHECK(carries(-1), "the sets of a second failed picture not sent again");
+	CHECK(!carries(1), "the sets sent again once their picture was done");
+	CHECK(!carries(-1), "the sets sent again for a failed picture that carried none");
+	ContextDelete del = {1, 0, &contexts[0]};
+	CHECK(call(kDeleteContexts, &del) == kOk, "DeleteContexts");
+
+	CHECK(makeContexts(1, contexts, kCodecHevc) == kOk, "a second create");
+	CHECK(carries(1), "the first picture of a second context carried no sets");
+	const int before = g_holds;
+	del = {1, 0, &contexts[0]};
+	CHECK(call(kDeleteContexts, &del) == kOk, "DeleteContexts");
+	CHECK(g_holds == before - 1, "%d holds let go at the context's end", before - g_holds);
 	CHECK(callOn(g_driver, kFreeBitstreamBufferPool, (const void *)0) == kOk,
 	      "FreeBitstreamBufferPool");
 	CFRelease(surface);
@@ -2963,6 +3027,7 @@ int main(int argc, char **argv)
 	RUN(checkTileLanding);
 	RUN(checkHostBounds);
 	RUN(checkHostVerdict);
+	RUN(checkSetsOfAFailedWork);
 	RUN(checkContextsScheduleApart);
 	RUN(checkFrameDescriptions);
 	RUN(checkH264SpsLayouts);
