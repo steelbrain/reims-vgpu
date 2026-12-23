@@ -7956,6 +7956,11 @@ impl<P: Platform> CompiledPipeline<P> {
         self.handle.is_none()
     }
 
+    /// Whether it is a compute pipeline, made.
+    pub(crate) fn is_compute(&self) -> bool {
+        matches!(self.handle, Some(ObjHandle::ComputePipeline(_)))
+    }
+
     /// Why the platform made no pipeline; `None` for a made one.
     pub(crate) fn refusal(&self) -> Option<&str> {
         self.refusal.as_deref()

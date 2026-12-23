@@ -23,7 +23,7 @@
 pub(crate) mod compile_helper;
 /// The host's free memory beside the guest's RAM, in bytes, less what of that RAM is not resident
 /// yet; `None` where the OS does not say. The compile helpers' processes are admitted by it, and
-/// the compile pool's driver creates in the VM's process (`reims-vgpu`'s `graphics::compile`).
+/// the compile pool's compute creates in the VM's process (`reims-vgpu`'s `graphics::compile`).
 pub fn free_memory_beside_guest() -> Option<u64> {
     compile_helper::room_of_host()
 }

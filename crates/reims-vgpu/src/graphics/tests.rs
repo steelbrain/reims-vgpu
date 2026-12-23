@@ -4164,6 +4164,30 @@ fn another_context_s_command_buffer_is_not_held_by_a_slow_compile() {
     assert_eq!(device.decoder_object_count(), 3);
 }
 
+/// The compile pool is told which finishes are compute pipelines', which a host short of memory
+/// holds back, and which are render ones, which it does not
+#[test]
+fn a_finish_tells_the_pool_whether_its_pipeline_is_a_compute_one() {
+    let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    make_library(&device, &mut guest, obj(1, 10));
+    for create in [
+        render_pipeline_create(obj(1, 11), obj(1, 10)),
+        compute_pipeline_create(obj(1, 12), obj(1, 10)),
+    ] {
+        guest.send(&device, create);
+        next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
+    }
+    let mut finishes = Vec::new();
+    assert!(eventually(|| {
+        finishes = device.control.pool.finishes_taken();
+        finishes.len() == 2
+    }));
+    finishes.sort_unstable();
+    assert_eq!(finishes, [(obj(1, 11), false), (obj(1, 12), true)]);
+}
+
 /// A process that closes while a message of its waits for a pipeline's compile holds up no process
 /// started after it: the new context's queue is created and its command buffer runs while the
 /// close waits, and the close is answered once the compile ends
