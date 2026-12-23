@@ -915,9 +915,9 @@ fn nic(vm: &Vm) -> Vec<String> {
 const WIRED: &str = "wired0";
 
 /// The guest's Wi-Fi card on the host's radio ([`crate::wireless`]), beside the network card of MAC
-/// `mac`, whose link it takes down while the guest's Wi-Fi interface runs (`wired`). Its slot, 28,
-/// is that of ICH9's root ports, which QEMU's q35 leaves out: every slot below ICH9's own is
-/// another device's, or a USB controller's ([`crate::usb::MORE_XHCI_SLOTS`]).
+/// `mac`, whose link it takes down while the guest is joined to a Wi-Fi network (`wired`). Its
+/// slot, 28, is that of ICH9's root ports, which QEMU's q35 leaves out: every slot below ICH9's own
+/// is another device's, or a USB controller's ([`crate::usb::MORE_XHCI_SLOTS`]).
 fn wifi_arg(mac: &str) -> String {
     format!(
         "{},id=wlan,netdev=wifi0,wired={WIRED},radio=network-manager,mac={},addr=0x1c",

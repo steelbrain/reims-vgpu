@@ -4,8 +4,8 @@
 //! - **Wi-Fi** is QEMU's `reims-wlan`, the guest's Wi-Fi card, which scans and joins with the
 //!   host's radio through NetworkManager. The VM's network card stays, in its slot and with its
 //!   MAC, on the same user networking, which both cards share ([`crate::qemu`]): QEMU takes the
-//!   network card's link down while the guest's Wi-Fi interface runs, so a guest whose Wi-Fi does
-//!   not start keeps its wired network.
+//!   network card's link down while the guest is joined to a Wi-Fi network and gives it back 5 s
+//!   after that ends, so a guest on no Wi-Fi network has its wired one.
 //! - **Bluetooth** is QEMU's `usb-reims-bt`, a USB adapter whose radio is the host's, through the
 //!   host's sharing service ([`crate::bluetooth_sharing`]). macOS takes it for the Mac's own by
 //!   three names of its NVRAM, which each start writes ([`crate::opencore::match_bluetooth`]).
