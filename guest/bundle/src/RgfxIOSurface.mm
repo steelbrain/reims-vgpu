@@ -388,9 +388,6 @@ std::atomic<uint64_t> gCached{0};            // of them, cached on the host (the
 /// The views alive in the process whose blocks are cached: a command buffer looks for its uses of
 /// cached surfaces only while one lives (rgfxIOSurfaceNoteUse).
 std::atomic<uint64_t> gCachedLive{0};
-/// The process names its command buffers' order over IOSurfaces (rgfxIOSurfaceSetOrder): every
-/// surface a buffer uses is noted, and its commit names the buffers of other queues it runs after.
-std::atomic<bool> gSurfaceOrder{false};
 /// The process has the host fill a cached surface's device cache again once the read-write lock
 /// that moved its generation has been let go (rgfxIOSurfaceSetRefill): each commit's use of the
 /// surface reads the record in its block's header (RgfxSurfaceShadow::refillAt).
@@ -708,8 +705,8 @@ struct RgfxSurfaceShadow {
 	uint64_t slotQueue[RGFX_SURFACE_WRITER_SLOTS] = {};
 	__weak id slotOwner[RGFX_SURFACE_WRITER_SLOTS];
 	// Past the writers, in every block (shadowFor): each queue's latest buffer that only reads
-	// the view, the same record, which only the bundles read (gSurfaceOrder); and this process's
-	// slots of it, as the writers'.
+	// the view, the same record, which only the bundles read (rgfxIOSurfaceNameOrder); and this
+	// process's slots of it, as the writers'.
 	RgfxSurfaceWriters *readers = nullptr;
 	uint64_t readerQueue[RGFX_SURFACE_WRITER_SLOTS] = {};
 	__weak id readerOwner[RGFX_SURFACE_WRITER_SLOTS];
@@ -2159,16 +2156,10 @@ void rgfxIOSurfaceNoteUse(RgfxEncoder *enc, __unsafe_unretained id resource)
 		return;
 	rgfxNoteSync(enc, *view);
 	const uint64_t stamp = enc->keepStamp();
-	const bool named = (*view)->cached || gSurfaceOrder.load(std::memory_order_relaxed);
-	if (named && (*view)->usedBy.load(std::memory_order_relaxed) != stamp) {
+	if ((*view)->usedBy.load(std::memory_order_relaxed) != stamp) {
 		(*view)->usedBy.store(stamp, std::memory_order_relaxed);
 		enc->noteSurfaceUse(*view);
 	}
-}
-
-void rgfxIOSurfaceSetOrder(bool on)
-{
-	gSurfaceOrder.store(on, std::memory_order_relaxed);
 }
 
 void rgfxIOSurfaceSetRefill(bool on)
@@ -2261,8 +2252,7 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameOrder(
 {
 	std::vector<std::shared_ptr<void>> reads;
 	named->clear();
-	if (!gSurfaceOrder.load(std::memory_order_relaxed) ||
-	    (uses.empty() && writes.empty() && upload == nullptr))
+	if (uses.empty() && writes.empty() && upload == nullptr)
 		return reads;
 	// The buffers of other queues it runs after, as the surfaces' blocks name them now: of each
 	// surface it writes, the writers and the readers; of each it only reads, the writers. Each

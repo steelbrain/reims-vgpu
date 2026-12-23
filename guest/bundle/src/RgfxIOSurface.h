@@ -110,11 +110,10 @@
  * seqno. A block made again has its writers emptied by the process that made it, before its
  * texture is created.
  *
- * Where the process names its command buffers' order (RGFX_FEATURE_SURFACE_ORDER in the
- * device's feature word; docs/graphics-kext/design.md, "Surface order"), the readers follow the
- * writers, in every block: the same record, each queue's latest buffer that only reads the view,
- * which only the bundles read. The post of a buffer that uses surfaces names
- * the buffers of other queues it runs after (rgfxIOSurfaceNameOrder), as a Mac's GPU orders a
+ * The process names its command buffers' order (docs/graphics-kext/design.md, "Surface order"),
+ * so the readers follow the writers, in every block: the same record, each queue's latest buffer
+ * that only reads the view, which only the bundles read. The post of a buffer that uses surfaces
+ * names the buffers of other queues it runs after (rgfxIOSurfaceNameOrder), as a Mac's GPU orders a
  * process's access to an IOSurface after another's committed before it where one of the two
  * writes: the writers of each surface it uses, and the readers of each it writes, as the blocks
  * name them at its post (rgfxIOSurfaceNameOrder). Once posted it raises its own queue's slot, a
@@ -290,10 +289,9 @@ uint64_t rgfxIOSurfaceRowsHeld(__unsafe_unretained id _Nullable texture);
 void rgfxIOSurfaceNoteWrite(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable texture);
 
 /// Records on `enc` that its command buffer uses `resource`, when `resource` is a texture over an
-/// IOSurface or a view of one: once a command buffer where its shared block is cached (a device
-/// cache on the host, rgfxIOSurfaceNameUses) or the process names its buffers' order
-/// (rgfxIOSurfaceSetOrder), and where its view is a copy, that its commit syncs it
-/// (rgfxIOSurfaceSyncBeforeCommit); otherwise nothing.
+/// IOSurface or a view of one: once a command buffer, for the names of its uses and of its order
+/// (rgfxIOSurfaceNameUses, rgfxIOSurfaceNameOrder), and where its view is a copy, that its commit
+/// syncs it (rgfxIOSurfaceSyncBeforeCommit); otherwise nothing.
 void rgfxIOSurfaceNoteUse(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable resource);
 
 /// At a commit: names in `enc`'s op stream, before its first encoder, each cached surface the
@@ -311,17 +309,16 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
     RgfxEncoder *_Nonnull enc, const std::vector<std::shared_ptr<void>> &writes);
 
 /// At the post of the command buffer of queue `queueObjId`, just before it goes on its ring:
-/// where the process names its buffers' order (rgfxIOSurfaceSetOrder) and the buffer uses or
-/// writes a surface (`uses`, rgfxIOSurfaceNameUses' answer, and `writes`), names in `enc`'s op
-/// stream, once (RGFX_OP_SURFACE_ORDER), the buffers of other queues it runs after: each queue
+/// where the buffer uses or writes a surface (`uses`, rgfxIOSurfaceNameUses' answer, and
+/// `writes`), names in `enc`'s op stream, once (RGFX_OP_SURFACE_ORDER), the buffers of other queues it runs after: each queue
 /// once, at its highest seqno, of the writers of every surface it uses, and the readers of every
 /// surface it writes, as the blocks hold them now. The post is where the kext gets the buffer, as
 /// a Mac's kernel gets it at its submission, which waits for every buffer enqueued before it on
 /// its queue to be committed: a buffer committed behind one not yet committed runs after the
 /// accesses of other queues posted meanwhile, as it would on a Mac. The answer is the surfaces it
-/// only reads, whose readers it raises once posted (rgfxIOSurfaceNoteRead); empty without the
-/// order. `named` is set to the buffers the op names, which its naming of its accesses takes
-/// (rgfxIOSurfaceNoteCommitted, rgfxIOSurfaceNoteRead); empty without the order.
+/// only reads, whose readers it raises once posted (rgfxIOSurfaceNoteRead). `named` is set to the
+/// buffers the op names, which its naming of its accesses takes (rgfxIOSurfaceNoteCommitted,
+/// rgfxIOSurfaceNoteRead).
 ///
 /// Where `upload` is given, the stream holds the op whether or not the buffer uses a surface, and
 /// the op names it too: the texture upload the buffer runs after (RgfxTextureUploads.hpp), or, at
@@ -331,10 +328,6 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameOrder(
     const std::vector<std::shared_ptr<void>> &uses, uint64_t queueObjId,
     const RgfxSurfaceOrderWait *_Nullable upload,
     std::vector<RgfxSurfaceOrderWait> *_Nonnull named);
-
-/// Whether the process names its command buffers' order over IOSurfaces: where the device's
-/// feature word holds RGFX_FEATURE_SURFACE_ORDER, as the device is made.
-void rgfxIOSurfaceSetOrder(bool on);
 
 /// Whether the process has the host fill a cached surface's device cache again once the read-write
 /// lock that moved its generation has been let go (RGFX_SURFACE_USE_REFILL,

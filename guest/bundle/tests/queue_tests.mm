@@ -3635,9 +3635,7 @@ struct Uploads {
 		                                      device:(id<MTLDevice>)device
 		                                  serializer:&ser];
 		CHECK(texture != nil);
-		rgfxIOSurfaceSetOrder(true);
 	}
-	~Uploads() { rgfxIOSurfaceSetOrder(false); }
 
 	void replace(RgfxTexture *t, const std::vector<uint8_t> &bytes)
 	{

@@ -1228,9 +1228,6 @@ RGFX_LOG_UNRECOGNIZED
 		             "this process's device has no video codec",
 		             (unsigned)blob.video.version, (unsigned)RGFX_VIDEO_CAPS_VERSION);
 	}
-	// The host orders command buffers of different queues over the surfaces they share by the
-	// order this process names for each one (rgfxIOSurfaceNameOrder).
-	rgfxIOSurfaceSetOrder(true);
 	// So a texture's upload is waited for by the command buffers after it, not by the call
 	// (RgfxTextureUploads.hpp).
 	_textureUploads = std::make_shared<RgfxTextureUploads>();

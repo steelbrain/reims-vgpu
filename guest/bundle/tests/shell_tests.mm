@@ -16214,7 +16214,6 @@ void test_the_buffer_after_one_with_no_region_block_names_its_orders()
 		[f.queue rgfxSetTextureUploads:uploads];
 		CHECK(uploads->begin(16));
 		uploads->posted(1002, 6);
-		rgfxIOSurfaceSetOrder(true);
 		// The queue and seqno each order op of the next buffer on the ring names, by its tag.
 		using Named = std::map<uint16_t, std::pair<uint64_t, uint64_t>>;
 		auto named = [&] {
@@ -16256,7 +16255,6 @@ void test_the_buffer_after_one_with_no_region_block_names_its_orders()
 		CHECK((named() == Named{{RGFX_OP_COMMIT_ORDER, {1001, 9}}, {RGFX_OP_SURFACE_ORDER, {1002, 6}}}));
 		[[f.queue commandBuffer] commit];
 		CHECK(named().empty());
-		rgfxIOSurfaceSetOrder(false);
 		uploads->finished(16);
 	}
 }
@@ -23179,7 +23177,7 @@ void test_commit_order_names_no_cycle()
 			CHECK(queue[i].seqno == i + 1 && queue[i].named >= i);
 }
 
-// A process that names its command buffers' order (rgfxIOSurfaceSetOrder; RgfxIOSurface.h): the
+// The process names its command buffers' order (rgfxIOSurfaceNameOrder; RgfxIOSurface.h): the
 // post of a buffer that uses a surface names, once and before its first other op
 // (RGFX_OP_SURFACE_ORDER), the buffers of other queues it runs after, as the surface's block names
 // them at the post: of a surface it only reads, the writers; of one it writes, the writers and
@@ -23187,7 +23185,7 @@ void test_commit_order_names_no_cycle()
 // is 0. Once posted, a buffer that only reads the surface raises its queue's reader slot, and one
 // that writes it its writer slot. A surface named by no other queue gives the op with no wait; a
 // surface no buffer of another queue used names nothing of the other's; a buffer that uses no
-// surface carries no op, and nor does any buffer without the order, whose reads raise no slot.
+// surface carries no op.
 // A buffer committed behind one not yet committed names them as it is posted, after that one.
 // A block made for this process starts with no readers, whatever it held.
 void test_iosurface_order()
@@ -23311,7 +23309,6 @@ void test_iosurface_order()
 	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return readingBuffer(q, t, buffer); };
 	auto read = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return commit(reading(q, t)); };
 	auto write = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return commit(writingBuffer(q, t)); };
-	rgfxIOSurfaceSetOrder(true);
 	RgfxCommandQueue *a = rig.queueMade(), *b = rig.queueMade();
 	@autoreleasepool {
 		RgfxIOSurfaceTexture *t = texture(surface);
@@ -23392,18 +23389,10 @@ void test_iosurface_order()
 		CHECK(r7.order && r7.waits == sorted({Slot(kOtherWriter.first, 15),
 		                                       Slot(b.rgfxObjId, w4.seqno)}));
 		CHECK(slot(readers, 0) == Slot(a.rgfxObjId, r7.seqno));
-
-		// Without the order: no op, and a read raises no reader slot.
-		rgfxIOSurfaceSetOrder(false);
-		Committed r6 = read(a, t);
-		CHECK(!r6.order && slot(readers, 0) == Slot(a.rgfxObjId, r7.seqno));
-		CHECK(!write(b, t).order);
-		rgfxIOSurfaceSetOrder(true);
 		drainRing(control);
 	}
 	// The copies go: our slots empty, the other processes' kept.
 	CHECK(slot(readers, 0) == kEmpty && slot(readers, 1) == kOtherReader);
-	rgfxIOSurfaceSetOrder(false);
 	drainRing(control);
 	CFRelease(surface);
 	CFRelease(unrelated);
@@ -23500,7 +23489,6 @@ void test_iosurface_slots_free_at_completion()
 	// A buffer of `q` that reads `t` (a blit from it), and one that writes it (an attachment).
 	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return readingBuffer(q, t, buffer); };
 	auto writing = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return writingBuffer(q, t); };
-	rgfxIOSurfaceSetOrder(true);
 	RgfxCommandQueue *a = rig.queueMade(true), *b = rig.queueMade(true), *c = rig.queueMade(true);
 	@autoreleasepool {
 		MTLTextureDescriptor *td =
@@ -23580,7 +23568,6 @@ void test_iosurface_slots_free_at_completion()
 			CHECK(slot(readers, i + 1) == kOtherReaders[i]);
 		drainRing(control);
 	}
-	rgfxIOSurfaceSetOrder(false);
 	drainRing(control);
 	CFRelease(surface);
 }
@@ -23681,7 +23668,6 @@ void test_iosurface_full_records_take_this_process_s_slots()
 	auto named = [](const Committed &c, Slot s) {
 		return std::find(c.waits.begin(), c.waits.end(), s) != c.waits.end();
 	};
-	rgfxIOSurfaceSetOrder(true);
 	RgfxCommandQueue *a = rig.queueMade(true), *b = rig.queueMade(true),
 	                 *c = rig.queueMade(true), *d = rig.queueMade(true);
 	@autoreleasepool {
@@ -23778,7 +23764,6 @@ void test_iosurface_full_records_take_this_process_s_slots()
 		completed(ra3, r5.seqno);
 		drainRing(control);
 	}
-	rgfxIOSurfaceSetOrder(false);
 	drainRing(control);
 	CFRelease(surface);
 }
@@ -23883,7 +23868,6 @@ void test_iosurface_held_buffer_names_at_scheduling()
 	// A buffer of `q` that reads `t` (a blit from it), and one that writes it (an attachment),
 	// each waiting first on `event` at `value` where one is given.
 	auto reading = [&](RgfxCommandQueue *q, id<MTLTexture> t) { return readingBuffer(q, t, buffer); };
-	rgfxIOSurfaceSetOrder(true);
 	RgfxCommandQueue *a = rig.queueMade(true), *b = rig.queueMade(true);
 	@autoreleasepool {
 		RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&ser];
@@ -23970,7 +23954,6 @@ void test_iosurface_held_buffer_names_at_scheduling()
 		completed(w6, c9.seqno);
 		drainRing(control);
 	}
-	rgfxIOSurfaceSetOrder(false);
 	drainRing(control);
 	CFRelease(surface);
 }
