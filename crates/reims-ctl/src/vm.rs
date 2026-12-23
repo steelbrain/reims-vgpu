@@ -1790,6 +1790,23 @@ impl Registry {
         Registry::change_within(None, progress, change)
     }
 
+    /// Fails where the registry's lock can't be opened, so that no change of it can be made
+    /// ([`changing`]), with what mends that: asked before a create's download, which would
+    /// otherwise end in a VM that is on no list.
+    pub fn changeable() -> Result<()> {
+        let path = paths::registry_file().with_extension("lock");
+        std::fs::create_dir_all(paths::config_dir()).map_err(|e| unopened(&path, e))?;
+        let began = Instant::now();
+        while let Err(e) = open_lock(&path) {
+            // On Windows a virus scanner can hold the file for a moment.
+            if began.elapsed() >= CHANGE_TELL {
+                return Err(unopened(&path, e));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     fn change_within<T>(
         wait: Option<Duration>,
         progress: &mut dyn FnMut(&str),
@@ -1868,6 +1885,37 @@ impl Drop for Changing {
     }
 }
 
+/// Opens the registry's lock, `path`, made where there is none.
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).truncate(false).write(true).open(path)
+}
+
+/// The error of the registry's lock, `path`, that opening it ended in `e`, with what mends it where
+/// this can tell: one a reims-ctl run with sudo made is root's.
+fn unopened(path: &Path, e: std::io::Error) -> anyhow::Error {
+    let dir = path.parent().unwrap_or(path);
+    let mend = if path.is_dir() {
+        format!(
+            ". It is a folder, which reims-ctl never makes. Remove it: rmdir {}",
+            quote_word(&path.display().to_string())
+        )
+    } else if crate::os::is_anothers(path) || crate::os::is_anothers(dir) {
+        format!(
+            ". It is another user's, as a reims-ctl run with sudo leaves it. Make it yours: sudo \
+             chown -R {} {}",
+            crate::disks::user(),
+            quote_word(&dir.display().to_string())
+        )
+    } else {
+        String::new()
+    };
+    let lock = paths::tilde(path);
+    anyhow::anyhow!(
+        "the list of VMs can't be changed: opening its lock, {lock}, failed ({e}){mend}"
+    )
+}
+
 /// Keeps every other reims-ctl from changing the registry until what it returns drops: a lock on
 /// `vms.lock`, beside it, which the OS lets go of however its holder ends, so a dead one keeps
 /// nobody out.
@@ -1883,13 +1931,11 @@ fn changing(wait: Option<Duration>, progress: &mut dyn FnMut(&str)) -> Result<Op
     let registry = paths::registry_file();
     let path = registry.with_extension("lock");
     let by = registry.with_extension("lock-by");
-    let shown = || format!("open {}", paths::tilde(&path));
-    std::fs::create_dir_all(registry.parent().unwrap()).with_context(shown)?;
+    std::fs::create_dir_all(registry.parent().unwrap()).map_err(|e| unopened(&path, e))?;
     let (began, mut told) = (Instant::now(), false);
     let (mut since, mut seen) = (began, std::fs::read(&registry).ok());
     loop {
-        let mut o = std::fs::OpenOptions::new();
-        match o.create(true).truncate(false).write(true).open(&path) {
+        match open_lock(&path) {
             Ok(lock) => match lock.try_lock() {
                 Ok(()) => {
                     let _ = std::fs::write(&by, crate::hold::by("changing it"));
@@ -1907,7 +1953,7 @@ fn changing(wait: Option<Duration>, progress: &mut dyn FnMut(&str)) -> Result<Op
             },
             // On Windows a virus scanner can hold the file for a moment.
             Err(e) if since.elapsed() >= wait.unwrap_or(CHANGE_WAIT) => {
-                return Err(e).with_context(shown);
+                return Err(unopened(&path, e));
             }
             Err(_) => {}
         }
@@ -3208,6 +3254,27 @@ pub(crate) mod tests {
         drop(stuck);
         add("b").unwrap();
         assert!(Registry::load().unwrap().find("b").is_some());
+    }
+
+    /// A lock that can't be opened is said to be so with what mends it: a folder is removed, and
+    /// what a reims-ctl run with sudo left to root is given back.
+    #[test]
+    fn a_lock_that_cannot_be_opened_says_what_mends_it() {
+        let env = crate::testenv::Env::new("registry-unopened");
+        let lock = env.root.join("vms.lock");
+        let said = |p: &Path| unopened(p, std::io::Error::other("why")).to_string();
+        assert!(said(&lock).ends_with(" failed (why)"));
+        std::fs::create_dir(&lock).unwrap();
+        assert!(said(&lock).contains(". Remove it: rmdir "));
+        #[cfg(unix)]
+        if crate::os::uid() != 0 {
+            let said = said(Path::new("/etc/passwd"));
+            let mend = format!(
+                ". Make it yours: sudo chown -R {} /etc",
+                crate::disks::user()
+            );
+            assert!(said.ends_with(&mend), "{said}");
+        }
     }
 
     /// A change waits for another's however long they take together, as long as it gets them done;

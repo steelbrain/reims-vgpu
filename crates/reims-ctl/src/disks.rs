@@ -664,8 +664,8 @@ fn udev_rule(path: &Path, user: &str) -> (String, String) {
     )
 }
 
-/// This user's name, for a udev rule's owner: the login's, else the user's number.
-fn user() -> String {
+/// This user's name, for a file's owner: the login's, else the user's number.
+pub fn user() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
         .ok()

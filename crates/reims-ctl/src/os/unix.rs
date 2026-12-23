@@ -178,6 +178,12 @@ pub fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// Whether the file at `p` is there and another user's.
+pub fn is_anothers(p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).is_ok_and(|m| m.uid() != uid())
+}
+
 /// What tells the file `m` describes, at `_path`, from another put there since: its device and
 /// inode, which a new file has its own of.
 pub fn file_id(_path: &Path, m: &std::fs::Metadata) -> Option<(u64, u64)> {

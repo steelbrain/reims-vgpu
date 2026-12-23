@@ -355,6 +355,7 @@ pub fn create_with(
     if Registry::load()?.find(&spec.name).is_some() {
         bail!("a VM named {} already exists", spec.name);
     }
+    Registry::changeable()?;
     let profile = match spec.profile {
         Some(p) => p,
         None if spec.ipsw.is_some() => Profile::VmappleArm64,
@@ -558,7 +559,12 @@ fn finish(
     }
     drop(taken);
     // Read again: VMs may have come and gone while this one was made, over a download.
-    Registry::change_once_free(progress, |reg| reg.add(name, dir))?;
+    Registry::change_once_free(progress, |reg| reg.add(name, dir)).with_context(|| {
+        format!(
+            "{name} is made, in {}, but is not on the list of VMs",
+            paths::tilde(dir)
+        )
+    })?;
     progress("done");
     Ok(vm)
 }
@@ -3924,6 +3930,31 @@ esac
         assert!(said.iter().any(|p| p.starts_with(removing)), "{said:?}");
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         assert!(Registry::load().unwrap().find("t").is_none());
+    }
+
+    /// A create stops before it takes a directory, downloads or says anything where the list of VMs
+    /// can't be changed, since the VM would be on no list at its end.
+    #[test]
+    fn a_create_stops_first_where_the_list_of_vms_cannot_be_changed() {
+        use crate::host::{Arch, Os};
+        let _env = crate::testenv::Env::new("create-no-lock");
+        std::fs::create_dir_all(paths::registry_file().with_extension("lock")).unwrap();
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let mut spec = Spec::new("t");
+        spec.macos = Some(Download {
+            version: "tahoe".into(),
+            offline: false,
+        });
+        let mut said = Vec::new();
+        let r = create(spec, host, &mut |p| said.push(p.to_string()));
+        let e = format!("{:#}", r.unwrap_err());
+        let why = "the list of VMs can't be changed: opening its lock, ";
+        assert!(e.starts_with(why) && e.contains("rmdir "), "{e}");
+        assert!(said.is_empty(), "{said:?}");
+        assert!(!default_dir("t").exists());
     }
 
     /// What a test's restore does: write files into the VM's directory, then succeed with an

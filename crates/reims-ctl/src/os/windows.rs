@@ -1295,6 +1295,11 @@ pub fn private_bytes(_p: &Path) -> Option<u64> {
     None
 }
 
+/// Never: a file here opens to whom its folder's permissions let in, whoever made it.
+pub fn is_anothers(_p: &Path) -> bool {
+    false
+}
+
 /// Whether `a` and `b`, which exist, are on one volume: the same volume path
 /// (`GetVolumePathNameW`, which a folder a volume is mounted on answers too).
 pub fn same_file_system(a: &Path, b: &Path) -> bool {
