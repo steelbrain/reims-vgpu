@@ -163,7 +163,9 @@ then `abort()`, for:
 - a reset whose waits ran out ("Waiting"): a GPU no driver recovered, since the drivers end hung
   work well within that as a lost device, whose command buffers the platform then completes, failed.
   One command buffer that runs longer than 30 s on a driver that never ends it is a stuck GPU to the
-  reset ([known-issues.md](known-issues.md)).
+  reset ([known-issues.md](known-issues.md));
+- the machine's reset (`rvg_graphics_device_reset`) of a device whose GPU is lost: the guest would
+  start again with nothing to draw it, and nothing of it runs at that moment.
 
 Every export is `extern "C"`: nothing unwinds out of one into the host
 (`crates/reims-vgpu-c/src/ffi.rs`).

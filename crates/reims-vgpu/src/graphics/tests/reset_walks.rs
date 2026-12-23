@@ -197,6 +197,24 @@ fn a_reset_whose_walk_runs_past_the_bound_ends_the_process() {
     world.complete_all(CompleteOn::Caller);
 }
 
+/// A reset of the machine whose device's GPU is lost ends the process, so the guest does not start
+/// again with nothing to draw it. One before the loss returns, and so does a guest's own write of 0
+/// to `STATUS` after it, the guest running on
+#[test]
+fn a_machine_s_reset_after_the_gpu_is_lost_ends_the_process() {
+    let (device, platform, _guest, _ring) = with_states(&[11]);
+    assert_eq!(catch_death(|| device.reset()), Ok(()));
+    platform.world().lose();
+    let write = || device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(catch_death(write), Ok(()));
+    let lost = DeathSite {
+        kind: DeathKind::Abort,
+        file: "the device's reset",
+        line: 0,
+    };
+    assert_eq!(catch_death(|| device.reset()), Err(lost));
+}
+
 /// A walk waiting, as the reset comes, for another queue's buffer its `COMMIT_ORDER` names that
 /// the host has not taken, is cut short by the settle (`commit_order::Cancel`) and goes on: the
 /// reset returns inside its bound, with the control thread's reset held

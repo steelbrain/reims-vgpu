@@ -234,6 +234,9 @@ pub trait GpuDevice<P: Platform>: Handle {
     fn recoveries(&self) -> u64 {
         0
     }
+    /// No Metal counterpart: whether the device's GPU is lost for good, so that no work of it runs
+    /// any more and none made again behind it ([`Self::recoveries`]).
+    fn is_lost(&self) -> bool;
     /// No Metal counterpart: the host's reset of the device begins, and waits for the work of the
     /// guest's that began before it (`reims-vgpu`'s graphics device's reset). The platform ends at
     /// once every wait of a call of the device's for a compile that runs outside the process (a

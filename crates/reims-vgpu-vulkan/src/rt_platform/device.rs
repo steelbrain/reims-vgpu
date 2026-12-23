@@ -1995,6 +1995,11 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         )
     }
 
+    /// Its own [`RtDevice::is_lost`].
+    fn is_lost(&self) -> bool {
+        RtDevice::is_lost(self)
+    }
+
     /// No: rt copies no guest RAM by its host addresses.
     fn copies_guest_ram(&self) -> bool {
         false

@@ -763,6 +763,11 @@ pub(crate) const RESET_SETTLE_BOUND: std::time::Duration = std::time::Duration::
 pub(crate) const RESET_SETTLE_MOST: std::time::Duration =
     reims_vgpu_vulkan::os::COMPILE_HELPER_TIME_MOST;
 
+/// What the process says as it ends at a reset of the device whose GPU is lost
+/// ([`GraphicsDevice::reset`]), which reims-ctl shows after `stopped:`.
+const LOST_AT_RESET: &str = "the host's GPU stopped before macOS restarted, and the VM can't draw \
+                             with it any more: start the VM again";
+
 /// How long an import of pages waits for the command buffers that may write them at a time, between
 /// its reads of the platform's clock ([`GraphicsControl::hold_importers`]).
 const IMPORT_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
@@ -1976,9 +1981,24 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|| self.device.set_doorbell(doorbell))
     }
 
-    /// The host's reset of the device (the guest's bus reset).
+    /// The host's reset of the device (the guest's bus reset). Where its GPU is lost, before the
+    /// reset or by the work the reset waited for, the process ends here: the guest that restarts
+    /// would draw nothing, its firmware and its login among it, as the platform makes no device
+    /// again, and nothing of the guest's runs now that an end could cost. A write of 0 to `STATUS`
+    /// ends nothing: a kext that starts or stops writes it in a guest that runs.
     pub fn reset(&self) {
-        entry::run(|| self.device.reset());
+        entry::run(|| {
+            self.device.reset();
+            if self.control.device.is_lost() {
+                reims_vgpu_vulkan::core::raise::death::fatal_with_detail(
+                    reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
+                        kind: reims_vgpu_vulkan::core::raise::death::DeathKind::Abort,
+                        call: "the device's reset",
+                    },
+                    LOST_AT_RESET,
+                );
+            }
+        });
     }
 
     /// Where the guest last put display `display`'s cursor's hot spot, in the display's pixels,

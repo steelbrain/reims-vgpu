@@ -1550,8 +1550,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   beside Keep Running, the default (Windows' box names that one Cancel); and
   QEMU's stderr gets `reims-vgpu: window stopped: display N: <why>`, which
   reims-ctl's `show` and pane tell from. The guest runs on with its input, so
-  it shuts down as it always does. A later close says the same. While the VM
-  is being saved no dialog comes.
+  it shuts down as it always does. A restart of macOS ends the VM instead,
+  its window with it, as the VM would come up with no picture; reims-ctl shows
+  why. A later close says the same as the dialog. While the VM is being saved
+  no dialog comes.
+  `test: reims-vgpu::graphics::tests::reset_walks::a_machine_s_reset_after_the_gpu_is_lost_ends_the_process`,
   `test: native::sdl_thread::ui::a_gpu_lost_under_a_window_is_told_in_the_log_the_title_and_a_dialog`,
   `test: present::a_device_lost_after_a_frame_is_told_the_person_once`,
   `test: close::a_lost_gpu_is_told_with_keep_running_the_default`,

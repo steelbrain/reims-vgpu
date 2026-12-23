@@ -1116,6 +1116,8 @@ pub struct World {
     ///
     /// [`GpuDevice::recoveries`]: crate::core::platform::device::GpuDevice::recoveries
     recoveries: AtomicU64,
+    /// Whether the devices' GPU is lost for good ([`World::lose`]).
+    lost: AtomicBool,
     /// The alignment the devices' [`GpuDevice::linear_rows_pitch`] rounds rows up to, 0 for
     /// none ([`World::lay_linear_rows`]).
     ///
@@ -1253,6 +1255,7 @@ impl World {
             exported_surfaces_copied: AtomicBool::new(false),
             gpu_busy: AtomicBool::new(false),
             recoveries: AtomicU64::new(0),
+            lost: AtomicBool::new(false),
             linear_rows: AtomicU64::new(0),
             pins_drop: AtomicBool::new(false),
             captures_imports: AtomicBool::new(false),
@@ -1538,6 +1541,19 @@ impl World {
     /// [`GpuDevice::recoveries`]: crate::core::platform::device::GpuDevice::recoveries
     pub fn recoveries(&self) -> u64 {
         self.recoveries.load(Ordering::SeqCst)
+    }
+
+    /// Has the devices answer from now on that their GPU is lost for good
+    /// ([`GpuDevice::is_lost`]). Nothing else changes: their work still completes as a test has it.
+    ///
+    /// [`GpuDevice::is_lost`]: crate::core::platform::device::GpuDevice::is_lost
+    pub fn lose(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the devices' GPU is lost ([`World::lose`]).
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
     }
 
     /// Has the devices answer [`GpuDevice::linear_rows_pitch`] with a row's bytes rounded up to

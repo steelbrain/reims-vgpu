@@ -1281,8 +1281,10 @@ RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, void *even
 // for the locks of the library's it takes. Waiting 2 s on for the GPU, it writes a line on stderr
 // that it waits, and one once it is done (docs/api.md, "The reset's lines"). A walk still running
 // after 30 s, a GPU that completes none of that work for 30 s or runs it past 10 min, or such a
-// lock still held after 30 s, is one no driver recovered, and the process ends there. Called
-// inside raise_interrupt, it is the one reset that waits for none of that work,
+// lock still held after 30 s, is one no driver recovered, and the process ends there. So it does
+// where the device's GPU is lost, before the call or in it: the guest would start again with
+// nothing to draw it (a write of 0 to STATUS, which a guest that runs makes, does not end it).
+// Called inside raise_interrupt, it is the one reset that waits for none of that work,
 // which may then write the guest's memory after it returns: the raise's thread may hold those
 // locks, and the work it raises for began before the reset and ends only once this returns. QEMU's
 // raise_interrupt never resets the device. Calls back: route_doorbell, on

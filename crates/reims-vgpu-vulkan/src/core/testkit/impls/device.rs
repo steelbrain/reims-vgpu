@@ -455,6 +455,13 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         self.world().recoveries()
     }
 
+    /// Unlogged, as the world answers it: [`World::lose`].
+    ///
+    /// [`World::lose`]: crate::core::testkit::objects::World::lose
+    fn is_lost(&self) -> bool {
+        self.world().is_lost()
+    }
+
     /// Unlogged: suspends the world's stage fills, as the rt platform suspends its device's.
     fn reset_begins(&self) {
         self.world().stages().fills().suspend();
