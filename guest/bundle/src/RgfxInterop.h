@@ -80,4 +80,12 @@ NS_ASSUME_NONNULL_END
 		[super doesNotRecognizeSelector:aSelector];                                                \
 	}
 
+/// In a class's @implementation: the member `name`, which takes nothing and answers a `type`, the
+/// expression that follows, and does no more.
+#define RGFX_ANSWERS(type, name, ...)                                                              \
+	-(type)name                                                                                    \
+	{                                                                                              \
+		return __VA_ARGS__;                                                                        \
+	}
+
 #endif // RGFX_INTEROP_H_

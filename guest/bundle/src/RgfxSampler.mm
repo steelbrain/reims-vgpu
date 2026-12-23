@@ -5,6 +5,7 @@
 #import "RgfxSampler.h"
 #include "RgfxLogOnce.hpp"
 
+#import "RgfxInterop.h"
 #import "RgfxMetalPrivate.h"
 
 #include "RgfxSerializer.hpp" // RgfxSerializer, RgfxSamplerParams
@@ -97,33 +98,15 @@ RgfxSamplerParams RgfxSamplerParamsOf(MTLSamplerDescriptor *d)
 // is its gpuResourceID's value, so the samplers of equal descriptors, which the host answers with
 // one id, answer one.
 
-- (uint64_t)gpuAddress
-{
-	return 0;
-}
-
-- (MTLPixelFormat)pixelFormat
-{
-	return MTLPixelFormatInvalid;
-}
-
-- (uint64_t)uniqueIdentifier
-{
-	return _resourceId;
-}
+RGFX_ANSWERS(uint64_t, gpuAddress, 0)
+RGFX_ANSWERS(MTLPixelFormat, pixelFormat, MTLPixelFormatInvalid)
+RGFX_ANSWERS(uint64_t, uniqueIdentifier, _resourceId)
 
 // Metal's base sampler answers gpuResourceID with gpuHandle and gpuHandle with uniqueIdentifier
 // (_MTLSamplerState, macOS 27.0.1), and both x86 Macs' fresh sampler answers its
 // identifier as its resource index too (measured: macOS 26.7.1, oracle_spi_members answers): each
 // is the id the host numbered the sampler by.
-- (uint64_t)gpuHandle
-{
-	return [self uniqueIdentifier];
-}
-
-- (uint64_t)resourceIndex
-{
-	return [self uniqueIdentifier];
-}
+RGFX_ANSWERS(uint64_t, gpuHandle, [self uniqueIdentifier])
+RGFX_ANSWERS(uint64_t, resourceIndex, [self uniqueIdentifier])
 
 @end

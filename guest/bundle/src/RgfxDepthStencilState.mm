@@ -4,6 +4,7 @@
  */
 
 #import "RgfxDepthStencilState.h"
+#import "RgfxInterop.h"
 #import "RgfxTexture.h" // rgfxAppleGPU
 
 #include "RgfxSerializer.hpp" // RgfxSerializer, RgfxStencilDescriptor (wire)
@@ -101,25 +102,10 @@ bool faceReadsStencil(MTLStencilDescriptor *s)
 //  - writesStencil: a face's write mask is not 0 and one of its three operations is not Keep;
 //  - readsStencil: a face writes it, or its read mask is not 0 and its compare is neither Always
 //    nor Never.
-- (BOOL)readsDepth
-{
-	return rgfxAppleGPU(self.device) ? _readsDepth : YES;
-}
-
-- (BOOL)writesDepth
-{
-	return rgfxAppleGPU(self.device) ? _writesDepth : YES;
-}
-
-- (BOOL)readsStencil
-{
-	return rgfxAppleGPU(self.device) ? _readsStencil : YES;
-}
-
-- (BOOL)writesStencil
-{
-	return rgfxAppleGPU(self.device) ? _writesStencil : YES;
-}
+RGFX_ANSWERS(BOOL, readsDepth, rgfxAppleGPU(self.device) ? _readsDepth : YES)
+RGFX_ANSWERS(BOOL, writesDepth, rgfxAppleGPU(self.device) ? _writesDepth : YES)
+RGFX_ANSWERS(BOOL, readsStencil, rgfxAppleGPU(self.device) ? _readsStencil : YES)
+RGFX_ANSWERS(BOOL, writesStencil, rgfxAppleGPU(self.device) ? _writesStencil : YES)
 
 // The state's id in an argument buffer or an indirect command buffer, which no x86 Mac's state
 // has: both the AMD 5300M's and the Intel 630's answer respondsToSelector: YES for it and raise an

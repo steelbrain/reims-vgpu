@@ -10,6 +10,7 @@
 #include <objc/message.h>
 
 #import "RgfxBuffer.h"
+#import "RgfxInterop.h"
 #include "RgfxLogOnce.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxLog.hpp"
@@ -168,10 +169,7 @@ float RgfxRateMapMinFactorOf(MTLRasterizationRateMapDescriptor *d)
 	return sizeOf(s.granularity_width, s.granularity_height, s.granularity_depth);
 }
 
-- (NSUInteger)layerCount
-{
-	return static_cast<NSUInteger>([self rgfxState].layer_count);
-}
+RGFX_ANSWERS(NSUInteger, layerCount, static_cast<NSUInteger>([self rgfxState].layer_count))
 
 - (MTLSizeAndAlign)parameterBufferSizeAndAlign
 {

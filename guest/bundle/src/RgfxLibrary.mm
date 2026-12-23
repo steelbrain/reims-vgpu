@@ -314,25 +314,10 @@ RGFX_LOG_UNRECOGNIZED
 	return self;
 }
 
-- (NSString *)name
-{
-	return _name;
-}
-
-- (MTLDataType)type
-{
-	return _type;
-}
-
-- (NSUInteger)index
-{
-	return _index;
-}
-
-- (BOOL)required
-{
-	return _required;
-}
+RGFX_ANSWERS(NSString *, name, _name)
+RGFX_ANSWERS(MTLDataType, type, _type)
+RGFX_ANSWERS(NSUInteger, index, _index)
+RGFX_ANSWERS(BOOL, required, _required)
 
 @end
 
@@ -494,10 +479,7 @@ static bool rgfxMetallibIsDynamic(const uint8_t *bytes, size_t length)
 	return lib;
 }
 
-- (const void *)rgfxFunctionTable
-{
-	return _table.get();
-}
+RGFX_ANSWERS(const void *, rgfxFunctionTable, _table.get())
 
 + (instancetype)libraryWithData:(const void *)bytes
                          length:(NSUInteger)length
@@ -1245,10 +1227,7 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 	return _linkage;
 }
 
-- (std::vector<std::string>)rgfxDependencies
-{
-	return [self rgfxLinkage].dependencies;
-}
+RGFX_ANSWERS(std::vector<std::string>, rgfxDependencies, [self rgfxLinkage].dependencies)
 
 // Metal answers nil for a library made from bytes, of data or of a URL (measured: macOS 27), as
 // every library of the device is, and so does the shadow of one; a library Metal's link or
@@ -1299,10 +1278,7 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 // the shadow, Metal's own library over them; any other answers Executable, and as its install
 // name the last part of the URL it was made from (oracle_bundle.metallib), or default.metallib for
 // one made from data or source.
-- (MTLLibraryType)type
-{
-	return _dynamic ? MTLLibraryTypeDynamic : MTLLibraryTypeExecutable;
-}
+RGFX_ANSWERS(MTLLibraryType, type, _dynamic ? MTLLibraryTypeDynamic : MTLLibraryTypeExecutable)
 
 - (NSString *)installName
 {
@@ -1384,20 +1360,14 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 	return [shadow respondsToSelector:_cmd] ? ((id (*)(id, SEL))objc_msgSend)(shadow, _cmd) : nil;
 }
 
-- (NSString *)overrideTriple
-{
-	return _tools.triple();
-}
+RGFX_ANSWERS(NSString *, overrideTriple, _tools.triple())
 
 - (void)setOverrideTriple:(NSString *)overrideTriple
 {
 	_tools.setTriple(overrideTriple);
 }
 
-- (BOOL)shaderValidationEnabled
-{
-	return _tools.shaderValidation.load();
-}
+RGFX_ANSWERS(BOOL, shaderValidationEnabled, _tools.shaderValidation.load())
 
 - (void)setShaderValidationEnabled:(BOOL)enabled
 {
@@ -1645,21 +1615,11 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
 	return nil;
 }
 
-- (MTLLibraryType)type
-{
-	return MTLLibraryTypeExecutable;
-}
-
-- (NSString *)installName
-{
-	return nil;
-}
+RGFX_ANSWERS(MTLLibraryType, type, MTLLibraryTypeExecutable)
+RGFX_ANSWERS(NSString *, installName, nil)
 
 // nil, as Metal's library of a function array answers (measured: M3 Max, macOS 27).
-- (NSArray<NSString *> *)externFunctionNames
-{
-	return nil;
-}
+RGFX_ANSWERS(NSArray<NSString *> *, externFunctionNames, nil)
 
 // The function given of that name, as Metal's library of a function array answers, and nil for a
 // name none has (measured: M3 Max, macOS 27).
@@ -1670,10 +1630,7 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
 
 // No bitcode of its own, as Metal's library of a function array answers (measured: M3 Max, macOS
 // 27): its functions keep theirs.
-- (id)bitcodeData
-{
-	return nil;
-}
+RGFX_ANSWERS(id, bitcodeData, nil)
 
 - (BOOL)serializeToURL:(NSURL *)url error:(__autoreleasing NSError **)error
 {
@@ -1691,25 +1648,15 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
 // compiles a library's functions for its own GPU, whatever the triple, and the device validates
 // no shader.
 
-- (id)libraryIdentifier
-{
-	return nil;
-}
-
-- (NSString *)overrideTriple
-{
-	return _tools.triple();
-}
+RGFX_ANSWERS(id, libraryIdentifier, nil)
+RGFX_ANSWERS(NSString *, overrideTriple, _tools.triple())
 
 - (void)setOverrideTriple:(NSString *)overrideTriple
 {
 	_tools.setTriple(overrideTriple);
 }
 
-- (BOOL)shaderValidationEnabled
-{
-	return _tools.shaderValidation.load();
-}
+RGFX_ANSWERS(BOOL, shaderValidationEnabled, _tools.shaderValidation.load())
 
 - (void)setShaderValidationEnabled:(BOOL)enabled
 {

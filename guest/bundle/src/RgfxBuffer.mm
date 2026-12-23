@@ -3,6 +3,7 @@
  */
 
 #import "RgfxBuffer.h"
+#import "RgfxInterop.h"
 #import "RgfxMetalError.h"
 #import "RgfxMetalPrivate.h"
 #import "RgfxTexture.h"
@@ -713,10 +714,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	return buffer;
 }
 
-- (std::shared_ptr<RgfxMemoryShadow>)rgfxShadow
-{
-	return _shadow;
-}
+RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
 
 - (instancetype)initWithObjId:(uint64_t)objId
                    gpuAddress:(uint64_t)gpuAddress
@@ -791,24 +789,14 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 
 // --- MTLBuffer ---------------------------------------------------------------
 
-- (void *)contents
-{
-	return _contents;
-}
-
-- (NSUInteger)length
-{
-	return _length;
-}
+RGFX_ANSWERS(void *, contents, _contents)
+RGFX_ANSWERS(NSUInteger, length, _length)
 
 // The bytes the buffer takes, whole 4 KiB pages, as both x86-64 Macs' GPUs answer
 // (rgfxPagesSpanned; the M3 Max packs small buffers and answers 256 for a 256-byte one): a device
 // buffer's range of its slab, a Private one's length rounded up, a no-copy one's pages; any other
 // its length.
-- (NSUInteger)allocatedSize
-{
-	return _allocatedSize != 0 ? _allocatedSize : _length;
-}
+RGFX_ANSWERS(NSUInteger, allocatedSize, _allocatedSize != 0 ? _allocatedSize : _length)
 
 - (uint64_t)gpuAddress
 {
@@ -918,10 +906,7 @@ RGFX_RESOURCE_SPI
 	_serializer->bufferDidModifyRange([self rgfxObjId], range.location, range.length);
 }
 
-- (BOOL)rgfxOverPagesItself
-{
-	return _pagesRegion != nullptr && _overPagesItself;
-}
+RGFX_ANSWERS(BOOL, rgfxOverPagesItself, _pagesRegion != nullptr && _overPagesItself)
 
 - (uint64_t)rgfxRangeObjId
 {
@@ -934,10 +919,7 @@ RGFX_RESOURCE_SPI
 
 // --- what a buffer that is not sparse or remote answers ------------------------------
 
-- (BOOL)rgfxOverCallerBytes
-{
-	return _noCopy;
-}
+RGFX_ANSWERS(BOOL, rgfxOverCallerBytes, _noCopy)
 
 // The bytes from the buffer's start the host's platform makes a texture over it end within, for a
 // buffer of 16 KiB or more (metal2vulkan's runtime, as the M3 Max counts them):
@@ -1326,18 +1308,12 @@ RGFX_RESOURCE_SPI
 // The device makes no buffer over an IOSurface, as neither x86 Mac does (newBufferWithIOSurface:,
 // RgfxMetalDevice), so the buffer lies in none, as a buffer made from a length or bytes answers
 // none (measured on the M3 Max under macOS 27).
-- (IOSurfaceRef)iosurface
-{
-	return nullptr;
-}
+RGFX_ANSWERS(IOSurfaceRef, iosurface, nullptr)
 
 // No surface for the Neural Engine: null, as Metal's IOAccel buffer answers, which neither x86
 // Mac's buffer overrides (measured on the AMD 5300M and the Intel 630,
 // %spi-answers).
-- (IOSurfaceRef)_aneIOSurface
-{
-	return nullptr;
-}
+RGFX_ANSWERS(IOSurfaceRef, _aneIOSurface, nullptr)
 
 - (MTLBufferSparseTier)sparseBufferTier
 {
@@ -1389,10 +1365,7 @@ RGFX_RESOURCE_SPI
 	return RgfxDescriptionOf(self, fields, indent);
 }
 
-- (NSString *)description
-{
-	return [self formattedDescription:0];
-}
+RGFX_ANSWERS(NSString *, description, [self formattedDescription:0])
 
 // Inside the class's implementation, for its _contents, which -contents answers: no message, so
 // ARC neither retains nor autoreleases the buffer (RgfxBuffer.h). Another object's -contents is

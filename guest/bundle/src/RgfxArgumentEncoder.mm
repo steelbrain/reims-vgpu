@@ -6,6 +6,7 @@
 #include "RgfxLogOnce.hpp"
 
 #import "RgfxFunction.h"
+#import "RgfxInterop.h"
 #import "RgfxMetalError.h"
 #import "RgfxTexture.h" // rgfxAppleGPU
 #import "RgfxUnsupported.h"
@@ -353,20 +354,9 @@ NSArray<MTLArgumentDescriptor *> *RgfxDescriptorsOfArguments(MTLStructType *type
 	return [self encoderOfArguments:arguments region:region device:device serializer:serializer];
 }
 
-- (std::shared_ptr<const RgfxArgLayout>)rgfxLayout
-{
-	return _layout;
-}
-
-- (NSUInteger)encodedLength
-{
-	return static_cast<NSUInteger>(_layout->encodedLength);
-}
-
-- (NSUInteger)alignment
-{
-	return static_cast<NSUInteger>(_layout->alignment);
-}
+RGFX_ANSWERS(std::shared_ptr<const RgfxArgLayout>, rgfxLayout, _layout)
+RGFX_ANSWERS(NSUInteger, encodedLength, static_cast<NSUInteger>(_layout->encodedLength))
+RGFX_ANSWERS(NSUInteger, alignment, static_cast<NSUInteger>(_layout->alignment))
 
 // --- the argument buffer -----------------------------------------------------------
 

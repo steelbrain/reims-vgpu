@@ -140,10 +140,7 @@ RGFX_LOG_UNRECOGNIZED
 		_signposts = [NSMutableArray array];
 	[_signposts addObject:[string copy]];
 }
-- (NSArray<NSString *> *)debugSignposts
-{
-	return [NSArray arrayWithArray:_signposts ?: @[]];
-}
+RGFX_ANSWERS(NSArray<NSString *> *, debugSignposts, [NSArray arrayWithArray:_signposts ?: @[]])
 @end
 
 namespace {
@@ -1171,15 +1168,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_uploadNamed = seqno;
 }
 
-- (NSUInteger)maxCommandBufferCount
-{
-	return _maxCount;
-}
-
-- (uint32_t)rgfxMessageReserve
-{
-	return _messageReserve.load(std::memory_order_relaxed);
-}
+RGFX_ANSWERS(NSUInteger, maxCommandBufferCount, _maxCount)
+RGFX_ANSWERS(uint32_t, rgfxMessageReserve, _messageReserve.load(std::memory_order_relaxed))
 
 - (void)rgfxNoteMessageBytes:(uint64_t)bytes
 {
@@ -1204,10 +1194,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_lateRetires.fetch_sub(1, std::memory_order_acq_rel);
 }
 
-- (uint32_t)rgfxHeldBuffers
-{
-	return _heldBuffers.load(std::memory_order_acquire);
-}
+RGFX_ANSWERS(uint32_t, rgfxHeldBuffers, _heldBuffers.load(std::memory_order_acquire))
 
 - (void)rgfxNoteHeld
 {
@@ -1271,15 +1258,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 
 // --- MTLCommandQueue ---------------------------------------------------------
 
-- (nullable id<MTLCommandBuffer>)commandBuffer
-{
-	return [self rgfxCommandBufferRetained:YES];
-}
-
-- (nullable id<MTLCommandBuffer>)commandBufferWithUnretainedReferences
-{
-	return [self rgfxCommandBufferRetained:NO];
-}
+RGFX_ANSWERS(nullable id<MTLCommandBuffer>, commandBuffer, [self rgfxCommandBufferRetained:YES])
+RGFX_ANSWERS(nullable id<MTLCommandBuffer>, commandBufferWithUnretainedReferences,
+             [self rgfxCommandBufferRetained:NO])
 
 - (nullable id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)descriptor
 {
@@ -1291,10 +1272,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	return cb;
 }
 
-- (std::shared_ptr<RgfxMessageStores>)rgfxMessageStores
-{
-	return _messageStores;
-}
+RGFX_ANSWERS(std::shared_ptr<RgfxMessageStores>, rgfxMessageStores, _messageStores)
 
 // The queue's pool of message blocks, made over its region on first use.
 - (std::shared_ptr<RgfxBodyPool>)rgfxBodyPool
@@ -1408,10 +1386,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_presents.store(true, std::memory_order_release);
 }
 
-- (BOOL)rgfxPresents
-{
-	return _presents.load(std::memory_order_acquire);
-}
+RGFX_ANSWERS(BOOL, rgfxPresents, _presents.load(std::memory_order_acquire))
 
 - (RgfxCmdBuffer *)rgfxCommandBufferRetained:(BOOL)retained
 {
@@ -1436,15 +1411,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 }
 
 // Its trace id (RgfxInterop.h), taken as it was made.
-- (uint64_t)globalTraceObjectID
-{
-	return _traceId;
-}
-
-- (NSString *)label
-{
-	return _queueLabel;
-}
+RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
+RGFX_ANSWERS(NSString *, label, _queueLabel)
 - (void)setLabel:(NSString *)label
 {
 	_queueLabel = [label copy];
@@ -1457,10 +1425,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	self.replyReader = reader;
 }
 
-- (std::shared_ptr<RgfxReplyReader>)sharedReplyReader
-{
-	return _ownedReader;
-}
+RGFX_ANSWERS(std::shared_ptr<RgfxReplyReader>, sharedReplyReader, _ownedReader)
 
 // A capture tool's frame boundary: no capture tool sees this device's work, so nothing
 // marks one, as Metal's does with no capture under way.
@@ -1573,10 +1538,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_submissionQueue = queue;
 }
 
-- (dispatch_queue_t)submissionQueue
-{
-	return _submissionQueue;
-}
+RGFX_ANSWERS(dispatch_queue_t, submissionQueue, _submissionQueue)
 
 - (void)setCompletionQueue:(dispatch_queue_t)queue
 {
@@ -1627,20 +1589,14 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	return YES;
 }
 
-- (NSUInteger)GPUPriority
-{
-	return _gpuPriority;
-}
+RGFX_ANSWERS(NSUInteger, GPUPriority, _gpuPriority)
 
 // RenderBox reads the priority back as it sets up its queue (`Q16@0:8`), and the background
 // priority with it; the rest of the family is the runtime's too (MTLCommandQueueSPI). A new queue
 // reads 1 and 2 (kRgfxDefaultGpuPriority), and a GPU priority set reads back, with no offset, as
 // on the AMD 5300M and the Intel 630 (measured, macOS 26.7.1, dgpu-oracle.md Q50). A background
 // priority set reads back here too; Q50 set only 2, a new queue's own.
-- (NSUInteger)getGPUPriority
-{
-	return _gpuPriority;
-}
+RGFX_ANSWERS(NSUInteger, getGPUPriority, _gpuPriority)
 
 - (BOOL)setGPUPriority:(NSUInteger)priority offset:(unsigned short)offset
 {
@@ -1660,10 +1616,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	return YES;
 }
 
-- (NSUInteger)getBackgroundGPUPriority
-{
-	return _backgroundGpuPriority;
-}
+RGFX_ANSWERS(NSUInteger, getBackgroundGPUPriority, _backgroundGpuPriority)
 
 // --- what Core Image sends a queue beyond MTLCommandQueue (RgfxInterop.h) -------------
 // Each as Metal's queue answers it, measured on the M3 Max (macOS 27).
@@ -1728,55 +1681,27 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	}
 }
 
-- (NSUInteger)qosLevel
-{
-	return _qosLevel;
-}
+RGFX_ANSWERS(NSUInteger, qosLevel, _qosLevel)
 
 // The queue the descriptor named for Metal's commits, nil where none: the device's buffers post
 // on the thread that commits them, which the guest's results do not see.
-- (dispatch_queue_t)commitQueue
-{
-	return _commitQueue;
-}
-
-- (BOOL)commitSynchronously
-{
-	return _commitSynchronously;
-}
-
-- (BOOL)commitsWithQoS
-{
-	return _commitsWithQoS;
-}
+RGFX_ANSWERS(dispatch_queue_t, commitQueue, _commitQueue)
+RGFX_ANSWERS(BOOL, commitSynchronously, _commitSynchronously)
+RGFX_ANSWERS(BOOL, commitsWithQoS, _commitsWithQoS)
 
 // Whether the descriptor asked for no tracking of hazards between queues: the device orders its
 // queues' buffers by their commits either way (RgfxCommitOrder.hpp), which Metal's tracking does
 // at most.
-- (BOOL)disableCrossQueueHazardTracking
-{
-	return _disableCrossQueueHazardTracking;
-}
-
-- (BOOL)isOpenGLQueue
-{
-	return _openGLQueue;
-}
-
-- (int)backgroundTrackingPID
-{
-	return _backgroundTrackingPID;
-}
+RGFX_ANSWERS(BOOL, disableCrossQueueHazardTracking, _disableCrossQueueHazardTracking)
+RGFX_ANSWERS(BOOL, isOpenGLQueue, _openGLQueue)
+RGFX_ANSWERS(int, backgroundTrackingPID, _backgroundTrackingPID)
 
 - (void)setBackgroundTrackingPID:(int)pid
 {
 	_backgroundTrackingPID = pid;
 }
 
-- (BOOL)executionEnabled
-{
-	return _executionEnabled;
-}
+RGFX_ANSWERS(BOOL, executionEnabled, _executionEnabled)
 
 // Metal's queue completes the buffers committed while execution is off without running them;
 // the device runs them.
@@ -1787,10 +1712,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_executionEnabled = enabled;
 }
 
-- (BOOL)skipRender
-{
-	return _skipRender;
-}
+RGFX_ANSWERS(BOOL, skipRender, _skipRender)
 
 // Metal's buffers take the switch from their queue as they are made; the device's render
 // passes run.
@@ -1801,10 +1723,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_skipRender = skip;
 }
 
-- (BOOL)isProfilingEnabled
-{
-	return _profilingEnabled;
-}
+RGFX_ANSWERS(BOOL, isProfilingEnabled, _profilingEnabled)
 
 // Its command buffers made from now on profile (RgfxCmdBuffer's profilingResults), as Metal's
 // take the switch from their queue as they are made.
@@ -1813,45 +1732,19 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_profilingEnabled = enabled;
 }
 
-- (BOOL)isStatEnabled
-{
-	return _statEnabled;
-}
-
-- (NSUInteger)StatOptions
-{
-	return _statOptions;
-}
-
-- (NSUInteger)getStatOptions
-{
-	return _statOptions;
-}
-
-- (NSUInteger)StatLocations
-{
-	return _statLocations;
-}
-
-- (NSUInteger)getStatLocations
-{
-	return _statLocations;
-}
-
-- (NSUInteger)numRequestedCounters
-{
-	return _numRequestedCounters;
-}
+RGFX_ANSWERS(BOOL, isStatEnabled, _statEnabled)
+RGFX_ANSWERS(NSUInteger, StatOptions, _statOptions)
+RGFX_ANSWERS(NSUInteger, getStatOptions, _statOptions)
+RGFX_ANSWERS(NSUInteger, StatLocations, _statLocations)
+RGFX_ANSWERS(NSUInteger, getStatLocations, _statLocations)
+RGFX_ANSWERS(NSUInteger, numRequestedCounters, _numRequestedCounters)
 
 - (void)setNumRequestedCounters:(NSUInteger)count
 {
 	_numRequestedCounters = count;
 }
 
-- (NSUInteger)numInternalSampleCounters
-{
-	return _numInternalSampleCounters;
-}
+RGFX_ANSWERS(NSUInteger, numInternalSampleCounters, _numInternalSampleCounters)
 
 - (void)setNumInternalSampleCounters:(NSUInteger)count
 {
@@ -1873,16 +1766,10 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // The counters the queue's statistics can gather: the device gathers none (setStatEnabled: YES
 // is unsupported) and samples none, where the AMD 5300M's and the Intel 630's queues list their
 // GPUs' own (measured).
-- (NSArray *)availableCounters
-{
-	return @[];
-}
+RGFX_ANSWERS(NSArray *, availableCounters, @[])
 
 // The counters requested, none where none were: nil, as both GPUs' queues answer (measured).
-- (NSArray *)getRequestedCounters
-{
-	return nil;
-}
+RGFX_ANSWERS(NSArray *, getRequestedCounters, nil)
 
 // -1, as requestCounters:withIndex: answers for every list tried (measured: M3 Max, macOS 27):
 // the device samples no counters.
@@ -1932,10 +1819,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	}
 }
 
-- (dispatch_group_t)rgfxCommittedGroup
-{
-	return _committedGroup;
-}
+RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 
 @end
 
@@ -2538,15 +2422,8 @@ enum RgfxStage : unsigned {
 	return YES;
 }
 
-- (BOOL)rgfxReadyToPost
-{
-	return _readyToPost.load(std::memory_order_acquire);
-}
-
-- (uint32_t)rgfxPresentWaits
-{
-	return _presentWaits.load(std::memory_order_acquire);
-}
+RGFX_ANSWERS(BOOL, rgfxReadyToPost, _readyToPost.load(std::memory_order_acquire))
+RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_acquire))
 
 - (nullable uint8_t *)rgfxStageUpload:(uint64_t)length
                                buffer:(id<MTLBuffer> __strong *)buffer
@@ -3140,10 +3017,7 @@ static NSError *rgfxInvalidInputError()
 // Whether every event it waits on is at its value as this process knows it: a shared event's
 // value as the host posted it and the CPU set it, a plain event's as the host finished the
 // buffers that signalled it (RgfxEvent's rgfxSignalledValue). A wait it cannot read is not met.
-- (BOOL)rgfxWaitsMet
-{
-	return [self rgfxWaitsMetBefore:_eventWaits.size()];
-}
+RGFX_ANSWERS(BOOL, rgfxWaitsMet, [self rgfxWaitsMetBefore:_eventWaits.size()])
 
 // Whether the first `count` events it waits on are at their values, as rgfxWaitsMet reads them.
 - (BOOL)rgfxWaitsMetBefore:(size_t)count
@@ -3845,14 +3719,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 
 // --- MTLCommandBuffer state --------------------------------------------------
 
-- (id<MTLCommandQueue>)commandQueue
-{
-	return _queue;
-}
-- (BOOL)retainedReferences
-{
-	return _retained;
-}
+RGFX_ANSWERS(id<MTLCommandQueue>, commandQueue, _queue)
+RGFX_ANSWERS(BOOL, retainedReferences, _retained)
 // On a quiet queue, a committed buffer whose CB_SCHEDULED is on its ring, not yet taken, reads
 // Scheduled: the record raised nothing, and reaches the process at the next that does.
 - (MTLCommandBufferStatus)status
@@ -3863,14 +3731,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 		return MTLCommandBufferStatusScheduled;
 	return status;
 }
-- (NSError *)error
-{
-	return _cbError;
-}
-- (MTLCommandBufferErrorOption)errorOptions
-{
-	return _errorOptions;
-}
+RGFX_ANSWERS(NSError *, error, _cbError)
+RGFX_ANSWERS(MTLCommandBufferErrorOption, errorOptions, _errorOptions)
 - (void)rgfxSetErrorOptions:(MTLCommandBufferErrorOption)options
 {
 	_errorOptions = options;
@@ -3899,47 +3761,22 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	return [NSError errorWithDomain:error.domain code:error.code userInfo:info];
 }
 // What setLogs: gave, else an empty container.
-- (id<MTLLogContainer>)logs
-{
-	return _logs != nil ? _logs : [[RgfxLogContainer alloc] init];
-}
+RGFX_ANSWERS(id<MTLLogContainer>, logs, _logs != nil ? _logs : [[RgfxLogContainer alloc] init])
 // The times (rgfxNoteGPUTimes:), 0 until the buffer has them.
-- (CFTimeInterval)kernelStartTime
-{
-	return _kernelStart.load();
-}
-- (CFTimeInterval)kernelEndTime
-{
-	return _kernelEnd.load();
-}
-- (CFTimeInterval)GPUStartTime
-{
-	return _gpuStart.load();
-}
-- (CFTimeInterval)GPUEndTime
-{
-	return _gpuEnd.load();
-}
+RGFX_ANSWERS(CFTimeInterval, kernelStartTime, _kernelStart.load())
+RGFX_ANSWERS(CFTimeInterval, kernelEndTime, _kernelEnd.load())
+RGFX_ANSWERS(CFTimeInterval, GPUStartTime, _gpuStart.load())
+RGFX_ANSWERS(CFTimeInterval, GPUEndTime, _gpuEnd.load())
 // Its trace id (RgfxInterop.h), taken as it was made.
-- (uint64_t)globalTraceObjectID
-{
-	return _traceId;
-}
-
-- (NSString *)label
-{
-	return _cbLabel;
-}
+RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
+RGFX_ANSWERS(NSString *, label, _cbLabel)
 - (void)setLabel:(NSString *)label
 {
 	_cbLabel = [label copy];
 }
 
 // What the client asked of the buffer's content protection, as set.
-- (uint64_t)protectionOptions
-{
-	return _protectionOptions;
-}
+RGFX_ANSWERS(uint64_t, protectionOptions, _protectionOptions)
 
 // The command-buffer SPI WindowServer's CoreDisplay calls before it fills a display surface.
 // The device protects no content, so the options are kept and change nothing; options asking
@@ -4144,18 +3981,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // command buffer that no protocol names, which Metal's validation layer asks as the app waits for
 // the buffer (measured on the M3 Max under macOS 27.0.1: NO for a fresh buffer and an enqueued
 // one, YES once committed).
-- (BOOL)isCommitted
-{
-	return _status.load() >= MTLCommandBufferStatusCommitted;
-}
+RGFX_ANSWERS(BOOL, isCommitted, _status.load() >= MTLCommandBufferStatusCommitted)
 
 // Whether the buffer gathers statistics: NO, as the device gathers none. A member of Metal's base
 // command buffer too, which the validation layer's command queue asks of each buffer the device's
 // queue makes (measured on the M3 Max under macOS 27.0.1: NO for a fresh buffer).
-- (BOOL)isStatEnabled
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, isStatEnabled, NO)
 
 // Statistics, as the queue's.
 - (void)setStatEnabled:(BOOL)enabled
@@ -4292,10 +4123,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 {
 }
 
-- (id)deadlineProfile
-{
-	return nil;
-}
+RGFX_ANSWERS(id, deadlineProfile, nil)
 
 // No debug buffer: Metal's base answers none, of length 0.
 - (void *)debugBufferContentsWithLength:(NSUInteger *)length
@@ -4350,15 +4178,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	                         @"not supported on this device");
 }
 
-- (NSUInteger)getListIndex
-{
-	return 0;
-}
-
-- (BOOL)isProfilingEnabled
-{
-	return _profilingEnabled.load();
-}
+RGFX_ANSWERS(NSUInteger, getListIndex, 0)
+RGFX_ANSWERS(BOOL, isProfilingEnabled, _profilingEnabled.load())
 
 - (void)setProfilingEnabled:(BOOL)enabled
 {
@@ -4396,20 +4217,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	return [results copy];
 }
 
-- (id)privateData
-{
-	return _privateData;
-}
+RGFX_ANSWERS(id, privateData, _privateData)
 
 - (void)setPrivateData:(id)privateData
 {
 	_privateData = privateData;
 }
 
-- (NSUInteger)privateDataOffset
-{
-	return _privateDataOffset;
-}
+RGFX_ANSWERS(NSUInteger, privateDataOffset, _privateDataOffset)
 
 - (void)setPrivateDataOffset:(NSUInteger)offset
 {
@@ -4417,10 +4232,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 }
 
 // Not retained, as Metal's base keeps it.
-- (id)privateLoggingBuffer
-{
-	return _privateLoggingBuffer;
-}
+RGFX_ANSWERS(id, privateLoggingBuffer, _privateLoggingBuffer)
 
 - (void)setPrivateLoggingBuffer:(id)buffer
 {
@@ -4437,10 +4249,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 {
 }
 
-- (BOOL)sharedIndirectionTable
-{
-	return _sharedIndirectionTable;
-}
+RGFX_ANSWERS(BOOL, sharedIndirectionTable, _sharedIndirectionTable)
 
 - (void)setSharedIndirectionTable:(BOOL)shared
 {
@@ -4568,26 +4377,12 @@ RGFX_LOG_UNRECOGNIZED
 // and ends the process where it is not nil: "encoding in progress". A parallel pass's sub-encoder
 // answers its pass's buffer: Metal's answers a buffer of its own on the same queue (measured on the
 // M3 Max), which the bundle does not make.
-- (id<MTLCommandBuffer>)commandBuffer
-{
-	return _commandBuffer;
-}
+RGFX_ANSWERS(id<MTLCommandBuffer>, commandBuffer, _commandBuffer)
 
 // The encoder's trace id (RgfxInterop.h).
-- (uint64_t)globalTraceObjectID
-{
-	return _traceId;
-}
-
-- (id<MTLDevice>)device
-{
-	return _device;
-}
-
-- (NSString *)label
-{
-	return _encLabel;
-}
+RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
+RGFX_ANSWERS(id<MTLDevice>, device, _device)
+RGFX_ANSWERS(NSString *, label, _encLabel)
 
 - (void)setLabel:(NSString *)label
 {
@@ -4811,10 +4606,7 @@ RGFX_LOG_UNRECOGNIZED
 	_enc = _segment.get();
 }
 
-- (RgfxEncoder *)rgfxSegment
-{
-	return _segment.get();
-}
+RGFX_ANSWERS(RgfxEncoder *, rgfxSegment, _segment.get())
 
 - (void)endEncoding
 {
@@ -5875,10 +5667,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 
 // NO, as Metal's IOAccel encoder answers (MTLIOAccelRenderCommandEncoder, macOS
 // 27.0.1).
-- (BOOL)isMemorylessRender
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, isMemorylessRender, NO)
 
 // Metal's base encoder raises an unrecognized selector for this (it sends itself
 // doesNotRecognizeSelector:; _MTLCommandEncoder and MTLIOAccelRenderCommandEncoder,
@@ -6019,10 +5808,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 	_dispatchType = dispatchType;
 }
 
-- (MTLDispatchType)dispatchType
-{
-	return _dispatchType;
-}
+RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 
 - (void)endEncoding
 {
@@ -6385,10 +6171,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 
 // Metal answers YES closing a loop encodeStartWhile: opened, and NO with none open; no loop is
 // ever open here.
-- (BOOL)encodeEndWhile
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, encodeEndWhile, NO)
 
 // --- MTLComputeCommandEncoderSPI ----------------------------------------------------------
 // The members of Metal's compute-encoder SPI that the AMD 5300M's and the Intel 630's encoders
@@ -6423,10 +6206,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 	return NO;
 }
 // NO, as for encodeEndWhile: no conditional is ever open here.
-- (BOOL)encodeEndIf
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, encodeEndIf, NO)
 
 // How the GPU spreads a dispatch's threadgroups over its cores: Metal's base encoder does
 // nothing with either (_MTLCommandEncoder, macOS 27.0.1), and nor does this; the
@@ -6973,10 +6753,7 @@ RGFX_STORE_ACTIONS
 // Whether each sub-encoder's work is committed on its own: NO, and a set does nothing, as Metal's
 // IOAccel parallel encoder answers (MTLIOAccelParallelRenderCommandEncoder, macOS
 // 27.0.1). The sub-encoders' work goes to the host in the command buffer's.
-- (BOOL)separateCommits
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, separateCommits, NO)
 - (void)setSeparateCommits:(BOOL)separateCommits
 {
 }

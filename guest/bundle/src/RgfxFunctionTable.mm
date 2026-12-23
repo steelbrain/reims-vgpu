@@ -8,6 +8,7 @@
 #include <vector>
 
 #import "RgfxFunction.h"
+#import "RgfxInterop.h"
 #import "RgfxTexture.h" // rgfxAppleGPU
 #include "RgfxLogOnce.hpp"
 #include "RgfxSerializer.hpp"
@@ -63,15 +64,8 @@ void noteNoAnswer(const char *what, uint32_t status)
 	return handle;
 }
 
-- (NSString *)name
-{
-	return _name;
-}
-
-- (MTLFunctionType)functionType
-{
-	return _functionType;
-}
+RGFX_ANSWERS(NSString *, name, _name)
+RGFX_ANSWERS(MTLFunctionType, functionType, _functionType)
 
 // The AMD Radeon Pro 5300M's and the Intel UHD Graphics 630's handles raise an unrecognized
 // selector here (measured: macOS 26.7.1, oracle_fnptr), and so does this: a handle reaches a
@@ -129,10 +123,7 @@ void noteNoAnswer(const char *what, uint32_t status)
 	return table;
 }
 
-- (NSUInteger)rgfxFunctionCount
-{
-	return _count;
-}
+RGFX_ANSWERS(NSUInteger, rgfxFunctionCount, _count)
 
 // --- MTLVisibleFunctionTable -----------------------------------------------------------
 
@@ -204,10 +195,7 @@ void noteNoAnswer(const char *what, uint32_t status)
 // --- MTLResource -----------------------------------------------------------------------
 
 // The host table's options and size, as its create answered them.
-- (MTLResourceOptions)resourceOptions
-{
-	return _options;
-}
+RGFX_ANSWERS(MTLResourceOptions, resourceOptions, _options)
 
 - (MTLStorageMode)storageMode
 {
@@ -227,10 +215,7 @@ void noteNoAnswer(const char *what, uint32_t status)
 	                                          MTLResourceHazardTrackingModeShift);
 }
 
-- (NSUInteger)allocatedSize
-{
-	return static_cast<NSUInteger>(_allocatedSize);
-}
+RGFX_ANSWERS(NSUInteger, allocatedSize, static_cast<NSUInteger>(_allocatedSize))
 
 // The resource SPI a buffer and an indirect command buffer answer (RgfxResource.h).
 RGFX_RESOURCE_SPI

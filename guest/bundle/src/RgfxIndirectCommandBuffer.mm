@@ -374,10 +374,7 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 
 // --- MTLIndirectCommandBuffer ----------------------------------------------------
 
-- (NSUInteger)size
-{
-	return _size;
-}
+RGFX_ANSWERS(NSUInteger, size, _size)
 
 // The id the host's device numbered the buffer by.
 - (MTLResourceID)gpuResourceID
@@ -391,28 +388,14 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 // (MTLIOAccelIndirectCommandBuffer, macOS 27.0.1), and both x86 Macs' fresh buffer answers one
 // value as its handle, its resource index and its identifier (measured: macOS 26.7.1,
 // oracle_spi_members answers): each is the id the host numbered the buffer by.
-- (uint64_t)resourceIndex
-{
-	return _resourceId;
-}
-
-- (uint64_t)gpuHandle
-{
-	return [self resourceIndex];
-}
-
-- (uint64_t)uniqueIdentifier
-{
-	return [self resourceIndex];
-}
+RGFX_ANSWERS(uint64_t, resourceIndex, _resourceId)
+RGFX_ANSWERS(uint64_t, gpuHandle, [self resourceIndex])
+RGFX_ANSWERS(uint64_t, uniqueIdentifier, [self resourceIndex])
 
 // The buffer's commands live on the host, so the guest sees no GPU address of them: 0, where both
 // x86 Macs answer their buffer's (measured: macOS 26.7.1, oracle_spi_members answers). A shader
 // reaches a buffer of the device's by its gpuResourceID.
-- (uint64_t)gpuAddress
-{
-	return 0;
-}
+RGFX_ANSWERS(uint64_t, gpuAddress, 0)
 
 // The buffer's header, which Metal's own buffers keep: what its descriptor asked, in the running
 // release's layout (RgfxIcbHeaderOf), good for the buffer's life. Metal's GPU capture layer reads it
@@ -479,17 +462,12 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 
 // The options as Metal answers them: those it was made with, a Default hazard tracking mode
 // resolved to Tracked (measured: 0x200 for options of 0, 0x220 for Private, 0x100 Untracked).
-- (MTLResourceOptions)resourceOptions
-{
-	return RgfxResolveHazardTracking(_options, MTLResourceHazardTrackingModeTracked);
-}
+RGFX_ANSWERS(MTLResourceOptions, resourceOptions,
+             RgfxResolveHazardTracking(_options, MTLResourceHazardTrackingModeTracked))
 
 // The options as asked, as both x86 Macs' buffers answer (0 for a buffer made with none; measured:
 // macOS 26.7.1, oracle_spi_members ask answers).
-- (MTLResourceOptions)unfilteredResourceOptions
-{
-	return _options;
-}
+RGFX_ANSWERS(MTLResourceOptions, unfilteredResourceOptions, _options)
 
 // The resource SPI a buffer and a texture answer (RgfxResource.h), which both x86 Macs' buffers
 // answer too, from Metal's IOAccel resource and indirect command buffer (measured with

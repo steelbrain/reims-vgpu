@@ -155,10 +155,7 @@ RGFX_LOG_UNRECOGNIZED
 		_allocationCount->remove(_allocationCounted);
 }
 
-- (uint64_t)rgfxObjId
-{
-	return _objId;
-}
+RGFX_ANSWERS(uint64_t, rgfxObjId, _objId)
 
 id RgfxCounted(id device, id object)
 {
@@ -192,20 +189,9 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 	return true;
 }
 
-- (id<MTLDevice>)device
-{
-	return _device;
-}
-
-- (RgfxSerializer *)serializer
-{
-	return _serializer;
-}
-
-- (id<MTLHeap>)heap
-{
-	return _heap;
-}
+RGFX_ANSWERS(id<MTLDevice>, device, _device)
+RGFX_ANSWERS(RgfxSerializer *, serializer, _serializer)
+RGFX_ANSWERS(id<MTLHeap>, heap, _heap)
 
 - (void)rgfxSetHeap:(id<MTLHeap>)heap
 {
@@ -240,10 +226,7 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 	    [self rgfxDestroysAtOnce]);
 }
 
-- (BOOL)rgfxDestroysAtOnce
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, rgfxDestroysAtOnce, NO)
 
 - (void)rgfxHoldHeapRange:(uint64_t)offset size:(uint64_t)size
 {
@@ -252,15 +235,8 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 	_rangeHeld.store(true);
 }
 
-- (uint64_t)rgfxHeapRangeSize
-{
-	return _rangeSize;
-}
-
-- (uint64_t)rgfxHeapPlacement
-{
-	return _rangeSize != 0 ? _rangeOffset : _heapOffset;
-}
+RGFX_ANSWERS(uint64_t, rgfxHeapRangeSize, _rangeSize)
+RGFX_ANSWERS(uint64_t, rgfxHeapPlacement, _rangeSize != 0 ? _rangeOffset : _heapOffset)
 
 // --- the resource SPI's shared answers (RGFX_RESOURCE_SPI) --------------------------
 
@@ -299,17 +275,11 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 	_responsibleProcess = pid;
 }
 
-- (int)responsibleProcess
-{
-	return _responsibleProcess;
-}
+RGFX_ANSWERS(int, responsibleProcess, _responsibleProcess)
 
 // The resource SPI WindowServer reads as it composites into a texture: the content protection
 // the resource was made with. The device protects no content and no call sets it, so none.
-- (uint64_t)protectionOptions
-{
-	return 0;
-}
+RGFX_ANSWERS(uint64_t, protectionOptions, 0)
 
 // An object no note covers owes none (RgfxBuffer and RgfxTexture answer for those that do).
 - (BOOL)rgfxNoteEscape:(uint32_t)kind
@@ -324,10 +294,7 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 
 // --- MTLResource's placement, aliasing and ownership --------------------------
 
-- (NSUInteger)heapOffset
-{
-	return _heapOffset;
-}
+RGFX_ANSWERS(NSUInteger, heapOffset, _heapOffset)
 
 // Only a resource made in a heap can be made aliasable, as in Metal, and one of a Placement
 // heap is aliasable from its making (measured on the M3 Max under macOS 27.0.1: YES for a
@@ -346,10 +313,8 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 	}
 }
 
-- (BOOL)isAliasable
-{
-	return _aliasable.load() || (_heap != nil && _heap.type == MTLHeapTypePlacement);
-}
+RGFX_ANSWERS(BOOL, isAliasable,
+             _aliasable.load() || (_heap != nil && _heap.type == MTLHeapTypePlacement))
 
 // The task the resource's memory is accounted to. The device accounts memory to no task, so
 // the change is taken and nothing else follows.

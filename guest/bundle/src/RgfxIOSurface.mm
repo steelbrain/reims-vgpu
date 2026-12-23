@@ -7,6 +7,7 @@
 #include "RgfxLogOnce.hpp"
 
 #import "RgfxBuffer.h"
+#import "RgfxInterop.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1899,10 +1900,7 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 	return [super setPurgeableState:state];
 }
 
-- (std::shared_ptr<RgfxSurfaceShadow>)rgfxShadow
-{
-	return _shadow;
-}
+RGFX_ANSWERS(std::shared_ptr<RgfxSurfaceShadow>, rgfxShadow, _shadow)
 
 // The view of `t`, read with no message and no copy, for the encoders' notes below.
 static const std::shared_ptr<RgfxSurfaceShadow> &rgfxShadowOfRoot(
@@ -1911,10 +1909,7 @@ static const std::shared_ptr<RgfxSurfaceShadow> &rgfxShadowOfRoot(
 	return t->_shadow;
 }
 
-- (IOSurfaceRef)iosurface
-{
-	return _shadow->surface;
-}
+RGFX_ANSWERS(IOSurfaceRef, iosurface, _shadow->surface)
 
 // The texture lies at its plane's offset in its view's buffer, in the buffer's allocation, so the
 // textures over one plane share both, as Metal's over one surface do (measured on the M3 Max under
@@ -1928,28 +1923,17 @@ static const std::shared_ptr<RgfxSurfaceShadow> &rgfxShadowOfRoot(
 	return base == 0 ? 0 : base + _shadow->planes[_plane].offset + _offset;
 }
 
-- (uint64_t)rgfxAllocationId
-{
-	return static_cast<RgfxResource *>(_shadow->buffer).rgfxAllocationId;
-}
-
-- (NSUInteger)iosurfacePlane
-{
-	return _plane;
-}
+RGFX_ANSWERS(uint64_t, rgfxAllocationId,
+             static_cast<RgfxResource *>(_shadow->buffer).rgfxAllocationId)
+RGFX_ANSWERS(NSUInteger, iosurfacePlane, _plane)
 
 // Bytes from the plane's first byte to the texture's: 0 for a texture over its whole plane.
-- (uint64_t)rgfxOffsetInPlane
-{
-	return _offset;
-}
+RGFX_ANSWERS(uint64_t, rgfxOffsetInPlane, _offset)
 
 // The bytes the texture takes: its copy of the surface in the region, or the surface's pages its
 // buffer lies over in place (SecurityAgent's RenderBox asks as it accounts a surface's texture).
-- (NSUInteger)allocatedSize
-{
-	return _shadow->inPlace ? _shadow->buffer.length : static_cast<NSUInteger>(_shadow->block.size);
-}
+RGFX_ANSWERS(NSUInteger, allocatedSize,
+             _shadow->inPlace ? _shadow->buffer.length : static_cast<NSUInteger>(_shadow->block.size))
 
 // The texture's own CPU access reads and writes its view at level 0 / slice 0, in the texels of
 // the texture's own format: the copy, a write also going to the surface's pages, or in place the

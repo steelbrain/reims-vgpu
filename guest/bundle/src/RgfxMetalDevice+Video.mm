@@ -6,6 +6,7 @@
 #import "RgfxBuffer.h"
 #import "RgfxCommandObjects.h"
 #import "RgfxIOSurface.h"
+#import "RgfxInterop.h"
 #import "RgfxMetalDevice.h"
 
 #include <sys/sysctl.h>
@@ -83,10 +84,7 @@ struct EncodeOutputs {
 @end
 
 @implementation RgfxVideoEncodeWork
-- (MTLCommandBufferStatus)status
-{
-	return _commandBuffer.status;
-}
+RGFX_ANSWERS(MTLCommandBufferStatus, status, _commandBuffer.status)
 
 - (void)waitUntilCompleted
 {

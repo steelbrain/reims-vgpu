@@ -11,6 +11,7 @@
 #import "RgfxBlockCall.h"
 #import "RgfxComputePipelineState.h"
 #import "RgfxDynamicLibrary.h"
+#import "RgfxInterop.h"
 #import "RgfxLibrary.h"
 #import "RgfxLibraryFile.h"
 #import "RgfxMetalError.h"
@@ -532,10 +533,8 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	return [self newLibraryWithURL:url error:error];
 }
 
-- (id<MTLLibrary>)newDefaultLibrary
-{
-	return [self newDefaultLibraryWithBundle:[NSBundle mainBundle] error:nil];
-}
+RGFX_ANSWERS(id<MTLLibrary>, newDefaultLibrary,
+             [self newDefaultLibraryWithBundle:[NSBundle mainBundle] error:nil])
 
 // A library of source compiled at run time: the form with a compiler task, with none.
 - (id<MTLLibrary>)newLibraryWithSource:(NSString *)source

@@ -9,6 +9,7 @@
 #import "RgfxBuffer.h"
 #import "RgfxCommandObjects.h"
 #import "RgfxHeap.h"
+#import "RgfxInterop.h"
 #import "RgfxMetalError.h"
 #import "RgfxMetalPrivate.h"
 #import "RgfxUnsupported.h"
@@ -1587,10 +1588,7 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	return t;
 }
 
-- (id<MTLBuffer>)buffer
-{
-	return _parent != nil ? _parent.buffer : _buffer;
-}
+RGFX_ANSWERS(id<MTLBuffer>, buffer, _parent != nil ? _parent.buffer : _buffer)
 
 // The bytes the texture takes: its buffer's, for one made over a buffer (measured on the M3 Max
 // under macOS 27.0.1: a texture of four rows over buffers of 5000, 65536 and 200000 bytes
@@ -1616,10 +1614,8 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	return static_cast<NSUInteger>(rgfxTextureBytes(_desc));
 }
 
-- (NSUInteger)bufferOffset
-{
-	return _parent != nil ? _parent.bufferOffset : static_cast<NSUInteger>(_bufferOffset);
-}
+RGFX_ANSWERS(NSUInteger, bufferOffset,
+             _parent != nil ? _parent.bufferOffset : static_cast<NSUInteger>(_bufferOffset))
 
 - (NSUInteger)bufferBytesPerRow
 {
@@ -1834,60 +1830,23 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 
 // --- MTLTexture shape (from the stored descriptor) ---------------------------
 
-- (MTLTextureType)textureType
-{
-	return static_cast<MTLTextureType>(_desc.texture_type);
-}
-
-- (MTLPixelFormat)pixelFormat
-{
-	return static_cast<MTLPixelFormat>(_desc.pixel_format);
-}
-
-- (NSUInteger)width
-{
-	return _desc.width;
-}
-
-- (NSUInteger)height
-{
-	return _desc.height;
-}
-
-- (NSUInteger)depth
-{
-	return _desc.depth;
-}
+RGFX_ANSWERS(MTLTextureType, textureType, static_cast<MTLTextureType>(_desc.texture_type))
+RGFX_ANSWERS(MTLPixelFormat, pixelFormat, static_cast<MTLPixelFormat>(_desc.pixel_format))
+RGFX_ANSWERS(NSUInteger, width, _desc.width)
+RGFX_ANSWERS(NSUInteger, height, _desc.height)
+RGFX_ANSWERS(NSUInteger, depth, _desc.depth)
 
 #if defined(__arm64__)
 // AppleMetalGLRenderer asks before drawing. Even a mipmapped RGBA8 render target answers NO
 // on an Apple GPU (M4 Pro, macOS 27.2.1). An explicit generateMipmapsForTexture: still works.
 // Neither x86 Mac's texture answers the selector (tests/protocol_members.txt, %spi-neither).
-- (BOOL)canGenerateMipmapLevels
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, canGenerateMipmapLevels, NO)
 #endif
 
-- (NSUInteger)mipmapLevelCount
-{
-	return _desc.mipmap_level_count;
-}
-
-- (NSUInteger)arrayLength
-{
-	return _desc.array_length;
-}
-
-- (NSUInteger)sampleCount
-{
-	return _desc.sample_count;
-}
-
-- (MTLTextureUsage)usage
-{
-	return static_cast<MTLTextureUsage>(rgfxAnsweredUsage(_desc.usage));
-}
+RGFX_ANSWERS(NSUInteger, mipmapLevelCount, _desc.mipmap_level_count)
+RGFX_ANSWERS(NSUInteger, arrayLength, _desc.array_length)
+RGFX_ANSWERS(NSUInteger, sampleCount, _desc.sample_count)
+RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUsage(_desc.usage)))
 
 - (uint32_t)swizzleKey
 {
@@ -2200,20 +2159,9 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 
 // Every texture, a view among them, keeps the default lowest level of detail
 // (newTextureViewWithDescriptor:).
-- (float)minLOD
-{
-	return 0.0f;
-}
-
-- (NSUInteger)parentRelativeLevel
-{
-	return _parentLevel;
-}
-
-- (NSUInteger)parentRelativeSlice
-{
-	return _parentSlice;
-}
+RGFX_ANSWERS(float, minLOD, 0.0f)
+RGFX_ANSWERS(NSUInteger, parentRelativeLevel, _parentLevel)
+RGFX_ANSWERS(NSUInteger, parentRelativeSlice, _parentSlice)
 
 // A view's memory is its texture's: the heap it lies in, at its offset, aliased with it. Making
 // a view aliasable changes nothing, and its purgeable state stays NonVolatile and leaves its
@@ -2541,34 +2489,17 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	            slice:0];
 }
 
-- (id<MTLTexture>)parentTexture
-{
-	return _parent;
-}
-
-- (IOSurfaceRef)iosurface
-{
-	return _parent != nil ? _parent.iosurface : nullptr;
-}
+RGFX_ANSWERS(id<MTLTexture>, parentTexture, _parent)
+RGFX_ANSWERS(IOSurfaceRef, iosurface, _parent != nil ? _parent.iosurface : nullptr)
 
 // A texture over an IOSurface, or a view of one, goes from the host at once: a present of the
 // surface shows the newest live texture the host names it by, waiting for its destroy.
-- (BOOL)rgfxDestroysAtOnce
-{
-	return self.iosurface != nullptr;
-}
-
-- (NSUInteger)iosurfacePlane
-{
-	return _parent != nil ? _parent.iosurfacePlane : 0;
-}
+RGFX_ANSWERS(BOOL, rgfxDestroysAtOnce, self.iosurface != nullptr)
+RGFX_ANSWERS(NSUInteger, iosurfacePlane, _parent != nil ? _parent.iosurfacePlane : 0)
 
 // A CAMetalLayer's drawable answers the layer's framebufferOnly, which the layer sets on the
 // texture's descriptor; any other texture NO.
-- (BOOL)isFramebufferOnly
-{
-	return _framebufferOnly;
-}
+RGFX_ANSWERS(BOOL, isFramebufferOnly, _framebufferOnly)
 
 // --- the CPU's copies of a texture with no CPU copy of its own ----------------------
 // Private and Memoryless textures give the CPU no access. One made over a buffer is copied in
@@ -3080,15 +3011,8 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 
 // --- the descriptor's members the wire does not carry -------------------------------
 
-- (BOOL)allowGPUOptimizedContents
-{
-	return _allowGPUOptimizedContents;
-}
-
-- (MTLTextureCompressionType)compressionType
-{
-	return _compressionType;
-}
+RGFX_ANSWERS(BOOL, allowGPUOptimizedContents, _allowGPUOptimizedContents)
+RGFX_ANSWERS(MTLTextureCompressionType, compressionType, _compressionType)
 
 // --- what Metal's texture answers past its protocol (RgfxMetalPrivate.h) ----------------
 // Each as Metal's (measured on the M3 Max under macOS 27), for a texture of every kind the
@@ -3177,10 +3101,7 @@ RGFX_RESOURCE_SPI
 
 // The texture's number in the process: 1, 2, ... in the order textures are made, views among them,
 // as Metal's.
-- (uint64_t)uniqueIdentifier
-{
-	return _number;
-}
+RGFX_ANSWERS(uint64_t, uniqueIdentifier, _number)
 
 // --- MTLTextureSPI ------------------------------------------------------------------------
 // The members of Metal's texture SPI that the AMD 5300M's and the Intel 630's textures both
@@ -3191,10 +3112,7 @@ RGFX_RESOURCE_SPI
 // handle, its resource index and its identifier (measured: macOS 26.7.1, oracle_spi_members
 // answers). The handle carries the full gpuResourceID. The index stays the id the host
 // numbered the texture by, even for a plane with a format word.
-- (uint64_t)gpuHandle
-{
-	return [self gpuResourceID]._impl;
-}
+RGFX_ANSWERS(uint64_t, gpuHandle, [self gpuResourceID]._impl)
 
 - (uint64_t)resourceIndex
 {
@@ -3214,20 +3132,9 @@ RGFX_RESOURCE_SPI
 // No colour space conversion and no compression: the base answers 0 for each
 // (_MTLResource and MTLIOAccelTexture, macOS 27.0.1), and so do both x86 Macs' textures (measured:
 // macOS 26.7.1, oracle_spi_members answers).
-- (uint64_t)colorSpaceConversionMatrix
-{
-	return 0;
-}
-
-- (NSInteger)compressionFeedback
-{
-	return 0;
-}
-
-- (NSUInteger)compressionFootprint
-{
-	return 0;
-}
+RGFX_ANSWERS(uint64_t, colorSpaceConversionMatrix, 0)
+RGFX_ANSWERS(NSInteger, compressionFeedback, 0)
+RGFX_ANSWERS(NSUInteger, compressionFootprint, 0)
 
 // A texture answers the private isDrawable of the descriptor it was made from
 // (rgfxTakeDescriptor:), which a CAMetalLayer sets on its drawables' descriptors: YES for a
@@ -3235,17 +3142,11 @@ RGFX_RESOURCE_SPI
 // which is made from no descriptor, answers its texture's. Metal answers the same for a drawable's
 // texture, an app's, and their views (RgfxMetalPrivate.h). CoreImage reads it of the texture it
 // renders to, and takes a texture that answers NO as one whose rows run from the picture's bottom.
-- (BOOL)isDrawable
-{
-	return _isDrawable;
-}
+RGFX_ANSWERS(BOOL, isDrawable, _isDrawable)
 
 // The device's textures are shown unrotated: Metal answers 0 for every texture an app makes
 // (private, shared, IOSurface and views).
-- (NSUInteger)rotation
-{
-	return 0;
-}
+RGFX_ANSWERS(NSUInteger, rotation, 0)
 
 // The CPU wrote the texture's memory. A mipmapped texture over a buffer (a tiled one, RgfxBuffer.mm)
 // is a copy of the buffer's bytes with every level made from them, taken at its first use, and
@@ -3334,35 +3235,12 @@ RGFX_RESOURCE_SPI
 // YES for a shared texture and one opened from its handle; a view of either is not one, as
 // Metal's answer (measured: tools/oracle/oracle_shtex.m views, the M3 Max and the AMD 5300M and
 // Intel 630).
-- (BOOL)isShareable
-{
-	return _share != nullptr;
-}
-
-- (MTLTextureSparseTier)sparseTextureTier
-{
-	return MTLTextureSparseTierNone;
-}
-
-- (BOOL)isSparse
-{
-	return NO;
-}
-
-- (NSUInteger)firstMipmapInTail
-{
-	return 0;
-}
-
-- (NSUInteger)tailSizeInBytes
-{
-	return 0;
-}
-
-- (id<MTLTexture>)remoteStorageTexture
-{
-	return nil;
-}
+RGFX_ANSWERS(BOOL, isShareable, _share != nullptr)
+RGFX_ANSWERS(MTLTextureSparseTier, sparseTextureTier, MTLTextureSparseTierNone)
+RGFX_ANSWERS(BOOL, isSparse, NO)
+RGFX_ANSWERS(NSUInteger, firstMipmapInTail, 0)
+RGFX_ANSWERS(NSUInteger, tailSizeInBytes, 0)
+RGFX_ANSWERS(id<MTLTexture>, remoteStorageTexture, nil)
 
 // --- unsupported --------------------------------------------------------------------
 
@@ -3442,9 +3320,6 @@ RGFX_RESOURCE_SPI
 	return RgfxDescriptionOf(self, fields, indent);
 }
 
-- (NSString *)description
-{
-	return [self formattedDescription:0];
-}
+RGFX_ANSWERS(NSString *, description, [self formattedDescription:0])
 
 @end

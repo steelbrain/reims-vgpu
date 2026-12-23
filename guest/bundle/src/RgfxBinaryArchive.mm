@@ -462,10 +462,7 @@ RGFX_LOG_UNRECOGNIZED
 	return self;
 }
 
-- (id<MTLDevice>)device
-{
-	return _device;
-}
+RGFX_ANSWERS(id<MTLDevice>, device, _device)
 
 // This device's section, made where there is none.
 - (RgfxArchiveSection &)rgfxOwnSection
@@ -494,10 +491,7 @@ RGFX_LOG_UNRECOGNIZED
 	return [keys copy];
 }
 
-- (NSUInteger)options
-{
-	return _options;
-}
+RGFX_ANSWERS(NSUInteger, options, _options)
 
 - (BOOL)rgfxHolds:(const RgfxArchiveEntry &)entry
 {
@@ -836,10 +830,7 @@ static BOOL rgfxAnyHolds(NSArray *archives, const RgfxArchiveEntry &entry)
 
 // Metal's pipeline collection of the archive: none here (null, as a fresh archive of both x86 Macs
 // answers; measured).
-- (void *)pipelineCollection
-{
-	return nullptr;
-}
+RGFX_ANSWERS(void *, pipelineCollection, nullptr)
 
 // Metal walks the archives of its own backing file or pipeline collection; the archive has
 // neither, so these walk nothing.

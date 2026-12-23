@@ -9,6 +9,7 @@
 #import "RgfxMetalDevice+CommandBuffer.h"
 
 #import "RgfxCommandObjects.h"
+#import "RgfxInterop.h"
 
 #include "RgfxRegion.hpp"
 #include "RgfxCompletionThread.hpp"
@@ -27,10 +28,8 @@ constexpr uint32_t kQueueCompleteDataSize = 32768;
 
 @implementation RgfxMetalDevice (CommandBuffer)
 
-- (nullable id<MTLCommandQueue>)newCommandQueue
-{
-	return [self newCommandQueueWithMaxCommandBufferCount:0];
-}
+RGFX_ANSWERS(nullable id<MTLCommandQueue>, newCommandQueue,
+             [self newCommandQueueWithMaxCommandBufferCount:0])
 
 // A queue of the descriptor's command buffer count, which takes what else the descriptor names
 // (rgfxTakeDescriptor:). The descriptor's log state can only be one the device made, and it

@@ -3,6 +3,7 @@
  */
 
 #import "RgfxEvent.h"
+#import "RgfxInterop.h"
 
 #include <atomic>
 
@@ -42,10 +43,7 @@
 	return event;
 }
 
-- (uint64_t)rgfxSignalledValue
-{
-	return _signalled.load(std::memory_order_acquire);
-}
+RGFX_ANSWERS(uint64_t, rgfxSignalledValue, _signalled.load(std::memory_order_acquire))
 
 - (void)rgfxNoteSignalled:(uint64_t)value
 {
@@ -61,10 +59,7 @@
 // Metal's IOAccel event, which both x86 Macs' events are, keeps it (a fresh one
 // answers YES on the AMD 5300M and the Intel 630, %spi-answers). The host's wait orders the work
 // after it whatever it holds.
-- (BOOL)enableBarrier
-{
-	return _enableBarrier.load(std::memory_order_relaxed);
-}
+RGFX_ANSWERS(BOOL, enableBarrier, _enableBarrier.load(std::memory_order_relaxed))
 
 - (void)setEnableBarrier:(BOOL)enableBarrier
 {
@@ -72,10 +67,7 @@
 }
 
 // NO: the event's value is never rolled back, as both x86 Macs' events answer (%spi-answers).
-- (BOOL)supportsRollback
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, supportsRollback, NO)
 
 // MTLEvent adds no other state or methods beyond `device` and `label`, which RgfxResource
 // already carries. The event is otherwise an opaque handle named on the wire by `rgfxObjId` when

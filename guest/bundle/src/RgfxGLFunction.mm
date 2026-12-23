@@ -320,50 +320,20 @@ RGFX_LOG_UNRECOGNIZED
 	_label = copy;
 }
 
-- (id<MTLDevice>)device
-{
-	return _device;
-}
-
-- (MTLFunctionType)functionType
-{
-	return _functionType;
-}
-
-- (MTLPatchType)patchType
-{
-	return MTLPatchTypeNone;
-}
-
-- (NSInteger)patchControlPointCount
-{
-	return 0;
-}
-
-- (NSArray<MTLVertexAttribute *> *)vertexAttributes
-{
-	return nil;
-}
-
-- (NSArray<MTLAttribute *> *)stageInputAttributes
-{
-	return nil;
-}
-
-- (NSString *)name
-{
-	return @"__main";
-}
+RGFX_ANSWERS(id<MTLDevice>, device, _device)
+RGFX_ANSWERS(MTLFunctionType, functionType, _functionType)
+RGFX_ANSWERS(MTLPatchType, patchType, MTLPatchTypeNone)
+RGFX_ANSWERS(NSInteger, patchControlPointCount, 0)
+RGFX_ANSWERS(NSArray<MTLVertexAttribute *> *, vertexAttributes, nil)
+RGFX_ANSWERS(NSArray<MTLAttribute *> *, stageInputAttributes, nil)
+RGFX_ANSWERS(NSString *, name, @"__main")
 
 - (NSDictionary<NSString *, MTLFunctionConstant *> *)functionConstantsDictionary
 {
 	return @{};
 }
 
-- (MTLFunctionOptions)options
-{
-	return MTLFunctionOptionNone;
-}
+RGFX_ANSWERS(MTLFunctionOptions, options, MTLFunctionOptionNone)
 
 // Metal's function of GL IR has no arguments its encoders know: it asserts (measured, buffer 0),
 // and so does ours, for any index, with its words.
@@ -386,55 +356,16 @@ RGFX_LOG_UNRECOGNIZED
 // function of a library, _MTLFunctionInternal, with no arguments, bindings, return type, debug
 // instrumentation, file, line, imports, relocations or render target array index type.
 
-- (NSArray *)arguments
-{
-	return nil;
-}
-
-- (NSArray *)bindings
-{
-	return nil;
-}
-
-- (id)returnType
-{
-	return nil;
-}
-
-- (NSData *)debugInstrumentationData
-{
-	return nil;
-}
-
-- (NSString *)filePath
-{
-	return nil;
-}
-
-- (NSString *)unpackedFilePath
-{
-	return nil;
-}
-
-- (NSInteger)lineNumber
-{
-	return 0;
-}
-
-- (NSArray *)importedLibraries
-{
-	return nil;
-}
-
-- (NSArray *)importedSymbols
-{
-	return nil;
-}
-
-- (NSUInteger)renderTargetArrayIndexType
-{
-	return 0;
-}
+RGFX_ANSWERS(NSArray *, arguments, nil)
+RGFX_ANSWERS(NSArray *, bindings, nil)
+RGFX_ANSWERS(id, returnType, nil)
+RGFX_ANSWERS(NSData *, debugInstrumentationData, nil)
+RGFX_ANSWERS(NSString *, filePath, nil)
+RGFX_ANSWERS(NSString *, unpackedFilePath, nil)
+RGFX_ANSWERS(NSInteger, lineNumber, 0)
+RGFX_ANSWERS(NSArray *, importedLibraries, nil)
+RGFX_ANSWERS(NSArray *, importedSymbols, nil)
+RGFX_ANSWERS(NSUInteger, renderTargetArrayIndexType, 0)
 
 // Its relocations: none until set, then the same object, as Metal's function keeps them.
 - (NSArray *)relocations
@@ -461,10 +392,7 @@ RGFX_LOG_UNRECOGNIZED
 
 // A hash of the function's IR, its length word with it: never null, as Metal's (measured), and the
 // same for the same IR.
-- (const void *)bitCodeHash
-{
-	return _irHash;
-}
+RGFX_ANSWERS(const void *, bitCodeHash, _irHash)
 
 // Metal's base function ends the process here ("Driver needs to override this";
 // _MTLFunction, macOS 27.0.1), as its function of GL IR does, which answers it from the base

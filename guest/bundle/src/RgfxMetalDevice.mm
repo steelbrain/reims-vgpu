@@ -1020,10 +1020,7 @@ RGFX_LOG_UNRECOGNIZED
 	return self;
 }
 
-- (NSString *)name
-{
-	return _rgfxName;
-}
+RGFX_ANSWERS(NSString *, name, _rgfxName)
 
 - (id)copyWithZone:(NSZone *)zone
 {
@@ -1448,10 +1445,7 @@ RGFX_LOG_UNRECOGNIZED
 
 // --- accessors the category slices route through -----------------------------
 
-- (RgfxSerializer *)serializer
-{
-	return _serializer;
-}
+RGFX_ANSWERS(RgfxSerializer *, serializer, _serializer)
 
 - (const RgfxTextureShareLink *)rgfxTextureShare
 {
@@ -1463,65 +1457,18 @@ RGFX_LOG_UNRECOGNIZED
 // YES where the device makes shared textures and their handles (rgfxTextureShare), as Metal's
 // devices answer (measured: tools/oracle/oracle_shtex.m, the M3 Max and the AMD 5300M and Intel
 // 630); NO where the kext or the host carries none.
-- (BOOL)supportsSharedTextureHandles
-{
-	return [self rgfxTextureShare] != nullptr;
-}
-
-- (std::shared_ptr<RgfxKnownPipelines>)knownPipelines
-{
-	return _knownPipelines;
-}
-
-- (RgfxPipelineAwaits *)rgfxPipelineAwaits
-{
-	return _pipelineAwaits.get();
-}
-
-- (RgfxIdSpace *)ids
-{
-	return &_ids;
-}
-
-- (std::shared_ptr<RgfxCommitOrder>)commitOrder
-{
-	return _commitOrder;
-}
-
-- (std::shared_ptr<RgfxTextureUploads>)textureUploads
-{
-	return _textureUploads;
-}
-
-- (RgfxStateCache *)stateCache
-{
-	return _stateCache;
-}
-
-- (const RgfxVideoCaps *)videoCaps
-{
-	return &_videoCaps;
-}
-
-- (const RgfxCaps *)caps
-{
-	return &_caps;
-}
-
-- (RgfxRegion *)region
-{
-	return _region;
-}
-
-- (RgfxSlabs *)slabs
-{
-	return _slabs.get();
-}
-
-- (RgfxPoolSlabSource *)rgfxPool
-{
-	return _poolSource.get();
-}
+RGFX_ANSWERS(BOOL, supportsSharedTextureHandles, [self rgfxTextureShare] != nullptr)
+RGFX_ANSWERS(std::shared_ptr<RgfxKnownPipelines>, knownPipelines, _knownPipelines)
+RGFX_ANSWERS(RgfxPipelineAwaits *, rgfxPipelineAwaits, _pipelineAwaits.get())
+RGFX_ANSWERS(RgfxIdSpace *, ids, &_ids)
+RGFX_ANSWERS(std::shared_ptr<RgfxCommitOrder>, commitOrder, _commitOrder)
+RGFX_ANSWERS(std::shared_ptr<RgfxTextureUploads>, textureUploads, _textureUploads)
+RGFX_ANSWERS(RgfxStateCache *, stateCache, _stateCache)
+RGFX_ANSWERS(const RgfxVideoCaps *, videoCaps, &_videoCaps)
+RGFX_ANSWERS(const RgfxCaps *, caps, &_caps)
+RGFX_ANSWERS(RgfxRegion *, region, _region)
+RGFX_ANSWERS(RgfxSlabs *, slabs, _slabs.get())
+RGFX_ANSWERS(RgfxPoolSlabSource *, rgfxPool, _poolSource.get())
 
 // A texture over a legacy IOAccel surface: none, as the accelerator makes no such surface.
 - (id<MTLTexture>)newTextureWithSurface:(NSUInteger)surfaceId buffer:(NSUInteger)buffer
@@ -1529,15 +1476,8 @@ RGFX_LOG_UNRECOGNIZED
 	return nil;
 }
 
-- (RgfxReplyReader *)replyReader
-{
-	return _replyReader;
-}
-
-- (RgfxCompletionThread *)completionThread
-{
-	return _completions.get();
-}
+RGFX_ANSWERS(RgfxReplyReader *, replyReader, _replyReader)
+RGFX_ANSWERS(RgfxCompletionThread *, completionThread, _completions.get())
 
 - (RgfxRingWriter *)addQueueSubmitRingAtOffset:(uint64_t)regionOffset dataSize:(uint32_t)dataSize
 {
@@ -1625,10 +1565,8 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 // Graphics (RADV PHOENIX)"), as MPS takes the width of the GPU's SIMD groups from those words, and
 // ours are 32 wide on every host. Under "AMD" its matrix products came out as half their sums
 // (RgfxMpsCaller.hpp). Held by checkMpsName (tests/inherited_tests.mm).
-- (NSString *)name
-{
-	return rgfxDeviceNameFor(_caps, __builtin_return_address(0), rgfx::video::darwinRelease());
-}
+RGFX_ANSWERS(NSString *, name,
+             rgfxDeviceNameFor(_caps, __builtin_return_address(0), rgfx::video::darwinRelease()))
 
 // The MTLDeviceSPI family name, from the host's name (rgfxFamilyNameOf), on either guest:
 // "GeForce RTX" for "NVIDIA GeForce RTX 5080 Laptop GPU". Metal's devices answer the name without
@@ -1720,87 +1658,37 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 	return answer;
 }
 
-- (BOOL)hasUnifiedMemory
-{
-	return _caps.valid() && _caps.identityFlag(kRgfxIdentityHasUnifiedMemory);
-}
-
-- (BOOL)isLowPower
-{
-	return _caps.valid() && _caps.identityFlag(kRgfxIdentityIsLowPower);
-}
-
-- (BOOL)isHeadless
-{
-	return _caps.valid() && _caps.identityFlag(kRgfxIdentityIsHeadless);
-}
-
-- (BOOL)isRemovable
-{
-	return _caps.valid() && _caps.identityFlag(kRgfxIdentityIsRemovable);
-}
-
-- (MTLDeviceLocation)location
-{
-	return static_cast<MTLDeviceLocation>(_caps.size(kRgfxSizeLocation));
-}
-
-- (NSUInteger)locationNumber
-{
-	return _caps.size(kRgfxSizeLocationNumber);
-}
-
-- (uint64_t)maxTransferRate
-{
-	return _caps.size(kRgfxSizeMaxTransferRate);
-}
-
-- (uint64_t)peerGroupID
-{
-	return _caps.size(kRgfxSizePeerGroupId);
-}
-
-- (uint32_t)peerIndex
-{
-	return static_cast<uint32_t>(_caps.size(kRgfxSizePeerIndex));
-}
-
-- (uint32_t)peerCount
-{
-	return static_cast<uint32_t>(_caps.size(kRgfxSizePeerCount));
-}
+RGFX_ANSWERS(BOOL, hasUnifiedMemory,
+             _caps.valid() && _caps.identityFlag(kRgfxIdentityHasUnifiedMemory))
+RGFX_ANSWERS(BOOL, isLowPower, _caps.valid() && _caps.identityFlag(kRgfxIdentityIsLowPower))
+RGFX_ANSWERS(BOOL, isHeadless, _caps.valid() && _caps.identityFlag(kRgfxIdentityIsHeadless))
+RGFX_ANSWERS(BOOL, isRemovable, _caps.valid() && _caps.identityFlag(kRgfxIdentityIsRemovable))
+RGFX_ANSWERS(MTLDeviceLocation, location,
+             static_cast<MTLDeviceLocation>(_caps.size(kRgfxSizeLocation)))
+RGFX_ANSWERS(NSUInteger, locationNumber, _caps.size(kRgfxSizeLocationNumber))
+RGFX_ANSWERS(uint64_t, maxTransferRate, _caps.size(kRgfxSizeMaxTransferRate))
+RGFX_ANSWERS(uint64_t, peerGroupID, _caps.size(kRgfxSizePeerGroupId))
+RGFX_ANSWERS(uint32_t, peerIndex, static_cast<uint32_t>(_caps.size(kRgfxSizePeerIndex)))
+RGFX_ANSWERS(uint32_t, peerCount, static_cast<uint32_t>(_caps.size(kRgfxSizePeerCount)))
 
 // The bytes the device's resources take in this process: each one it makes counts its
 // allocatedSize while it lives, a heap its size (RgfxAllocationCount.hpp, RgfxCounted).
-- (NSUInteger)currentAllocatedSize
-{
-	return _allocationCount ? static_cast<NSUInteger>(_allocationCount->bytes()) : 0;
-}
-
-- (std::shared_ptr<RgfxAllocationCount>)rgfxAllocationCount
-{
-	return _allocationCount;
-}
-
-- (uint64_t)recommendedMaxWorkingSetSize
-{
-	return _caps.size(kRgfxSizeRecommendedMaxWorkingSetSize);
-}
+RGFX_ANSWERS(NSUInteger, currentAllocatedSize,
+             _allocationCount ? static_cast<NSUInteger>(_allocationCount->bytes()) : 0)
+RGFX_ANSWERS(std::shared_ptr<RgfxAllocationCount>, rgfxAllocationCount, _allocationCount)
+RGFX_ANSWERS(uint64_t, recommendedMaxWorkingSetSize,
+             _caps.size(kRgfxSizeRecommendedMaxWorkingSetSize))
 
 // The guest's own logical processor count, at either state of
 // shouldMaximizeConcurrentCompilation (rgfxConcurrentCompilationTaskCount, RgfxCaps.hpp, which
 // says why), never the host's.
-- (NSUInteger)maximumConcurrentCompilationTaskCount
-{
-	return static_cast<NSUInteger>(rgfxConcurrentCompilationTaskCount());
-}
+RGFX_ANSWERS(NSUInteger, maximumConcurrentCompilationTaskCount,
+             static_cast<NSUInteger>(rgfxConcurrentCompilationTaskCount()))
 
 // NO in each new device, then what setShouldMaximizeConcurrentCompilation: set; the count above
 // does not follow it.
-- (BOOL)shouldMaximizeConcurrentCompilation
-{
-	return _maximizeCompilation.load(std::memory_order_relaxed);
-}
+RGFX_ANSWERS(BOOL, shouldMaximizeConcurrentCompilation,
+             _maximizeCompilation.load(std::memory_order_relaxed))
 
 // Kept per device, and passed on to _MTLDevice's setter where the base has it (MTLDevice's from
 // macOS 13.3; RgfxMetalPrivate.h), which took every call before the device kept its own: whatever
@@ -1815,45 +1703,24 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 
 // --- limits (RgfxCaps) -------------------------------------------------------
 
-- (NSUInteger)maxBufferLength
-{
-	return _caps.size(kRgfxSizeMaxBufferLength);
-}
-
-- (NSUInteger)maxThreadgroupMemoryLength
-{
-	return _caps.valid() ? _caps.limit(kRgfxLimitMaxThreadgroupMemoryLength) : 32768;
-}
+RGFX_ANSWERS(NSUInteger, maxBufferLength, _caps.size(kRgfxSizeMaxBufferLength))
+RGFX_ANSWERS(NSUInteger, maxThreadgroupMemoryLength,
+             _caps.valid() ? _caps.limit(kRgfxLimitMaxThreadgroupMemoryLength) : 32768)
 
 // The SPI's threadgroup memory, from the device info, where Metal's base answered its feature
 // profile's 65536 whatever the host takes: for an x86-64 guest the device's
 // maxThreadgroupMemoryLength, as the AMD 5300M and the Intel 630 answer the two alike (65536
 // each, macOS 26.7.1, oracle_caps); for an arm64 guest the M3 Max's 65536 against its 32768 (the
 // host's device_info.rs, lane_limits).
-- (NSUInteger)maxComputeThreadgroupMemory
-{
-	return _caps.valid() ? _caps.limit(kRgfxLimitMaxComputeThreadgroupMemory) : 32768;
-}
-
-- (NSUInteger)maxArgumentBufferSamplerCount
-{
-	return _caps.size(kRgfxSizeMaxArgumentBufferSamplerCount);
-}
-
-- (MTLArgumentBuffersTier)argumentBuffersSupport
-{
-	return static_cast<MTLArgumentBuffersTier>(_caps.size(kRgfxSizeArgumentBuffersSupport));
-}
-
-- (MTLReadWriteTextureTier)readWriteTextureSupport
-{
-	return static_cast<MTLReadWriteTextureTier>(_caps.size(kRgfxSizeReadWriteTextureSupport));
-}
-
-- (NSUInteger)sparseTileSizeInBytes
-{
-	return _caps.size(kRgfxSizeSparseTileSizeInBytes);
-}
+RGFX_ANSWERS(NSUInteger, maxComputeThreadgroupMemory,
+             _caps.valid() ? _caps.limit(kRgfxLimitMaxComputeThreadgroupMemory) : 32768)
+RGFX_ANSWERS(NSUInteger, maxArgumentBufferSamplerCount,
+             _caps.size(kRgfxSizeMaxArgumentBufferSamplerCount))
+RGFX_ANSWERS(MTLArgumentBuffersTier, argumentBuffersSupport,
+             static_cast<MTLArgumentBuffersTier>(_caps.size(kRgfxSizeArgumentBuffersSupport)))
+RGFX_ANSWERS(MTLReadWriteTextureTier, readWriteTextureSupport,
+             static_cast<MTLReadWriteTextureTier>(_caps.size(kRgfxSizeReadWriteTextureSupport)))
+RGFX_ANSWERS(NSUInteger, sparseTileSizeInBytes, _caps.size(kRgfxSizeSparseTileSizeInBytes))
 
 - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)format
 {
@@ -1877,15 +1744,10 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 	return _caps.minimumLinearTextureAlignment(static_cast<uint64_t>(format));
 }
 
-- (NSUInteger)linearTextureAlignmentBytes
-{
-	return _caps.limit(kRgfxLimitLinearTextureAlignmentBytes);
-}
-
-- (NSUInteger)deviceLinearTextureAlignmentBytes
-{
-	return _caps.limit(kRgfxLimitDeviceLinearTextureAlignmentBytes);
-}
+RGFX_ANSWERS(NSUInteger, linearTextureAlignmentBytes,
+             _caps.limit(kRgfxLimitLinearTextureAlignmentBytes))
+RGFX_ANSWERS(NSUInteger, deviceLinearTextureAlignmentBytes,
+             _caps.limit(kRgfxLimitDeviceLinearTextureAlignmentBytes))
 
 // Metal's 16 for both, never the host's answer (kRgfxIOSurfaceTextureAlignmentBytes says why):
 // CoreAnimation makes no texture of a surface whose rows are not at a multiple of it, and other
@@ -1894,15 +1756,9 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 // bytes, so on a GPU that takes a linear image in place only at rows a multiple of 256 (RADV) many
 // of them are the runtime's shadows: measured in a macOS 11.7.11 guest on a Radeon 780M, 1399
 // textures over a cold boot and a 15 s Safari scroll, and 11 answering 512.
-- (NSUInteger)iosurfaceTextureAlignmentBytes
-{
-	return kRgfxIOSurfaceTextureAlignmentBytes;
-}
-
-- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes
-{
-	return kRgfxIOSurfaceTextureAlignmentBytes;
-}
+RGFX_ANSWERS(NSUInteger, iosurfaceTextureAlignmentBytes, kRgfxIOSurfaceTextureAlignmentBytes)
+RGFX_ANSWERS(NSUInteger, iosurfaceReadOnlyTextureAlignmentBytes,
+             kRgfxIOSurfaceTextureAlignmentBytes)
 
 - (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)textureType
                              pixelFormat:(MTLPixelFormat)pixelFormat
@@ -1929,113 +1785,51 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 
 // --- feature flags (RgfxCaps) ------------------------------------------------
 
-- (BOOL)areProgrammableSamplePositionsSupported
-{
-	return _caps.valid() && _caps.flag(kRgfxFlagSupportsProgrammableSamplePositions);
-}
-
-- (BOOL)areRasterOrderGroupsSupported
-{
-	return _caps.valid() && _caps.flag(kRgfxFlagAreRasterOrderGroupsSupported);
-}
-
-- (BOOL)isDepth24Stencil8PixelFormatSupported
-{
-	return _caps.valid() && _caps.flag(kRgfxFlagIsDepth24Stencil8PixelFormatSupported);
-}
-
-- (BOOL)isFramebufferReadSupported
-{
-	return _caps.valid() && _caps.flag(kRgfxFlagIsFramebufferReadSupported);
-}
+RGFX_ANSWERS(BOOL, areProgrammableSamplePositionsSupported,
+             _caps.valid() && _caps.flag(kRgfxFlagSupportsProgrammableSamplePositions))
+RGFX_ANSWERS(BOOL, areRasterOrderGroupsSupported,
+             _caps.valid() && _caps.flag(kRgfxFlagAreRasterOrderGroupsSupported))
+RGFX_ANSWERS(BOOL, isDepth24Stencil8PixelFormatSupported,
+             _caps.valid() && _caps.flag(kRgfxFlagIsDepth24Stencil8PixelFormatSupported))
+RGFX_ANSWERS(BOOL, isFramebufferReadSupported,
+             _caps.valid() && _caps.flag(kRgfxFlagIsFramebufferReadSupported))
 
 // Programmable blending, a fragment function reading its own colour attachments, is answered as
 // framebuffer reads are: Metal's devices give both the same answer, YES on the M3 Max and the
 // Intel UHD 630 and NO on the AMD Radeon Pro 5300M (measured with respondsToSelector: and the
 // method). So it follows the host's isFramebufferReadSupported flag, which the host gives an
 // arm64 guest from its GPU and an x86-64 guest as NO.
-- (BOOL)supportsProgrammableBlending
-{
-	return [self isFramebufferReadSupported];
-}
-
-- (BOOL)supportsTileShaders
-{
-	return _caps.valid() && _caps.flag(kRgfxFlagSupportsTileShaders);
-}
-
-- (BOOL)supportsNonSquareTileShaders
-{
-	return _caps.valid() && _caps.flag(kRgfxFlagSupportsNonSquareTileShaders);
-}
-
-- (BOOL)supportsImageBlocks
-{
-	return _caps.valid() && _caps.flag(kRgfxFlagSupportsImageBlocks);
-}
-
-- (BOOL)supports32BitFloatFiltering
-{
-	return _caps.identityFlag(kRgfxIdentitySupports32BitFloatFiltering);
-}
-
-- (BOOL)supports32BitMSAA
-{
-	return _caps.identityFlag(kRgfxIdentitySupports32BitMSAA);
-}
-
-- (BOOL)supportsQueryTextureLOD
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsQueryTextureLOD);
-}
-
-- (BOOL)supportsBCTextureCompression
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsBCTextureCompression);
-}
-
-- (BOOL)supportsPullModelInterpolation
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsPullModelInterpolation);
-}
-
-- (BOOL)areBarycentricCoordsSupported
-{
-	return _caps.identityFlag(kRgfxIdentityAreBarycentricCoordsSupported);
-}
-
-- (BOOL)supportsShaderBarycentricCoordinates
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsShaderBarycentricCoordinates);
-}
-
-- (BOOL)supportsDynamicLibraries
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsDynamicLibraries);
-}
-
-- (BOOL)supportsRenderDynamicLibraries
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsRenderDynamicLibraries);
-}
-
-- (BOOL)supportsRaytracing
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsRaytracing);
-}
+RGFX_ANSWERS(BOOL, supportsProgrammableBlending, [self isFramebufferReadSupported])
+RGFX_ANSWERS(BOOL, supportsTileShaders, _caps.valid() && _caps.flag(kRgfxFlagSupportsTileShaders))
+RGFX_ANSWERS(BOOL, supportsNonSquareTileShaders,
+             _caps.valid() && _caps.flag(kRgfxFlagSupportsNonSquareTileShaders))
+RGFX_ANSWERS(BOOL, supportsImageBlocks, _caps.valid() && _caps.flag(kRgfxFlagSupportsImageBlocks))
+RGFX_ANSWERS(BOOL, supports32BitFloatFiltering,
+             _caps.identityFlag(kRgfxIdentitySupports32BitFloatFiltering))
+RGFX_ANSWERS(BOOL, supports32BitMSAA, _caps.identityFlag(kRgfxIdentitySupports32BitMSAA))
+RGFX_ANSWERS(BOOL, supportsQueryTextureLOD,
+             _caps.identityFlag(kRgfxIdentitySupportsQueryTextureLOD))
+RGFX_ANSWERS(BOOL, supportsBCTextureCompression,
+             _caps.identityFlag(kRgfxIdentitySupportsBCTextureCompression))
+RGFX_ANSWERS(BOOL, supportsPullModelInterpolation,
+             _caps.identityFlag(kRgfxIdentitySupportsPullModelInterpolation))
+RGFX_ANSWERS(BOOL, areBarycentricCoordsSupported,
+             _caps.identityFlag(kRgfxIdentityAreBarycentricCoordsSupported))
+RGFX_ANSWERS(BOOL, supportsShaderBarycentricCoordinates,
+             _caps.identityFlag(kRgfxIdentitySupportsShaderBarycentricCoordinates))
+RGFX_ANSWERS(BOOL, supportsDynamicLibraries,
+             _caps.identityFlag(kRgfxIdentitySupportsDynamicLibraries))
+RGFX_ANSWERS(BOOL, supportsRenderDynamicLibraries,
+             _caps.identityFlag(kRgfxIdentitySupportsRenderDynamicLibraries))
+RGFX_ANSWERS(BOOL, supportsRaytracing, _caps.identityFlag(kRgfxIdentitySupportsRaytracing))
 
 // The host's answer: it makes a compute pipeline's handles and tables.
-- (BOOL)supportsFunctionPointers
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsFunctionPointers);
-}
+RGFX_ANSWERS(BOOL, supportsFunctionPointers,
+             _caps.identityFlag(kRgfxIdentitySupportsFunctionPointers))
 
 // NO: the bundle carries no render stage's handles or tables (a render pipeline's are
 // RGFX_UNSUPPORTED), as the AMD Radeon Pro 5300M answers (measured: macOS 26.7.1, oracle_fnptr).
-- (BOOL)supportsFunctionPointersFromRender
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, supportsFunctionPointersFromRender, NO)
 
 // The device's private compile of a visible function (`v40@0:8@16@24^@32`,
 // `v48@0:8@16@24@32^@40`, `v40@0:8@16@24@?32`), as the AMD 5300M and the Intel 630 answer it
@@ -2099,20 +1893,12 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 	return nil;
 }
 
-- (BOOL)supportsRaytracingFromRender
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsRaytracingFromRender);
-}
-
-- (BOOL)supportsPrimitiveMotionBlur
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsPrimitiveMotionBlur);
-}
-
-- (BOOL)supportsPlacementSparse
-{
-	return _caps.identityFlag(kRgfxIdentitySupportsPlacementSparse);
-}
+RGFX_ANSWERS(BOOL, supportsRaytracingFromRender,
+             _caps.identityFlag(kRgfxIdentitySupportsRaytracingFromRender))
+RGFX_ANSWERS(BOOL, supportsPrimitiveMotionBlur,
+             _caps.identityFlag(kRgfxIdentitySupportsPrimitiveMotionBlur))
+RGFX_ANSWERS(BOOL, supportsPlacementSparse,
+             _caps.identityFlag(kRgfxIdentitySupportsPlacementSparse))
 
 - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
 {
@@ -2124,10 +1910,7 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 #if defined(__arm64__)
 // In an arm64 guest, Metal's rules are an Apple GPU's (RgfxAppleRulesDevice): textures, over a
 // surface too, views, Shared heaps and linear alignments (rgfxAppleGPU; dgpu-oracle.md, Q34).
-- (BOOL)rgfxAppleRules
-{
-	return YES;
-}
+RGFX_ANSWERS(BOOL, rgfxAppleRules, YES)
 #endif
 
 - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet
@@ -2162,25 +1945,14 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 
 // --- MTLDeviceSPI (overridden; forward-declared in RgfxMetalPrivate.h) --------
 
-- (NSUInteger)maxVertexSamplers
-{
-	return _caps.valid() ? _caps.limit(kRgfxLimitMaxVertexSamplers) : 16;
-}
-
-- (NSUInteger)maxFragmentTextures
-{
-	return _caps.valid() ? _caps.limit(kRgfxLimitMaxFragmentTextures) : 128;
-}
-
-- (NSUInteger)maxComputeTextures
-{
-	return _caps.valid() ? _caps.limit(kRgfxLimitMaxComputeTextures) : 128;
-}
-
-- (NSUInteger)maxVertexAmplificationCount
-{
-	return _caps.valid() ? _caps.maxVertexAmplificationCount() : 1;
-}
+RGFX_ANSWERS(NSUInteger, maxVertexSamplers,
+             _caps.valid() ? _caps.limit(kRgfxLimitMaxVertexSamplers) : 16)
+RGFX_ANSWERS(NSUInteger, maxFragmentTextures,
+             _caps.valid() ? _caps.limit(kRgfxLimitMaxFragmentTextures) : 128)
+RGFX_ANSWERS(NSUInteger, maxComputeTextures,
+             _caps.valid() ? _caps.limit(kRgfxLimitMaxComputeTextures) : 128)
+RGFX_ANSWERS(NSUInteger, maxVertexAmplificationCount,
+             _caps.valid() ? _caps.maxVertexAmplificationCount() : 1)
 
 - (BOOL)supportsPrimitiveType:(NSUInteger)primitiveType
 {
@@ -2194,269 +1966,90 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 // answers those the lane carries out, from the host's answers (RgfxCaps::spiFeature says which
 // and why), and leaves the others to the base's NO (tests/protocol_members.txt says why for each).
 
-- (BOOL)supportsArgumentBuffers
-{
-	return _caps.spiFeature(kRgfxSpiArgumentBuffers);
-}
-
-- (BOOL)supportsBaseVertexInstanceDrawing
-{
-	return _caps.spiFeature(kRgfxSpiBaseVertexInstanceDrawing);
-}
-
-- (BOOL)supportsBinaryArchives
-{
-	return _caps.spiFeature(kRgfxSpiBinaryArchives);
-}
-
-- (BOOL)supportsBlackOrWhiteSamplerBorderColors
-{
-	return _caps.spiFeature(kRgfxSpiBlackOrWhiteSamplerBorderColors);
-}
-
-- (BOOL)supportsCombinedMSAAStoreAndResolveAction
-{
-	return _caps.spiFeature(kRgfxSpiCombinedMSAAStoreAndResolveAction);
-}
-
-- (BOOL)supportsComputeMemoryBarrier
-{
-	return _caps.spiFeature(kRgfxSpiComputeMemoryBarrier);
-}
-
-- (BOOL)supportsConcurrentComputeDispatch
-{
-	return _caps.spiFeature(kRgfxSpiConcurrentComputeDispatch);
-}
-
-- (BOOL)supportsCountingOcclusionQuery
-{
-	return _caps.spiFeature(kRgfxSpiCountingOcclusionQuery);
-}
-
-- (BOOL)supportsDepthClipMode
-{
-	return _caps.spiFeature(kRgfxSpiDepthClipMode);
-}
+RGFX_ANSWERS(BOOL, supportsArgumentBuffers, _caps.spiFeature(kRgfxSpiArgumentBuffers))
+RGFX_ANSWERS(BOOL, supportsBaseVertexInstanceDrawing,
+             _caps.spiFeature(kRgfxSpiBaseVertexInstanceDrawing))
+RGFX_ANSWERS(BOOL, supportsBinaryArchives, _caps.spiFeature(kRgfxSpiBinaryArchives))
+RGFX_ANSWERS(BOOL, supportsBlackOrWhiteSamplerBorderColors,
+             _caps.spiFeature(kRgfxSpiBlackOrWhiteSamplerBorderColors))
+RGFX_ANSWERS(BOOL, supportsCombinedMSAAStoreAndResolveAction,
+             _caps.spiFeature(kRgfxSpiCombinedMSAAStoreAndResolveAction))
+RGFX_ANSWERS(BOOL, supportsComputeMemoryBarrier, _caps.spiFeature(kRgfxSpiComputeMemoryBarrier))
+RGFX_ANSWERS(BOOL, supportsConcurrentComputeDispatch,
+             _caps.spiFeature(kRgfxSpiConcurrentComputeDispatch))
+RGFX_ANSWERS(BOOL, supportsCountingOcclusionQuery, _caps.spiFeature(kRgfxSpiCountingOcclusionQuery))
+RGFX_ANSWERS(BOOL, supportsDepthClipMode, _caps.spiFeature(kRgfxSpiDepthClipMode))
 
 // Render and compute indirect command buffers, which the host makes, as Metal's devices answer YES
 // (measured: M3 Max, AMD 5300M, Intel 630).
-- (BOOL)supportsGFXIndirectCommandBuffers
-{
-	return YES;
-}
-
-- (BOOL)supportsCMPIndirectCommandBuffers
-{
-	return YES;
-}
+RGFX_ANSWERS(BOOL, supportsGFXIndirectCommandBuffers, YES)
+RGFX_ANSWERS(BOOL, supportsCMPIndirectCommandBuffers, YES)
 
 // Whether the host makes mesh render pipelines and draws them (RgfxMeshPipelineDevice): its
 // MESH_PIPELINES feature taken.
-- (BOOL)rgfxMakesMeshPipelines
-{
-	return (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0;
-}
-
-- (BOOL)rgfxMakesOpenCLModePipelines
-{
-	return (_caps.features() & RGFX_FEATURE_OPENCL_MODE) != 0;
-}
+RGFX_ANSWERS(BOOL, rgfxMakesMeshPipelines, (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0)
+RGFX_ANSWERS(BOOL, rgfxMakesOpenCLModePipelines, (_caps.features() & RGFX_FEATURE_OPENCL_MODE) != 0)
 
 // Mesh shaders where the host makes mesh pipelines, as the M3 Max, the AMD 5300M and the Intel 630
 // answer YES (measured, tools/base_answers_probe.m, 11-05). Their SPI's supportsMeshShadersInICB
 // the x86 Macs answer NO and the M3 Max YES; the device leaves it to the base's NO, as no mesh
 // pipeline of it supports indirect command buffers, and requiresMeshShaderEmulation, which the
 // x86 Macs answer YES and the M3 Max NO, to the base's NO: the host's GPU draws mesh shaders.
-- (BOOL)supportsMeshShaders
-{
-	return [self rgfxMakesMeshPipelines];
-}
-
-- (BOOL)supportsIndirectDrawAndDispatch
-{
-	return _caps.spiFeature(kRgfxSpiIndirectDrawAndDispatch);
-}
-
-- (BOOL)supportsIndirectStageInRegion
-{
-	return _caps.spiFeature(kRgfxSpiIndirectStageInRegion);
-}
-
-- (BOOL)supportsIndirectTessellation
-{
-	return _caps.spiFeature(kRgfxSpiIndirectTessellation);
-}
-
-- (BOOL)supportsLayeredRendering
-{
-	return _caps.spiFeature(kRgfxSpiLayeredRendering);
-}
-
-- (BOOL)supportsLinearTextureFromSharedBuffer
-{
-	return _caps.spiFeature(kRgfxSpiLinearTextureFromSharedBuffer);
-}
-
-- (BOOL)supportsMSAADepthResolve
-{
-	return _caps.spiFeature(kRgfxSpiMSAADepthResolve);
-}
-
-- (BOOL)supportsMSAADepthResolveFilter
-{
-	return _caps.spiFeature(kRgfxSpiMSAADepthResolveFilter);
-}
-
-- (BOOL)supportsMSAAStencilResolve
-{
-	return _caps.spiFeature(kRgfxSpiMSAAStencilResolve);
-}
-
-- (BOOL)supportsMSAAStencilResolveFilter
-{
-	return _caps.spiFeature(kRgfxSpiMSAAStencilResolveFilter);
-}
-
-- (BOOL)supportsMirrorClampToEdgeSamplerMode
-{
-	return _caps.spiFeature(kRgfxSpiMirrorClampToEdgeSamplerMode);
-}
-
-- (BOOL)supportsNonUniformThreadgroupSize
-{
-	return _caps.spiFeature(kRgfxSpiNonUniformThreadgroupSize);
-}
-
-- (BOOL)supportsRenderPassWithoutRenderTarget
-{
-	return _caps.spiFeature(kRgfxSpiRenderPassWithoutRenderTarget);
-}
-
-- (BOOL)supportsResourceHeaps
-{
-	return _caps.spiFeature(kRgfxSpiResourceHeaps);
-}
+RGFX_ANSWERS(BOOL, supportsMeshShaders, [self rgfxMakesMeshPipelines])
+RGFX_ANSWERS(BOOL, supportsIndirectDrawAndDispatch,
+             _caps.spiFeature(kRgfxSpiIndirectDrawAndDispatch))
+RGFX_ANSWERS(BOOL, supportsIndirectStageInRegion, _caps.spiFeature(kRgfxSpiIndirectStageInRegion))
+RGFX_ANSWERS(BOOL, supportsIndirectTessellation, _caps.spiFeature(kRgfxSpiIndirectTessellation))
+RGFX_ANSWERS(BOOL, supportsLayeredRendering, _caps.spiFeature(kRgfxSpiLayeredRendering))
+RGFX_ANSWERS(BOOL, supportsLinearTextureFromSharedBuffer,
+             _caps.spiFeature(kRgfxSpiLinearTextureFromSharedBuffer))
+RGFX_ANSWERS(BOOL, supportsMSAADepthResolve, _caps.spiFeature(kRgfxSpiMSAADepthResolve))
+RGFX_ANSWERS(BOOL, supportsMSAADepthResolveFilter, _caps.spiFeature(kRgfxSpiMSAADepthResolveFilter))
+RGFX_ANSWERS(BOOL, supportsMSAAStencilResolve, _caps.spiFeature(kRgfxSpiMSAAStencilResolve))
+RGFX_ANSWERS(BOOL, supportsMSAAStencilResolveFilter,
+             _caps.spiFeature(kRgfxSpiMSAAStencilResolveFilter))
+RGFX_ANSWERS(BOOL, supportsMirrorClampToEdgeSamplerMode,
+             _caps.spiFeature(kRgfxSpiMirrorClampToEdgeSamplerMode))
+RGFX_ANSWERS(BOOL, supportsNonUniformThreadgroupSize,
+             _caps.spiFeature(kRgfxSpiNonUniformThreadgroupSize))
+RGFX_ANSWERS(BOOL, supportsRenderPassWithoutRenderTarget,
+             _caps.spiFeature(kRgfxSpiRenderPassWithoutRenderTarget))
+RGFX_ANSWERS(BOOL, supportsResourceHeaps, _caps.spiFeature(kRgfxSpiResourceHeaps))
 
 // NO, as the AMD 5300M and the Intel 630 answer (measured: macOS 26.7.1, tools/base_answers_probe.m
 // and oracle_caps), where the IOGPU base answered YES here (measured: the x86-64 guest's device,
 // tools/base_answers_probe.m) and the M3 Max answers YES: the device's heaps neither detach nor
 // replace their backing (RgfxHeap's detachBacking and replaceBackingWithRanges:readOnly: raise an
 // unrecognized selector, as Metal's base heap), so a caller told YES that sends them would end.
-- (BOOL)supportsResourceDetachBacking
-{
-	return NO;
-}
-
-- (BOOL)supportsSamplerCompareFunction
-{
-	return _caps.spiFeature(kRgfxSpiSamplerCompareFunction);
-}
-
-- (BOOL)supportsTessellation
-{
-	return _caps.spiFeature(kRgfxSpiTessellation);
-}
-
-- (BOOL)supportsTextureSwizzle
-{
-	return _caps.spiFeature(kRgfxSpiTextureSwizzle);
-}
-
-- (BOOL)supportsViewportAndScissorArray
-{
-	return _caps.spiFeature(kRgfxSpiViewportAndScissorArray);
-}
-
-- (BOOL)supportsArrayOfSamplers
-{
-	return _caps.spiFeature(kRgfxSpiArrayOfSamplers);
-}
-
-- (BOOL)supportsArrayOfTextures
-{
-	return _caps.spiFeature(kRgfxSpiArrayOfTextures);
-}
-
-- (BOOL)supportsFragmentBufferWrites
-{
-	return _caps.spiFeature(kRgfxSpiFragmentBufferWrites);
-}
-
-- (BOOL)supportsInt64
-{
-	return _caps.spiFeature(kRgfxSpiInt64);
-}
-
-- (BOOL)supportsInvariantVertexPosition
-{
-	return _caps.spiFeature(kRgfxSpiInvariantVertexPosition);
-}
-
-- (BOOL)supportsQuadGroup
-{
-	return _caps.spiFeature(kRgfxSpiQuadGroup);
-}
-
-- (BOOL)supportsQuadShufflesAndBroadcast
-{
-	return _caps.spiFeature(kRgfxSpiQuadShufflesAndBroadcast);
-}
-
-- (BOOL)supportsRenderTextureWrites
-{
-	return _caps.spiFeature(kRgfxSpiRenderTextureWrites);
-}
-
-- (BOOL)supportsSIMDGroup
-{
-	return _caps.spiFeature(kRgfxSpiSIMDGroup);
-}
-
-- (BOOL)supportsSIMDShufflesAndBroadcast
-{
-	return _caps.spiFeature(kRgfxSpiSIMDShufflesAndBroadcast);
-}
-
-- (BOOL)supportsShaderMinLODClamp
-{
-	return _caps.spiFeature(kRgfxSpiShaderMinLODClamp);
-}
-
-- (BOOL)supportsStencilFeedback
-{
-	return _caps.spiFeature(kRgfxSpiStencilFeedback);
-}
-
-- (BOOL)supportsTextureCubeArray
-{
-	return _caps.spiFeature(kRgfxSpiTextureCubeArray);
-}
-
-- (BOOL)supportsDynamicAttributeStride
-{
-	return _caps.spiFeature(kRgfxSpiDynamicAttributeStride);
-}
-
-- (BOOL)supportsRasterOrderGroups
-{
-	return _caps.spiFeature(kRgfxSpiRasterOrderGroups);
-}
-
-- (BOOL)supportsSIMDReduction
-{
-	return _caps.spiFeature(kRgfxSpiSIMDReduction);
-}
-
-- (BOOL)supportsTexture2DMultisampleArray
-{
-	return _caps.spiFeature(kRgfxSpiTexture2DMultisampleArray);
-}
-
-- (BOOL)supportsReadWriteTextureArguments
-{
-	return _caps.spiFeature(kRgfxSpiReadWriteTextureArguments);
-}
+RGFX_ANSWERS(BOOL, supportsResourceDetachBacking, NO)
+RGFX_ANSWERS(BOOL, supportsSamplerCompareFunction, _caps.spiFeature(kRgfxSpiSamplerCompareFunction))
+RGFX_ANSWERS(BOOL, supportsTessellation, _caps.spiFeature(kRgfxSpiTessellation))
+RGFX_ANSWERS(BOOL, supportsTextureSwizzle, _caps.spiFeature(kRgfxSpiTextureSwizzle))
+RGFX_ANSWERS(BOOL, supportsViewportAndScissorArray,
+             _caps.spiFeature(kRgfxSpiViewportAndScissorArray))
+RGFX_ANSWERS(BOOL, supportsArrayOfSamplers, _caps.spiFeature(kRgfxSpiArrayOfSamplers))
+RGFX_ANSWERS(BOOL, supportsArrayOfTextures, _caps.spiFeature(kRgfxSpiArrayOfTextures))
+RGFX_ANSWERS(BOOL, supportsFragmentBufferWrites, _caps.spiFeature(kRgfxSpiFragmentBufferWrites))
+RGFX_ANSWERS(BOOL, supportsInt64, _caps.spiFeature(kRgfxSpiInt64))
+RGFX_ANSWERS(BOOL, supportsInvariantVertexPosition,
+             _caps.spiFeature(kRgfxSpiInvariantVertexPosition))
+RGFX_ANSWERS(BOOL, supportsQuadGroup, _caps.spiFeature(kRgfxSpiQuadGroup))
+RGFX_ANSWERS(BOOL, supportsQuadShufflesAndBroadcast,
+             _caps.spiFeature(kRgfxSpiQuadShufflesAndBroadcast))
+RGFX_ANSWERS(BOOL, supportsRenderTextureWrites, _caps.spiFeature(kRgfxSpiRenderTextureWrites))
+RGFX_ANSWERS(BOOL, supportsSIMDGroup, _caps.spiFeature(kRgfxSpiSIMDGroup))
+RGFX_ANSWERS(BOOL, supportsSIMDShufflesAndBroadcast,
+             _caps.spiFeature(kRgfxSpiSIMDShufflesAndBroadcast))
+RGFX_ANSWERS(BOOL, supportsShaderMinLODClamp, _caps.spiFeature(kRgfxSpiShaderMinLODClamp))
+RGFX_ANSWERS(BOOL, supportsStencilFeedback, _caps.spiFeature(kRgfxSpiStencilFeedback))
+RGFX_ANSWERS(BOOL, supportsTextureCubeArray, _caps.spiFeature(kRgfxSpiTextureCubeArray))
+RGFX_ANSWERS(BOOL, supportsDynamicAttributeStride, _caps.spiFeature(kRgfxSpiDynamicAttributeStride))
+RGFX_ANSWERS(BOOL, supportsRasterOrderGroups, _caps.spiFeature(kRgfxSpiRasterOrderGroups))
+RGFX_ANSWERS(BOOL, supportsSIMDReduction, _caps.spiFeature(kRgfxSpiSIMDReduction))
+RGFX_ANSWERS(BOOL, supportsTexture2DMultisampleArray,
+             _caps.spiFeature(kRgfxSpiTexture2DMultisampleArray))
+RGFX_ANSWERS(BOOL, supportsReadWriteTextureArguments,
+             _caps.spiFeature(kRgfxSpiReadWriteTextureArguments))
 
 // --- what Apple's frameworks send the device beyond MTLDevice (RgfxInterop.h) --------
 // SkyLight, Core Image and MPS send these; each answers what Metal's device answers, measured
@@ -2480,20 +2073,9 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 	return profile;
 }
 
-- (NSUInteger)halfFPConfig
-{
-	return _caps.size(kRgfxSizeHalfFpConfig);
-}
-
-- (NSUInteger)singleFPConfig
-{
-	return _caps.size(kRgfxSizeSingleFpConfig);
-}
-
-- (NSUInteger)doubleFPConfig
-{
-	return _caps.size(kRgfxSizeDoubleFpConfig);
-}
+RGFX_ANSWERS(NSUInteger, halfFPConfig, _caps.size(kRgfxSizeHalfFpConfig))
+RGFX_ANSWERS(NSUInteger, singleFPConfig, _caps.size(kRgfxSizeSingleFpConfig))
+RGFX_ANSWERS(NSUInteger, doubleFPConfig, _caps.size(kRgfxSizeDoubleFpConfig))
 
 // `unsigned int`, as Metal's (`I16@0:8`): the host's count, 0 where it has none, on an Apple GPU,
 // an arm64 guest's device. Elsewhere, an x86-64 guest's, the device does not respond to it
@@ -2522,10 +2104,7 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 }
 
 // NO until set, then what was set.
-- (BOOL)metalAssertionsEnabled
-{
-	return _metalAssertions.load(std::memory_order_relaxed);
-}
+RGFX_ANSWERS(BOOL, metalAssertionsEnabled, _metalAssertions.load(std::memory_order_relaxed))
 
 - (void)setMetalAssertionsEnabled:(BOOL)enabled
 {

@@ -4,6 +4,7 @@
 
 #import "RgfxPipelineState.h"
 #include "RgfxLogOnce.hpp"
+#import "RgfxInterop.h"
 #import "RgfxUnsupported.h"
 
 #import <objc/message.h>
@@ -73,15 +74,8 @@
 		                   "none: the host's pipeline rounds as its default)");
 }
 
-- (uint64_t)rgfxSeqno
-{
-	return _seqno;
-}
-
-- (BOOL)rgfxDeferred
-{
-	return _deferred;
-}
+RGFX_ANSWERS(uint64_t, rgfxSeqno, _seqno)
+RGFX_ANSWERS(BOOL, rgfxDeferred, _deferred)
 
 - (void)rgfxRegisterWithReplyReader:(RgfxReplyReader *)reader
 {
@@ -129,10 +123,7 @@
 	_haveReflection = YES;
 }
 
-- (BOOL)rgfxRefused
-{
-	return _haveReflection && _reflection.status == RGFX_PIPELINE_REFUSED;
-}
+RGFX_ANSWERS(BOOL, rgfxRefused, _haveReflection && _reflection.status == RGFX_PIPELINE_REFUSED)
 
 // --- what the host's reflection answers ---------------------------------------------
 
@@ -168,31 +159,20 @@
 }
 
 // The device validates no shader, so no pipeline of it runs with validation.
-- (MTLShaderValidation)shaderValidation
-{
-	return MTLShaderValidationDisabled;
-}
+RGFX_ANSWERS(MTLShaderValidation, shaderValidation, MTLShaderValidationDisabled)
 
 // Metal's answer for every pipeline a device (not a Metal 4 compiler) makes.
-- (id)reflection
-{
-	return nil;
-}
+RGFX_ANSWERS(id, reflection, nil)
 
 // --- Metal's private members, as its pipelines answer them (measured: macOS 27, M3 Max) ---
 
 // 0 for every pipeline, one that supports indirect command buffers too.
-- (uint64_t)gpuAddress
-{
-	return 0;
-}
+RGFX_ANSWERS(uint64_t, gpuAddress, 0)
 
 // Unique and stable for the object while it lives: Metal's is an address inside its pipeline
 // object, ours the object's address.
-- (uint64_t)uniqueIdentifier
-{
-	return static_cast<uint64_t>(reinterpret_cast<uintptr_t>((__bridge void *)self));
-}
+RGFX_ANSWERS(uint64_t, uniqueIdentifier,
+             static_cast<uint64_t>(reinterpret_cast<uintptr_t>((__bridge void *)self)))
 
 // --- the members both pipelines' SPI has --------------------------------------------
 // As Metal's base pipelines, _MTLRenderPipelineState and _MTLComputePipelineState, answer them
@@ -200,33 +180,17 @@
 
 // Metal's base pipeline answers gpuResourceID with gpuHandle, and gpuHandle with resourceIndex: so
 // these answer gpuResourceID's value, the one the host numbered the pipeline by.
-- (uint64_t)resourceIndex
-{
-	return [self gpuResourceID]._impl;
-}
-
-- (uint64_t)gpuHandle
-{
-	return [self resourceIndex];
-}
+RGFX_ANSWERS(uint64_t, resourceIndex, [self gpuResourceID]._impl)
+RGFX_ANSWERS(uint64_t, gpuHandle, [self resourceIndex])
 
 // No binaries: the base answers so for every pipeline.
-- (NSDictionary *)pipelineBinaries
-{
-	return @{};
-}
+RGFX_ANSWERS(NSDictionary *, pipelineBinaries, @{})
 
 // MTLShaderValidationDisabled, as shaderValidation answers.
-- (NSInteger)shaderValidationState
-{
-	return MTLShaderValidationDisabled;
-}
+RGFX_ANSWERS(NSInteger, shaderValidationState, MTLShaderValidationDisabled)
 
 // The descriptor's rounding of floats on texture writes, as the base keeps it.
-- (NSInteger)textureWriteRoundingMode
-{
-	return _textureWriteRoundingMode;
-}
+RGFX_ANSWERS(NSInteger, textureWriteRoundingMode, _textureWriteRoundingMode)
 
 // --- not on the wire ------------------------------------------------------------------
 // The host answers no pipeline's memory or imageblock queries yet (RgfxPipelineReflection

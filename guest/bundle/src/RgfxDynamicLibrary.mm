@@ -4,6 +4,7 @@
 
 #import "RgfxDynamicLibrary.h"
 
+#import "RgfxInterop.h"
 #import "RgfxLibrary.h"
 #include "RgfxFiles.hpp"
 #include "RgfxRingWriter.hpp"
@@ -104,22 +105,12 @@ NSError *writeError(int posix, NSString *path, bool madeFile)
 	return made;
 }
 
-- (RgfxLibrary *)rgfxLibrary
-{
-	return _library;
-}
-
-- (dispatch_data_t)airData
-{
-	return [_library rgfxSource];
-}
+RGFX_ANSWERS(RgfxLibrary *, rgfxLibrary, _library)
+RGFX_ANSWERS(dispatch_data_t, airData, [_library rgfxSource])
 
 // --- MTLDynamicLibrary -----------------------------------------------------------------
 
-- (NSString *)installName
-{
-	return _library.installName;
-}
+RGFX_ANSWERS(NSString *, installName, _library.installName)
 
 // The library's .metallib, written through a file beside `url` and a rename (RgfxWriteFileWhole,
 // with the bundle's own file calls, which a sandboxed app's profile takes: RgfxFiles.hpp). A URL
@@ -178,9 +169,6 @@ NSError *writeError(int posix, NSString *path, bool madeFile)
 
 // NO, as both x86 Macs' dynamic libraries answer (measured: macOS 26.7.1, oracle_spi_members ask
 // answers): the device validates no shader.
-- (BOOL)shaderValidationEnabled
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, shaderValidationEnabled, NO)
 
 @end

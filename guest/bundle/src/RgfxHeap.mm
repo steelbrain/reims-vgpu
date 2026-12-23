@@ -79,10 +79,7 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 }
 
 // Its trace id (RgfxInterop.h), taken as it was made.
-- (uint64_t)globalTraceObjectID
-{
-	return _traceId;
-}
+RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
 
 // The host drops the heap as the app lets it go, after any command buffer that names it (each
 // keeps it while it runs), and only then is a Shared heap's block given back. The resources placed in the heap keep it alive
@@ -274,36 +271,20 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 
 // --- MTLHeap shape (from the stored descriptor) ------------------------------
 
-- (NSUInteger)size
-{
-	return static_cast<NSUInteger>(_size);
-}
-
-- (MTLHeapType)type
-{
-	return _type;
-}
+RGFX_ANSWERS(NSUInteger, size, static_cast<NSUInteger>(_size))
+RGFX_ANSWERS(MTLHeapType, type, _type)
 
 // The heap's options, its hazard tracking resolved as Metal's are: a Default mode is Untracked, as
 // Metal documents and answers (measured on the M3 Max under macOS 27: 0x120 for a Private heap of
 // either type, 0x100 for a Shared one, 0x200 for a Shared one made Tracked). Its unfiltered options
 // are the same.
-- (MTLResourceOptions)resourceOptions
-{
-	return RgfxResolveHazardTracking(_options, MTLResourceHazardTrackingModeUntracked);
-}
-
-- (MTLResourceOptions)unfilteredResourceOptions
-{
-	return self.resourceOptions;
-}
+RGFX_ANSWERS(MTLResourceOptions, resourceOptions,
+             RgfxResolveHazardTracking(_options, MTLResourceHazardTrackingModeUntracked))
+RGFX_ANSWERS(MTLResourceOptions, unfilteredResourceOptions, self.resourceOptions)
 
 // The heap's base: a resource placed at offset 0 lies there, as in Metal's (measured on the M3 Max
 // under macOS 27, a Placement and an Automatic heap alike).
-- (uint64_t)gpuAddress
-{
-	return _gpuAddress;
-}
+RGFX_ANSWERS(uint64_t, gpuAddress, _gpuAddress)
 
 - (MTLStorageMode)storageMode
 {
@@ -336,15 +317,8 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 	return static_cast<NSUInteger>(_ranges->used());
 }
 
-- (void *)rgfxContents
-{
-	return _contents;
-}
-
-- (NSUInteger)currentAllocatedSize
-{
-	return static_cast<NSUInteger>(_size);
-}
+RGFX_ANSWERS(void *, rgfxContents, _contents)
+RGFX_ANSWERS(NSUInteger, currentAllocatedSize, static_cast<NSUInteger>(_size))
 
 - (NSUInteger)maxAvailableSizeWithAlignment:(NSUInteger)alignment
 {
@@ -614,19 +588,13 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 // --- MTLAllocation -------------------------------------------------------------------
 
 // The bytes the heap takes: its size, all of it reserved at its create.
-- (NSUInteger)allocatedSize
-{
-	return static_cast<NSUInteger>(_size);
-}
+RGFX_ANSWERS(NSUInteger, allocatedSize, static_cast<NSUInteger>(_size))
 
 // --- MTLHeapSPI ----------------------------------------------------------------------
 
 // The heap's memory pool: 0, as Metal's base heap answers, which neither x86 Mac's heap overrides
 // (measured on the AMD 5300M and the Intel 630, %spi-answers).
-- (uint64_t)memoryPoolId
-{
-	return 0;
-}
+RGFX_ANSWERS(uint64_t, memoryPoolId, 0)
 
 // Metal's base heap raises an unrecognized selector here, sending itself
 // doesNotRecognizeSelector:, and neither x86 Mac's heap overrides it.

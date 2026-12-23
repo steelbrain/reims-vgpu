@@ -4,6 +4,7 @@
  */
 
 #import "RgfxComputePipelineState.h"
+#import "RgfxInterop.h"
 #import "RgfxTexture.h" // rgfxAppleGPU
 #include "RgfxLogOnce.hpp"
 
@@ -269,25 +270,10 @@ NSError *threadsError(RgfxThreadsRules rules, NSString *text)
 	NSUInteger _maxTotalThreads;
 }
 
-- (NSString *)assertion
-{
-	return _assertion;
-}
-
-- (const char *)assertionFunction
-{
-	return _assertionFunction;
-}
-
-- (NSError *)error
-{
-	return _error;
-}
-
-- (NSUInteger)maxTotalThreads
-{
-	return _maxTotalThreads;
-}
+RGFX_ANSWERS(NSString *, assertion, _assertion)
+RGFX_ANSWERS(const char *, assertionFunction, _assertionFunction)
+RGFX_ANSWERS(NSError *, error, _error)
+RGFX_ANSWERS(NSUInteger, maxTotalThreads, _maxTotalThreads)
 
 @end
 
@@ -618,10 +604,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	return state;
 }
 
-- (std::shared_ptr<const RgfxAirFunction>)rgfxAirFunction
-{
-	return _air;
-}
+RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxAirFunction, _air)
 
 - (void)rgfxTakeDescriptor:(MTLComputePipelineDescriptor *)descriptor flags:(uint32_t)flags
 {
@@ -669,15 +652,9 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 
 // --- what the create asked ----------------------------------------------------------
 
-- (MTLSize)requiredThreadsPerThreadgroup
-{
-	return _requiredThreadsPerThreadgroup;
-}
-
-- (MTLForwardProgressUsage)forwardProgressUsage
-{
-	return static_cast<MTLForwardProgressUsage>(_forwardProgressUsage);
-}
+RGFX_ANSWERS(MTLSize, requiredThreadsPerThreadgroup, _requiredThreadsPerThreadgroup)
+RGFX_ANSWERS(MTLForwardProgressUsage, forwardProgressUsage,
+             static_cast<MTLForwardProgressUsage>(_forwardProgressUsage))
 
 // --- MTLComputePipelineStateSPI ------------------------------------------------------------
 // The members of Metal's compute-pipeline SPI that the AMD 5300M's and the Intel 630's pipelines
@@ -686,27 +663,13 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 // 27.0.1).
 
 // The low 32 bits of uniqueIdentifier.
-- (uint32_t)getComputeKernelTelemetryID
-{
-	return static_cast<uint32_t>([self uniqueIdentifier]);
-}
+RGFX_ANSWERS(uint32_t, getComputeKernelTelemetryID, static_cast<uint32_t>([self uniqueIdentifier]))
 
 // No debug instrumentation or global constants: the device instruments no shader, and
 // the base answers these for every pipeline.
-- (id)debugInstrumentationData
-{
-	return nil;
-}
-
-- (uint64_t)globalConstantsBase
-{
-	return 0;
-}
-
-- (uint64_t)globalConstantsSize
-{
-	return 0;
-}
+RGFX_ANSWERS(id, debugInstrumentationData, nil)
+RGFX_ANSWERS(uint64_t, globalConstantsBase, 0)
+RGFX_ANSWERS(uint64_t, globalConstantsSize, 0)
 
 // The base raises an unrecognized selector for this (it sends itself doesNotRecognizeSelector:),
 // and so does this.

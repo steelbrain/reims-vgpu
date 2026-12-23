@@ -5,6 +5,7 @@
 
 #import "RgfxRenderPipelineState.h"
 #include "RgfxLogOnce.hpp"
+#import "RgfxInterop.h"
 #import "RgfxUnsupported.h"
 
 #include <cstring>
@@ -653,25 +654,12 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	return state;
 }
 
-- (std::shared_ptr<const RgfxAirFunction>)rgfxVertexAirFunction
-{
-	return _vertexAir;
-}
-
-- (std::shared_ptr<const RgfxAirFunction>)rgfxFragmentAirFunction
-{
-	return _fragmentAir;
-}
-
-- (std::shared_ptr<const RgfxAirFunction>)rgfxObjectAirFunction
-{
-	return _mesh ? _objectAir : noStageArguments();
-}
-
-- (std::shared_ptr<const RgfxAirFunction>)rgfxMeshAirFunction
-{
-	return _mesh ? _meshAir : noStageArguments();
-}
+RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxVertexAirFunction, _vertexAir)
+RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxFragmentAirFunction, _fragmentAir)
+RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxObjectAirFunction,
+             _mesh ? _objectAir : noStageArguments())
+RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxMeshAirFunction,
+             _mesh ? _meshAir : noStageArguments())
 
 - (RgfxStageArguments)rgfxStageArguments
 {
@@ -720,15 +708,8 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 
 // Metal answers {0, 0, 0} and 0 for a vertex and fragment pipeline, and for a mesh render pipeline
 // (measured: oracle_mesh on the 5300M, the 630 and the M3 Max, `tg`).
-- (MTLSize)requiredThreadsPerThreadgroup
-{
-	return MTLSizeMake(0, 0, 0);
-}
-
-- (NSUInteger)staticThreadgroupMemoryLength
-{
-	return 0;
-}
+RGFX_ANSWERS(MTLSize, requiredThreadsPerThreadgroup, MTLSizeMake(0, 0, 0))
+RGFX_ANSWERS(NSUInteger, staticThreadgroupMemoryLength, 0)
 
 // --- the mesh and object stages ------------------------------------------------------------
 // A mesh render pipeline answers its stages' limits as the host's platform answered them, which its
@@ -738,25 +719,14 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 // pipeline is. The device makes no tile pipeline (newRenderPipelineStateWithTileDescriptor:
 // answers nil).
 
-- (NSUInteger)maxTotalThreadsPerObjectThreadgroup
-{
-	return _haveMeshLimits ? _meshLimits.max_total_threads_per_object_threadgroup : 0;
-}
-
-- (NSUInteger)maxTotalThreadsPerMeshThreadgroup
-{
-	return _haveMeshLimits ? _meshLimits.max_total_threads_per_mesh_threadgroup : 0;
-}
-
-- (NSUInteger)objectThreadExecutionWidth
-{
-	return _haveMeshLimits ? _meshLimits.object_thread_execution_width : 0;
-}
-
-- (NSUInteger)meshThreadExecutionWidth
-{
-	return _haveMeshLimits ? _meshLimits.mesh_thread_execution_width : 0;
-}
+RGFX_ANSWERS(NSUInteger, maxTotalThreadsPerObjectThreadgroup,
+             _haveMeshLimits ? _meshLimits.max_total_threads_per_object_threadgroup : 0)
+RGFX_ANSWERS(NSUInteger, maxTotalThreadsPerMeshThreadgroup,
+             _haveMeshLimits ? _meshLimits.max_total_threads_per_mesh_threadgroup : 0)
+RGFX_ANSWERS(NSUInteger, objectThreadExecutionWidth,
+             _haveMeshLimits ? _meshLimits.object_thread_execution_width : 0)
+RGFX_ANSWERS(NSUInteger, meshThreadExecutionWidth,
+             _haveMeshLimits ? _meshLimits.mesh_thread_execution_width : 0)
 
 - (NSUInteger)maxTotalThreadgroupsPerMeshGrid
 {
@@ -767,20 +737,11 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	return _meshLimits.max_total_threadgroups_per_mesh_grid;
 }
 
-- (MTLSize)requiredThreadsPerTileThreadgroup
-{
-	return MTLSizeMake(0, 0, 0);
-}
-
-- (MTLSize)requiredThreadsPerObjectThreadgroup
-{
-	return _mesh ? _requiredObject : MTLSizeMake(0, 0, 0);
-}
-
-- (MTLSize)requiredThreadsPerMeshThreadgroup
-{
-	return _mesh ? _requiredMesh : MTLSizeMake(0, 0, 0);
-}
+RGFX_ANSWERS(MTLSize, requiredThreadsPerTileThreadgroup, MTLSizeMake(0, 0, 0))
+RGFX_ANSWERS(MTLSize, requiredThreadsPerObjectThreadgroup,
+             _mesh ? _requiredObject : MTLSizeMake(0, 0, 0))
+RGFX_ANSWERS(MTLSize, requiredThreadsPerMeshThreadgroup,
+             _mesh ? _requiredMesh : MTLSizeMake(0, 0, 0))
 
 // --- MTLRenderPipelineStateSPI -------------------------------------------------------------
 // The members of Metal's render-pipeline SPI that the AMD 5300M's and the Intel 630's pipelines
@@ -805,22 +766,8 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 
 // The low 32 bits of uniqueIdentifier, as the base and the AMD 5300M's pipeline answer (the
 // Intel 630's answers 0).
-- (uint32_t)getVertexShaderTelemetryID
-{
-	return static_cast<uint32_t>([self uniqueIdentifier]);
-}
-
-- (uint32_t)getFragmentShaderTelemetryID
-{
-	return static_cast<uint32_t>([self uniqueIdentifier]);
-}
-
-// A member that takes nothing and answers `value` alone.
-#define RGFX_ANSWERS(type, name, value) \
-	-(type)name                         \
-	{                                   \
-		return value;                   \
-	}
+RGFX_ANSWERS(uint32_t, getVertexShaderTelemetryID, static_cast<uint32_t>([self uniqueIdentifier]))
+RGFX_ANSWERS(uint32_t, getFragmentShaderTelemetryID, static_cast<uint32_t>([self uniqueIdentifier]))
 
 // No debug instrumentation or global constants for any stage, and no explicit visibility group:
 // the device instruments no shader.

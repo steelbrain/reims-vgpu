@@ -7,6 +7,7 @@
 #include <os/lock.h>
 #include <stdlib.h>
 
+#import "RgfxInterop.h"
 #import "RgfxResource.h"
 #import "RgfxTexture.h"
 #include "RgfxLog.hpp"
@@ -89,10 +90,7 @@ bool overSurface(id allocation)
 	return self;
 }
 
-- (id<MTLDevice>)device
-{
-	return _device;
-}
+RGFX_ANSWERS(id<MTLDevice>, device, _device)
 
 - (NSString *)label
 {

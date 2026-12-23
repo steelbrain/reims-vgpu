@@ -8,6 +8,7 @@
 
 #import "RgfxEvent.h"
 #import "RgfxFence.h"
+#import "RgfxInterop.h"
 #import "RgfxSharedEvent.h"
 #import "RgfxUnsupported.h"
 
@@ -15,15 +16,8 @@
 
 @implementation RgfxMetalDevice (Sync)
 
-- (id<MTLEvent>)newEvent
-{
-	return [RgfxEvent eventWithDevice:self serializer:[self serializer]];
-}
-
-- (id<MTLFence>)newFence
-{
-	return [RgfxFence fenceWithDevice:self serializer:[self serializer]];
-}
+RGFX_ANSWERS(id<MTLEvent>, newEvent, [RgfxEvent eventWithDevice:self serializer:[self serializer]])
+RGFX_ANSWERS(id<MTLFence>, newFence, [RgfxFence fenceWithDevice:self serializer:[self serializer]])
 
 - (id<MTLSharedEvent>)newSharedEvent
 {

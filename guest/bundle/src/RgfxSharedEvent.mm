@@ -305,10 +305,7 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
 	return ev;
 }
 
-- (BOOL)rgfxIsAlias
-{
-	return _original != nil;
-}
+RGFX_ANSWERS(BOOL, rgfxIsAlias, _original != nil)
 
 - (void)dealloc
 {
@@ -387,18 +384,12 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
 // --- MTLSharedEvent ----------------------------------------------------------
 
 // Its trace id (RgfxInterop.h), taken as it was made.
-- (uint64_t)globalTraceObjectID
-{
-	return _traceId;
-}
+RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
 
 // The event as an IOSurface shared event, which Core Image asks for: the event itself, as Metal's
 // (measured on the M3 Max under macOS 27: the same object, of its own class; a plain MTLEvent
 // answers no such member).
-- (id)IOSurfaceSharedEvent
-{
-	return self;
-}
+RGFX_ANSWERS(id, IOSurfaceSharedEvent, self)
 
 - (uint64_t)signaledValue
 {
@@ -526,10 +517,7 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
 // The trace id of the label, which a handle made of the event asks for and keeps: none, the
 // device keeping no trace (measured: a handle made of an event whose labelTraceID answers 0
 // answers 0, oracle_events fake).
-- (uint64_t)labelTraceID
-{
-	return 0;
-}
+RGFX_ANSWERS(uint64_t, labelTraceID, 0)
 
 // The token another process makes the event from (newSharedEventWithHandle:): Metal's own
 // handle over the event's port, which takes a send reference of it of its own and keeps the
@@ -547,10 +535,7 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
 // NO: the event's value is never rolled back, as Metal's base shared event answers, which
 // neither x86 Mac's overrides (measured on the AMD 5300M and the Intel 630,
 // %spi-answers).
-- (BOOL)supportsRollback
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, supportsRollback, NO)
 
 // --- NSSecureCoding: through an NSXPCCoder alone, as Metal's (measured, oracle_events coding:
 // a keyed archiver's encode and decode each raise, and the convenience archiver answers

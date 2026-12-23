@@ -6,6 +6,7 @@
 
 #import "RgfxArgumentEncoder.h"
 #import "RgfxGLFunction.h"
+#import "RgfxInterop.h"
 #import "RgfxLibrary.h"
 #import "RgfxMetalDevice.h"
 #import "RgfxUnsupported.h"
@@ -192,25 +193,11 @@ bool isRendererPluginData(NSData *data)
 	return self;
 }
 
-- (uint64_t)rgfxLibraryObjId
-{
-	return _libraryObjId;
-}
-
-- (const char *)rgfxEntryPointUTF8
-{
-	return _name.c_str();
-}
-
-- (const RgfxFunctionConstant *)rgfxConstants
-{
-	return _constants.empty() ? nullptr : _constants.data();
-}
-
-- (uint32_t)rgfxConstantCount
-{
-	return static_cast<uint32_t>(_constants.size());
-}
+RGFX_ANSWERS(uint64_t, rgfxLibraryObjId, _libraryObjId)
+RGFX_ANSWERS(const char *, rgfxEntryPointUTF8, _name.c_str())
+RGFX_ANSWERS(const RgfxFunctionConstant *, rgfxConstants,
+             _constants.empty() ? nullptr : _constants.data())
+RGFX_ANSWERS(uint32_t, rgfxConstantCount, static_cast<uint32_t>(_constants.size()))
 
 - (void)rgfxSetUnvaluedConstants:(const std::vector<uint32_t> &)indices
 {
@@ -233,10 +220,7 @@ bool isRendererPluginData(NSData *data)
 	_haveType = YES;
 }
 
-- (BOOL)rgfxFunctionTypeKnown
-{
-	return _haveType;
-}
+RGFX_ANSWERS(BOOL, rgfxFunctionTypeKnown, _haveType)
 
 - (void)rgfxSetPatchType:(MTLPatchType)type controlPointCount:(NSInteger)count
 {
@@ -274,10 +258,7 @@ bool isRendererPluginData(NSData *data)
 	_unspecialised = declared.count ? [declared copy] : nil;
 }
 
-- (BOOL)rgfxUnspecialised
-{
-	return _unspecialised != nil;
-}
+RGFX_ANSWERS(BOOL, rgfxUnspecialised, _unspecialised != nil)
 
 // Metal's validation ends the process at a pipeline of such a function, a required constant's
 // or an optional one's, with these words, on the AMD 5300M, the Intel 630 and the M3 Max alike:
@@ -359,10 +340,8 @@ bool isRendererPluginData(NSData *data)
 // stageInputAttributes and nil for vertexAttributes, and a fragment function nil for both
 // (measured: tools/oracle/oracle_fnreflect, the AMD 5300M and the Intel 630 on macOS 26.7.1 and the
 // M3 Max on macOS 27.0.1).
-- (NSArray<MTLVertexAttribute *> *)vertexAttributes
-{
-	return self.functionType == MTLFunctionTypeVertex ? [self rgfxStageAttributes] : nil;
-}
+RGFX_ANSWERS(NSArray<MTLVertexAttribute *> *, vertexAttributes,
+             self.functionType == MTLFunctionTypeVertex ? [self rgfxStageAttributes] : nil)
 
 - (NSArray<MTLAttribute *> *)stageInputAttributes
 {
@@ -382,20 +361,9 @@ bool isRendererPluginData(NSData *data)
 	return RgfxFunctionReflectionOf(self);
 }
 
-- (MTLPatchType)patchType
-{
-	return _patchType;
-}
-
-- (NSInteger)patchControlPointCount
-{
-	return _patchControlPointCount;
-}
-
-- (MTLFunctionOptions)options
-{
-	return _options;
-}
+RGFX_ANSWERS(MTLPatchType, patchType, _patchType)
+RGFX_ANSWERS(NSInteger, patchControlPointCount, _patchControlPointCount)
+RGFX_ANSWERS(MTLFunctionOptions, options, _options)
 
 - (void)rgfxSetOptions:(MTLFunctionOptions)options
 {
@@ -414,10 +382,8 @@ bool isRendererPluginData(NSData *data)
 	_haveSpecializedName = YES;
 }
 
-- (const char *)rgfxSpecializedNameUTF8
-{
-	return _haveSpecializedName ? _specializedName.c_str() : nullptr;
-}
+RGFX_ANSWERS(const char *, rgfxSpecializedNameUTF8,
+             _haveSpecializedName ? _specializedName.c_str() : nullptr)
 
 - (void)rgfxSetShadow:(id<MTLFunction>)shadow
 {
@@ -551,31 +517,13 @@ bool isRendererPluginData(NSData *data)
 	return _reflectedHere;
 }
 
-- (NSArray *)arguments
-{
-	return [self rgfxReflected] ? _arguments : [self rgfxShadowAnswer:_cmd];
-}
+RGFX_ANSWERS(NSArray *, arguments, [self rgfxReflected] ? _arguments : [self rgfxShadowAnswer:_cmd])
 
 // The same object as -arguments (measured, as -arguments).
-- (NSArray *)bindings
-{
-	return [self rgfxReflected] ? _arguments : [self rgfxShadowAnswer:_cmd];
-}
-
-- (NSArray *)importedLibraries
-{
-	return [self rgfxShadowAnswer:_cmd];
-}
-
-- (id)returnType
-{
-	return [self rgfxReflected] ? _returnType : [self rgfxShadowAnswer:_cmd];
-}
-
-- (id)bitcodeData
-{
-	return [self rgfxShadowAnswer:_cmd];
-}
+RGFX_ANSWERS(NSArray *, bindings, [self rgfxReflected] ? _arguments : [self rgfxShadowAnswer:_cmd])
+RGFX_ANSWERS(NSArray *, importedLibraries, [self rgfxShadowAnswer:_cmd])
+RGFX_ANSWERS(id, returnType, [self rgfxReflected] ? _returnType : [self rgfxShadowAnswer:_cmd])
+RGFX_ANSWERS(id, bitcodeData, [self rgfxShadowAnswer:_cmd])
 
 // What Metal's own function reads from its library for its tools: the source file and line of the
 // entry point and the path of the library's unpacked sources (from a library built with them),
@@ -583,35 +531,13 @@ bool isRendererPluginData(NSData *data)
 // a vertex function writes (0 where it writes none). The shadow answers each, Metal's own function
 // of the same entry point over the same bytes (measured: M3 Max, macOS 27, nil and 0 for a function
 // of a library built without them).
-- (id)filePath
-{
-	return [self rgfxShadowAnswer:_cmd];
-}
-
-- (id)unpackedFilePath
-{
-	return [self rgfxShadowAnswer:_cmd];
-}
-
-- (id)debugInstrumentationData
-{
-	return [self rgfxShadowAnswer:_cmd];
-}
-
-- (id)importedSymbols
-{
-	return [self rgfxShadowAnswer:_cmd];
-}
-
-- (NSInteger)lineNumber
-{
-	return static_cast<NSInteger>([self rgfxShadowScalar:_cmd]);
-}
-
-- (NSUInteger)renderTargetArrayIndexType
-{
-	return static_cast<NSUInteger>([self rgfxShadowScalar:_cmd]);
-}
+RGFX_ANSWERS(id, filePath, [self rgfxShadowAnswer:_cmd])
+RGFX_ANSWERS(id, unpackedFilePath, [self rgfxShadowAnswer:_cmd])
+RGFX_ANSWERS(id, debugInstrumentationData, [self rgfxShadowAnswer:_cmd])
+RGFX_ANSWERS(id, importedSymbols, [self rgfxShadowAnswer:_cmd])
+RGFX_ANSWERS(NSInteger, lineNumber, static_cast<NSInteger>([self rgfxShadowScalar:_cmd]))
+RGFX_ANSWERS(NSUInteger, renderTargetArrayIndexType,
+             static_cast<NSUInteger>([self rgfxShadowScalar:_cmd]))
 
 // The relocations a link applies to the function: nil until set, then the array set itself, as
 // Metal's function keeps it (measured: M3 Max, macOS 27).
@@ -647,10 +573,7 @@ bool isRendererPluginData(NSData *data)
 // Metal answers nil for every function, one made of a descriptor with plugin data too (measured):
 // its setPluginData: ends the process. A kernel's function of OpenCL mode holds the plugin data it
 // was made with (measured: macOS 26.7.1, newFunctionWithPluginData:bitcodeType:).
-- (id)pluginData
-{
-	return _pluginData;
-}
+RGFX_ANSWERS(id, pluginData, _pluginData)
 
 - (id<MTLFunction>)newFunctionWithPluginData:(NSData *)pluginData bitcodeType:(uint8_t)bitcodeType
 {
@@ -702,10 +625,7 @@ bool isRendererPluginData(NSData *data)
 	_pluginData = pluginData;
 }
 
-- (std::shared_ptr<const RgfxClBindings>)rgfxClBindings
-{
-	return _cl;
-}
+RGFX_ANSWERS(std::shared_ptr<const RgfxClBindings>, rgfxClBindings, _cl)
 
 // Metal's function aborts here, for any argument, nil too (measured: macOS 27), and so does ours.
 - (void)setPluginData:(id)pluginData
@@ -735,20 +655,14 @@ bool isRendererPluginData(NSData *data)
 	return shadow != nil && [shadow respondsToSelector:aSelector];
 }
 
-- (RgfxResource *)rgfxLibrary
-{
-	return _library;
-}
+RGFX_ANSWERS(RgfxResource *, rgfxLibrary, _library)
 
 - (void)rgfxSetAirFunction:(std::shared_ptr<const RgfxAirFunction>)air
 {
 	_air = std::move(air);
 }
 
-- (std::shared_ptr<const RgfxAirFunction>)rgfxAirFunction
-{
-	return _air;
-}
+RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxAirFunction, _air)
 
 - (void)rgfxSetAirVisible:(std::shared_ptr<const RgfxAirVisible>)visible
 {
