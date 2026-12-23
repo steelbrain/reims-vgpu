@@ -1736,19 +1736,9 @@ fn hold_source(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Result<Option<cra
 }
 
 /// Refuses to copy `disk` where a QEMU that reims-ctl did not start, as virt-manager's, has it open
-/// to write: qemu-img, asked without `-U`, says that it can't take QEMU's lock on it. Windows' QEMU
-/// takes no such lock, and any other failure of qemu-img's is the copy's to meet.
+/// to write ([`crate::os::qemu_writes`]).
 fn refuse_locked(disk: &Path) -> Result<()> {
-    let Ok(img) = install::qemu_img(Profile::Q35X86_64) else {
-        return Ok(());
-    };
-    let mut info = Command::new(img);
-    let info = info.arg("info").arg(disk).stdin(Stdio::null()).output();
-    let locked = |o: std::process::Output| {
-        let said = String::from_utf8_lossy(&o.stderr);
-        crate::runtime::disk_lock_refused(&said, disk)
-    };
-    if info.is_ok_and(locked) {
+    if crate::os::qemu_writes(disk) {
         bail!(
             "{} is open in another program, such as a VM of virt-manager's, and a copy of a disk \
              in use can be corrupt: shut that VM down first",
@@ -1991,7 +1981,8 @@ fn import_disk(
     })
 }
 
-/// Refuses a disk to give a VM that is no file: a folder, as another program's VM is, or nothing.
+/// Refuses a disk to give a VM that is no file: a folder, as another program's VM is, a device, or
+/// nothing.
 fn check_disk_file(path: &Path) -> Result<()> {
     if path.is_dir() {
         bail!(
@@ -1999,8 +1990,11 @@ fn check_disk_file(path: &Path) -> Result<()> {
             path.display()
         );
     }
-    if !path.is_file() {
+    if !path.exists() {
         bail!("the disk {} does not exist", path.display());
+    }
+    if !path.is_file() {
+        bail!("the disk {} is no file: give a disk image", path.display());
     }
     Ok(())
 }
@@ -3863,6 +3857,15 @@ esac
                 bundle.display()
             )
         );
+        #[cfg(unix)]
+        {
+            let device = DiskSource::Existing {
+                path: "/dev/null".into(),
+                mode: ImportMode::Copy,
+            };
+            let says = "the disk /dev/null is no file: give a disk image";
+            assert_eq!(created(device, None), says);
+        }
     }
 
     #[test]
@@ -4173,49 +4176,53 @@ esac
         assert!(said[0].starts_with("mac is suspended: "), "{said:?}");
     }
 
-    /// A disk another program's QEMU has open to write is not copied: the create says so before it
-    /// makes anything, and goes on once that VM is shut down. The lock held here is the one QEMU
-    /// takes to write, a read lock on the file's byte 101 that belongs to the open file
-    /// (block/file-posix.c, RAW_LOCK_PERM_BASE and BLK_PERM_WRITE).
-    #[cfg(target_os = "linux")]
+    /// A disk another program's QEMU has open to write is not copied, a raw one as well as a qcow2:
+    /// the create says so before it makes anything, and goes on once that VM is shut down. The lock
+    /// held here is the one QEMU takes to write, a read lock on the file's byte 101 that belongs to
+    /// the open file (block/file-posix.c, RAW_LOCK_PERM_BASE and BLK_PERM_WRITE). A lock on the byte
+    /// before, which a QEMU that only reads the disk takes too, refuses nothing.
+    #[cfg(unix)]
     #[test]
     fn a_disk_open_in_another_programs_qemu_is_not_copied() {
         use std::os::fd::AsRawFd;
         let env = crate::testenv::Env::new("create-locked");
-        let test = "a_disk_open_in_another_programs_qemu";
-        let Some(img) = crate::testenv::qemu_img_for(&env, test) else {
-            return;
-        };
-        let disk = env.root.join("theirs.qcow2");
-        let args = ["create", "-q", "-f", "qcow2"].map(std::ffi::OsStr::new);
-        let size = std::ffi::OsStr::new("64M");
-        crate::testenv::run_qemu_img(&img, &[&args[..], &[disk.as_os_str(), size]].concat());
         let made = env.root.join("vms/t");
-        let spec = || Spec {
-            profile: Some(Profile::Q35X86_64),
-            dir: Some(made.clone()),
-            disk: Some(DiskSource::Existing {
-                path: disk.clone(),
-                mode: ImportMode::Copy,
-            }),
-            ..Spec::new("t")
-        };
-        assert!(hold_source(&spec(), &mut |_| {}).unwrap().is_none());
-        let theirs = std::fs::File::open(&disk).unwrap();
-        // SAFETY: a flock of zeroes is one, and its fields are set below.
-        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-        lock.l_type = libc::F_RDLCK as _;
-        lock.l_whence = libc::SEEK_SET as _;
-        (lock.l_start, lock.l_len) = (101, 1);
-        // SAFETY: an open file's descriptor and a flock that outlives the call.
-        let took = unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_OFD_SETLK, &lock) };
-        assert_eq!(took, 0, "{}", std::io::Error::last_os_error());
-        let e = create(spec(), linux_x86_64(), &mut |_| {}).unwrap_err();
-        let e = e.to_string();
-        assert!(e.contains("theirs.qcow2 is open in another program"), "{e}");
-        assert!(!made.exists());
-        drop(theirs);
-        assert!(hold_source(&spec(), &mut |_| {}).unwrap().is_none());
+        for (name, magic) in [("theirs.img", b"\0\0\0\0"), ("theirs.qcow2", b"QFI\xfb")] {
+            let disk = env.root.join(name);
+            std::fs::write(&disk, [&magic[..], &[0u8; 4092]].concat()).unwrap();
+            let spec = || Spec {
+                profile: Some(Profile::Q35X86_64),
+                dir: Some(made.clone()),
+                disk: Some(DiskSource::Existing {
+                    path: disk.clone(),
+                    mode: ImportMode::Copy,
+                }),
+                ..Spec::new("t")
+            };
+            let free = || hold_source(&spec(), &mut |_| {}).unwrap().is_none();
+            assert!(free(), "{name}");
+            let theirs = std::fs::File::open(&disk).unwrap();
+            let hold = |byte| {
+                // SAFETY: a flock of zeroes is one, and its fields are set below.
+                let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+                lock.l_type = libc::F_RDLCK as _;
+                lock.l_whence = libc::SEEK_SET as _;
+                (lock.l_start, lock.l_len) = (byte, 1);
+                // SAFETY: an open file's descriptor and a flock that outlives the call.
+                let took = unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_OFD_SETLK, &lock) };
+                assert_eq!(took, 0, "{}", std::io::Error::last_os_error());
+            };
+            hold(100);
+            assert!(free(), "{name}: only read");
+            hold(101);
+            let e = create(spec(), linux_x86_64(), &mut |_| {}).unwrap_err();
+            let e = e.to_string();
+            let says = format!("{name} is open in another program");
+            assert!(e.contains(&says), "{e}");
+            assert!(!made.exists());
+            drop(theirs);
+            assert!(free(), "{name}: let go of");
+        }
     }
 
     #[test]

@@ -190,6 +190,11 @@ pub fn create_private_dir(d: &Path) -> io::Result<()> {
 /// Nothing: Windows has no call that begins a write to the disk and does not wait for it.
 pub fn begin_write_back(_f: &std::fs::File, _at: u64, _len: u64) {}
 
+/// False: Windows' QEMU takes no lock on a disk it writes that another program could ask of.
+pub fn qemu_writes(_disk: &Path) -> bool {
+    false
+}
+
 /// Whether the file `m` describes is this user's: any in the user's own temporary directory,
 /// where reims-ctl asks.
 pub fn owned_by_me(_m: &std::fs::Metadata) -> bool {

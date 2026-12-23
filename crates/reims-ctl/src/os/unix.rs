@@ -192,6 +192,27 @@ pub fn file_id(_path: &Path, m: &std::fs::Metadata) -> Option<(u64, u64)> {
     Some((m.dev(), m.ino()))
 }
 
+/// Whether a QEMU has the disk image at `disk` open to write: whether the lock it then holds on the
+/// file, on byte 101 (block/file-posix.c, RAW_LOCK_PERM_BASE and BLK_PERM_WRITE), keeps another's
+/// off it, which is asked as QEMU asks (util/osdep.c, qemu_lock_fd_test) and takes none. It says so
+/// of an image of any format, where `qemu-img info` meets no lock on a raw one. False where the
+/// file doesn't open or its file system has no such locks.
+pub fn qemu_writes(disk: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(f) = std::fs::File::open(disk) else {
+        return false;
+    };
+    // SAFETY: a flock of zeroes is one, and its fields are set below.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    let unlocked: libc::c_short = libc::F_UNLCK as _;
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    (lock.l_start, lock.l_len) = (101, 1);
+    // SAFETY: an open file's descriptor and a flock that outlives the call.
+    let asked = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_OFD_GETLK, &mut lock) };
+    asked == 0 && lock.l_type != unlocked
+}
+
 /// The group that owns the file `m` describes.
 pub fn gid(m: &std::fs::Metadata) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
