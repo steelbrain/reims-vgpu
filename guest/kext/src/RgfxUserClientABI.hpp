@@ -293,7 +293,8 @@ enum {
 	// the second output 0.
 	kRgfxAccelMethodSubmit = 0x105,
 	// Gives the client's context a chunk of RGFX_RESOURCE_ID_SMALL_CHUNK texture resource ids from
-	// the guest's one pool. No input; out: the chunk's first id. kIOReturnNoResources once every
+	// the guest's one pool. No input; out: the chunk's first id, and, for a bundle before this one
+	// that asks a second output, how many ids the chunk holds. kIOReturnNoResources once every
 	// chunk is held. The device has the grant (RESOURCE_ID_SMALL_CHUNK) before it returns; the
 	// context holds the chunk until its close.
 	kRgfxAccelMethodResourceIds = 0x106,
@@ -395,19 +396,6 @@ enum {
 	kRgfxEventTokenExportOuts = 1,
 	kRgfxEventTokenImportOuts = 2,
 };
-
-// Whether a call of `selector` with `ins` scalars in, `in`, and `outs` out is a token-named shared
-// event's export or import as the kext takes it (its context methods): the counts above, and the
-// IOSurfaceID in 32 bits.
-static inline int rgfxEventTokenCall(unsigned selector, unsigned ins, unsigned outs,
-                                     const unsigned long long *in)
-{
-	if (ins != kRgfxEventTokenIns || in[3] > 0xffffffffull)
-		return 0;
-	if (selector == kRgfxAccelMethodSharedEventTokenExport)
-		return outs == kRgfxEventTokenExportOuts;
-	return selector == kRgfxAccelMethodSharedEventTokenImport && outs == kRgfxEventTokenImportOuts;
-}
 
 // How the process maps the memory of a PagesBlock (4), its third scalar in: writable; unchanging,
 // read-only memory the process can never write and no one else writes, mapped with no write in
@@ -561,5 +549,66 @@ enum {
 	kRgfxSurfaceClientsOffset = 12,
 	kRgfxSurfaceCpuGenOffset = 16,
 };
+
+// Whether the kext's context methods take a call of `selector` with `ins` scalars in and `outs`
+// out: the counts this bundle calls it with, and those of the released bundles a process may still
+// load beside this kext, whose replacement found no room on the guest's disk. A call with other
+// counts is refused, so a count goes from here only when no such bundle passes it
+// (user_client_words_test.cpp has the last release's).
+static inline int rgfxAccelCallTakes(unsigned selector, unsigned ins, unsigned outs)
+{
+	switch (selector) {
+	case kRgfxAccelMethodFeatures:
+		return ins == 0 && outs == 3;
+	case kRgfxAccelMethodOpenContext:
+		return ins == 0 && outs >= 5 && outs <= 7;
+	case kRgfxAccelMethodDeviceInfo:
+	case kRgfxAccelMethodSurfaceWrites:
+		return ins == 0 && outs == 0;
+	case kRgfxAccelMethodResourceIds:
+		return ins == 0 && (outs == 1 || outs == 2);
+	case kRgfxAccelMethodAlloc:
+		return (ins == 2 || ins == 3) && outs == 1;
+	case kRgfxAccelMethodFree:
+	case kRgfxAccelMethodQueueDestroy:
+	case kRgfxAccelMethodSurfaceBlockRelease:
+	case kRgfxAccelMethodPoolGive:
+		return ins == 1 && outs == 0;
+	case kRgfxAccelMethodSurfaceRetire:
+	case kRgfxAccelMethodPrivateGive:
+		return ins == 2 && outs == 0;
+	case kRgfxAccelMethodQueueCreate:
+		return ins == 6 ? outs == 1 : (ins == 7 || ins == 8) && outs == 2;
+	case kRgfxAccelMethodSubmit:
+		return ins <= 1 ? outs == 1 : ins == 1 + kRgfxSubmitKeyWords && outs == 2;
+	case kRgfxAccelMethodSubmitBatch:
+		return ins == 0 ? outs == 1 : ins == 3 && outs == 2;
+	case kRgfxAccelMethodTakeAnswers:
+		return ins == 1 && outs == 1;
+	case kRgfxAccelMethodWaitCompletions:
+		return (ins == 1 || ins == 2) && outs == 1;
+	case kRgfxAccelMethodSurfaceBlock:
+		return (ins == 3 || ins == 4 || ins == 6) && (outs == 4 || outs == 5);
+	case kRgfxAccelMethodPagesBlock:
+		return ins == 3 && (outs == 2 || outs == 3);
+	case kRgfxAccelMethodPagesChunked:
+		return ins == 1 && outs == 3;
+	case kRgfxAccelMethodSurfaceSeeds:
+	case kRgfxAccelMethodPrivateTake:
+		return ins == 1 && outs == 2;
+	case kRgfxAccelMethodPoolTake:
+		return ins == 1 && (outs == 3 || outs == 4);
+	case kRgfxAccelMethodSharedTextureExport:
+		return ins == 3 && outs == 1;
+	case kRgfxAccelMethodSharedTextureImport:
+		return ins == 4 && outs == 1;
+	case kRgfxAccelMethodSharedEventTokenExport:
+		return ins == kRgfxEventTokenIns && outs == kRgfxEventTokenExportOuts;
+	case kRgfxAccelMethodSharedEventTokenImport:
+		return ins == kRgfxEventTokenIns && outs == kRgfxEventTokenImportOuts;
+	default:
+		return 0;
+	}
+}
 
 #endif // RGFX_USER_CLIENT_ABI_HPP_

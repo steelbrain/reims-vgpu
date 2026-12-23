@@ -84,6 +84,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 {
 	if (!owner)
 		return kIOReturnNotReady;
+	if (!rgfxAccelCallTakes(selector, a->scalarInputCount, a->scalarOutputCount))
+		return kIOReturnBadArgument;
 	const uint64_t *in = a->scalarInput;
 	uint64_t *out = a->scalarOutput;
 	switch (selector) {
@@ -93,8 +95,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		// through RGFX_CONTEXT_VA_SPAN, so its context holds that span.
 		const bool pageAsked = a->scalarOutputCount == 7;
 		const bool spanAsked = a->scalarOutputCount == 6 || pageAsked;
-		if (a->scalarOutputCount != 5 && !spanAsked)
-			return kIOReturnBadArgument;
 		IOLockLock(queueLock);
 		// None once the client's close has begun.
 		IOLockLock(listLock);
@@ -157,7 +157,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 	case kRgfxAccelMethodDeviceInfo:
 		return deviceInfoMethod(a);
 	case kRgfxAccelMethodSharedTextureExport: {
-		if (a->scalarInputCount != 3 || a->scalarOutputCount != 1 || in[2] > UINT32_MAX)
+		if (in[2] > UINT32_MAX)
 			return kIOReturnBadArgument;
 		UInt32 status = RGFX_STATUS_REFUSED;
 		const IOReturn r = owner->exportSharedTexture(this, task, in[0], in[1],
@@ -166,8 +166,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodSharedTextureImport: {
-		if (a->scalarInputCount != 4 || a->scalarOutputCount != 1 || in[3] > UINT32_MAX ||
-		    a->structureOutputDescriptor || !a->structureOutput ||
+		if (in[3] > UINT32_MAX || a->structureOutputDescriptor || !a->structureOutput ||
 		    a->structureOutputSize != sizeof(RgfxTextureDescriptor))
 			return kIOReturnBadArgument;
 		RgfxTextureDescriptor desc = {};
@@ -179,7 +178,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodSharedEventTokenExport: {
-		if (!rgfxEventTokenCall(selector, a->scalarInputCount, a->scalarOutputCount, in))
+		if (in[3] > UINT32_MAX)
 			return kIOReturnBadArgument;
 		UInt32 status = RGFX_STATUS_REFUSED;
 		const IOReturn r = owner->exportSharedEventToken(this, task, in[0], in[1], in[2],
@@ -188,7 +187,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodSharedEventTokenImport: {
-		if (!rgfxEventTokenCall(selector, a->scalarInputCount, a->scalarOutputCount, in))
+		if (in[3] > UINT32_MAX)
 			return kIOReturnBadArgument;
 		UInt32 status = RGFX_STATUS_REFUSED;
 		UInt64 value = 0;
@@ -199,19 +198,18 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodResourceIds: {
-		if (a->scalarOutputCount != 1)
-			return kIOReturnBadArgument;
 		// An ask, so a chunk is never taken for a context releaseContext has closed: no grant
 		// follows its CONTEXT_CLOSE, and no chunk outlives its freeIdChunks.
 		UInt32 ctx = 0;
 		Ask ask = {this, beginAsk(&ctx)};
 		out[0] = 0;
+		// A bundle before this one asks how many ids the chunk holds.
+		if (a->scalarOutputCount == 2)
+			out[1] = RGFX_RESOURCE_ID_SMALL_CHUNK;
 		return ask.begun ? owner->takeIdChunk(this, ctx, &out[0]) : kIOReturnBadArgument;
 	}
 	case kRgfxAccelMethodAlloc: {
 		// Two inputs, or a third of the block's write-combined part (kRgfxKextFeatureWriteCombined).
-		if ((a->scalarInputCount != 2 && a->scalarInputCount != 3) || a->scalarOutputCount != 1)
-			return kIOReturnBadArgument;
 		// An ask, so no block is made for a context releaseContext has closed.
 		UInt32 ctx = 0;
 		Ask ask = {this, beginAsk(&ctx)};
@@ -224,8 +222,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodFree:
-		if (a->scalarInputCount != 1)
-			return kIOReturnBadArgument;
 		// The kext publishes on no ring in the block from here (RgfxQueuePublish.hpp).
 		dropQueueHeaders(kDropBlock, in[0]);
 		return owner->freeBlock(this, in[0]);
@@ -239,8 +235,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		// it asked for and was granted.
 		const bool counted = a->scalarInputCount == 8;
 		const bool flagged = a->scalarInputCount == 7 || counted;
-		if ((a->scalarInputCount != 6 && !flagged) || a->scalarOutputCount != (flagged ? 2u : 1u))
-			return kIOReturnBadArgument;
 		if (flagged && in[6] > UINT32_MAX)
 			return kIOReturnBadArgument;
 		if (counted && (in[7] == 0 || in[7] > UINT32_MAX))
@@ -322,12 +316,9 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 			out[1] = granted;
 		return kIOReturnSuccess;
 	}
-	case kRgfxAccelMethodQueueDestroy: {
-		if (a->scalarInputCount != 1)
-			return kIOReturnBadArgument;
+	case kRgfxAccelMethodQueueDestroy:
 		destroyQueueIfTracked(in[0]);
 		return kIOReturnSuccess;
-	}
 	case kRgfxAccelMethodSubmit:
 		return submitMethod(a);
 	case kRgfxAccelMethodSubmitBatch:
@@ -343,9 +334,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		// its mapping where it lists them (RgfxDeferCarry.hpp). A fifth output says whether
 		// it is.
 		const UInt32 inputs = a->scalarInputCount;
-		if ((inputs < 3 || inputs > 6 || inputs == 5) ||
-		    (a->scalarOutputCount != 4 && a->scalarOutputCount != 5))
-			return kIOReturnBadArgument;
 		RgfxSurfacePagesLayout given = {};
 		RgfxSurfaceResident resident = {};
 		const bool laidOut = a->structureInputSize != 0 || a->structureInputDescriptor;
@@ -387,15 +375,11 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return kIOReturnSuccess;
 	}
 	case kRgfxAccelMethodSurfaceBlockRelease:
-		if (a->scalarInputCount != 1)
-			return kIOReturnBadArgument;
 		return owner->releaseSurfaceBlock(this, in[0]);
 	case kRgfxAccelMethodPagesBlock: {
 		// A third output, the view's GPU address, where the bundle asks for it
 		// (kRgfxKextFeatureImportAddresses). The third input's bits are pagesBlock's to check
 		// (rgfxPagesWiring).
-		if (a->scalarInputCount != 3 || a->scalarOutputCount < 2 || a->scalarOutputCount > 3)
-			return kIOReturnBadArgument;
 		// An ask, so no pages block is made for a context releaseContext has closed: every block
 		// of the client's goes after its close.
 		UInt32 ctx = 0;
@@ -413,8 +397,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return kIOReturnSuccess;
 	}
 	case kRgfxAccelMethodPagesChunked: {
-		if (a->scalarInputCount != 1 || a->scalarOutputCount != 3)
-			return kIOReturnBadArgument;
 		// An ask, as PagesBlock's.
 		UInt32 ctx = 0;
 		Ask ask = {this, beginAsk(&ctx)};
@@ -432,7 +414,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 	case kRgfxAccelMethodSurfaceWrites:
 		return surfaceWritesMethod(a);
 	case kRgfxAccelMethodSurfaceSeeds: {
-		if (a->scalarInputCount != 1 || a->scalarOutputCount != 2 || in[0] > UINT32_MAX)
+		if (in[0] > UINT32_MAX)
 			return kIOReturnBadArgument;
 		uint32_t lockSeed = 0, unlockSeed = 0;
 		IOReturn r = rgfxSurfaceLocksSeeds(owner, task, static_cast<uint32_t>(in[0]), &lockSeed,
@@ -444,7 +426,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return kIOReturnSuccess;
 	}
 	case kRgfxAccelMethodSurfaceRetire:
-		if (a->scalarInputCount != 2 || !ownsQueue(in[0]))
+		if (!ownsQueue(in[0]))
 			return kIOReturnBadArgument;
 		owner->retireSurfaceWrites(in[0], in[1]);
 		return kIOReturnSuccess;
@@ -457,8 +439,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 	case kRgfxAccelMethodPrivateGive:
 		return privateGiveMethod(a);
 	case kRgfxAccelMethodFeatures: {
-		if (a->scalarInputCount != 0 || a->scalarOutputCount != 3)
-			return kIOReturnBadArgument;
 		out[0] = owner->featureWord();
 		uint64_t kext = kRgfxKextFeatureWord;
 		if (!rgfxSurfaceUnlockSeedExported())
@@ -654,9 +634,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	// One output, and the flags alone, or a shared create's: its key after the flags and two
 	// outputs, not deferred besides.
 	const bool shaped =
-	    sharedAsked ? a->scalarInputCount == 1 + kRgfxSubmitKeyWords && a->scalarOutputCount == 2 &&
-	                      !deferAsked
-	                : a->scalarInputCount <= 1 && a->scalarOutputCount == 1;
+	    sharedAsked ? a->scalarInputCount == 1 + kRgfxSubmitKeyWords && !deferAsked
+	                : a->scalarInputCount <= 1;
 	if (!open || !shaped ||
 	    (flags & ~uint64_t{kRgfxSubmitDeferred | kRgfxSubmitShared | kRgfxSubmitAnswered}) != 0 ||
 	    (answeredAsked && (deferAsked || sharedAsked)))
@@ -845,9 +824,8 @@ IOReturn RgfxAcceleratorUserClient::submitBatchMethod(IOExternalMethodArguments 
 	// An inline struct in, in kernel memory already: whole messages back to back.
 	const UInt64 size = a->structureInputSize;
 	const bool publishes = a->scalarInputCount == 3;
-	if (!open || (a->scalarInputCount != 0 && !publishes) ||
-	    a->scalarOutputCount != (publishes ? 2u : 1u) || a->structureInputDescriptor ||
-	    !a->structureInput || size == 0 || size > kRgfxSubmitBatchBytes ||
+	if (!open || a->structureInputDescriptor || !a->structureInput || size == 0 ||
+	    size > kRgfxSubmitBatchBytes ||
 	    (publishes && (a->scalarInput[2] & ~static_cast<uint64_t>(kRgfxPublishFlags)) != 0))
 		return kIOReturnBadArgument;
 	const UInt8 *messages = static_cast<const UInt8 *>(a->structureInput);
@@ -950,7 +928,7 @@ IOReturn RgfxAcceleratorUserClient::takeAnswersMethod(IOExternalMethodArguments 
 	const bool open = hasContext;
 	const UInt32 ctx = context;
 	IOLockUnlock(listLock);
-	if (!open || a->scalarInputCount != 1 || a->scalarOutputCount != 1 || !a->structureOutput)
+	if (!open || !a->structureOutput)
 		return kIOReturnBadArgument;
 	UInt32 length = 0, count = 0;
 	owner->takeDeferred(ctx, a->scalarInput[0], kAnswerWait,
@@ -1093,7 +1071,7 @@ bool RgfxAcceleratorUserClient::publishQueue(UInt64 objId, UInt64 producer, UInt
 // the client's queues writes, whose CPU locks wait for it from here.
 IOReturn RgfxAcceleratorUserClient::surfaceWritesMethod(IOExternalMethodArguments *a)
 {
-	if (!hasContext || a->scalarInputCount != 0 || a->scalarOutputCount != 0)
+	if (!hasContext)
 		return kIOReturnBadArgument;
 	IOMemoryDescriptor *desc = a->structureInputDescriptor;
 	UInt64 size = desc ? desc->getLength() : a->structureInputSize;
@@ -1139,8 +1117,6 @@ IOReturn RgfxAcceleratorUserClient::surfaceWritesMethod(IOExternalMethodArgument
 // sleeps here, interruptibly, until a completion ring of the client's holds records for it.
 IOReturn RgfxAcceleratorUserClient::waitCompletionsMethod(IOExternalMethodArguments *a)
 {
-	if ((a->scalarInputCount != 1 && a->scalarInputCount != 2) || a->scalarOutputCount != 1)
-		return kIOReturnBadArgument;
 	// The GPU time the bundle hands over (kRgfxKextFeatureGpuTime), charged before the wait and
 	// before the spin lock, under which nothing may allocate or call out.
 	if (a->scalarInputCount == 2)
@@ -1323,10 +1299,6 @@ void RgfxAcceleratorUserClient::releaseContext()
 // context releaseContext has closed: the close takes every listed block out of the process.
 IOReturn RgfxAcceleratorUserClient::poolTakeMethod(IOExternalMethodArguments *a)
 {
-	// Four outputs from a bundle that asks for the block's GPU address too
-	// (kRgfxKextFeaturePoolAddresses), three from one before it.
-	if (a->scalarInputCount != 1 || (a->scalarOutputCount != 3 && a->scalarOutputCount != 4))
-		return kIOReturnBadArgument;
 	UInt32 ctx = 0;
 	Ask ask = {this, beginAsk(&ctx)};
 	if (!ask.begun)
@@ -1367,6 +1339,7 @@ IOReturn RgfxAcceleratorUserClient::poolTakeMethod(IOExternalMethodArguments *a)
 	a->scalarOutput[0] = address;
 	a->scalarOutput[1] = block.offset;
 	a->scalarOutput[2] = block.length;
+	// A bundle that asks for the block's GPU address too (kRgfxKextFeaturePoolAddresses).
 	if (a->scalarOutputCount == 4)
 		a->scalarOutput[3] = gpuAddress;
 	return kIOReturnSuccess;
@@ -1377,8 +1350,6 @@ IOReturn RgfxAcceleratorUserClient::poolTakeMethod(IOExternalMethodArguments *a)
 // maps. An ask, as a take is, so the close never posts its CONTEXT_CLOSE between the two.
 IOReturn RgfxAcceleratorUserClient::poolGiveMethod(IOExternalMethodArguments *a)
 {
-	if (a->scalarInputCount != 1 || a->scalarOutputCount != 0)
-		return kIOReturnBadArgument;
 	UInt32 ctx = 0;
 	Ask ask = {this, beginAsk(&ctx)};
 	if (!ask.begun)
@@ -1400,8 +1371,6 @@ IOReturn RgfxAcceleratorUserClient::poolGiveMethod(IOExternalMethodArguments *a)
 // block the close then gives back.
 IOReturn RgfxAcceleratorUserClient::privateTakeMethod(IOExternalMethodArguments *a)
 {
-	if (a->scalarInputCount != 1 || a->scalarOutputCount != 2)
-		return kIOReturnBadArgument;
 	UInt32 ctx = 0;
 	Ask ask = {this, beginAsk(&ctx)};
 	if (!ask.begun)
@@ -1421,8 +1390,6 @@ IOReturn RgfxAcceleratorUserClient::privateTakeMethod(IOExternalMethodArguments 
 // CONTEXT_CLOSE between the process's last destroys and the give.
 IOReturn RgfxAcceleratorUserClient::privateGiveMethod(IOExternalMethodArguments *a)
 {
-	if (a->scalarInputCount != 2 || a->scalarOutputCount != 0)
-		return kIOReturnBadArgument;
 	UInt32 ctx = 0;
 	Ask ask = {this, beginAsk(&ctx)};
 	if (!ask.begun)
@@ -1467,8 +1434,7 @@ IOReturn RgfxAcceleratorUserClient::deviceInfoMethod(IOExternalMethodArguments *
 	static_assert(RGFX_VIDEO_CAPS_OFFSET == RGFX_DEVICE_INFO_OFFSET + sizeof(RgfxDeviceInfo),
 	              "the video caps follow the device info");
 	const UInt64 size = sizeof(RgfxDeviceInfo) + sizeof(RgfxVideoCaps);
-	if (a->scalarInputCount != 0 || a->scalarOutputCount != 0 || a->structureInputSize != 0 ||
-	    (outSize != sizeof(RgfxDeviceInfo) && outSize != size))
+	if (a->structureInputSize != 0 || (outSize != sizeof(RgfxDeviceInfo) && outSize != size))
 		return kIOReturnBadArgument;
 	const void *info = nullptr;
 	IOMemoryMap *map = owner->mapDeviceInfo(outSize, &info);

@@ -368,28 +368,88 @@ static void features()
 	CHECK(!sandboxAllows(25) && !sandboxAllows(26) && !sandboxAllows(27));
 }
 
-// A token-named shared event's calls, as the bundle makes them (RgfxMetalDevice.mm, its counts
-// kRgfxEventTokenIns and the two outs) and the kext's context methods take them
-// (rgfxEventTokenCall): four in, the last an IOSurfaceID of 32 bits; one out for the export, two
-// for the import; any other shape, or another selector, refused.
-static void eventTokenCalls()
+// The scalar counts of every call the kext's context methods take (rgfxAccelCallTakes): each the
+// bundle of the 2026-12-22 release makes, one line a call site's shape, {selector, in, out}. An
+// update puts the new kext beside that bundle where the guest's disk has no room for the new one,
+// and a call refused there leaves its processes without a texture, a queue or a device: a line goes
+// from here only with the last release that has it.
+struct Call {
+	unsigned selector, ins, outs;
+};
+static const Call kReleased[] = {
+	{kRgfxAccelMethodFeatures, 0, 3},
+	{kRgfxAccelMethodDeviceInfo, 0, 0},
+	{kRgfxAccelMethodOpenContext, 0, 5},
+	{kRgfxAccelMethodOpenContext, 0, 6},
+	{kRgfxAccelMethodOpenContext, 0, 7},
+	{kRgfxAccelMethodResourceIds, 0, 2},
+	{kRgfxAccelMethodAlloc, 2, 1},
+	{kRgfxAccelMethodAlloc, 3, 1},
+	{kRgfxAccelMethodFree, 1, 0},
+	{kRgfxAccelMethodQueueCreate, 6, 1},
+	{kRgfxAccelMethodQueueCreate, 7, 2},
+	{kRgfxAccelMethodQueueCreate, 8, 2},
+	{kRgfxAccelMethodQueueDestroy, 1, 0},
+	{kRgfxAccelMethodSubmit, 0, 1},
+	{kRgfxAccelMethodSubmit, 1, 1},
+	{kRgfxAccelMethodSubmit, 1 + kRgfxSubmitKeyWords, 2},
+	{kRgfxAccelMethodSubmitBatch, 0, 1},
+	{kRgfxAccelMethodSubmitBatch, 3, 2},
+	{kRgfxAccelMethodTakeAnswers, 1, 1},
+	{kRgfxAccelMethodWaitCompletions, 1, 1},
+	{kRgfxAccelMethodWaitCompletions, 2, 1},
+	{kRgfxAccelMethodSurfaceBlock, 3, 4},
+	{kRgfxAccelMethodSurfaceBlock, 6, 5},
+	{kRgfxAccelMethodSurfaceBlockRelease, 1, 0},
+	{kRgfxAccelMethodPagesBlock, 3, 2},
+	{kRgfxAccelMethodPagesBlock, 3, 3},
+	{kRgfxAccelMethodPagesChunked, 1, 3},
+	{kRgfxAccelMethodSurfaceWrites, 0, 0},
+	{kRgfxAccelMethodSurfaceRetire, 2, 0},
+	{kRgfxAccelMethodSurfaceSeeds, 1, 2},
+	{kRgfxAccelMethodPoolTake, 1, 3},
+	{kRgfxAccelMethodPoolTake, 1, 4},
+	{kRgfxAccelMethodPoolGive, 1, 0},
+	{kRgfxAccelMethodPrivateTake, 1, 2},
+	{kRgfxAccelMethodPrivateGive, 2, 0},
+	{kRgfxAccelMethodSharedTextureExport, 3, 1},
+	{kRgfxAccelMethodSharedTextureImport, 4, 1},
+	{kRgfxAccelMethodSharedEventTokenExport, 4, 1},
+	{kRgfxAccelMethodSharedEventTokenImport, 4, 2},
+};
+
+static void callCounts()
 {
-	CHECK(kRgfxEventTokenIns == 4);
-	CHECK(kRgfxEventTokenExportOuts == 1);
-	CHECK(kRgfxEventTokenImportOuts == 2);
-	const unsigned long long ok[4] = {3, 3ull << 32 | 20, 3ull << 32 | 21, 0xffffffffull};
-	const unsigned long long wide[4] = {3, 3ull << 32 | 20, 3ull << 32 | 21, 0x100000000ull};
-	const unsigned ex = kRgfxAccelMethodSharedEventTokenExport;
-	const unsigned im = kRgfxAccelMethodSharedEventTokenImport;
-	CHECK(rgfxEventTokenCall(ex, kRgfxEventTokenIns, kRgfxEventTokenExportOuts, ok));
-	CHECK(rgfxEventTokenCall(im, kRgfxEventTokenIns, kRgfxEventTokenImportOuts, ok));
-	CHECK(!rgfxEventTokenCall(ex, kRgfxEventTokenIns, kRgfxEventTokenImportOuts, ok));
-	CHECK(!rgfxEventTokenCall(im, kRgfxEventTokenIns, kRgfxEventTokenExportOuts, ok));
-	CHECK(!rgfxEventTokenCall(ex, 3, kRgfxEventTokenExportOuts, ok));
-	CHECK(!rgfxEventTokenCall(im, 5, kRgfxEventTokenImportOuts, ok));
-	CHECK(!rgfxEventTokenCall(ex, kRgfxEventTokenIns, kRgfxEventTokenExportOuts, wide));
-	CHECK(!rgfxEventTokenCall(im, kRgfxEventTokenIns, kRgfxEventTokenImportOuts, wide));
-	CHECK(!rgfxEventTokenCall(kRgfxAccelMethodSharedTextureExport, 4, 1, ok));
+	for (const Call &c : kReleased) {
+		if (!rgfxAccelCallTakes(c.selector, c.ins, c.outs))
+			std::fprintf(stderr, "the last release's call of %u with %u in and %u out is refused\n",
+			             c.selector, c.ins, c.outs);
+		CHECK(rgfxAccelCallTakes(c.selector, c.ins, c.outs));
+	}
+	// Every selector routed to the context methods has its counts, and none takes one more input
+	// and output than its largest call.
+	for (const Selector &s : kSelectors) {
+		bool listed = false;
+		unsigned ins = 0, outs = 0;
+		for (const Call &c : kReleased) {
+			if (c.selector != s.number)
+				continue;
+			listed = true;
+			ins = c.ins > ins ? c.ins : ins;
+			outs = c.outs > outs ? c.outs : outs;
+		}
+		CHECK(listed == (rgfxAccelContextSelector(s.number) != 0));
+		CHECK(!rgfxAccelCallTakes(s.number, ins + 1, outs + 1));
+	}
+	// This bundle asks for a chunk's first id alone.
+	CHECK(rgfxAccelCallTakes(kRgfxAccelMethodResourceIds, 0, 1));
+	// The counts between: a queue's flags need their output, a shared create its key.
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodQueueCreate, 7, 1));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodQueueCreate, 6, 2));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSubmit, 2, 1));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSurfaceBlock, 5, 4));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSharedEventTokenExport, 4, 2));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSharedEventTokenImport, 4, 1));
 }
 
 int main()
@@ -401,7 +461,7 @@ int main()
 	protocol();
 	bundleCalls();
 	features();
-	eventTokenCalls();
+	callCounts();
 	if (g_failed) {
 		std::fprintf(stderr, "user_client_words_test: %d of %d checks failed\n", g_failed,
 		             g_checks);
