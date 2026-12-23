@@ -441,7 +441,9 @@ pub fn defer(dir: &Path) -> Result<()> {
 }
 
 /// At a start of a stopped VM, a migration that waited while it ran, now, telling `progress`.
-/// None where the migrations' record can't be read, which [`run`] tells.
+/// None where the migrations' record can't be read, which [`run`] tells. The record names the VM
+/// until they are done, so a start killed among them leaves them to the next, where those that ran
+/// find nothing to do.
 pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
     let deferred = |state: State| state.deferred.iter().any(|d| same_dir(d, &vm.dir));
     if !load().is_ok_and(deferred) {
@@ -449,9 +451,7 @@ pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
     }
     let Some(_lock) = lock() else { return };
     let Ok(mut state) = load() else { return };
-    let before = state.deferred.len();
-    state.deferred.retain(|d| !same_dir(d, &vm.dir));
-    if state.deferred.len() == before || save(&state).is_err() {
+    if !state.deferred.iter().any(|d| same_dir(d, &vm.dir)) {
         return;
     }
     let name = format!("{}: ", vm.name());
@@ -460,6 +460,13 @@ pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
         if let Some(line) = carry_out(vm, p, n) {
             progress(line.strip_prefix(&name).unwrap_or(&line));
         }
+    }
+    state.deferred.retain(|d| !same_dir(d, &vm.dir));
+    if let Err(e) = save(&state) {
+        progress(&format!(
+            "reims-ctl couldn't record its update of this VM ({e:#}): it runs again at the next \
+             start"
+        ));
     }
 }
 
@@ -1641,7 +1648,11 @@ mod tests {
         std::fs::remove_file(&pidfile).unwrap();
         let mut v = Vm::load(&env.root.join("busy")).unwrap();
         let mut said = Vec::new();
-        at_start(&mut v, &mut |s| said.push(s.to_string()));
+        at_start(&mut v, &mut |s| {
+            // A start killed here leaves the rest to the next.
+            assert_eq!(load().unwrap().deferred, [env.root.join("busy")]);
+            said.push(s.to_string());
+        });
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             said[0].starts_with("on reims-vgpu's own GPU device"),
