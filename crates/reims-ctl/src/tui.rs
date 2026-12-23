@@ -3180,6 +3180,32 @@ impl App {
     }
 }
 
+/// The main screen's key hints: the everyday keys, the VM's menu, and the help, which lists
+/// the rest.
+fn key_hints() -> Line<'static> {
+    let keys = [
+        ("n", "new"),
+        ("Enter", "menu"),
+        ("s", "start"),
+        ("x", "stop"),
+        ("u", "update"),
+        ("?", "help"),
+    ];
+    // Non-breaking spaces inside each hint, so a narrow terminal wraps between hints only.
+    let mut spans = Vec::new();
+    for (k, what) in keys {
+        if !spans.is_empty() {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(
+            format!("\u{a0}{k}\u{a0}"),
+            Style::new().fg(Color::Black).bg(Color::DarkGray),
+        ));
+        spans.push(Span::raw(format!("\u{a0}{what}")));
+    }
+    Line::from(spans)
+}
+
 /// The question before an update of an install that follows the releases of `kind`, with `note`,
 /// what the update does to what runs now.
 fn release_offer(source: &update::Source, kind: Kind, note: &str) -> Overlay {
@@ -3214,32 +3240,6 @@ fn release_offer(source: &update::Source, kind: Kind, note: &str) -> Overlay {
         ],
         choice: 1,
     }
-}
-
-/// The main screen's key hints: the everyday keys, the VM's menu, and the help, which lists
-/// the rest.
-fn key_hints() -> Line<'static> {
-    let keys = [
-        ("n", "new"),
-        ("Enter", "menu"),
-        ("s", "start"),
-        ("x", "stop"),
-        ("u", "update"),
-        ("?", "help"),
-    ];
-    // Non-breaking spaces inside each hint, so a narrow terminal wraps between hints only.
-    let mut spans = Vec::new();
-    for (k, what) in keys {
-        if !spans.is_empty() {
-            spans.push(Span::raw("  "));
-        }
-        spans.push(Span::styled(
-            format!("\u{a0}{k}\u{a0}"),
-            Style::new().fg(Color::Black).bg(Color::DarkGray),
-        ));
-        spans.push(Span::raw(format!("\u{a0}{what}")));
-    }
-    Line::from(spans)
 }
 
 /// A VM's menu: what can be done with it as it is now, each with its label. A VM whose
