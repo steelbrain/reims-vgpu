@@ -166,6 +166,7 @@ pub(super) fn run(args: &Args, r: u16) -> Result<String, String> {
     let (mut control, _) = Control::open().map_err(|e| format!("mgmt: {e}"))?;
     control.call(Op::SetPowered, r, &[1], 30_000)?;
     let mut seen = control.mark();
+    let told_before = ends::address(r).ok().flatten();
     let began = sys::now();
     make(&args.arbiter, user)?;
     say("SOCKET ready");
@@ -185,7 +186,20 @@ pub(super) fn run(args: &Args, r: u16) -> Result<String, String> {
                     control.call(op, index, &[1], ANSWER_MS)?;
                 }
                 control.call(Op::SetPowered, index, &[1], 30_000)?;
-                host.adapter = Some((index, read_info(&mut control, index)?.address));
+                let own = read_info(&mut control, index)?.address;
+                host.adapter = Some((index, own));
+                // The virtual adapter's is what the adapter answered Read BD_ADDR with.
+                let judged = |told: Option<[u8; 6]>| match told {
+                    Some(address) if address == own => "the adapter's own",
+                    Some(_) => "ANOTHER",
+                    None => "none",
+                };
+                say(format!(
+                    "ADDRESS the kernel tells any user of hci{r}: {} before the service took it, \
+                     {} while it holds it",
+                    judged(told_before),
+                    judged(ends::address(r).ok().flatten())
+                ));
                 say(format!(
                     "SERVICE the virtual adapter hci{index} came {} s after the socket and is up",
                     seconds(began, sys::now())
