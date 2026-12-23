@@ -23,9 +23,10 @@
 #       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
 #       every library, version and symbol it names bound (ldd -r), needs no glibc newer than
 #       GLIBC_FLOOR, and names only libraries that every distribution has (LINUX_LIBRARIES); on
-#       every platform, that the guest's files are the bytes its reims-ctl embeds. Then it runs
-#       it: each program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or doctor's
-#       QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
+#       every platform, that the guest's files are the bytes its reims-ctl embeds, and that the
+#       list of Rust crates names each its programs were compiled from. Then it runs it: each
+#       program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or doctor's QEMU line
+#       (on arm64 hosts, whose VMs are made from an IPSW).
 #   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
 #       This commit built as a user builds it, with no version given, so each build reads it from
 #       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
@@ -199,6 +200,107 @@ msys2_licences() {
   echo "    Licence texts, the package's own: ${names[*]}."
 }
 
+# rust_licences PLATFORM ROOT UTIL: writes into ROOT/third-party/rust the notices of the Rust code
+# in ROOT's programs: crates.txt, each crate of a registry or a git repository that this checkout's
+# workspaces, and reims-util's in UTIL where that is given, are built with on PLATFORM, by the
+# versions their Cargo.lock name, with the texts it ships, SDL3's and other C code's inside it among
+# them; and the standard library's own, as Rust's toolchain has them. A crate that ships no text gets
+# the toolchain's of a licence it can be had under, with the authors it names, and one under none
+# that the toolchain has a text of stops the packing. A crate a build alone runs, a build script's or a
+# macro's, is listed too: a build script's can hold C that is linked.
+rust_licences() {
+  local platform=$1 dir=$2/third-party/rust util=$3 target dirs m notices files=()
+  case $platform in
+    linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+    linux-arm64) target=aarch64-unknown-linux-gnu ;;
+    macos-arm64) target=aarch64-apple-darwin ;;
+    windows-x86_64) target=x86_64-pc-windows-gnullvm ;;
+    *) die "no Rust target for $platform" ;;
+  esac
+  mkdir -p "$dir"
+  dirs=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/crates.XXXXXX")
+  # The toolchain install-ctl.sh built with (its RUSTUP_TOOLCHAIN on Windows), run from here.
+  notices=$(
+    cd "$ROOT"
+    PATH="$(unix "${CARGO_HOME:-${USERPROFILE:-$HOME}/.cargo}")/bin:$PATH"
+    if [[ $platform == windows-* ]]; then
+      RUSTUP_TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)-$target
+      export RUSTUP_TOOLCHAIN
+    fi
+    for m in . crates/reims-ctl ${util:+"$util"}; do
+      # cargo writes the git sources the committed Cargo.lock leaves out into it, as a build does:
+      # it is put back.
+      cp "$m/Cargo.lock" "$dirs/lock"
+      cargo metadata --format-version 1 --filter-platform "$target" \
+        --manifest-path "$(native "$m/Cargo.toml")" >"$dirs/$(basename "$(cd "$m" && pwd)").json" ||
+        { cp "$dirs/lock" "$m/Cargo.lock"; exit 1; }
+      cp "$dirs/lock" "$m/Cargo.lock"
+    done
+    echo "$(unix "$(rustc --print sysroot)")/share/doc/rust"
+  ) || die "cargo or rustc could not say what the programs are built with"
+  cp "$notices/COPYRIGHT-library.html" "$dir/"
+  for m in "$dirs"/*.json; do files+=("$(native "$m")"); done
+  python3 -I - "$(native "$dir/crates.txt")" "$(native "$notices/licenses")" "${files[@]}" <<'EOF' || die "a crate has no licence text"
+import json, os, re, sys
+NAMED = re.compile(r"licen[cs]e|^(copying|copyright|notice|unlicense)", re.I)
+CODE = re.compile(r"\.(rs|c|cc|cpp|h|hpp|m|py|sh|js|json|toml|ya?ml|html?|cmake)$", re.I)
+# The licences whose text stands for a crate that ships none, in Rust's own copies.
+COMMON = ("MIT", "Apache-2.0", "BSD-2-Clause", "ISC")
+crates, texts, bad = {}, {}, []
+for path in sys.argv[3:]:
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    package = {p["id"]: p for p in d["packages"]}
+    node = {n["id"]: n for n in d["resolve"]["nodes"]}
+    todo, seen = [i for i in d["workspace_members"] if package[i]["name"] != "xtask"], set()
+    while todo:
+        i = todo.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        todo += [e["pkg"] for e in node[i]["deps"] if any(k["kind"] != "dev" for k in e["dep_kinds"])]
+        if package[i]["source"]:
+            crates[package[i]["name"], package[i]["version"], package[i]["source"]] = package[i]
+lines = []
+for (name, version, source), p in sorted(crates.items()):
+    base, found = os.path.dirname(p["manifest_path"]), []
+    for at, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "target"))
+        found += [os.path.join(at, f) for f in sorted(files) if NAMED.search(f) and not CODE.search(f)]
+    if p["license_file"]:
+        own = os.path.join(base, p["license_file"])
+        found += [own] if own not in found else []
+    numbers = []
+    for f in found:
+        with open(f, encoding="utf-8", errors="replace") as t:
+            text = "\n".join(l.rstrip() for l in t.read().splitlines()).strip("\n") + "\n"
+        numbers.append(texts.setdefault(text, len(texts) + 1))
+    if not found:
+        choice = next((c for c in re.split(r" OR | ?/ ?", p["license"] or "") if c in COMMON), None)
+        if not choice:
+            bad.append(f"{name} {version} ({p['license']}) ships no licence text")
+            continue
+        who = ", ".join(re.sub(r" *<[^>]*>", "", a) for a in p["authors"]) or f"the authors of {name}"
+        with open(os.path.join(sys.argv[2], choice + ".txt"), encoding="utf-8") as t:
+            text = f"Copyright holders, by the crates that ship no text of their own: {who}\n\n{t.read()}"
+        numbers.append(texts.setdefault(text, len(texts) + 1))
+    lines.append(f"{name} {version}\n    {p['license'] or 'the licence of its text'}; "
+                 f"{p['repository'] or source}\n    texts: {', '.join(map(str, sorted(set(numbers))))}\n")
+for b in bad:
+    print(f"package: {b}", file=sys.stderr)
+if bad or not lines:
+    sys.exit(1)
+with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as f:
+    f.write("The Rust crates that reims-vgpu's programs are built with, each with its licence, where it comes\n"
+            "from, and the texts below that it ships. Where it ships none, the text is that of a licence it can\n"
+            "be had under, with the authors it names.\n\n")
+    f.write("".join(lines))
+    for text, n in texts.items():
+        f.write(f"\n======== text {n} ========\n\n{text}")
+print(f"package: {len(lines)} crates, {len(texts)} licence texts", file=sys.stderr)
+EOF
+}
+
 # What the archive holds that is not ours, and what its programs need from the system, written
 # into THIRD-PARTY.txt by `package`.
 third_party() { # PLATFORM ARCHIVE-ROOT
@@ -220,6 +322,12 @@ third_party() { # PLATFORM ARCHIVE-ROOT
     echo "- bzip2's libbz2 $(dpkg-query -W -f '${Version}' libbz2-dev), Debian's, linked into QEMU's programs."
     echo "  Its licence: third-party/bzip2/."
   fi
+  echo "- Rust crates, linked into the programs in bin/ and qemu/bin/: each with its version, licence"
+  echo "  and licence texts in third-party/rust/crates.txt. On Linux and Windows SDL3 is among them,"
+  echo "  in sdl3-src."
+  echo "- Rust's standard library, in the same programs: third-party/rust/COPYRIGHT-library.html."
+  echo "- Graft $(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/guest/graft/source.toml"), guest/prebuilt/Graft.kext and guest/prebuilt-arm64e/Graft-arm64e.kext:"
+  echo "  a kext of a project of its own. Its licence: third-party/graft/."
   case $platform in
     windows-*)
       echo "- MSYS2's CLANG64 packages whose DLLs QEMU, qemu-img and reims-vgpu-compile load, copied"
@@ -296,7 +404,7 @@ third_party() { # PLATFORM ARCHIVE-ROOT
 }
 
 package() { # PLATFORM VERSION STAGE OUT
-  local platform=$1 version=$2 stage out exe='' builds name root b f util_rev util_src
+  local platform=$1 version=$2 stage out exe='' builds name root b f util_rev util_src=''
   stage=$(unix "$3") out=$(unix "$4")
   [[ $platform == windows-* ]] && exe=.exe
   builds=()
@@ -305,7 +413,7 @@ package() { # PLATFORM VERSION STAGE OUT
   name=reims-vgpu-$version-$platform
   root=$out/$name
   [[ ! -e $root ]] || die "$root exists"
-  mkdir -p "$root/bin" "$root/third-party/qemu"
+  mkdir -p "$root/bin" "$root/third-party/qemu" "$root/third-party/graft"
   cp -R "${builds[0]}" "$root/qemu"
   # What QEMU's install holds for a build to link against, which nothing in the archive runs:
   # headers, static libraries and pkg-config files (libfdt's, from QEMU's dtc subproject).
@@ -331,6 +439,7 @@ package() { # PLATFORM VERSION STAGE OUT
     mkdir -p "$root/third-party/bzip2"
     cp /usr/share/doc/libbz2-dev/copyright "$root/third-party/bzip2/"
   fi
+  cp -R "$ROOT/guest/graft/LICENSE" "$ROOT/guest/graft/LICENSES" "$root/third-party/graft/"
   for f in "${GUEST_FILES[@]}"; do
     [[ -e $ROOT/$f ]] || die "the checkout has no $f"
     mkdir -p "$(dirname "$root/$f")"
@@ -346,6 +455,7 @@ package() { # PLATFORM VERSION STAGE OUT
     cp "$util_src/LICENSE" "$root/third-party/reims-util/"
     [[ ! -d $util_src/LICENSES ]] || cp -R "$util_src/LICENSES" "$root/third-party/reims-util/"
   fi
+  rust_licences "$platform" "$root" "$util_src"
   {
     echo "reims-vgpu $version"
     echo "commit $(git -C "$ROOT" rev-parse HEAD)"
@@ -491,6 +601,31 @@ sys.exit(1 if bad else 0)
 EOF
 }
 
+# crates_named ROOT: whether ROOT's third-party/rust/crates.txt names each crate of a registry that
+# the programs below ROOT were compiled from: rustc puts a crate's folder in cargo's registry,
+# NAME-VERSION, into a program, in the places its panics name.
+crates_named() {
+  python3 -I - "$(native "$1")" <<'EOF'
+import os, re, sys
+root, seen, read = sys.argv[1], {}, 0
+with open(os.path.join(root, "third-party", "rust", "crates.txt"), encoding="utf-8") as f:
+    listed = {"-".join(l.split()) for l in f.read().split("\n======== text ")[0].splitlines() if re.match(r"\S+ \d\S*$", l)}
+for d in ("bin", os.path.join("qemu", "bin")):
+    for name in sorted(os.listdir(os.path.join(root, d))):
+        with open(os.path.join(root, d, name), "rb") as f:
+            for c in re.findall(rb"registry[/\\]+src[/\\]+[^/\\]+[/\\]+([A-Za-z0-9_.+-]+)[/\\]", f.read()):
+                seen.setdefault(c.decode(), name)
+missing = sorted(set(seen) - listed)
+for c in missing:
+    print(f"check: {seen[c]} holds the crate {c}, which third-party/rust/crates.txt does not name", file=sys.stderr)
+if not seen:
+    print("check: no program names a crate it was compiled from", file=sys.stderr)
+if missing or not seen:
+    sys.exit(1)
+print(f"check: third-party/rust/crates.txt names {len(listed)} crates, the {len(seen)} its programs name among them")
+EOF
+}
+
 check() { # ARCHIVE PLATFORM VERSION
   local platform=$2 version=$3 dir root exe='' out q bad=0
   [[ $platform == windows-* ]] && exe=.exe
@@ -503,6 +638,7 @@ check() { # ARCHIVE PLATFORM VERSION
     known_libraries "$root" || bad=1
   fi
   embedded "$root" "reims-ctl$exe" || bad=1
+  crates_named "$root" || bad=1
   ((bad == 0)) || die "the archive is not one a release takes: its misses are above"
   # No install and no checkout: reims-ctl's directories empty, and no QEMU named.
   mkdir -p "$dir/home/data" "$dir/home/config" "$dir/home/cache"

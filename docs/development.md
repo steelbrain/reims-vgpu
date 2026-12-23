@@ -201,6 +201,10 @@ nightly:
   packages whose DLLs QEMU loads, with their licence texts in `third-party/`: each package's own,
   or where it installs no licence text, our copies of the texts its licence names, from
   `LICENSES/` and `.github/third-party/`) and what the programs need from the system.
+  `third-party/rust/crates.txt` has each Rust crate the programs are built with, by the versions
+  the `Cargo.lock` files name, with its licence texts (`release.sh`'s `rust_licences`, from `cargo
+  metadata` and the crates' own files). The check of an archive fails where one of its programs
+  names a crate that the list lacks.
   VERSION's `committed` line is the commit's time in UTC, by which `reims-ctl update` orders two
   builds of one day.
 - The Linux archives need glibc 2.41, Debian 13's, or a newer one (`release.sh`'s `GLIBC_FLOOR`),
