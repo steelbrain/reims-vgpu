@@ -229,7 +229,9 @@ impl TssClient {
         }
     }
 
-    /// Sets how many attempts a request gets, and the wait before the second (doubling after).
+    /// Sets how many attempts a request gets, and the wait before the second (doubling after):
+    /// for the tests.
+    #[cfg(test)]
     pub fn retries(mut self, attempts: u32, backoff: Duration) -> Self {
         self.attempts = attempts.max(1);
         self.backoff = backoff;

@@ -546,9 +546,9 @@ impl Files {
     fn keep_for_eacs(&self, table: &Table) -> Result<()> {
         let disk = File::open(self.part(DISK)).context("open the disk")?;
         let isc = table.isc();
-        copy_sparse(&disk, isc.offset(), isc.len(), &self.part(EACS_ISC), 0)?;
+        copy_sparse(&disk, isc.offset(), isc.len(), &self.part(EACS_ISC))?;
         let aux = File::open(self.part(AUX_TRIMMED)).context("open the auxiliary storage")?;
-        copy_sparse(&aux, 0, AUX_SIZE, &self.part(EACS_AUX), 0)
+        copy_sparse(&aux, 0, AUX_SIZE, &self.part(EACS_AUX))
     }
 
     /// Keeps the disk as written for [`finish_eacs`] to start the VM again from, as a clone,
@@ -655,13 +655,13 @@ fn clone_file(from: &Path, to: &Path) -> bool {
     cloned
 }
 
-/// Copies `len` bytes of `from` at `at` into a new file `to` at `to_at`, writing only the 4 KiB
+/// Copies `len` bytes of `from` at `at` into a new file `to`, writing only the 4 KiB
 /// blocks that aren't all zeroes, so the copy stays sparse.
-fn copy_sparse(from: &File, at: u64, len: u64, to: &Path, to_at: u64) -> Result<()> {
+fn copy_sparse(from: &File, at: u64, len: u64, to: &Path) -> Result<()> {
     use reims_apfs::file_at::FileAt as _;
     let out = File::create(to).with_context(|| format!("make {}", to.display()))?;
     let _ = crate::sys::set_sparse(&out);
-    out.set_len(to_at + len)?;
+    out.set_len(len)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut done = 0;
     while done < len {
@@ -672,7 +672,7 @@ fn copy_sparse(from: &File, at: u64, len: u64, to: &Path, to_at: u64) -> Result<
             .with_context(|| format!("read {n} bytes at {}", at + done))?;
         for (i, b) in buf[..n].chunks(4096).enumerate() {
             if b.iter().any(|x| *x != 0) {
-                out.write_all_at(b, to_at + done + (i * 4096) as u64)
+                out.write_all_at(b, done + (i * 4096) as u64)
                     .with_context(|| format!("write {}", to.display()))?;
             }
         }
@@ -1046,7 +1046,7 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
     }
     if !clone_file(&pre, &part) {
         let f = File::open(&pre).with_context(|| format!("open {}", pre.display()))?;
-        copy_sparse(&f, 0, f.metadata()?.len(), &part, 0)?;
+        copy_sparse(&f, 0, f.metadata()?.len(), &part)?;
     }
     OpenOptions::new()
         .write(true)
@@ -1159,11 +1159,9 @@ pub mod testkit {
                         mode: 0o755,
                         uid: 0,
                         gid: 0,
-                        bsd_flags: 0,
-                        xattrs: Vec::new(),
                     })
                     .collect();
-                let built = fsbuild::build(&items, true, w::FORMAT_TIME).unwrap();
+                let built = fsbuild::build(&items, w::FORMAT_TIME).unwrap();
                 files.push(
                     built
                         .stream_items

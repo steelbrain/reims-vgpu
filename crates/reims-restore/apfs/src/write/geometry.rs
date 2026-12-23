@@ -58,13 +58,9 @@ pub struct Geometry {
     pub first_free: u64,
     /// Volume slots the container records room for (`nx_max_file_systems`).
     pub max_volumes: u64,
-    /// The smaller of the main free queue's node limit and eight.
-    pub ephemeral_min_blocks: u64,
     /// The internal pool's and main device's free-queue node limits.
     pub fq_pool_limit: u64,
     pub fq_main_limit: u64,
-    /// The space manager's fixed structure in blocks (one, for our sizes).
-    pub manager_blocks: u64,
     /// The offsets of the space manager's trailing arrays.
     pub xid_array_offset: u64,
     pub slot_array_offset: u64,
@@ -121,6 +117,7 @@ impl Geometry {
         let free_list_offset = slot_array_offset + (2 * pool_bitmaps).div_ceil(8) * 8;
         let address_offset = free_list_offset + (2 * slots).div_ceil(8) * 8;
         let second_address_offset = address_offset + 8 * listed;
+        // The space manager's fixed structure in blocks (one, for our sizes).
         let manager_blocks = second_address_offset.div_ceil(BLOCK_SIZE);
 
         let fq_pool_limit = queue_nodes(pool_blocks.div_ceil(8));
@@ -130,6 +127,7 @@ impl Geometry {
             _ => 8,
         };
         let fq_main_limit = queue_nodes(block_count.div_ceil(share));
+        // The smaller of the main free queue's node limit and eight.
         let ephemeral_min_blocks = fq_main_limit.min(8);
 
         // The data area holds the checkpoints and the room the free queues may grow into; the
@@ -161,10 +159,8 @@ impl Geometry {
             pool_base,
             first_free,
             max_volumes,
-            ephemeral_min_blocks,
             fq_pool_limit,
             fq_main_limit,
-            manager_blocks,
             xid_array_offset,
             slot_array_offset,
             free_list_offset,

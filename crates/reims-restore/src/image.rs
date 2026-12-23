@@ -13,21 +13,12 @@ use crate::pipeline::cancelled;
 use crate::source::{Cursor, ReadAt, SubRange};
 use crate::udif::Udif;
 
-/// What an image member is, layer by layer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Layers {
-    /// An Apple Encrypted Archive around the rest.
-    pub encrypted: bool,
-    /// A UDIF image (inside the archive, if any).
-    pub udif: bool,
-}
-
-/// A source of an image's bytes, any of the layers.
+/// A source of an image's bytes.
 pub type Source = Arc<dyn ReadAt>;
 
 /// Opens member `name` of `ipsw`, a stored image: returns its plaintext (the archive decrypted,
-/// with its key from `keys`) and what it was.
-pub fn open_plain(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(Source, Layers)> {
+/// with its key from `keys`).
+pub fn open_plain(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<Source> {
     let range = ipsw
         .range(name)?
         .with_context(|| format!("{name} is deflated in the IPSW, so it can't be read in place"))?;
@@ -38,15 +29,9 @@ pub fn open_plain(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(So
     if aea::is_aea(&head) {
         let key = aea::archive_key(&range, keys).with_context(|| format!("get {name}'s key"))?;
         let plain = Aea::open(range, &key).with_context(|| format!("decrypt {name}"))?;
-        Ok((
-            Arc::new(plain),
-            Layers {
-                encrypted: true,
-                udif: false,
-            },
-        ))
+        Ok(Arc::new(plain))
     } else {
-        Ok((Arc::new(range), Layers::default()))
+        Ok(Arc::new(range))
     }
 }
 
@@ -114,29 +99,27 @@ pub fn plain_stream(
     if ipsw.range(name)?.is_none() {
         bail!("{name} is an encrypted archive deflated in the IPSW, which no IPSW has been");
     }
-    let (plain, _) = open_plain(ipsw, name, keys)?;
+    let plain = open_plain(ipsw, name, keys)?;
     Ok((plain.len(), Box::new(Cursor::new(plain))))
 }
 
 /// Opens member `name` as a disk: its plaintext, unpacked if it is a UDIF image.
-pub fn open_disk(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(Source, Layers)> {
-    let (plain, mut layers) = open_plain(ipsw, name, keys)?;
+pub fn open_disk(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<Source> {
+    let plain = open_plain(ipsw, name, keys)?;
     if is_udif(&*plain)? {
         let img = Udif::open(plain).with_context(|| format!("open {name} as a UDIF image"))?;
-        layers.udif = true;
-        Ok((Arc::new(img), layers))
+        Ok(Arc::new(img))
     } else {
-        Ok((plain, layers))
+        Ok(plain)
     }
 }
 
 /// Opens member `name`'s APFS container: the `Apple_APFS` partition of its disk, or the whole
 /// disk where it is the container itself.
-pub fn open_apfs(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(Source, Layers)> {
-    let (plain, mut layers) = open_plain(ipsw, name, keys)?;
+pub fn open_apfs(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<Source> {
+    let plain = open_plain(ipsw, name, keys)?;
     if is_udif(&*plain)? {
         let img = Udif::open(plain).with_context(|| format!("open {name} as a UDIF image"))?;
-        layers.udif = true;
         let p = img
             .partition("Apple_APFS")
             .with_context(|| format!("find {name}'s APFS container"))?
@@ -144,10 +127,10 @@ pub fn open_apfs(ipsw: &Ipsw, name: &str, keys: &AppleKeyService) -> Result<(Sou
         let img: Source = Arc::new(img);
         let part = SubRange::new(img, p.offset, p.len)?;
         check_nxsb(&part, name)?;
-        Ok((Arc::new(part), layers))
+        Ok(Arc::new(part))
     } else {
         check_nxsb(&*plain, name)?;
-        Ok((plain, layers))
+        Ok(plain)
     }
 }
 
@@ -168,7 +151,7 @@ pub fn open_container_source(
     name: &str,
     keys: &AppleKeyService,
 ) -> Result<(Source, reims_apfs::Container)> {
-    let (src, _) = open_apfs(ipsw, name, keys)?;
+    let src = open_apfs(ipsw, name, keys)?;
     let c =
         reims_apfs::open(src.clone()).with_context(|| format!("open {name}'s APFS container"))?;
     Ok((src, c))

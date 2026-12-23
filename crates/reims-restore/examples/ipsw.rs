@@ -61,12 +61,12 @@ fn extract(path: &Path, component: &str, out: &Path, apfs: bool) -> Result<()> {
         .context("the component has no path")?
         .to_owned();
     let keys = AppleKeyService::default();
-    let (src, layers) = if apfs {
+    let src = if apfs {
         image::open_apfs(&ipsw, &member, &keys)?
     } else {
         image::open_disk(&ipsw, &member, &keys)?
     };
-    eprintln!("{member}: {layers:?}, {} bytes", src.len());
+    eprintln!("{member}: {} bytes", src.len());
     let mut f = File::options()
         .write(true)
         .create_new(true)

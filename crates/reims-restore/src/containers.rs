@@ -251,13 +251,10 @@ fn entries_volume<'a>(
             mode: e.mode,
             uid: e.uid,
             gid: e.gid,
-            bsd_flags: 0,
-            xattrs: Vec::new(),
         });
         bytes.push(b);
     }
-    let built =
-        fsbuild::build(&items, true, src.t).with_context(|| format!("lay out {}", v.name))?;
+    let built = fsbuild::build(&items, src.t).with_context(|| format!("lay out {}", v.name))?;
     let streams = built
         .stream_items
         .iter()

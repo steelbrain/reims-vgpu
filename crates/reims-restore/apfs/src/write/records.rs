@@ -74,19 +74,18 @@ pub fn inode(oid: u64, i: &Inode) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// A directory entry record (a hashed `j_drec_hashed_key_t`): the parent's identifier keys it,
-/// then a word holding the name length (with its NUL) and the name's 22-bit hash, then the name
-/// and a NUL. The value names the child, when it was added, and its `DT_*` type.
+/// then a word holding the name length (with its NUL) and the name's 22-bit hash, folding case as
+/// every volume written here does, then the name and a NUL. The value names the child, when it was added, and its `DT_*` type.
 #[must_use]
 pub fn dir_rec(
     parent: u64,
     name: &[u8],
-    fold: bool,
     file_id: u64,
     date_added: u64,
     dtype: u16,
 ) -> (Vec<u8>, Vec<u8>) {
     let name_len = (name.len() + 1) as u32; // includes the NUL
-    let nlh = (name_len & 0x3ff) | (names::hash(name, fold) << 10);
+    let nlh = (name_len & 0x3ff) | (names::hash(name, true) << 10);
     let mut key = key_word(parent, rec::DIR_REC).to_le_bytes().to_vec();
     key.extend_from_slice(&nlh.to_le_bytes());
     key.extend_from_slice(name);
@@ -106,7 +105,7 @@ pub fn dir_rec(
 /// directories are `drwxr-xr-x`, owned by root, parented to inode 1, and carry their own name as
 /// a NAME extended field.
 #[must_use]
-pub fn empty_volume_records(fold: bool, t: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub fn empty_volume_records(t: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
     let dir = |oid: u64, name: &[u8], mode: u16| {
         let mut i = new_inode(1, oid, mode, t);
         i.xfields.push(name_xfield(name));
@@ -114,8 +113,8 @@ pub fn empty_volume_records(fold: bool, t: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
     };
     // The root directory is `drwxr-xr-x`, the private directory `drw-r--r--`.
     let mut recs = vec![
-        dir_rec(1, b"private-dir", fold, 3, t, DT_DIR),
-        dir_rec(1, b"root", fold, 2, t, DT_DIR),
+        dir_rec(1, b"private-dir", 3, t, DT_DIR),
+        dir_rec(1, b"root", 2, t, DT_DIR),
         dir(2, b"root", 0o040755),
         dir(3, b"private-dir", 0o040644),
     ];

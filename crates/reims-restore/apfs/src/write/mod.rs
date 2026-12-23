@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn a_container_with_volumes_opens_and_reads() {
         let block_count = 128_000;
-        let empty = || super::fsbuild::build(&[], true, super::FORMAT_TIME).unwrap();
+        let empty = || super::fsbuild::build(&[], super::FORMAT_TIME).unwrap();
         let mut system = super::VolumeDef::of(
             "Macintosh HD",
             [0x11; 16],
@@ -464,9 +464,8 @@ mod tests {
         assert_eq!(recs.len(), 4); // two directory entries and two inodes
     }
 
-    /// A tree of directories, files of many sizes, empty files, symbolic links, attributes and a
-    /// clone, big enough that every tree of the volume has index nodes, and the bytes of each
-    /// file.
+    /// A tree of directories, files of many sizes, empty files, symbolic links and a clone, big
+    /// enough that every tree of the volume has index nodes, and the bytes of each file.
     pub(super) fn many_files(n: usize) -> (Vec<super::fsbuild::Item>, Vec<Vec<u8>>) {
         use super::fsbuild::{Item, Kind};
         let item = |path: String, kind: Kind, mode: u16| Item {
@@ -475,8 +474,6 @@ mod tests {
             mode,
             uid: 0,
             gid: 0,
-            bsd_flags: 0,
-            xattrs: Vec::new(),
         };
         let mut items = Vec::new();
         let mut bytes = Vec::new();
@@ -491,16 +488,11 @@ mod tests {
         for i in 0..n {
             let len = (i * 997) % 20_000;
             let body: Vec<u8> = (0..len).map(|j| (i + j * 31) as u8).collect();
-            let mut it = item(
+            items.push(item(
                 format!("top/sub{}/file-{i:05}", i % 8),
                 Kind::File { len: len as u64 },
                 0o644,
-            );
-            if i % 50 == 0 {
-                it.xattrs
-                    .push((b"com.example.tag".to_vec(), format!("tag {i}").into_bytes()));
-            }
-            items.push(it);
+            ));
             bytes.push(body);
             if i % 100 == 0 {
                 items.push(item(
@@ -530,7 +522,7 @@ mod tests {
         items: &[super::fsbuild::Item],
         bytes: &[Vec<u8>],
     ) -> HashMap<u64, Vec<u8>> {
-        let built = super::fsbuild::build(items, true, super::FORMAT_TIME).unwrap();
+        let built = super::fsbuild::build(items, super::FORMAT_TIME).unwrap();
         let stream_items = built.stream_items.clone();
         let def = super::VolumeDef::of("Files", [0x44; 16], crate::ondisk::apfs::ROLE_NONE, built);
         let formed =
@@ -548,8 +540,7 @@ mod tests {
     }
 
     // A volume of thousands of files, whose records take a tree with index nodes (a leaf holds
-    // 4 KiB of them), reads back through the reader: every file's bytes, every
-    // link's target, the clone's bytes, and the attributes.
+    // 4 KiB of them), reads back through the reader: every file's bytes and the clone's.
     #[test]
     fn a_volume_of_many_files_reads_back() {
         use super::fsbuild::Kind;
@@ -598,7 +589,7 @@ mod tests {
             .collect();
         let items: Vec<_> = keep.iter().map(|&i| all[i].clone()).collect();
         let bytes: Vec<_> = keep.iter().map(|&i| all_bytes[i].clone()).collect();
-        let built = super::fsbuild::build(&items, true, super::FORMAT_TIME).unwrap();
+        let built = super::fsbuild::build(&items, super::FORMAT_TIME).unwrap();
         let mut recs: Vec<Record> = built
             .records
             .iter()
@@ -702,10 +693,10 @@ mod tests {
 
     #[test]
     fn a_directory_entry_matches_a_formatted_volumes() {
-        let (k, v) = records::dir_rec(1, b"root", true, 2, ROOT_T, DT_DIR);
+        let (k, v) = records::dir_rec(1, b"root", 2, ROOT_T, DT_DIR);
         assert_eq!(k, unhex("010000000000009005e471b6726f6f7400"));
         assert_eq!(v, unhex("0200000000000000bbe8a380553fe7180400"));
-        let (k, v) = records::dir_rec(1, b"private-dir", true, 3, PRIV_T, DT_DIR);
+        let (k, v) = records::dir_rec(1, b"private-dir", 3, PRIV_T, DT_DIR);
         assert_eq!(k, unhex("01000000000000900c8ca6ac707269766174652d64697200"));
         assert_eq!(v, unhex("030000000000000013fda380553fe7180400"));
     }
@@ -747,7 +738,7 @@ mod tests {
     // table of contents 64 bytes, keys 57, the free gap, then the values, and a valid checksum.
     #[test]
     fn an_empty_volume_node_lays_out_as_a_formatted_ones() {
-        let recs = records::empty_volume_records(true, ROOT_T);
+        let recs = records::empty_volume_records(ROOT_T);
         let longest_key = recs.iter().map(|(k, _)| k.len()).max().unwrap() as u32;
         let longest_val = recs.iter().map(|(_, v)| v.len()).max().unwrap() as u32;
         let node = NodeSpec {
