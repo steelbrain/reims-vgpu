@@ -1057,21 +1057,8 @@ crosses the API, or the platform under it, forces them.
 
 ## 17. Conventions
 
-[conventions.md](conventions.md) has the full list; the ones code cites:
-
-### 17.1 Naming
-
-Names say what things mean (`Raise`, `Held`, `SerialQueue`). No Objective-C class or
-selector-keyword names. A field of a guest record, the wire or a copy of a Metal struct whose
-meaning nothing states is `field_xx`, its byte offset in hex; a name that is ours carries
-`// name is ours: <evidence>`.
-
-### 17.2 Odd behaviours and comments
-
-An odd behaviour the guest or host can see carries a doc comment at the code that says what it is
-and who sees it, and a test named for the behaviour. Changing it changes what the guest or host
-sees, and is done only as a deliberate change in a commit of its own. Comments say why, in terms of
-what the guest or host observes, and may name a test.
+Names (17.1) and odd behaviours (17.2) are [conventions.md](conventions.md)'s. Here is what core's
+lints hold its code to, which code cites by these numbers.
 
 ### 17.3 `unsafe`
 
@@ -1091,5 +1078,5 @@ Core denies `indexing_slicing`, `unwrap_used`, `expect_used`, `panic`, `unreacha
 the lossy casts, `integer_division_remainder_used` and `undocumented_unsafe_blocks` outside tests.
 Arithmetic uses std's explicit forms; `num.rs` holds the rest: wrapping alignment, the lossless
 `usize` conversions, and the integer results the guest sees, each a named rule that says why it is
-kept. It is the only production module of core that may use `as`.
-`#[expect(lint, reason = "…")]` on the narrowest item replaces an `allow` with a comment.
+kept. It alone may use `as` throughout; elsewhere a cast stands under an `#[expect]` of its own,
+with its reason.

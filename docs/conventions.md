@@ -1,8 +1,8 @@
 # Conventions
 
 The conventions the code follows. [AGENTS.md](../AGENTS.md) holds the rules
-of work around them, and [architecture.md](architecture.md) section 17
-repeats the ones code cites.
+of work around them, and [architecture.md](architecture.md) section 17 says
+where core may use `unsafe` and which lints it denies.
 
 - **Names say what things mean**: `Raise`, `Held`, `SerialQueue`,
   `HostRange`.
