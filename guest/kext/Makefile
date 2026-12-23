@@ -36,7 +36,6 @@ BINARY   = $(KEXT)/Contents/MacOS/$(NAME)
 
 KDK        ?=
 
-TRACE   ?= 0
 DTRACE  ?= 0
 
 # The guest's architecture: x86_64 (macOS 11 and later) or arm64e (the arm64 guests Ambrosia
@@ -71,7 +70,7 @@ endif
 # does not ship (RgfxPointerDevice.hpp).
 FLAGS = $(ARCH) $(GRAFT_INC) $(GUEST_FLAGS) -mkernel -nostdinc -isystem $(KERNEL) -Isrc/shim \
 	-I../../crates/reims-vgpu-graphics/include \
-	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' -DRGFX_FB_TRACE=$(TRACE) \
+	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' \
 	-Os -Wall -Wextra -Wshadow-all -Werror -Wno-unused-parameter \
 	-Wno-deprecated-declarations
 

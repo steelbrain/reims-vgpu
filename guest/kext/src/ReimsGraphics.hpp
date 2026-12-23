@@ -187,33 +187,6 @@ public:
 	                       IOUserClient **clientH) override;
 	// IOFramebuffer's setup for the current mode, which gets no VRAM range (getVRAMRange).
 	IOReturn setupForCurrentConfig() override;
-
-#if RGFX_FB_TRACE
-	// A trace build (make TRACE=1) logs what IOFramebuffer and its clients call on the
-	// driver, forwarding each of these to IOFramebuffer.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Woverloaded-virtual"
-	IOReturn open() override;
-	void close() override;
-	IOReturn setGammaTable(UInt32 channelCount, UInt32 dataCount, UInt32 dataWidth,
-	                       void *data) override;
-#pragma clang diagnostic pop
-	IOReturn setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) override;
-	IOReturn powerStateWillChangeTo(IOPMPowerFlags flags, unsigned long state,
-	                                IOService *whatDevice) override;
-	IOReturn powerStateDidChangeTo(IOPMPowerFlags flags, unsigned long state,
-	                               IOService *whatDevice) override;
-	IOReturn requestProbe(IOOptionBits options) override;
-	IOReturn message(UInt32 type, IOService *provider, void *argument = 0) override;
-	bool isConsoleDevice() override;
-	IOReturn setCLUTWithEntries(IOColorEntry *colors, UInt32 index, UInt32 numEntries,
-	                            IOOptionBits options) override;
-	// And the properties processes read of it.
-	using IOFramebuffer::copyProperty;
-	OSObject *copyProperty(const OSSymbol *aKey) const override;
-	OSObject *copyProperty(const OSString *aKey) const override;
-	OSObject *copyProperty(const char *aKey) const override;
-#endif
 #else
 	// IOMobileFramebufferLegacy (ReimsGraphicsMobile.cpp): the class's own pure methods.
 	RgfxIOMFBWord set_notify_tag_mask_gated(IOMFB_NotificationType type, IOMFBNotifyRequest *request,
@@ -453,11 +426,6 @@ public:
 	void forgetDeferred(UInt64 seqno);
 
 private:
-#if RGFX_FB_TRACE
-	IOReturn connectionAttribute(IOIndex connectIndex, IOSelect attribute, uintptr_t *value);
-	IOReturn setConnectionAttribute(IOIndex connectIndex, IOSelect attribute, uintptr_t value);
-#endif
-
 	// The display's modes. IDs stay with a mode (its size and rate) for the
 	// driver's life, as IOFramebuffer asks, and are never reused.
 	// (RgfxDisplayModes.hpp: the list IOFramebuffer sees, the mode set and the startup mode.)

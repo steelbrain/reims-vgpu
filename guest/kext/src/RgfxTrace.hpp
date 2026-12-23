@@ -52,17 +52,3 @@ inline UInt64 rgfxKeyOf(const char *s)
 		h = (h ^ static_cast<UInt8>(*s)) * 0x100000001b3ull;
 	return h;
 }
-
-#if RGFX_FB_TRACE
-// A trace build's line for a property a process (not the kernel) reads of `who`: the first
-// two reads of each key, and whether the entry has it.
-inline void rgfxTracePropertyRead(const char *who, const char *key, bool found)
-{
-	static char site;
-	RgfxCaller caller;
-	if (caller.pid == 0 || !rgfxFirstCalls(&site, rgfxKeyOf(who) ^ rgfxKeyOf(key), 2))
-		return;
-	IOLog("RGFX prop %s read '%s' by %s[%d]: %s\n", who, key ? key : "(null)", caller.name,
-	      caller.pid, found ? "found" : "MISSING");
-}
-#endif

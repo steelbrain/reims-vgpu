@@ -163,57 +163,6 @@ inline UInt32 field32(const volatile UInt8 *payload, UInt32 offset)
 	return *reinterpret_cast<const volatile UInt32 *>(payload + offset);
 }
 
-#if RGFX_FB_TRACE
-// A trace line, logged for a site's first `limit` calls.
-#define FBTRACE(limit, fmt, ...)                                                             \
-	do {                                                                                 \
-		static UInt32 traced_;                                                       \
-		if (__atomic_fetch_add(&traced_, 1, __ATOMIC_RELAXED) < (limit))           \
-			IOLog("RGFX fb " fmt "\n", ##__VA_ARGS__);                          \
-	} while (0)
-
-#if defined(__x86_64__)
-// An attribute's call, logged for the first few calls of each (kind, attribute). Its callers, the
-// IOFramebuffer attribute methods, are x86-64's alone.
-void traceAttribute(const char *kind, IOIndex connect, IOSelect attribute, uintptr_t value,
-                    IOReturn r)
-{
-	struct Seen {
-		const char *kind;
-		IOSelect attribute;
-		UInt32 count;
-	};
-	static Seen seen[128];
-	UInt32 i = 0;
-	for (; i < 128 && seen[i].kind; i++) {
-		if (seen[i].kind == kind && seen[i].attribute == attribute)
-			break;
-	}
-	if (i == 128)
-		return;
-	if (!seen[i].kind) {
-		seen[i].kind = kind;
-		seen[i].attribute = attribute;
-	}
-	if (seen[i].count++ >= 4)
-		return;
-	char cc[5];
-	for (int b = 0; b < 4; b++) {
-		char c = static_cast<char>((attribute >> (24 - 8 * b)) & 0xff);
-		cc[b] = c >= 0x20 && c < 0x7f ? c : '.';
-	}
-	cc[4] = 0;
-	IOLog("RGFX fb %s conn %d '%s' (0x%x) value 0x%lx -> 0x%x\n", kind, static_cast<int>(connect),
-	      cc, attribute, static_cast<unsigned long>(value), r);
-}
-#endif
-#else
-#define FBTRACE(...) do {} while (0)
-#if defined(__x86_64__)
-inline void traceAttribute(const char *, IOIndex, IOSelect, uintptr_t, IOReturn) {}
-#endif
-#endif
-
 // The guest's clock in nanoseconds, which RgfxVblankClock maps the host's stamps in, and back: an
 // x86-64 guest's mach_absolute_time counts nanoseconds, and an arm64 guest's its timebase's ticks.
 inline UInt64 clockNs(UInt64 absolute)
@@ -1999,9 +1948,7 @@ IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt3
 		}
 	}
 	if (type != kIOFBServerConnectType || !stateLock) {
-		IOReturn r = super::newUserClient(owningTask, securityID, type, clientH);
-		FBTRACE(32, "newUserClient type %u -> 0x%x", type, r);
-		return r;
+		return super::newUserClient(owningTask, securityID, type, clientH);
 	}
 	IOLockLock(stateLock);
 	const IOUserClient *held = static_cast<const IOUserClient *>(scanoutOwner.client);
@@ -2038,7 +1985,6 @@ IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt3
 		      "its mode configuration is dropped\n");
 	}
 	IOReturn r = super::newUserClient(owningTask, securityID, type, clientH);
-	FBTRACE(32, "newUserClient type %u -> 0x%x", type, r);
 	IOUserClient *made = r == kIOReturnSuccess && clientH ? *clientH : nullptr;
 	if (made) {
 		task_reference(owningTask);
@@ -3009,9 +2955,7 @@ IOReturn ReimsGraphics::enableController()
 	IODisplayModeID startup = modeSet.startupId;
 	bool ok = modeSet.modeFor(startup, &m);
 	IOLockUnlock(stateLock);
-	IOReturn r = ok ? setScanout(m) : kIOReturnNotReady;
-	FBTRACE(8, "enableController: startup mode %d -> 0x%x", static_cast<int>(startup), r);
-	return r;
+	return ok ? setScanout(m) : kIOReturnNotReady;
 }
 
 IODeviceMemory *ReimsGraphics::getApertureRange(IOPixelAperture aperture)
@@ -3026,7 +2970,6 @@ IODeviceMemory *ReimsGraphics::getApertureRange(IOPixelAperture aperture)
 	if (!ok)
 		return nullptr;
 	UInt64 length = round_page_64(static_cast<UInt64>(strideFor(m.width)) * m.height);
-	FBTRACE(8, "getApertureRange: %ux%u, 0x%llx bytes", m.width, m.height, length);
 	return roomMemory(scanoutRoom().offset, length);
 }
 
@@ -3081,7 +3024,6 @@ IOReturn ReimsGraphics::setupForCurrentConfig()
 		scanoutOwner.endSetup(outer);
 		IOLockUnlock(stateLock);
 	}
-	FBTRACE(8, "setupForCurrentConfig -> 0x%x", r);
 	return r;
 }
 
@@ -3096,7 +3038,6 @@ IOItemCount ReimsGraphics::getDisplayModeCount()
 	IOLockLock(stateLock);
 	reportedCount = modeSet.list(nullptr);
 	IOLockUnlock(stateLock);
-	FBTRACE(16, "getDisplayModeCount -> %u", reportedCount);
 	return reportedCount;
 }
 
@@ -3107,8 +3048,6 @@ IOReturn ReimsGraphics::getDisplayModes(IODisplayModeID *allDisplayModes)
 {
 	IOLockLock(stateLock);
 	modeSet.fill(allDisplayModes, reportedCount);
-	FBTRACE(16, "getDisplayModes: %u modes, first %d", reportedCount,
-	        reportedCount ? static_cast<int>(allDisplayModes[0]) : -1);
 	IOLockUnlock(stateLock);
 	return kIOReturnSuccess;
 }
@@ -3127,8 +3066,6 @@ IOReturn ReimsGraphics::getInformationForDisplayMode(IODisplayModeID displayMode
 	if (ok)
 		imageSize(m, &mmWide, &mmHigh);
 	IOLockUnlock(stateLock);
-	FBTRACE(48, "getInformationForDisplayMode %d: %s %ux%u", static_cast<int>(displayMode),
-	        ok ? "ok" : "UNKNOWN", ok ? m.width : 0, ok ? m.height : 0);
 	if (!info)
 		return kIOReturnBadArgument;
 	if (!ok)
@@ -3152,8 +3089,6 @@ UInt64 ReimsGraphics::getPixelFormatsForDisplayMode(IODisplayModeID, IOIndex)
 IOReturn ReimsGraphics::getPixelInformation(IODisplayModeID displayMode, IOIndex depth,
                                             IOPixelAperture aperture, IOPixelInformation *pixelInfo)
 {
-	FBTRACE(48, "getPixelInformation mode %d depth %d aperture %d", static_cast<int>(displayMode),
-	        static_cast<int>(depth), static_cast<int>(aperture));
 	if (depth != 0 || aperture != kIOFBSystemAperture || !pixelInfo)
 		return noSuchMode(RgfxModeCall::PixelInformation);
 	Mode m;
@@ -3183,7 +3118,6 @@ IOReturn ReimsGraphics::getCurrentDisplayMode(IODisplayModeID *displayMode, IOIn
 	IOLockLock(stateLock);
 	IODisplayModeID id = modeSet.haveCurrent ? modeSet.current.id : modeSet.startupId;
 	IOLockUnlock(stateLock);
-	FBTRACE(32, "getCurrentDisplayMode -> %d", static_cast<int>(id));
 	if (displayMode)
 		*displayMode = id;
 	if (depth)
@@ -3193,7 +3127,6 @@ IOReturn ReimsGraphics::getCurrentDisplayMode(IODisplayModeID *displayMode, IOIn
 
 IOReturn ReimsGraphics::setDisplayMode(IODisplayModeID displayMode, IOIndex depth)
 {
-	FBTRACE(16, "setDisplayMode %d depth %d", static_cast<int>(displayMode), static_cast<int>(depth));
 	if (depth != 0)
 		return noSuchMode(RgfxModeCall::SetMode);
 	Mode m;
@@ -3208,7 +3141,6 @@ IOReturn ReimsGraphics::getStartupDisplayMode(IODisplayModeID *displayMode, IOIn
 	IOLockLock(stateLock);
 	IODisplayModeID id = modeSet.startupId;
 	IOLockUnlock(stateLock);
-	FBTRACE(16, "getStartupDisplayMode -> %d", static_cast<int>(id));
 	if (displayMode)
 		*displayMode = id;
 	if (depth)
@@ -3218,8 +3150,6 @@ IOReturn ReimsGraphics::getStartupDisplayMode(IODisplayModeID *displayMode, IOIn
 
 IOReturn ReimsGraphics::setStartupDisplayMode(IODisplayModeID displayMode, IOIndex depth)
 {
-	FBTRACE(16, "setStartupDisplayMode %d depth %d", static_cast<int>(displayMode),
-	        static_cast<int>(depth));
 	if (depth != 0)
 		return noSuchMode(RgfxModeCall::SetStartupMode);
 	Mode m;
@@ -3243,8 +3173,6 @@ IOReturn ReimsGraphics::getTimingInfoForDisplayMode(IODisplayModeID displayMode,
 	if (p)
 		given = p->timing;
 	IOLockUnlock(stateLock);
-	FBTRACE(48, "getTimingInfoForDisplayMode %d: %s%s, flags in 0x%x", static_cast<int>(displayMode),
-	        ok ? "ok" : "UNKNOWN", p ? " programmed" : "", info ? static_cast<unsigned>(info->flags) : 0);
 	if (!info)
 		return kIOReturnBadArgument;
 	if (!ok)
@@ -3308,9 +3236,6 @@ IOReturn ReimsGraphics::connectFlags(IOIndex connectIndex, IODisplayModeID displ
 		         kDisplayModeSafetyFlags;
 		r = kIOReturnSuccess;
 	}
-	FBTRACE(48, "connectFlags conn %d mode %d -> 0x%x flags 0x%x", static_cast<int>(connectIndex),
-	        static_cast<int>(displayMode), r,
-	        r == kIOReturnSuccess ? static_cast<unsigned>(*flags) : 0);
 	return r;
 }
 
@@ -3326,8 +3251,6 @@ IOReturn ReimsGraphics::validateDetailedTiming(void *description, IOByteCount de
 	} else if (description && descripSize == sizeof(IODetailedTimingInformationV2)) {
 		t = static_cast<IODetailedTimingInformationV2 *>(description);
 	} else {
-		FBTRACE(8, "validateDetailedTiming: %lu bytes: not a timing",
-		        static_cast<unsigned long>(descripSize));
 		return kIOReturnUnsupported;
 	}
 	bool scaled = (t->horizontalScaled && t->horizontalScaled != t->horizontalActive) ||
@@ -3345,9 +3268,6 @@ IOReturn ReimsGraphics::validateDetailedTiming(void *description, IOByteCount de
 	if (ok)
 		imageSize(host, &mmWide, &mmHigh);
 	IOLockUnlock(stateLock);
-	FBTRACE(32, "validateDetailedTiming %ux%u (scaled %ux%u) at %u mHz, clock %llu: %s",
-	        t->horizontalActive, t->verticalActive, t->horizontalScaled, t->verticalScaled, refresh,
-	        t->pixelClock, ok ? "ok" : "REFUSED");
 	if (!ok)
 		return kIOReturnUnsupportedMode;
 	if (desc) {
@@ -3406,7 +3326,6 @@ IOReturn ReimsGraphics::getAttribute(IOSelect attribute, uintptr_t *value)
 	if (attribute == kIOHardwareCursorAttribute) {
 		if (value)
 			*value = 1;
-		traceAttribute("getAttribute", -1, attribute, 1, kIOReturnSuccess);
 		return kIOReturnSuccess;
 	}
 	if (attribute == kIOWindowServerActiveAttribute) {
@@ -3414,19 +3333,15 @@ IOReturn ReimsGraphics::getAttribute(IOSelect attribute, uintptr_t *value)
 		if (!value)
 			return kIOReturnBadArgument;
 		*value = windowServerActive;
-		traceAttribute("getAttribute", -1, attribute, *value, kIOReturnSuccess);
 		return kIOReturnSuccess;
 	}
-	IOReturn r = super::getAttribute(attribute, value);
-	traceAttribute("getAttribute", -1, attribute, value ? *value : 0, r);
-	return r;
+	return super::getAttribute(attribute, value);
 }
 
 IOReturn ReimsGraphics::setAttribute(IOSelect attribute, uintptr_t value)
 {
 	// The device has no power states of its own, and the framebuffer registers none (Power).
 	if (attribute == kIOPowerAttribute) {
-		traceAttribute("setAttribute", -1, attribute, value, kIOReturnSuccess);
 		return kIOReturnSuccess;
 	}
 	if (attribute == kIOWindowServerActiveAttribute) {
@@ -3435,12 +3350,9 @@ IOReturn ReimsGraphics::setAttribute(IOSelect attribute, uintptr_t value)
 		// transactions follow): recorded, for getAttribute. The display shows the scanout, or
 		// the surface the display pipe last presented, in every state.
 		windowServerActive = static_cast<UInt32>(value);
-		traceAttribute("setAttribute", -1, attribute, value, kIOReturnSuccess);
 		return kIOReturnSuccess;
 	}
-	IOReturn r = super::setAttribute(attribute, value);
-	traceAttribute("setAttribute", -1, attribute, value, r);
-	return r;
+	return super::setAttribute(attribute, value);
 }
 
 IOItemCount ReimsGraphics::getConnectionCount()
@@ -3451,17 +3363,6 @@ IOItemCount ReimsGraphics::getConnectionCount()
 IOReturn ReimsGraphics::getAttributeForConnection(IOIndex connectIndex, IOSelect attribute,
                                                   uintptr_t *value)
 {
-#if RGFX_FB_TRACE
-	IOReturn r = connectionAttribute(connectIndex, attribute, value);
-	traceAttribute("getAttributeForConnection", connectIndex, attribute,
-	               value && r == kIOReturnSuccess ? *value : 0, r);
-	return r;
-}
-
-IOReturn ReimsGraphics::connectionAttribute(IOIndex connectIndex, IOSelect attribute,
-                                            uintptr_t *value)
-{
-#endif
 	if (connectIndex != 0)
 		return kIOReturnBadArgument;
 	switch (attribute) {
@@ -3498,16 +3399,6 @@ IOReturn ReimsGraphics::connectionAttribute(IOIndex connectIndex, IOSelect attri
 IOReturn ReimsGraphics::setAttributeForConnection(IOIndex connectIndex, IOSelect attribute,
                                                   uintptr_t value)
 {
-#if RGFX_FB_TRACE
-	IOReturn r = setConnectionAttribute(connectIndex, attribute, value);
-	traceAttribute("setAttributeForConnection", connectIndex, attribute, value, r);
-	return r;
-}
-
-IOReturn ReimsGraphics::setConnectionAttribute(IOIndex connectIndex, IOSelect attribute,
-                                               uintptr_t value)
-{
-#endif
 	if (connectIndex != 0)
 		return kIOReturnBadArgument;
 	switch (attribute) {
@@ -3570,7 +3461,6 @@ bool ReimsGraphics::hasDDCConnect(IOIndex connectIndex)
 	IOLockLock(stateLock);
 	bool r = connectIndex == 0 && haveDisplay && connected;
 	IOLockUnlock(stateLock);
-	FBTRACE(8, "hasDDCConnect %d -> %d", static_cast<int>(connectIndex), r);
 	return r;
 }
 
@@ -3584,7 +3474,6 @@ IOReturn ReimsGraphics::getDDCBlock(IOIndex connectIndex, UInt32 blockNumber, IO
 	IOLockLock(stateLock);
 	bool ok = haveDisplay && makeEdid(blockNumber - 1, data);
 	IOLockUnlock(stateLock);
-	FBTRACE(16, "getDDCBlock %d block %u -> %d", static_cast<int>(connectIndex), blockNumber, ok);
 	if (!ok)
 		return kIOReturnUnsupported;
 	*length = kEdidBlockBytes;
@@ -3684,9 +3573,6 @@ IOReturn ReimsGraphics::registerForInterruptType(IOSelect interruptType, IOFBInt
 	Interrupt *i = interruptType == kIOFBVBLInterruptType       ? &vblank
 	               : interruptType == kIOFBConnectInterruptType ? &connect
 	                                                            : nullptr;
-	FBTRACE(8, "registerForInterruptType '%c%c%c%c'", static_cast<char>(interruptType >> 24),
-	        static_cast<char>(interruptType >> 16), static_cast<char>(interruptType >> 8),
-	        static_cast<char>(interruptType));
 	if (!i)
 		return kIOReturnUnsupported;
 	IOSimpleLockLock(interruptLock);
@@ -3991,104 +3877,3 @@ void ReimsGraphics::setPipeVblankEnabled(OSObject *client, bool enabled)
 	IOSimpleLockUnlock(interruptLock);
 	kickWorkLoop();
 }
-
-#if RGFX_FB_TRACE && defined(__x86_64__)
-// MARK: - The trace build's forwarding overrides
-
-IOReturn ReimsGraphics::open()
-{
-	IOReturn r = super::open();
-	FBTRACE(8, "open -> 0x%x", r);
-	return r;
-}
-
-void ReimsGraphics::close()
-{
-	FBTRACE(8, "close");
-	super::close();
-}
-
-IOReturn ReimsGraphics::setGammaTable(UInt32 channelCount, UInt32 dataCount, UInt32 dataWidth,
-                                      void *data)
-{
-	IOReturn r = super::setGammaTable(channelCount, dataCount, dataWidth, data);
-	FBTRACE(4, "setGammaTable %u x %u x %u bits -> 0x%x", channelCount, dataCount, dataWidth, r);
-	return r;
-}
-
-IOReturn ReimsGraphics::setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice)
-{
-	IOReturn r = super::setPowerState(powerStateOrdinal, whatDevice);
-	FBTRACE(16, "setPowerState %lu -> 0x%x", powerStateOrdinal, r);
-	return r;
-}
-
-IOReturn ReimsGraphics::powerStateWillChangeTo(IOPMPowerFlags flags, unsigned long state,
-                                               IOService *whatDevice)
-{
-	IOReturn r = super::powerStateWillChangeTo(flags, state, whatDevice);
-	FBTRACE(16, "powerStateWillChangeTo flags 0x%lx state %lu -> 0x%x",
-	        static_cast<unsigned long>(flags), state, r);
-	return r;
-}
-
-IOReturn ReimsGraphics::powerStateDidChangeTo(IOPMPowerFlags flags, unsigned long state,
-                                              IOService *whatDevice)
-{
-	IOReturn r = super::powerStateDidChangeTo(flags, state, whatDevice);
-	FBTRACE(16, "powerStateDidChangeTo flags 0x%lx state %lu -> 0x%x",
-	        static_cast<unsigned long>(flags), state, r);
-	return r;
-}
-
-OSObject *ReimsGraphics::copyProperty(const OSSymbol *aKey) const
-{
-	OSObject *o = super::copyProperty(aKey);
-	rgfxTracePropertyRead("fb", aKey ? aKey->getCStringNoCopy() : nullptr, o != nullptr);
-	return o;
-}
-
-OSObject *ReimsGraphics::copyProperty(const OSString *aKey) const
-{
-	OSObject *o = super::copyProperty(aKey);
-	rgfxTracePropertyRead("fb", aKey ? aKey->getCStringNoCopy() : nullptr, o != nullptr);
-	return o;
-}
-
-OSObject *ReimsGraphics::copyProperty(const char *aKey) const
-{
-	OSObject *o = super::copyProperty(aKey);
-	rgfxTracePropertyRead("fb", aKey, o != nullptr);
-	return o;
-}
-
-IOReturn ReimsGraphics::requestProbe(IOOptionBits options)
-{
-	IOReturn r = super::requestProbe(options);
-	FBTRACE(8, "requestProbe 0x%x -> 0x%x", static_cast<unsigned>(options), r);
-	return r;
-}
-
-IOReturn ReimsGraphics::message(UInt32 type, IOService *provider, void *argument)
-{
-	IOReturn r = super::message(type, provider, argument);
-	FBTRACE(16, "message 0x%x -> 0x%x", type, r);
-	return r;
-}
-
-bool ReimsGraphics::isConsoleDevice()
-{
-	bool r = super::isConsoleDevice();
-	FBTRACE(8, "isConsoleDevice -> %d", r);
-	return r;
-}
-
-IOReturn ReimsGraphics::setCLUTWithEntries(IOColorEntry *colors, UInt32 index, UInt32 numEntries,
-                                           IOOptionBits options)
-{
-	IOReturn r = super::setCLUTWithEntries(colors, index, numEntries, options);
-	FBTRACE(4, "setCLUTWithEntries %u+%u -> 0x%x", index, numEntries, r);
-	return r;
-}
-
-#endif

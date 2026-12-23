@@ -227,28 +227,6 @@ IOReturn RgfxAcceleratorUserClient::externalMethod(uint32_t selector,
 		{ &RgfxAcceleratorUserClient::doorbellMethod, 1, 0, 0, 0 },
 	};
 
-#if RGFX_FB_TRACE
-	// A trace build logs the first calls of each (user-client type, selector): their shape,
-	// their first scalars and their caller.
-	{
-		static char site;
-		if (arguments && rgfxFirstCalls(&site, (static_cast<UInt64>(ucType) << 32) | selector, 6)) {
-			RgfxCaller caller;
-			UInt64 in[5] = {};
-			for (UInt32 i = 0; i < arguments->scalarInputCount && i < 5; i++)
-				in[i] = arguments->scalarInput[i];
-			IOLog("RGFX uc type %u sel 0x%x from %s[%d]: scalars %u/%u struct %u/%u%s%s, in "
-			      "0x%llx 0x%llx 0x%llx 0x%llx 0x%llx\n",
-			      ucType, selector, caller.name, caller.pid, arguments->scalarInputCount,
-			      arguments->scalarOutputCount, arguments->structureInputSize,
-			      arguments->structureOutputSize,
-			      arguments->structureInputDescriptor ? " inDesc" : "",
-			      arguments->structureOutputDescriptor ? " outDesc" : "", in[0], in[1], in[2],
-			      in[3], in[4]);
-		}
-	}
-#endif
-
 	// Our own protocol: the process's context (its ids, blocks and queues), and the features it
 	// works by, on our own user client alone.
 	if (ucType == kRgfxAccelUserClientType && arguments && rgfxAccelContextSelector(selector))

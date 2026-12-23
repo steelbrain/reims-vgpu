@@ -1273,53 +1273,33 @@ void RgfxAccelerator::ringDoorbell(UInt32 ringId)
 	writeRegister(RGFX_REG_DOORBELL, ringId);
 }
 
-#if RGFX_FB_TRACE || defined(__arm64e__)
+#if defined(__arm64e__)
 // MARK: - The properties processes read
 //
-// A trace build logs them. On arm64 a read of MetalPluginName waits for RgfxGate's pass of the
-// reader's root first (holdMetalName, "the bundle").
+// On arm64 a read of MetalPluginName waits for RgfxGate's pass of the reader's root first
+// (holdMetalName, "the bundle").
 
 OSObject *RgfxAccelerator::copyProperty(const OSSymbol *aKey) const
 {
-#if defined(__arm64e__)
 	if (aKey && isMetalName(aKey->getCStringNoCopy()))
 		holdMetalName("MetalPluginName");
-#endif
-	OSObject *o = super::copyProperty(aKey);
-#if RGFX_FB_TRACE
-	rgfxTracePropertyRead("accel", aKey ? aKey->getCStringNoCopy() : nullptr, o != nullptr);
-#endif
-	return o;
+	return super::copyProperty(aKey);
 }
 
 OSObject *RgfxAccelerator::copyProperty(const OSString *aKey) const
 {
-#if defined(__arm64e__)
 	if (aKey && isMetalName(aKey->getCStringNoCopy()))
 		holdMetalName("MetalPluginName");
-#endif
-	OSObject *o = super::copyProperty(aKey);
-#if RGFX_FB_TRACE
-	rgfxTracePropertyRead("accel", aKey ? aKey->getCStringNoCopy() : nullptr, o != nullptr);
-#endif
-	return o;
+	return super::copyProperty(aKey);
 }
 
 OSObject *RgfxAccelerator::copyProperty(const char *aKey) const
 {
-#if defined(__arm64e__)
 	if (isMetalName(aKey))
 		holdMetalName("MetalPluginName");
-#endif
-	OSObject *o = super::copyProperty(aKey);
-#if RGFX_FB_TRACE
-	rgfxTracePropertyRead("accel", aKey, o != nullptr);
-#endif
-	return o;
+	return super::copyProperty(aKey);
 }
-#endif
 
-#if defined(__arm64e__)
 bool RgfxAccelerator::serializeProperties(OSSerialize *s) const
 {
 	holdMetalName("its properties");
