@@ -298,6 +298,33 @@ Fn/Globe does not reach the guest (QEMU's USB keyboard cannot carry it), and the
 [`crates/reims-vgpu-window/features.md`](crates/reims-vgpu-window/features.md) lists everything the
 window does: its sizing, HiDPI, pointer, scrolling and cursor, each entry with its guard.
 
+### Uninstall
+
+There's no command for it: delete what the install put on your computer, listed below. Shut your
+VMs down first.
+
+**Your VMs are among it.** A new VM goes into `~/.local/share/reims-ctl/vms`, unless you gave
+it another folder, so deleting the whole of `~/.local/share/reims-ctl` deletes your VMs and
+everything on their disks. `reims-ctl show mac` says which folder a VM is in. To keep your VMs for a
+later install, keep the `vms` folder and `~/.config/reims-ctl`.
+
+| Path | What it holds |
+|---|---|
+| `~/.local/share/reims-ctl/vms` | **your VMs**, with their disks and snapshots |
+| `~/.local/share/reims-ctl/installers` | the macOS installers downloaded so far |
+| the rest of `~/.local/share/reims-ctl` | QEMU, and the install's record |
+| `~/.config/reims-ctl` | the list of your VMs, by which `reims-ctl` finds them |
+| `~/.cache/reims-ctl` | files from building, which the next install makes again |
+| `~/.cache/reims-vgpu-vulkan` and `~/.cache/reims-vgpu-pipeline-answers`, on Windows `%LOCALAPPDATA%\reims-vgpu` | compiled shaders and answers about your GPU, made again as VMs run |
+| `reims-ctl`, `reims-util` and `reims-restore` in `~/.cargo/bin` | the programs |
+| `~/.local/share/applications/reims-vgpu.desktop` | the app entry, on Linux |
+| the folder you cloned | the source, and what was built in it |
+
+On Linux, `scripts/install-ctl.sh --remove-usb-rule` removes the rule that let VMs use this
+computer's USB devices; run it before you delete the clone. On Windows, `~` is your user folder. The
+packages the install added, Rust and the Windows Hypervisor Platform stay, as other programs may
+use them.
+
 ### Environment overrides
 
 Set in QEMU's environment (`reims-ctl set <vm> --env KEY=VALUE`). Every one is optional; the library
