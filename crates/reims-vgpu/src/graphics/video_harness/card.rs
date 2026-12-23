@@ -1,5 +1,5 @@
 //! The harness's leg on a card: the rt platform, the guest's RAM as QEMU gives the device (a
-//! sealed memfd's shared mapping, `decode::surface_pages::costs::guest_ram`), and the arm the
+//! sealed memfd's shared mapping, `decode::surface_pages::guest_ram::guest_ram`), and the arm the
 //! test names, VA-API's or NVDEC's, on the rt device's GPU, which the test checks
 //! (`video_choice::tested_gpu::check_rt`). The run's clock is the platform's, real time. Opt-in
 //! (`#[ignore]`): run on the VA-API host or the NVIDIA host, holding its GPU, as
@@ -22,7 +22,7 @@ use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform as _};
 
 use super::super::decode::GraphicsDecoder;
-use super::super::decode::surface_pages::costs::{RAM, guest_ram};
+use super::super::decode::surface_pages::guest_ram::{RAM, guest_ram};
 use super::super::video_choice::tested_gpu::{Arm, check_rt};
 use super::super::vt::VtBackend;
 use super::{

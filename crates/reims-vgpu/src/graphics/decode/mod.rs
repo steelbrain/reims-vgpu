@@ -211,8 +211,6 @@ pub(crate) mod answers;
 mod argument;
 mod blit;
 mod census;
-#[cfg(test)]
-mod close_cost;
 mod cmdbuf;
 mod commit_order;
 mod completions;
@@ -231,8 +229,6 @@ mod escape;
 mod function_table;
 #[cfg(test)]
 mod fuzz;
-#[cfg(test)]
-mod handler_cost;
 mod helpers;
 mod icb;
 mod imports;
@@ -14383,7 +14379,7 @@ lacks {part}"
         use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 
-        use super::surface_pages::costs::{RAM, guest_ram};
+        use super::surface_pages::guest_ram::{RAM, guest_ram};
 
         const STEPS: usize = 4;
         let blocks = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
@@ -16113,88 +16109,6 @@ lacks {part}"
         cb.commit(OnFault::Return).unwrap();
         cb.wait_until_completed(OnFault::Return).unwrap();
         assert!(cb.error().is_none(), "{:?}", cb.error());
-    }
-
-    /// What a `SAMPLER_CREATE` costs the host, through the decoder as the guest's waited create
-    /// reaches it ([`GraphicsDecoder::sampler_state`]), with 1, 64 and 1000 of the context's
-    /// samplers alive, and its `OBJECT_DESTROY` after it, so as many stay alive: each create a
-    /// descriptor of its own, as the bundle's state cache sends one only for a descriptor it has
-    /// not made. A measurement, run by hand (`--run-ignored only --no-capture`); it prints the
-    /// mean, median and 99th percentile of each. `RVG_SAMPLER_BENCH_LIVE` (comma-separated) sets
-    /// other live counts.
-    fn sampler_create_cost<P: crate::platform::ApiPlatform>() {
-        use reims_vgpu_vulkan::core::platform::os::Clock as _;
-        let (mut dec, device) = surface_decoder::<P>();
-        let platform = P::process();
-        let now = || platform.clock().now_mono();
-        let create = |obj_id, lod_max: f32| RgfxSamplerCreate {
-            header: RgfxMsgHeader::of(RGFX_CMD_SAMPLER_CREATE, size_of::<RgfxSamplerCreate>(), 1),
-            obj_id,
-            min_filter: 1,
-            mag_filter: 1,
-            max_anisotropy: 1,
-            flags: 0b001,
-            lod_max_clamp_bits: lod_max.to_bits(),
-            ..RgfxSamplerCreate::default()
-        };
-        let destroy = |obj_id| RgfxObjectDestroy {
-            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
-            obj_id,
-        };
-        let stats = |mut us: Vec<f64>| {
-            us.sort_by(f64::total_cmp);
-            let mean = us.iter().sum::<f64>() / us.len() as f64;
-            (mean, us[us.len() / 2], us[us.len() * 99 / 100])
-        };
-        let mut lod = 1000.0f32;
-        let mut next = 1u64;
-        let mut alive = std::collections::VecDeque::new();
-        const ROUNDS: usize = 2000;
-        let counts: Vec<usize> = std::env::var("RVG_SAMPLER_BENCH_LIVE")
-            .map(|v| v.split(',').map(|n| n.trim().parse().unwrap()).collect())
-            .unwrap_or_else(|_| vec![1, 64, 1000]);
-        for live in counts {
-            while alive.len() < live {
-                lod -= 0.25;
-                let answer = dec.sampler_state(&device, create(context_obj(next), lod).as_bytes());
-                assert_eq!(answer.unwrap().unwrap().status, RGFX_STATUS_OK);
-                dec.end_message();
-                alive.push_back(next);
-                next += 1;
-            }
-            let (mut made, mut dropped) = (Vec::new(), Vec::new());
-            for _ in 0..ROUNDS {
-                lod -= 0.25;
-                let message = create(context_obj(next), lod);
-                let t0 = now();
-                let answer = dec.sampler_state(&device, message.as_bytes());
-                let t1 = now();
-                assert_eq!(answer.unwrap().unwrap().status, RGFX_STATUS_OK);
-                dec.end_message();
-                alive.push_back(next);
-                next += 1;
-                let gone = destroy(context_obj(alive.pop_front().unwrap()));
-                let t2 = now();
-                assert_eq!(dec.decode(&device, gone.as_bytes()).unwrap(), Ok(()));
-                let t3 = now();
-                dec.end_message();
-                made.push(t1.saturating_duration_since(t0).as_secs_f64() * 1e6);
-                dropped.push(t3.saturating_duration_since(t2).as_secs_f64() * 1e6);
-            }
-            let (m, p50, p99) = stats(made);
-            let (dm, dp50, dp99) = stats(dropped);
-            println!(
-                "sampler_create_cost: {live} alive: create {m:.2} us (p50 {p50:.2}, p99 {p99:.2}), \
-                 destroy {dm:.2} us (p50 {dp50:.2}, p99 {dp99:.2}), {ROUNDS} rounds"
-            );
-        }
-    }
-
-    /// [`sampler_create_cost`] on the Vulkan platform.
-    #[test]
-    #[ignore = "a measurement, run by hand"]
-    fn on_vulkan_sampler_create_cost_by_live_samplers() {
-        sampler_create_cost::<reims_vgpu_vulkan::RtPlatform>();
     }
 
     /// The bound of rt's `PlaneSampleConversion` note that metal2vulkan recorded for a linear

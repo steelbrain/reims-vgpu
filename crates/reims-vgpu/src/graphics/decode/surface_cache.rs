@@ -16200,9 +16200,6 @@ type Restaging<'a, P> = (
 type Straight<'a, P> = Option<&'a dyn Fn(&shapes::Shape<<P as Platform>::Texture>) -> bool>;
 
 #[cfg(test)]
-mod costs;
-
-#[cfg(test)]
 pub(super) mod tests {
     use std::sync::atomic::AtomicBool;
 

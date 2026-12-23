@@ -751,7 +751,7 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
         use reims_vgpu_vulkan::core::raise::OnFault;
 
-        use super::super::surface_pages::costs::{RAM, guest_ram};
+        use super::super::surface_pages::guest_ram::{RAM, guest_ram};
 
         let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
         let platform = P::process();
@@ -946,7 +946,7 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         use reims_vgpu_vulkan::core::raise::OnFault;
 
-        use super::super::surface_pages::costs::{RAM, guest_ram};
+        use super::super::surface_pages::guest_ram::{RAM, guest_ram};
 
         let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
         let platform = P::process();

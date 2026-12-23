@@ -19,8 +19,10 @@ threads-required = "num-test-threads"
 # (`..._cost`, `..._costs`, on the runtime `..._costs_vulkan` or `..._costs_on_vulkan`), and the
 # NVENC in-place check's test, which counts its GPU's encoder sessions: taken only by a run of
 # ignored tests (`--run-ignored all` or `only`), and then run with nothing else in flight, in
-# whatever filter takes them. One beside other GPU tests fails theirs (`download_costs_vulkan`'s
-# doc), and the sessions counted beside the NVIDIA tests are theirs too.
+# whatever filter takes them. One beside other GPU tests fails theirs: on an RTX 3090 (driver
+# 620.70.06), NVDEC decodes failed beside a measurement in 4 of 8 runs, their status 8
+# (cuvidDecodeStatus_Error), and in none of 8 without it (m3-max-53602, m3-max-53622, 2026-11-19).
+# The sessions counted beside the NVIDIA tests are theirs too.
 [[profile.default.overrides]]
 filter = '''
     test(/_costs?((_on)?_vulkan)?$/)

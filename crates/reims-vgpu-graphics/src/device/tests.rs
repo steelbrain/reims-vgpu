@@ -5616,8 +5616,6 @@ mod lanes_fuzz;
 mod pages;
 /// The wire round trip with a fake peer (`peer.rs`).
 mod peer;
-/// What a synchronous create's round trip costs, measured by hand (`round_trip.rs`).
-mod round_trip;
 /// Ring 0's threads: kept through a steady load's pauses, gone after a burst (`threads.rs`).
 mod threads;
 

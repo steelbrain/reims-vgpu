@@ -3782,7 +3782,7 @@ pub(crate) fn count_create_answered(ns: u64, made: bool) {
 
 pub(crate) mod cache;
 #[cfg(test)]
-pub(in crate::graphics) mod costs;
+pub(in crate::graphics) mod guest_ram;
 pub(super) mod saved;
 pub(crate) mod whys;
 
@@ -7443,7 +7443,7 @@ pub(super) mod tests {
     type RtPagesRig = (
         Arc<reims_vgpu_vulkan::RtPlatform>,
         <reims_vgpu_vulkan::RtPlatform as Platform>::Device,
-        super::costs::Ram,
+        super::guest_ram::Ram,
         Box<dyn std::any::Any + Send + Sync>,
         GraphicsDecoder<reims_vgpu_vulkan::RtPlatform>,
         u64,
@@ -7464,7 +7464,7 @@ pub(super) mod tests {
             .view_imports()
             .expect("rt knows its views' imports");
         let page = platform.vm().page_size().max(GUEST_PAGE);
-        let ram = super::costs::guest_ram(pages * page, true);
+        let ram = super::guest_ram::guest_ram(pages * page, true);
         let lease = ram.lease(platform.guest_memory(&ram.map));
         let core =
             CoreMemoryMap::new(Arc::clone(&platform), &ram.map.to_core()).expect("a memory map");
@@ -7477,7 +7477,7 @@ pub(super) mod tests {
     }
 
     /// A pages block's `SURFACE_PAGES` at `block` of one run of `pages` pages from page `first`
-    /// of [`super::costs::RAM`], `page` bytes each, made private, carried out on `dec`.
+    /// of [`super::guest_ram::RAM`], `page` bytes each, made private, carried out on `dec`.
     fn rt_pages_block(
         dec: &mut GraphicsDecoder<reims_vgpu_vulkan::RtPlatform>,
         device: &<reims_vgpu_vulkan::RtPlatform as Platform>::Device,
@@ -7486,7 +7486,7 @@ pub(super) mod tests {
     ) {
         use reims_vgpu_graphics::wire::{RgfxPageRun, RgfxSurfacePages};
         let runs = [RgfxPageRun {
-            address: super::costs::RAM + first * page,
+            address: super::guest_ram::RAM + first * page,
             length: pages * page,
         }];
         let m = RgfxSurfacePages {

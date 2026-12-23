@@ -42,8 +42,14 @@ use reims_vgpu_vulkan::core::platform::values::{
 use zerocopy::FromBytes as _;
 
 use super::super::cmdbuf;
-use super::super::surface_pages::costs::env_u64;
 use super::*;
+
+/// The number the variable `name` gives, `default` where it gives none.
+fn env_u64(name: &str, default: u64) -> u64 {
+    (std::env::var(name).ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
 
 /// The species a frame draws, one after another, of as many fish each.
 const SPECIES: u64 = 5;

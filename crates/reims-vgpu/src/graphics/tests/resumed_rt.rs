@@ -14,7 +14,7 @@ use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc, 
 use super::records::managed_buffer;
 use super::*;
 use crate::pool::{BLOCK_LEN, HEADROOM, PoolConfig};
-use decode::surface_pages::costs;
+use decode::surface_pages::guest_ram;
 
 /// How long the first device's threads have to let go of it.
 const BOUND: Duration = Duration::from_secs(30);
@@ -97,7 +97,7 @@ struct Vm {
 impl Vm {
     /// A device over the guest's RAM `ram` with a Shared pool, made to load a snapshot where
     /// `loads`.
-    fn made(ram: &costs::Ram, loads: bool) -> Vm {
+    fn made(ram: &guest_ram::Ram, loads: bool) -> Vm {
         let platform = crate::rt_test_end::platform();
         let (asked, pieces) = std::sync::mpsc::channel();
         let config = GraphicsConfig {
@@ -267,7 +267,7 @@ impl Vm {
     }
 
     /// The VM suspended, its device gone, and resumed on a new one, on a stack of [`LOAD_STACK`].
-    fn resumed(self, ram: &costs::Ram) -> Vm {
+    fn resumed(self, ram: &guest_ram::Ram) -> Vm {
         let bytes = saved(&self.device).unwrap_or_else(|refused| panic!("{}", refused.why()));
         println!("the save is {} bytes", bytes.len());
         // SAFETY: the bytes lie in the region, mapped while the device lives; nothing writes them.
@@ -330,7 +330,7 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     let page = reims_vgpu_vulkan::os::OsVm::new().page_size();
     // As much RAM as the pool's headroom at least, which bounds the pool's range
     // ([`PoolConfig::sized`]); the test uses its first pages alone.
-    let ram = costs::guest_ram(2 * HEADROOM, false);
+    let ram = guest_ram::guest_ram(2 * HEADROOM, false);
     // SAFETY: the guest's second and third page, mapped while the test runs; nothing else writes
     // them while the test holds the slice, no command of the GPU's in flight.
     let cpu =
@@ -377,7 +377,7 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     assert_eq!(status, RGFX_STATUS_OK);
     vm.send(private_buffer_at(PRIVATE, block, LENGTH));
     vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
-    let first = (costs::RAM - SURFACE_RAM) / page + 1;
+    let first = (guest_ram::RAM - SURFACE_RAM) / page + 1;
     let mut message = surface_pages(&vm.device, page, &[(first, 2)]);
     let cache = RgfxSurfacePagesCache {
         flags: RGFX_SURFACE_PAGES_PRIVATE,

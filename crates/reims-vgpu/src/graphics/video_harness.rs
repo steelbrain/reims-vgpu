@@ -53,7 +53,7 @@ use reims_vgpu_video_conformance::md5::Md5;
 
 use super::GuestSurface;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use super::decode::surface_pages::costs::{RAM, Ram};
+use super::decode::surface_pages::guest_ram::{RAM, Ram};
 
 #[cfg(target_os = "linux")]
 mod card;

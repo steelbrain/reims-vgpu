@@ -16821,7 +16821,7 @@ mod tests {
     /// [`deal`] answers a stream under the least bytes from its length alone, so it reads none of
     /// it: `None` whatever it holds, the ops of a stream it deals at its own length as much as
     /// bytes no walk parses. At the least bytes it reads the stream, and its answer follows what
-    /// the stream holds. What that costs is [`deal_costs`]'s measurement.
+    /// the stream holds.
     #[test]
     fn deal_reads_nothing_of_a_short_stream() {
         let dealt = passes(107);
@@ -16838,47 +16838,6 @@ mod tests {
             assert_eq!(deal_at(ops, least + 1), None, "a byte short, where {what}");
         }
         assert_eq!(deal_at(&[], least), None, "no ops");
-    }
-
-    /// What finding the cuts costs ([`deal`]): nothing measurable on a stream under the least
-    /// bytes, which it does not read ([`deal_reads_nothing_of_a_short_stream`]); a read of each
-    /// op's header on a long one. Printed: run it by name with `--no-capture`, in a release build.
-    #[test]
-    #[ignore = "a measurement, run by hand in a release build with --no-capture"]
-    #[allow(clippy::disallowed_methods)] // a measurement: the wall clock's time
-    fn deal_costs() {
-        use std::hint::black_box;
-        let short = passes(2);
-        let long = passes(107);
-        let each = |ops: &[u8], runs: u32| {
-            let start = std::time::Instant::now();
-            for _ in 0..runs {
-                black_box(deal(
-                    black_box(ops),
-                    DEAL_MIN_BYTES,
-                    [DEAL_CHUNK_BYTES; 2],
-                    TAKE_IN_FLIGHT_MAX,
-                ));
-            }
-            start.elapsed().as_nanos() as f64 / f64::from(runs)
-        };
-        assert!(short.len() < DEAL_MIN_BYTES && long.len() >= DEAL_MIN_BYTES);
-        let cuts = deal(
-            &long,
-            DEAL_MIN_BYTES,
-            [DEAL_CHUNK_BYTES; 2],
-            TAKE_IN_FLIGHT_MAX,
-        );
-        assert!(cuts.is_some());
-        let (short_ns, long_ns) = (each(&short, 1_000_000), each(&long, 1_000));
-        let ops = op_bodies(&long).count();
-        eprintln!(
-            "deal: {short_ns:.2} ns a stream of {} bytes; {long_ns:.0} ns one of {} bytes, {ops} \
-             ops, in {} chunks",
-            short.len(),
-            long.len(),
-            cuts.map_or(0, |c| c.len() + 1)
-        );
     }
 
     /// A command buffer dealt to two threads answers as one walked whole, whichever thread is

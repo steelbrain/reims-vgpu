@@ -1,5 +1,5 @@
 //! The harness's leg on a Mac host's card: the rt platform, the guest's RAM as QEMU gives the
-//! device on a Mac (anonymous memory, `decode::surface_pages::costs::guest_ram`), and
+//! device on a Mac (anonymous memory, `decode::surface_pages::guest_ram::guest_ram`), and
 //! VideoToolbox's arm (`graphics::videotoolbox`), whose hardware decoder decodes each picture
 //! and whose GPU copy writes it into the surface the guest lent. The stream is H.264 High
 //! ([`Stream::h264_high`]), since VideoToolbox decodes no VP9 here. The run's clock is the
@@ -27,7 +27,7 @@ use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform as _};
 
 use super::super::decode::GraphicsDecoder;
-use super::super::decode::surface_pages::costs::{RAM, guest_ram};
+use super::super::decode::surface_pages::guest_ram::{RAM, guest_ram};
 use super::super::vt::VtBackend;
 use super::{CardBytes, RAM_BYTES, Rig, Run, Stream, Verdict, host_of, run, seeds};
 use crate::platform::ApiPlatform as _;
