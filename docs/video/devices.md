@@ -180,22 +180,11 @@ equal vpxdec's, frame by frame, by the IVF route (the probe's own `vpcC`) and th
 (AVFoundation's), in sessions that require hardware: on an RX 7900 XTX (radeonsi), an Iris Xe
 (iHD) and an RTX 3090 (NVDEC) under arm64 macOS 26.6.2, and on the RTX 3090 under macOS 14.6.1,
 all under TCG (**measured** 2026-11-27, potluck jobs m3-max-77354, m3-max-77382, m3-max-77355
-and m3-max-77373). A VP9 decode runs as fast as HEVC's on the same route, measured with the guest's
-CPU emulated (TCG, 4 CPUs): the rates are the emulated guest's, not the GPU's, and at 1080p the
-three proof cards' VP9 rates lie within 5% of each other (one run each: 89.1, 90.7 and 93.2 frames
-a second on the RX 7900 XTX, the Iris Xe and the RTX 3090, against HEVC's 79.9, 90.9 and 94.2, in
-jobs m3-max-77354, m3-max-77382 and m3-max-77355). Each measure took
-sessions that require hardware, VP9's and HEVC's in turns, four runs each, at 1920x1080 (60
-frames) and at 8192x4352 (8 frames): the largest picture both codecs' entries take, as the drivers
-answer up to 8192x4352 on the AMD cards and 16384x16384 on the Iris Xe for both, and both
-entries' level, 6.2, bounds a picture at 35,651,584 luma samples, which 8192x4352 fills. As
-medians, VP9's frames a second and seconds of guest CPU against HEVC's: on the RX 7900 XTX, with
-the node to itself (potluck job m3-max-77411), 84.4 and 2.85 s against 78.6 and 3.14 s at 1080p,
-and 21.2 and 1.55 s against 20.7 and 1.56 s at 8192x4352, the guest CPU's medians there leaving
-out one run of each codec that read 0.00 s, as the guest's tick count did not move in its 0.3 s;
-and on the Radeon 780M, beside a job of another card's (m3-max-77433), 92.7 and 2.58 s against 94.4
-and 2.55 s at 1080p, and 22.6 and 1.43 s against 20.6 and 1.57 s at 8192x4352, leaving out one
-HEVC run there that read 0.00 s likewise (**measured** 2026-11-27).
+and m3-max-77373). Through this route an emulated guest decodes VP9 and AV1 at 0.87 to 1.1 of the
+rate of HEVC, at 1920x1080 and at 8192x4352. Its emulated CPUs set each of those rates, not the
+card, so they say nothing of how fast a card decodes (**measured** 2026-11-27 on a Radeon 780M, an
+RX 7900 XTX, an Iris Xe and an RTX 3090, potluck jobs m3-max-77354, m3-max-77361, m3-max-77382,
+m3-max-77386 and m3-max-77410 to m3-max-77412).
 
 Where the host lists no decoder, the kext publishes no service, and the guest's VideoToolbox
 answers as above for decoders. Its encoders are then the OS's own: arm64 macOS 27.0.1 lists no
@@ -322,27 +311,6 @@ grain itself, and the guest gets that driver's:
   specification's grain ([backends.md](backends.md), "Tests").
 
 (Measured 2026-11-27: m3-max-77429, m3-max-77421 and m3-max-77438.)
-
-How fast the guest decodes AV1 beside HEVC on the same route, the same frames of `testsrc2`
-coded by SVT-AV1 and by x265, each decode a session that requires hardware, AV1 and HEVC in
-turns, frames per second and the guest's CPU seconds for the run (measured with the guest's CPU
-emulated, not on an arm64 host: an arm64 macOS 26.6.2 guest on 4 emulated CPUs, 2026-11-27):
-
-| card (job) | size | AV1: fps, guest CPU s | HEVC: fps, guest CPU s |
-|---|---|---|---|
-| Radeon 780M (m3-max-77412) | 1920x1080, 60 frames | 70.8, 3.40; 16.7, 14.33; 14.7, 16.32; 89.7, 2.68; 98.6, 2.44; 97.2, 2.48 | 92.0, 2.59; 100.6, 2.38; 95.4, 2.52; 92.4, 2.61; 74.2, 3.24; 92.3, 2.61 |
-| Radeon 780M (m3-max-77412) | 8192x4352, 8 frames | 19.3, 1.67; 23.5, 1.36; 23.8, 1.35; 21.0, 1.52; 23.2, 1.37; 23.4, 1.36 | 22.7, 1.44; 23.4, 1.36; 23.2, 1.45; 22.5, 1.42; 22.3, 1.45; 23.2, 1.38 |
-| RX 7900 XTX (m3-max-77361) | 1920x1080, 60 frames | 89.6, 2.67; 95.5, 2.53 | 83.2, 2.90; 87.8, 2.72 |
-| Iris Xe (m3-max-77386) | 1920x1080, 60 frames | 88.8, 2.72; 97.0, 2.48 | 93.4, 2.57; 92.9, 2.58 |
-| RTX 3090 (m3-max-77410) | 1920x1080, 60 frames | 96.6, 2.49; 114.6, 2.09 | 105.0, 2.27; 115.6, 2.06 |
-
-On the 780M, the medians of the six runs are AV1 80.2 and HEVC 92.4 fps at 1920x1080, a ratio
-of 0.87, and 23.3 and 22.9 fps at 8192x4352, 1.02. Two of the first AV1 runs at 1920x1080 were
-slow while the guest's CPU was busy with other work after its login: the decoding process's own
-CPU stayed at 0.44 s, as in every run, and the guest's came to 14.3 and 16.3 s. At 1920x1080 the
-other cards' ratios, of their runs' means, are 1.08 on the RX 7900 XTX, 1.00 on the Iris Xe and
-0.96 on the RTX 3090. At that size the guest's CPU seconds come to about its 4 CPUs' whole time
-over each run, so the emulated CPUs, not the card, set the rate.
 
 ## The caps
 
