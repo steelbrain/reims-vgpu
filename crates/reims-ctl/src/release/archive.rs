@@ -30,6 +30,7 @@ use super::{Age, Kind, Site};
 use crate::paths::tilde;
 use crate::update::Outcome;
 use anyhow::{Context, Result, bail};
+use reims_restore::sys::synced;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -450,7 +451,7 @@ fn flush(dir: &Path) -> Result<()> {
             // Windows flushes only a file open for writing.
             let mut open = std::fs::OpenOptions::new();
             open.read(true).write(cfg!(windows));
-            (open.open(e.path()).and_then(|f| f.sync_all()))
+            (open.open(e.path()).and_then(|f| synced(&f)))
                 .with_context(|| format!("write {}", tilde(&e.path())))?;
         }
     }

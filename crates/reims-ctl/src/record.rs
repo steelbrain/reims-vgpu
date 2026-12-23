@@ -113,7 +113,7 @@ pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let written = std::fs::File::create(&tmp)
         .and_then(|mut f| {
             std::io::Write::write_all(&mut f, bytes)?;
-            f.sync_all()
+            reims_restore::sys::synced(&f)
         })
         .and_then(|()| crate::os::rename_held(&tmp, file, crate::os::HELD_FILE));
     if written.is_err() {

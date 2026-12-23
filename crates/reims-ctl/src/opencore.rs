@@ -24,6 +24,7 @@ use crate::{paths, prebuilt, reims_util, runtime};
 use anyhow::{Context, Result, bail, ensure};
 use reims_apfs::gpt;
 use reims_apfs::ondisk::part;
+use reims_restore::sys::synced;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -1581,8 +1582,8 @@ impl Disk {
     /// Waits for what was written to reach the disk.
     fn sync(&self) -> Result<()> {
         match self {
-            Disk::Raw { file, .. } => file.sync_all()?,
-            Disk::Qcow2(q) => q.file.sync_all()?,
+            Disk::Raw { file, .. } => synced(file)?,
+            Disk::Qcow2(q) => synced(&q.file)?,
         }
         Ok(())
     }

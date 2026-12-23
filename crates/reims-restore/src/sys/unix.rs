@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io;
-#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -27,6 +26,39 @@ pub fn free_space(dir: &Path) -> Result<u64> {
 /// its file system keeps them, with no flag to set first (NTFS needs one, `windows.rs`).
 pub fn set_sparse(_file: &File) -> io::Result<()> {
     Ok(())
+}
+
+/// Writes the file or directory `f` to the disk it is on, as [`File::sync_all`] does.
+#[cfg(not(target_os = "macos"))]
+pub fn synced(f: &File) -> io::Result<()> {
+    f.sync_all()
+}
+
+/// Writes the file or directory `f` to the disk it is on, as [`File::sync_all`] does: with
+/// `F_FULLFSYNC`, which also has the drive write out what it still holds. Only some file systems
+/// have it (`fcntl(2)`: HFS, FAT, UDF and APFS); one that does not, as a network share's may not,
+/// is asked with `fsync`, which writes the file to it. A write that failed is the error it was.
+#[cfg(target_os = "macos")]
+pub fn synced(f: &File) -> io::Result<()> {
+    /// The errors of a file system that has no `F_FULLFSYNC`.
+    const NONE_HERE: [i32; 5] = [
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::ENOTTY,
+        libc::EINVAL,
+        libc::ENODEV,
+    ];
+    match f.sync_all() {
+        Err(e) if e.raw_os_error().is_some_and(|e| NONE_HERE.contains(&e)) => {
+            // SAFETY: fsync takes a descriptor, which `f` holds open for the call.
+            if unsafe { libc::fsync(f.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+        answer => answer,
+    }
 }
 
 /// The errors of a refused reflink between two file systems.

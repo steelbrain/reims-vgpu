@@ -45,6 +45,7 @@ use crate::runtime;
 use crate::vm::Vm;
 use crate::work::{Count, Counted};
 use anyhow::{Context, Result, anyhow, bail};
+use reims_restore::sys::synced;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -970,13 +971,13 @@ fn save_stopped(
     record.state_bytes = std::fs::OpenOptions::new()
         .write(true)
         .open(&state)
-        .and_then(|f| f.sync_all().and_then(|()| f.metadata()))
+        .and_then(|f| synced(&f).and_then(|()| f.metadata()))
         .context("write the state to the disk")?
         .len();
     let text = toml::to_string(&record)?;
     private_file(&part.join(RECORD)).and_then(|mut f| {
         std::io::Write::write_all(&mut f, text.as_bytes())?;
-        f.sync_all()
+        synced(&f)
     })?;
     let _ = crate::os::sync_dir(part);
     std::fs::rename(part, vm.dir.join(DIR))?;

@@ -704,7 +704,7 @@ pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
 /// Writes the directory `d`'s entries to its disk (`fsync` of the directory), so a rename in it
 /// lasts past a crash.
 pub fn sync_dir(d: &Path) -> io::Result<()> {
-    std::fs::File::open(d)?.sync_all()
+    reims_restore::sys::synced(&std::fs::File::open(d)?)
 }
 
 /// The bytes of the file at `p` that no other file shares, as the file system counts its

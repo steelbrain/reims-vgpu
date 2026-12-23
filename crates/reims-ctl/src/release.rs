@@ -251,7 +251,7 @@ impl Site {
             }
             std::thread::sleep(WAIT);
         }
-        file.sync_all().with_context(shown)
+        reims_restore::sys::synced(&file).with_context(shown)
     }
 
     /// One request of [`Site::fetch`], for what follows the first `have` bytes.

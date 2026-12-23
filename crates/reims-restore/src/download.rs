@@ -317,7 +317,7 @@ fn download_with(
         };
         wait_out(&mut outage, last, err, events, cancel)?;
     }
-    part.sync_all()?;
+    crate::sys::synced(&part)?;
     drop(part);
 
     let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();

@@ -2,7 +2,8 @@
 //! the space free on a file system, clones of a file ([`clone`]), and sparse files, whose ranges
 //! never written take no space: the disk images the restore makes are, and NTFS makes a file
 //! sparse only when asked ([`set_sparse`]). reims-ctl's copies of an image use the clones and the
-//! sparse files too. Positioned reads and writes are reims-apfs's [`reims_apfs::file_at::FileAt`].
+//! sparse files too, and each writes what is to outlast a power cut to the disk with [`synced`].
+//! Positioned reads and writes are reims-apfs's [`reims_apfs::file_at::FileAt`].
 
 use std::fs::File;
 use std::io;
@@ -20,7 +21,7 @@ pub use windows::*;
 /// Writes `clone`, a file [`clone()`] made, to the disk: its list of blocks and its length, which a
 /// file system else keeps in memory for a while.
 fn written(clone: &File) -> io::Result<()> {
-    clone.sync_all()?;
+    synced(clone)?;
     #[cfg(test)]
     tests::WRITTEN.with(|w| w.set(w.get() + 1));
     Ok(())
@@ -72,6 +73,16 @@ mod tests {
             assert_eq!(std::fs::read(d.join("b")).unwrap(), b"a file");
         }
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A file whose file system has no `F_FULLFSYNC`, macOS's `File::sync_all`, is written with
+    /// `fsync`: a network share's may have none, and here the device file system stands for it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_is_synced_where_the_full_sync_is_refused() {
+        let f = File::options().write(true).open("/dev/null").unwrap();
+        assert!(f.sync_all().is_err(), "the full sync is refused here");
+        synced(&f).unwrap();
     }
 
     /// A sparse file asked for is one where the ask took, whatever the volume says, which is

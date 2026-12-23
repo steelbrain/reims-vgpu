@@ -2170,7 +2170,7 @@ pub(crate) fn convert_told(
     std::fs::OpenOptions::new()
         .write(true)
         .open(dst)
-        .and_then(|f| f.sync_all())
+        .and_then(|f| reims_restore::sys::synced(&f))
         .with_context(|| format!("sync {}", dst.display()))
 }
 

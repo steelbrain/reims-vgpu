@@ -20,6 +20,7 @@ use crate::aux::{self, Nvram};
 use crate::gpt::Table;
 use crate::ipsw::Ipsw;
 use crate::manifest::{BuildManifest, VARIANT_ERASE, VARIANT_INSTALL};
+use crate::sys::synced;
 use crate::tss::{self, ApNonces, ApTicket, TssClient};
 use crate::{anchors, containers, image, img4, kernelcache, plan, policy, policy_nonce, signed};
 
@@ -407,7 +408,7 @@ fn write(
         events(Event::Step(what.to_owned()));
         containers::write_container(&mut disk, part, volumes, &mut src, events)?;
     }
-    disk.sync_all().context("flush the disk")?;
+    synced(&disk).context("flush the disk")?;
     let mut trimmed = OpenOptions::new()
         .write(true)
         .open(files.part(AUX_TRIMMED))
@@ -567,7 +568,7 @@ impl Files {
             let mut trimmed = File::open(self.part(AUX_TRIMMED))?;
             std::io::copy(&mut trimmed, &mut out)
                 .with_context(|| format!("write {}", aux.display()))?;
-            out.sync_all()?;
+            synced(&out)?;
         }
         let id = self.part(MACHINE_IDENTIFIER);
         machine_identifier(ecid)
@@ -581,7 +582,7 @@ impl Files {
             OpenOptions::new()
                 .write(true)
                 .open(&p)
-                .and_then(|f| f.sync_all())
+                .and_then(|f| synced(&f))
                 .with_context(|| format!("flush {}", p.display()))?;
         }
         // The machine identifier goes last; a failed move takes back those made before it.
@@ -611,7 +612,7 @@ impl Files {
             moved.push(to);
         }
         if let Ok(d) = File::open(&self.dir) {
-            let _ = d.sync_all();
+            let _ = synced(&d);
         }
         Ok(())
     }
@@ -666,7 +667,7 @@ fn copy_sparse(from: &File, at: u64, len: u64, to: &Path, to_at: u64) -> Result<
         }
         done += n as u64;
     }
-    out.sync_all()?;
+    synced(&out)?;
     Ok(())
 }
 
@@ -798,7 +799,7 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
         }
         done += n as u64;
     }
-    disk.sync_all().context("flush the disk")?;
+    synced(&disk).context("flush the disk")?;
     put_aux(dir, &a)?;
     if let Some(path) = main.request {
         std::fs::write(&again, format!("{boots_left_it}\n"))
@@ -1039,7 +1040,7 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
     OpenOptions::new()
         .write(true)
         .open(&part)
-        .and_then(|f| f.sync_all())
+        .and_then(|f| synced(&f))
         .with_context(|| format!("flush {}", part.display()))?;
     std::fs::rename(&part, dir.join(DISK)).context("move the restored disk back into place")?;
     let restored = std::fs::read(dir.join(EACS_AUX))
@@ -1076,7 +1077,7 @@ fn put_aux(dir: &Path, trimmed: &[u8]) -> Result<()> {
         let p = dir.join(name);
         let tmp = dir.join(format!("{name}.part"));
         std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-        OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
+        synced(&OpenOptions::new().write(true).open(&tmp)?)?;
         std::fs::rename(&tmp, &p).with_context(|| format!("move {} into place", p.display()))?;
     }
     Ok(())

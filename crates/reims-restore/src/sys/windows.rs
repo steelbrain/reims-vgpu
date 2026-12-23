@@ -121,6 +121,11 @@ pub fn open_to_punch(p: &Path) -> io::Result<File> {
     how.open(p)
 }
 
+/// Writes the file `f` to the disk it is on, as [`File::sync_all`] does.
+pub fn synced(f: &File) -> io::Result<()> {
+    f.sync_all()
+}
+
 /// Marks the file `f` sparse and frees `ranges` of it, each from its first byte to the one past
 /// its last: they read as zeros from then on, the volume takes back each whole unit of its in them
 /// (64 KiB on NTFS with clusters of 4 KiB), and the file keeps its length. What was written to the
@@ -128,7 +133,7 @@ pub fn open_to_punch(p: &Path) -> io::Result<File> {
 /// `go` is asked before each range, and ends it where it says no; how many it freed.
 pub fn punch(f: &File, ranges: &[(u64, u64)], go: &dyn Fn() -> bool) -> io::Result<usize> {
     use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
-    f.sync_all()?;
+    synced(f)?;
     set_sparse(f)?;
     for (n, &(from, to)) in ranges.iter().enumerate() {
         if !go() {

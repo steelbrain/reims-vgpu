@@ -46,6 +46,7 @@ use crate::runtime;
 use crate::vm::{CONFIG_FILE, ImageFormat, Vm, VmConfig};
 use crate::work::Count;
 use anyhow::{Context, Result, bail};
+use reims_restore::sys::synced;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -1001,7 +1002,7 @@ fn write_journal(vm: &Vm, j: &Journal) -> Result<()> {
     let text = toml::to_string(j)?;
     let tmp = crate::record::beside(&f);
     let written = std::fs::File::create(&tmp)
-        .and_then(|mut h| h.write_all(text.as_bytes()).and_then(|()| h.sync_all()))
+        .and_then(|mut h| h.write_all(text.as_bytes()).and_then(|()| synced(&h)))
         .and_then(|()| std::fs::rename(&tmp, &f));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
@@ -1016,7 +1017,7 @@ fn sync_file(p: &Path) -> Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
         .open(p)
-        .and_then(|h| h.sync_all())
+        .and_then(|h| synced(&h))
         .with_context(|| format!("sync {}", p.display()))
 }
 

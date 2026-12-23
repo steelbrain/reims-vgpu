@@ -15,7 +15,7 @@ use crate::paths;
 use crate::reims_util::size;
 use crate::work::Paced;
 use anyhow::{Context, Result};
-use reims_restore::sys::{APART, UNSUPPORTED, clone, create};
+use reims_restore::sys::{APART, UNSUPPORTED, clone, create, synced};
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -159,7 +159,7 @@ fn copy_with(
 
 /// Writes `to`, the full copy at `dst`, to the disk.
 fn sync(to: &File, dst: &Path) -> io::Result<()> {
-    to.sync_all()?;
+    synced(to)?;
     #[cfg(test)]
     SYNCED.with(|s| {
         if let Some(s) = s.borrow_mut().as_mut() {
@@ -293,7 +293,7 @@ pub fn full_copy(
     }
     let ranges = data_ranges(&from, len);
     let r = full_told(&from, &to, &ranges, len, why, src, progress, Some(cancel))
-        .and_then(|()| to.sync_all());
+        .and_then(|()| synced(&to));
     drop(to);
     if let Err(e) = r {
         let _ = std::fs::remove_file(dst);
