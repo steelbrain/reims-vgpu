@@ -118,6 +118,7 @@ const SPEC: &[(u16, usize, u8)] = &[
     (0x0c26, 9, 3),  // Write Voice Setting
     (0x0c27, 9, 4),  // Read Automatic Flush Timeout
     (0x0c28, 9, 5),  // Write Automatic Flush Timeout
+    (0x0c2d, 10, 2), // Read Transmit Power Level
     (0x0c2e, 10, 3), // Read Synchronous Flow Control Enable
     (0x0c2f, 10, 4), // Write Synchronous Flow Control Enable
     (0x0c36, 11, 0), // Read Link Supervision Timeout
@@ -327,6 +328,7 @@ mod tests {
             (0x0c26, 9, 3),  // Write Voice Setting
             (0x0c27, 9, 4),  // Read Automatic Flush Timeout
             (0x0c28, 9, 5),  // Write Automatic Flush Timeout
+            (0x0c2d, 10, 2), // Read Transmit Power Level
             (0x0c2e, 10, 3), // Read Synchronous Flow Control Enable
             (0x0c2f, 10, 4), // Write Synchronous Flow Control Enable
             (0x0c36, 11, 0), // Read Link Supervision Timeout

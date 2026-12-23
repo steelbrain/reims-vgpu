@@ -1,5 +1,5 @@
 use super::{
-    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, GUEST_INQUIRY, GUEST_SCO,
+    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, GUEST_INQUIRY, GUEST_SCO, PAGES,
     advertising, company, csr_clone,
 };
 use crate::arbiter::Stack;
@@ -396,4 +396,120 @@ fn the_guest_is_told_an_le_feature_with_its_commands_alone() {
     };
     let told = whole.answer(Stack::Guest, &read).unwrap();
     assert_eq!(told, [0, 0xed, 0xdd, 0x01, 0x08, 0, 0, 0, 0]);
+}
+
+/// The link manager's features by page and bit, each with the commands the specification ties to
+/// it (volume 2, part C, 3.3; volume 4, part E, 3.1), but for the reads of the controller's own
+/// figures. A feature that is not here has none.
+const LMP_FEATURES: [(usize, u32, &[u16]); 38] = [
+    (0, 2, &[0x0413]),
+    (0, 5, &[0x080b]),
+    (0, 6, &[0x0801]),
+    (0, 7, &[0x0803, 0x0804]),
+    (0, 8, &[0x0805, 0x0806]),
+    (0, 11, &[0x0428, 0x0429, 0x042a]),
+    (0, 12, &[0x0428, 0x0429, 0x042a]),
+    (0, 13, &[0x0428, 0x0429, 0x042a]),
+    (0, 14, &[0x0428, 0x0429, 0x042a]),
+    (0, 15, &[0x0428, 0x0429, 0x042a]),
+    (0, 16, &[0x0428, 0x0429, 0x042a]),
+    (0, 19, &[0x0428, 0x0429, 0x042a]),
+    (0, 28, &[0x0c42, 0x0c43]),
+    (0, 29, &[0x0c46, 0x0c47]),
+    (0, 30, &[0x0c44, 0x0c45]),
+    (0, 31, &[0x0428, 0x0429, 0x042a]),
+    (0, 32, &[0x0428, 0x0429, 0x042a]),
+    (0, 33, &[0x0428, 0x0429, 0x042a]),
+    (0, 36, &[0x0c48, 0x0c49]),
+    (0, 41, &[0x0811]),
+    (0, 42, &[0x0c53]),
+    (0, 43, &[0x0c3f, 0x1406]),
+    (0, 44, &[0x0c48, 0x0c49]),
+    (0, 45, &[0x0428, 0x0429, 0x042a]),
+    (0, 46, &[0x0428, 0x0429, 0x042a]),
+    (0, 47, &[0x0428, 0x0429, 0x042a]),
+    (0, 48, &[0x0c51, 0x0c52]),
+    (
+        0,
+        51,
+        &[
+            0x042b, 0x042c, 0x042d, 0x042e, 0x042f, 0x0430, 0x0433, 0x0434, 0x0c55, 0x0c56, 0x0c57,
+        ],
+    ),
+    (0, 53, &[0x0c5a, 0x0c5b]),
+    (0, 54, &[0x0c5f]),
+    (0, 57, &[0x0c58, 0x0c59]),
+    (0, 58, &[0x0c68]),
+    (0, 63, &[0x041c]),
+    (2, 0, &[0x0441, 0x0c74, 0x0c75, 0x0c76]),
+    (2, 1, &[0x0442]),
+    (2, 2, &[0x0443, 0x0c77, 0x0c78]),
+    (2, 3, &[0x0444]),
+    (2, 8, &[0x0445, 0x0c79, 0x0c7a]),
+];
+
+/// The guest is told no feature of the link manager's without the commands the specification
+/// ties to it, whatever R has: with every feature and command there is, with a share of R's SCO
+/// packets and with none, and with each command it is told missing in turn. The host is told
+/// R's own, and page 1, a stack's own settings, is R's to both: the guest's model answers its
+/// own.
+#[test]
+fn the_guest_is_told_a_br_edr_feature_with_its_commands_alone() {
+    let all = |packets: u8| Claims {
+        commands: [0xff; 64],
+        features: [[0xff; 8]; PAGES],
+        max_page: 2,
+        buffers: [0xfd, 0x03, 64, 8, 0, packets, 0],
+        ..Claims::default()
+    };
+    let read = |claims: &Claims, stack, page: usize| {
+        let read = Command {
+            opcode: 0x1004,
+            params: vec![u8::try_from(page).unwrap()],
+        };
+        let answer = claims.answer(stack, &read).unwrap();
+        assert_eq!(answer[..3], [0, u8::try_from(page).unwrap(), 2]);
+        u64::from_le_bytes(answer[3..].try_into().unwrap())
+    };
+    let named = LMP_FEATURES.iter().flat_map(|(_, _, needs)| *needs);
+    for lacking in named.map(|op| Some(*op)).chain([None]) {
+        for packets in [1, 8] {
+            let mut claims = all(packets);
+            if let Some(op) = lacking {
+                claims.clear(op);
+            }
+            let has = claims.commands_for(Stack::Guest);
+            for page in 0..PAGES {
+                assert_eq!(read(&claims, Stack::Host, page), u64::MAX);
+                let told = read(&claims, Stack::Guest, page);
+                if page == 1 {
+                    assert_eq!(told, u64::MAX);
+                    continue;
+                }
+                for (_, bit, needs) in LMP_FEATURES.iter().filter(|(p, ..)| *p == page) {
+                    if told & (1 << bit) == 0 {
+                        continue;
+                    }
+                    for &op in *needs {
+                        // Refused the guest, as the constant's own comment says.
+                        let known = op == 0x0c57 || bits::has(&has, op);
+                        assert!(known, "page {page}, feature {bit}: {op:#06x}");
+                    }
+                }
+            }
+        }
+    }
+    let short = Command {
+        opcode: 0x1003,
+        params: Vec::new(),
+    };
+    for (packets, told) in [
+        (8, [0xff, 0xfe, 0xff, 0xfe, 0xfb, 0xff, 0x7b, 0x81]),
+        (1, [0xff, 0x06, 0xf6, 0x7e, 0xf8, 0x1f, 0x7b, 0x81]),
+    ] {
+        let claims = all(packets);
+        assert_eq!(claims.answer(Stack::Guest, &short).unwrap()[1..], told);
+        assert_eq!(read(&claims, Stack::Guest, 0), u64::from_le_bytes(told));
+        assert_eq!(read(&claims, Stack::Guest, 2), 0x100);
+    }
 }

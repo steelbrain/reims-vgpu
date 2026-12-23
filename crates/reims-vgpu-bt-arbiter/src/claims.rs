@@ -18,7 +18,8 @@
 //!   LE state, BR/EDR's settings that it keeps in a view of its own, its classic links' creates,
 //!   accepts and pairing replies, its inquiries and remote name requests, its synchronous
 //!   links' setups and accepts where it has a share of R's SCO buffers, and the commands on a
-//!   link of its own.
+//!   link of its own; and only of the features whose commands it is told, LE's
+//!   (`GUEST_LE_FEATURES`) and BR/EDR's (`GUEST_LMP_FEATURES`).
 //!
 //! Everything here has a fixed size: three feature pages and the specification's 64 octets of
 //! supported commands.
@@ -163,7 +164,7 @@ const READS: [u16; 12] = [
 /// of its own. A macOS guest leaves its adapter off where LE Read Supported States is not among
 /// them (measured on macOS 26.7.2). Each later share of LE state with the guest adds its
 /// commands here.
-const GUEST_COMMANDS: [u16; 43] = [
+const GUEST_COMMANDS: [u16; 45] = [
     0x2001, // LE Set Event Mask
     0x2005, // LE Set Random Address
     0x200d, // LE Create Connection
@@ -195,6 +196,8 @@ const GUEST_COMMANDS: [u16; 43] = [
     0x204b, // LE Read Transmit Power
     0x0406, // Disconnect
     0x041d, // Read Remote Version Information
+    0x0c2d, // Read Transmit Power Level
+    0x1405, // Read RSSI
     0x1408, // Read Encryption Key Size
     0x2013, // LE Connection Update
     0x2015, // LE Read Channel Map
@@ -385,6 +388,85 @@ const GUEST_LE_FEATURES: [(u8, &[u16]); 16] = [
     (15, &[]), // LE Power Class 1
     (16, &[]), // Minimum Number of Used Channels Procedure
     (27, &[]), // Remote Public Key Validation
+];
+
+/// The commands of a synchronous link, which the guest is told together where it may have one.
+const SCO: &[u16] = &[0x0428, 0x0429, 0x042a];
+
+/// The link manager's features the guest is told where R has them, each by its page and its bit
+/// (volume 2, part C, 3.3), with the commands it is told with, as [`GUEST_LE_FEATURES`] has LE's.
+/// Page 1 is a stack's own settings, not R's, and is not here: the guest's model answers it.
+/// What is not here, the guest is not told:
+/// - park state, which the specification no longer has;
+/// - the variable inquiry transmit power and the enhanced power control, whose commands (0x0c59,
+///   0x0c68) the arbiter does not carry for the guest;
+/// - page 2's connectionless peripheral broadcast and its synchronization train, its slot
+///   availability and its ping, whose commands the guest is not told either.
+///
+/// Simple pairing brings one more command, the read of R's out-of-band data (0x0c57), which the
+/// arbiter refuses the guest: a pairing without that data needs none of it.
+const GUEST_LMP_FEATURES: [(usize, u8, &[u16]); 54] = [
+    (0, 0, &[]),                // 3-slot packets
+    (0, 1, &[]),                // 5-slot packets
+    (0, 2, &[0x0413]),          // Encryption
+    (0, 3, &[]),                // Slot offset
+    (0, 4, &[]),                // Timing accuracy
+    (0, 5, &[0x080b]),          // Role switch
+    (0, 6, &[0x0801]),          // Hold mode
+    (0, 7, &[0x0803, 0x0804]),  // Sniff mode
+    (0, 9, &[]),                // Power control requests
+    (0, 10, &[]),               // Channel quality driven data rate
+    (0, 11, SCO),               // SCO link
+    (0, 12, SCO),               // HV2 packets
+    (0, 13, SCO),               // HV3 packets
+    (0, 14, SCO),               // u-law log synchronous data
+    (0, 15, SCO),               // A-law log synchronous data
+    (0, 16, SCO),               // CVSD synchronous data
+    (0, 17, &[]),               // Paging parameter negotiation
+    (0, 18, &[]),               // Power control
+    (0, 19, SCO),               // Transparent synchronous data
+    (0, 20, &[]),               // Flow control lag, its lowest bit
+    (0, 21, &[]),               // Flow control lag, its middle bit
+    (0, 22, &[]),               // Flow control lag, its highest bit
+    (0, 23, &[]),               // Broadcast encryption
+    (0, 25, &[]),               // Enhanced Data Rate ACL 2 Mb/s mode
+    (0, 26, &[]),               // Enhanced Data Rate ACL 3 Mb/s mode
+    (0, 27, &[]),               // Enhanced inquiry scan
+    (0, 28, &[0x0c42, 0x0c43]), // Interlaced inquiry scan
+    (0, 29, &[0x0c46, 0x0c47]), // Interlaced page scan
+    (0, 30, &[0x0c44, 0x0c45]), // RSSI with inquiry results
+    (0, 31, SCO),               // Extended SCO link (EV3 packets)
+    (0, 32, SCO),               // EV4 packets
+    (0, 33, SCO),               // EV5 packets
+    (0, 35, &[]),               // AFH capable peripheral
+    (0, 36, &[0x0c48, 0x0c49]), // AFH classification peripheral
+    (0, 37, &[]),               // BR/EDR not supported
+    (0, 38, &[]),               // LE supported (controller)
+    (0, 39, &[]),               // 3-slot Enhanced Data Rate ACL packets
+    (0, 40, &[]),               // 5-slot Enhanced Data Rate ACL packets
+    (0, 41, &[0x0811]),         // Sniff subrating
+    (0, 42, &[0x0c53]),         // Pause encryption
+    (0, 43, &[0x0c3f, 0x1406]), // AFH capable central
+    (0, 44, &[0x0c48, 0x0c49]), // AFH classification central
+    (0, 45, SCO),               // Enhanced Data Rate eSCO 2 Mb/s mode
+    (0, 46, SCO),               // Enhanced Data Rate eSCO 3 Mb/s mode
+    (0, 47, SCO),               // 3-slot Enhanced Data Rate eSCO packets
+    (0, 48, &[0x0c51, 0x0c52]), // Extended inquiry response
+    (0, 49, &[]),               // Simultaneous LE and BR/EDR to the same device
+    // Secure Simple Pairing (controller)
+    (
+        0,
+        51,
+        &[
+            0x0c55, 0x0c56, 0x042b, 0x042c, 0x042d, 0x042e, 0x042f, 0x0430, 0x0433, 0x0434,
+        ],
+    ),
+    (0, 52, &[]),                      // Encapsulated PDU
+    (0, 53, &[0x0c5a, 0x0c5b]),        // Erroneous data reporting
+    (0, 54, &[0x0c5f]),                // Non-flushable packet boundary flag
+    (0, 56, &[]),                      // The link supervision timeout's changed event
+    (0, 63, &[0x041c]),                // Extended features
+    (2, 8, &[0x0c79, 0x0c7a, 0x0445]), // Secure Connections (controller)
 ];
 
 /// LE Coded's bit (bit 11) in the second octet of the LE features.
@@ -689,6 +771,23 @@ impl Claims {
         out.to_le_bytes()
     }
 
+    /// The link manager's features of page `page` that `stack` is told: the guest's are those of
+    /// [`GUEST_LMP_FEATURES`] whose commands it is told, but for page 1.
+    fn features_for(&self, stack: Stack, page: usize) -> [u8; 8] {
+        let own = self.features.get(page).copied().unwrap_or_default();
+        if stack == Stack::Host || page == 1 {
+            return own;
+        }
+        let commands = self.commands_for(stack);
+        let mut out = 0u64;
+        for (_, bit, needs) in GUEST_LMP_FEATURES.iter().filter(|(p, ..)| *p == page) {
+            if needs.iter().all(|op| bits::has(&commands, *op)) {
+                out |= 1u64.checked_shl(u32::from(*bit)).unwrap_or(0);
+            }
+        }
+        (out & u64::from_le_bytes(own)).to_le_bytes()
+    }
+
     /// Whether the arbiter answers a stack's `opcode` itself, from its claims, once it has them.
     pub fn reads(opcode: u16) -> bool {
         READS.contains(&opcode)
@@ -713,13 +812,12 @@ impl Claims {
         match command.opcode {
             0x1001 => with(&self.version),
             0x1002 => with(&self.commands_for(stack)),
-            0x1003 => with(self.features.first().unwrap_or(&[0; 8])),
+            0x1003 => with(&self.features_for(stack, 0)),
             0x1004 => {
                 let page = u8_at(&command.params, 0);
-                let kept = self
-                    .features
-                    .get(usize::from(page))
-                    .filter(|_| page <= self.max_page);
+                let at = usize::from(page);
+                let kept =
+                    (at < PAGES && page <= self.max_page).then(|| self.features_for(stack, at));
                 let mut out = vec![
                     if kept.is_some() {
                         hci::SUCCESS
@@ -729,7 +827,7 @@ impl Claims {
                     page,
                     self.max_page,
                 ];
-                out.extend_from_slice(kept.unwrap_or(&[0; 8]));
+                out.extend_from_slice(&kept.unwrap_or_default());
                 Some(out)
             }
             0x1005 => with(&self.buffers_for(stack)),

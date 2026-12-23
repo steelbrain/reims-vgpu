@@ -70,7 +70,11 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
     };
     assert_eq!(rig.host(0x1001, &[]), with(&caps.version));
     assert_eq!(rig.host(0x1003, &[]), with(&caps.features));
-    assert_eq!(rig.send(Stack::Guest, 0x1003, &[]), with(&caps.features));
+    // The guest's lack the synchronous links', as R has one SCO packet and that is the host's.
+    assert_eq!(
+        rig.send(Stack::Guest, 0x1003, &[]),
+        with(&[0xff, 0x06, 0x86, 0x7e, 0xd8, 0x1f, 0x5b, 0x81])
+    );
     assert_eq!(
         rig.host(0x1004, &[1]),
         vec![0, 1, 2, 0x0f, 0, 0, 0, 0, 0, 0, 0]
