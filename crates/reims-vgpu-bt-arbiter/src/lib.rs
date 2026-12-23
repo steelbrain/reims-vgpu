@@ -56,6 +56,8 @@
 //! scripted guest, with that virtual controller as the radio behind R (`tier2`): both modules
 //! are built only for tests and under the `testkit` feature, which no host's build turns on.
 
+// Tests start threads of their own (`clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_types))]
 #![cfg_attr(
     not(test),
     deny(
