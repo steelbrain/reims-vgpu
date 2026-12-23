@@ -4083,7 +4083,7 @@ pub(crate) mod tests {
                 "a GPT whose entries lie past any image",
                 Change::Put(512 + 72, le(u64::MAX / 2, 8)),
                 new_a,
-                Some("past any image"),
+                Some("past the image's end"),
             ),
             (
                 "a GPT whose EFI system partition lies past any image",
