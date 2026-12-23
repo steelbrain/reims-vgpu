@@ -11,7 +11,6 @@
 //! libvpx's (both measured on an RTX 2080 and an RTX 3090).
 
 use crate::codec::encode::bits::BitWriter;
-use crate::codec::num::ToUsize;
 use crate::codec::vp9::header::FrameHeader;
 
 /// `sync_code` (7.2).
@@ -85,7 +84,7 @@ pub(super) fn blank_frame(h: &FrameHeader) -> Vec<u8> {
     w.bit(false);
     w.u(16, COMPRESSED);
     let mut frame = w.into_bytes();
-    frame.resize(frame.len() + COMPRESSED.to_usize(), 0);
+    frame.resize(frame.len() + COMPRESSED as usize, 0);
     for column in 0..columns {
         let wide = blocks * (column + 1) / columns - blocks * column / columns;
         let bytes = wide * h.height.div_ceil(64) * TILE_BYTES;
@@ -93,7 +92,7 @@ pub(super) fn blank_frame(h: &FrameHeader) -> Vec<u8> {
         if column + 1 < columns {
             frame.extend(bytes.to_be_bytes());
         }
-        frame.resize(frame.len() + bytes.to_usize(), 0);
+        frame.resize(frame.len() + bytes as usize, 0);
     }
     frame
 }
