@@ -52,6 +52,42 @@ constexpr uint64_t kSurface = 0x1000, kOther = 0x2000, kNotCached = 0x3000;
 constexpr uint64_t kBlock = 0x40000, kOtherBlock = 0x80000;
 constexpr uint32_t kId = 42, kOtherId = 43;
 
+// The answer of the download asked of the surface `key`'s entry as it is now.
+void downloaded(RgfxCacheTable &t, uint64_t key, uint64_t mark, bool ok)
+{
+	const RgfxCachedSurface *c = rgfxCacheFind(t, key);
+	rgfxCacheDownloaded(t, key, c != nullptr ? c->made : 0, mark, ok);
+}
+
+// A download answered to a lock that runs again only once the block it was asked of is released
+// and a new block of the surface is cached, at the same offset: the new block keeps its own count.
+void lateDownload()
+{
+	RgfxCachedSurface entries[2] = {};
+	RgfxCacheTable t = {entries, 0, 2};
+	uint64_t offset = 0, mark = 0, made = 0;
+	void *map = nullptr, *wire = nullptr, *held = nullptr;
+	int surfaceObject = 0;
+	check(rgfxCacheAdd(t, kSurface, kBlock, kId) != nullptr, "a cached surface");
+	check(rgfxCacheNoteWrite(t, kSurface) && rgfxCacheNoteWrite(t, kSurface),
+	      "the GPU writes it twice");
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made) == kRgfxCacheDownload &&
+	          mark == 2,
+	      "a lock asks the download");
+	check(!rgfxCacheLetGo(t, kSurface, true, &surfaceObject, &map, &wire, true) &&
+	          rgfxCacheReleased(t, kBlock, &map, &wire, &held) == kSurface,
+	      "its block goes meanwhile, the release answered");
+	const RgfxCachedSurface *c = rgfxCacheAdd(t, kSurface, kBlock, kId);
+	check(c != nullptr && rgfxCacheNoteWrite(t, kSurface) && rgfxCacheNoteWrite(t, kSurface),
+	      "a new block of the surface takes the offset, and the GPU writes it twice");
+	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	check(c->copied == 0, "the old block's answer copied none of the new block's writes");
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made) == kRgfxCacheDownload,
+	      "so the next lock asks its download");
+	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheGoOn, "and goes on once answered");
+}
+
 // The refill record (RgfxSurfaceRefill.hpp): the kext writes it as it caches the block and at
 // each read-write lock, before the generation; the first use once the unlock seed moves past the
 // record's asks a refill and settles it, whatever filled the cache meanwhile; a use while the lock
@@ -169,7 +205,7 @@ void dormancy()
 	      "a surface not cached has no dormant block");
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheDownload && offset == kBlock,
 	      "a lock of a dormant surface the GPU wrote asks the download");
-	rgfxCacheDownloaded(t, kSurface, mark, true);
+	downloaded(t, kSurface, mark, true);
 	check(rgfxCacheReadWriteLock(t, kSurface) == 2, "and its generation moves on");
 	check(rgfxCacheLetGoOf(t, kBlock, &marked) == kRgfxCacheKept, "nothing asks it to go");
 
@@ -401,7 +437,7 @@ void deferral()
 	check(rgfxCacheAttached(t, kOther, kRgfxPagesNamed, &map, &wire, &held) == 0, "kept");
 	check(rgfxCacheNext(t, kOther, &offset, &mark) == kRgfxCacheDownload && mark == 1,
 	      "then downloads what the GPU wrote");
-	rgfxCacheDownloaded(t, kOther, mark, true);
+	downloaded(t, kOther, mark, true);
 	check(rgfxCacheNext(t, kOther, &offset, &mark) == kRgfxCacheGoOn, "and goes on");
 
 	// Refused, or not fresh: its pages named at the ask after all.
@@ -706,7 +742,7 @@ void forgottenAttach()
 	check(rgfxCacheNoteWrite(t, kOther) &&
 	          rgfxCacheNext(t, kOther, &offset, &mark) == kRgfxCacheDownload,
 	      "its locks go on");
-	rgfxCacheDownloaded(t, kOther, mark, true);
+	downloaded(t, kOther, mark, true);
 	check(rgfxCacheLetGo(t, kOther, false, &otherObject, &map, &wire, true) && t.count == 1,
 	      "and it goes, with the attach still in flight");
 
@@ -867,7 +903,7 @@ void unanswered()
 	check(rgfxCacheNoteWrite(t, kSurface) &&
 	          rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheDownload,
 	      "and a lock after a GPU write asks its download, as for an attached block");
-	rgfxCacheDownloaded(t, kSurface, mark, false);
+	downloaded(t, kSurface, mark, false);
 	// Its release names nothing again, and the table keeps the wired memory until the answer.
 	check(!rgfxCacheLetGo(t, kSurface, true, &surfaceObject, &map, &wire, true) && map == nullptr &&
 	          wire == nullptr,
@@ -1017,7 +1053,7 @@ void writeBack()
 	      "a second lock waits for the first's download");
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheWait,
 	      "until the first's download is answered");
-	rgfxCacheDownloaded(t, kSurface, mark, true);
+	downloaded(t, kSurface, mark, true);
 	check(rgfxCacheReleased(t, kBlock, &map, &wire, &held) == 0 &&
 	          rgfxCacheBlockLetGo(t, kSurface, kBlock, false, &surfaceObject, &map, &wire, true) &&
 	          t.count == 0,
@@ -1279,20 +1315,20 @@ int main()
 
 	// A write named while the download is in flight is still to copy after its answer.
 	check(rgfxCacheNoteWrite(t, kSurface), "a write named during the download");
-	rgfxCacheDownloaded(t, kSurface, mark, true);
+	downloaded(t, kSurface, mark, true);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheDownload && mark == 2,
 	      "the later write asks a download of its own");
-	rgfxCacheDownloaded(t, kSurface, mark, true);
+	downloaded(t, kSurface, mark, true);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheGoOn,
 	      "every write copied: the lock goes on");
 
 	// A download not answered OK copied nothing: the next lock asks again.
 	check(rgfxCacheNoteWrite(t, kSurface), "another write");
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheDownload, "its download");
-	rgfxCacheDownloaded(t, kSurface, mark, false);
+	downloaded(t, kSurface, mark, false);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheDownload,
 	      "a refused download is asked again");
-	rgfxCacheDownloaded(t, kSurface, mark, true);
+	downloaded(t, kSurface, mark, true);
 
 	// The block goes: locks wait for its release's answer, and the surface leaves the table.
 	check(!rgfxCacheReleasing(t, 0x123000), "a block of no cached surface");
@@ -1341,6 +1377,7 @@ int main()
 	      "a block let go with no release lets the cache, the surface and the wiring go at once");
 
 	refillRecords();
+	lateDownload();
 	dormancy();
 	clients();
 	room();

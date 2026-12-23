@@ -581,8 +581,8 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			surfaceId = c->surfaceId;
 	}
 	while (!gaveUp) {
-		uint64_t offset = 0, mark = 0;
-		RgfxCacheStep step = rgfxCacheNext(state.caches, key, &offset, &mark, a == 0);
+		uint64_t offset = 0, mark = 0, made = 0;
+		RgfxCacheStep step = rgfxCacheNext(state.caches, key, &offset, &mark, a == 0, &made);
 		if (step == kRgfxCacheGoOn)
 			break;
 		if (step == kRgfxCacheAttach) {
@@ -612,7 +612,7 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			const IOReturn r = accel->downloadSurfaceCache(offset, kRgfxWaitUntilAnswered);
 			IOLockLock(state.lock);
 			const bool ok = r == kIOReturnSuccess;
-			rgfxCacheDownloaded(state.caches, key, mark, ok);
+			rgfxCacheDownloaded(state.caches, key, made, mark, ok);
 			wakeLocked();
 			if (!ok) {
 				waitedFor = r == kIOReturnAborted

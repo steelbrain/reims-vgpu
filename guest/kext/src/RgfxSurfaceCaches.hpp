@@ -105,6 +105,9 @@ struct RgfxCachedSurface {
 	// Its shared block's region offset, and its IOSurfaceID.
 	uint64_t offset;
 	uint32_t surfaceId;
+	// Which of the table's entries it is, counted from 1 as they are added: the surface's next
+	// block has its key, and may have its offset, and not this.
+	uint64_t made;
 	// The count of its read-write CPU locks: its CPU generation.
 	uint64_t cpuGen;
 	// How many GPU writes were named of it, and how many of them the pages hold: as many as
@@ -176,6 +179,8 @@ struct RgfxCacheTable {
 	RgfxCachedSurface *entries;
 	uint32_t count;
 	uint32_t capacity;
+	// How many entries were added so far (RgfxCachedSurface::made).
+	uint64_t made = 0;
 };
 
 // The cached surface of key `key`, or null.
@@ -241,6 +246,7 @@ inline RgfxCachedSurface *rgfxCacheAdd(RgfxCacheTable &t, uint64_t key, uint64_t
 	c.key = key;
 	c.offset = offset;
 	c.surfaceId = surfaceId;
+	c.made = ++t.made;
 	c.letGo = kRgfxCacheKept;
 	return &c;
 }
@@ -468,7 +474,7 @@ enum RgfxCacheStep {
 	// Waits: another lock's download, or the block's release, is not yet answered.
 	kRgfxCacheWait,
 	// Asks the download of the block at `*offset` and waits for its answer, then calls
-	// rgfxCacheDownloaded with `*mark`.
+	// rgfxCacheDownloaded with `*made` and `*mark`.
 	kRgfxCacheDownload,
 	// Names the deferred block's pages (RGFX_SURFACE_PAGES_ATTACH) and waits for the answer, then
 	// calls rgfxCacheAttached.
@@ -477,7 +483,8 @@ enum RgfxCacheStep {
 
 // A lock, read-write where `readWrite`.
 inline RgfxCacheStep rgfxCacheNext(RgfxCacheTable &t, uint64_t key, uint64_t *offset,
-                                   uint64_t *mark, bool readWrite = false)
+                                   uint64_t *mark, bool readWrite = false,
+                                   uint64_t *made = nullptr)
 {
 	RgfxCachedSurface *c = rgfxCacheFind(t, key);
 	if (c == nullptr)
@@ -499,6 +506,8 @@ inline RgfxCacheStep rgfxCacheNext(RgfxCacheTable &t, uint64_t key, uint64_t *of
 	c->downloading = true;
 	*offset = c->offset;
 	*mark = c->writes;
+	if (made)
+		*made = c->made;
 	return kRgfxCacheDownload;
 }
 
@@ -533,12 +542,16 @@ inline void rgfxReleaseWaitEnds(RgfxReleaseLockWaits &w, uint64_t since, uint64_
 		w.most = waited;
 }
 
-// The download asked at `mark` was answered, OK where `ok`: the pages hold the writes named up to
-// it. Writes named since are still to copy. A download not answered OK copies nothing.
-inline void rgfxCacheDownloaded(RgfxCacheTable &t, uint64_t key, uint64_t mark, bool ok)
+// The download asked at `mark` of the entry `made` (rgfxCacheNext's) was answered, OK where `ok`:
+// the pages hold the writes named up to it. Writes named since are still to copy. A download not
+// answered OK copies nothing. Where the surface's entry is another by now, its block released and
+// a new one cached before the lock that asked ran again, the answer says nothing of it: `mark`
+// counts the old block's writes, and would pass for copies of the new one's not made.
+inline void rgfxCacheDownloaded(RgfxCacheTable &t, uint64_t key, uint64_t made, uint64_t mark,
+                                bool ok)
 {
 	RgfxCachedSurface *c = rgfxCacheFind(t, key);
-	if (c == nullptr)
+	if (c == nullptr || c->made != made)
 		return;
 	c->downloading = false;
 	if (ok && mark > c->copied)
