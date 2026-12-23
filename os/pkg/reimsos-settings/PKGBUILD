@@ -39,8 +39,8 @@
 # - /etc/sway/config.d/60-reimsos.conf, the sway session: its background, that mark, centred on
 #   black, which sway draws through swaybg (the installer installs it with the session); each
 #   window at the whole screen's size, with a tab for each; the terminal it starts in, which runs
-#   /usr/lib/reimsos/reimsos-terminal: reims-ctl, then a shell; the bar's text,
-#   /usr/lib/reimsos/reimsos-bar, which names the keys; the list of apps, in which
+#   /usr/lib/reimsos/reimsos-terminal: reims-ctl, then a shell; the bar,
+#   /usr/lib/reimsos/reimsos-bar with waybar.json and waybar.css, which names the keys; the list of apps, in which
 #   /usr/share/applications/reims-ctl.desktop puts reims-ctl; and the question that logs out,
 #   restarts or shuts down.
 # - /usr/lib/reimsos/reimsos-no-password, which sets a system up to ask for no password. The
@@ -102,6 +102,7 @@ package() {
     install -Dm755 "$here/reimsos-splash" "$lib/reimsos/reimsos-splash"
     install -Dm644 "$here/reimsos-splash.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-splash.hook"
     install -Dm755 "$here/reimsos-bar" "$lib/reimsos/reimsos-bar"
+    install -m644 "$here/waybar.json" "$here/waybar.css" "$lib/reimsos/"
     install -Dm755 "$here/reimsos-no-password" "$lib/reimsos/reimsos-no-password"
     install -Dm755 "$here/reimsos-terminal" "$lib/reimsos/reimsos-terminal"
     install -Dm644 "$here/reims-ctl.desktop" "$pkgdir/usr/share/applications/reims-ctl.desktop"

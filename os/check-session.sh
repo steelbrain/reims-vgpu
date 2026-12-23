@@ -31,7 +31,7 @@ pacman-key --init > /dev/null 2>&1
 pacman-key --populate archlinux > /dev/null 2>&1
 printf '%s\n' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" >> /etc/pacman.conf
 # The session's own, as the installer has them (packages@reimsos), then the check's.
-pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wofi ly openssh sudo ttf-dejavu \
+pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg waybar foot wofi ly openssh sudo noto-fonts \
     grim wtype jq python sshpass > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
 
 # Arch Linux's sway has the file capability cap_sys_nice. A container without it, as Docker's
@@ -182,9 +182,9 @@ keys -M logo -M shift -k e -m shift -m logo
 check "Windows+Shift+E asks how to end the session" soon pgrep -u check -x swaynag
 picture 6-end
 
-# The bar's text, as sway holds it and as its shell prints it.
-status=$(as swaymsg -t get_bar_config bar-0 | jq -r .status_command)
-line=$(timeout 2 sh -c "$status" | head -n 1 || true)
+# The bar: waybar, still up, and the keys it names, which the checks above typed.
+check "the bar is waybar" soon pgrep -u check -x waybar
+line=$(jq -r '."custom/keys".format' /usr/lib/reimsos/waybar.json)
 echo "      the bar: $line"
 check "sway has one bar" test "$(as swaymsg -t get_bar_config | jq length)" == 1
 for key in Windows+Enter Windows+D Windows+Shift+Q Windows+Shift+E; do

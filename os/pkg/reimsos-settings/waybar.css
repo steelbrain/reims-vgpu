@@ -1,0 +1,36 @@
+/* The bar of Reims OS's session (waybar.json): sway's own bar's colours, plain text. */
+* {
+    border: none;
+    border-radius: 0;
+    min-height: 0;
+    font-family: "Noto Sans", sans-serif;
+    font-size: 13px;
+}
+
+window#waybar {
+    background: #323232;
+    color: #ffffff;
+}
+
+#workspaces button {
+    padding: 4px 8px;
+    color: #888888;
+}
+
+#workspaces button.focused {
+    background: #285577;
+    color: #ffffff;
+}
+
+#mode,
+#custom-keys,
+#network,
+#pulseaudio,
+#battery,
+#clock {
+    padding: 4px 8px;
+}
+
+#battery.low:not(.charging) {
+    background: #900000;
+}

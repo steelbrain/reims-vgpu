@@ -1,0 +1,37 @@
+{
+    "layer": "bottom",
+    "position": "top",
+    "spacing": 0,
+    "modules-left": ["sway/workspaces", "sway/mode", "custom/keys"],
+    "modules-right": ["network", "pulseaudio", "battery", "clock"],
+    "custom/keys": {
+        "format": "Windows+Enter: terminal    Windows+D: open an app    Windows+Shift+Q: close window    Windows+Shift+E: log out, shut down",
+        "tooltip": false
+    },
+    "network": {
+        "format-wifi": "{essid} {signalStrength}%",
+        "format-ethernet": "Wired network",
+        "format-linked": "No address",
+        "format-disconnected": "No network",
+        "format-disabled": "No network",
+        "max-length": 24,
+        "tooltip-format": "{ifname} {ipaddr}",
+        "tooltip-format-disconnected": "Click to choose a network",
+        "on-click": "foot --title Network nmtui"
+    },
+    "pulseaudio": {
+        "format": "Sound {volume}%",
+        "format-muted": "Sound off",
+        "tooltip": false,
+        "on-click": "pavucontrol"
+    },
+    "battery": {
+        "format": "Battery {capacity}%",
+        "format-charging": "Battery {capacity}%, charging",
+        "states": {"low": 15}
+    },
+    "clock": {
+        "format": "{:%Y-%m-%d %H:%M}",
+        "tooltip": false
+    }
+}
