@@ -287,7 +287,7 @@ fn a_suspend_of_a_vm_that_stands_still_says_the_way_on() {
 fn a_failed_save_whose_guest_does_not_run_on_says_the_way_on() {
     let failed = runtime::Paused::Failed;
     for (tag, status) in [("sus-still", "paused"), ("sus-dead", "internal-error")] {
-        let env = Env::new(tag);
+        let env = Env::new("suspend-stays");
         let vm = vm(&env);
         let fake = Fake::new(tag, move |command, _| match command {
             "query-migrate" => Some(Ok(json!({ "status": "failed", "error-desc": "No space" }))),

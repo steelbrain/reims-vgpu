@@ -379,7 +379,8 @@ apps and shuts it down, asking about unsaved documents. Where the guest still ru
 timeout in, stop presses the VM's power button and asks macOS to shut down through reims-vgpu's \
 drivers, which run macOS's own shutdown -h now: that shuts down a guest that ignores the keys and \
 the button, as Setup Assistant does. At the timeout stop powers the VM off. With no timeout it \
-asks nothing of the drivers, and waits for the guest.
+asks nothing of the drivers, and waits for the guest; where the guest stands still, as on a full \
+disk, it powers nothing off and says why.
 
 A VM that is being suspended turns off by itself once it is saved, and stop waits for that. \
 --force gives the save up and turns the VM off at once.
