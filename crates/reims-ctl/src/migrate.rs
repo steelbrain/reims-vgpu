@@ -480,10 +480,21 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
     let name = vm.name().to_string();
     match plan {
         Plan::Skip => None,
-        Plan::Defer => Some(format!(
-            "{name} is running: it is updated at its next start, which makes its OpenCore image \
-             again"
-        )),
+        Plan::Defer => {
+            let (is, start) = if runtime::running(vm) {
+                ("is running", "at its next start")
+            } else if crate::suspend::saved(vm) {
+                ("is suspended", "at its first start after it is back")
+            } else if crate::snapshot::cut_off(vm).is_some() {
+                let first = "at its next start, once that is finished";
+                ("has a restore of a snapshot that was cut off", first)
+            } else {
+                ("is in use by another reims-ctl", "at its next start")
+            };
+            Some(format!(
+                "{name} {is}: it is updated {start}, which makes its OpenCore image again"
+            ))
+        }
         Plan::Image(why) => Some(match image(vm, why, n) {
             Ok(line) => format!("{name}: {line}"),
             Err(e) => {
@@ -1271,6 +1282,12 @@ mod tests {
             deferred: vec![],
         })
         .unwrap();
+        // Each wait is told as what it is.
+        let waits = |vm: &mut Vm| carry_out(vm, Plan::Defer, 4).unwrap();
+        assert!(waits(&mut v).starts_with("busy is in use by another reims-ctl: it is updated"));
+        crate::suspend::suspended_on(&dir, &[]);
+        assert!(waits(&mut v).starts_with("busy is suspended: it is updated"));
+        assert!(crate::suspend::discard(&v).unwrap());
         let pidfile = crate::vm::pidfile_in(&dir);
         let mut process = running_qemu(&pidfile);
         let mut said = Vec::new();
