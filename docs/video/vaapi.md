@@ -279,25 +279,17 @@ back one of four ways (`src/vaapi/va/surface.rs`, `Readback`;
   is `INT_MAX` MiB, no limit, and every frame fits. A staged run that
   fails later logs a warning and moves the pool to it.
 - **`vaDeriveImage`**, where the driver makes no image.
-- **Mapped**: `vaExportSurfaceHandle`, the dma-buf mapped, and
-  `DMA_BUF_IOCTL_SYNC` around the copy. It is refused with the export's
-  layout unless the surface is linear, which no decode surface on either
-  AMD GPU is.
 
 **Read back, then copied.** Each way runs in two steps (`Frame::read_back`,
 then `ReadBack`'s copies): every driver call first, the wait, the
-processing run and its sync, `vaGetImage` and the map, or the export's
-`DMA_BUF_IOCTL_SYNC` start; then the CPU's copy of the rectangle alone,
-with the pool's way back held locked between the two; then the unmap, the
-derived image's destroy or the sync's end as the read back drops. So no VA
-call runs inside the caller's copy.
+processing run and its sync, or `vaGetImage` and the map; then the CPU's
+copy of the rectangle alone, with the pool's way back held locked between
+the two; then the unmap or the derived image's destroy as the read back
+drops. So no VA call runs inside the caller's copy.
 
-A comparison picks one for every pool of the process (`read_back_by`, a
-`ReadbackWay`); the library reads no environment, and the framemd5
-examples take it from `RVGV_VAAPI_READBACK` (`staged`, `getimage`,
-`derive`, `mapped`). H.264's concealment copy (`Surface::copy_to`) has an
-image of its own, whatever the readback. The framemd5 examples print each
-part's mean, as `readback a frame: wait X ms, transfer Y ms, copy Z ms`.
+H.264's concealment copy (`Surface::copy_to`) has an image of its own,
+whatever the readback. The framemd5 examples print each part's mean, as
+`readback a frame: wait X ms, transfer Y ms, copy Z ms`.
 
 **What the ways gave** (a probe on libva, not in this repository: a
 surface of the decoders' kind filled through `vaPutImage`, each way checked
@@ -998,8 +990,7 @@ both AMD GPUs (2026-10-26).
 **Not bounded** ([bugs.md](bugs.md), B78): the calls measured not to wait
 on radeonsi (the table's "return" rows) are made on the caller's thread,
 with no bound of their own, so on a driver whose call among them waits for
-the GPU, the call holds its caller's thread; and the `mapped` way back, for
-comparison only, waits for the GPU in `DMA_BUF_IOCTL_SYNC`.
+the GPU, the call holds its caller's thread.
 
 ## The H.264 decoder
 

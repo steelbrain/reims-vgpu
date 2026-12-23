@@ -16,8 +16,8 @@ pub use va::{AV1_PROFILE0, Av1Decoder, av1_decodes_ten_bit, av1_limits};
 pub use va::{
     Capabilities, ConfigCapabilities, Display, Entrypoint, Error, Fourcc, Frame, FrameHold,
     GuestWrites, H264_MAX_MACROBLOCKS, H264Decoder, HevcDecoder, ImportWrite, ImportWrites,
-    LoadError, PackedTarget, PlaneRows, Profile, ReadBack, ReadbackTimes, ReadbackWay,
-    SurfaceCapabilities, proc_filter_name, range_extensions_decoders, read_back_by,
+    LoadError, PackedTarget, PlaneRows, Profile, ReadBack, ReadbackTimes,
+    SurfaceCapabilities, proc_filter_name, range_extensions_decoders,
     rt_format_names,
 };
 

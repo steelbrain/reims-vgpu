@@ -20,7 +20,7 @@ use super::super::display::{Display, Error};
 use super::super::frame::{Frame, PlaneRows};
 use super::super::h264::H264Decoder;
 use super::super::hevc::HevcDecoder;
-use super::super::readback::{ReadbackWay, read_back_by};
+use super::super::readback::BY_IMAGE;
 use super::super::surface::SurfaceFormat;
 use super::super::teardown::Stream;
 use super::{Call, PlaneDraw, PlaneTargets, covers};
@@ -118,7 +118,7 @@ fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
     crash_dump::arm("each_picture_drawn_into_its_targets_is_what_get_image_reads_back");
     // The tests' clock: std's, which the library does not read.
     let clock = StdRuntime;
-    read_back_by(Some(ReadbackWay::GetImage));
+    BY_IMAGE.store(true, Ordering::Relaxed);
     let display = Display::open_adapter(None, StdRuntime::shared()).expect("a VA display");
     let made = clock.now();
     let draw = PlaneDraw::new(None, StdRuntime::shared(), HOLD).expect("the plane draws");

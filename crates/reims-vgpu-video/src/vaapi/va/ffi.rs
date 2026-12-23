@@ -134,10 +134,8 @@ pub(crate) const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 #[cfg(windows)]
 pub(crate) const VA_SURFACE_ATTRIB_MEM_TYPE_D3D12_RESOURCE: u32 = 0x0002_0000;
 /// `vaExportSurfaceHandle`'s flags (va.h).
-pub(crate) const VA_EXPORT_SURFACE_READ_ONLY: u32 = 0x0001;
 pub(crate) const VA_EXPORT_SURFACE_WRITE_ONLY: u32 = 0x0002;
 pub(crate) const VA_EXPORT_SURFACE_SEPARATE_LAYERS: u32 = 0x0004;
-pub(crate) const VA_EXPORT_SURFACE_COMPOSED_LAYERS: u32 = 0x0008;
 /// `DRM_FORMAT_MOD_LINEAR` (drm_fourcc.h).
 pub(crate) const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 /// `I915_FORMAT_MOD_Y_TILED` (drm_fourcc.h): `fourcc_mod_code(INTEL, 2)`.
@@ -1168,10 +1166,8 @@ mod tests {
             VASurfaceAttribAlignmentSize,
             VA_SURFACE_ATTRIB_SETTABLE,
             VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-            VA_EXPORT_SURFACE_READ_ONLY,
             VA_EXPORT_SURFACE_WRITE_ONLY,
-            VA_EXPORT_SURFACE_SEPARATE_LAYERS,
-            VA_EXPORT_SURFACE_COMPOSED_LAYERS
+            VA_EXPORT_SURFACE_SEPARATE_LAYERS
         );
         // libdrm's formats, from its `drm_fourcc.h`, which Windows has no libdrm to give.
         #[cfg(not(windows))]

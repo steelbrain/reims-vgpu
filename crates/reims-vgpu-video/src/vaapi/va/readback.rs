@@ -10,16 +10,11 @@
 //!   and copied out;
 //! - **a derived image**: `vaDeriveImage`, mapped and copied out, where the
 //!   driver makes no image.
-//!
-//! A check that compares them on a driver picks one for every pool of the
-//! process instead ([`read_back_by`]; the examples take it from
-//! `RVGV_VAAPI_READBACK`). `mapped`, which is only for that, maps the decode
-//! surface's own dma-buf and reads it with streaming loads.
-//!
-use std::collections::HashMap;
+
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::os::fd::RawFd;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::core::backend::Chroma;
@@ -61,55 +56,10 @@ impl ReadbackTimes {
     }
 }
 
-/// A way frames come back, which a check can have every pool take
-/// ([`read_back_by`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadbackWay {
-    /// Staged: a video-processing copy into host memory of ours.
-    Staged,
-    /// `vaGetImage` into an image of the pool's format.
-    GetImage,
-    /// `vaDeriveImage`, where the driver makes no image.
-    Derive,
-    /// The decode surface's own dma-buf, mapped and read with streaming
-    /// loads: only to compare.
-    Mapped,
-}
-
-impl ReadbackWay {
-    /// The way `name` names: `staged`, `getimage`, `derive` or `mapped`.
-    pub fn from_name(name: &str) -> Option<ReadbackWay> {
-        match name {
-            "staged" => Some(ReadbackWay::Staged),
-            "getimage" => Some(ReadbackWay::GetImage),
-            "derive" => Some(ReadbackWay::Derive),
-            "mapped" => Some(ReadbackWay::Mapped),
-            _ => None,
-        }
-    }
-}
-
-/// The way [`read_back_by`] set, 0 for none, else 1 + its index.
-static ASKED: AtomicU8 = AtomicU8::new(0);
-
-/// Has every pool of the process made from now on read its frames back
-/// `way`, to compare the ways on a driver; `None` is the pools' own choice,
-/// the first their driver serves (module doc), as in the product.
-pub fn read_back_by(way: Option<ReadbackWay>) {
-    let value = way.map_or(0, |way| 1 + way as u8);
-    ASKED.store(value, Ordering::Relaxed);
-}
-
-/// The way [`read_back_by`] set, if any.
-pub(crate) fn asked() -> Option<ReadbackWay> {
-    match ASKED.load(Ordering::Relaxed) {
-        1 => Some(ReadbackWay::Staged),
-        2 => Some(ReadbackWay::GetImage),
-        3 => Some(ReadbackWay::Derive),
-        4 => Some(ReadbackWay::Mapped),
-        _ => None,
-    }
-}
+/// Has every pool of the process made while it is set read its frames back through an image, for
+/// the tests of that way.
+#[cfg(test)]
+pub(crate) static BY_IMAGE: AtomicBool = AtomicBool::new(false);
 
 /// The bytes a row and the rows of `rect`'s two planes: luma, then the
 /// interleaved chroma, whose last pair and row an odd width or height
@@ -154,16 +104,14 @@ pub(crate) fn packed_pairs(format: SurfaceFormat, width: usize) -> usize {
 /// formats of the chroma format and depth lay them out: a byte a sample at 8
 /// bits; deeper, a little-endian 16-bit word, its bits at the top, as the
 /// sources' 16-bit words already hold them and Y410's 10-bit fields are moved
-/// to. Each source row is first read whole into a row of the caller's with
-/// `copy` (streaming loads where the bytes are a mapping of video memory),
-/// then split. A 4:2:2 `rect.x` is even, so its rows start on a pair.
+/// to. Each source row is first read whole into a row of the caller's, then
+/// split. A 4:2:2 `rect.x` is even, so its rows start on a pair.
 pub(crate) fn split_packed(
     bytes: &[u8],
     format: SurfaceFormat,
     (offset, pitch): (usize, usize),
     rect: Rect,
     destinations: [(&mut [u8], usize); 2],
-    copy: fn(&mut [u8], &[u8]),
 ) -> Result<(), Error> {
     fn destination(plane: &mut [u8], row: usize, stride: usize, len: usize) -> Option<&mut [u8]> {
         let start = row.checked_mul(stride)?;
@@ -195,7 +143,7 @@ pub(crate) fn split_packed(
             .and_then(|start| start.checked_add(offset)?.checked_add(x))
             .and_then(|start| bytes.get(start..start.checked_add(row_bytes.len())?))
             .ok_or_else(short)?;
-        copy(&mut row_bytes, src);
+        row_bytes.copy_from_slice(src);
         let luma = destination(y, row, y_stride, luma_bytes).ok_or_else(too_small)?;
         let chroma = destination(cbcr, row, cbcr_stride, chroma_bytes).ok_or_else(too_small)?;
         split_row(format, &row_bytes, luma, chroma);
@@ -270,14 +218,13 @@ fn split_row(format: SurfaceFormat, packed: &[u8], luma: &mut [u8], chroma: &mut
 
 /// Copies `rect` out of `bytes`, whose planes are at `offsets` with
 /// `pitches`, row by row, into the luma and chroma destinations, each with
-/// its stride, with `copy` for each row.
+/// its stride.
 pub(crate) fn copy_rect(
     bytes: &[u8],
     planes: [(usize, usize); 2],
     format: SurfaceFormat,
     rect: Rect,
     destinations: [(&mut [u8], usize); 2],
-    copy: fn(&mut [u8], &[u8]),
 ) -> Result<(), Error> {
     let sample = format.bytes_per_sample();
     let short = || Error::Unsupported("an image smaller than its pitches".into());
@@ -301,58 +248,10 @@ pub(crate) fn copy_rect(
                 .checked_mul(dst_stride)
                 .and_then(|start| dst.get_mut(start..start.checked_add(width)?))
                 .ok_or(Error::PlaneTooSmall("destination"))?;
-            copy(dst, src);
+            dst.copy_from_slice(src);
         }
     }
     Ok(())
-}
-
-/// A plain row copy.
-pub(crate) fn copy_row(dst: &mut [u8], src: &[u8]) {
-    dst.copy_from_slice(src);
-}
-
-/// A row copy with SSE4.1's streaming loads (`MOVNTDQA`), which read
-/// write-combined memory, as a mapping of video memory is, a cache line at
-/// a time rather than a load at a time.
-pub(crate) fn copy_row_streaming(dst: &mut [u8], src: &[u8]) {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("sse4.1") {
-        // SAFETY: SSE4.1 is there, checked above.
-        unsafe { copy_streaming_sse41(dst, src) };
-        return;
-    }
-    dst.copy_from_slice(src);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse4.1")]
-fn copy_streaming_sse41(dst: &mut [u8], src: &[u8]) {
-    use std::arch::x86_64::{__m128i, _mm_storeu_si128, _mm_stream_load_si128};
-    let len = dst.len().min(src.len());
-    // The streaming loads need 16-byte aligned sources: copy up to the
-    // first aligned byte plainly.
-    let head = src.as_ptr().align_offset(16).min(len);
-    dst[..head].copy_from_slice(&src[..head]);
-    let mut i = head;
-    while i + 64 <= len {
-        // SAFETY: `i + 64 <= len` bytes of both slices, `src + i` 16-byte
-        // aligned; the stores are unaligned.
-        unsafe {
-            let from = src.as_ptr().add(i).cast::<__m128i>();
-            let to = dst.as_mut_ptr().add(i).cast::<__m128i>();
-            let a = _mm_stream_load_si128(from);
-            let b = _mm_stream_load_si128(from.add(1));
-            let c = _mm_stream_load_si128(from.add(2));
-            let d = _mm_stream_load_si128(from.add(3));
-            _mm_storeu_si128(to, a);
-            _mm_storeu_si128(to.add(1), b);
-            _mm_storeu_si128(to.add(2), c);
-            _mm_storeu_si128(to.add(3), d);
-        }
-        i += 64;
-    }
-    dst[i..len].copy_from_slice(&src[i..len]);
 }
 
 /// A format a `HostSurface` is laid out in: the decoders' two.
@@ -542,37 +441,6 @@ fn import(
     Ok(surface)
 }
 
-/// `surface`'s memory, exported for reading (`vaExportSurfaceHandle`, its
-/// layers composed into one): the descriptor, and its objects' dma-bufs,
-/// owned.
-#[cfg(unix)]
-fn export(
-    display: &Display,
-    surface: ffi::VASurfaceID,
-) -> Result<(ffi::VADRMPRIMESurfaceDescriptor, Vec<OwnedFd>), Error> {
-    let mut descriptor = ffi::VADRMPRIMESurfaceDescriptor::default();
-    check(
-        "vaExportSurfaceHandle",
-        // SAFETY: a surface of this display, and a descriptor to fill.
-        display.call(|raw| unsafe {
-            ffi::vaExportSurfaceHandle(
-                raw,
-                surface,
-                ffi::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                ffi::VA_EXPORT_SURFACE_READ_ONLY | ffi::VA_EXPORT_SURFACE_COMPOSED_LAYERS,
-                (&raw mut descriptor).cast(),
-            )
-        })?,
-    )?;
-    let objects = usize::try_from(descriptor.num_objects).unwrap_or(0).min(4);
-    // SAFETY: the export's descriptors, owned from here.
-    let fds = descriptor.objects[..objects]
-        .iter()
-        .map(|object| unsafe { OwnedFd::from_raw_fd(object.fd) })
-        .collect();
-    Ok((descriptor, fds))
-}
-
 /// The staged way back: a [`HostSurface`] of the pool's format, and a
 /// video-processing context that copies a decode surface into it.
 #[cfg(unix)]
@@ -699,150 +567,6 @@ pub(crate) fn destroy_surface(display: &Display, mut surface: ffi::VASurfaceID) 
     });
 }
 
-/// The `mapped` way back, for comparison: each decode surface's own
-/// dma-buf, mapped once, read with streaming loads.
-#[derive(Default)]
-#[cfg(unix)]
-pub(crate) struct Mappings {
-    by_surface: HashMap<ffi::VASurfaceID, Mapping>,
-}
-
-#[cfg(unix)]
-struct Mapping {
-    fd: OwnedFd,
-    map: *mut u8,
-    len: usize,
-    planes: [(usize, usize); 2],
-}
-
-// SAFETY: a read-only mapping of the dma-buf, owned by this value.
-#[cfg(unix)]
-unsafe impl Send for Mapping {}
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn mmap(
-        address: *mut core::ffi::c_void,
-        length: usize,
-        protection: core::ffi::c_int,
-        flags: core::ffi::c_int,
-        fd: core::ffi::c_int,
-        offset: i64,
-    ) -> *mut core::ffi::c_void;
-    fn munmap(address: *mut core::ffi::c_void, length: usize) -> core::ffi::c_int;
-    fn ioctl(fd: core::ffi::c_int, request: core::ffi::c_ulong, ...) -> core::ffi::c_int;
-}
-
-/// `DMA_BUF_IOCTL_SYNC` (linux/dma-buf.h): `_IOW('b', 0, struct
-/// dma_buf_sync)`, the struct being one `u64`; and its flags.
-const DMA_BUF_IOCTL_SYNC: core::ffi::c_ulong =
-    (1 << 30) | (8 << 16) | ((b'b' as core::ffi::c_ulong) << 8);
-const DMA_BUF_SYNC_READ: u64 = 1;
-const DMA_BUF_SYNC_START: u64 = 0;
-const DMA_BUF_SYNC_END: u64 = 1 << 2;
-
-#[cfg(unix)]
-impl Mapping {
-    /// The surface's own dma-buf, mapped: refused, with its layout, where
-    /// it is not one linear dma-buf.
-    fn of(display: &Display, surface: ffi::VASurfaceID) -> Result<Self, Error> {
-        let (descriptor, fds) = export(display, surface)?;
-        let objects = fds.len();
-        let layer = descriptor.layers[0];
-        let object = descriptor.objects[0];
-        if objects != 1 || object.drm_format_modifier != ffi::DRM_FORMAT_MOD_LINEAR {
-            return Err(Error::Unsupported(format!(
-                "the decode surface is {objects} objects, modifier {:#x}, pitches {:?}, \
-                 offsets {:?}: not one linear dma-buf",
-                object.drm_format_modifier, layer.pitch, layer.offset
-            )));
-        }
-        let len = usize::try_from(object.size).unwrap_or(0);
-        let fd = fds
-            .into_iter()
-            .next()
-            .ok_or(Error::Unsupported("no dma-buf".into()))?;
-        // SAFETY: a read-only shared mapping of the whole dma-buf.
-        let map = unsafe { mmap(core::ptr::null_mut(), len, 0x1, 0x01, fd.as_raw_fd(), 0) };
-        if map as usize == usize::MAX {
-            return Err(Error::Unsupported(format!(
-                "mapping the decode surface: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let planes = [
-            (to_usize(layer.offset[0]), to_usize(layer.pitch[0])),
-            (to_usize(layer.offset[1]), to_usize(layer.pitch[1])),
-        ];
-        Ok(Self {
-            fd,
-            map: map.cast(),
-            len,
-            planes,
-        })
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: the mapping made in `Mappings::read`, unmapped once.
-        unsafe { munmap(self.map.cast(), self.len) };
-    }
-}
-
-#[cfg(unix)]
-impl Mappings {
-    /// Begins a read of `surface` through its own mapping, made on first
-    /// use: its bytes, its planes' offsets and pitches, and the dma-buf's
-    /// descriptor, whose read [`end_read`] ends. A surface that is not one
-    /// linear dma-buf is refused, with its layout.
-    pub(crate) fn begin_read(
-        &mut self,
-        display: &Display,
-        surface: ffi::VASurfaceID,
-    ) -> Result<MappedRead<'_>, Error> {
-        let mapping = match self.by_surface.entry(surface) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Mapping::of(display, surface)?)
-            }
-        };
-        let fd = mapping.fd.as_raw_fd();
-        sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-        // SAFETY: `len` mapped bytes, alive while the mapping is; the
-        // decode into them has been waited for.
-        let bytes = unsafe { core::slice::from_raw_parts(mapping.map, mapping.len) };
-        Ok(MappedRead {
-            bytes,
-            planes: mapping.planes,
-            fd,
-        })
-    }
-}
-
-/// A read [`Mappings::begin_read`] began: the surface's bytes, its planes'
-/// offsets and pitches, and the dma-buf whose read [`end_read`] ends.
-#[cfg(unix)]
-pub(crate) struct MappedRead<'a> {
-    pub(crate) bytes: &'a [u8],
-    pub(crate) planes: [(usize, usize); 2],
-    pub(crate) fd: RawFd,
-}
-
-/// Ends a read [`Mappings::begin_read`] began of the dma-buf `fd`.
-#[cfg(unix)]
-pub(crate) fn end_read(fd: RawFd) {
-    sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
-}
-
-/// `DMA_BUF_IOCTL_SYNC` of the dma-buf `fd` with `flags`.
-#[cfg(unix)]
-fn sync(fd: RawFd, flags: u64) {
-    // SAFETY: a dma-buf's descriptor and a `struct dma_buf_sync`.
-    unsafe { ioctl(fd, DMA_BUF_IOCTL_SYNC, &raw const flags) };
-}
-
 /// The staged way back on Windows: none, as Windows makes no dma-buf to import host memory of
 /// ours as a surface; a pool's frames come back through images there.
 #[cfg(windows)]
@@ -882,35 +606,9 @@ impl Staging {
     }
 }
 
-/// Reads of a decode surface's own dma-buf, on Windows: none, as it makes no dma-buf.
-#[cfg(windows)]
-#[derive(Default)]
-pub(crate) struct Mappings {}
-
-#[cfg(windows)]
-impl Mappings {
-    /// Refused: the host makes no dma-buf of a surface.
-    pub(crate) fn begin_read(
-        &mut self,
-        _display: &Display,
-        _surface: ffi::VASurfaceID,
-    ) -> Result<MappedRead<'_>, Error> {
-        Err(Error::Unsupported(
-            "a mapped read: this host makes no dma-buf of a surface".to_owned(),
-        ))
-    }
-}
-
-/// A read of a surface's own dma-buf, which Windows never begins.
-#[cfg(windows)]
-pub(crate) struct MappedRead<'a> {
-    pub(crate) bytes: &'a [u8],
-    pub(crate) planes: [(usize, usize); 2],
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{HostFormat, Rect, SurfaceFormat, copy_rect, copy_row, split_packed};
+    use super::{HostFormat, Rect, SurfaceFormat, copy_rect, split_packed};
     use crate::vaapi::va::display::Error;
 
     /// An NV12 frame of 4x4 in 8 bytes a row: luma 0 to 31, then chroma
@@ -937,7 +635,6 @@ mod tests {
             SurfaceFormat::Nv12,
             rect(2, 2, 2, 2),
             [(&mut y, 2), (&mut uv, 2)],
-            copy_row,
         );
         assert!(copied.is_ok());
         assert_eq!(y, [18, 19, 26, 27]);
@@ -962,7 +659,6 @@ mod tests {
             (4, 16),
             rect(1, 0, 2, 2),
             [(&mut y, 3), (&mut cbcr, 5)],
-            copy_row,
         );
         assert!(split.is_ok());
         // The second and third columns; past each row's bytes, the strides' spare bytes stay.
@@ -976,7 +672,6 @@ mod tests {
             (4, 16),
             rect(0, 1, 3, 2),
             [(&mut y, 3), (&mut cbcr, 6)],
-            copy_row,
         );
         assert!(matches!(past, Err(Error::Unsupported(_))));
         let (mut y, mut cbcr) = (vec![0; 6], vec![0; 7]);
@@ -986,7 +681,6 @@ mod tests {
             (4, 16),
             rect(0, 0, 3, 2),
             [(&mut y, 3), (&mut cbcr, 6)],
-            copy_row,
         );
         assert!(matches!(small, Err(Error::PlaneTooSmall(_))));
     }
@@ -1013,7 +707,6 @@ mod tests {
             (2, pitch),
             rect(x, 0, width, 2),
             [(&mut y, y_row), (&mut cbcr, cbcr_row)],
-            copy_row,
         )?;
         assert_eq!(
             (y[..y_row].to_vec(), cbcr[..cbcr_row].to_vec()),
@@ -1085,7 +778,6 @@ mod tests {
             (0, 16),
             rect(0, 0, 2, 2),
             [(&mut y, 4), (&mut cbcr, 4)],
-            copy_row,
         );
         assert!(matches!(planar, Err(Error::Unsupported(_))));
         for (offset, pitch) in [(0, usize::MAX), (usize::MAX, 16)] {
@@ -1095,7 +787,6 @@ mod tests {
                 (offset, pitch),
                 rect(0, 0, 1, 2),
                 [(&mut y, 4), (&mut cbcr, 4)],
-                copy_row,
             );
             assert!(matches!(wraps, Err(Error::Unsupported(_))));
         }
@@ -1112,7 +803,6 @@ mod tests {
                 SurfaceFormat::Nv12,
                 at,
                 [(&mut y, stride), (&mut uv, stride)],
-                copy_row,
             )
         };
         let short = |result: Result<(), Error>| {

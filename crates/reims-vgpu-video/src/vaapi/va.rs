@@ -83,7 +83,7 @@ pub use h264::{H264_MAX_MACROBLOCKS, H264Decoder, decoder_profiles as h264_decod
 pub use hevc::{HevcDecoder, main_decoder as hevc_main_decoder, range_extensions_decoders};
 pub use import_check::{ImportWrite, ImportWrites};
 pub use libva::LoadError;
-pub use readback::{ReadbackTimes, ReadbackWay, read_back_by};
+pub use readback::ReadbackTimes;
 #[cfg(windows)]
 pub use removed::removed_reasons;
 pub use session::SPARE_FRAMES;

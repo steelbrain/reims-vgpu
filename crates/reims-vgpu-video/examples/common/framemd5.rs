@@ -39,8 +39,6 @@ use reims_vgpu_video_conformance::mp4::Track;
 #[cfg(windows)]
 #[path = "adapter.rs"]
 mod adapter;
-#[path = "readback.rs"]
-mod readback;
 
 /// A codec's decoder, and how its streams are read.
 pub trait Decode: Sized {
@@ -64,7 +62,6 @@ pub trait Decode: Sized {
 
 /// The example's `main`.
 pub fn main<D: Decode>() -> ExitCode {
-    readback::read_back_as_asked();
     match run::<D>() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

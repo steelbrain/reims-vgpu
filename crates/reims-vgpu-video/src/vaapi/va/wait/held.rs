@@ -51,7 +51,7 @@ use super::tests::{NO_SYNC_SURFACE2, WAIT, within_5_s};
 use super::{Deadline, by};
 use crate::vaapi::va::display::{Display, Error};
 use crate::vaapi::va::h264::H264Decoder;
-use crate::vaapi::va::readback::{ReadbackWay, read_back_by};
+use crate::vaapi::va::readback::BY_IMAGE;
 use crate::vaapi::va::spin::{self, NoSpin, Ring, Spin};
 use crate::vaapi::va::surface::{SurfaceFormat, SurfacePool};
 
@@ -229,7 +229,7 @@ struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        read_back_by(None);
+        BY_IMAGE.store(false, Ordering::Relaxed);
     }
 }
 
@@ -247,7 +247,7 @@ fn a_get_image_read_back_on_a_held_gpu_fails_by_its_deadline() {
             return Ok(());
         };
         let _restore = Restore;
-        read_back_by(Some(ReadbackWay::GetImage));
+        BY_IMAGE.store(true, Ordering::Relaxed);
         let mut decoder = H264Decoder::new(&display, &avcc).expect("a decoder");
         begin(&mut decoder, &samples);
         let frames = decoded(&mut decoder, &samples);

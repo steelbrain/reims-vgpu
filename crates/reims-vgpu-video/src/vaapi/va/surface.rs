@@ -42,7 +42,7 @@ use super::d3d12::{CopyError, SharedTexture};
 use super::display::{Display, Error, Teardown, check};
 use super::ffi;
 use super::image::{self, Image};
-use super::readback::{self, Mappings, ReadbackTimes, ReadbackWay, Staging, copy_rect, copy_row};
+use super::readback::{self, ReadbackTimes, Staging, copy_rect};
 use super::target::{Target, TargetFormat, TargetShape};
 use super::vpp_ffi as vpp;
 use super::wait::{self, Unfinished, Work};
@@ -271,7 +271,6 @@ enum Readback {
     Staged(Staging),
     GetImage(Image),
     Derive,
-    Mapped(Mappings),
 }
 
 impl Drop for PoolInner {
@@ -696,7 +695,6 @@ struct Read {
     len: usize,
     planes: [(usize, usize); 2],
     bounds: (u32, u32),
-    copy: fn(&mut [u8], &[u8]),
     release: Release,
 }
 
@@ -708,9 +706,6 @@ enum Release {
     /// A derived image, its buffer mapped, to unmap; it is destroyed as
     /// it drops.
     Derived(Image),
-    /// A read of a decode surface's own dma-buf, to end.
-    #[cfg(unix)]
-    EndRead(std::os::fd::RawFd),
 }
 
 /// Why a read back goes another way, from now on, or fails.
@@ -762,7 +757,6 @@ impl SurfaceReadBack<'_> {
             pool.format,
             rect,
             destinations,
-            self.read.copy,
         )?;
         self.count_copy(started);
         Ok(())
@@ -771,8 +765,7 @@ impl SurfaceReadBack<'_> {
     /// Copies `rect` of a packed surface into two planes, as CoreVideo's two-plane formats of
     /// its chroma format and depth lay them out (`readback::split_packed`): `y` with `y_stride`
     /// bytes a row, and `cbcr`, each pair's Cb then Cr, with `cbcr_stride`; `rect.height` rows
-    /// each. The CPU's copy alone: each row is read whole with the way back's row copy, then
-    /// split.
+    /// each. The CPU's copy alone.
     pub(crate) fn copy_packed_to(
         &self,
         rect: Rect,
@@ -806,7 +799,6 @@ impl SurfaceReadBack<'_> {
             self.read.planes[0],
             rect,
             [(y, y_stride), (cbcr, cbcr_stride)],
-            self.read.copy,
         )?;
         self.count_copy(started);
         Ok(())
@@ -875,8 +867,6 @@ impl Drop for SurfaceReadBack<'_> {
             // Mapped by the read back, unmapped once, before the image is
             // destroyed as the field drops after this.
             Release::Derived(image) => image::unmap_buffer(display, image.raw().buf),
-            #[cfg(unix)]
-            Release::EndRead(fd) => readback::end_read(*fd),
         }
     }
 }
@@ -995,7 +985,6 @@ impl Surface {
                         len: bytes.len(),
                         planes,
                         bounds: (pool.width, pool.height),
-                        copy: copy_row,
                         release: Release::Nothing,
                     })
                 }
@@ -1004,20 +993,6 @@ impl Surface {
                 Err(Error::Stalled(what)) => Err(Fallback::Stalled(what)),
                 Err(error) => Err(Fallback::Staged(error)),
             },
-            Readback::Mapped(mappings) => {
-                let mapped = mappings.begin_read(&pool.display, self.id)?;
-                Ok(Read {
-                    bytes: mapped.bytes.as_ptr(),
-                    len: mapped.bytes.len(),
-                    planes: mapped.planes,
-                    bounds: (pool.width, pool.height),
-                    copy: readback::copy_row_streaming,
-                    #[cfg(unix)]
-                    release: Release::EndRead(mapped.fd),
-                    #[cfg(windows)]
-                    release: Release::Nothing,
-                })
-            }
             // The region is the whole surface, which the image matches.
             Readback::GetImage(image) => match image.get_from(self.id, pool.width, pool.height) {
                 Ok(()) => {
@@ -1028,7 +1003,6 @@ impl Surface {
                         len: mapped.len,
                         planes: mapped.planes,
                         bounds: (u32::from(raw.width), u32::from(raw.height)),
-                        copy: copy_row,
                         release: Release::Unmap(raw.buf),
                     })
                 }
@@ -1050,7 +1024,6 @@ impl Surface {
                     len: mapped.len,
                     planes: mapped.planes,
                     bounds: (u32::from(raw.width), u32::from(raw.height)),
-                    copy: copy_row,
                     release: Release::Derived(image),
                 })
             }
@@ -1209,47 +1182,32 @@ impl PoolInner {
         works
     }
 
-    /// The way the pool's frames come back, at its first readback: the one
-    /// a check asked for (`readback::read_back_by`), or else staged through
-    /// host memory, the fastest on the RX 7900 XTX and the Radeon 780M, or
-    /// where that cannot be set up an image `vaGetImage` fills.
+    /// The way the pool's frames come back, at its first readback: staged through host memory,
+    /// the fastest on the RX 7900 XTX and the Radeon 780M, or where that cannot be set up an image
+    /// `vaGetImage` fills.
     fn first_readback(&self) -> Readback {
-        match readback::asked() {
-            Some(ReadbackWay::Mapped) => Readback::Mapped(Mappings::default()),
-            Some(ReadbackWay::Derive) => Readback::Derive,
-            Some(ReadbackWay::GetImage) => self.image_readback(),
-            // The staged surface's planes are whole rows from its first byte at rows of 256
-            // bytes, which a driver that writes rows of whole alignments alone takes too.
-            // Each surface's first read-back says why it is not staged, at info once per
-            // process (`kind`).
-            None if let Err(why) = self.display.writes_imports(self.format) => {
-                log::info!(
-                    kind:% = why;
-                    "no staged copy back for {} {}x{} frames, so they come back through \
-                     vaGetImage: {why}",
-                    self.format.name(),
-                    self.width,
-                    self.height
-                );
-                self.image_readback()
-            }
-            Some(ReadbackWay::Staged) | None => {
-                match Staging::new(&self.display, self.format, self.width, self.height) {
-                    Ok(staging) => Readback::Staged(staging),
-                    Err(error) => {
-                        log::info!(
-                            kind:% = error;
-                            "no staged copy back for {} {}x{} frames, so they come back \
-                             through vaGetImage: {error}",
-                            self.format.name(),
-                            self.width,
-                            self.height
-                        );
-                        self.image_readback()
-                    }
-                }
-            }
+        #[cfg(test)]
+        if readback::BY_IMAGE.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.image_readback();
         }
+        // The staged surface's planes are whole rows from its first byte at rows of 256 bytes,
+        // which a driver that writes rows of whole alignments alone takes too.
+        let why = match self.display.writes_imports(self.format) {
+            Ok(()) => match Staging::new(&self.display, self.format, self.width, self.height) {
+                Ok(staging) => return Readback::Staged(staging),
+                Err(error) => error.to_string(),
+            },
+            Err(why) => why,
+        };
+        // Each surface's first read-back says why, at info once per process (`kind`).
+        log::info!(
+            kind:% = why;
+            "no staged copy back for {} {}x{} frames, so they come back through vaGetImage: {why}",
+            self.format.name(),
+            self.width,
+            self.height
+        );
+        self.image_readback()
     }
 
     /// An image of the pool's format and size for `vaGetImage`, or a
