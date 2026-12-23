@@ -307,27 +307,20 @@ Nobody has told us yet whether that is enough.
 
 ## A VM has no shared folder, and your network can't see it
 
-There's no folder that your host and a VM share. To move files between them, use the network they
-have between them, where `10.0.2.2` is always your host, seen from inside the VM:
+There's no folder that your host and a VM share. To copy files between them, turn on Remote Login
+in the guest's Sharing settings and give the VM an SSH port, which works from its next start:
 
-- To open a folder of your host's in the VM, share it from your host over SMB. Then choose Go >
-  Connect to Server in the guest's Finder, and connect to `smb://10.0.2.2`.
-- To copy files into the VM from a terminal, turn on Remote Login in the guest's Sharing settings
-  and give the VM an SSH port. It works from the VM's next start:
-
-  ```sh
-  reims-ctl set mac --ssh-port 2222
-  scp -P 2222 notes.txt you@127.0.0.1:
-  ```
+```sh
+reims-ctl set mac --ssh-port 2222
+scp -P 2222 notes.txt you@127.0.0.1:       # into the VM
+scp -P 2222 you@127.0.0.1:notes.txt .      # out of it
+```
 
 A VM is behind your host, the way your computers are behind your router. It reaches the internet
 and the machines on your network, but they can't reach it, except at a port you forward to it. It
 also can't find them by itself, so printers and file servers don't show up in its lists, and names
 that end in `.local` don't work. Use their IP addresses instead. AirDrop, AirPlay, Handoff, Sidecar
 and Continuity Camera don't work either, because they find your other devices the same way.
-
-The VM also reaches what listens on `127.0.0.1` on your host, at `10.0.2.2`. If you keep a service
-to your host alone that way, the VM can still use it.
 
 ## Some disk files don't get smaller when you delete files in macOS
 
