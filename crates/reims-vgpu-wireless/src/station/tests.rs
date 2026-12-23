@@ -381,6 +381,31 @@ fn a_scan_is_answered_by_its_networks_and_its_end() {
 }
 
 #[test]
+fn a_scan_that_runs_answers_a_newer_one_for_the_same() {
+    let p = Played::on();
+    for id in 1..100 {
+        p.station.request(&scan(id, ""));
+    }
+    assert_eq!(p.asked(), [Asked::Scan(false)]);
+    let done = |id| Seen::ScanDone {
+        id,
+        status: RWL_SCAN_OK,
+        count: 1,
+    };
+    p.report(Report::Networks(vec![network("cafe", 6)]));
+    assert_eq!(p.events(), [Seen::Network { id: 99, channel: 6 }, done(99)]);
+    // A name is looked for by itself.
+    p.station.request(&scan(100, ""));
+    p.station.request(&scan(101, "cafe"));
+    p.station.request(&scan(102, "cafe"));
+    assert_eq!(p.asked(), [Asked::Scan(false), Asked::Scan(true)]);
+    p.report(Report::Networks(vec![network("cafe", 6)]));
+    assert_eq!(p.events(), [Seen::Network { id: 102, channel: 6 }, done(102)]);
+    p.station.request(&scan(103, "cafe"));
+    assert_eq!(p.asked(), [Asked::Scan(true)], "that one has ended");
+}
+
+#[test]
 fn a_join_is_answered_by_its_link_or_its_failure() {
     let p = Played::on();
     p.station.request(&open(1, "cafe"));

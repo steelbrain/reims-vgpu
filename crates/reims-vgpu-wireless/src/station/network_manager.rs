@@ -38,6 +38,9 @@
 //! agent: for what it tried it says that the user wants none, which ends that, and all else it
 //! leaves to the next. It has no keys and saves none.
 //!
+//! **A guest that asks without end** costs the host little: of what waits for the radio's thread
+//! the newest is kept alone, and while NetworkManager owes many answers it is asked nothing more.
+//!
 //! **Leaving** is what "Disconnect" is on the host: the radio stays off every network until
 //! somebody joins one, on the host or in the guest.
 //!
@@ -59,8 +62,11 @@ use std::ffi::CStr;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 use self::bus::{Incoming, Message};
 use self::follow::Follower;
@@ -119,13 +125,67 @@ impl From<Refusal> for io::Error {
     }
 }
 
+/// What was asked last about scans.
+enum Look {
+    For(Option<Name>),
+    Stop,
+}
+
+/// What was asked last about joins.
+enum Way {
+    To(Join),
+    GiveUp,
+}
+
+/// What the radio was asked and its thread has not taken yet: the newest alone, which each time
+/// makes up for the ones before it, so that a guest that asks without end fills no memory.
+#[derive(Default)]
+struct Waiting {
+    look: Option<Look>,
+    /// To leave, before `way`.
+    leave: bool,
+    way: Option<Way>,
+}
+
+impl Waiting {
+    fn is_empty(&self) -> bool {
+        self.look.is_none() && !self.leave && self.way.is_none()
+    }
+
+    /// Any join is over with it.
+    fn leave(&mut self) {
+        self.leave = true;
+        self.way = None;
+    }
+
+    fn carry_out(self, follower: &mut Follower, now: Instant) {
+        match self.look {
+            Some(Look::For(name)) => follower.scan(name.as_ref(), now),
+            Some(Look::Stop) => follower.stop_scan(),
+            None => {}
+        }
+        if self.leave {
+            follower.leave();
+        }
+        match self.way {
+            Some(Way::To(join)) => follower.join(join, now),
+            Some(Way::GiveUp) => follower.give_up_join(),
+            None => {}
+        }
+    }
+}
+
+/// Has `follower` do what waits. The lock is not held meanwhile: a report may take the
+/// station's, under which the station asks.
+fn take(waiting: &Mutex<Waiting>, follower: &mut Follower, now: Instant) {
+    let waits = std::mem::take(&mut *waiting.lock());
+    waits.carry_out(follower, now);
+}
+
 /// What the radio's thread is told.
 enum Told {
-    Scan(Option<Name>),
-    StopScan,
-    Join(Join),
-    GiveUpJoin,
-    Leave,
+    /// Something waits ([`Waiting`]) where nothing did.
+    Asked,
     /// A message from the bus.
     Message(Message),
     /// The bus is lost.
@@ -137,6 +197,7 @@ enum Told {
 /// The host's radio. Its threads end once it is dropped.
 pub struct NetworkManager {
     told: Sender<Told>,
+    waiting: Arc<Mutex<Waiting>>,
 }
 
 impl NetworkManager {
@@ -158,37 +219,49 @@ impl NetworkManager {
         let (told, hears) = mpsc::channel();
         listen(incoming, told.clone())?;
         let again = told.clone();
+        let waiting = Arc::new(Mutex::new(Waiting::default()));
+        let waits = waiting.clone();
         thread("reims-vgpu.station-network-manager", move || {
-            run(follower, &path, &hears, &again);
+            run(follower, &path, &hears, &again, &waits);
         })?;
-        Ok(Box::new(NetworkManager { told }))
+        Ok(Box::new(NetworkManager { told, waiting }))
     }
 
     fn tell(&self, told: Told) {
         // The thread outlives the radio.
         let _ = self.told.send(told);
     }
+
+    fn ask(&self, ask: impl FnOnce(&mut Waiting)) {
+        let mut waiting = self.waiting.lock();
+        let first = waiting.is_empty();
+        ask(&mut waiting);
+        drop(waiting);
+        if first {
+            self.tell(Told::Asked);
+        }
+    }
 }
 
 impl Radio for NetworkManager {
     fn scan(&mut self, name: Option<&Name>) {
-        self.tell(Told::Scan(name.cloned()));
+        self.ask(|waiting| waiting.look = Some(Look::For(name.cloned())));
     }
 
     fn stop_scan(&mut self) {
-        self.tell(Told::StopScan);
+        self.ask(|waiting| waiting.look = Some(Look::Stop));
     }
 
     fn join(&mut self, join: Join) {
-        self.tell(Told::Join(join));
+        self.ask(|waiting| waiting.way = Some(Way::To(join)));
     }
 
     fn give_up_join(&mut self) {
-        self.tell(Told::GiveUpJoin);
+        self.ask(|waiting| waiting.way = Some(Way::GiveUp));
     }
 
     fn leave(&mut self) {
-        self.tell(Told::Leave);
+        self.ask(Waiting::leave);
     }
 }
 
@@ -252,7 +325,13 @@ fn listen(mut incoming: Incoming, told: Sender<Told>) -> io::Result<()> {
 
 /// The radio's thread: `hears` what it is told, and `told` is for the thread that listens to a
 /// bus found again.
-fn run(mut follower: Follower, path: &Path, hears: &Receiver<Told>, told: &Sender<Told>) {
+fn run(
+    mut follower: Follower,
+    path: &Path,
+    hears: &Receiver<Told>,
+    told: &Sender<Told>,
+    waiting: &Mutex<Waiting>,
+) {
     // When to look for a lost bus.
     let mut again: Option<Instant> = None;
     loop {
@@ -261,11 +340,7 @@ fn run(mut follower: Follower, path: &Path, hears: &Receiver<Told>, told: &Sende
             Some(due) => hears.recv_timeout(due.saturating_duration_since(now())),
         };
         match heard {
-            Ok(Told::Scan(name)) => follower.scan(name.as_ref(), now()),
-            Ok(Told::StopScan) => follower.stop_scan(),
-            Ok(Told::Join(join)) => follower.join(join, now()),
-            Ok(Told::GiveUpJoin) => follower.give_up_join(),
-            Ok(Told::Leave) => follower.leave(),
+            Ok(Told::Asked) => {}
             Ok(Told::Message(message)) => follower.message(&message, now()),
             Ok(Told::Lost) => {
                 log::warn!(target: "reims_vgpu::station",
@@ -275,11 +350,15 @@ fn run(mut follower: Follower, path: &Path, hears: &Receiver<Told>, told: &Sende
                 again = Some(now() + BUS_AGAIN);
             }
             Ok(Told::End) | Err(RecvTimeoutError::Disconnected) => {
+                take(waiting, &mut follower, now());
                 follower.give_up_join();
                 follower.hang_up();
                 return;
             }
             Err(RecvTimeoutError::Timeout) => follower.due(now()),
+        }
+        if follower.takes_more() {
+            take(waiting, &mut follower, now());
         }
         if again.take_if(|due| *due <= now()).is_some() {
             let found = connect(path, &mut follower)

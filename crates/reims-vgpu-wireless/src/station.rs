@@ -523,7 +523,10 @@ impl State {
         }
         match request {
             Request::Scan { id, name } if self.powered => {
-                self.radio.scan(name.as_ref());
+                // One that runs for the same is the answer to this one too.
+                if self.scanning.as_ref().is_none_or(|scan| scan.name != name) {
+                    self.radio.scan(name.as_ref());
+                }
                 self.scanning = Some(Scanning { id, name });
             }
             Request::Scan { id, .. } => self.push(records::scan_done(id, false, 0)),

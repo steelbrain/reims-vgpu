@@ -17,9 +17,6 @@
 use std::io::{Read, Write};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::sync::Arc;
-
-use parking_lot::Mutex;
 
 use super::super::super::{JoinFailure, Key, Report, Secret, Security};
 use super::super::bus::{Arg, Head, Value};

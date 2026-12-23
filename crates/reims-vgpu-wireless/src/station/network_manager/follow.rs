@@ -40,6 +40,10 @@ const JOIN_WITHIN: Duration = Duration::from_secs(28);
 const REPLACE_WITHIN: Duration = Duration::from_secs(15);
 const QUALITY_EVERY: Duration = Duration::from_secs(5);
 
+/// While this many calls have no answer, nothing more is asked for the guest: NetworkManager and
+/// the bus, which has a bound of its own on them, are the host's too.
+const CALLS_MAX: usize = 32;
+
 /// NetworkManager's lowest autoconnect-priority.
 const PRIORITY_MIN: i64 = -999;
 
@@ -318,6 +322,11 @@ impl Follower {
             (self.reports)(Report::JoinFailed(JoinFailure::Other));
         }
         self.down();
+    }
+
+    /// Whether the radio takes what the guest asks next, or answers it at once.
+    pub(super) fn takes_more(&self) -> bool {
+        self.calls.len() < CALLS_MAX
     }
 
     /// The connection to the bus, for a test that plays the bus.

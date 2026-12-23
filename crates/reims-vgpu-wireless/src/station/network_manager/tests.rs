@@ -5,9 +5,6 @@
 
 use std::io::Write;
 use std::os::unix::net::UnixListener;
-use std::sync::Arc;
-
-use parking_lot::Mutex;
 
 use super::super::{JoinFailure, Key, Report, Secret, Security, Station, wire};
 use super::bus::{Arg, Head, Value};
@@ -1283,6 +1280,65 @@ fn network_manager_goes_and_comes_back() {
     owner(&mut played, OWNER);
     played.answer_all(YES, &host(true));
     assert_eq!(played.reports(), ["up Attic"]);
+}
+
+#[test]
+fn of_what_a_guest_asks_without_end_the_newest_waits() {
+    let mut played = Played::on(false);
+    let waiting = Mutex::new(Waiting::default());
+    let loft = || Join {
+        name: Name::new(b"Loft").unwrap(),
+        bssid: None,
+        security: Security::Wpa2,
+        key: Key::Pmk(Secret::new(&[1; 32])),
+    };
+    for n in 0..1000 {
+        let name = Name::new(format!("Shed {n}").as_bytes());
+        waiting.lock().look = Some(Look::For(name));
+        waiting.lock().way = Some(Way::To(loft()));
+        if played.follower.takes_more() {
+            take(&waiting, &mut played.follower, played.now);
+        }
+    }
+    let calls = played.calls();
+    assert_eq!(calls.len(), 32, "with no answer to any");
+    for call in calls {
+        played.reply(call.serial, &[]);
+    }
+    assert!(played.follower.takes_more());
+    assert_eq!(played.named().0, ["AddAndActivateConnection2"]);
+    take(&waiting, &mut played.follower, played.now);
+    let (names, calls) = played.named();
+    assert_eq!(names, ["RequestScan", "GetSettings"]);
+    let args = calls[0].args().unwrap();
+    let names = args[0].at("ssids").unwrap().list();
+    assert_eq!(names[0].bytes(), Some(&b"Shed 999"[..]));
+    assert!(waiting.lock().is_empty());
+}
+
+#[test]
+fn a_leave_that_waits_is_carried_out_before_a_later_join() {
+    let loft = || Join {
+        name: Name::new(b"Loft").unwrap(),
+        bssid: None,
+        security: Security::Open,
+        key: Key::None,
+    };
+    let mut played = Played::on(true);
+    let mut waiting = Waiting::default();
+    waiting.leave();
+    waiting.way = Some(Way::To(loft()));
+    waiting.carry_out(&mut played.follower, played.now);
+    assert_eq!(played.named().0, ["Disconnect", "GetSettings"]);
+
+    let mut played = Played::on(true);
+    let mut waiting = Waiting {
+        way: Some(Way::To(loft())),
+        ..Waiting::default()
+    };
+    waiting.leave();
+    waiting.carry_out(&mut played.follower, played.now);
+    assert_eq!(played.named().0, ["Disconnect"], "and the join is over");
 }
 
 #[test]
