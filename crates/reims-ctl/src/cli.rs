@@ -408,8 +408,8 @@ fn report_help() -> String {
     format!(
         "The zip holds system.txt, what this host is and the warnings the VM gets, starting with \
          the commits reims-ctl, the VM's GPU library and the install were built from, and a line \
-         saying so where they differ, then the guest's macOS version as the VM's disk names it, \
-         and on Linux, for a running VM, the flags its QEMU runs with that reims-ctl start would \
+         saying so where they differ, then what reims-ctl doctor says, the guest's macOS version \
+         as the VM's disk names it, and on Linux, for a running VM, the flags its QEMU runs with that reims-ctl start would \
          not give it now and those start would add; \
          vulkaninfo.txt, all vulkaninfo says about this host's \
          Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
@@ -2950,9 +2950,26 @@ fn checkout_line() -> (bool, String) {
 
 fn doctor(host: Host) -> Result<i32> {
     doctor_on(host, &runtime::host_kernel, &gpu::list, &mut |l| {
-        println!("{l}")
+        println!("{l}");
+        let min_ttl = Path::new(runtime::MIN_TTL_FILE);
+        if l.contains(MIN_TTL_LINE) && runtime::min_ttl_ms(min_ttl).is_some_and(|ms| ms > 0) {
+            println!("     {}", offer_min_ttl_off(min_ttl));
+        }
     })
 }
+
+/// [`doctor`]'s lines, on a host whose GPUs are `gpus`, for a report: it offers nothing.
+pub fn doctor_lines(host: Host, gpus: &[gpu::GpuInfo]) -> String {
+    let mut lines = Vec::new();
+    let gpus = || gpus.to_vec();
+    if let Err(e) = doctor_on(host, &runtime::host_kernel, &gpus, &mut |l| lines.push(l)) {
+        lines.push(format!("{e:#}"));
+    }
+    lines.join("\n")
+}
+
+/// What [`doctor`] calls MGLRU's thrashing guard, which it offers to turn off after that line.
+const MIN_TTL_LINE: &str = "lru_gen min_ttl_ms";
 
 /// [`doctor`], with the running kernel's version read by `kernel`, a Linux host's GPUs listed by
 /// `gpus` and each line given to `out`.
@@ -3152,19 +3169,10 @@ fn doctor_on(
                     },
                 );
             }
-            // MGLRU's thrashing guard, told of above 0 and offered off on a terminal; never a
-            // failure, as VMs run with it.
-            let min_ttl = Path::new(runtime::MIN_TTL_FILE);
-            if let Some(ms) = runtime::min_ttl_ms(min_ttl) {
+            // MGLRU's thrashing guard, told of above 0; never a failure, as VMs run with it.
+            if let Some(ms) = runtime::min_ttl_ms(Path::new(runtime::MIN_TTL_FILE)) {
                 let note = runtime::min_ttl_note(ms);
-                line(
-                    true,
-                    "lru_gen min_ttl_ms",
-                    note.clone().unwrap_or(ms.to_string()),
-                );
-                if note.is_some() {
-                    println!("     {}", offer_min_ttl_off(min_ttl));
-                }
+                line(true, MIN_TTL_LINE, note.unwrap_or(ms.to_string()));
             }
             let (ok, detail) = vulkan_line(&gpus(), checked(), NO_LINUX_GPU);
             line(ok, "vulkan", detail);

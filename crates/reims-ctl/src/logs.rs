@@ -11,11 +11,12 @@
 //! whether the counts its log holds are as of the run's end ([`stopped_state`]): a QEMU killed or
 //! crashed wrote none at its end. system.txt's head names reims-ctl's build, the VM's library's (as
 //! its QEMU log names it, or the running QEMU's program where reims-ctl start did not start it),
-//! and the install's, and says so where they differ ([`builds`]), and its guest section the macOS
-//! version the VM's disk names ([`guest_macos`]). On a Linux host, system.txt sets a running VM's
-//! QEMU command line against what reims-ctl start would run now, flag by flag
-//! ([`command_section`]). On a Windows host, display-resets.txt holds Windows' own record of
-//! display driver resets around the VM's last run ([`resets`]). Every file written into the zip
+//! and the install's, and says so where they differ ([`builds`]); then come doctor's lines
+//! ([`crate::cli::doctor_lines`]), and in its guest section the macOS version the VM's disk names
+//! ([`guest_macos`]). On a Linux host, system.txt sets a running VM's QEMU command line against
+//! what reims-ctl start would run now, flag by flag ([`command_section`]). On a Windows host,
+//! display-resets.txt holds Windows' own record of display driver resets around the VM's last run
+//! ([`resets`]). Every file written into the zip
 //! goes through [`private`] so known host and VM values (home directory, user name in paths, MAC,
 //! OpenCore identity, USB and disk serials, and secret environment values) are replaced with
 //! stand-ins, and system.txt leaves out the host name, user id and display serial numbers.
@@ -839,6 +840,7 @@ fn system_info(
         Ok(install) => (install, None),
         Err(e) => (None, Some(format!("{e:#}"))),
     };
+    let gpus = crate::gpu::list();
     let mut s = String::new();
     let mut section = |title: &str, body: String| {
         s.push_str(&format!("== {title}\n{body}\n\n"));
@@ -847,6 +849,7 @@ fn system_info(
         "reims-ctl",
         format!("version {}\n{head}host {host}", env!("REIMS_CTL_VERSION")),
     );
+    section("doctor", crate::cli::doctor_lines(host, &gpus));
     section("guest", guest.into());
     section("warnings", warnings_list(warnings));
     if let Some(why) = unread {
@@ -861,19 +864,6 @@ fn system_info(
                 i.commit,
                 i.qemu.display(),
                 i.installed_at
-            ),
-        );
-    }
-    if let Some(profile) = host.default_profile()
-        && let Ok(q) = crate::install::qemu_binary(profile)
-    {
-        section(
-            "qemu",
-            format!(
-                "{}\n{}\naudio backends: {}",
-                q.display(),
-                crate::install::qemu_version(&q).unwrap_or_default(),
-                crate::install::audio_backends(&q).join(", ")
             ),
         );
     }
@@ -921,7 +911,7 @@ fn system_info(
                     ],
                 ),
             );
-            section("vulkan gpus", vulkan_gpus(&crate::gpu::list()));
+            section("vulkan gpus", vulkan_gpus(&gpus));
             section("vulkaninfo --summary", vulkan_summary(vulkaninfo));
             section(
                 "nvidia",
@@ -958,7 +948,7 @@ fn system_info(
         Os::Windows => {
             section("computer", powershell(COMPUTER_QUERY));
             section("display adapters", powershell(ADAPTERS_QUERY));
-            section("vulkan gpus", vulkan_gpus(&crate::gpu::list()));
+            section("vulkan gpus", vulkan_gpus(&gpus));
         }
         Os::Other => {}
     }
@@ -2154,6 +2144,11 @@ Graphics/Displays:
         let entries = read_zip_entries(&zip_path);
         assert!(entries.iter().any(|(n, _)| n.ends_with("/system.txt")));
         assert!(entries.iter().any(|(n, _)| n.ends_with("/vm.toml")));
+        // What doctor says is in it, as a reporter would be asked for.
+        let (_, system) = (entries.iter())
+            .find(|(n, _)| n.ends_with("/system.txt"))
+            .unwrap();
+        assert!(contains_bytes(system, b"== doctor\nok   host: "));
         // Where this host can run the VM, and so has a command for it.
         assert_eq!(
             entries.iter().any(|(n, _)| n.ends_with("/launch.sh")),
