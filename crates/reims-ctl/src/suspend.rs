@@ -1557,6 +1557,9 @@ impl Saved {
                 _ => std::thread::sleep(LOOK),
             }
         }
+        // QEMU has all of it, so what gave it that ends. It holds the state's file open, and Windows
+        // renames no directory while a file in it is open.
+        drop(unpacking.take());
         // From here the state is used: on the disk before the guest runs, so a host that dies
         // after never loads it again.
         let used = vm.dir.join(USED);
