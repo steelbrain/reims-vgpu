@@ -1732,7 +1732,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`Caches::decoded_rows`](super::surface_cache::Caches::decoded_rows)), so its pages take
     /// the rows below the crop that the decode wrote, as a Mac's decoder writes them. A plane
     /// whose picture lands in its cache's surface (`VideoPlane::surface`, on Windows
-    /// `VideoPlane::drawn`) writes none of the buffer.
+    /// `VideoPlane::drawn` too) writes none of the buffer.
     pub(super) fn coded_rows(&self, planes: [(u64, &VideoPlane<'_, P>); 2], output_rows: u32) {
         let output_rows = u64::from(output_rows);
         let rows = [output_rows, output_rows.div_ceil(2)];
@@ -1740,7 +1740,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             #[cfg(unix)]
             let apart = plane.surface.is_some();
             #[cfg(windows)]
-            let apart = plane.drawn.is_some();
+            let apart = plane.surface.is_some() || plane.drawn.is_some();
             if !plane.cached || apart || rows <= plane.height {
                 continue;
             }
