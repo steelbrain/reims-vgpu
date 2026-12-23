@@ -1653,14 +1653,15 @@ fn hvcc_of(sps: &[u8]) -> Vec<u8> {
 /// Starts a decoder session and a tile session of `codec` on `record`, and checks that each
 /// names `format` for its buffers, or, where it is `None`, that each is refused at its start:
 /// the decoder session `kVTVideoDecoderUnsupportedDataFormatErr` without `Dpba`, the tile
-/// session `kVTUnimplementedErr` without `TDrs`, and neither decodes after.
+/// session `kVTUnimplementedErr` without `TDrs`, and neither decodes after. The two sessions'
+/// guests, live, for [`all_quiet`].
 fn starts_in(
     codec: Codec,
     record: &[u8],
     range_extensions: bool,
     format: Option<&[u8; 4]>,
     what: &str,
-) {
+) -> [Guest; 2] {
     let named =
         format.map(|f| Value::Array(vec![Value::Integer(i64::from(u32::from_be_bytes(*f)))]));
     let guest = Guest::on(
@@ -1687,21 +1688,20 @@ fn starts_in(
         let (_, frame) = guest.next_of(b"dfrm");
         assert_eq!(status_of(&frame), Some(NO_DECODER), "{what}");
     }
-    assert!(guest.quiet(), "{what}");
 
-    let guest = Guest::on(
+    let tiles = Guest::on(
         codec,
         Ok(Decoded::Landed(LandedBy::Hardware)),
         Some(TILES),
         range_extensions,
     );
-    guest.start_tiles(record);
+    tiles.start_tiles(record);
     if let Some(named) = &named {
-        let (_, tdrs) = guest.next_of(b"TDrs");
+        let (_, tdrs) = tiles.next_of(b"TDrs");
         let attributes = plist_of(&tdrs, names::TILE_BUFFER_ATTRIBUTES);
         assert_eq!(attributes.get("PixelFormatType"), Some(named), "{what}");
     }
-    let (_, reply) = guest.next_of(b"dsts");
+    let (_, reply) = tiles.next_of(b"dsts");
     let refused = status::UNIMPLEMENTED;
     assert_eq!(
         status_of(&reply),
@@ -1710,21 +1710,34 @@ fn starts_in(
     );
     if named.is_none() {
         let buffer = GuestUuid([0xc1; 16]);
-        guest.tile(
+        tiles.tile(
             0,
             ((0, 0), (64, 48), (0, 0)),
             buffer,
             31,
             &one_sample(&SAMPLE, None, false),
         );
-        guest.tile_emitted(0, NO_DECODER, buffer, 31);
-        assert!(guest.calls.lock().is_empty(), "{what}");
+        tiles.tile_emitted(0, NO_DECODER, buffer, 31);
+        assert!(tiles.calls.lock().is_empty(), "{what}");
     }
-    assert!(guest.quiet(), "{what}");
+    [guest, tiles]
+}
+
+/// Checks that the host sent none of `started`, each stream's guests of [`starts_in`], anything
+/// more: one short wait for them all, their sessions live through it, so each has as long as
+/// [`Guest::quiet`] gives one.
+fn all_quiet(started: &[(String, [Guest; 2])]) {
+    std::thread::sleep(Duration::from_millis(200));
+    for (what, guests) in started {
+        for guest in guests {
+            assert!(guest.sent.try_recv().is_err(), "{what}");
+        }
+    }
 }
 
 #[test]
 fn each_hevc_stream_lands_in_its_format_or_is_refused_at_its_start() {
+    let mut started = Vec::new();
     // general_profile_idc, chroma_format_idc, the depths past 8, the range extensions, the
     // VUI's range, and the format the pictures land in, on an arm of Main and Main 10 alone and
     // on one of the range extensions too: the format the guest's own software decoder lands each
@@ -1764,10 +1777,13 @@ fn each_hevc_stream_lands_in_its_format_or_is_refused_at_its_start() {
         let sps =
             crate::codec::hevc::tests::sps_of(profile, chroma, deeper, range_extension, full_range);
         let what = format!("profile {profile}, chroma {chroma}, 8+{deeper} bits, {full_range:?}");
-        starts_in(Codec::Hevc, &hvcc_of(&sps), false, format, &what);
-        let what = format!("{what}, on an arm of the range extensions");
-        starts_in(Codec::Hevc, &hvcc_of(&sps), true, with_rext, &what);
+        let guests = starts_in(Codec::Hevc, &hvcc_of(&sps), false, format, &what);
+        let with = format!("{what}, on an arm of the range extensions");
+        started.push((what, guests));
+        let guests = starts_in(Codec::Hevc, &hvcc_of(&sps), true, with_rext, &with);
+        started.push((with, guests));
     }
+    all_quiet(&started);
 }
 
 /// What a session on `backend` refuses of a record's stream, the codec's refusal or the arm's:
@@ -1885,6 +1901,7 @@ fn each_kind_of_refused_stream_has_a_kind_of_its_own_whatever_its_size() {
 
 #[test]
 fn each_h264_stream_lands_in_its_4_2_0_format_or_is_refused_at_its_start() {
+    let mut started = Vec::new();
     // profile_idc, chroma_format_idc, the depths past 8, and the format the pictures land in:
     // 8-bit 4:2:0 alone decodes here.
     for (profile, chroma, deeper, format) in [
@@ -1898,14 +1915,11 @@ fn each_h264_stream_lands_in_its_4_2_0_format_or_is_refused_at_its_start() {
     ] {
         let what = format!("profile {profile}, chroma {chroma}, 8+{deeper} bits");
         // On an arm of the range extensions too: the codec refuses H.264's.
-        starts_in(
-            Codec::H264,
-            &avcc(&high_sps(profile, chroma, deeper), 4),
-            true,
-            format,
-            &what,
-        );
+        let record = avcc(&high_sps(profile, chroma, deeper), 4);
+        let guests = starts_in(Codec::H264, &record, true, format, &what);
+        started.push((what, guests));
     }
+    all_quiet(&started);
 }
 
 #[test]
@@ -2344,6 +2358,7 @@ fn vpcc(profile: u8, bit_depth: u8, chroma: u8, full_range: bool) -> Vec<u8> {
 
 #[test]
 fn each_vp9_stream_lands_in_its_format_or_is_refused_at_its_start() {
+    let mut started = Vec::new();
     // profile, bit depth, chroma subsampling, range, and the format its frames land in, on an arm
     // that lands 4:2:2 and 4:4:4 pictures too.
     for (profile, depth, chroma, full_range, format) in [
@@ -2365,11 +2380,15 @@ fn each_vp9_stream_lands_in_its_format_or_is_refused_at_its_start() {
     ] {
         let what = format!("profile {profile}, {depth} bits, chroma {chroma}, {full_range}");
         let record = vpcc(profile, depth, chroma, full_range);
-        starts_in(Codec::Vp9, &record, true, format, &what);
+        let guests = starts_in(Codec::Vp9, &record, true, format, &what);
+        started.push((what, guests));
     }
     // An arm that lands 4:2:0 pictures alone refuses the rest at their start.
     let p1 = vpcc(1, 8, 3, false);
-    starts_in(Codec::Vp9, &p1, false, None, "profile 1 on a 4:2:0 arm");
+    let what = "profile 1 on a 4:2:0 arm".to_owned();
+    let guests = starts_in(Codec::Vp9, &p1, false, None, &what);
+    started.push((what, guests));
+    all_quiet(&started);
     // A record that does not read, or is not there, or is of version 0, refuses the session.
     let mut version_0 = vpcc(0, 8, 1, false);
     version_0[0] = 0;
