@@ -26,18 +26,28 @@ fn kept_name(name: &str) -> &str {
     &name[..end]
 }
 
-/// A detached thread named `name` with `stack_size` bytes of stack that runs `body`. A refused
-/// thread ends the process.
-fn spawn_thread(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
-    let made = std::thread::Builder::new()
+/// A detached thread named `name` with `stack_size` bytes of stack that runs `body`, or the error
+/// the system refuses it with.
+pub(super) fn try_spawn_thread(
+    name: &'static str,
+    stack_size: usize,
+    body: Box<dyn FnOnce() + Send>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
         .name(kept_name(name).to_owned())
         .stack_size(stack_size)
         .spawn(move || {
             // The whole name, for the pacing line (`crate::pacing`).
             super::thread_times::keep_name(name);
             body();
-        });
-    if made.is_err() {
+        })
+        .map(drop)
+}
+
+/// [`try_spawn_thread`], for a thread the library cannot go on without: a refused one ends the
+/// process.
+fn spawn_thread(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
+    if try_spawn_thread(name, stack_size, body).is_err() {
         fatal(DeathId::Platform {
             kind: DeathKind::Abort,
             call: "pthread_create",

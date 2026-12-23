@@ -37,7 +37,9 @@
 //! ring's) that allocates from the arena being walked waits until that walk ends, at most the
 //! trim's own time. A cold launch of the modelling app on a 780M (Linux, glibc) ran 13 trims, the
 //! longest 5.04 ms; whether any such thread waited on one was not measured. Each trim's time is
-//! logged.
+//! logged. Where the system refuses the thread, short of memory or of threads as a heavy make can
+//! leave it, the make goes on with the heap as glibc keeps it, logged, and the next heavy make asks
+//! for the thread again ([`start`]).
 //!
 //! **Coalesced.** One trim runs at a time. All the makes that end while it runs ask, together, for
 //! one more trim, which runs after it. A burst of heavy makes therefore trims at most one trim
@@ -53,14 +55,13 @@
 //! per kind). The counts line carries the trims (`heap-trims`), their time in microseconds
 //! (`heap-trim-us`) and the resident KiB they handed back (`heap-trim-returned-kib`).
 
-use std::sync::Once;
 use std::time::Duration;
 
-use crate::core::platform::os::{Clock as _, Threads as _};
+use crate::core::platform::os::Clock as _;
 use crate::core::sync::{Condvar, Mutex};
 
 use super::clock::LinuxClock;
-use super::threads::LinuxThreads;
+use super::threads::try_spawn_thread;
 
 /// The wall time at which a make counts as heavy, so that a trim follows it. Measured in cold
 /// launches of the modelling app on a Radeon 780M, an RTX 3090 and Iris Xe: 15 to 16 makes per
@@ -77,6 +78,9 @@ const STACK: usize = 256 * 1024;
 /// The trim line's kind, which makes the line once per kind (`core::logging`).
 const KIND: &str = "heap trimmed";
 
+/// The kind of the line of a trim thread the system refused, one line per kind.
+const REFUSED: &str = "heap trim thread refused";
+
 /// The counts line's code for the trims run. No degradation.
 const TRIMS: &str = "heap-trims";
 /// The counts line's code for the trims' time, in microseconds. No degradation.
@@ -87,8 +91,8 @@ const RETURNED_KIB: &str = "heap-trim-returned-kib";
 /// The process's trims (the module docs).
 static TRIMMER: Trimmer = Trimmer::new();
 
-/// Starts the trim thread at the first heavy make.
-static STARTED: Once = Once::new();
+/// Whether the trim thread runs, started at the first heavy make.
+static STARTED: Mutex<bool> = Mutex::new(false);
 
 /// A compile-pool make ended after `took` of wall time. Where that reaches [`HEAVY`], a trim of
 /// the heap follows on the trim thread, coalesced with the others asked for (the module docs).
@@ -96,8 +100,31 @@ pub fn make_ended(took: Duration) {
     if !heavy(took) {
         return;
     }
-    STARTED.call_once(|| LinuxThreads::new().spawn(THREAD, STACK, Box::new(serve)));
-    TRIMMER.ask();
+    if start(&STARTED, STACK) {
+        TRIMMER.ask();
+    }
+}
+
+/// Starts the trim thread, with `stack` bytes of stack, where `started` says it does not run;
+/// whether it runs. The process goes on without it where the system refuses it (the module docs,
+/// "Where"). It drops the hints it inherited, as a display window's thread does.
+fn start(started: &Mutex<bool>, stack: usize) -> bool {
+    let mut started = started.lock();
+    if !*started {
+        let body = || {
+            super::hints::drop_inherited_hints();
+            serve();
+        };
+        match try_spawn_thread(THREAD, stack, Box::new(body)) {
+            Ok(()) => *started = true,
+            Err(error) => log::warn!(
+                kind:% = REFUSED;
+                "no thread to trim the heap after a heavy pipeline make ({error}): the memory it \
+                 left free stays with the process until the next heavy make asks again"
+            ),
+        }
+    }
+    *started
 }
 
 /// Whether a make of `took` is heavy, so that a trim follows it.
@@ -261,6 +288,17 @@ mod tests {
         trimmer.serve_one(|asks| trims.push(asks));
         assert_eq!(trims, [1, 3]);
         assert_eq!(*trimmer.asked.lock(), 0, "nothing more asked");
+    }
+
+    /// A trim thread the system refuses, here for a stack larger than the address space, as one
+    /// short of memory or threads refuses any, leaves the process running, where it ended it, and
+    /// is asked for again at the next heavy make
+    #[test]
+    fn a_refused_trim_thread_leaves_the_process_running_and_is_asked_again() {
+        let started = Mutex::new(false);
+        assert!(!start(&started, 1 << 47), "no such stack");
+        assert!(start(&started, STACK), "made at the next heavy make");
+        assert!(start(&started, 1 << 47), "and once: it runs");
     }
 
     /// The trim thread waits until a make asks, and then trims once
