@@ -549,6 +549,9 @@ fn a_station_goes_back() {
     station.join(second, &wrong);
     station.down(5, "the first ended for the second");
     station.refused(16, JoinFailure::Key, "the second refused the wrong key");
+    // At once, before NetworkManager has begun to go back to the first.
+    station.join(second, &wrong);
+    station.refused(16, JoinFailure::Key, "the second refused it once more");
     station.up(first, 20, "back on the first");
 
     station.join(second, &key);
