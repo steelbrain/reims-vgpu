@@ -10,10 +10,10 @@ namespace {
 
 // Where the two releases' layouts part, in numbers of the test's own.
 struct Expected {
-	size_t beaconFlags, elements, beaconMax, extended, security, associate;
+	size_t beaconFlags, elements, beaconMax, extended, security, associate, capabilities;
 };
-constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c};
-constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384};
+constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c, 0x1c};
+constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x18};
 constexpr Expected kIs = RWLN_MACOS == 26 ? k26 : k15;
 
 RwlNetwork network(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
@@ -290,11 +290,10 @@ void link()
 	uint8_t a[kRwlnAvailableSize];
 	rwlnPutAvailable(a);
 	check(a[0] == 3 && a[8] == 1 && rwlnGet<uint32_t>(a, 0x10) == 0xe0821803, "the adapter is there");
-	std::vector<uint8_t> capabilities(0x19, 0xee);
-	rwlnPutCapabilities(capabilities.data());
-	check(capabilities[0] == 1 && capabilities[4] == 0x6f && capabilities[0xd] == 0x02 &&
-	          capabilities[0x17] == 0 && capabilities[0x18] == 0xee,
-	      "what the adapter can do, in macOS 15's shorter block");
+	std::vector<uint8_t> can(kIs.capabilities + 1, 0xee);
+	rwlnPutCapabilities(can.data());
+	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == 0x02 && can[0x17] == 0, "what the adapter can do");
+	check(can[0x18] == 0xee && can[kIs.capabilities] == 0xee, "and nothing past macOS 15's block");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }
