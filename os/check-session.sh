@@ -104,13 +104,32 @@ check "sway takes the configuration" test "$rc" == 0
 check "sway reports nothing in it" \
     bash -c "! grep -E 'Error|error on line|Warning on line|\[ERROR\]' '$out/config.log'"
 
-as env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -d \
-    > "$out/sway.log" 2>&1 &
+# The keyboard as the installer sets it, and sway started as ly does, after /etc/profile.
+install -d /etc/X11/xorg.conf.d
+cat > /etc/X11/xorg.conf.d/00-keyboard.conf << 'EOF'
+Section "InputClass"
+        Identifier "system-keyboard"
+        MatchIsKeyboard "on"
+        Option "XkbLayout" "ch"
+        Option "XkbModel" "pc105"
+        Option "XkbVariant" "fr"
+        Option "XkbOptions" "terminate:ctrl_alt_bksp"
+EndSection
+EOF
+as env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+    sh -c '. /etc/profile; exec sway -d' > "$out/sway.log" 2>&1 &
 session() { as swaymsg -t get_version > /dev/null 2>&1; }
 soon session || { tail -n 20 "$out/sway.log"; die "sway did not start"; }
 as swaymsg output HEADLESS-1 resolution 1280x800 > /dev/null
 read -r width height < <(as swaymsg -t get_outputs | jq -r '.[0].rect | "\(.width) \(.height)"')
 
+# No keyboard but wtype's own is here, which brings its layout; libxkbcommon takes any other's
+# from these where sway's configuration names none.
+check "sway has the installer's keyboard layout" test \
+    "$(tr '\0' '\n' < "/proc/$(pgrep -u check -x sway)/environ" | grep '^XKB_DEFAULT_' | sort | paste -sd ' ')" == \
+    'XKB_DEFAULT_LAYOUT=ch XKB_DEFAULT_MODEL=pc105 XKB_DEFAULT_OPTIONS=terminate:ctrl_alt_bksp XKB_DEFAULT_VARIANT=fr'
+check "and its configuration names no other" test \
+    -z "$(as swaymsg -t get_config | jq -r .config | grep -E '^[^#]*xkb_')"
 check "the session starts reims-ctl in a terminal" soon ctls 1
 check "the terminal fills the screen and has the keyboard" soon in_front foot
 check "it is the one window" count 1

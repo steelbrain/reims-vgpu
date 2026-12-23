@@ -386,6 +386,10 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
   tab above it for each window. A VM's window so opens in front of the terminal at full size, and
   the terminal shows again once it closes. The terminal's end stops no VM: each runs in a systemd
   scope of its own;
+- the keyboard's layout, from `/etc/profile.d/reimsos-session.sh`: the installer writes it to
+  `/etc/X11/xorg.conf.d/00-keyboard.conf`, which sway does not read. `localectl set-x11-keymap
+  LAYOUT` changes it, from the next login. The live session's `reimsos-live-keyboard` gives sway
+  the installer's choice as it is made;
 - the background, which shows while no window is open: reims-vgpu's mark on black;
 - the bar's text, which names the keys to open a terminal, open an app, close a window, and log
   out or shut down, beside the time. The keys are Arch Linux's. While a VM's window has the

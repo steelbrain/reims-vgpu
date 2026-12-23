@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs in the live session (sway's exec): gives sway the keyboard layout chosen in the installer.
+# The installer sets it through systemd-localed, which writes it to Xorg's configuration, and sway
+# reads neither. Without this a passphrase for the disk's encryption is typed on a US keyboard,
+# and asked for at the installed system's start on the chosen one.
+set -u
+conf=/etc/X11/xorg.conf.d/00-keyboard.conf
+
+value() {
+    sed -n "s/^[[:space:]]*Option[[:space:]]*\"Xkb$1\"[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$conf" | tail -n 1
+}
+
+last=
+while sleep 0.5; do
+    [[ -r $conf ]] || continue
+    now="$(value Layout)|$(value Model)|$(value Variant)|$(value Options)"
+    [[ $now == "$last" || $now == '|'* ]] && continue
+    last=$now
+    # The variant goes first: the one before may not be the new layout's.
+    swaymsg "input type:keyboard xkb_variant \"\", input type:keyboard xkb_layout \"$(value Layout)\", \
+input type:keyboard xkb_model \"$(value Model)\", input type:keyboard xkb_options \"$(value Options)\", \
+input type:keyboard xkb_variant \"$(value Variant)\"" > /dev/null
+done
