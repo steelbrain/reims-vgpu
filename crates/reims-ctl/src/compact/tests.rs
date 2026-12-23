@@ -459,10 +459,16 @@ fn a_compaction_given_up_starts_on_the_disk_as_it_was() {
             said.push(s.to_string());
         };
         assert!(!compact(&vm, &mut tell, &until).unwrap());
-        assert_eq!(
-            said.last().unwrap(),
-            "its disk was not compacted, as you chose; it starts on its disk as it was"
-        );
+        if cfg!(windows) && at_once {
+            // So early a Ctrl-C ends the step before it there, which tells what it gave back
+            // itself (`holes::free`).
+            assert!(said.is_empty(), "{said:?}");
+        } else {
+            assert_eq!(
+                said.last().unwrap(),
+                "its disk was not compacted, as you chose; it starts on its disk as it was"
+            );
+        }
         assert!(!until.stop.load(Ordering::SeqCst));
         // Done with, it leaves the next Ctrl-C alone.
         assert!(!crate::os::take_first_interrupt());
