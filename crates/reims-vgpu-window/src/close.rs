@@ -49,7 +49,9 @@
 //! host was told already, so its OK does nothing more.
 //!
 //! **The title's other words** ([`title_note`]): that the VM is being saved, and that the guest's
-//! restart waits for the GPU ([`vm_resetting`]). Neither asks anything.
+//! restart waits for the GPU ([`vm_resetting`]); and in the title of a window that has had no surface
+//! for some seconds, that its picture stands still and it tries again ([`window_note`]). None asks
+//! anything.
 //!
 //! Before the question shows, the window's input lets go as a close's does: every key and button
 //! held goes up, the keys going to the guest first. A cancelled close leaves it so: nothing held
@@ -150,6 +152,10 @@ const SAVING_NOTE: &str = " - being saved";
 
 /// What the title says after the window's own once the hypervisor gave up on the VM.
 const FAILED_NOTE: &str = " - the VM has stopped";
+
+/// What the title says after the window's own while it has no surface to show the picture on and
+/// asks for one (`crate::present`).
+const GONE_NOTE: &str = " - the picture stands still, trying again";
 
 /// What the title says after the window's own while the guest's restart waits for the GPU.
 const RESETTING_NOTE: &str = " - restarting, waiting for the GPU";
@@ -344,9 +350,11 @@ pub fn title_note() -> &'static str {
 }
 
 /// What a window's title says after its own: [`title_note`], and where nothing is told of the whole
-/// VM, that the display's next frame waits, where it does (`frame_waits`).
-pub(crate) fn window_note(frame_waits: bool) -> &'static str {
+/// VM, that its own picture is `gone` for now, or that the display's next frame waits
+/// (`frame_waits`).
+pub(crate) fn window_note(gone: bool, frame_waits: bool) -> &'static str {
     match title_note() {
+        "" if gone => GONE_NOTE,
         "" if frame_waits => FRAME_NOTE,
         note => note,
     }
@@ -574,12 +582,12 @@ mod tests {
     /// whatever was asked
     #[test]
     fn a_lost_gpu_is_told_with_keep_running_the_default() {
-        assert_eq!((window_note(false), window_note(true)), ("", FRAME_NOTE));
+        assert_eq!(window_note(false, true), FRAME_NOTE);
         vm_saving(true);
         assert_eq!(gpu_lost(true), Step::Nothing, "the save goes on");
         vm_saving(false);
         assert!(title_note().is_ascii() && title_note().contains("GPU has stopped"));
-        assert_eq!(window_note(true), LOST_NOTE, "the whole VM's comes first");
+        assert_eq!(window_note(false, true), LOST_NOTE, "the whole VM's comes first");
         assert!(still());
         assert_eq!(gpu_lost(false), Step::Nothing);
         assert_eq!(topic(), Topic::GpuLost);
@@ -638,6 +646,19 @@ mod tests {
         vm_saving(false);
         assert_eq!(request(true), Step::Ask);
         assert_eq!(topic(), Topic::TurnOff);
+    }
+
+    /// A window whose picture is gone says so in its own title alone, before that its next frame
+    /// waits, and what stands the whole VM still is told before it
+    #[test]
+    fn a_window_whose_picture_is_gone_says_so_in_its_title() {
+        let gone = || window_note(true, true);
+        assert_eq!((window_note(false, false), title_note()), ("", ""));
+        assert!(gone().is_ascii() && gone().contains("trying again"));
+        vm_failed(true);
+        assert_eq!(gone(), FAILED_NOTE);
+        vm_failed(false);
+        assert_eq!((gone(), title_note()), (GONE_NOTE, ""));
     }
 
     /// The title says that the VM is being saved, before all else, and that the guest's restart

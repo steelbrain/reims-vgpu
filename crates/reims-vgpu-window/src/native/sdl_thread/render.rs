@@ -187,6 +187,7 @@ fn run(window: &Window) {
         if presenting.shown() {
             window.set_shown();
         }
+        window.picture_gone(presenting.is_gone());
         if presenting.take_loss() {
             super::gpu_lost(window.id());
         }

@@ -311,6 +311,8 @@ pub struct Window {
     shown: AtomicBool,
     /// The display's next frame has waited for some seconds ([`Window::await_frame`]).
     awaits_frame: AtomicBool,
+    /// Its picture is gone for now ([`Window::picture_gone`]).
+    gone: AtomicBool,
     /// What the render thread draws with.
     surface: Surface,
     /// What it posts to the UI thread.
@@ -360,6 +362,7 @@ impl Window {
             frames_asked: AtomicU64::new(0),
             shown: AtomicBool::new(false),
             awaits_frame: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
             surface: Surface::new(),
             posts,
         })
@@ -433,6 +436,15 @@ impl Window {
         self.shown.store(true, Ordering::Release);
     }
 
+    /// The render thread has had no surface to show the picture on for some seconds (`gone`), or
+    /// has one again (`Presenting::is_gone`): the title and the window's hold of the keyboard and
+    /// the pointer follow, where it changed.
+    pub(crate) fn picture_gone(&self, gone: bool) {
+        if self.gone.swap(gone, Ordering::AcqRel) != gone {
+            self.standing_changed();
+        }
+    }
+
     /// The display's next frame has waited for some seconds for the work that draws it (`waits`), so
     /// the picture stands still, or it waits no more: the title says so and the window's hold of the
     /// keyboard and the pointer goes meanwhile ([`Window::standing_changed`]). From any thread;
@@ -448,14 +460,19 @@ impl Window {
         self.awaits_frame.load(Ordering::Acquire)
     }
 
+    /// Whether the window has no surface to show its picture on for now ([`Window::picture_gone`]).
+    fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
+    }
+
     /// What the title says after the window's own (`crate::close::window_note`).
     pub(crate) fn title_note(&self) -> &'static str {
-        crate::close::window_note(self.awaits_frame())
+        crate::close::window_note(self.is_gone(), self.awaits_frame())
     }
 
     /// Whether the VM, or this window's picture, stands (`crate::close::still`).
     pub(crate) fn stands(&self) -> bool {
-        self.awaits_frame() || crate::close::still()
+        self.is_gone() || self.awaits_frame() || crate::close::still()
     }
 
     /// The display offers the guest `width` by `height` first: the window opens sized for it
@@ -1015,6 +1032,21 @@ mod tests {
         run_ui();
         assert_eq!(read(), (Some((1024, 768)), Some(3)));
         window.close();
+    }
+
+    /// A window whose picture is gone, or whose display's next frame waits, stands on its own, and
+    /// goes on once neither holds
+    #[test]
+    fn a_window_stands_while_its_own_picture_does() {
+        let window = Window::posting_to(WindowConfig::default(), 0, title(0), &TEST_POSTS);
+        assert!(!window.stands());
+        window.picture_gone(true);
+        assert!(window.stands());
+        window.await_frame(true);
+        window.picture_gone(false);
+        assert!(window.stands());
+        window.await_frame(false);
+        assert!(!window.stands());
     }
 
     /// A drag's drop over the window's display is posted to its UI thread, there to put the host's

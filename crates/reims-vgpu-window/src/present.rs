@@ -80,6 +80,10 @@ const _: () = assert!(AGAIN.len() < RENEWALS as usize);
 /// presenters it asks for past [`RENEWALS`].
 const LATER: Duration = Duration::from_secs(1);
 
+/// How many presenters in a row end before the person is told that the window's picture stands still
+/// ([`Presenting::is_gone`]): about 3 s after the first.
+const GONE: u32 = RENEWALS + 3;
+
 /// What a draw did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {
@@ -289,6 +293,12 @@ impl Presenting {
     /// told (the module doc, "A lost device").
     pub(crate) fn take_loss(&mut self) -> bool {
         std::mem::take(&mut self.loss)
+    }
+
+    /// Whether a window that showed has had no surface to show the picture on for some seconds, and
+    /// asks for one: its title says so (`crate::close`'s module doc).
+    pub(crate) fn is_gone(&self) -> bool {
+        !self.ended && self.shown() && self.renewals.0 >= GONE
     }
 
     /// Whether the window stays as it is: it draws no more, as the presenter's device is lost, or,
@@ -589,6 +599,7 @@ mod tests {
                 for n in 1..=10 {
                     assert!(p.needs_presenter(), "{makes:?}: try {n}");
                     p.make(|| makes.and_then(|drawn| scripted(&[drawn])), || None);
+                    assert_eq!(p.is_gone(), n >= GONE as usize, "{makes:?}: try {n}");
                     let wait = AGAIN.get(n).copied().unwrap_or(LATER);
                     assert_eq!(draw(&mut p), Some(wait), "{makes:?}: try {n}");
                     // A question asked in the window meanwhile would not be seen.
@@ -606,6 +617,7 @@ mod tests {
                 assert_eq!(draw(&mut p), None, "{makes:?}: it shows again");
                 #[cfg(target_os = "linux")]
                 assert!(!p.is_still(), "{makes:?}: it shows again");
+                assert!(!p.is_gone());
             }
             assert_eq!(p.told, Some(Told::Shown));
         }

@@ -606,7 +606,7 @@ impl Shell {
         self.held_changed();
     }
 
-    /// Sets the title: the window's, then why the picture stands, where it does
+    /// Sets the title: the window's, then why the VM or its picture stands, where it does
     /// ([`Window::title_note`]), then the release chord while something holds
     /// ([`Input::title_suffix`]).
     pub(crate) fn refresh_title(&self) {

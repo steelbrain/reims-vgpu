@@ -1557,9 +1557,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   then once a second for as long as it takes, whether the guest draws or not. So is one where the
   window system refuses the old surface every swapchain for a second, unless the window has no
   pixels, as a minimized one. Meanwhile it keeps its
-  last frame, the guest runs on with its input and sound, and QEMU's stderr is told nothing. A
-  window that never showed a frame still stays empty after a few tries, which reims-ctl's start
-  says.
+  last frame, the guest runs on with its input and sound, and QEMU's stderr is told nothing. From
+  about 3 s on its title gains " - the picture stands still, trying again", until it shows again;
+  another display's window keeps its own title. A window that never showed a frame still stays empty
+  after a few tries, which reims-ctl's start says.
+  `test: close::a_window_whose_picture_is_gone_says_so_in_its_title`,
   `test: present::a_window_that_showed_asks_each_second_until_it_shows_again`,
   `test: native::sdl_thread::ui::a_window_whose_surface_goes_for_seconds_shows_again_by_itself`,
   `test: present::a_device_lost_while_the_surface_is_gone_is_told_the_person`,

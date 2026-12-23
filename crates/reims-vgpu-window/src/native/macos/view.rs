@@ -370,7 +370,7 @@ impl DisplayView {
         crate::native::follow_video();
     }
 
-    /// The window's title: its `Window`'s, then why the picture stands, where it does
+    /// The window's title: its `Window`'s, then why the VM or its picture stands, where it does
     /// (`Window::title_note`), then the release chord while a game's lock holds
     /// ([`InputState::title_suffix`]).
     pub(crate) fn refresh_title(&self) {
@@ -379,8 +379,8 @@ impl DisplayView {
             .input
             .try_borrow()
             .map_or("", |input| input.title_suffix());
-        let shown = &self.ivars().window;
-        let title = ns_text(&format!("{}{}{suffix}", shown.title(), shown.title_note()));
+        let window = &self.ivars().window;
+        let title = ns_text(&format!("{}{}{suffix}", window.title(), window.title_note()));
         if let Some(window) = msg::get("window", || self.window()) {
             msg::get("setTitle:", || window.setTitle(&title));
         }
