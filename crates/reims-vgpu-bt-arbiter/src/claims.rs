@@ -358,11 +358,12 @@ const GUEST_ADVERTISING: [u16; 4] = [0x2006, 0x2008, 0x2009, 0x200a];
 ///
 /// None is here whose events a macOS guest does not ask for: its LE event mask is that of
 /// Bluetooth 4.0, the subevents 1 to 5 (measured on macOS 11.7.11 to 26.7.2), and it goes by the
-/// features all the same. Where both ends of a link have the data packet length extension
-/// (bit 5), it sends nothing on the link before LE Data Length Change comes, so no pairing starts
-/// (measured on macOS 26.7.2), and its next state waits for LE PHY Update Complete so, for the 2M
-/// and Coded PHYs (bits 8 and 11; read from its states' names). The others left out are the
-/// connection parameters request (bit 1, LE Remote Connection Parameter Request), the extended
+/// features all the same. A link has states that wait for the data length and for the PHY (read
+/// from their names), by LE Data Length Change and LE PHY Update Complete, for the data packet
+/// length extension (bit 5) and the 2M and Coded PHYs (bits 8 and 11). macOS 26.7.2 sent nothing
+/// more on a link once it had the features, both ends having the length extension (measured; the
+/// guest was told an LE pool of no packets then too, so which of the two held it is not known).
+/// The others left out are the connection parameters request (bit 1, LE Remote Connection Parameter Request), the extended
 /// scanning filter policies (bit 7, LE Directed Advertising Report), extended advertising
 /// (bit 12, its own reports and ends) and channel selection algorithm #2 (bit 14, LE Channel
 /// Selection Algorithm). Link-layer privacy stays: a connection's completion comes in the form
