@@ -469,8 +469,7 @@ fn others(
     queue: u64,
     waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
 ) -> impl Iterator<Item = (u64, u64)> {
-    (waits.map(|w| (w.queue_obj_id, w.seqno)))
-        .filter(move |&(q, s)| q != queue && q != 0 && s != 0)
+    (waits.map(|w| (w.queue_obj_id, w.seqno))).filter(move |&(q, s)| q != queue && q != 0 && s != 0)
 }
 
 /// Raises queue `q`'s target among `targets`, one a queue, to `target`: whether it lay below.
@@ -2042,7 +2041,7 @@ mod tests {
         let mark = r.p.call_log().mark();
         let released = r.dec.shared.surface_order.lock().release_at_reset();
         for timeline in released {
-            timeline.set().unwrap();
+            (timeline.signal(None, &r.dec.shared.commit_cancel)).unwrap();
         }
         let set: Vec<(u64, u64)> = (r.p.call_log().since(mark).iter())
             .filter(|c| c.sel == SET)
