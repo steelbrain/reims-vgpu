@@ -369,15 +369,15 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         }
     }
 
-    /// Nil where the Vulkan platform refuses it ([`recording_refused`]), or refuses its pass
-    /// ([`super::pass::the_platform_refuses`]).
+    /// Nil where the Vulkan platform refuses it ([`recording_refused`]), or its pass is refused
+    /// ([`super::pass::refused`]).
     fn render_encoder(
         &self,
         on: OnFault,
         pass: &RenderPassDesc<'_, FakePlatform>,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
         let made_by = self.obj().id();
-        let refused = recording_refused(self) || super::pass::the_platform_refuses(pass);
+        let refused = recording_refused(self) || super::pass::refused(pass);
         let made = self.make(
             Policy::On(on),
             "renderCommandEncoderWithDescriptor:",

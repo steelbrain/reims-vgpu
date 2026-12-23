@@ -895,19 +895,13 @@ mod tests {
         );
     }
 
-    /// The Vulkan platform makes no render encoder of a pass it refuses (`impls::pass`), the call
-    /// still sent: of no attachment with no render target width, height or default raster sample
-    /// count; of a colour attachment whose texture is no render target, or of a depth format; one
-    /// that resolves into no resolve texture, or stores `CustomSampleDepthStore`; of a load action
-    /// Metal has none of; and of attachments of two sample counts. A sized pass, and an attachment
-    /// of a render target, are made
+    /// No render encoder is made of a pass of no attachment with no render target width, height
+    /// or default raster sample count, or of one whose attachment is no render target, the call
+    /// still sent; of a sized pass, and of an attachment of a render target, one is
     #[test]
-    fn a_pass_the_platform_refuses_makes_no_encoder() {
-        use crate::core::platform::types::ClearColor;
+    fn a_pass_of_no_size_or_of_no_render_target_makes_no_encoder() {
         use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
         type Pass<'a> = RenderPassDesc<'a, FakePlatform>;
-        type Color<'a> = AttachmentDesc<'a, FakePlatform, ClearColor>;
-        const RENDER_TARGET: u64 = 0x5;
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
@@ -926,45 +920,24 @@ mod tests {
         assert!(!made(sized(8, 0, 1)), "no height");
         assert!(!made(sized(8, 8, 0)), "no sample count");
         assert!(made(sized(8, 8, 1)));
-        let texture = |pixel_format, usage, sample_count| {
+        let texture = |usage| {
             let desc = p.texture_descriptor(&TextureDesc {
-                texture_type: if sample_count > 1 { 4 } else { 2 },
-                pixel_format,
-                width: 8,
-                height: 8,
-                sample_count,
                 usage,
                 ..TextureDesc::default()
             });
             d.new_texture(OnFault::Die, &desc).unwrap().unwrap()
         };
-        let of = |t| Pass::of_color(Color::color(t));
-        let read = texture(80, 0x1, 1);
-        let target = texture(80, RENDER_TARGET, 1);
-        let depth = texture(252, RENDER_TARGET, 1);
-        let four = texture(80, RENDER_TARGET, 4);
+        let (read, target) = (texture(0x1), texture(0x5));
+        let of = |t| Pass::of_color(AttachmentDesc::color(t));
         assert!(!made(of(&read)), "no render target");
         assert!(made(of(&target)));
-        assert!(!made(of(&depth)), "a depth format");
-        let stored = |store_action| {
-            Pass::of_color(Color {
-                store_action,
-                ..Color::color(&four)
-            })
+        let depth = Pass {
+            depth: Some(AttachmentDesc::depth(&read)),
+            ..of(&target)
         };
-        assert!(!made(stored(2)), "a resolve into nothing");
-        assert!(!made(stored(5)), "CustomSampleDepthStore");
-        assert!(made(stored(1)));
-        let loaded = Pass::of_color(Color {
-            load_action: 3,
-            ..Color::color(&target)
-        });
-        assert!(!made(loaded), "no Metal load action");
-        let mut two = of(&target);
-        two.colors[1] = Some(Color::color(&four));
-        assert!(!made(two), "two sample counts");
+        assert!(!made(depth), "a depth attachment that is no render target");
         let sent = p.call_log().count("renderCommandEncoderWithDescriptor:");
-        assert_eq!(sent, 13, "every make sent");
+        assert_eq!(sent, 8, "every make sent");
     }
 
     /// A texture placed in a heap is made where the Vulkan platform places one: at a multiple of

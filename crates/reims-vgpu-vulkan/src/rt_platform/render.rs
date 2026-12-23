@@ -4529,7 +4529,8 @@ mod tests {
 
     /// A pass whose colour attachment, a 4-sample texture, resolves into its resolve texture
     /// leaves the cleared colour there, as Metal's resolve does; one that resolves with no
-    /// resolve texture is Metal's refusal, nil and counted.
+    /// resolve texture is Metal's refusal, nil and counted, and one into a texture of another size
+    /// is nil.
     #[test]
     fn a_pass_resolves_into_its_resolve_texture_on_vulkan() {
         let platform = RtPlatform::new();
@@ -4596,6 +4597,14 @@ mod tests {
         let refused = made().render_encoder(on, &pass(resolve, None));
         assert!(matches!(refused, Ok(None)));
         assert_eq!(counted(metal), before + 1);
+        let larger = texture(TextureDesc {
+            width: 8,
+            height: 8,
+            usage: 5,
+            ..TextureDesc::default()
+        });
+        let refused = made().render_encoder(on, &pass(resolve, Some(&larger)));
+        assert!(matches!(refused, Ok(None)), "another size");
     }
 
     /// A cut stores and loads each sample of a pass's attachments, and the texels of a packed depth
