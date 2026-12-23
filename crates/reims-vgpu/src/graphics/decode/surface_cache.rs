@@ -4407,6 +4407,9 @@ enum Refill {
 /// A fill made: its transfer queue's fills, and the value at which it is done.
 type FillMade = (Arc<Fills>, u64);
 
+/// Hands a command buffer that waits for a deferred fill to it as it is made ([`FailWaiter`]).
+type FillWaiter = Box<dyn FnOnce(&FillMade) + Send>;
+
 /// A deferred fill ([`Asked::Fill`]) until it is made: the transfer value its fill signals, a
 /// present's wait for it ([`FillWait`]) and a decode's ([`Caches::wait_filled`]).
 pub(crate) struct DeferredFill {
@@ -4415,7 +4418,7 @@ pub(crate) struct DeferredFill {
     moved: Condvar,
     /// What fails each command buffer that waits for it where its fill ends in error, handed to
     /// the fill as it is made ([`Fills::fail_with`]).
-    waiting: Mutex<Vec<Box<dyn FnOnce(&FillMade) + Send>>>,
+    waiting: Mutex<Vec<FillWaiter>>,
 }
 
 impl DeferredFill {
