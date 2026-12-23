@@ -616,6 +616,26 @@ pub fn fatal_line(log: &str) -> Option<String> {
         .find_map(|l| l.find(FATAL).map(|i| l[i..].trim_end().to_string()))
 }
 
+/// How reims-vgpu's line starts that the device's reset still waits, 2 s on, for the GPU work the
+/// guest committed before it, and how its line starts that it waited that work out
+/// (reims-vgpu's docs/api.md, "The reset's lines"). QEMU holds the guest while the reset waits.
+const RESET_WAITING: &str = "reims-vgpu: reset waiting: ";
+const RESET_WAITED: &str = "reims-vgpu: reset waited: ";
+
+/// What to say of the running `vm` while its device's reset waits: what it waits for, as
+/// reims-vgpu's last line in its QEMU log since its start ([`last_run`]) that says it waits, where
+/// no line after it says the reset waited that work out ([`RESET_WAITED`]).
+pub fn reset_waiting(vm: &Vm) -> Option<String> {
+    let log = tail(&vm.qemu_log(), usize::MAX);
+    let said = |l: &&str| l.contains(RESET_WAITING) || l.contains(RESET_WAITED);
+    let last = last_run(&log).1.into_iter().rfind(said)?;
+    let (_, waits) = last.split_once(RESET_WAITING)?;
+    Some(format!(
+        "Its device's reset waits {}: the VM is frozen until that work ends",
+        waits.trim_end()
+    ))
+}
+
 /// Why the stopped `vm` stopped ([`ended`]).
 pub fn stopped_why(vm: &Vm) -> Option<String> {
     ended(vm, &run_log(&vm.qemu_log())).map(|s| s.why)

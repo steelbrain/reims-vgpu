@@ -2400,9 +2400,20 @@ fn still_to_do(vm: &Vm, host: Host) -> Vec<String> {
 fn show(vm: &Vm, host: Host) {
     println!("{}", vm.name());
     let paused = runtime::running(vm).then(|| paused(vm)).flatten();
-    for (k, v) in describe(vm, host, paused.as_ref()) {
+    for (k, v) in shown(vm, host, paused.as_ref()) {
         println!("  {k:<13} {v}");
     }
+}
+
+/// What `show` says of `vm`: [`describe`]'s lines, and after its state that the running VM stands
+/// still for its device's reset, while it does ([`runtime::reset_waiting`]).
+pub fn shown(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(String, String)> {
+    let mut lines = describe(vm, host, paused);
+    let waits = runtime::running(vm).then(|| runtime::reset_waiting(vm));
+    if let Some(waits) = waits.flatten() {
+        lines.insert(1, ("warning".into(), waits));
+    }
+    lines
 }
 
 /// Sets the installer, for the VM's next start. Returns what happened. A DMG is converted into

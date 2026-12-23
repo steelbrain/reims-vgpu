@@ -182,8 +182,7 @@ struct VmRow {
     /// Why the running VM's guest stands still, as its QMP socket last answered
     /// (`probe_paused`).
     paused: Option<runtime::Paused>,
-    /// What the running VM's device's reset waits for, as reims-vgpu's line in its QEMU log
-    /// says, while it waits ([`reset_waiting`]): QEMU holds the guest meanwhile.
+    /// What the running VM's device's reset waits for, while it does ([`runtime::reset_waiting`]).
     reset: Option<String>,
     /// What is known to be wrong with it on this host ([`runtime::problems`]), as last read
     /// ([`App::read_problems`]); None until it was first selected, or where its settings do not
@@ -661,7 +660,7 @@ impl App {
                 let problems = before.and_then(|r| r.problems.clone());
                 let reset = (vm.as_ref().ok())
                     .filter(|_| pid.is_some())
-                    .and_then(|vm| reset_waiting(&vm.qemu_log()));
+                    .and_then(runtime::reset_waiting);
                 VmRow {
                     name: e.name.clone(),
                     dir: e.dir.clone(),
@@ -702,7 +701,7 @@ impl App {
             r.pid = pid;
             r.reset = (r.vm.as_ref().ok())
                 .filter(|_| pid.is_some())
-                .and_then(|vm| reset_waiting(&vm.qemu_log()));
+                .and_then(runtime::reset_waiting);
         }
         if ended {
             give_back_usb();
@@ -3227,7 +3226,7 @@ impl App {
                     if let (Some(_), Some(waits)) = (r.pid, &r.reset) {
                         lines.push(Line::from(""));
                         lines.push(Line::from(Span::styled(
-                            reset_line(waits),
+                            waits.as_str(),
                             Style::new().fg(Color::Yellow),
                         )));
                     }
@@ -3772,40 +3771,6 @@ fn started_line(name: &str, pid: i32, window: &StartWindow) -> String {
              this terminal"
         ),
     }
-}
-
-/// The lines of a QEMU log's `text` since the VM's start: after the `----` that ends the command
-/// a start writes to the log ([`runtime::start`]), each start's log a new file.
-fn since_start(text: &str) -> Vec<&str> {
-    let lines: Vec<&str> = text.lines().collect();
-    match lines.iter().rposition(|l| l.trim() == "----") {
-        Some(i) => lines[i + 1..].to_vec(),
-        None => lines,
-    }
-}
-
-/// How reims-vgpu's line starts that the device's reset still waits, 2 s on, for the GPU work the
-/// guest committed before it, and how its line starts that it waited that work out
-/// (reims-vgpu's docs/api.md, "The reset's lines"). QEMU holds the guest while the reset waits.
-const RESET_WAITING: &str = "reims-vgpu: reset waiting: ";
-const RESET_WAITED: &str = "reims-vgpu: reset waited: ";
-
-/// What the device's reset waits for, as reims-vgpu's last line in the QEMU log `log` since the
-/// VM's start ([`since_start`]) that says it waits, past [`RESET_WAITING`], where no line after it
-/// says the reset waited that work out ([`RESET_WAITED`]).
-fn reset_waiting(log: &std::path::Path) -> Option<String> {
-    let text = runtime::tail(log, usize::MAX);
-    let lines = since_start(&text);
-    let said = |l: &&str| l.contains(RESET_WAITING) || l.contains(RESET_WAITED);
-    let last = lines.into_iter().rfind(said)?;
-    let i = last.find(RESET_WAITING)? + RESET_WAITING.len();
-    Some(last[i..].trim_end().to_string())
-}
-
-/// The VM pane's line for a running VM whose device's reset waits for what `waits` names
-/// ([`reset_waiting`]).
-fn reset_line(waits: &str) -> String {
-    format!("Its device's reset waits {waits}: the VM is frozen until that work ends")
 }
 
 /// Runs less on `files`, each at its end, in the terminal ([`crate::os::run_in_terminal`]).
@@ -6614,11 +6579,20 @@ mod tests {
 
         let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
         app.refresh_state();
-        assert_eq!(app.rows[0].reset.as_deref(), Some(waits));
         assert!(shows(&mut app, "reset: waits for GPU"));
         assert!(shows(&mut app, "Its device's reset waits for the GPU work"));
         app.reload().unwrap();
-        assert_eq!(app.rows[0].reset.as_deref(), Some(waits));
+        assert!(shows(&mut app, "reset: waits for GPU"));
+        // reims-ctl show says it too, after the VM's state.
+        let shown = crate::cli::shown(&t, LINUX, None);
+        assert_eq!(shown[0].0, "state");
+        assert_eq!(
+            shown[1],
+            (
+                "warning".to_owned(),
+                format!("Its device's reset waits {waits}: the VM is frozen until that work ends")
+            )
+        );
 
         // Its reset waited the work out.
         let waited = format!(
@@ -6629,6 +6603,7 @@ mod tests {
         assert!(app.rows[0].reset.is_none());
         assert!(!shows(&mut app, "reset: waits for GPU"));
         assert!(!shows(&mut app, "Its device's reset waits"));
+        assert_ne!(crate::cli::shown(&t, LINUX, None)[1].0, "warning");
 
         // A line of an earlier start, before the start's `----`, is not this run's.
         std::fs::write(t.qemu_log(), format!("{started}{earlier}----\n")).unwrap();
