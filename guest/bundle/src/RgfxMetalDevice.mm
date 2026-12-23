@@ -402,18 +402,12 @@ static void rgfxLogSlabChurn(void *pool, const RgfxSlabs::Churn &c)
 
 // The kext's chunks of texture resource ids, as RgfxIdSpace's chunk source; `context` is the
 // kext link (rgfxKextConn). False once every chunk of the guest's pool is held.
-bool rgfxKextResourceIds(void *context, uint64_t *first_id, uint64_t *ids)
+bool rgfxKextResourceIds(void *context, uint64_t *first_id)
 {
-	io_connect_t conn = rgfxKextConn(context);
-	uint64_t out[2] = {};
-	uint32_t outCount = 2;
-	if (IOConnectCallScalarMethod(conn, kRgfxAccelMethodResourceIds, nullptr, 0, out,
-	                              &outCount) != KERN_SUCCESS ||
-	    outCount != 2)
-		return false;
-	*first_id = out[0];
-	*ids = out[1];
-	return true;
+	uint32_t outCount = 1;
+	return IOConnectCallScalarMethod(rgfxKextConn(context), kRgfxAccelMethodResourceIds, nullptr,
+	                                 0, first_id, &outCount) == KERN_SUCCESS &&
+	       outCount == 1;
 }
 
 // The kext's Private blocks, as RgfxIdSpace's Private block source
@@ -1275,12 +1269,7 @@ RGFX_LOG_UNRECOGNIZED
 	// holds once it is made.
 	_link.conn = _conn;
 	void *connContext = &_link;
-	// The kext's chunks are of RGFX_RESOURCE_ID_SMALL_CHUNK ids where it took
-	// RGFX_FEATURE_SMALL_ID_CHUNKS (RgfxUserClientABI.hpp, kRgfxAccelMethodResourceIds).
-	_ids.setResourceIdSource(&rgfxKextResourceIds, connContext,
-	                         (_caps.features() & RGFX_FEATURE_SMALL_ID_CHUNKS) != 0
-	                             ? RGFX_RESOURCE_ID_SMALL_CHUNK
-	                             : RGFX_RESOURCE_ID_CHUNK);
+	_ids.setResourceIdSource(&rgfxKextResourceIds, connContext);
 	// Private objects' addresses lie in blocks the host gives where the kext and the device both
 	// took them (RgfxObjectModel.hpp).
 	if ((_caps.kextFeatures() & kRgfxKextFeaturePrivateBlocks) != 0 &&

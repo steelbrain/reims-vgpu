@@ -5687,14 +5687,18 @@ void test_texture_routing()
 	}
 }
 
-// One chunk of texture resource ids (ids 1 + 4 * 64 to 64 + 4 * 64), as the kext would hand
-// it, and none after it.
-bool oneChunk(void *context, uint64_t *first_id, uint64_t *ids)
+// The first texture resource id fourChunks hands out, and how many it does.
+constexpr uint64_t kFirstChunkId = 1 + 16 * RGFX_RESOURCE_ID_SMALL_CHUNK;
+constexpr uint64_t kChunkIds = 4 * RGFX_RESOURCE_ID_SMALL_CHUNK;
+
+// Four chunks of texture resource ids in turn, as the kext would hand them, and none after them.
+bool fourChunks(void *context, uint64_t *first_id)
 {
 	int *calls = static_cast<int *>(context);
-	if ((*calls)++ != 0)
+	const int n = (*calls)++;
+	if (n >= 4)
 		return false;
-	*first_id = 1 + 4 * RGFX_RESOURCE_ID_CHUNK;
+	*first_id = kFirstChunkId + static_cast<uint64_t>(n) * RGFX_RESOURCE_ID_SMALL_CHUNK;
 	return true;
 }
 
@@ -5707,15 +5711,15 @@ void test_texture_resource_ids()
 	// Drained while fx lives: a texture's dealloc posts its destroy through fx.
 	@autoreleasepool {
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	MTLTextureDescriptor *desc =
 	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
 	                                                       width:16
 	                                                      height:16
 	                                                   mipmapped:NO];
-	const uint64_t first = 1 + 4 * RGFX_RESOURCE_ID_CHUNK;
+	const uint64_t first = kFirstChunkId;
 	NSMutableArray<RgfxTexture *> *held = [NSMutableArray array];
-	for (uint64_t i = 0; i < RGFX_RESOURCE_ID_CHUNK; i++) {
+	for (uint64_t i = 0; i < kChunkIds; i++) {
 		// Each texture's autoreleased return drains here, so `held` alone keeps it.
 		@autoreleasepool {
 			RgfxTexture *tex = [RgfxTexture textureWithDescriptor:desc
@@ -5729,7 +5733,7 @@ void test_texture_resource_ids()
 			[held addObject:tex];
 		}
 	}
-	CHECK(calls == 1);
+	CHECK(calls == 4);
 	RgfxTexture *none = [RgfxTexture textureWithDescriptor:desc
 	                                                  heap:RGFX_OBJ_NONE
 	                                            heapOffset:0
@@ -14257,7 +14261,7 @@ void test_gl_renderer_spi()
 	QueueFixture f;
 	@autoreleasepool {
 		int calls = 0;
-		f.ids.setResourceIdSource(&oneChunk, &calls);
+		f.ids.setResourceIdSource(&fourChunks, &calls);
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
 		                                                       width:16
@@ -14657,7 +14661,7 @@ void test_parallel_sub_encoders_start_from_defaults()
 	QueueFixture f;
 	@autoreleasepool {
 		int calls = 0;
-		f.ids.setResourceIdSource(&oneChunk, &calls);
+		f.ids.setResourceIdSource(&fourChunks, &calls);
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
 		                                                       width:64
@@ -17140,7 +17144,7 @@ void test_texture_destroy_waits_for_buffers()
 	QueueFixture f;
 	(void)expectQueueCreate(f.control);
 	int calls = 0;
-	f.ids.setResourceIdSource(&oneChunk, &calls);
+	f.ids.setResourceIdSource(&fourChunks, &calls);
 	MTLTextureDescriptor *desc =
 	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
 	                                                       width:8
@@ -20036,7 +20040,7 @@ void test_queue_ring_carries_only_command_buffers()
 {
 	QueueFixture f;
 	int calls = 0;
-	f.ids.setResourceIdSource(&oneChunk, &calls);
+	f.ids.setResourceIdSource(&fourChunks, &calls);
 	id<MTLCommandBuffer> cb = nil;
 	@autoreleasepool {
 		MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
@@ -21012,7 +21016,7 @@ void test_heap_outlives_its_resources()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	RgfxHeap *heap = nil;
 	id<MTLBuffer> buf = nil;
 	id<MTLTexture> tex = nil;
@@ -21114,7 +21118,7 @@ void test_texture_is_drawable()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -21264,7 +21268,7 @@ void test_texture_usage_leaves_out_atomic()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -21667,7 +21671,7 @@ void test_iosurface_copy_block_after_destroys()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	DestroysAtRelease log;
@@ -21715,7 +21719,7 @@ void test_iosurface_shared_block()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -21873,7 +21877,7 @@ void test_iosurface_copy_waits_for_the_cpu_unlock()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -22049,7 +22053,7 @@ void test_iosurface_planes()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -22376,7 +22380,7 @@ void test_iosurface_texture_over_a_view_not_of_its_surface()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -22506,7 +22510,7 @@ void test_iosurface_texture_waits_for_a_view_being_made()
 	RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
 	ring.setConsumerIdle(1); // host idle, so each post rings the doorbell
 	int calls = 0;
-	ids.setResourceIdSource(&oneChunk, &calls);
+	ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -22571,7 +22575,7 @@ void test_iosurface_texture_made_during_another_view_s_ask()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	struct Source {
@@ -22684,7 +22688,7 @@ void test_iosurface_cpu_access_in_the_texture_s_format()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -22757,7 +22761,7 @@ void test_iosurface_block_compressed_textures_are_made()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -22881,7 +22885,7 @@ struct QueueRig {
 	{
 		control.setConsumerIdle(1);
 		submit.setConsumerIdle(1);
-		ids.setResourceIdSource(&oneChunk, &calls);
+		ids.setResourceIdSource(&fourChunks, &calls);
 	}
 	// A queue over the submit ring, its create taken off the control ring, whose completions the
 	// reader takes where `replies`.
@@ -24733,7 +24737,7 @@ void test_iosurface_in_place()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -25002,7 +25006,7 @@ void test_iosurface_keep()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -25290,7 +25294,7 @@ void test_iosurface_in_place_fallback()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -25440,7 +25444,7 @@ void test_iosurface_cache_every_alignment()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	// Room for a copy of the whole surface, at 8192 bytes a row.
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x2000000, 0);
 	RgfxRegion region(mem.data(), mem.size());
@@ -25623,7 +25627,7 @@ void test_video_encode_sources_ask_a_device_cache()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -25799,7 +25803,7 @@ void test_iosurface_in_place_core_image_set()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	struct Source {
@@ -26503,7 +26507,7 @@ void test_iosurface_nil_is_logged()
 {
 	Fixture fx;
 	int calls = 0;
-	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	struct Source {

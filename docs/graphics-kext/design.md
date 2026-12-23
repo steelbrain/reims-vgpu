@@ -2632,9 +2632,8 @@ messages change, and only for messages published before it
 - a `BLOCK_GRANT` in the scanout's span waits for the lane of each context
   granted what it takes: a grant takes the span from whoever held it, and
   WindowServer's contexts are granted it in turn;
-- a `RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK` of ids another context
-  held waits for that context's close, until which the host may hold textures
-  at those ids;
+- a `RESOURCE_ID_SMALL_CHUNK` of ids another context held waits for that
+  context's close, until which the host may hold textures at those ids;
 - a context's message waits for each block's lane through the context's last
   `SURFACE_PAGES` on it, and a command buffer for its context's messages on
   the blocks' lanes too, as when they shared the context's lane;
@@ -2948,17 +2947,13 @@ resets, still shows. Tested by
 device, whose texture ids end below 16381: Metal ends the process for a texture
 placed at 16381 or more (measured on an M4 and an M3 Max), and metal2vulkan
 imitates that. So ids are not split by slot. The kext keeps one pool for the
-guest, the ids 1 to 16320, in 1020 small chunks of 16 (small chunk `k` holds
-`1 + 16k` to `16 + 16k`), and hands a process a chunk when it asks (user-client
-selector 0x106), posting the grant on the control ring before it returns, so
-the host has it before any create naming its ids. Where the host offers
-`SMALL_ID_CHUNKS` the chunk is one small chunk (`RESOURCE_ID_SMALL_CHUNK`:
-context, small chunk); else it is an aligned run of four, chunk `k` of 64 ids,
-`1 + 64k` to `64 + 64k` (`RESOURCE_ID_CHUNK`: context, chunk), as a host from
-before the bit takes. A process that makes a texture holds a chunk until its
-close, so 64-id chunks let 255 texture-making processes run at once, fewer
-than the 1024 contexts the GPU addresses hold (a busy desktop held 74,
-"Contexts"), where small chunks let 1020; the pool's ids are as many either way.
+guest, the ids 1 to 16320, in 1020 chunks of 16 (chunk `k` holds `1 + 16k` to
+`16 + 16k`), and hands a process a chunk when it asks (user-client selector
+0x106), posting the grant (`RESOURCE_ID_SMALL_CHUNK`: context, chunk) on the
+control ring before it returns, so the host has it before any create naming its
+ids. A process that makes a texture holds a chunk until its close, so 1020 of
+them run at once, about as many as the 1024 contexts the GPU addresses hold (a
+busy desktop held 74, "Contexts").
 The host reserves the pool's ids on its device as it makes the graphics device,
 its first call on the device (`reserve_guest_texture_ids`,
 `crates/reims-vgpu/src/graphics.rs`). The Vulkan platform is told the ids before
@@ -2981,8 +2976,8 @@ the paravirt lane reserves its placed objects as each task starts, and Metal tak
 a type's first reservation. That would not make the two safe together: both lanes'
 guests place textures in the device's one table, at ids each picks alone. So a
 process runs one lane's device on a GPU, and today a VM has one lane or the other.
-The bundle keeps each small chunk's free ids in one 16-bit mask, takes the lowest
-free id of the first small chunk taken that has one, asks for a chunk only when all of its are
+The bundle keeps each chunk's free ids in one 16-bit mask, takes the lowest
+free id of the first chunk taken that has one, asks for a chunk only when all of its are
 in use, and gives an id back as its texture goes, after the texture's destroy
 (below), so a later create with the id follows the destroy on ring 0.
 The host names an IOSurface by every live texture over its plane 0, and shows
@@ -8403,7 +8398,7 @@ Map 1:
 | 0x103 | `QueueCreate` | 1 << 24 `QueueCount` (its eighth input) | a command queue; 6 inputs, 7 with the flags wanted, or 8 with the queue's `maxCommandBufferCount` after them ("Command buffers in flight") |
 | 0x104 | `QueueDestroy` | | closes a queue |
 | 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage") | one lifecycle message onto ring 0 |
-| 0x106 | `ResourceIds` | | a chunk of texture resource ids, and with a second output its size |
+| 0x106 | `ResourceIds` | | a chunk of texture resource ids |
 | 0x107 | `WaitCompletions` | | waits for the client's completions |
 | 0x109 | `SurfaceBlock` | | an IOSurface plane's shared block |
 | 0x10b | `DeviceInfo` | | the device info and video caps |

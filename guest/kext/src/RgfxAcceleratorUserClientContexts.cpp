@@ -199,20 +199,14 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodResourceIds: {
-		// The chunk's first id, and, where asked, how many ids it holds.
-		if (a->scalarOutputCount != 1 && a->scalarOutputCount != 2)
+		if (a->scalarOutputCount != 1)
 			return kIOReturnBadArgument;
 		// An ask, so a chunk is never taken for a context releaseContext has closed: no grant
 		// follows its CONTEXT_CLOSE, and no chunk outlives its freeIdChunks.
 		UInt32 ctx = 0;
 		Ask ask = {this, beginAsk(&ctx)};
-		UInt64 first = 0, ids = 0;
-		IOReturn r =
-		    ask.begun ? owner->takeIdChunk(this, ctx, &first, &ids) : kIOReturnBadArgument;
-		out[0] = first;
-		if (a->scalarOutputCount == 2)
-			out[1] = ids;
-		return r;
+		out[0] = 0;
+		return ask.begun ? owner->takeIdChunk(this, ctx, &out[0]) : kIOReturnBadArgument;
 	}
 	case kRgfxAccelMethodAlloc: {
 		// Two inputs, or a third of the block's write-combined part (kRgfxKextFeatureWriteCombined).

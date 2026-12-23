@@ -13,8 +13,7 @@
  *   - Chunks of the texture resource ids, on demand, from one pool for the guest: every
  *     process's textures share the host device's one space of ids, which ends below
  *     RGFX_RESOURCE_ID_LIMIT, so ids are not split by context. Each chunk is posted to the device
- *     (RESOURCE_ID_SMALL_CHUNK, or RESOURCE_ID_CHUNK where the guest did not take
- *     RGFX_FEATURE_SMALL_ID_CHUNKS: RgfxIdChunks.hpp) before the process learns of it, and the
+ *     (RESOURCE_ID_SMALL_CHUNK; RgfxIdChunks.hpp) before the process learns of it, and the
  *     client's are freed at its close, after its CONTEXT_CLOSE is answered.
  *   - Region blocks past RGFX_CONTEXT_ALLOCATIONS_OFFSET (rings, Shared buffers and heaps,
  *     surfaces), from a first-fit allocator over a table sorted by offset (RgfxBlockTable.hpp),
@@ -1590,7 +1589,7 @@ void RgfxAccelerator::parkClose(const void *client, int32_t late)
 	const uint32_t pending = rgfxCloseLateCount(closeTable);
 	IOLockUnlock(releaseLock);
 	IOLog("RgfxAccelerator: context %u's late close holds %u blocks, %u holds of shared blocks "
-	      "and %u units of resource ids for its answer (%u closes late)\n",
+	      "and %u chunks of resource ids for its answer (%u closes late)\n",
 	      closeTable.entries[late].context, held, holds, ids, pending);
 	if (answered)
 		thread_call_enter(releaseCall);
@@ -1598,39 +1597,34 @@ void RgfxAccelerator::parkClose(const void *client, int32_t late)
 
 // MARK: - Resource ids
 
-IOReturn RgfxAccelerator::takeIdChunk(const void *owner, UInt32 context, UInt64 *firstId,
-                                     UInt64 *ids)
+IOReturn RgfxAccelerator::takeIdChunk(const void *owner, UInt32 context, UInt64 *firstId)
 {
 	if (!contextLock)
 		return kIOReturnNotReady;
-	// A chunk of the size the guest took: RGFX_RESOURCE_ID_SMALL_CHUNK ids where the device and
-	// the kext carry RGFX_FEATURE_SMALL_ID_CHUNKS, else RGFX_RESOURCE_ID_CHUNK.
-	const uint64_t features = featureWord();
 	IOLockLock(contextLock);
-	const RgfxIdGrant g = rgfxIdChunkGrant(idChunkOwners, features, owner);
+	const int32_t chunk = rgfxIdChunkTake(idChunkOwners, RGFX_RESOURCE_ID_SMALL_CHUNKS, owner);
 	const UInt32 held = rgfxIdChunksHeld(idChunkOwners, RGFX_RESOURCE_ID_SMALL_CHUNKS);
 	IOLockUnlock(contextLock);
-	if (g.first < 0) {
+	if (chunk < 0) {
 		IOLog("RgfxAccelerator: context %u: every resource-id chunk is held\n", context);
 		return kIOReturnNoResources;
 	}
-	IOLog("RgfxAccelerator: context %u: resource-id chunk %u of %u ids (%u of %u units held)\n",
-	      context, g.chunk, g.units * RGFX_RESOURCE_ID_SMALL_CHUNK, held,
-	      RGFX_RESOURCE_ID_SMALL_CHUNKS);
+	IOLog("RgfxAccelerator: context %u: resource-id chunk %d (%u of %u held)\n", context, chunk,
+	      held, RGFX_RESOURCE_ID_SMALL_CHUNKS);
 	// The device learns of the chunk before the process does, so the grant is on the control
 	// ring before any create that names one of its ids.
 	RgfxResourceIdChunk grant = {};
 	grant.context = context;
-	grant.chunk = g.chunk;
-	IOReturn r = postLifecycle(g.type, &grant, sizeof(grant), 0, nullptr, 0, nullptr, nullptr, 0);
+	grant.chunk = static_cast<UInt32>(chunk);
+	IOReturn r = postLifecycle(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, &grant, sizeof(grant), 0, nullptr,
+	                           0, nullptr, nullptr, 0);
 	if (r != kIOReturnSuccess) {
 		IOLockLock(contextLock);
-		rgfxIdChunkGive(idChunkOwners, static_cast<uint32_t>(g.first), g.units);
+		idChunkOwners[chunk] = nullptr;
 		IOLockUnlock(contextLock);
 		return r;
 	}
-	*firstId = g.firstId;
-	*ids = static_cast<UInt64>(g.units) * RGFX_RESOURCE_ID_SMALL_CHUNK;
+	*firstId = 1 + static_cast<UInt64>(chunk) * RGFX_RESOURCE_ID_SMALL_CHUNK;
 	return kIOReturnSuccess;
 }
 
@@ -1643,7 +1637,7 @@ void RgfxAccelerator::freeIdChunks(const void *owner)
 	    rgfxIdChunksHand(idChunkOwners, RGFX_RESOURCE_ID_SMALL_CHUNKS, owner, nullptr);
 	IOLockUnlock(contextLock);
 	if (freed)
-		IOLog("RgfxAccelerator: %u units of resource ids freed\n", freed);
+		IOLog("RgfxAccelerator: %u chunks of resource ids freed\n", freed);
 }
 
 void RgfxAccelerator::keepIdChunks(const void *owner)
@@ -1655,7 +1649,7 @@ void RgfxAccelerator::keepIdChunks(const void *owner)
 	    rgfxIdChunksHand(idChunkOwners, RGFX_RESOURCE_ID_SMALL_CHUNKS, owner, rgfxBlockNoOwner());
 	IOLockUnlock(contextLock);
 	if (kept)
-		IOLog("RgfxAccelerator: %u units of resource ids kept from use: their context's close "
+		IOLog("RgfxAccelerator: %u chunks of resource ids kept from use: their context's close "
 		      "was refused\n",
 		      kept);
 }

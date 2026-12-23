@@ -92,10 +92,8 @@ RgfxObjId RgfxIdSpace::allocObjId()
 	return m_nextObjId.fetch_add(1, std::memory_order_relaxed);
 }
 
-// A small chunk's free ids fit its 16-bit mask.
-static_assert(RGFX_RESOURCE_ID_SMALL_CHUNK == 16, "a small chunk is 16 ids");
-static_assert(RGFX_RESOURCE_ID_CHUNK % RGFX_RESOURCE_ID_SMALL_CHUNK == 0,
-              "a chunk is whole small chunks");
+// A chunk's free ids fit its 16-bit mask.
+static_assert(RGFX_RESOURCE_ID_SMALL_CHUNK == 16, "a chunk is 16 ids");
 
 uint64_t RgfxIdSpace::allocResourceId()
 {
@@ -109,49 +107,26 @@ uint64_t RgfxIdSpace::allocResourceId()
 	}
 	// Every id the process holds is in use: one more chunk. The source is called
 	// with the lock held, so two threads that run out at once take one chunk.
-	const uint64_t pool = uint64_t{RGFX_RESOURCE_ID_SMALL_CHUNKS} * RGFX_RESOURCE_ID_SMALL_CHUNK;
-	uint64_t size = m_chunkIds;
-	uint64_t first = 0;
+	uint32_t k = m_nextLocalChunk;
 	if (m_chunkSource != nullptr) {
-		uint64_t granted = 0;
-		if (!m_chunkSource(m_chunkSourceContext, &first, &granted))
+		uint64_t first = 0;
+		if (!m_chunkSource(m_chunkSourceContext, &first) || first == 0 ||
+		    (first - 1) % RGFX_RESOURCE_ID_SMALL_CHUNK != 0 ||
+		    (first - 1) / RGFX_RESOURCE_ID_SMALL_CHUNK >= RGFX_RESOURCE_ID_SMALL_CHUNKS)
 			return 0;
-		// The chunk holds the ids its grant says, whatever size this process took the
-		// device's features to give: a process whose features query a sandbox refused took
-		// chunks of 64 where the kext granted 16, and named ids no chunk of its held
-		// (measured: Safari's WebContent on macOS 12.7.6, BadResourceId at the host).
-		if (granted != 0) {
-			if (granted % RGFX_RESOURCE_ID_SMALL_CHUNK != 0 || granted > RGFX_RESOURCE_ID_CHUNK) {
-				os_log_error(rgfxLog(),
-				             "RGFX: a resource-id chunk of %llu ids from the kext is no chunk; "
-				             "no texture",
-				             (unsigned long long)granted);
-				return 0;
-			}
-			size = granted;
-		}
+		k = static_cast<uint32_t>((first - 1) / RGFX_RESOURCE_ID_SMALL_CHUNK);
 	} else {
-		if ((uint64_t{m_nextLocalChunk} + 1) * size > pool)
+		if (k == RGFX_RESOURCE_ID_SMALL_CHUNKS)
 			return 0;
-		first = 1 + uint64_t{m_nextLocalChunk++} * size;
+		m_nextLocalChunk++;
 	}
-	// A chunk the pool does not hold, or one with an id held already, is no chunk.
-	if (first == 0 || (first - 1) % size != 0 || first - 1 > pool - size)
+	if (m_heldChunks[k])
 		return 0;
-	const uint32_t k0 = static_cast<uint32_t>((first - 1) / RGFX_RESOURCE_ID_SMALL_CHUNK);
-	const uint32_t n = static_cast<uint32_t>(size / RGFX_RESOURCE_ID_SMALL_CHUNK);
-	for (uint32_t i = 0; i < n; i++) {
-		if (m_heldChunks[k0 + i])
-			return 0;
-	}
-	for (uint32_t i = 0; i < n; i++) {
-		m_heldChunks[k0 + i] = true;
-		m_chunks.push_back(k0 + i);
-		m_freeIds[k0 + i] = 0xffff;
-	}
+	m_heldChunks[k] = true;
+	m_chunks.push_back(k);
 	// Every id but the first, which is the caller's.
-	m_freeIds[k0] = 0xfffe;
-	return first;
+	m_freeIds[k] = 0xfffe;
+	return 1 + uint64_t{k} * RGFX_RESOURCE_ID_SMALL_CHUNK;
 }
 
 void RgfxIdSpace::freeResourceId(uint64_t id)
@@ -165,15 +140,11 @@ void RgfxIdSpace::freeResourceId(uint64_t id)
 		    m_freeIds[k] | (1u << ((id - 1) % RGFX_RESOURCE_ID_SMALL_CHUNK)));
 }
 
-void RgfxIdSpace::setResourceIdSource(ResourceIdChunkFn source, void *context, uint64_t chunk_ids)
+void RgfxIdSpace::setResourceIdSource(ResourceIdChunkFn source, void *context)
 {
 	std::lock_guard<std::mutex> hold(m_idsLock);
 	m_chunkSource = source;
 	m_chunkSourceContext = context;
-	// A size that is not whole small chunks, or more than a chunk, is a chunk's.
-	const bool whole = chunk_ids != 0 && chunk_ids % RGFX_RESOURCE_ID_SMALL_CHUNK == 0 &&
-	                   chunk_ids <= RGFX_RESOURCE_ID_CHUNK;
-	m_chunkIds = whole ? chunk_ids : RGFX_RESOURCE_ID_CHUNK;
 }
 
 uint64_t RgfxIdSpace::addressSpan(uint64_t size)

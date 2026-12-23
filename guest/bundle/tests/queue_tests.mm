@@ -1738,13 +1738,14 @@ struct Blocks {
 	}
 };
 
-// The process's one chunk of resource ids, for the textures a test makes.
-bool oneIdChunk(void *context, uint64_t *first, uint64_t *ids)
+// The process's four chunks of resource ids, for the textures a test makes.
+bool fourIdChunks(void *context, uint64_t *first)
 {
 	int *calls = static_cast<int *>(context);
-	if ((*calls)++ != 0)
+	const int n = (*calls)++;
+	if (n >= 4)
 		return false;
-	*first = 1 + 4 * RGFX_RESOURCE_ID_CHUNK;
+	*first = 1 + (16 + static_cast<uint64_t>(n)) * RGFX_RESOURCE_ID_SMALL_CHUNK;
 	return true;
 }
 
@@ -1835,7 +1836,7 @@ void test_in_place_writes_retire_at_the_take()
 		// three buffers it holds, which it gives back at each take, after the retire's choice.
 		Queue q(true, 3);
 		int &calls = *new int(0);
-		q.ids.setResourceIdSource(&oneIdChunk, &calls);
+		q.ids.setResourceIdSource(&fourIdChunks, &calls);
 		// Never freed, as the rings: the textures may outlive the test.
 		std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
 		RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
@@ -2000,7 +2001,7 @@ void test_no_copy_write_backs_land_at_the_take()
 	@autoreleasepool {
 		Queue q(true, 3);
 		int &calls = *new int(0);
-		q.ids.setResourceIdSource(&oneIdChunk, &calls);
+		q.ids.setResourceIdSource(&fourIdChunks, &calls);
 		std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0);
 		RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 		RgfxRegionSlabSource &slabSource = *new RgfxRegionSlabSource(region, q.ser);
@@ -3027,7 +3028,7 @@ void keepsWhatItNamesUntilCompleted(KeepCase made)
 		Queue q(true);
 		control = &q.control;
 		int &calls = *new int(0);
-		q.ids.setResourceIdSource(&oneIdChunk, &calls);
+		q.ids.setResourceIdSource(&fourIdChunks, &calls);
 		MTLTextureDescriptor *desc =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
 		                                                       width:8

@@ -458,171 +458,33 @@ void test_private_heaps_align_from_their_block()
 	      ownHeap.gpu_address);
 }
 
-// A chunk source standing in for the kext: it hands each first id of `firsts` in turn, with
-// the grant's size from `sizes` where it holds one for it (else none, the space's own size),
-// then answers none left, and counts its calls (the user-client calls a create would make).
+// A chunk source standing in for the kext: it hands each first id of `firsts` in turn, then
+// answers none left, and counts its calls (the user-client calls a create would make).
 struct FakeChunks {
 	std::vector<uint64_t> firsts;
-	std::vector<uint64_t> sizes;
 	size_t next = 0;
 	int calls = 0;
 };
 
-bool fakeChunk(void *context, uint64_t *first_id, uint64_t *ids)
+bool fakeChunk(void *context, uint64_t *first_id)
 {
 	FakeChunks *f = static_cast<FakeChunks *>(context);
 	f->calls++;
 	if (f->next == f->firsts.size())
 		return false;
-	if (f->next < f->sizes.size())
-		*ids = f->sizes[f->next];
 	*first_id = f->firsts[f->next++];
 	return true;
 }
 
-// The kext's grant says how many ids its chunk holds, and the space takes that many, whatever
-// size it was set up for: a process whose features query a sandbox refused set chunks of 64
-// up, while the kext granted 16 (Safari's WebContent on macOS 12.7.6), and named ids past its
-// chunk that the device refused.
-void test_resource_id_chunk_size_is_the_grant_s()
-{
-	const uint64_t small = RGFX_RESOURCE_ID_SMALL_CHUNK;
-	const uint64_t chunk = RGFX_RESOURCE_ID_CHUNK;
-
-	// Set up for chunks of 64; the kext grants small chunk 29 (ids 465 to 480), then small
-	// chunk 3 (ids 49 to 64): 16 ids each, and the 17th id takes the next grant.
-	FakeChunks f;
-	f.firsts = {1 + 29 * small, 1 + 3 * small};
-	f.sizes = {small, small};
-	RgfxIdSpace ids;
-	ids.setResourceIdSource(&fakeChunk, &f, chunk);
-	for (uint64_t id = 465; id <= 480; id++)
-		CHECK(ids.allocResourceId() == id);
-	CHECK(f.calls == 1);
-	CHECK(ids.allocResourceId() == 49);
-	CHECK(f.calls == 2);
-	for (uint64_t id = 50; id <= 64; id++)
-		CHECK(ids.allocResourceId() == id);
-	CHECK(ids.allocResourceId() == 0);
-	CHECK(f.calls == 3);
-	// Ids next to the grants, which a chunk of 64 would have held, are no chunk's.
-	ids.freeResourceId(481);
-	ids.freeResourceId(65);
-	CHECK(ids.allocResourceId() == 0);
-
-	// Set up for small chunks; the kext grants a chunk of 64 (ids 129 to 192): all 64 are the
-	// process's.
-	FakeChunks big;
-	big.firsts = {1 + 2 * chunk};
-	big.sizes = {chunk};
-	RgfxIdSpace bigIds;
-	bigIds.setResourceIdSource(&fakeChunk, &big, small);
-	for (uint64_t id = 129; id <= 192; id++)
-		CHECK(bigIds.allocResourceId() == id);
-	CHECK(big.calls == 1);
-
-	// A grant of a size that is not whole small chunks, or more than a chunk, is no chunk; one
-	// whose first id is not a multiple of its own size past 1 is none either; one of 32 at a
-	// multiple of 32 is two small chunks.
-	FakeChunks bad;
-	bad.firsts = {1 + 2 * small, 1 + 2 * chunk, 1 + small, 1 + 2 * small};
-	bad.sizes = {small + 1, 2 * chunk, 2 * small, 2 * small};
-	RgfxIdSpace badIds;
-	badIds.setResourceIdSource(&fakeChunk, &bad, chunk);
-	CHECK(badIds.allocResourceId() == 0);
-	CHECK(badIds.allocResourceId() == 0);
-	CHECK(badIds.allocResourceId() == 0);
-	for (uint64_t id = 33; id <= 64; id++)
-		CHECK(badIds.allocResourceId() == id);
-	CHECK(badIds.allocResourceId() == 0);
-	CHECK(bad.calls == 5);
-}
-
-// The kext's small chunks (RGFX_FEATURE_SMALL_ID_CHUNKS): 16 ids each, from the same pool as
-// the chunks of 64, a chunk of 64 being four small ones, so a process takes no more ids than
-// its textures need, 16 at a time.
-void test_small_resource_id_chunks()
-{
-	const uint64_t small = RGFX_RESOURCE_ID_SMALL_CHUNK;
-	CHECK(small == 16 && RGFX_RESOURCE_ID_SMALL_CHUNKS * small ==
-	                         RGFX_RESOURCE_ID_CHUNKS * RGFX_RESOURCE_ID_CHUNK);
-
-	// Small chunks 29 (ids 465 to 480), then 3 (ids 49 to 64), then none.
-	FakeChunks f;
-	f.firsts = {1 + 29 * small, 1 + 3 * small};
-	RgfxIdSpace ids;
-	ids.setResourceIdSource(&fakeChunk, &f, small);
-	for (uint64_t id = 465; id <= 480; id++)
-		CHECK(ids.allocResourceId() == id);
-	CHECK(f.calls == 1);
-	ids.freeResourceId(470);
-	CHECK(ids.allocResourceId() == 470);
-	CHECK(f.calls == 1);
-	CHECK(ids.allocResourceId() == 49);
-	CHECK(f.calls == 2);
-	for (uint64_t id = 50; id <= 64; id++)
-		CHECK(ids.allocResourceId() == id);
-	CHECK(ids.allocResourceId() == 0);
-	CHECK(f.calls == 3);
-	// An id next to a held small chunk, in no chunk the process holds, is ignored.
-	ids.freeResourceId(481);
-	ids.freeResourceId(48);
-	CHECK(ids.allocResourceId() == 0);
-	ids.freeResourceId(64);
-	CHECK(ids.allocResourceId() == 64);
-
-	// A small chunk that is not one (not a small chunk's first id, past the pool), or one
-	// held already, gives no id; the pool's last is one.
-	FakeChunks bad;
-	const uint64_t last = 1 + (RGFX_RESOURCE_ID_SMALL_CHUNKS - 1) * small;
-	bad.firsts = {2 + 4 * small, last + small, last, last};
-	RgfxIdSpace badIds;
-	badIds.setResourceIdSource(&fakeChunk, &bad, small);
-	CHECK(badIds.allocResourceId() == 0);
-	CHECK(badIds.allocResourceId() == 0);
-	CHECK(badIds.allocResourceId() == last);
-	for (uint64_t i = 1; i < small; i++)
-		CHECK(badIds.allocResourceId() == last + i);
-	CHECK(badIds.allocResourceId() == 0);
-	CHECK(last + small - 1 == RGFX_RESOURCE_ID_CHUNKS * RGFX_RESOURCE_ID_CHUNK);
-
-	// Chunks of 64 are four small chunks each: a source of 64 whose first id is a small
-	// chunk's but not a chunk's is no chunk, and a chunk of 64 over a small chunk held
-	// already is none.
-	FakeChunks smallFirst;
-	smallFirst.firsts = {1 + 5 * small};
-	FakeChunks mixed;
-	mixed.firsts = {1 + 5 * small, 1 + 64, 1 + 2 * 64};
-	RgfxIdSpace mixedIds;
-	mixedIds.setResourceIdSource(&fakeChunk, &smallFirst, small);
-	for (uint64_t id = 81; id <= 96; id++)
-		CHECK(mixedIds.allocResourceId() == id);
-	mixedIds.setResourceIdSource(&fakeChunk, &mixed);
-	CHECK(mixedIds.allocResourceId() == 0);
-	CHECK(mixedIds.allocResourceId() == 0);
-	CHECK(mixedIds.allocResourceId() == 129);
-	for (uint64_t id = 130; id <= 192; id++)
-		CHECK(mixedIds.allocResourceId() == id);
-	CHECK(mixed.calls == 3);
-
-	// With no source, chunks of 16 hand out the whole pool in order, as chunks of 64 do.
-	RgfxIdSpace local;
-	local.setResourceIdSource(nullptr, nullptr, small);
-	const uint64_t poolIds = RGFX_RESOURCE_ID_SMALL_CHUNKS * small;
-	for (uint64_t id = 1; id <= poolIds; id++)
-		CHECK(local.allocResourceId() == id);
-	CHECK(local.allocResourceId() == 0);
-}
-
 void test_resource_id_chunks()
 {
-	const uint64_t chunk = RGFX_RESOURCE_ID_CHUNK;
+	const uint64_t chunk = RGFX_RESOURCE_ID_SMALL_CHUNK;
 
 	// With no source, the ids are the whole pool's, in order, to its last whole chunk below
 	// the limit; then none, until one is given back.
 	{
 		RgfxIdSpace ids;
-		const uint64_t last = RGFX_RESOURCE_ID_CHUNKS * chunk;
+		const uint64_t last = RGFX_RESOURCE_ID_SMALL_CHUNKS * chunk;
 		CHECK(last < RGFX_RESOURCE_ID_LIMIT);
 		for (uint64_t id = 1; id <= last; id++)
 			CHECK(ids.allocResourceId() == id);
@@ -632,24 +494,24 @@ void test_resource_id_chunks()
 		CHECK(ids.allocResourceId() == 0);
 	}
 
-	// From the kext's chunks: 7 (ids 449 to 512), then 3 (ids 193 to 256), then none.
+	// From the kext's chunks: 28 (ids 449 to 464), then 12 (ids 193 to 208), then none.
 	FakeChunks f;
-	f.firsts = {1 + 7 * chunk, 1 + 3 * chunk};
+	f.firsts = {1 + 28 * chunk, 1 + 12 * chunk};
 	RgfxIdSpace ids;
 	ids.setResourceIdSource(&fakeChunk, &f);
 
-	// Take: the first id takes a chunk; its other 63 take no other.
+	// Take: the first id takes a chunk; its other 15 take no other.
 	CHECK(ids.allocResourceId() == 449);
 	CHECK(f.calls == 1);
-	for (uint64_t id = 450; id <= 512; id++)
+	for (uint64_t id = 450; id <= 464; id++)
 		CHECK(ids.allocResourceId() == id);
 	CHECK(f.calls == 1);
 
 	// Free and reuse: the lowest id given back comes first, and no chunk is taken.
-	ids.freeResourceId(460);
+	ids.freeResourceId(462);
 	ids.freeResourceId(455);
 	CHECK(ids.allocResourceId() == 455);
-	CHECK(ids.allocResourceId() == 460);
+	CHECK(ids.allocResourceId() == 462);
 	CHECK(f.calls == 1);
 
 	// Refill: with the chunk full, the next id is a new chunk's first.
@@ -657,19 +519,21 @@ void test_resource_id_chunks()
 	CHECK(f.calls == 2);
 	// The chunks are tried in the order taken, so an id given back to the first comes before
 	// the second's next.
-	ids.freeResourceId(500);
-	CHECK(ids.allocResourceId() == 500);
+	ids.freeResourceId(463);
+	CHECK(ids.allocResourceId() == 463);
 	CHECK(ids.allocResourceId() == 194);
 
 	// 0, an id of a chunk the process does not hold, and ids past the pool are ignored.
 	ids.freeResourceId(0);
 	ids.freeResourceId(1);
+	ids.freeResourceId(465);
+	ids.freeResourceId(192);
 	ids.freeResourceId(RGFX_RESOURCE_ID_LIMIT - 1);
 	ids.freeResourceId(RGFX_RESOURCE_ID_LIMIT);
 	ids.freeResourceId(~0ull);
 
 	// Exhaustion: once both chunks are full and the source has none, no id, each time asked.
-	for (uint64_t id = 195; id <= 256; id++)
+	for (uint64_t id = 195; id <= 208; id++)
 		CHECK(ids.allocResourceId() == id);
 	CHECK(ids.allocResourceId() == 0);
 	CHECK(f.calls == 3);
@@ -683,7 +547,7 @@ void test_resource_id_chunks()
 	// A chunk that is not one of the pool's (not a chunk's first id, past the pool, 0), or
 	// one held already, gives no id.
 	FakeChunks bad;
-	bad.firsts = {2, 1 + RGFX_RESOURCE_ID_CHUNKS * chunk, 0, 1 + 5 * chunk, 1 + 5 * chunk};
+	bad.firsts = {2, 1 + RGFX_RESOURCE_ID_SMALL_CHUNKS * chunk, 0, 1 + 5 * chunk, 1 + 5 * chunk};
 	RgfxIdSpace badIds;
 	badIds.setResourceIdSource(&fakeChunk, &bad);
 	CHECK(badIds.allocResourceId() == 0);
@@ -6694,8 +6558,6 @@ int main(int argc, char **argv)
 	test_region_write_combined_parts();
 	test_address_picks();
 	test_resource_id_chunks();
-	test_small_resource_id_chunks();
-	test_resource_id_chunk_size_is_the_grant_s();
 	test_caps();
 	test_iosurface_alignments_divide_other_codes_surface_rows();
 	test_spi_features();
