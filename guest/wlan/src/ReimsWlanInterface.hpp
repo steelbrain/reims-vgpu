@@ -140,6 +140,7 @@ private:
 	void onLink(const RwlHeader &header, uint32_t length);
 	void onQuality(const RwlQuality &quality);
 	void lookAtConsole();
+	void happened(char what);
 	static uint64_t uptimeMs();
 	void onReady();
 	// Tells macOS of the link the host has, once the data path is up.
@@ -186,6 +187,13 @@ private:
 
 	// The host's link, and what macOS knows of it.
 	RwlnLink hostLink;
+	// The last changes of the console and leaves of macOS's, for the registry.
+	static constexpr uint32_t kTimes = 16;
+	struct {
+		char what;
+		uint64_t at;
+	} times[kTimes];
+	uint32_t timesCount;
 	// The join macOS is to ask for, for a link it does not know of: takeLink() is to run, the family
 	// has the request, and macOS asked.
 	thread_call_t takeCall;

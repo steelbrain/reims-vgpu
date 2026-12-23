@@ -119,50 +119,49 @@ void macos_leaves_by_itself_at_a_login()
 		d.comes(joined);
 		d.link.taken();
 	};
+	auto leaves = [&d](bool joining = false) {
+		d.leave(joining);
+		d.pass();
+		d.link.taken();
+	};
 	comes(false); // at the login window
-	d.link.consoleIs(0, d.now);
+	check(!d.link.consoleIs(0, d.now), "nobody at the console, as before");
 	d.now += 3600000;
-	d.link.consoleIs(257, d.now); // a user logs in
-	d.now += 4000;
-	d.link.consoleIs(257, d.now);
-	d.leave();
-	check(d.leaves == 0 && d.link.leaving, "a leave at a login ends in the driver");
-	d.pass();
-	check(d.downs == 1 && d.ups == 2 && d.link.told, "after its end the link is offered again");
-	d.link.taken();
-	d.leave();
-	d.pass();
-	check(d.leaves == 1 && d.ups == 2, "the next one is a person's, and the link stays away");
+	check(d.link.consoleIs(2 * 257, d.now), "a user's session has the console");
+	for (uint32_t i = 0; i < RwlnLink::kSpared; i++) {
+		d.now += 1000;
+		check(!d.link.consoleIs(2 * 257, d.now), "the same session");
+		leaves();
+		check(d.leaves == 0 && d.link.told, "a leave at a login ends in the driver, which offers the link again");
+	}
+	leaves();
+	check(d.leaves == 1 && !d.link.told, "the next one is a person's, and the link stays away");
 
 	comes(false);
-	d.link.consoleIs(257, d.now += 3600000);
-	d.leave();
-	d.pass();
-	check(d.leaves == 2 && !d.link.told, "one long after the login is a person's");
+	d.link.consoleIs(2 * 257 + 1, d.now); // the login is done
+	leaves();
+	check(d.leaves == 1 && d.link.told, "a further step of the login starts it afresh");
+	d.link.consoleIs(2 * 257 + 1, d.now += RwlnLink::kSettleMs - 1);
+	leaves();
+	check(d.leaves == 1 && d.link.told, "until its time is over");
+	d.now++;
+	leaves();
+	check(d.leaves == 2 && !d.link.told, "one after it is a person's");
 	comes(false);
-	d.link.consoleIs(258, d.now);
-	d.now += RwlnLink::kSettleMs;
-	d.leave();
-	d.pass();
-	check(d.leaves == 3, "so is one as the time after a switch of users is over");
-	comes(false);
+	d.link.consoleIs(2 * 258 + 1, d.now);
+	leaves();
+	check(d.leaves == 2 && d.link.told, "a switch of users is a login");
 	d.link.consoleIs(0, d.now);
-	d.leave();
-	d.pass();
-	check(d.leaves == 4, "and one after a user logs out");
+	leaves();
+	check(d.leaves == 3, "a leave after a user logs out is not one of a login");
 	comes(false);
-	d.link.cameOn(d.now);
-	d.leave(true);
-	d.pass();
-	check(d.leaves == 5, "a leave with a join under way is never macOS's own");
-	comes(false);
-	d.leave();
-	d.pass();
-	check(d.leaves == 5 && d.link.told && d.link.spared == 2, "one soon after Wi-Fi came on is");
+	d.link.consoleIs(2 * 257 + 1, d.now);
+	leaves(true);
+	check(d.leaves == 4, "nor is one with a join under way");
 	comes(true);
-	d.link.cameOn(d.now);
-	d.leave();
-	check(d.leaves == 6, "one of a link the guest joined never is");
+	leaves();
+	check(d.leaves == 5, "nor one of a link the guest joined");
+	check(d.link.spared == RwlnLink::kSpared + 3, "each one spared is counted");
 }
 
 } // namespace

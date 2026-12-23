@@ -37,8 +37,8 @@ template <typename T> void drop(T *&object)
 // The block the network stack takes an Ethernet interface by, whose layout no header gives.
 constexpr size_t kRegistrationSize = 0x130;
 
-// The login session that has the console, 0 where nobody is logged in there. IOKit keeps the
-// sessions at the registry's root; the ID is all that is read of one.
+// The session that has the console: twice its ID, and one more once its login is done; 0 where
+// there is none. IOKit keeps the sessions at the registry's root; no name is read of one.
 uint32_t consoleSession()
 {
 	OSObject *property = IORegistryEntry::getRegistryRoot()->copyProperty("IOConsoleUsers");
@@ -46,11 +46,11 @@ uint32_t consoleSession()
 	if (auto *const users = OSDynamicCast(OSArray, property)) {
 		for (unsigned int i = 0; i < users->getCount() && id == 0; i++) {
 			auto *const user = OSDynamicCast(OSDictionary, users->getObject(i));
-			if (!user || user->getObject("kCGSSessionOnConsoleKey") != kOSBooleanTrue ||
-			    user->getObject("kCGSessionLoginDoneKey") != kOSBooleanTrue)
+			if (!user || user->getObject("kCGSSessionOnConsoleKey") != kOSBooleanTrue)
 				continue;
 			if (auto *const number = OSDynamicCast(OSNumber, user->getObject("kCGSSessionIDKey")))
-				id = number->unsigned32BitValue();
+				id = number->unsigned32BitValue() * 2 +
+				     (user->getObject("kCGSessionLoginDoneKey") == kOSBooleanTrue);
 		}
 	}
 	OSSafeReleaseNULL(property);
@@ -890,7 +890,18 @@ void ReimsWlanInterface::withdraw()
 
 // Tells hostLink of the login session at the console. Looked at with each report and each word of
 // the link's quality, so within seconds of a login, and as macOS leaves.
-void ReimsWlanInterface::lookAtConsole() { hostLink.consoleIs(consoleSession(), uptimeMs()); }
+void ReimsWlanInterface::lookAtConsole()
+{
+	const uint32_t id = consoleSession();
+	if (hostLink.consoleIs(id, uptimeMs()))
+		happened(id == 0 ? 'n' : id & 1 ? 'd' : 'c');
+}
+
+void ReimsWlanInterface::happened(char what)
+{
+	times[timesCount % kTimes] = {what, uptimeMs()};
+	timesCount++;
+}
 
 void ReimsWlanInterface::onQuality(const RwlQuality &now)
 {
@@ -1021,7 +1032,6 @@ void ReimsWlanInterface::setPower(bool on)
 		else
 			postPower();
 		if (came) {
-			hostLink.cameOn(uptimeMs());
 			readyDue = true;
 			serviceSoon();
 		}
@@ -1117,6 +1127,14 @@ void ReimsWlanInterface::report()
 	         hasWayToFamily(), c.takes, c.takesRefused, c.takeResult,
 	         c.takeWaited, c.takesAsked, takeDue, taking, hostLink.spared);
 	setProperty("Host link", text);
+	// The last of them, oldest first, in ms since the start: the console without a session (n), with
+	// one (c), with its login done (d), and macOS's leaves, spared (s) or passed on (l).
+	size_t put = 0;
+	text[0] = 0;
+	for (uint32_t i = timesCount > kTimes ? timesCount - kTimes : 0; i < timesCount; i++)
+		put += static_cast<size_t>(snprintf(text + put, kSize - put, "%c %llu ", times[i % kTimes].what,
+		                                    times[i % kTimes].at));
+	setProperty("Times", text);
 	size_t at = 0;
 	text[0] = 0;
 	for (uint32_t i = 0; i < 0x100 && at + 24 < kSize; i++)
