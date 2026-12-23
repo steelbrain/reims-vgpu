@@ -847,8 +847,7 @@ impl App {
         items: Vec<(crate::snapshot::Snapshot, crate::snapshot::Held)>,
         choice: usize,
     ) {
-        let last = items.len().saturating_sub(1);
-        let mut choice = choice.min(last);
+        let choice = moved(k.code, choice, items.len());
         let selected = items.get(choice).map(|(s, _)| s.clone());
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
@@ -1647,9 +1646,7 @@ impl App {
                 });
             }
             Action::ForceStop(name) => {
-                let Some(vm) = self.vm_named(&name) else {
-                    return;
-                };
+                let Some(vm) = self.vm_named(&name) else { return };
                 self.activity.remove(&name);
                 self.spawn(&name, "powering off", move |p| {
                     runtime::stop(&vm, true, None, |s| p(s))?;
@@ -2008,9 +2005,8 @@ impl App {
     /// The rows of the USB devices' view of the VM named `vm`: the host's `devices`, each
     /// with what of the VM's settings, as the list last read them, gives it.
     fn usb_rows(&self, vm: &str, devices: &[usb::HostDevice]) -> Vec<usb::Row> {
-        let chosen = self
-            .vm_named(vm)
-            .map(|vm| vm.config.usb.clone())
+        let chosen = (self.vm_named(vm))
+            .map(|vm| vm.config.usb)
             .unwrap_or_default();
         usb::rows(&chosen, devices)
     }
@@ -2023,8 +2019,7 @@ impl App {
     }
 
     fn downloads_key(&mut self, k: KeyEvent, items: Vec<crate::downloads::Item>, choice: usize) {
-        let last = items.len().saturating_sub(1);
-        let mut choice = choice.min(last);
+        let choice = moved(k.code, choice, items.len());
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('r') => return self.open_downloads(),
@@ -2059,8 +2054,7 @@ impl App {
         choice: usize,
     ) {
         let rows = self.usb_rows(&vm, &devices);
-        let last = rows.len().saturating_sub(1);
-        let mut choice = choice.min(last);
+        let choice = moved(k.code, choice, rows.len());
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('r') => {
@@ -2090,9 +2084,7 @@ impl App {
     /// Gives the VM named `name` the device of `row`, or takes it back: at once while it runs
     /// (usb::apply).
     fn toggle_usb(&mut self, name: &str, devices: &[usb::HostDevice], row: &usb::Row) {
-        let Some(vm) = self.vm_named(name) else {
-            return;
-        };
+        let Some(vm) = self.vm_named(name) else { return };
         match usb::apply(&vm, |cur| usb::toggle(cur, devices, row)) {
             Ok((_, said)) => {
                 let failed = said
@@ -2126,9 +2118,8 @@ impl App {
     /// The rows of the disks' view of the VM named `vm`: the host's disks `found`, each with
     /// what of the VM's settings, as the list last read them, gives it.
     fn disks_rows(&self, vm: &str, found: &[disks::HostDisk]) -> Vec<disks::Row> {
-        let chosen = self
-            .vm_named(vm)
-            .map(|vm| vm.config.host_disks.clone())
+        let chosen = (self.vm_named(vm))
+            .map(|vm| vm.config.host_disks)
             .unwrap_or_default();
         disks::rows(&chosen, found)
     }
@@ -2142,8 +2133,7 @@ impl App {
         choice: usize,
     ) {
         let rows = self.disks_rows(&vm, &found);
-        let last = rows.len().saturating_sub(1);
-        let mut choice = choice.min(last);
+        let choice = moved(k.code, choice, rows.len());
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('r') => {
@@ -2169,9 +2159,7 @@ impl App {
     /// (disks::apply): a disk the host uses is refused, saying why. `own` are the devices that
     /// hold the VM's images.
     fn toggle_disk(&mut self, name: &str, row: &disks::Row, own: &[disks::Dev]) {
-        let Some(vm) = self.vm_named(name) else {
-            return;
-        };
+        let Some(vm) = self.vm_named(name) else { return };
         match disks::apply(&vm, |cur| disks::toggle(cur, row, own)) {
             Ok((_, said)) => self.say(&said.join("; "), Level::Ok),
             Err(e) => self.say(&format!("{e:#}"), Level::Error),
@@ -2290,9 +2278,7 @@ impl App {
     }
 
     fn open_log(&mut self, name: &str, serial: bool) {
-        let Some(vm) = self.vm_named(name) else {
-            return;
-        };
+        let Some(vm) = self.vm_named(name) else { return };
         let file = if serial {
             vm.serial_log()
         } else {
@@ -4053,6 +4039,73 @@ fn draw_confirm(
     f.render_widget(Paragraph::new(Line::from(spans)), o);
 }
 
+/// Where the key `k` takes the choice in a list of `len` rows: a row down or up, or to an end of it;
+/// any other key leaves it, within the list.
+fn moved(k: KeyCode, choice: usize, len: usize) -> usize {
+    let last = len.saturating_sub(1);
+    let choice = choice.min(last);
+    match k {
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => (choice + 1).min(last),
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => choice.saturating_sub(1),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => choice,
+    }
+}
+
+/// `text` in `width` characters: whole where it fits, else its start and a `…`.
+fn cut(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.into();
+    }
+    text.chars()
+        .take(width.saturating_sub(1))
+        .chain(['…'])
+        .collect()
+}
+
+/// A list's row: highlighted where it is the choice, else dim where it stands for something not
+/// here.
+fn row_line(text: String, chosen: bool, dim: bool) -> Line<'static> {
+    let line = Line::from(text);
+    match (chosen, dim) {
+        (true, _) => line.style(Style::new().fg(Color::Black).bg(Color::Cyan)),
+        (false, true) => line.dim(),
+        (false, false) => line,
+    }
+}
+
+/// Draws a list's popup titled `title`, `width` wide and as high as its `lines` need, counted as
+/// wrapped to `inner_w`, or as the screen has: scrolled so that line `chosen` stays in sight.
+fn list_popup(
+    f: &mut Frame,
+    area: Rect,
+    width: u16,
+    inner_w: usize,
+    title: &str,
+    lines: Vec<Line>,
+    chosen: usize,
+) {
+    let rows_of = |l: &Line| (l.width().max(1)).div_ceil(inner_w.max(1)) as u16;
+    let need: u16 = lines.iter().map(rows_of).sum::<u16>() + 2;
+    let height = need.min(area.height);
+    let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
+    f.render_widget(Clear, popup);
+    let block = Block::bordered()
+        .title(Line::from(format!(" {title} ")).bold())
+        .border_style(Style::new().fg(Color::Cyan));
+    let body = block.inner(popup);
+    let above: u16 = lines[..chosen].iter().map(rows_of).sum();
+    let scroll = (above + 1).saturating_sub(body.height);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
+        popup,
+    );
+}
+
 /// Draws the USB devices' view of the VM `vm`: each of `rows` with a box checked where the VM
 /// has the device, its name, IDs and notes, `choice` highlighted, what lets QEMU open the
 /// devices this user can't, and the most devices its machine takes, `max`.
@@ -4097,11 +4150,7 @@ fn draw_usb(
         .min(inner_w.saturating_sub(24).clamp(12, 44));
     let mut closed = false;
     for (i, r) in rows.iter().enumerate() {
-        let mut name: String = r.name().chars().take(name_w).collect();
-        if r.name().chars().count() > name_w {
-            name.pop();
-            name.push('…');
-        }
+        let name = cut(&r.name(), name_w);
         let notes = r.notes(devices);
         // The hint below is for devices QEMU can't open, not for one holding a disk the host uses,
         // which the guard refuses whatever its driver.
@@ -4117,13 +4166,7 @@ fn draw_usb(
                 format!("  {}", notes.join(", "))
             }
         );
-        lines.push(if i == choice {
-            Line::from(text).style(Style::new().fg(Color::Black).bg(Color::Cyan))
-        } else if r.device.is_none() {
-            Line::from(text).dim()
-        } else {
-            Line::from(text)
-        });
+        lines.push(row_line(text, i == choice, r.device.is_none()));
     }
     lines.push(Line::from(""));
     if closed {
@@ -4138,28 +4181,8 @@ fn draw_usb(
         ))
         .dim(),
     );
-    // Rows wrap to the popup's width; the highlighted one stays in sight.
-    let rows_of = |l: &Line| (l.width().max(1)).div_ceil(inner_w.max(1)) as u16;
-    let need: u16 = lines.iter().map(rows_of).sum::<u16>() + 2;
-    let height = need.min(area.height);
-    let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
-    f.render_widget(Clear, popup);
-    let block = Block::bordered()
-        .title(Line::from(format!(" {vm}: USB devices ")).bold())
-        .border_style(Style::new().fg(Color::Cyan));
-    let body = block.inner(popup);
-    let above: u16 = lines[..first_row + choice.min(rows.len().saturating_sub(1))]
-        .iter()
-        .map(rows_of)
-        .sum();
-    let scroll = (above + 1).saturating_sub(body.height);
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        popup,
-    );
+    let chosen = first_row + choice.min(rows.len().saturating_sub(1));
+    list_popup(f, area, width, inner_w, &format!("{vm}: USB devices"), lines, chosen);
 }
 
 /// Draws the disks' view of the VM `vm`: each of `rows` with a box checked where the VM has
@@ -4204,11 +4227,7 @@ fn draw_disks(
         .unwrap_or(0)
         .min(inner_w.saturating_sub(24).clamp(12, 44));
     for (i, r) in rows.iter().enumerate() {
-        let mut name: String = r.name().chars().take(name_w).collect();
-        if r.name().chars().count() > name_w {
-            name.pop();
-            name.push('…');
-        }
+        let name = cut(&r.name(), name_w);
         let notes = r.notes(own);
         let text = format!(
             "{} [{}] {name:<name_w$}  {}{}",
@@ -4221,13 +4240,7 @@ fn draw_disks(
                 format!("  {}", notes.join(", "))
             }
         );
-        lines.push(if i == choice {
-            Line::from(text).style(Style::new().fg(Color::Black).bg(Color::Cyan))
-        } else if r.disk.is_none() {
-            Line::from(text).dim()
-        } else {
-            Line::from(text)
-        });
+        lines.push(row_line(text, i == choice, r.disk.is_none()));
     }
     lines.push(Line::from(""));
     // What lets QEMU open the selected disk, where this user can't and the host leaves it be.
@@ -4247,28 +4260,8 @@ fn draw_disks(
         ))
         .dim(),
     );
-    // Rows wrap to the popup's width; the highlighted one stays in sight.
-    let rows_of = |l: &Line| (l.width().max(1)).div_ceil(inner_w.max(1)) as u16;
-    let need: u16 = lines.iter().map(rows_of).sum::<u16>() + 2;
-    let height = need.min(area.height);
-    let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
-    f.render_widget(Clear, popup);
-    let block = Block::bordered()
-        .title(Line::from(format!(" {vm}: host disks ")).bold())
-        .border_style(Style::new().fg(Color::Cyan));
-    let body = block.inner(popup);
-    let above: u16 = lines[..first_row + choice.min(rows.len().saturating_sub(1))]
-        .iter()
-        .map(rows_of)
-        .sum();
-    let scroll = (above + 1).saturating_sub(body.height);
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        popup,
-    );
+    let chosen = first_row + choice.min(rows.len().saturating_sub(1));
+    list_popup(f, area, width, inner_w, &format!("{vm}: host disks"), lines, chosen);
 }
 
 /// A profile's choice in the new VM's question (open_create).
@@ -4349,27 +4342,15 @@ fn draw_downloads(f: &mut Frame, area: Rect, items: &[crate::downloads::Item], c
         .unwrap_or(0)
         .min(inner_w.saturating_sub(14).max(12));
     for (n, i) in items.iter().enumerate() {
-        let mut name: String = i.name().chars().take(name_w).collect();
-        if i.name().chars().count() > name_w {
-            name.pop();
-            name.push('…');
-        }
-        let mut text = format!(
+        let name = cut(&i.name(), name_w);
+        let text = format!(
             "{} {name:<name_w$}  {:>8}  {}",
             if n == choice { "›" } else { " " },
             crate::downloads::size(i.bytes),
             i.what
         );
         // A row a line, cut where it is too long.
-        if text.chars().count() > inner_w {
-            text = text.chars().take(inner_w.saturating_sub(1)).collect();
-            text.push('…');
-        }
-        lines.push(if n == choice {
-            Line::from(text).style(Style::new().fg(Color::Black).bg(Color::Cyan))
-        } else {
-            Line::from(text)
-        });
+        lines.push(row_line(cut(&text, inner_w), n == choice, false));
     }
     lines.push(Line::from(""));
     let total: u64 = items.iter().map(|i| i.bytes).sum();
@@ -4380,27 +4361,8 @@ fn draw_downloads(f: &mut Frame, area: Rect, items: &[crate::downloads::Item], c
         ))
         .dim(),
     );
-    let rows_of = |l: &Line| (l.width().max(1)).div_ceil(inner_w.max(1)) as u16;
-    let need: u16 = lines.iter().map(rows_of).sum::<u16>() + 2;
-    let height = need.min(area.height);
-    let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
-    f.render_widget(Clear, popup);
-    let block = Block::bordered()
-        .title(Line::from(" Downloads ").bold())
-        .border_style(Style::new().fg(Color::Cyan));
-    let body = block.inner(popup);
-    let above: u16 = lines[..first_row + choice.min(items.len().saturating_sub(1))]
-        .iter()
-        .map(rows_of)
-        .sum();
-    let scroll = (above + 1).saturating_sub(body.height);
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        popup,
-    );
+    let chosen = first_row + choice.min(items.len().saturating_sub(1));
+    list_popup(f, area, width, inner_w, "Downloads", lines, chosen);
 }
 
 /// Draws the snapshots of the VM `vm`, `running` or not: each one's name, when it was taken and
@@ -4434,26 +4396,15 @@ fn draw_snapshots(
         .unwrap_or(0)
         .min(inner_w.saturating_sub(40).max(12));
     for (n, (s, held)) in items.iter().enumerate() {
-        let mut name: String = s.name.chars().take(name_w).collect();
-        if s.name.chars().count() > name_w {
-            name.pop();
-            name.push('…');
-        }
-        let mut text = format!(
+        let name = cut(&s.name, name_w);
+        let text = format!(
             "{} {name:<name_w$}  {}  {}",
             if n == choice { "›" } else { " " },
             s.taken,
             held.describe()
         );
-        if text.chars().count() > inner_w {
-            text = text.chars().take(inner_w.saturating_sub(1)).collect();
-            text.push('…');
-        }
-        lines.push(if n == choice {
-            Line::from(text).style(Style::new().fg(Color::Black).bg(Color::Cyan))
-        } else {
-            Line::from(text)
-        });
+        // A row a line, cut where it is too long.
+        lines.push(row_line(cut(&text, inner_w), n == choice, false));
     }
     lines.push(Line::from(""));
     for o in left_out {
@@ -4469,27 +4420,8 @@ fn draw_snapshots(
     lines.push(
         Line::from("t take · Enter restore · n rename · d delete · r reload · Esc close").dim(),
     );
-    let rows_of = |l: &Line| (l.width().max(1)).div_ceil(inner_w.max(1)) as u16;
-    let need: u16 = lines.iter().map(rows_of).sum::<u16>() + 2;
-    let height = need.min(area.height);
-    let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
-    f.render_widget(Clear, popup);
-    let block = Block::bordered()
-        .title(Line::from(format!(" {vm}'s snapshots ")).bold())
-        .border_style(Style::new().fg(Color::Cyan));
-    let body = block.inner(popup);
-    let above: u16 = lines[..first_row + choice.min(items.len().saturating_sub(1))]
-        .iter()
-        .map(rows_of)
-        .sum();
-    let scroll = (above + 1).saturating_sub(body.height);
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        popup,
-    );
+    let chosen = first_row + choice.min(items.len().saturating_sub(1));
+    list_popup(f, area, width, inner_w, &format!("{vm}'s snapshots"), lines, chosen);
 }
 
 /// Draws a VM's menu below the cell `at`, or above it where the screen has no room below,
