@@ -3,13 +3,13 @@
 # Mac, and make -C firmware prebuilt-check checks them against the tree. Built with:
 #   Apple clang version 21.0.0 (clang-2100.5.3.3)
 #   Homebrew LLD 23.1.5 (compatible with GNU linkers)
-rom = "ebf34561fbf4e687dd957a3f67817345373dfc41697cc07295812fe7b92b65ec"
+rom = "37b898ec97f3749d6f9f9051eed21e265e101501d175e9b04a38f455b54af40a"
 
 [sources]
-"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "3abc6c8b84e635c5f5d0285e692a7ef0669b8bef60628f5e7c02ef3533e450d7"
+"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "5db51d7d068854db7048e23380b756129584dfb15a5e8814b549394bc3c38366"
 "firmware/Makefile" = "d85b14a3b40cc59b7c07a9e3a3a273c257e81c5674963c70c3c45eb386e653d0"
 "firmware/src/OptionRom.S" = "b910fe61a880580996a81134fba75900d3a9f48ca266e76fe2d6b8eb5a011eb9"
-"firmware/src/ReimsGraphics.c" = "554751ff15edbdf69a038d5b2aefd8315b9c54610c090c0890d9c72b13dacdef"
+"firmware/src/ReimsGraphics.c" = "b4a5f4ae125d39f3def388213e5eab24087c1c48fa5eb263939d53e4339324ea"
 "firmware/src/ReimsGraphics.h" = "83e3439b9baf9c06ee75c57537792770efa7a5cb07e22bf1fb47f6ffef7af169"
 "firmware/src/ReimsGraphicsName.c" = "107e7e34240a3942dcd410b701768ab81013f42932783b7fa90fcefc3f815f19"
 "firmware/src/ReimsGraphicsOutput.c" = "c35ed747684d90c2b195d95613d79111a9f7c0777654f5f027ed9951bdd7a112"
