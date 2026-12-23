@@ -956,15 +956,31 @@ mod tests {
         let block = rt::Error::Unsupported(rt::Gap::ImageblockLength);
         let (gap, ours, metal) = (RtRefusal::Gap, RtRefusal::Ours, RtRefusal::Refused);
         let rows = [
-            (format(rt::PixelFormat::GBGR422), "rt-refused-texture-format-240", gap),
-            (format(rt::PixelFormat::BGRA8Unorm), "rt-refused-texture-format-80", gap),
+            (
+                format(rt::PixelFormat::GBGR422),
+                "rt-refused-texture-format-240",
+                gap,
+            ),
+            (
+                format(rt::PixelFormat::BGRA8Unorm),
+                "rt-refused-texture-format-80",
+                gap,
+            ),
             (block, "rt-refused-imageblock-length", gap),
             (place(0, 0xc_0000), "rt-refused-heap-texture-place", ours),
-            (place(0x10000, 0x1000), "rt-refused-heap-texture-place", ours),
+            (
+                place(0x10000, 0x1000),
+                "rt-refused-heap-texture-place",
+                ours,
+            ),
             (place(0x8000, 0x1000), "rt-refused-metal", metal),
             (place(0x18_0000, 0xc_0000), "rt-refused-metal", metal),
             (sizes, "rt-refused-copy-level-sizes", metal),
-            (rt::Error::Quiesced, "rt-refused-quiesced", RtRefusal::Quiesced),
+            (
+                rt::Error::Quiesced,
+                "rt-refused-quiesced",
+                RtRefusal::Quiesced,
+            ),
         ];
         assert_eq!(place(0, 0x1000).basis(), Some(rt::RefusalBasis::Ours));
         let making = "test-refused-by-code";

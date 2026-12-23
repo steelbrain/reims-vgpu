@@ -168,7 +168,10 @@ fn an_await_counts_its_wait_and_the_scanout_owner_s_apart() {
             device.control.pool.favour(CONTEXT);
         }
         let held = HeldCall::new();
-        platform.world().script.push(FINISH, Step::Hold(held.clone()));
+        platform
+            .world()
+            .script
+            .push(FINISH, Step::Hold(held.clone()));
         guest.send(&device, compute_pipeline_create(id, obj(CONTEXT, 10)));
         guest.event_unstored().expect("a reflection");
         guest.send(&device, ask.as_bytes().to_vec());

@@ -712,16 +712,21 @@ fn an_await_is_answered_for_a_create_that_made_no_pipeline() {
     };
     let (device, platform, mut guest, _ring) = with_states(&[]);
     let world = platform.world();
-    let (unprepared, unmade, unfinished) =
-        (obj(CONTEXT, 11), obj(CONTEXT, 12), obj(CONTEXT, 13));
-    guest.send(&device, compute_pipeline_create(unprepared, obj(CONTEXT, 99)));
+    let (unprepared, unmade, unfinished) = (obj(CONTEXT, 11), obj(CONTEXT, 12), obj(CONTEXT, 13));
+    guest.send(
+        &device,
+        compute_pipeline_create(unprepared, obj(CONTEXT, 99)),
+    );
     expect_reflection(&mut guest, unprepared, RGFX_PIPELINE_REFUSED);
     world.script.push(MAKE, Step::Error(failure(-3)));
     guest.send(&device, compute_pipeline_create(unmade, obj(CONTEXT, 10)));
     expect_reflection(&mut guest, unmade, RGFX_PIPELINE_REFUSED);
     // VK_ERROR_DEVICE_LOST.
     world.script.push(FINISH, Step::Error(failure(-4)));
-    guest.send(&device, compute_pipeline_create(unfinished, obj(CONTEXT, 10)));
+    guest.send(
+        &device,
+        compute_pipeline_create(unfinished, obj(CONTEXT, 10)),
+    );
     reply_unstored(&mut guest, unfinished, RGFX_PIPELINE_OK);
     for id in [unprepared, unmade, unfinished, obj(CONTEXT, 14)] {
         let status = answered(&device, &mut guest, pipeline_await(id));
@@ -775,7 +780,10 @@ fn a_reset_drops_an_await_unanswered() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     held.open();
-    assert!(guest.quiet_for(50), "an await of before the reset was answered");
+    assert!(
+        guest.quiet_for(50),
+        "an await of before the reset was answered"
+    );
 }
 
 /// Hundreds of awaits at once take no thread of the host's and hold up nothing, the pipelines of

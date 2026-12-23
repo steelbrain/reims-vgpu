@@ -2136,14 +2136,16 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             indirect_buffer_offset: offset(rng, 16),
         }),
         // `MTLDrawIndexedPrimitivesIndirectArguments`: five 32-bit words.
-        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT => body_of(&RgfxOpDrawIndexedPrimitivesIndirect {
-            primitive_type: primitive(rng),
-            index_type: index_type(rng),
-            index_buffer_obj_id: buffer(rng),
-            index_buffer_offset: offset(rng, 4 * 64),
-            indirect_buffer_obj_id: buffer(rng),
-            indirect_buffer_offset: offset(rng, 20),
-        }),
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT => {
+            body_of(&RgfxOpDrawIndexedPrimitivesIndirect {
+                primitive_type: primitive(rng),
+                index_type: index_type(rng),
+                index_buffer_obj_id: buffer(rng),
+                index_buffer_offset: offset(rng, 4 * 64),
+                indirect_buffer_obj_id: buffer(rng),
+                indirect_buffer_offset: offset(rng, 20),
+            })
+        }
         RGFX_OP_RENDER_DRAW_PATCHES => body_of(&RgfxOpDrawPatches {
             number_of_patch_control_points: 1 + rng.below(32),
             patch_start: rng.below(16),
@@ -2172,15 +2174,17 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             instance_count: 1 + rng.below(4),
             base_instance: rng.below(4),
         }),
-        RGFX_OP_RENDER_DRAW_INDEXED_PATCHES_INDIRECT => body_of(&RgfxOpDrawIndexedPatchesIndirect {
-            number_of_patch_control_points: 1 + rng.below(32),
-            patch_index_buffer_obj_id: bound(rng),
-            patch_index_buffer_offset: offset(rng, 4 * 32),
-            control_point_index_buffer_obj_id: buffer(rng),
-            control_point_index_buffer_offset: offset(rng, 4 * 32 * 32),
-            indirect_buffer_obj_id: buffer(rng),
-            indirect_buffer_offset: offset(rng, 16),
-        }),
+        RGFX_OP_RENDER_DRAW_INDEXED_PATCHES_INDIRECT => {
+            body_of(&RgfxOpDrawIndexedPatchesIndirect {
+                number_of_patch_control_points: 1 + rng.below(32),
+                patch_index_buffer_obj_id: bound(rng),
+                patch_index_buffer_offset: offset(rng, 4 * 32),
+                control_point_index_buffer_obj_id: buffer(rng),
+                control_point_index_buffer_offset: offset(rng, 4 * 32 * 32),
+                indirect_buffer_obj_id: buffer(rng),
+                indirect_buffer_offset: offset(rng, 16),
+            })
+        }
         RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE => body_of(&RgfxOpDispatchThreadsPerTile {
             width: 1 + rng.below(16),
             height: 1 + rng.below(16),
@@ -2207,10 +2211,12 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             before: stages(rng),
         }),
         // The two ops' bodies are alike.
-        RGFX_OP_RENDER_UPDATE_FENCE | RGFX_OP_RENDER_WAIT_FOR_FENCE => body_of(&RgfxOpUpdateFence {
-            fence_obj_id: FENCE,
-            stages: stages(rng),
-        }),
+        RGFX_OP_RENDER_UPDATE_FENCE | RGFX_OP_RENDER_WAIT_FOR_FENCE => {
+            body_of(&RgfxOpUpdateFence {
+                fence_obj_id: FENCE,
+                stages: stages(rng),
+            })
+        }
         // `MTLCullMode`: none, front or back.
         RGFX_OP_RENDER_SET_CULL_MODE => rng.below(3).to_le_bytes().to_vec(),
         // A choice of two: a winding, a fill mode, a depth clip mode, a provoking vertex, a store
@@ -2251,11 +2257,13 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
                 index: index(rng),
             })
         }
-        RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH => body_of(&RgfxOpSetThreadgroupMemoryLength {
-            length: 16 * (1 + rng.below(64)),
-            offset: 16 * rng.below(4),
-            index: rng.below(4),
-        }),
+        RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH => {
+            body_of(&RgfxOpSetThreadgroupMemoryLength {
+                length: 16 * (1 + rng.below(64)),
+                offset: 16 * rng.below(4),
+                index: rng.below(4),
+            })
+        }
         RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH => {
             body_of(&RgfxOpSetObjectThreadgroupMemoryLength {
                 length: 16 * (1 + rng.below(64)),
@@ -2281,20 +2289,26 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             clamp_bits: float(rng, 1),
             reserved_0c: 0,
         }),
-        RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED => body_of(&RgfxOpSetPrimitiveRestartEnabled {
-            index: if rng.one_in(2) { 0xffff } else { 0xffff_ffff },
-            enabled: rng.below(2) as u32,
-            reserved_0c: 0,
-        }),
-        RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE => body_of(&RgfxOpSetStencilFrontReferenceValue {
-            front_reference_value: rng.below(256) as u32,
-            back_reference_value: rng.below(256) as u32,
-        }),
-        RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER => body_of(&RgfxOpSetTessellationFactorBuffer {
-            buffer_obj_id: bound(rng),
-            offset: offset(rng, 4 * 32),
-            instance_stride: 4 * 32 * rng.below(2),
-        }),
+        RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED => {
+            body_of(&RgfxOpSetPrimitiveRestartEnabled {
+                index: if rng.one_in(2) { 0xffff } else { 0xffff_ffff },
+                enabled: rng.below(2) as u32,
+                reserved_0c: 0,
+            })
+        }
+        RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE => {
+            body_of(&RgfxOpSetStencilFrontReferenceValue {
+                front_reference_value: rng.below(256) as u32,
+                back_reference_value: rng.below(256) as u32,
+            })
+        }
+        RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER => {
+            body_of(&RgfxOpSetTessellationFactorBuffer {
+                buffer_obj_id: bound(rng),
+                offset: offset(rng, 4 * 32),
+                instance_stride: 4 * 32 * rng.below(2),
+            })
+        }
         // The stages' bodies are alike.
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS
         | RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS
@@ -2435,12 +2449,14 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             })
         }
         // `MTLDispatchThreadgroupsIndirectArguments`: three 32-bit words.
-        RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT => body_of(&RgfxOpDrawMeshThreadgroupsIndirect {
-            indirect_buffer_obj_id: buffer(rng),
-            indirect_buffer_offset: offset(rng, 12),
-            threads_per_object_threadgroup: threads(rng),
-            threads_per_mesh_threadgroup: threads(rng),
-        }),
+        RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT => {
+            body_of(&RgfxOpDrawMeshThreadgroupsIndirect {
+                indirect_buffer_obj_id: buffer(rng),
+                indirect_buffer_offset: offset(rng, 12),
+                threads_per_object_threadgroup: threads(rng),
+                threads_per_mesh_threadgroup: threads(rng),
+            })
+        }
         _ => unreachable!("{tag:#06x} is no render op seeded"),
     }
 }
@@ -2559,9 +2575,11 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
         body
     }
     match tag {
-        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => body_of(&RgfxComputeOpSetComputePipelineState {
-            pipeline_obj_id: PIPELINE,
-        }),
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
+            body_of(&RgfxComputeOpSetComputePipelineState {
+                pipeline_obj_id: PIPELINE,
+            })
+        }
         RGFX_OP_COMPUTE_SET_BUFFER_OFFSET => body_of(&RgfxComputeOpSetBufferOffset {
             offset: offset(rng, 4),
             index: index(rng),
@@ -2622,10 +2640,12 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
                 })
             })
         }
-        RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => body_of(&RgfxComputeOpSetThreadgroupMemoryLength {
-            length: 16 * (1 + rng.below(64)),
-            index: rng.below(4),
-        }),
+        RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => {
+            body_of(&RgfxComputeOpSetThreadgroupMemoryLength {
+                length: 16 * (1 + rng.below(64)),
+                index: rng.below(4),
+            })
+        }
         RGFX_OP_COMPUTE_SET_STAGE_IN_REGION => body_of(&RgfxComputeOpSetStageInRegion {
             origin_x: rng.below(64),
             origin_y: rng.below(64),
@@ -2635,10 +2655,12 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             depth: 1,
         }),
         // `MTLStageInRegionIndirectArguments`: six words.
-        RGFX_OP_COMPUTE_SET_STAGE_IN_REGION_INDIRECT => body_of(&RgfxComputeOpSetStageInRegionIndirect {
-            indirect_buffer_obj_id: buffer(rng),
-            indirect_buffer_offset: offset(rng, 24),
-        }),
+        RGFX_OP_COMPUTE_SET_STAGE_IN_REGION_INDIRECT => {
+            body_of(&RgfxComputeOpSetStageInRegionIndirect {
+                indirect_buffer_obj_id: buffer(rng),
+                indirect_buffer_offset: offset(rng, 24),
+            })
+        }
         RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH => {
             let side = [1, 8, 16, 32][rng.below(4) as usize];
             body_of(&RgfxComputeOpSetImageblockWidth {
@@ -2707,11 +2729,13 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             FENCE.to_le_bytes().to_vec()
         }
         // `MTLIndirectCommandBufferExecutionRange`: two 32-bit words.
-        RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT => body_of(&RgfxComputeOpExecuteCommandsIndirect {
-            indirect_commandbuffer_obj_id: COMPUTE_ICB,
-            indirect_range_buffer_obj_id: buffer(rng),
-            indirect_buffer_offset: offset(rng, 8),
-        }),
+        RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT => {
+            body_of(&RgfxComputeOpExecuteCommandsIndirect {
+                indirect_commandbuffer_obj_id: COMPUTE_ICB,
+                indirect_range_buffer_obj_id: buffer(rng),
+                indirect_buffer_offset: offset(rng, 8),
+            })
+        }
         RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER => {
             let location = rng.below(ICB_COMMANDS);
             body_of(&RgfxComputeOpExecuteCommandsInBuffer {
@@ -2720,10 +2744,12 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
                 length: 1 + rng.below(ICB_COMMANDS - location),
             })
         }
-        RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => body_of(&RgfxComputeOpSetVisibleFunctionTable {
-            table_obj_id: TABLE,
-            index: index(rng),
-        }),
+        RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => {
+            body_of(&RgfxComputeOpSetVisibleFunctionTable {
+                table_obj_id: TABLE,
+                index: index(rng),
+            })
+        }
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES => {
             let (location, length) = slots(rng);
             let head = RgfxOpBindRange { location, length };

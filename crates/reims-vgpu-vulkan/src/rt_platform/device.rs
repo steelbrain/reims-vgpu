@@ -86,9 +86,7 @@ use super::queue::RtQueue;
 use super::render_pipeline;
 use super::stage::StageKey;
 use super::texture::OwnIndices;
-use super::unbuilt::{
-    RtRefusal, Unbuilt, refuse, refused_as, refused_error, rt_refused,
-};
+use super::unbuilt::{RtRefusal, Unbuilt, refuse, refused_as, refused_error, rt_refused};
 use super::{RtObj, RtPlatform};
 
 /// The log target of the device's lines.
@@ -815,7 +813,10 @@ fn folded_counts(m: &rt::Metrics) -> Vec<Figure> {
     let mut all: Vec<Figure> = over.collect();
     all.extend(unkept_kind_counts(m).map(measure));
     all.extend(one_field_counts(m));
-    let (scheduled, held) = (long_waits(&m.commit_to_scheduled), long_waits(&m.event_holds));
+    let (scheduled, held) = (
+        long_waits(&m.commit_to_scheduled),
+        long_waits(&m.event_holds),
+    );
     let rows = (COMMIT_TO_SCHEDULED_CODES.into_iter().zip(scheduled))
         .chain(EVENT_HOLDS_CODES.into_iter().zip(held))
         .chain(IDLE_FREES_BY_AGE_CODES.into_iter().zip(m.idle_frees_by_age))
