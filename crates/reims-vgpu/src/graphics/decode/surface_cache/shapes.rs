@@ -297,10 +297,12 @@
 //!   and the word raised is another surface's ([`HOLD_BUSY`]).
 //!   Else the block is marked made until the span ends, and a begin that uses it (a use it
 //!   names, a block its work reaches, a present's fill) waits for that before it counts the use
-//!   or fills the cache, as do the block's `BLOCK_RELEASE` and a `SURFACE_PAGES` naming it again
-//!   before they are answered, at whose answer the guest takes the pages back: at most
-//!   `HOLD_BEGIN_BOUND`, counted ([`HOLD_BEGIN_WAITS`], [`HOLD_BEGIN_WAIT_NS`], past the bound
-//!   [`HOLD_BEGIN_WAITS_GAVE_UP`]).
+//!   or fills the cache, at most `HOLD_BEGIN_BOUND`, and a `SURFACE_PAGES` naming the block again
+//!   before it is carried out, 10 s at most, counted ([`HOLD_BEGIN_WAITS`],
+//!   [`HOLD_BEGIN_WAIT_NS`], past the bound [`HOLD_BEGIN_WAITS_GAVE_UP`]). The answer of the
+//!   block's `BLOCK_RELEASE`, at which the guest takes the pages back, waits for the span's end
+//!   however long that takes, given then by the make's thread, no thread waiting for it (counted
+//!   among [`HOLD_BEGIN_WAITS`], with no time).
 //!   A video landing runs in a command buffer, which the wait holds back; a download finds
 //!   nothing to copy, as a block free of all of those holds no write the pages lack.
 //!

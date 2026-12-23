@@ -80,9 +80,9 @@
 //! `SURFACE_PAGES` ([`Unsettled::wait`]), and a `SURFACE_PAGES` waits for no job
 //! ([`Worker::submit_waitless`]); a debug build checks it where a wait would block. Before it is
 //! carried out, a `SURFACE_PAGES` waits only for the copies into its pages
-//! (`GraphicsDecoder::wait_copies_into`), each wait bounded: a make in place's copy of its block's
-//! pages out and back, 100 ms at most, and each copy of a released block's device cache into them
-//! still in flight, 10 s at most, logged where it is still in flight after. So jobs waiting for a
+//! (`GraphicsDecoder::wait_copies_into`), each wait 10 s at most, logged where the copy is still
+//! in flight after: a make in place's copy of its block's pages out and back, and each copy of a
+//! released block's device cache into them. So jobs waiting for a
 //! thread never wait for each other, and the cap cannot deadlock: a thread those copy waits hold
 //! goes on within their bounds. A surface worker's job that hands a job to the views worker may
 //! wait there for room; the views worker's jobs wait for no job of the surface worker's and hand

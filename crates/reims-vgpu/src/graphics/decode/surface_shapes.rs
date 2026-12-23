@@ -7190,9 +7190,10 @@ mod tests {
     }
 
     /// A `BLOCK_RELEASE` of the block, taken while a make in place copies its pages out and back,
-    /// is answered only once the bytes are back: the guest takes the pages back at the answer,
-    /// and the make's copy back would write the bytes it saved over what the guest then writes
-    /// there. Counted as a begin's wait (`shapes`, "The hold")
+    /// is answered only once the bytes are back, however long the make takes (here 5 s on the
+    /// platform's clock): the guest takes the pages back at the answer, and the make's copy back
+    /// would write the bytes it saved over what the guest then writes there. The thread that
+    /// carries the release out goes on meanwhile. Counted as a begin's wait (`shapes`, "The hold")
     #[test]
     #[allow(clippy::disallowed_methods)] // test scaffolding: the release on a thread of its own
     fn a_release_inside_a_make_in_place_is_answered_after_its_span() {
@@ -7206,6 +7207,7 @@ mod tests {
             Arc::clone(&answered),
             Arc::clone(&thread),
         );
+        let world = Arc::clone(r.p.world());
         let made = in_place_restoring(&r, move || {
             let Some((dec, device)) = sibling.lock().take() else {
                 return;
@@ -7222,16 +7224,18 @@ mod tests {
                     no_raise(),
                 );
             }));
-            seen.store(done_or_waits(&caches, &done), Ordering::SeqCst);
+            done_or_waits(&caches, &done);
+            world.clock.advance(std::time::Duration::from_secs(5));
+            join_lock(&started);
+            seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
         });
-        // `writable_at`'s create, whose texture a release answered inside the span leaves with
-        // no cache to lie in.
+        // `writable_at`'s create, whose texture the release, carried out inside the span, leaves
+        // with no cache to lie in.
         let message = surface_texture_as(25, 10, 80, (32, 8), (0x2, 0));
         assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
-        join_lock(&thread);
         assert!(
             !inside.load(Ordering::SeqCst),
-            "the release waited for the span"
+            "the release's answer waited for the span"
         );
         assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
         assert!(answered.load(Ordering::SeqCst), "answered after it");

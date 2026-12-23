@@ -708,7 +708,7 @@ static PROMOTION_REFUSED_LOGGED: AtomicBool = AtomicBool::new(false);
 /// its line is logged the first time alone, the rest counted (docs/conventions.md).
 static LACKING_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a begin, a release or a naming of pages went on past [`HOLD_BEGIN_BOUND`] while a
+/// Whether a begin or a naming of pages went on past its bound ([`Caches::wait_unmade`]) while a
 /// make in place over the pages of a block it names went on
 /// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]): its line is logged the first time alone, the rest
 /// counted (docs/conventions.md).
@@ -2004,8 +2004,9 @@ fn after_landings(mut landings: Vec<Arc<Landing>>, answers: CopyAnswers) {
     }
 }
 
-/// `answers`, done once every read of `reads` is made too ([`OwedRead`]), on the thread that makes
-/// the last: a release's, whose pages the guest takes back at its answer.
+/// `answers`, done once every read of `reads` is made too ([`OwedRead`], or a make in place's copy
+/// of the pages out and back, [`SurfaceCaches::making`]), on the thread that makes the last: a
+/// release's, whose pages the guest takes back at its answer.
 fn after_reads(reads: Vec<Arc<Landing>>, answers: CopyAnswers) -> CopyAnswers {
     if reads.is_empty() {
         return answers;
@@ -3863,8 +3864,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     answering: HashSet<u64>,
     /// The blocks whose pages a make in place copies out and back now, from its fence's `before`
     /// to its `after` ([`HoldFence`]): no begin counts a use of one meanwhile, and no copy into or
-    /// out of its pages starts ([`shapes`]' "The hold").
-    making: HashSet<u64>,
+    /// out of its pages starts ([`shapes`]' "The hold"). Each with what lands at that `after`,
+    /// which the answer of its release waits for ([`Self::released`]).
+    making: HashMap<u64, Arc<Landing>>,
     /// The guest's driver took `SURFACE_HOLD` ([`Caches::set_hold`]): a CPU lock of a cached
     /// surface waits while its block's hold word is raised.
     hold: bool,
@@ -4344,7 +4346,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 unlocked: Arc::clone(&unlocked),
             },
             answering: HashSet::default(),
-            making: HashSet::default(),
+            making: HashMap::default(),
             hold: false,
             copy_gpu: Arc::default(),
             dma_buf: false,
@@ -8628,8 +8630,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// pages, where `clients`, the count of the surface's clients in the block's header as the
     /// copy is made, is still 0; past 0, a process took the surface again before the answer
     /// (the kext marks it so), and the cache is copied. Either way `answers` wait for the staged
-    /// copies' reads of the pages owed and not made yet ([`OwedRead`]), as the kext gives the
-    /// pages back at the answer. The cache is returned, for the caller to let go of.
+    /// copies' reads of the pages owed and not made yet ([`OwedRead`]), and for a make in place
+    /// that copies them out and back now ([`Self::making`]), as the kext gives the pages back at
+    /// the answer, and that copy back would land over what the guest then writes there. No thread
+    /// waits for either: the last to end gives the answer. The cache is returned, for the caller
+    /// to let go of.
     #[allow(clippy::too_many_arguments)] // the release's, and its trace
     pub(crate) fn released(
         &mut self,
@@ -8645,7 +8650,13 @@ impl<P: Platform> SurfaceCaches<P> {
         if let Some(trace) = trace {
             trace.cache(&self.by_block, block);
         }
-        let answers = after_reads(self.owed_reads.of(block), answers);
+        let mut reads = self.owed_reads.of(block);
+        if let Some(made) = self.making.get(&block) {
+            reads.push(Arc::clone(made));
+            self.counts.shapes.hold_begin_waits += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS);
+        }
+        let answers = after_reads(reads, answers);
         let written = self.written_since_host(block);
         let flagged = flags & RGFX_BLOCK_RELEASE_UNHELD != 0;
         let unheld = written && flagged && clients == Some(0);
@@ -10302,15 +10313,19 @@ const NO_LOCK_HOLD: &str = "no-lock-hold";
 /// tried again at a later begin, as one whose cache changed meanwhile.
 const HOLD_PASSING: [&str; 2] = ["busy", "unsettled"];
 
-/// The longest a begin, a release or a naming of pages waits for a make in place over the pages of
-/// a block it names to end ([`Caches::wait_unmade`]), after which it goes on, counted
+/// The longest a begin waits for a make in place over the pages of a block it names to end
+/// ([`Caches::wait_unmade`]), after which it goes on, counted
 /// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]). The runtime's restoring make waits for its restore's
 /// batch, which goes ahead of the command buffers of a group that goes in it, and for those only
 /// where an upload in that batch uses memory another API shares (the runtime's `Surface` docs). A
 /// make's span took 57.9 ms at most over a guest's walk on a Linux host's Iris Xe, its cause not
 /// yet split (**measured**), against 3.5 ms for a 1080p BGRA8 image alone in metal2vulkan-runtime's
-/// seam tests. A wait outlives a span where that batch, or work the waiting thread would commit,
-/// runs past the bound.
+/// seam tests. A span lasts past the bound where that batch waits long for the GPU, or for work
+/// the waiting thread would commit. The commands of a begin that went on run after the copy back
+/// (read from the runtime's code): it records the copy as the span opens, and submits it ahead of
+/// every command buffer committed after. Its staged fill's read of the pages, on the host's CPU, may meet the span. A
+/// release waits for no bound, and holds no thread: its answer waits
+/// ([`SurfaceCaches::released`]).
 const HOLD_BEGIN_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The fence a make in place over the pages of the block at `block` runs around the span in
@@ -10353,10 +10368,14 @@ impl<P: Platform> HoldFence<'_, P> {
         waited
     }
 
-    /// The block's make is over: no longer marked, and the begins waiting for it woken.
+    /// The block's make is over: no longer marked, the begins waiting for it woken, and the
+    /// answer of its release that waited for it given, on this thread, the caches' lock not held.
     fn unmark(&self) {
-        self.caches.lock().making.remove(&self.block);
+        let made = self.caches.lock().making.remove(&self.block);
         self.caches.moved.notify_all();
+        if let Some(made) = made {
+            made.land();
+        }
     }
 }
 
@@ -10384,12 +10403,12 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
         };
         self.word = Some(word);
         let named_again = !st.same_pages(self.block, self.pages);
-        if named_again || st.making.contains(&self.block) || st.hold_busy(self.block) {
+        if named_again || st.making.contains_key(&self.block) || st.hold_busy(self.block) {
             st.counts.shapes.hold_busy += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BUSY);
             return Err("busy");
         }
-        st.making.insert(self.block);
+        st.making.insert(self.block, Landing::new());
         drop(st);
         // Raised, then the generation read after a full fence; the lock writes the generation,
         // then reads the word after one: one of the two sees the other's write.
@@ -12129,11 +12148,21 @@ impl<P: Platform> Caches<P> {
     /// Waits, with the caches' lock `state` let go of, while a make in place copies the pages of
     /// a block of `blocks` out and back ([`HoldFence`]; [`shapes`]' "The hold"), so a begin counts
     /// its uses of them, and makes their fills, outside the make's span, whose bytes would be
-    /// copied back over what its work writes, and a release or a naming of the pages again is
-    /// answered after it: [`HOLD_BEGIN_BOUND`] at most on the platform's clock, past which it
-    /// goes on, the first such logged. Counted, with the time waited.
+    /// copied back over what its work writes: [`HOLD_BEGIN_BOUND`] at most
+    /// ([`Self::wait_unmade_within`]).
     fn wait_unmade(&self, state: &mut Locked<'_, P>, blocks: &[u64]) {
-        let made = |st: &SurfaceCaches<P>| !blocks.iter().any(|b| st.making.contains(b));
+        self.wait_unmade_within(state, blocks, HOLD_BEGIN_BOUND);
+    }
+
+    /// [`Self::wait_unmade`], `bound` at most on the platform's clock, past which it goes on, the
+    /// first such logged. Counted, with the time waited.
+    fn wait_unmade_within(
+        &self,
+        state: &mut Locked<'_, P>,
+        blocks: &[u64],
+        bound: std::time::Duration,
+    ) {
+        let made = |st: &SurfaceCaches<P>| !blocks.iter().any(|b| st.making.contains_key(b));
         if made(state) {
             return;
         }
@@ -12148,7 +12177,7 @@ impl<P: Platform> Caches<P> {
         // Counted as the wait begins, for the tests to see it wait.
         state.counts.shapes.hold_begin_waits += 1;
         reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS);
-        let mut left = HOLD_BEGIN_BOUND;
+        let mut left = bound;
         let gave_up = loop {
             if made(state) {
                 break false;
@@ -12158,7 +12187,7 @@ impl<P: Platform> Caches<P> {
             }
             state.wait_for(&self.moved, left);
             left = since(start).map_or(std::time::Duration::ZERO, |waited| {
-                HOLD_BEGIN_BOUND.saturating_sub(waited)
+                bound.saturating_sub(waited)
             });
         };
         let ns = since(start).map_or(0, |waited| {
@@ -12173,9 +12202,9 @@ impl<P: Platform> Caches<P> {
             if !HOLD_GAVE_UP_LOGGED.swap(true, Ordering::Relaxed) {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = shapes::HOLD_BEGIN_WAITS_GAVE_UP;
-                    "a begin, release or naming of pages waited {HOLD_BEGIN_BOUND:?} for a make \
-                     in place over a surface's pages, and went on; it may meet the make's copy of \
-                     the pages ({}; the rest are counted)",
+                    "a begin or naming of pages waited {bound:?} for a make in place over a \
+                     surface's pages, and went on; it may meet the make's copy of the pages ({}; \
+                     the rest are counted)",
                     shapes::HOLD_BEGIN_WAITS_GAVE_UP
                 );
             }
@@ -13135,9 +13164,6 @@ impl<P: Platform> Caches<P> {
         // and for its turn.
         let (done, failed, may_copy, reserve, buffer) = {
             let mut state = self.lock();
-            // Its answer lets the guest take the pages back: none inside a make's span over them,
-            // whose copy of the bytes back would write the bytes it saved into them.
-            self.wait_unmade(&mut state, &[block]);
             let may_copy = state.release_may_copy(block, unheld);
             let (piece, on) = (state.spares.piece, state.straight);
             let buffer = state.deferred_buffer(block, MemoryFor::Release, |c| {
@@ -13723,12 +13749,12 @@ impl<P: Platform> Caches<P> {
     }
 
     /// Waits while a make in place copies the pages of the block at `block` out and back
-    /// ([`HoldFence`]; [`Self::wait_unmade`]): a `SURFACE_PAGES` that names the block's pages
-    /// again lets the guest take the old ones back once answered, and the make's copy of the
-    /// bytes back would write the bytes it saved into them.
-    pub(crate) fn wait_unmade_block(&self, block: u64) {
+    /// ([`HoldFence`]; [`Self::wait_unmade_within`]), `bound` at most: a `SURFACE_PAGES` that
+    /// names the block's pages again lets the guest take the old ones back once answered, and the
+    /// make's copy of the bytes back would write the bytes it saved into them.
+    pub(crate) fn wait_unmade_block(&self, block: u64, bound: std::time::Duration) {
         let mut state = self.lock();
-        self.wait_unmade(&mut state, &[block]);
+        self.wait_unmade_within(&mut state, &[block], bound);
     }
 
     /// Waits, on the calling thread, with no lock held, for the staged copies' reads of the block

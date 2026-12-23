@@ -2658,9 +2658,11 @@ only where no negotiation can carry it.
     pages lack a write the cache holds (one that ended since the make was
     decided, which a download inside the span would copy into them), or the
     block was named again over other pages since the make was decided. A begin
-    that uses the block, the block's `BLOCK_RELEASE` and a `SURFACE_PAGES` that
-    names its pages again wait for the span's end: at the answer of either of
-    the last two the guest takes the pages back.
+    that uses the block and a `SURFACE_PAGES` that names its pages again wait
+    for the span's end (100 ms and 10 s at most), and the answer of the block's
+    `BLOCK_RELEASE` comes only after it, however long it takes, with no thread
+    waiting: at the answer of either of the last two the guest takes the pages
+    back.
   - A `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
     `BUFFER_OVER_PAGES` made (the host's refusal of it among them) is answered
     by a `COMPLETE` once carried out: `OK` where the texture was made, and
