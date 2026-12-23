@@ -89,6 +89,15 @@ impl Arbiter {
         }
     }
 
+    /// Whether no link waits to be taken.
+    fn idle(&self) -> bool {
+        let listener = self.listener.as_ref().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let none = matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock);
+        listener.set_nonblocking(false).unwrap();
+        none
+    }
+
     /// The model's next link.
     fn take(&self) -> Link {
         let (stream, _) = self.listener.as_ref().unwrap().accept().unwrap();
@@ -102,8 +111,17 @@ impl Arbiter {
         }
     }
 
-    /// A device of the guest's sharing the host's adapter through this arbiter, telling `told`.
+    /// A device of the guest's sharing the host's adapter through this arbiter, telling `told`,
+    /// whose guest has sent its first packet, which links: an event, which no host sends and the
+    /// model drops, so every packet on the link after the hello is the test's own.
     fn device(&self, told: &Arc<Told>) -> Device {
+        let d = self.silent_device(told);
+        d.write(&h4::event(0, &[]));
+        d
+    }
+
+    /// The device before its guest has sent anything.
+    fn silent_device(&self, told: &Arc<Told>) -> Device {
         let host: Arc<dyn Host> = told.clone();
         let sharing = Sharing {
             identity: IDENTITY,
@@ -510,17 +528,33 @@ fn a_link_the_arbiter_takes_nothing_on_is_let_go() {
     assert_eq!(returns(&take(&d, 6 + 4), 0x2002)[0], 0);
 }
 
-/// A power-on (the adapter's reset) lets the link go and links again, naming the identity again;
-/// the device's release waits for its links' threads, which let the host go with them.
+/// The guest's first packet after a power-on (the device's creation, or the adapter's reset)
+/// links, and goes to the arbiter after the hello; the power-ons themselves, hundreds in a row
+/// as macOS's boot makes them, link nothing, and half a packet does not either. A power-on lets
+/// the link go, and the next first packet names the identity again; the device's release waits
+/// for its links' threads, which let the host go with them.
 #[test]
-fn a_power_on_links_again_and_the_release_ends_the_links() {
+fn the_first_packet_after_a_power_on_links_and_the_release_ends_the_links() {
     let a = Arbiter::new();
     let told = Arc::new(Told::default());
-    let d = a.device(&told);
+    let d = a.silent_device(&told);
+    for _ in 0..600 {
+        d.reset();
+    }
+    let reset = command(0x0c03, &[]);
+    d.write(&reset[..2]);
+    assert!(a.idle(), "no link before the guest's first packet");
+    d.write(&reset[2..]);
     let mut first = a.take();
     assert_eq!(first.command().0, HELLO);
+    assert_eq!(first.command().0, 0x0c03);
+    d.write(&reset);
+    assert_eq!(first.command().0, 0x0c03);
+    assert!(a.idle(), "one link for one power-on");
     d.reset();
     first.closes();
+    assert!(a.idle(), "no link at the power-on");
+    d.write(&reset);
     let mut second = a.take();
     let (opcode, params) = second.command();
     assert_eq!((opcode, named(&params)), (HELLO, Some(IDENTITY)));

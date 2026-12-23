@@ -4,11 +4,13 @@
 //! through it, while the host keeps every link it has.
 //!
 //! The model links where its host can be told of bytes that come on their own ([`Host`]): at the
-//! device's creation and at each power-on (the adapter's reset, its USB port's), it connects to
-//! the arbiter's socket for guests ([`SOCKET`]) and names its guest's LE identity first
-//! ([`HELLO`]). Where nothing listens there, where the arbiter takes another guest and closes
-//! the link, or where the link fails later, the model answers alone, as with no arbiter; a
-//! power-on links again.
+//! guest's first packet after a power-on (the device's creation, or the adapter's reset, its USB
+//! port's), it connects to the arbiter's socket for guests ([`SOCKET`]) and names its guest's LE
+//! identity first ([`HELLO`]). A power-on itself only lets the link go: macOS resets the
+//! adapter's port hundreds of times within a second of its boot, before it sends a packet.
+//! Where nothing listens there, where the arbiter takes another guest and closes the link, or
+//! where the link fails later, the model answers alone, as with no arbiter, until the first
+//! packet after the next power-on.
 //!
 //! While linked, the guest's commands that [`forwards`] names go to the arbiter, as do its ACL
 //! and SCO data, and the arbiter's answers, events and data come back to the guest as they
@@ -49,8 +51,8 @@ pub const WRITE_WAIT_MS: u64 = 1000;
 pub trait Host: Send + Sync {
     /// Bytes for the guest came from the arbiter on their own: the host reads them
     /// ([`super::Device::read`]) when it can. Called on the link's thread, with no lock of the
-    /// device's held. It calls none of the device's functions: a power-on and the device's
-    /// release wait for the link's thread.
+    /// device's held. It calls none of the device's functions: the write that links again and the
+    /// device's release wait for the link's thread.
     fn bytes_waiting(&self);
 }
 

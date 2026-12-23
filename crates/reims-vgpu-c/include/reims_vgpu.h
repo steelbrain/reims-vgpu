@@ -255,9 +255,10 @@ typedef uint32_t RvgStatus;
 // arbiter, and wait for rvg_bluetooth_device_read. Thread: the device's link thread,
 // `reims-vgpu.bluetooth-arbiter`, never inside a call of the host's, and with no lock of the
 // library's held that a function of the device takes. It calls none of the device's
-// functions, and waits for no lock the host holds while it calls them: the device's power-on
-// (rvg_bluetooth_device_reset) and its release wait for the link's thread. QEMU's schedules a
-// bottom half, which reads the bytes on QEMU's main loop, and calls nothing else.
+// functions, and waits for no lock the host holds while it calls them: the write that links
+// again (rvg_bluetooth_device_write) and the device's release wait for the link's thread.
+// QEMU's schedules a bottom half, which reads the bytes on QEMU's main loop, and calls nothing
+// else.
 typedef void (*RvgBluetoothBytesWaitingFn)(void *ctx);
 
 // The Bluetooth device's callbacks.
@@ -279,10 +280,10 @@ typedef struct {
   // The controller's address; not all zero.
   uint8_t address[6];
   // The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
-  // where the Bluetooth sharing arbiter runs: at its create and at each power-on
-  // (rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
-  // guest's Bluetooth goes to the host's adapter through it; where none runs, or it takes
-  // another guest, the device answers alone, as without bytes_waiting.
+  // where the Bluetooth sharing arbiter runs: at the guest's first packet after its create
+  // or a power-on (rvg_bluetooth_device_reset) it links to the arbiter's socket for guests,
+  // and the guest's Bluetooth goes to the host's adapter through it; where none runs, or it
+  // takes another guest, the device answers alone, as without bytes_waiting.
   const RvgBluetoothCallbacks *callbacks;
   // The guest's LE identity, which the device names to the arbiter at each link: a static
   // random address (the top two bits of its last byte set, and its other 46 bits neither all
@@ -931,11 +932,9 @@ extern "C" {
 // library does not define. Any thread, inside any callback.
 const char *rvg_status_message(RvgStatus status);
 
-// A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
-// sharing arbiter where the host gives bytes_waiting and the arbiter runs. Refusals:
+// A new Bluetooth device, as the controller comes out of power-on. Refusals:
 // RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros, an identity that
-// is neither all zeros nor a static random address). Waits for the connect to the arbiter's
-// socket: at once, or as long as the arbiter's listen queue is full. Calls back: never.
+// is neither all zeros nor a static random address). Calls back: never.
 //
 // # Safety
 // `config` is NULL or a live config; `device` is NULL or writable.
@@ -951,9 +950,11 @@ void rvg_bluetooth_device_release(RvgBluetoothDevice *device);
 
 // The `len` bytes at `data`, of the H4 packets the guest's stack sent, in order. The controller's
 // answers to the packets they end wait for rvg_bluetooth_device_read. On any thread; the calls on
-// one device take its lock in turn, and while it is linked this one waits, 1 s at most, for the
-// arbiter to take the guest's packets, past which the link is let go and the device answers alone.
-// Calls back: never.
+// one device take its lock in turn. Where the host gives bytes_waiting, the guest's first packet
+// after a power-on links the device to the arbiter: it waits for the last link's thread, and for
+// the connect to the arbiter's socket, at once, or as long as the arbiter's listen queue is full.
+// While linked, this waits, 1 s at most, for the arbiter to take the guest's packets, past which
+// the link is let go and the device answers alone. Calls back: never.
 //
 // # Safety
 // `device` is a live Bluetooth device handle; `data` is readable for `len` bytes, or `len` is 0.
@@ -973,8 +974,8 @@ size_t rvg_bluetooth_device_read(RvgBluetoothDevice *device, uint8_t *buf, size_
 size_t rvg_bluetooth_device_pending(RvgBluetoothDevice *device);
 
 // The adapter's reset: the controller back to its state at power-on, the bytes waiting for the
-// guest dropped, its counts kept. It lets the link to the arbiter go, waits for its thread, and
-// links again, as the create does. Calls back: never.
+// guest dropped, its link to the arbiter let go until the guest's next packet, its counts kept.
+// Calls back: never.
 //
 // # Safety
 // `device` is a live Bluetooth device handle.
