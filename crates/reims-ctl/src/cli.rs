@@ -1711,11 +1711,10 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         .map(|f| vm::Forward::parse(f))
         .collect::<Result<Vec<_>>>()?;
     let stops = (host.default_profile()).is_some_and(|p| create::stops(&s, p));
-    if arm64 || stops {
-        // Ctrl-C stops the restore, or the disk's copy or conversion, which removes what it made.
-        crate::restore::stop_at_interrupt();
-    }
-    let vm = create::create(s, host, &mut |p| println!("{name}: {p}")).map_err(|e| {
+    let created = stopping_at_interrupt(arm64 || stops, || {
+        create::create(s, host, &mut |p| println!("{name}: {p}"))
+    });
+    let vm = created.map_err(|e| {
         if source {
             e
         } else {
@@ -1738,6 +1737,14 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         start_and_wait(&vm, host, a.headless, &runtime::StartExtras::default())?;
     }
     Ok(())
+}
+
+/// What `create` returns, during which Ctrl-C stops the restore, or the disk's copy or conversion,
+/// which removes what it made, where the create has one, `stops`. After it Ctrl-C ends the
+/// command, as before.
+fn stopping_at_interrupt<T>(stops: bool, create: impl FnOnce() -> T) -> T {
+    let _until_made = stops.then(crate::restore::stop_at_interrupt);
+    create()
 }
 
 /// Starts `vm` from the command line, saying its pid and its window; where QEMU runs an arm64
@@ -4500,6 +4507,30 @@ mod tests {
             ["ok   vulkan: Apple M1 (integrated, asahi_icd.aarch64.json)"]
         );
         assert_eq!(vulkan(&Vec::new), ["FAIL vulkan: no GPU found"]);
+    }
+
+    /// Ctrl-C is a create's to take only while it makes the VM: the start after it, which can wait
+    /// long for an arm64 VM's first boot, ends at Ctrl-C and SIGTERM, as a start by itself does.
+    #[cfg(unix)]
+    #[test]
+    fn a_create_gives_ctrl_c_back_before_its_start() {
+        // Held against the tests whose starts take the signals too.
+        let _env = crate::testenv::Env::new("create-interrupt");
+        let handled = || {
+            [libc::SIGINT, libc::SIGTERM].map(|signal| {
+                // SAFETY: a null action only reads the signal's, into a structure of its own.
+                unsafe {
+                    let mut now: libc::sigaction = std::mem::zeroed();
+                    assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut now), 0);
+                    // A shell can start its background jobs with the signals ignored.
+                    ![libc::SIG_DFL, libc::SIG_IGN].contains(&now.sa_sigaction)
+                }
+            })
+        };
+        assert_eq!(handled(), [false; 2]);
+        assert_eq!(stopping_at_interrupt(true, handled), [true; 2]);
+        assert_eq!(handled(), [false; 2]);
+        assert_eq!(stopping_at_interrupt(false, handled), [false; 2]);
     }
 
     /// doctor fails on /dev/kvm only where a VM this host runs needs KVM: on x86-64 Linux an

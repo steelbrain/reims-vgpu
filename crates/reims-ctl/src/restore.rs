@@ -296,9 +296,11 @@ impl Drop for Busy {
 /// Ctrl-C (SIGINT) and SIGTERM, and Ctrl+Break on Windows, stop the restores of this process,
 /// the downloads of their IPSWs and the copies and conversions of x86-64 VMs' disks: a restore's,
 /// a copy's or a conversion's VM directory is removed, a download keeps its part, and the create says the VM
-/// was not made.
-pub fn stop_at_interrupt() {
-    crate::os::set_at_interrupt(&CANCEL);
+/// was not made. Until what it returns drops: then Ctrl-C ends the process again, as it ends the
+/// start that can follow a create and wait long for the VM's first boot.
+#[must_use]
+pub fn stop_at_interrupt() -> crate::os::AtInterrupt {
+    crate::os::at_interrupt_while(&CANCEL)
 }
 
 #[cfg(test)]
