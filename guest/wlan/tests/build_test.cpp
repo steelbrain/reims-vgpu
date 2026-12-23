@@ -12,6 +12,7 @@ int main()
 	      "macOS 26.7.2");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.700.19~2/RELEASE_X86_64"), "macOS 26.7.1");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.702.13~1/RELEASE_X86_64"), "macOS 26.7.3");
+	check(rwlnKernelKnown("root:xnu-12377.161.15.702.20~3/RELEASE_X86_64"), "macOS 26.7.5");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.701.48~21/RELEASE_X86_64"), "a longer build number");
 	check(rwlnKernelKnown("root:xnu-12377.161.13~4/RELEASE_X86_64"), "macOS 26.6.1");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15~1/RELEASE_X86_64"), "another 26");

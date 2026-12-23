@@ -17,6 +17,7 @@
 static constexpr const char *kRwlnKernels[] = {
     "xnu-12377.161.13~4",        // macOS 26.6.1 (25G76)
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)
+    "xnu-12377.161.15.702.20~3", // macOS 26.7.5 (25G450)
 };
 
 // Whether `version`, the kernel's own version text, names one of them.
