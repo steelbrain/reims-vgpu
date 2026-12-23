@@ -712,7 +712,7 @@ fn finish<P: Platform>(
 }
 
 /// The bytes a source plane takes staged out of its device cache: its rows at its pitch.
-fn staged_len<P: Platform>(p: &OutputPlane<P>) -> u64 {
+fn staged_source_len<P: Platform>(p: &OutputPlane<P>) -> u64 {
     plane_end(0, p.bytes_per_row, p.height, p.row_bytes).unwrap_or(0)
 }
 
@@ -728,8 +728,8 @@ impl<P: Platform> Stage<P> {
         if !luma.cached && !chroma.cached {
             return Ok(Staged::default());
         }
-        let luma_len = luma.cached.then(|| staged_len(luma));
-        let chroma_len = chroma.cached.then(|| staged_len(chroma));
+        let luma_len = luma.cached.then(|| staged_source_len(luma));
+        let chroma_len = chroma.cached.then(|| staged_source_len(chroma));
         let chroma_at = (luma_len.unwrap_or(0))
             .checked_next_multiple_of(super::STAGING_ALIGNMENT)
             .ok_or("a staged plane past 2^64 bytes")?;
