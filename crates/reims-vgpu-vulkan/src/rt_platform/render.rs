@@ -2851,10 +2851,7 @@ mod tests {
                 true => Encoded::RECORDED,
                 false => Encoded::REFUSED,
             };
-            assert_eq!(
-                (together.0, together.1),
-                (Ok(answer), stopped.len() as u64)
-            );
+            assert_eq!((together.0, together.1), (Ok(answer), stopped.len() as u64));
             let expected = std::array::from_fn(|i| match i / 4 % 4 {
                 0 | 1 => green[i % 4],
                 _ => cyan[i % 4],
