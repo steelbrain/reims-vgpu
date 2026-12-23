@@ -69,6 +69,11 @@ static NSString *const kSource =
     @"  if (t == 0) s[0] = c[ot];\n"
     @"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     @"  if (t == 0) { p.c = s[0]; p.n = n; g.set_threadgroups_per_grid(uint3(2, 1, 1)); } }\n"
+    // The same from its buffer alone, with no threadgroup memory.
+    @"[[object]] void o_buffer(object_data Payload &p [[payload]], mesh_grid_properties g,\n"
+    @"    uint t [[thread_index_in_threadgroup]], uint n [[threads_per_threadgroup]],\n"
+    @"    uint ot [[threadgroup_position_in_grid]], constant float4 *c [[buffer(0)]]) {\n"
+    @"  if (t == 0) { p.c = c[ot]; p.n = n; g.set_threadgroups_per_grid(uint3(2, 1, 1)); } }\n"
     @"fragment float4 f_col(V in [[stage_in]]) { return in.c; }\n"
     @"vertex V v_plain(uint vid [[vertex_id]]) { V v; v.p = float4(0, 0, 0, 1); v.c = 0; return v; }\n";
 
@@ -181,6 +186,10 @@ static void step_make(const char *s)
 	else if (!strcmp(s, "object")) {
 		m = base(@"m_payload");
 		m.objectFunction = fn(@"o_fn");
+		make(s, m, reflect);
+	} else if (!strcmp(s, "object-buffer")) {
+		m = base(@"m_payload");
+		m.objectFunction = fn(@"o_buffer");
 		make(s, m, reflect);
 	} else if (!strcmp(s, "maxima")) {
 		m = base(@"m_payload");
@@ -458,6 +467,15 @@ static void step_draw(const char *s)
 			[e drawMeshThreads:MTLSizeMake(6, 1, 1)
 			    threadsPerObjectThreadgroup:MTLSizeMake(4, 1, 1)
 			      threadsPerMeshThreadgroup:MTLSizeMake(4, 1, 1)];
+	} else if (!strcmp(s, "object-buffer")) {
+		// One object threadgroup of 3 threads, with no threadgroup memory.
+		MTLMeshRenderPipelineDescriptor *m = base(@"m_payload");
+		m.objectFunction = fn(@"o_buffer");
+		[e setRenderPipelineState:state(m)];
+		[e setObjectBytes:green length:32 atIndex:0];
+		[e drawMeshThreadgroups:MTLSizeMake(1, 1, 1)
+		    threadsPerObjectThreadgroup:MTLSizeMake(3, 1, 1)
+		      threadsPerMeshThreadgroup:MTLSizeMake(4, 1, 1)];
 	} else if (!strcmp(s, "texture")) {
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -613,14 +631,14 @@ int main(int argc, char **argv)
 		                       "archive-miss-object", "archive-miss-object-norast",
 		                       "archive-none", "fragment-as-object", "mesh-as-object",
 		                       "object-as-mesh", "mesh-as-fragment", "vertex-as-mesh-norast",
-		                       "label", "async", "render-api"};
+		                       "label", "async", "render-api", "object-buffer"};
 		for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++)
 			run_child(argv[0], argv[1], "make", steps[i]);
 	}
 	if (!only || !strcmp(only, "draw")) {
 		const char *steps[] = {"threadgroups", "threads", "threads-plain", "threads-exact",
 		                       "threadgroups-grid", "indirect", "indirect0", "object",
-		                       "object-threads", "texture", "zero"};
+		                       "object-threads", "texture", "zero", "object-buffer"};
 		for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++)
 			run_child(argv[0], argv[1], "draw", steps[i]);
 	}
