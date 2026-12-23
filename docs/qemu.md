@@ -1176,6 +1176,8 @@ build's: an arm64 guest beside 64 spinning processes ran a probe at 59.9
 frames a second with it, and at 22.5 at the default QoS. The library's walk
 threads and its threads on the guest's wake path ("The wake slice", above, names
 them) ask for the same class (`crates/reims-vgpu-vulkan/src/os/macos/hints.rs`).
+So does QEMU's main loop (`qemu_main_loop`), which delivers each of the device's
+interrupts under HVF, unless macOS runs its thread higher already.
 
 ## Windows hosts
 
