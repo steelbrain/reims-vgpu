@@ -173,7 +173,7 @@ finish() {
 # reims-vgpu as its package installed it, through /usr/bin/reims-ctl: its version, the QEMU
 # beside it that doctor names, which is the one of its version (reims-vgpu.install), the releases it
 # follows, update's end with exit 1 where GitHub is out of reach, its udev rules those `reims-ctl
-# usb --help` shows, and every library its programs link found. Each line in OUT/vgpu.txt; exits 1 where one fails.
+# usb --help` shows, and its three programs there, with every library they link found. Each line in OUT/vgpu.txt; exits 1 where one fails.
 vgpu_checks() {
     local bad=0 qemu rc lib shown rule
     qemu=/opt/reims-vgpu/qemu-$(awk '{ print $2; exit }' /opt/reims-vgpu/VERSION)/bin/qemu-system-x86_64
@@ -193,6 +193,7 @@ vgpu_checks() {
             [[ $shown == *" $rule "* ]] && echo "udev rule, as shown: $rule" || echo "udev rule, not shown: $rule"
         done < <(grep -v '^#' /etc/udev/rules.d/70-reims-ctl-usb.rules)
         for lib in "$qemu" /opt/reims-vgpu/bin/reims-ctl /opt/reims-vgpu/bin/reims-util; do
+            [[ -x $lib ]] || { echo "no program: $lib"; continue; }
             echo "ldd $lib: $(ldd "$lib" 2>&1 | grep -c 'not found') not found"
         done
     } > "$out/vgpu.txt"
@@ -205,6 +206,7 @@ vgpu_checks() {
         echo "check-pkgs: the package's udev rules are not those reims-ctl shows"
         bad=1
     fi
+    grep '^no program: ' "$out/vgpu.txt" && { echo "check-pkgs: a program is missing"; bad=1; }
     grep -q '^ldd .*: [1-9][0-9]* not found' "$out/vgpu.txt" && { echo "check-pkgs: a library is missing"; bad=1; }
     ((bad == 0)) || exit 1
 }
