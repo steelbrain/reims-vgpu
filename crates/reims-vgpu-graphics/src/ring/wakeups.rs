@@ -379,10 +379,8 @@ fn race_the_take(ask: fn(&Region), room: fn(&Consumer, &Region) -> bool) -> Race
                 }
             }
             out.published += 1;
-            message[..16].copy_from_slice(
-                RgfxMsgHeader::of(1, message.len(), out.published)
-                .as_bytes(),
-            );
+            message[..16]
+                .copy_from_slice(RgfxMsgHeader::of(1, len as usize, out.published).as_bytes());
             region.write(ROOM_AT.data_at(produced), &message);
             produced += len;
             region
