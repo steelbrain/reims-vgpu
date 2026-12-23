@@ -661,33 +661,7 @@ pub struct RgfxBlitOpWaitForFence {
 // The blit ops' layout.
 const _: () = {
     use core::mem::size_of;
-    assert!(size_of::<RgfxBlitOpCopyBufferToBuffer>() == 40);
-    assert!(size_of::<RgfxBlitOpCopyBufferToTexture>() == 104);
-    assert!(size_of::<RgfxBlitOpCopyBufferToTextureOptions>() == 112);
-    assert!(size_of::<RgfxBlitOpCopyTextureToBuffer>() == 104);
-    assert!(size_of::<RgfxBlitOpCopyTextureToBufferOptions>() == 112);
-    assert!(size_of::<RgfxBlitOpCopyTextureRegion>() == 120);
-    assert!(size_of::<RgfxBlitOpCopyTextureRegionOptions>() == 128);
-    assert!(size_of::<RgfxBlitOpCopyTextureSlices>() == 64);
-    assert!(size_of::<RgfxBlitOpCopyIndirectCommandBuffer>() == 40);
-    assert!(size_of::<RgfxBlitOpFillBuffer>() == 32);
-    assert!(size_of::<RgfxBlitOpFillBufferPattern4>() == 32);
-    assert!(size_of::<RgfxBlitOpFillTexture>() == 80);
     assert!(RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET as usize == size_of::<RgfxBlitOpFillTexture>());
-    assert!(size_of::<RgfxBlitOpFillTextureColor>() == 112);
-    assert!(size_of::<RgfxBlitOpGenerateMipmaps>() == 8);
-    assert!(size_of::<RgfxBlitOpInvalidateCompressedTexture>() == 8);
-    assert!(size_of::<RgfxBlitOpInvalidateCompressedTextureSlice>() == 24);
-    assert!(size_of::<RgfxBlitOpOptimizeForCpu>() == 8);
-    assert!(size_of::<RgfxBlitOpOptimizeForCpuSlice>() == 24);
-    assert!(size_of::<RgfxBlitOpOptimizeForGpu>() == 8);
-    assert!(size_of::<RgfxBlitOpOptimizeForGpuSlice>() == 24);
-    assert!(size_of::<RgfxBlitOpOptimizeIndirectCommandBuffer>() == 24);
-    assert!(size_of::<RgfxBlitOpResetCommandsInBuffer>() == 24);
-    assert!(size_of::<RgfxBlitOpSynchronizeResource>() == 16);
-    assert!(size_of::<RgfxBlitOpSynchronizeTexture>() == 24);
-    assert!(size_of::<RgfxBlitOpUpdateFence>() == 8);
-    assert!(size_of::<RgfxBlitOpWaitForFence>() == 8);
     // The blit tags stay in the blit group.
     assert!(super::op_group(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER) == super::RGFX_OP_GROUP_BLIT);
     assert!(super::op_group(RGFX_OP_BLIT_WAIT_FOR_FENCE) == super::RGFX_OP_GROUP_BLIT);

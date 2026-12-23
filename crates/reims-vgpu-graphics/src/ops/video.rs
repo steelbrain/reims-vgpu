@@ -345,24 +345,19 @@ pub struct RgfxVideoEncodeResult {
 // The video ops' layout.
 const _: () = {
     use core::mem::size_of;
-    assert!(size_of::<RgfxVideoOpDecodeH264>() == 48);
     assert!(
         RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecodeH264>()
     );
     assert!(super::op_group(RGFX_OP_VIDEO_DECODE_H264) == super::RGFX_OP_GROUP_VIDEO);
-    assert!(size_of::<RgfxVideoOpDecodeH265>() == 48);
     assert!(
         RGFX_VIDEO_DECODE_H265_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecodeH265>()
     );
     assert!(super::op_group(RGFX_OP_VIDEO_DECODE_H265) == super::RGFX_OP_GROUP_VIDEO);
-    assert!(size_of::<RgfxVideoOpEncode>() == 72);
     assert!(core::mem::offset_of!(RgfxVideoOpEncode, flags) == 0x40);
     assert!(super::op_group(RGFX_OP_VIDEO_ENCODE_H264) == super::RGFX_OP_GROUP_VIDEO);
     assert!(super::op_group(RGFX_OP_VIDEO_ENCODE_H265) == super::RGFX_OP_GROUP_VIDEO);
-    assert!(size_of::<RgfxVideoEncodeSettings>() == 96);
     assert!(core::mem::offset_of!(RgfxVideoEncodeSettings, average_bitrate) == 0x18);
     assert!(core::mem::offset_of!(RgfxVideoEncodeSettings, max_bitrate_window_ms) == 0x28);
     assert!(core::mem::offset_of!(RgfxVideoEncodeSettings, color_primaries) == 0x5c);
-    assert!(size_of::<RgfxVideoEncodeResult>() == 32);
     assert!(core::mem::offset_of!(RgfxVideoEncodeResult, picture_type) == 0x18);
 };

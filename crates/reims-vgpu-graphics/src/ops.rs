@@ -563,38 +563,21 @@ pub const RGFX_RESOURCE_KIND_ICB: u32 = 3;
 // The op-stream layout.
 const _: () = {
     use core::mem::size_of;
-    assert!(size_of::<RgfxOpHeader>() == 8);
     assert!(RGFX_OP_BODY_OFFSET as usize == size_of::<RgfxOpHeader>());
-    assert!(size_of::<RgfxCommandBuffer>() == 40);
     assert!(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize == size_of::<RgfxCommandBuffer>());
-    assert!(size_of::<RgfxRenderPassColorAttachment>() == 88);
-    assert!(size_of::<RgfxRenderPassDepthAttachment>() == 64);
-    assert!(size_of::<RgfxRenderPassStencilAttachment>() == 64);
-    assert!(size_of::<RgfxRenderPassDesc>() == 152);
     assert!(RGFX_RENDER_PASS_COLOR_OFFSET as usize == size_of::<RgfxRenderPassDesc>());
-    assert!(size_of::<RgfxRenderPassSamplePositions>() == 136);
-    assert!(size_of::<RgfxRenderPassVisibility>() == 16);
-    assert!(size_of::<RgfxRenderPassRateMap>() == 8);
-    assert!(size_of::<RgfxComputePassDesc>() == 8);
-    assert!(size_of::<RgfxOpEvent>() == 16);
-    assert!(size_of::<RgfxOpSurfaceUse>() == 24);
-    assert!(size_of::<RgfxOpVideoPass>() == 8);
-    assert!(size_of::<RgfxOpHeader>() + size_of::<RgfxOpQueueBarrier>() == 24);
     assert!(op_group(RGFX_OP_QUEUE_BARRIER) == RGFX_OP_GROUP_FRAMING);
     assert!(op_group(RGFX_OP_SCHEDULED_WANTED) == RGFX_OP_GROUP_FRAMING);
     assert!(op_group(RGFX_OP_SURFACE_ORDER) == RGFX_OP_GROUP_FRAMING);
     assert!(op_group(RGFX_OP_COMMIT_ORDER) == RGFX_OP_GROUP_FRAMING);
     assert!(op_group(RGFX_OP_GUEST_TIMES) == RGFX_OP_GROUP_FRAMING);
-    assert!(size_of::<RgfxOpGuestTimes>() == 24);
     assert!(
         RGFX_GUEST_TIMES_POSTED_OFFSET as usize
             == RGFX_COMMAND_BUFFER_OPS_OFFSET as usize
                 + size_of::<RgfxOpHeader>()
                 + core::mem::offset_of!(RgfxOpGuestTimes, posted_ns)
     );
-    assert!(size_of::<RgfxSurfaceOrderWait>() == 16);
     assert!(op_group(RGFX_OP_UPLOADS_WRITTEN) == RGFX_OP_GROUP_FRAMING);
-    assert!(size_of::<RgfxUploadWritten>() == 16);
     assert!(op_group(RGFX_OP_ENCODER_BEGIN_VIDEO) == RGFX_OP_GROUP_FRAMING);
     assert!(op_group(RGFX_OP_SURFACE_USE) == RGFX_OP_GROUP_FRAMING);
     // Each group's tag range maps to its own `op_group`.

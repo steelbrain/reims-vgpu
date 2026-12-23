@@ -2751,7 +2751,8 @@ pub const RGFX_POINTER_BUTTON_SIDE: u32 = 1 << 3;
 /// [`RgfxPointerOver`]'s `buttons`: the extra button held (forward).
 pub const RGFX_POINTER_BUTTON_EXTRA: u32 = 1 << 4;
 
-// The layout the tables of the design give.
+// The layout the tables of the design give, but for each record's size, which
+// `include/reims_graphics_wire_sizes.h` pins (`tests/wire_sizes.rs`).
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(size_of::<RgfxRingHeader>() == RGFX_RING_HEADER_SIZE as usize);
@@ -2762,16 +2763,8 @@ const _: () = {
     assert!(offset_of!(RgfxRingHeader, guest_clock_offset_ns) == 0x18);
     assert!(offset_of!(RgfxRingHeader, guest_clock_bound_ns) == 0x20);
     assert!(offset_of!(RgfxRingHeader, raise_all) == 0xc4);
-    assert!(size_of::<RgfxMsgHeader>() == 16);
-    assert!(size_of::<RgfxPoolTake>() == 32);
-    assert!(size_of::<RgfxPoolGive>() == 40);
-    assert!(size_of::<RgfxPoolBlock>() == 48);
     assert!(size_of::<RgfxVtMessage>() == RGFX_VT_MESSAGE_RUNS_OFFSET as usize);
-    assert!(size_of::<RgfxVtSurface>() == 88);
-    assert!(size_of::<RgfxVtSurfacePlane>() == 24);
-    assert!(size_of::<RgfxVtStatus>() == 24);
     assert!(size_of::<RgfxVtHostMessage>() == RGFX_VT_HOST_MESSAGE_BYTES_OFFSET as usize);
-    assert!(size_of::<RgfxVtRing>() == 24);
     // The VideoToolbox ring lies past the video caps and the control completion ring's span, and
     // before the guest's allocations.
     assert!(
@@ -2784,38 +2777,12 @@ const _: () = {
             <= RGFX_ALLOCATIONS_OFFSET
     );
     assert!(RGFX_VT_RING_DATA_SIZE.is_power_of_two());
-    assert!(size_of::<RgfxGetDisplays>() == 16);
-    assert!(size_of::<RgfxSetScanout>() == 40);
-    assert!(size_of::<RgfxSetCursor>() == 48);
-    assert!(size_of::<RgfxMoveCursor>() == 32);
-    assert!(size_of::<RgfxSetVblank>() == 24);
-    assert!(size_of::<RgfxSetDisplayPower>() == 24);
-    assert!(size_of::<RgfxPresentSurface>() == 32);
-    assert!(size_of::<RgfxDisplayColor>() == 40);
-    assert!(size_of::<RgfxColorEntry>() == 16);
-    assert!(size_of::<RgfxComplete>() == 24);
     assert!(offset_of!(RgfxDisplays, count) + 4 == RGFX_DISPLAYS_ENTRIES_OFFSET as usize);
-    assert!(size_of::<RgfxDisplayEntry>() == 16);
-    assert!(size_of::<RgfxDisplayScale>() == 8);
-    assert!(size_of::<RgfxModeEntry>() == 12);
-    assert!(size_of::<RgfxDisplayChanged>() == 24);
-    assert!(size_of::<RgfxVblank>() == 40);
-    assert!(size_of::<RgfxPointerOver>() == 32);
-    assert!(size_of::<RgfxPointerMotion>() == 32);
     assert!(offset_of!(RgfxPointerMotion, wheel) == 24);
     assert!(offset_of!(RgfxPointerMotion, buttons) == 28);
-    assert!(size_of::<RgfxScrollDevices>() == 24);
-    assert!(size_of::<RgfxHiddenPlaces>() == 24);
-    assert!(size_of::<RgfxSetDisplayRate>() == 24);
-    assert!(size_of::<RgfxPointerLook>() == 24);
     assert!(offset_of!(RgfxPointerLook, display) == 16);
-    assert!(size_of::<RgfxStopRequest>() == 16);
-    assert!(size_of::<RgfxResumed>() == 16);
-    assert!(size_of::<RgfxScroll>() == 32);
     assert!(offset_of!(RgfxScroll, fine_up) == 24);
-    assert!(size_of::<RgfxScrollStep>() == 48);
     assert!(offset_of!(RgfxScrollStep, flags) == 32);
-    assert!(size_of::<RgfxDisplayBounds>() == 40);
     assert!(RGFX_CONTROL_RING_DATA_SIZE.is_power_of_two());
     assert!(
         RGFX_RING_HEADER_SIZE as u64 + RGFX_CONTROL_RING_DATA_SIZE as u64 <= RGFX_CONTROL_RING_SPAN
@@ -2823,27 +2790,12 @@ const _: () = {
     assert!(RGFX_CONTROL_COMPLETE_OFFSET + RGFX_CONTROL_RING_SPAN <= RGFX_ALLOCATIONS_OFFSET);
     assert!(RGFX_ALLOCATIONS_OFFSET.is_multiple_of(0x1000));
     assert!(RGFX_CONTEXT_ALLOCATIONS_OFFSET.is_multiple_of(0x1000));
-    assert!(size_of::<RgfxContextClose>() == 24);
-    assert!(size_of::<RgfxResourceIdChunk>() == 24);
-    assert!(size_of::<RgfxPipelineAnswersQuery>() == 24);
-    assert!(size_of::<RgfxCommandBufferInRegion>() == 32);
-    assert!(size_of::<RgfxBlockRelease>() == 40);
-    assert!(size_of::<RgfxBlockGrant>() == 40);
-    assert!(size_of::<RgfxPageRun>() == 16);
-    assert!(size_of::<RgfxSurfacePages>() == 56);
     assert!(size_of::<RgfxSurfacePages>() == RGFX_SURFACE_PAGES_CACHE_OFFSET as usize);
-    assert!(size_of::<RgfxSurfacePagesCache>() == 8);
     assert!(
         RGFX_SURFACE_PAGES_CACHE_OFFSET as usize + size_of::<RgfxSurfacePagesCache>()
             == RGFX_SURFACE_PAGES_LAYOUT_OFFSET as usize
     );
-    assert!(size_of::<RgfxSurfacePlaneLayout>() == 32);
-    assert!(size_of::<RgfxSurfacePagesLayout>() == 136);
-    assert!(size_of::<RgfxSurfaceDownload>() == 24);
     assert!(size_of::<RgfxPresentSurface>() == RGFX_PRESENT_SURFACE_GEN_OFFSET as usize);
-    assert!(size_of::<RgfxPresentSurfaceGen>() == 8);
-    assert!(size_of::<RgfxBufferOverSurfacePages>() == 56);
-    assert!(size_of::<RgfxBufferOverPages>() == 72);
     assert!(offset_of!(RgfxBufferOverPages, options) == 64);
     // Every chunk's ids lie below the limit (the last chunk's last id is CHUNKS * CHUNK), and
     // no whole chunk more fits there.
@@ -6556,85 +6508,20 @@ pub struct RgfxPipelineReflection {
 // The stage-3 messages' layout.
 const _: () = {
     use core::mem::size_of;
-    assert!(size_of::<RgfxObjectDestroy>() == 24);
-    assert!(size_of::<RgfxObjectCreate>() == 24);
-    assert!(size_of::<RgfxSharedEventCreate>() == 32);
-    assert!(size_of::<RgfxSharedEventSetValue>() == 32);
-    assert!(size_of::<RgfxSharedTextureCreate>() == 80);
-    assert!(size_of::<RgfxSharedTextureName>() == 32);
-    assert!(size_of::<RgfxSharedTextureImport>() == 40);
-    assert!(size_of::<RgfxSharedTextureUnname>() == 32);
-    assert!(size_of::<RgfxSharedTexture>() == 72);
-    assert!(size_of::<RgfxQueueCreate>() == 56);
     assert!(RGFX_QUEUE_CREATE_FLAGS_OFFSET as usize == size_of::<RgfxQueueCreate>());
-    assert!(size_of::<RgfxQueueCreateFlags>() == 8);
-    assert!(size_of::<RgfxCommandBufferPart>() == 56);
-    assert!(size_of::<RgfxScheduledAsk>() == 32);
     assert!(core::mem::offset_of!(RgfxCommandBufferPart, region_offset) == 40);
-    assert!(size_of::<RgfxHeapCreate>() == 48);
-    assert!(size_of::<RgfxHeapOverHostMemory>() == 56);
-    assert!(size_of::<RgfxBufferCreate>() == 48);
-    assert!(size_of::<RgfxBufferOverHostMemory>() == 56);
-    assert!(size_of::<RgfxBufferAtOffset>() == 56);
-    assert!(size_of::<RgfxBufferManagedAtOffset>() == 64);
-    assert!(size_of::<RgfxHeapOverPages>() == 64);
     assert!(core::mem::offset_of!(RgfxHeapOverPages, heap_type) == 60);
-    assert!(size_of::<RgfxCbComplete>() == 48);
-    assert!(size_of::<RgfxCbScheduled>() == 24);
-    assert!(size_of::<RgfxCbSubmitted>() == 24);
-    assert!(size_of::<RgfxEventSignalled>() == 32);
-    assert!(size_of::<RgfxTextureDescriptor>() == 48);
-    assert!(size_of::<RgfxTextureCreate>() == 104);
-    assert!(size_of::<RgfxTextureFromBuffer>() == 104);
     assert!(RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET as usize == size_of::<RgfxTextureFromBuffer>());
-    assert!(size_of::<RgfxTextureFromBufferCreator>() == 8);
-    assert!(size_of::<RgfxLinearTextureFromBuffer>() == 112);
-    assert!(size_of::<RgfxTextureFromIOSurface>() == 120);
     assert!(RGFX_SURFACE_FACTS_OFFSET as usize == size_of::<RgfxTextureFromIOSurface>());
-    assert!(size_of::<RgfxSurfaceFacts>() == 40);
     assert!(core::mem::offset_of!(RgfxSurfaceFacts, chroma_offset) == 0x10);
     assert!(core::mem::offset_of!(RgfxSurfaceFacts, ycbcr_matrix) == 0x20);
-    assert!(size_of::<RgfxSurfaceWriters>() == 64);
-    assert!(size_of::<RgfxSamplerCreate>() == 72);
     assert!(RGFX_SAMPLER_CREATE_EXT_OFFSET as usize == size_of::<RgfxSamplerCreate>());
-    assert!(size_of::<RgfxSamplerCreateExt>() == 8);
-    assert!(size_of::<RgfxStencilDescriptor>() == 24);
-    assert!(size_of::<RgfxDepthStencilCreate>() == 80);
-    assert!(size_of::<RgfxLibraryCreate>() == 72);
-    assert!(size_of::<RgfxLibraryFromRegion>() == 112);
-    assert!(size_of::<RgfxLibraryLookup>() == 64);
-    assert!(size_of::<RgfxBufferDidModifyRange>() == 40);
-    assert!(size_of::<RgfxTextureDidModifyData>() == 24);
     assert!(
         RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET as usize == size_of::<RgfxTextureDidModifyData>()
     );
-    assert!(size_of::<RgfxTextureDidModifyDataCause>() == 8);
-    assert!(size_of::<RgfxBufferEscaped>() == 32);
-    assert!(size_of::<RgfxPagesBufferAddress>() == 24);
-    assert!(size_of::<RgfxManagedTexturePlace>() == 24);
-    assert!(size_of::<RgfxRateMapCreate>() == 64);
-    assert!(size_of::<RgfxRateMapLayer>() == 16);
-    assert!(size_of::<RgfxRateMapState>() == 104);
-    assert!(size_of::<RgfxRateMapQuery>() == 56);
-    assert!(size_of::<RgfxRateMapAnswer>() == 48);
-    assert!(size_of::<RgfxManagedTextureCreate>() == 112);
-    assert!(size_of::<RgfxManagedBufferCreate>() == 56);
     assert!(size_of::<RgfxManagedBufferCreate>() == RGFX_MANAGED_BUFFER_ZERO_OFFSET as usize);
-    assert!(size_of::<RgfxManagedBufferZero>() == 8);
-    assert!(size_of::<RgfxTextureReplaceRegion>() == 56);
-    assert!(size_of::<RgfxTextureView>() == 72);
-    assert!(size_of::<RgfxHeapTextureSizeAndAlign>() == 72);
-    assert!(size_of::<RgfxSizeAndAlign>() == 40);
-    assert!(size_of::<RgfxSamplerState>() == 32);
-    assert!(size_of::<RgfxIcbCreate>() == 88);
-    assert!(size_of::<RgfxIcbState>() == 32);
-    assert!(size_of::<RgfxIcbWrite>() == 24);
-    assert!(size_of::<RgfxIcbSlots>() == 32);
-    assert!(size_of::<RgfxIcbSlotRun>() == 32);
     assert!(RGFX_LIBRARY_BYTES_OFFSET as usize == size_of::<RgfxLibraryCreate>());
-    assert!(size_of::<RgfxFormatAnswers>() == 64);
     assert!(core::mem::offset_of!(RgfxFormatAnswers, linear_alignment) == 0x3e);
-    assert!(size_of::<RgfxDeviceInfo>() == 1432 + 64 * RGFX_DEVICE_INFO_FORMATS);
     assert!(core::mem::offset_of!(RgfxDeviceInfo, formats) == 1432);
     assert!(core::mem::offset_of!(RgfxDeviceInfo, family_answers) == 976);
     assert!(core::mem::offset_of!(RgfxDeviceInfo, name) == 1112);
@@ -6652,21 +6539,9 @@ const _: () = {
         RGFX_DEVICE_INFO_OFFSET + size_of::<RgfxDeviceInfo>() as u64 <= RGFX_ALLOCATIONS_OFFSET
     );
     // The video caps follow it, still in the completion ring's span.
-    assert!(size_of::<RgfxVideoCodecCaps>() == 48);
-    assert!(size_of::<RgfxVideoOutputLayout>() == 16);
-    assert!(
-        size_of::<RgfxVideoCaps>()
-            == 8 + 48 * RGFX_VIDEO_CAPS_CODECS
-                + 8
-                + 16 * RGFX_VIDEO_CAPS_CODECS
-                + 16 * RGFX_VIDEO_CAPS_CODECS
-                + 16 * RGFX_VIDEO_CAPS_CODECS
-    );
     assert!(core::mem::offset_of!(RgfxVideoCaps, reserved_30c) == 0x30c);
     assert!(core::mem::offset_of!(RgfxVideoCaps, layouts) == 0x310);
-    assert!(size_of::<RgfxVideoEncodeCaps>() == 16);
     assert!(core::mem::offset_of!(RgfxVideoCaps, encode) == 0x410);
-    assert!(size_of::<RgfxVideoDecodeCaps>() == 16);
     assert!(core::mem::offset_of!(RgfxVideoCaps, decode) == 0x510);
     assert!(RGFX_VIDEO_CAPS_OFFSET == RGFX_DEVICE_INFO_OFFSET + size_of::<RgfxDeviceInfo>() as u64);
     assert!(RGFX_VIDEO_CAPS_OFFSET.is_multiple_of(8));
@@ -6674,7 +6549,6 @@ const _: () = {
         RGFX_VIDEO_CAPS_OFFSET + size_of::<RgfxVideoCaps>() as u64
             <= RGFX_CONTROL_COMPLETE_OFFSET + RGFX_CONTROL_RING_SPAN
     );
-    assert!(size_of::<RgfxVideoSessionCreate>() == 32);
     // The scanouts' BAR: three rooms, each the BAR split among them in 64 KiB steps.
     assert!(
         RGFX_SCANOUTS_ROOM
@@ -6683,22 +6557,9 @@ const _: () = {
     );
     assert!(RGFX_PCI_BAR_SCANOUTS > RGFX_PCI_BAR_DOORBELLS);
     // Pipeline creates and reflection.
-    assert!(size_of::<RgfxFunctionConstant>() == 40);
-    assert!(size_of::<RgfxColorAttachmentDesc>() == 40);
-    assert!(size_of::<RgfxVertexBufferLayout>() == 16);
-    assert!(size_of::<RgfxVertexAttribute>() == 16);
-    assert!(size_of::<RgfxLinkedFunction>() == 48);
-    assert!(size_of::<RgfxRenderPipelineCreate>() == 496);
     assert!(core::mem::offset_of!(RgfxRenderPipelineCreate, colors) == 128);
-    assert!(size_of::<RgfxComputePipelineCreate>() == 96);
-    assert!(size_of::<RgfxPipelineLibrary>() == 16);
-    assert!(size_of::<RgfxDynamicLibraryCreate>() == 32);
-    assert!(size_of::<RgfxPipelineReflection>() == 80);
-    assert!(size_of::<RgfxMeshRenderPipelineCreate>() == 512);
     assert!(core::mem::offset_of!(RgfxMeshRenderPipelineCreate, colors) == 192);
     assert!(RGFX_PIPELINE_REFLECTION_MESH_OFFSET as usize == size_of::<RgfxPipelineReflection>());
-    assert!(size_of::<RgfxMeshPipelineReflection>() == 24);
-    // Each exact size above is a multiple of 8, as a ring message must be.
     // The stage-3 opcodes do not collide with the stage-2 ones or each other.
     assert!(RGFX_CMD_QUEUE_CREATE > RGFX_EVT_SCROLL);
     assert!(RGFX_EVT_SCROLL > RGFX_EVT_POINTER_MOTION);

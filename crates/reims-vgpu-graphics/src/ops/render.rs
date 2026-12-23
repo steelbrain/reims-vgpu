@@ -1791,110 +1791,19 @@ pub struct RgfxOpDrawMeshThreadgroupsIndirect {
     pub threads_per_mesh_threadgroup: [u64; 3],
 }
 
-// The render ops' layout.
+// The render tags stay in the render group.
 const _: () = {
-    use core::mem::size_of;
-    assert!(size_of::<RgfxOpSetRenderPipelineState>() == 8);
-    assert!(size_of::<RgfxOpSetVertexBuffer>() == 24);
-    assert!(size_of::<RgfxOpSetFragmentBuffer>() == 24);
-    assert!(size_of::<RgfxOpSetFragmentTexture>() == 16);
-    assert!(size_of::<RgfxOpSetViewport>() == 48);
-    assert!(size_of::<RgfxOpSetScissorRect>() == 32);
-    assert!(size_of::<RgfxOpDrawPrimitives>() == 24);
-    assert!(size_of::<RgfxOpDrawIndexedPrimitives>() == 40);
-    // The render tags stay in the render group.
     assert!(
         super::op_group(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE) == super::RGFX_OP_GROUP_RENDER
     );
     assert!(super::op_group(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES) == super::RGFX_OP_GROUP_RENDER);
 };
 
-// The rest of the render ops' layout (and the array elements').
+// The two ops with no body, which the header and its table of sizes leave out.
 const _: () = {
     use core::mem::size_of;
-    assert!(size_of::<RgfxOpDrawPrimitivesInstances>() == 32);
-    assert!(size_of::<RgfxOpDrawPrimitivesBase>() == 40);
-    assert!(size_of::<RgfxOpDrawPrimitivesIndirect>() == 24);
-    assert!(size_of::<RgfxOpDrawIndexedPrimitivesInstances>() == 48);
-    assert!(size_of::<RgfxOpDrawIndexedPrimitivesBase>() == 64);
-    assert!(size_of::<RgfxOpDrawIndexedPrimitivesIndirect>() == 48);
-    assert!(size_of::<RgfxOpDrawPatches>() == 56);
-    assert!(size_of::<RgfxOpDrawPatchesIndirect>() == 40);
-    assert!(size_of::<RgfxOpDrawIndexedPatches>() == 72);
-    assert!(size_of::<RgfxOpDrawIndexedPatchesIndirect>() == 56);
-    assert!(size_of::<RgfxOpDispatchThreadsPerTile>() == 24);
-    assert!(size_of::<RgfxOpDispatchThreadsPerTileInRegion>() == 72);
-    assert!(size_of::<RgfxOpDispatchThreadsPerTileInRegionIndex>() == 80);
-    assert!(size_of::<RgfxOpExecuteCommandsInBuffer>() == 24);
-    assert!(size_of::<RgfxOpExecuteCommandsIndirect>() == 24);
-    assert!(size_of::<RgfxOpMemoryBarrierWithScope>() == 24);
-    assert!(size_of::<RgfxOpUpdateFence>() == 16);
-    assert!(size_of::<RgfxOpWaitForFence>() == 16);
-    assert!(size_of::<RgfxOpSetCullMode>() == 8);
-    assert!(size_of::<RgfxOpSetFrontFacingWinding>() == 8);
-    assert!(size_of::<RgfxOpSetTriangleFillMode>() == 8);
-    assert!(size_of::<RgfxOpSetDepthClipModeSpi>() == 8);
-    assert!(size_of::<RgfxOpSetProvokingVertexMode>() == 8);
-    assert!(size_of::<RgfxOpSetDepthStoreAction>() == 8);
-    assert!(size_of::<RgfxOpSetStencilStoreAction>() == 8);
-    assert!(size_of::<RgfxOpSetStencilStoreActionOptions>() == 8);
-    assert!(size_of::<RgfxOpSetDepthStoreActionOptions>() == 8);
-    assert!(size_of::<RgfxOpSetColorStoreAction>() == 16);
-    assert!(size_of::<RgfxOpSetColorStoreActionOptions>() == 16);
-    assert!(size_of::<RgfxOpSetVisibilityResultMode>() == 16);
-    assert!(size_of::<RgfxOpSetVertexAmplificationMode>() == 16);
-    assert!(size_of::<RgfxOpSetVertexBufferOffset>() == 16);
-    assert!(size_of::<RgfxOpSetFragmentBufferOffset>() == 16);
-    assert!(size_of::<RgfxOpSetTileBufferOffset>() == 16);
-    assert!(size_of::<RgfxOpSetVertexBufferOffsetAttributeStride>() == 24);
-    assert!(size_of::<RgfxOpSetThreadgroupMemoryLength>() == 24);
-    assert!(size_of::<RgfxOpSetAlphaTestReferenceValue>() == 8);
-    assert!(size_of::<RgfxOpSetLineWidth>() == 8);
-    assert!(size_of::<RgfxOpSetPointSize>() == 8);
-    assert!(size_of::<RgfxOpSetTessellationFactorScale>() == 8);
-    assert!(size_of::<RgfxOpSetBlendColorRed>() == 16);
-    assert!(size_of::<RgfxOpSetDepthBias>() == 16);
-    assert!(size_of::<RgfxOpSetViewportTransformEnabled>() == 8);
-    assert!(size_of::<RgfxOpSetPrimitiveRestartEnabled>() == 16);
-    assert!(size_of::<RgfxOpSetStencilFrontReferenceValue>() == 8);
     assert!(size_of::<RgfxOpSetDepthCleared>() == 0);
     assert!(size_of::<RgfxOpSetStencilCleared>() == 0);
-    assert!(size_of::<RgfxOpSetDepthStencilState>() == 8);
-    assert!(size_of::<RgfxOpSetColorResolveTexture>() == 48);
-    assert!(size_of::<RgfxOpSetDepthResolveTexture>() == 40);
-    assert!(size_of::<RgfxOpSetStencilResolveTexture>() == 40);
-    assert!(size_of::<RgfxOpSetTessellationFactorBuffer>() == 24);
-    // The array-tailed heads and their elements.
-    assert!(size_of::<RgfxBufferBinding>() == 16);
-    assert!(size_of::<RgfxBufferStrideBinding>() == 24);
-    assert!(size_of::<RgfxTextureBinding>() == 8);
-    assert!(size_of::<RgfxSamplerBinding>() == 8);
-    assert!(size_of::<RgfxSamplerLodBinding>() == 16);
-    assert!(size_of::<RgfxScissorRectElem>() == 32);
-    assert!(size_of::<RgfxViewportElem>() == 48);
-    assert!(size_of::<RgfxViewMapping>() == 8);
-    assert!(size_of::<RgfxHeapBinding>() == 8);
-    assert!(size_of::<RgfxResourceBinding>() == 16);
-    assert!(size_of::<RgfxOpSetVertexBuffers>() == 16);
-    assert!(size_of::<RgfxOpSetFragmentBuffers>() == 16);
-    assert!(size_of::<RgfxOpSetTileBuffers>() == 16);
-    assert!(size_of::<RgfxOpSetVertexBuffersAttributeStrides>() == 16);
-    assert!(size_of::<RgfxOpSetVertexTextures>() == 16);
-    assert!(size_of::<RgfxOpSetFragmentTextures>() == 16);
-    assert!(size_of::<RgfxOpSetTileTextures>() == 16);
-    assert!(size_of::<RgfxOpSetVertexSamplerStates>() == 16);
-    assert!(size_of::<RgfxOpSetFragmentSamplerStates>() == 16);
-    assert!(size_of::<RgfxOpSetTileSamplerStates>() == 16);
-    assert!(size_of::<RgfxOpSetVertexSamplerStatesLodClamps>() == 16);
-    assert!(size_of::<RgfxOpSetFragmentSamplerStatesLodClamps>() == 16);
-    assert!(size_of::<RgfxOpSetTileSamplerStatesLodClamps>() == 16);
-    assert!(size_of::<RgfxOpSetScissorRects>() == 8);
-    assert!(size_of::<RgfxOpSetViewports>() == 8);
-    assert!(size_of::<RgfxOpSetVertexAmplificationCount>() == 8);
-    assert!(size_of::<RgfxOpUseHeaps>() == 8);
-    assert!(size_of::<RgfxOpUseHeapsStages>() == 16);
-    assert!(size_of::<RgfxOpUseResources>() == 16);
-    assert!(size_of::<RgfxOpUseResourcesStages>() == 24);
     // Every new render tag stays in the render group and is unique within it.
     assert!(
         super::op_group(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS)
@@ -1902,20 +1811,6 @@ const _: () = {
     );
     assert!(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS == 0x104f);
     assert!(super::op_group(RGFX_OP_RENDER_RESET_STATE) == super::RGFX_OP_GROUP_RENDER);
-    assert!(size_of::<RgfxOpSetObjectBuffers>() == 16);
-    assert!(size_of::<RgfxOpSetMeshBuffers>() == 16);
-    assert!(size_of::<RgfxOpSetObjectBufferOffset>() == 16);
-    assert!(size_of::<RgfxOpSetMeshBufferOffset>() == 16);
-    assert!(size_of::<RgfxOpSetObjectTextures>() == 16);
-    assert!(size_of::<RgfxOpSetMeshTextures>() == 16);
-    assert!(size_of::<RgfxOpSetObjectSamplerStates>() == 16);
-    assert!(size_of::<RgfxOpSetMeshSamplerStates>() == 16);
-    assert!(size_of::<RgfxOpSetObjectSamplerStatesLodClamps>() == 16);
-    assert!(size_of::<RgfxOpSetMeshSamplerStatesLodClamps>() == 16);
-    assert!(size_of::<RgfxOpSetObjectThreadgroupMemoryLength>() == 16);
-    assert!(size_of::<RgfxOpDrawMeshThreadgroups>() == 72);
-    assert!(size_of::<RgfxOpDrawMeshThreads>() == 72);
-    assert!(size_of::<RgfxOpDrawMeshThreadgroupsIndirect>() == 64);
     // The mesh stages' tags follow RESET_STATE in a run of their own.
     assert!(RGFX_OP_RENDER_SET_OBJECT_BUFFERS == RGFX_OP_RENDER_RESET_STATE + 1);
     assert!(RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT == 0x105e);

@@ -403,24 +403,3 @@ pub fn slot_bytes(kind: u16, a: u32, b: u32) -> Option<u64> {
         _ => None,
     }
 }
-
-const _: () = {
-    use core::mem::size_of;
-    assert!(size_of::<RgfxIcbRenderSlot>() == 104);
-    assert!(size_of::<RgfxIcbComputeSlot>() == 88);
-    assert!(size_of::<RgfxIcbSlotBuffer>() == 24);
-    assert!(size_of::<RgfxIcbDrawIndexedPatches>() == 72);
-    assert!(size_of::<RgfxIcbRecord>() == 8);
-    assert!(size_of::<RgfxIcbObject>() == 8);
-    assert!(size_of::<RgfxIcbBuffer>() == 24);
-    assert!(size_of::<RgfxIcbBufferStride>() == 32);
-    assert!(size_of::<RgfxIcbDraw>() == 24);
-    assert!(size_of::<RgfxIcbDrawIndexed>() == 40);
-    assert!(size_of::<RgfxIcbDrawPatches>() == 56);
-    assert!(size_of::<RgfxIcbDrawIndexedPatches>() == 72);
-    assert!(size_of::<RgfxIcbDispatch>() == 24);
-    assert!(size_of::<RgfxIcbThreadgroupMemory>() == 8);
-    assert!(size_of::<RgfxIcbRegion>() == 24);
-    assert!(size_of::<RgfxIcbImageblock>() == 8);
-    assert!(size_of::<RgfxIcbRange>() == 8);
-};

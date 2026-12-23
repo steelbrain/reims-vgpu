@@ -630,47 +630,8 @@ pub struct RgfxComputeVisibleFunctionTableBinding {
     pub table_obj_id: u64,
 }
 
-// The compute ops' layout.
+// The compute tags stay in the compute group.
 const _: () = {
-    use core::mem::size_of;
-    assert!(size_of::<RgfxComputeOpSetComputePipelineState>() == 8);
-    assert!(size_of::<RgfxComputeOpSetBufferOffset>() == 16);
-    assert!(size_of::<RgfxComputeOpSetBufferOffsetAttributeStride>() == 24);
-    assert!(size_of::<RgfxComputeOpSetBuffers>() == 16);
-    assert!(size_of::<RgfxComputeBufferBinding>() == 16);
-    assert!(size_of::<RgfxComputeOpSetBuffersAttributeStrides>() == 16);
-    assert!(size_of::<RgfxComputeBufferStrideBinding>() == 24);
-    assert!(size_of::<RgfxComputeOpSetTexture>() == 16);
-    assert!(size_of::<RgfxComputeOpSetTextures>() == 16);
-    assert!(size_of::<RgfxComputeTextureBinding>() == 8);
-    assert!(size_of::<RgfxComputeOpSetSamplerStates>() == 16);
-    assert!(size_of::<RgfxComputeSamplerBinding>() == 8);
-    assert!(size_of::<RgfxComputeOpSetSamplerStatesLodClamps>() == 16);
-    assert!(size_of::<RgfxComputeSamplerLodBinding>() == 16);
-    assert!(size_of::<RgfxComputeOpSetThreadgroupMemoryLength>() == 16);
-    assert!(size_of::<RgfxComputeOpSetStageInRegion>() == 48);
-    assert!(size_of::<RgfxComputeOpSetStageInRegionIndirect>() == 16);
-    assert!(size_of::<RgfxComputeOpSetImageblockWidth>() == 16);
-    assert!(size_of::<RgfxComputeOpDispatchThreadgroups>() == 48);
-    assert!(size_of::<RgfxComputeOpDispatchThreadgroupsIndirect>() == 40);
-    assert!(size_of::<RgfxComputeOpDispatchThreads>() == 48);
-    assert!(size_of::<RgfxComputeOpDispatchThreadsIndirect>() == 16);
-    assert!(size_of::<RgfxComputeOpUseResources>() == 16);
-    assert!(size_of::<RgfxComputeResourceRef>() == 16);
-    assert!(size_of::<RgfxComputeOpUseHeaps>() == 8);
-    assert!(size_of::<RgfxComputeHeapBinding>() == 8);
-    assert!(size_of::<RgfxComputeOpMemoryBarrierResources>() == 8);
-    assert!(size_of::<RgfxComputeOpMemoryBarrierScope>() == 8);
-    assert!(size_of::<RgfxComputeOpUpdateFence>() == 8);
-    assert!(size_of::<RgfxComputeOpWaitForFence>() == 8);
-    assert!(size_of::<RgfxComputeOpExecuteCommandsIndirect>() == 24);
-    assert!(size_of::<RgfxComputeOpExecuteCommandsInBuffer>() == 24);
-    assert!(size_of::<RgfxComputeOpEncodeStartIf>() == 32);
-    assert!(size_of::<RgfxComputeOpEncodeStartWhile>() == 32);
-    assert!(size_of::<RgfxComputeOpSetVisibleFunctionTable>() == 16);
-    assert!(size_of::<RgfxComputeOpSetVisibleFunctionTables>() == 16);
-    assert!(size_of::<RgfxComputeVisibleFunctionTableBinding>() == 8);
-    // The compute tags stay in the compute group.
     assert!(
         super::op_group(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE) == super::RGFX_OP_GROUP_COMPUTE
     );
