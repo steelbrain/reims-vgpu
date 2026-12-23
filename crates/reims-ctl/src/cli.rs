@@ -1833,7 +1833,7 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
     }
     if !keep_files
         && entry.dir.join(vm::CONFIG_FILE).is_file()
-        && let Some((other, file)) = used_inside(&reg, name, &entry.dir)
+        && let Some((other, file)) = used_inside(&reg, name, &entry.dir)?
     {
         bail!(
             "{} also holds {other}'s files ({}), which deleting {name} with its files would \
@@ -1871,17 +1871,37 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
 }
 
 /// A VM other than `name` that `dir` holds, or one of whose files it holds (a disk used in
-/// place, say): the VM, and its directory or that file.
-fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Option<(String, PathBuf)> {
+/// place, say): the VM, and its directory or that file. An error where it finds none and another
+/// VM's settings don't read, whose files could be there.
+fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Result<Option<(String, PathBuf)>> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let shown = paths::tilde(dir);
     let dir = real(dir);
-    reg.vms.iter().filter(|e| e.name != name).find_map(|e| {
-        let files = Vm::load(&e.dir).map(|vm| vm.files()).unwrap_or_default();
-        std::iter::once(e.dir.clone())
-            .chain(files)
-            .find(|p| real(p).starts_with(&dir))
-            .map(|p| (e.name.clone(), p))
-    })
+    let mut unread = None;
+    for e in reg.vms.iter().filter(|e| e.name != name) {
+        let files = match Vm::load(&e.dir) {
+            Ok(vm) => vm.files(),
+            Err(err) => {
+                unread.get_or_insert((&e.name, err));
+                Vec::new()
+            }
+        };
+        let mut files = std::iter::once(e.dir.clone()).chain(files);
+        if let Some(p) = files.find(|p| real(p).starts_with(&dir)) {
+            return Ok(Some((e.name.clone(), p)));
+        }
+    }
+    if let Some((other, err)) = unread {
+        // A parse error's first line names the file and the place; the rest quotes the line.
+        let err = format!("{err:#}");
+        bail!(
+            "can't tell whether {shown} holds a file of {other}'s, whose settings can't be read \
+             ({}): put them right, or take {other} off the list (reims-ctl delete {other} \
+             --keep-files), and delete {name} then; or delete {name} and keep its files",
+            err.lines().next().unwrap_or_default()
+        );
+    }
+    Ok(None)
 }
 
 fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
@@ -3567,6 +3587,17 @@ mod tests {
         let e = format!("{:#}", delete_vm("a", false).unwrap_err());
         assert!(e.contains("c's files"), "{e}");
         assert_eq!(std::fs::read_to_string(&shared).unwrap(), "c's disk");
+        // A mistake in c's settings doesn't lose it its disk; taken off the list, it holds nothing.
+        let theirs = env.root.join("c").join(vm::CONFIG_FILE);
+        let settings = std::fs::read(&theirs).unwrap();
+        std::fs::write(&theirs, "name = \"c\"\ndisk = ").unwrap();
+        let e = format!("{:#}", delete_vm("a", false).unwrap_err());
+        assert!(
+            e.contains("a file of c's, whose settings can't be read"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "c's disk");
+        std::fs::write(&theirs, settings).unwrap();
         // Kept, its files may hold others'.
         delete_vm("a", true).unwrap();
         assert!(Registry::load().unwrap().find("a").is_none());
