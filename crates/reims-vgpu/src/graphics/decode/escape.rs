@@ -703,37 +703,21 @@ mod tests {
         assert_eq!(two(&mut r, 26), before + 2, "the copy destroyed");
     }
 
-    /// The Vulkan crate's metallib of the kernel that reaches a buffer through an address it
-    /// loads from another (its `reach.metal`), which a host without Metal takes as a Mac does.
-    const REACH: &[u8] = include_bytes!("../../../../reims-vgpu-vulkan/metallibs/reach.metallib");
-
-    /// On `P`, a buffer over a copy of its read-only pages whose identity escaped (an argument
-    /// encoder's write of its address). Where the platform keeps copies of its own
-    /// (`keeps_copies`, the rt platform's), the note puts the copy on its context's escaped
-    /// copies, which the decoder's begin hands each command buffer of the context
-    /// (`CommandBuffer::reaches_escaped`), and the copy comes off at the buffer's destroy. No
-    /// kernel reads the copy there: rt reaches no copy a command buffer leaves undeclared (its
-    /// translator lowers no address a function loads, and a texture over the copy is an image of
-    /// its own that rt fills only before the submissions that use it), and the rt platform's
+    /// On `P`, whose platform keeps copies of its own (the rt platform's), a buffer over a copy of
+    /// its read-only pages whose identity escaped (an argument encoder's write of its address): the
+    /// note puts the copy on its context's escaped copies, which the decoder's begin hands each
+    /// command buffer of the context (`CommandBuffer::reaches_escaped`), and the copy comes off at
+    /// the buffer's destroy. No kernel reads the copy here: rt reaches no copy a command buffer
+    /// leaves undeclared (its translator lowers no address a function loads, and a texture over the
+    /// copy is an image of its own that rt fills only before the submissions that use it), and the
+    /// rt platform's
     /// `an_escaped_copy_no_encoder_names_is_synced_at_its_process_s_commits_on_vulkan` holds the
-    /// sync. Otherwise the decoder lists nothing, and a kernel that reaches the buffer only through
-    /// that address, which the encoder makes resident (`useResource:usage:`) as Metal requires of
-    /// a buffer a function reaches through memory, reads the pages' old bytes before the guest's
-    /// CPU writes them, and after, their new ones: this holds the Vulkan platform's runtime's own
-    /// copy in, at a commit, of each copy its encoders' uses name, where a reach of a buffer no
-    /// encoder made resident, undefined in Metal, reads zero.
-    fn an_escaped_copy_over_read_only_pages<P: ApiPlatform>(keeps_copies: bool) {
+    /// sync.
+    fn an_escaped_copy_over_read_only_pages<P: ApiPlatform>() {
         use reims_vgpu_graphics::wire::{
             RGFX_CMD_SURFACE_PAGES, RGFX_CURSOR_SPAN, RgfxPageRun, RgfxSurfacePages,
         };
         use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
-        use reims_vgpu_vulkan::core::platform::blit::ResourceRef;
-        use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-        use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
-        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-        use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
-        use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
-        use reims_vgpu_vulkan::core::raise::OnFault;
 
         use super::super::surface_pages::guest_ram::{RAM, guest_ram};
 
@@ -755,19 +739,6 @@ mod tests {
             dec.surface_pages_available(),
             "no views of guest RAM on a host page of {page:#x}"
         );
-        // The buffer's first two words, three pages into the RAM.
-        // SAFETY: three pages into the RAM's `16 * page` bytes, which `ram` keeps mapped.
-        let words = unsafe { ram.at.add((3 * page) as usize).cast::<u32>() };
-        let write = |at: usize, value: u32| {
-            // SAFETY: a word of the buffer's pages, written while no command runs.
-            unsafe { words.add(at).write_volatile(value) }
-        };
-        const OLD: u32 = 0x1111_1111;
-        const NEW: u32 = 0x2222_2222;
-        // The kernel writes the word after the one it reads with what it read there: no change.
-        const AFTER: u32 = 0x5a5a_5a5a;
-        write(0, OLD);
-        write(1, AFTER);
 
         let blocks = RgfxSurfacePages {
             header: header(RGFX_CMD_SURFACE_PAGES),
@@ -809,81 +780,7 @@ mod tests {
             Some((NoCopy::ReadOnlyPages, true))
         );
         let listed = |dec: &GraphicsDecoder<P>| dec.escapes(0).map(|escapes| escapes.len());
-        assert_eq!(
-            listed(&dec),
-            Some(usize::from(keeps_copies)),
-            "the copy listed"
-        );
-        let Some(ObjHandle::Buffer(copy)) = dec.object(10) else {
-            panic!("no buffer 10");
-        };
-        if !keeps_copies {
-            let library = device.new_library(REACH).unwrap().unwrap().unwrap();
-            let f = library
-                .new_function(OnFault::Die, "reach")
-                .unwrap()
-                .unwrap();
-            let state = device
-                .new_compute_pipeline_state_for_function(Some(&f))
-                .unwrap()
-                .unwrap();
-            let shared = |length: u64| {
-                device
-                    .new_buffer_of_length(OnFault::Die, length, 0)
-                    .unwrap()
-                    .unwrap()
-            };
-            // The address the argument encoder wrote, and the kernel's two words.
-            let (addresses, out) = (shared(8), shared(8));
-            // SAFETY: Shared buffers of 8 bytes, which no command uses yet.
-            unsafe {
-                addresses
-                    .contents()
-                    .as_ptr::<u64>()
-                    .write(copy.gpu_address());
-                out.contents().as_ptr::<u32>().add(1).write(AFTER);
-            }
-            let queue = device.new_command_queue().unwrap();
-            // What the kernel reads through the address alone.
-            let reach = || {
-                let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
-                let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
-                let one = MtlSize::new(1, 1, 1);
-                let resources = [Some(ResourceRef::Buffer(copy))];
-                let buffers = [Some(&addresses), Some(&out)];
-                let cmds = [
-                    ComputeCmd::SetComputePipelineState {
-                        state: Some(&state),
-                    },
-                    ComputeCmd::SetBuffers {
-                        buffers: &buffers,
-                        offsets: &[0, 0],
-                        range: NsRange::new(0, 2),
-                    },
-                    // MTLResourceUsageRead.
-                    ComputeCmd::UseResources {
-                        resources: &resources,
-                        usage: 1,
-                    },
-                    ComputeCmd::DispatchThreads {
-                        threads_per_grid: one,
-                        threads_per_threadgroup: one,
-                    },
-                    ComputeCmd::EndEncoding,
-                ];
-                for cmd in cmds {
-                    e.encode(OnFault::Die, cmd).unwrap().go_on();
-                }
-                cb.commit(OnFault::Die).unwrap();
-                cb.wait_until_completed(OnFault::Die).unwrap();
-                assert!(cb.error().is_none(), "{:?}", cb.error());
-                // SAFETY: a Shared buffer's first word, read after the command buffer completed.
-                unsafe { out.contents().as_ptr::<u32>().read() }
-            };
-            assert_eq!(reach(), OLD, "before the CPU's write");
-            write(0, NEW);
-            assert_eq!(reach(), NEW, "after the CPU's write");
-        }
+        assert_eq!(listed(&dec), Some(1), "the copy listed");
         let destroy = RgfxObjectDestroy {
             header: header(RGFX_CMD_OBJECT_DESTROY),
             obj_id: 10,
@@ -898,7 +795,7 @@ mod tests {
     #[test]
     fn on_vulkan_rt_lists_an_escaped_copy_until_its_destroy() {
         use reims_vgpu_vulkan::RtPlatform;
-        an_escaped_copy_over_read_only_pages::<RtPlatform>(true);
+        an_escaped_copy_over_read_only_pages::<RtPlatform>();
     }
 
     /// The pages blocks [`no_copy_memory_over_pages_lies_over_the_guests_bytes`] makes its no-copy

@@ -47,8 +47,7 @@ const STITCH_TOOL: [&str; 6] = [
 ];
 
 /// The tests' metallibs of one source each, `src/gpu/<name>.metal`, in the record's order.
-const TEST_LIBRARIES: [&str; 9] = [
-    "reach",
+const TEST_LIBRARIES: [&str; 8] = [
     "rounding",
     "ycbcr_probe",
     "numbered_samplers",
