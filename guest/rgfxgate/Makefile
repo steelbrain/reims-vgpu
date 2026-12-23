@@ -59,7 +59,7 @@ OBJS = $(BUILD)/obj/RgfxGate.o $(BUILD)/obj/RgfxGateHooks.o \
 	$(BUILD)/obj/RgfxGateXstate.o $(BUILD)/obj/RgfxGateFreeOrder.o \
 	$(BUILD)/obj/GraftStart.o
 
-.PHONY: all clean test sigproof FORCE
+.PHONY: all clean FORCE
 all: $(PLIST)
 
 -include $(OBJS:.o=.d)
@@ -83,31 +83,9 @@ $(PAYLOAD):
 	python3 -I tools/pack-payload.py "$(BUNDLE_DIR)" $(PAYLOAD) $(ARCH_NAME)
 	@echo '$(BUNDLE_KEY)' > $(BUNDLE_STAMP)
 
-$(BUILD)/obj/RgfxGate.o: src/RgfxGate.cpp src/RgfxGate.hpp $(PAYLOAD)
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/obj/RgfxGateHooks.o: src/RgfxGateHooks.cpp src/RgfxGate.hpp src/rgfx_match.h $(PAYLOAD)
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/obj/RgfxGateInstall.o: src/RgfxGateInstall.cpp src/RgfxGate.hpp src/RgfxGatePrefs.hpp src/RgfxGateStop.hpp src/RgfxGateFile.hpp src/rgfx_tree.h src/rgfx_place.h src/rgfx_pass.h ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h $(PAYLOAD)
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/obj/RgfxGatePrefs.o: src/RgfxGatePrefs.cpp src/RgfxGatePrefs.hpp src/RgfxGateFile.hpp src/rgfx_gva_pref.h
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/obj/RgfxGateStop.o: src/RgfxGateStop.cpp src/RgfxGateStop.hpp src/RgfxGateFile.hpp src/rgfx_stop_daemon.h src/rgfx_match.h
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/obj/RgfxGateXstate.o: src/RgfxGateXstate.cpp src/RgfxGate.hpp src/rgfx_xstate.h
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/obj/RgfxGateFreeOrder.o: src/RgfxGateFreeOrder.cpp src/RgfxGate.hpp src/rgfx_free_order.h src/rgfx_gpu_stat.h
+# The compiler writes what each object includes (-MMD), the payload among it, which must be there
+# before the first compile.
+$(filter-out %/GraftStart.o,$(OBJS)): $(BUILD)/obj/%.o: src/%.cpp | $(PAYLOAD)
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
@@ -126,38 +104,9 @@ $(PLIST): $(BIN) Info.plist Makefile
 	@nm $(BIN) | grep ' _kmod_info$$' > /dev/null || { echo "no _kmod_info in $(BIN): OpenCore refuses it" >&2; exit 1; }
 	@echo "built $(KEXT)"
 
-sigproof: $(BUILD)/xstate_sigproof-x86_64
-
-$(BUILD)/xstate_sigproof-x86_64: tests/xstate_sigproof.c Makefile
-	@mkdir -p $(BUILD)
-	xcrun --sdk macosx clang -arch x86_64 -O2 -mmacosx-version-min=11.0 -Wall -Werror $< -o $@
-
-# The guest's proof is built here, not run: it runs in an x86-64 guest.
-test: sigproof
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/match_test.cpp -o $(BUILD)/obj/match_test
-	$(BUILD)/obj/match_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/amfi_test.cpp -o $(BUILD)/obj/amfi_test
-	$(BUILD)/obj/amfi_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/gva_pref_test.cpp -framework CoreFoundation -o $(BUILD)/obj/gva_pref_test
-	$(BUILD)/obj/gva_pref_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/tree_test.cpp -o $(BUILD)/obj/tree_test
-	$(BUILD)/obj/tree_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/place_test.cpp -o $(BUILD)/obj/place_test
-	$(BUILD)/obj/place_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/alias_test.cpp -o $(BUILD)/obj/alias_test
-	$(BUILD)/obj/alias_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/pass_test.cpp -o $(BUILD)/obj/pass_test
-	$(BUILD)/obj/pass_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/xstate_test.cpp -o $(BUILD)/obj/xstate_test
-	$(BUILD)/obj/xstate_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/free_order_test.cpp -o $(BUILD)/obj/free_order_test
-	$(BUILD)/obj/free_order_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/gpu_stat_test.cpp -o $(BUILD)/obj/gpu_stat_test
-	$(BUILD)/obj/gpu_stat_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc -I../kext/src -I../../crates/reims-vgpu-graphics/include '-DRGFX_GATE_SRC="$(CURDIR)/src"' tests/stop_daemon_test.cpp -framework CoreFoundation -o $(BUILD)/obj/stop_daemon_test
-	$(BUILD)/obj/stop_daemon_test
-	bash tests/payload_test.sh $(BUILD)/payload-test
+# The native tests, in a file of their own: this one is a source of the prebuilt sets
+# (../tools/prebuilt.py), which a test's rule is not.
+include tests.mk
 
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/gen $(KEXT) $(BUILD)/xstate_sigproof-x86_64

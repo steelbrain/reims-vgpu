@@ -62,7 +62,8 @@ HEADER_ARM64E = (
 )
 # What the set is built from, below the repository's root: what each part's
 # build reads (guest/kext, guest/bundle, guest/rgfxgate, guest/graft and the
-# wire header), and the files that build and stage it.
+# wire header), and the files that build and stage it. A part's tests.mk, the
+# rules of its tests and tools, builds nothing of the set and is not among them.
 INPUTS = (
     "crates/reims-vgpu-graphics/include",
     "guest/Makefile",
