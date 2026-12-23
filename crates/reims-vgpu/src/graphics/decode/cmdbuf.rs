@@ -2608,7 +2608,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 (room + 1).min(most)
             })
             .and_then(|most| {
-                let chunks = [self.deal_chunk_bytes(), self.deal_later_bytes(&rate)];
+                let chunks = [
+                    self.deal_chunk_bytes(),
+                    self.deal_later_bytes(ops.len(), &rate),
+                ];
                 deal(ops, self.deal_min_bytes(), chunks, most)
             });
         let walked = match cuts {
@@ -5147,6 +5150,14 @@ pub(super) const DEAL_MIN_ENCODERS: usize = 8;
 ///
 /// [`SPLIT_AFTER`]: super::split::SPLIT_AFTER
 pub(super) const DEAL_CHUNK_BYTES: usize = 4 * 1024;
+
+/// The op bytes a chunk after a buffer's first has at least on a Mac, however slowly the queue's
+/// last buffer walked, unless a third of what the first leaves is less
+/// ([`GraphicsDecoder::deal_later_bytes`]): about what a thread walks of a composite in
+/// [`SPLIT_AFTER`] on an M3 Max's performance core, 10 to 11 KiB (`composite_cost`, measured).
+///
+/// [`SPLIT_AFTER`]: super::split::SPLIT_AFTER
+pub(super) const DEAL_LATER_BYTES: usize = 3 * DEAL_CHUNK_BYTES;
 
 /// The most chunks a command buffer is dealt in where work its queue committed before is not yet
 /// complete as its walk starts: one a thread. Its chunks are cut [`DEAL_CHUNK_BYTES`] apart so the
@@ -16744,8 +16755,9 @@ mod tests {
 
     /// A buffer dealt to two threads notes how long its ops took to walk, on its queue, and the
     /// queue's next one is cut by it: after its first chunk, into chunks a thread walks in
-    /// [`SPLIT_AFTER`] on a Mac, no shorter than the first's least and no longer than half of what is left.
-    /// Elsewhere every chunk is as short as the first. One walked on one thread notes nothing.
+    /// [`SPLIT_AFTER`] on a Mac, no longer than half of what is left, and, however slowly it
+    /// walked, no shorter than a third of it or [`DEAL_LATER_BYTES`]. Elsewhere every chunk is as
+    /// short as the first. One walked on one thread notes nothing.
     ///
     /// [`SPLIT_AFTER`]: crate::graphics::decode::split::SPLIT_AFTER
     #[test]
@@ -16774,11 +16786,11 @@ mod tests {
         dealt(375, &short);
         assert_eq!(rate.dealt_in(SPLIT_AFTER), None, "walked on one thread");
 
-        assert_eq!(dealt(376, &ops), 9, "none dealt before it");
+        let on_mac = |parts| if cfg!(target_os = "macos") { parts } else { 9 };
+        assert_eq!(dealt(376, &ops), on_mac(4), "none dealt before it");
         assert!(rate.dealt_in(SPLIT_AFTER).is_some(), "its walk noted");
 
         rate.dealt(3 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
-        let on_mac = |parts| if cfg!(target_os = "macos") { parts } else { 9 };
         assert_eq!(
             dealt(377, &ops),
             on_mac(4),
@@ -16791,7 +16803,19 @@ mod tests {
             "a longer chunk for each thread"
         );
         rate.dealt(1, SPLIT_AFTER);
-        assert_eq!(dealt(379, &ops), 9, "no chunk shorter than the first");
+        assert_eq!(
+            dealt(379, &ops),
+            on_mac(4),
+            "no more parts for a slower walk"
+        );
+        let chunk = |bytes: usize| bytes.div_ceil(render_ops().len());
+        let long = passes(33 * chunk(DEAL_CHUNK_BYTES));
+        let later = if cfg!(target_os = "macos") {
+            (32 * chunk(DEAL_CHUNK_BYTES)).div_ceil(chunk(DEAL_LATER_BYTES))
+        } else {
+            32
+        };
+        assert_eq!(dealt(380, &long), 1 + later, "no third of a long buffer");
     }
 
     /// [`deal`] answers a stream under the least bytes from its length alone, so it reads none of

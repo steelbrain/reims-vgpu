@@ -4623,11 +4623,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         cmdbuf::DEAL_CHUNK_BYTES
     }
 
-    /// The least op bytes of each chunk dealt to a thread after a buffer's first:
-    /// [`Self::deal_chunk_bytes`], and on a Mac what a thread walks in [`split::SPLIT_AFTER`], at
-    /// the rate `rate` of its queue's last dealt buffer, where that is more and the tests set no
-    /// chunk's ([`split`], "The chunks on a Mac").
-    pub(crate) fn deal_later_bytes(&self, rate: &split::QueueRate) -> usize {
+    /// The least op bytes of each chunk dealt to a thread after the first of a buffer of `bytes`
+    /// of ops: [`Self::deal_chunk_bytes`], and on a Mac what a thread walks in
+    /// [`split::SPLIT_AFTER`], at the rate `rate` of its queue's last dealt buffer, or a third of
+    /// what a first chunk that long leaves, [`cmdbuf::DEAL_LATER_BYTES`] at the most, where one of
+    /// them is more and the tests set no chunk's ([`split`], "The chunks on a Mac").
+    pub(crate) fn deal_later_bytes(&self, bytes: usize, rate: &split::QueueRate) -> usize {
         let least = self.deal_chunk_bytes();
         if !cfg!(target_os = "macos") {
             return least;
@@ -4636,6 +4637,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         if self.shared.deal_chunk_bytes.lock().is_some() {
             return least;
         }
+        let third = bytes.saturating_sub(least) / 3;
+        let least = least.max(third.min(cmdbuf::DEAL_LATER_BYTES));
         (rate.dealt_in(split::SPLIT_AFTER)).map_or(least, |bytes| bytes.max(least))
     }
 
