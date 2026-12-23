@@ -4566,8 +4566,9 @@ an indirect dispatch whose arguments run past their buffer) and a refused draw
 are counted alone, and fail nothing. Where there is no stand-in (a message too
 short to name its queue, a queue the process does not hold), the error status is
 posted at once. Nothing in this lane ends the offending context or its process
-on malformed input. The host runs each op in a refusal scope (`reims_vgpu_vulkan::core::raise::refusals`): a
-death at a platform call, where the platform refuses a create or an encode,
+on malformed input. The host runs each op in a refusal scope
+(`reims_vgpu_vulkan::core::raise::refusals`): a death at a platform call, where
+the platform refuses a create or an encode,
 unwinds to the op's scope, and the op is refused there, logged once at WARN with
 the platform's reason. A panic in the device's code, a bug, is refused there
 too, logged at ERROR. Where Metal is known to assert, the op is refused before
