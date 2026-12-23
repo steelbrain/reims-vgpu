@@ -32,9 +32,12 @@
 #include "reims_graphics_wire.h" // RgfxTextureDescriptor (a typedef, not a tag)
 
 #ifdef __cplusplus
+#include <memory>
+
 class RgfxRegion;
 class RgfxSerializer;
 class RgfxSlabs;
+class RgfxTextureUploads;
 #endif
 
 #ifdef __cplusplus
@@ -343,12 +346,10 @@ void rgfxEndAtUnalignableLinearFormat(MTLPixelFormat format, id<MTLDevice> _Null
 id<MTLCommandQueue> _Nullable rgfxCopyQueue(id<MTLDevice> _Nullable device);
 
 #ifdef __cplusplus
-#include <memory>
-
 /// A device whose texture uploads need not be waited for: textureUploads, null where its host
 /// orders no queue's buffers after another's (RgfxTextureUploads.hpp).
 @protocol RgfxTextureUploading <NSObject>
-- (std::shared_ptr<class RgfxTextureUploads>)textureUploads;
+- (std::shared_ptr<RgfxTextureUploads>)textureUploads;
 @end
 #endif
 

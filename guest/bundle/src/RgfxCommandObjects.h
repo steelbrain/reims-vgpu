@@ -68,6 +68,7 @@ class RgfxEncoder;
 class RgfxReplyReader;
 class RgfxRegion;
 class RgfxSlabs;
+class RgfxTextureUploads;
 #endif
 
 NS_ASSUME_NONNULL_BEGIN
@@ -205,7 +206,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// The queue's buffers run after the process's texture uploads in `uploads`, null for none
 /// (RgfxTextureUploads.hpp). Once, before its first commit.
-- (void)rgfxSetTextureUploads:(std::shared_ptr<class RgfxTextureUploads>)uploads;
+- (void)rgfxSetTextureUploads:(std::shared_ptr<RgfxTextureUploads>)uploads;
 #endif
 
 @end
@@ -252,7 +253,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Commits the buffer as an upload into a texture that no call waits for, counted in `uploads`:
 /// its op stream has it signal its end, and the buffers posted from here on name it.
-- (void)rgfxCommitUpload:(class RgfxTextureUploads &)uploads;
+- (void)rgfxCommitUpload:(RgfxTextureUploads &)uploads;
 #endif
 
 /// The error options the buffer's descriptor asked for (errorOptions answers them).
