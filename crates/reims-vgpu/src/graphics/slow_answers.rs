@@ -689,8 +689,9 @@ mod tests {
                  ask, a start before it negative: -4.000 to 10.000 ms, 14.000 ms, at most 3.500 \
                  of them on a CPU, a Private 16.000 MiB on reims-vgpu.test-maker; 12.000 to \
                  15.000 ms, 3.000 ms, at most 0.750 of them on a CPU, a Shared 32.000 MiB on \
-                 reims-vgpu.test-maker), over 1 first-use waits of compute pipelines: 1 the no-copy buffers 1.000 ms, 2 the SURFACE_PAGES \
-                 settle 4.000 ms, the release's call 5.000 ms, then 0.000 ms until 5 the device \
+                 reims-vgpu.test-maker), over 1 first-use waits of compute pipelines: 1 the \
+                 no-copy buffers 1.000 ms, 2 the SURFACE_PAGES settle 4.000 ms, the release's \
+                 call 5.000 ms, then 0.000 ms until 5 the device \
                  cache's write-back ended, the write-back ended 0.000 ms after it, the unshares \
                  1.000 ms, 4 no display showing it 9.000 ms"
             )
