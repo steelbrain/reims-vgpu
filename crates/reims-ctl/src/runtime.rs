@@ -2335,7 +2335,10 @@ fn bring_back(
 
 /// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
 /// start says of how it was launched ([`launch_note`]). A start Windows refused the VM's RAM runs
-/// once more after a wait ([`retry_after`]). `left_copy` is [`Ready::left_copy`].
+/// once more after a wait ([`retry_after`]). `left_copy` is [`Ready::left_copy`]. Where another
+/// QEMU runs the VM first ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which
+/// holds the VM from no start ([`crate::hold`]), the start is refused and names it: the pid
+/// returned is one this start launched, which its caller may end.
 fn run_qemu(
     vm: &Vm,
     host: Host,
@@ -2395,7 +2398,8 @@ fn run_qemu(
             .with_context(|| format!("run {}", run.program.display()))?;
 
         let answers = || qmp::Qmp::connect(&sock, Duration::from_secs(2)).is_ok();
-        match came_up(&|| pid(vm), &answers, &|| detached.ended()) {
+        match came_up(&|| pid(vm), &answers, &detached) {
+            CameUp::Another(p) => bail!("{} already runs (pid {p})", vm.name()),
             CameUp::Running(p) => {
                 #[cfg(target_os = "linux")]
                 if matches!(launch, Launch::Scope(_)) {
@@ -2512,11 +2516,11 @@ pub fn prepare_start(
     command: &Invocation,
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
+    let _held = hold_to_start(vm, progress)?;
     let ready = ready_to_run(vm, host, extras, &mut |_, _| Ok(()), progress)?;
     let vm = &ready.vm;
     let ctx = Ctx {
         headless,
-    let _held = hold_to_start(vm, progress)?;
         ..context(vm, host)?
     };
     script_is_current(vm, &qemu::invocation(vm, &ctx)?, written_from, headless)?;
@@ -2696,6 +2700,8 @@ fn first_boot_runs(vm: &Vm, p: i32) -> String {
 enum CameUp {
     /// It runs, with this pid: QMP answered, or its pid file still named it at [`START_WAIT`].
     Running(i32),
+    /// Another QEMU runs the VM, with this pid, which its pid file names.
+    Another(i32),
     /// It exited: its pid file named it, then no running QEMU; or its process ended without
     /// writing it; or it wrote none within [`PID_FILE_WAIT`].
     Exited,
@@ -2713,23 +2719,28 @@ const PID_FILE_WAIT: Duration = Duration::from_secs(10);
 /// Waits up to [`START_WAIT`] for a start's QEMU, looking every 150 ms: it runs once `answers`
 /// (its QMP socket takes a client) while `pid` (what its pid file names, as [`pid`] reads it)
 /// names a running QEMU. It has exited where its pid file named it and then none; where its
-/// process has `ended` with none written, as QEMU's does where it cannot set up what an option
-/// asks, a host port to forward among them; and where none is written within [`PID_FILE_WAIT`].
-/// Each end is looked at once more 200 ms later, for a pid file written meanwhile.
+/// process, `launched`, has ended with none written, as QEMU's does where it cannot set up what an
+/// option asks, a host port to forward among them; and where none is written within
+/// [`PID_FILE_WAIT`]. Each end is looked at once more 200 ms later, for a pid file written
+/// meanwhile. A pid file that names another running QEMU than `launched` is that one's, and
+/// `launched`, which can't take the file's lock from it, ends by itself.
 fn came_up(
     pid: &dyn Fn() -> Option<i32>,
     answers: &dyn Fn() -> bool,
-    ended: &dyn Fn() -> bool,
+    launched: &crate::os::Detached,
 ) -> CameUp {
     let start = Instant::now();
     let mut seen = false;
     loop {
         if let Some(p) = pid() {
             seen = true;
+            if !launched.may_be(p) {
+                return CameUp::Another(p);
+            }
             if answers() {
                 return CameUp::Running(p);
             }
-        } else if seen || ended() || start.elapsed() > PID_FILE_WAIT {
+        } else if seen || launched.ended() || start.elapsed() > PID_FILE_WAIT {
             // QEMU wrote its pid file and exited, exited without writing it, or never wrote it.
             std::thread::sleep(Duration::from_millis(200));
             if pid().is_none() {
@@ -4823,8 +4834,8 @@ mod tests {
 
     /// A start whose QEMU exits before it writes its pid file, as QEMU does where it cannot set
     /// up a host port to forward, says so once QEMU's process has ended, run detached as a start
-    /// runs it, not 10 s in (a start so refused waited 10-11 s); one whose pid file names a
-    /// running QEMU that answers runs.
+    /// runs it, not 10 s in (a start so refused waited 10-11 s); one whose pid file names another
+    /// running QEMU says which, though that one answers; and one whose own QEMU answers runs.
     #[test]
     fn a_start_whose_qemu_exits_before_its_pid_file_says_so_once_it_ends() {
         let env = crate::testenv::Env::new("came-up");
@@ -4847,7 +4858,7 @@ mod tests {
         let detached = crate::os::spawn_detached(stand_in, log).unwrap();
         let t = Instant::now();
         assert!(!detached.ended(), "it runs");
-        let came = came_up(&|| pid_at(&pidfile), &|| false, &|| detached.ended());
+        let came = came_up(&|| pid_at(&pidfile), &|| false, &detached);
         let took = t.elapsed();
         assert_eq!(came, CameUp::Exited);
         assert!(
@@ -4855,10 +4866,20 @@ mod tests {
             "said {took:?} in, for a QEMU that ran about 2 s"
         );
         let mut running = test_qemu(&pidfile, 30);
-        let came = came_up(&|| pid_at(&pidfile), &|| true, &|| false);
+        let came = came_up(&|| pid_at(&pidfile), &|| true, &detached);
         let _ = running.kill();
         let _ = running.wait();
-        assert_eq!(came, CameUp::Running(running.id() as i32));
+        assert_eq!(came, CameUp::Another(running.id() as i32));
+        #[cfg(unix)]
+        {
+            let mut own = std::process::Command::new("sh");
+            own.args(["-c", "echo $$ > \"$0\"; sleep 3; :"]);
+            own.arg(&pidfile);
+            let log = std::fs::File::create(env.root.join("qemu.log")).unwrap();
+            let detached = crate::os::spawn_detached(own, log).unwrap();
+            let came = came_up(&|| pid_at(&pidfile), &|| true, &detached);
+            assert!(matches!(came, CameUp::Running(_)), "{came:?}");
+        }
     }
 
     /// What [`test_qemu`] runs as a QEMU on Windows: this test binary, which writes its pid to

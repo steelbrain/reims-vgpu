@@ -429,6 +429,11 @@ impl Detached {
     pub fn ended(&self) -> bool {
         self.pid.is_some_and(|p| gone(p) || zombie(p))
     }
+
+    /// Whether `pid` may be its pid: it is, or its own did not come.
+    pub fn may_be(&self, pid: i32) -> bool {
+        self.pid.is_none_or(|p| p == pid)
+    }
 }
 
 /// Whether process `pid` has ended and waits, a zombie, for its parent to collect it: its state

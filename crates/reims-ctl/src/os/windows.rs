@@ -511,6 +511,13 @@ impl Detached {
     pub fn ended(&self) -> bool {
         self.0.ended()
     }
+
+    /// Whether `pid` may be its pid: it is, or Windows does not tell its own.
+    pub fn may_be(&self, pid: i32) -> bool {
+        // SAFETY: the handle is open.
+        let own = unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.0.0) };
+        own == 0 || own == pid as u32
+    }
 }
 
 /// Makes the process `line` runs, with `flags`, the environment block `env` (this process's
