@@ -835,6 +835,41 @@ mod tests {
         assert_eq!(answers, (true, false), "(slots, memory_type)");
     }
 
+    /// The installer says, before it builds, that VMs won't start on a Linux older than the one
+    /// they need, and nothing on that one or a newer one.
+    #[test]
+    fn the_installer_says_that_vms_need_a_newer_kernel() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let script = Path::new(&dir).join("../../scripts/install-ctl.sh");
+        let text = std::fs::read_to_string(&script).unwrap();
+        assert!(text.contains("note=\"$(old_kernel_note \"$(uname -r)\")\""));
+        let function = script_function(&text, "old_kernel_note");
+        let note = |release: &str| {
+            let out = bash()
+                .arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\n{function}old_kernel_note \"$1\""
+                ))
+                .arg("note")
+                .arg(release)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{release}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let (major, minor) = crate::runtime::MIN_LINUX;
+        let need = format!("need Linux {major}.{minor} or later");
+        for (release, shown) in [("7.1.9-arch1-1", "7.1"), ("6.17.0-8-generic", "6.17")] {
+            let said = note(release);
+            assert!(said.contains(&format!("it runs Linux {shown},")), "{said}");
+            assert!(said.contains(&need), "{said}");
+        }
+        for release in ["7.2.0-1-default", "7.10.3", "8.0.1", "odd"] {
+            assert_eq!(note(release), "", "{release}");
+        }
+    }
+
     /// The installer's prune keeps a build older than the newest three while a QEMU runs from
     /// it, started as reims-ctl starts it, through `qemu/current`, which a newer build then
     /// took; and removes the old builds nothing runs. The test runs on Linux alone, whose /proc

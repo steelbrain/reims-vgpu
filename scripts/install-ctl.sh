@@ -76,9 +76,10 @@
 #
 # REIMS_INSTALL_SKIP_HOST_CHECKS=1 skips the checks of this host for the VMs
 # it runs, with the changes they offer to make through sudo, and says once that
-# it skipped them: on Linux, KVM, /dev/udmabuf and its group, vm.max_map_count,
-# MGLRU's min_ttl_ms, the udev rule for USB passthrough and the kvm group; on
-# Windows, the Windows Hypervisor Platform. A Mac has none to skip: its one
+# it skipped them: on Linux, the kernel's version, KVM, /dev/udmabuf and its
+# group, vm.max_map_count, MGLRU's min_ttl_ms, the udev rule for USB
+# passthrough and the kvm group; on Windows, the Windows Hypervisor Platform. A
+# Mac has none to skip: its one
 # check for VMs, of its macOS release, decides whether mesa, a dependency, is
 # installed. It never skips what the build needs or refuses: the host's OS and
 # architecture, the CLANG64 shell, a path with a space, the dependencies and
@@ -592,7 +593,7 @@ if [[ $SKIP_HOST_CHECKS == 1 ]]; then
   if [[ $WINDOWS == 1 ]]; then
     say "REIMS_INSTALL_SKIP_HOST_CHECKS=1: skipping this host's check for VMs, of the Windows Hypervisor Platform; reims-ctl doctor checks the host"
   elif [[ $OS == Linux ]]; then
-    say "REIMS_INSTALL_SKIP_HOST_CHECKS=1: skipping this host's checks for VMs (KVM, /dev/udmabuf and its group, vm.max_map_count, MGLRU's min_ttl_ms, the USB udev rule and the kvm group); reims-ctl doctor checks the host"
+    say "REIMS_INSTALL_SKIP_HOST_CHECKS=1: skipping this host's checks for VMs (the kernel's version, KVM, /dev/udmabuf and its group, vm.max_map_count, MGLRU's min_ttl_ms, the USB udev rule and the kvm group); reims-ctl doctor checks the host"
   fi
 fi
 # On Windows, VMs run on the Windows Hypervisor Platform, an optional feature of
@@ -601,10 +602,21 @@ if [[ $WINDOWS == 1 && $SKIP_HOST_CHECKS == 0 ]]; then
   whp="$(powershell -NoProfile -Command "(Get-CimInstance Win32_OptionalFeature -Filter \"Name='HypervisorPlatform'\").InstallState" 2>/dev/null | tr -d '\r')"
   [[ $whp == 1 ]] || warn "the Windows Hypervisor Platform is off, and VMs run on it: turn it on in Windows Features (run optionalfeatures, tick Windows Hypervisor Platform), then restart Windows"
 fi
-# Linux's checks are for the VMs it runs: KVM, the library's GPU access to the
+# old_kernel_note RELEASE: where the running kernel, RELEASE as uname -r names it, is older than
+# the 7.2 a VM on reims-vgpu's GPU needs (reims-ctl's runtime::MIN_LINUX), what that means, before
+# a build that takes many minutes.
+old_kernel_note() {
+  if [[ $1 =~ ^([0-9]+)\.([0-9]+) ]] &&
+    ((BASH_REMATCH[1] < 7 || (BASH_REMATCH[1] == 7 && BASH_REMATCH[2] < 2))); then
+    echo "VMs on this host will not start: it runs Linux ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, and VMs on reims-vgpu's GPU need Linux 7.2 or later. Install a newer kernel before you start one; reims-ctl and QEMU install anyway."
+  fi
+}
+# Linux's checks are for the VMs it runs: the kernel, KVM, the library's GPU access to the
 # guest's memory, and USB passthrough. KVM runs x86-64 VMs on x86-64 and arm64
 # VMs on arm64; arm64 VMs on x86-64 are emulated by TCG.
 if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
+  note="$(old_kernel_note "$(uname -r)")"
+  [[ -z $note ]] || warn "$note"
   if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
     vms="VMs will not start"
     [[ $ARCH == x86_64 ]] && vms="x86-64 VMs will not start (arm64 VMs, which TCG emulates here, start without it)"

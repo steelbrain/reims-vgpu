@@ -363,6 +363,9 @@ pub fn create_with(
     if !Profile::supported_on(host).contains(&profile) {
         bail!("{}", crate::host::UNSUPPORTED);
     }
+    if let Some(n) = old_kernel_note(&spec.name, host, graphics, crate::runtime::host_kernel()) {
+        progress(&n);
+    }
     if profile == Profile::VmappleArm64 {
         return create_vmapple(spec, progress, restorer, cancel);
     }
@@ -488,6 +491,27 @@ pub fn create_with(
         }
     });
     finish(&spec.name, &dir, taken, result, progress)
+}
+
+/// What a create says first, before a download that can be 25 GB, where the host's `kernel` runs
+/// no VM on reims-vgpu's GPU, which `name`'s start then refuses ([`crate::runtime::MIN_LINUX`]).
+/// The VM is made all the same: it starts once the kernel is newer.
+fn old_kernel_note(
+    name: &str,
+    host: Host,
+    graphics: Graphics,
+    kernel: Option<(u32, u32)>,
+) -> Option<String> {
+    let v = kernel.filter(|&v| v < crate::runtime::MIN_LINUX)?;
+    if host.os != crate::host::Os::Linux || graphics != Graphics::ReimsVgpu {
+        return None;
+    }
+    let min = crate::runtime::MIN_LINUX;
+    Some(format!(
+        "this host runs Linux {}.{}, and VMs on reims-vgpu's GPU need Linux {}.{} or later: {name} \
+         won't start here until you install a newer kernel",
+        v.0, v.1, min.0, min.1
+    ))
 }
 
 /// Saves and registers the VM made in `dir`, or, where making it failed, removes what was made:
@@ -2972,6 +2996,33 @@ esac
         assert!(std::fs::read(&read).unwrap() == bytes);
         let made = probe(&img, &disk).unwrap();
         assert!(made.backing.is_none() && made.format == "qcow2");
+    }
+
+    /// A create on a Linux too old for a VM on reims-vgpu's GPU says so, whatever the VM; on
+    /// another device, a newer kernel or another host it says nothing.
+    #[test]
+    fn a_create_on_an_old_kernel_says_the_vm_won_t_start() {
+        use crate::host::{Arch, Os};
+        let host = |os| Host {
+            os,
+            arch: Arch::X86_64,
+        };
+        let note = |os, graphics, v| old_kernel_note("mac", host(os), graphics, v);
+        assert_eq!(
+            note(Os::Linux, Graphics::ReimsVgpu, Some((7, 1))).as_deref(),
+            Some(
+                "this host runs Linux 7.1, and VMs on reims-vgpu's GPU need Linux 7.2 or later: \
+                 mac won't start here until you install a newer kernel"
+            )
+        );
+        for (os, graphics, v) in [
+            (Os::Linux, Graphics::ReimsVgpu, Some((7, 2))),
+            (Os::Linux, Graphics::ReimsVgpu, None),
+            (Os::Linux, Graphics::VmwareSvga, Some((6, 18))),
+            (Os::Windows, Graphics::ReimsVgpu, Some((6, 18))),
+        ] {
+            assert_eq!(note(os, graphics, v), None, "{os:?}, {graphics:?}, {v:?}");
+        }
     }
 
     /// A disk's conversion stops where the create's cancel is set, as at Ctrl-C or as the
