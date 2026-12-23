@@ -44,7 +44,25 @@ pub struct Kext {
     pub files: &'static [(&'static str, &'static [u8])],
 }
 
+/// The guest's drivers for QEMU's Wi-Fi card, `reims-wlan`, each for macOS releases of its own, as
+/// their Darwin versions say: the kexts of the set only a VM with wireless on ([`crate::wireless`])
+/// has in its OpenCore image.
+pub const WIFI_KEXTS: [&str; 2] = ["ReimsWlan.kext", "ReimsWlan15.kext"];
+
 impl Kext {
+    /// Whether a VM's OpenCore image is to hold it, where the VM has wireless on as `wireless`
+    /// says: each of the set, but the Wi-Fi card's drivers only with it.
+    pub fn is_for(&self, wireless: bool) -> bool {
+        wireless || !self.drives_wifi()
+    }
+
+    /// Whether it is one of the Wi-Fi card's drivers ([`WIFI_KEXTS`]).
+    pub fn drives_wifi(&self) -> bool {
+        WIFI_KEXTS
+            .iter()
+            .any(|k| self.bundle.eq_ignore_ascii_case(k))
+    }
+
     /// Its executable's bytes, where it has one.
     pub fn executable_bytes(&self) -> Option<&'static [u8]> {
         let exe = self.executable?;
@@ -86,6 +104,12 @@ pub fn set() -> Result<&'static [Kext]> {
         "this reims-ctl was built without reims-vgpu's guest kexts (guest/prebuilt/set.toml): \
          run reims-ctl update",
     )
+}
+
+/// Each of [`set`] the OpenCore image of a VM is to hold, by whether it has wireless on
+/// ([`Kext::is_for`]).
+pub fn set_for(wireless: bool) -> Result<Vec<&'static Kext>> {
+    Ok(set()?.iter().filter(|k| k.is_for(wireless)).collect())
 }
 
 /// The set reims-ctl carries: the embedded one.
@@ -503,6 +527,26 @@ mod tests {
             min_kernel: None,
             max_kernel: None,
             files: &[("Contents/Info.plist", b"<plist>b</plist>")],
+        },
+        Kext {
+            bundle: "ReimsWlan.kext",
+            executable: Some("Contents/MacOS/ReimsWlan"),
+            min_kernel: Some("25.0.0"),
+            max_kernel: None,
+            files: &[
+                ("Contents/Info.plist", b"<plist>w</plist>"),
+                ("Contents/MacOS/ReimsWlan", b"\xcf\xfa\xed\xfe w"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan15.kext",
+            executable: Some("Contents/MacOS/ReimsWlan15"),
+            min_kernel: Some("24.6.0"),
+            max_kernel: Some("24.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w15</plist>"),
+                ("Contents/MacOS/ReimsWlan15", b"\xcf\xfa\xed\xfe w15"),
+            ],
         },
     ];
 
@@ -952,7 +996,7 @@ mod tests {
         let d = scratch("kexts");
         let bundles = kexts_in(&d, SET).unwrap();
         let names: Vec<_> = bundles.iter().map(|b| b.file_name().unwrap()).collect();
-        assert_eq!(names, ["A.kext", "B.kext"]);
+        assert_eq!(names, [&["A.kext", "B.kext"][..], &WIFI_KEXTS[..]].concat());
         assert_eq!(
             std::fs::read(bundles[0].join("Contents/MacOS/A")).unwrap(),
             b"\xcf\xfa\xed\xfe a"
@@ -972,14 +1016,32 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// The Wi-Fi card's drivers are for a VM with wireless on alone, each of them; every other kext
+    /// is for every VM.
+    #[test]
+    fn the_wifi_drivers_are_for_wireless_vms_alone() {
+        let names = |wireless| -> Vec<&str> {
+            let set = set_for(wireless).unwrap();
+            set.iter().map(|k| k.bundle).collect()
+        };
+        assert_eq!(names(false), ["A.kext", "B.kext"]);
+        assert_eq!(
+            names(true),
+            [&["A.kext", "B.kext"][..], &WIFI_KEXTS[..]].concat()
+        );
+    }
+
     /// The set embedded, where the checkout has one, is whole: each kext's executable is one of
-    /// its files, and its bounds are X.Y.Z.
+    /// its files, and its bounds are X.Y.Z. Each driver of the Wi-Fi card it has is one of
+    /// [`WIFI_KEXTS`], which a VM without the card would be given otherwise.
     #[test]
     fn the_embedded_set_is_whole() {
         let Some(set) = super::SET else { return };
         assert!(!set.is_empty());
         for k in set {
             assert!(k.bundle.ends_with(".kext"), "{k:?}");
+            let wifi = k.bundle.to_ascii_lowercase().contains("wlan");
+            assert_eq!(wifi, k.drives_wifi(), "{}", k.bundle);
             assert!(
                 k.executable.is_none() || k.executable_bytes().is_some(),
                 "{}: its executable is not in the bundle",

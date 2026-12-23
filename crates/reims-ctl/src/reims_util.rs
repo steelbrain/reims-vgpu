@@ -337,20 +337,24 @@ struct Smbios {
     serial: String,
 }
 
-/// The arguments that add kexts to the OpenCore image of a VM on `graphics`: on reims-vgpu's own
-/// device, each of the guest's kexts ([`prebuilt::guest_kexts`], written to the data directory
-/// first), in the set's order, which is the order OpenCore loads them in; none on another.
-pub fn kext_args(graphics: Graphics) -> Result<Vec<String>> {
+/// The arguments that add kexts to the OpenCore image of a VM on `graphics`, with wireless on or
+/// not: on reims-vgpu's own device, each of the guest's kexts the VM is to have
+/// ([`Kext::is_for`]; [`prebuilt::guest_kexts`], written to the data directory first), in the set's
+/// order, which is the order OpenCore loads them in; none on another.
+pub fn kext_args(graphics: Graphics, wireless: bool) -> Result<Vec<String>> {
     if graphics != Graphics::ReimsVgpu {
         return Ok(Vec::new());
     }
-    add_kexts(prebuilt::set()?, &prebuilt::guest_kexts()?)
+    let bundles = prebuilt::guest_kexts()?;
+    let all = prebuilt::set()?.iter().zip(bundles);
+    let (set, bundles): (Vec<_>, Vec<_>) = all.filter(|(k, _)| k.is_for(wireless)).unzip();
+    add_kexts(&set, &bundles)
 }
 
 /// `--add-kext PATH[,MIN[,MAX]]` for each of `set`, at `bundles`: its bundle's path, then the
 /// Darwin versions it loads on, as reims-util takes them. A bound only of the newest is given
 /// with the oldest, 0.0.0, before it.
-fn add_kexts(set: &[Kext], bundles: &[PathBuf]) -> Result<Vec<String>> {
+fn add_kexts(set: &[&Kext], bundles: &[PathBuf]) -> Result<Vec<String>> {
     let mut args = Vec::new();
     for (k, b) in set.iter().zip(bundles) {
         let mut v = b
@@ -948,7 +952,7 @@ mod tests {
             .map(|n| PathBuf::from(format!("/d/kexts-1/{n}.kext")))
             .collect();
         assert_eq!(
-            add_kexts(SET, &at).unwrap(),
+            add_kexts(&SET.iter().collect::<Vec<_>>(), &at).unwrap(),
             [
                 "--add-kext",
                 "/d/kexts-1/A.kext,25.4.0,25.99.99",
@@ -961,8 +965,11 @@ mod tests {
             ]
         );
         let comma = vec![PathBuf::from("/d,e/A.kext")];
-        assert!(add_kexts(&SET[..1], &comma).is_err());
-        assert!(kext_args(Graphics::VmwareSvga).unwrap().is_empty());
+        assert!(add_kexts(&[&SET[0]], &comma).is_err());
+        assert!(
+            kext_args(Graphics::VmwareSvga, false).unwrap().is_empty()
+                && kext_args(Graphics::VmwareSvga, true).unwrap().is_empty()
+        );
     }
 
     #[test]

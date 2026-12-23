@@ -14,6 +14,10 @@
 //! [`OLD_IMAGE`] or [`OLD_QCOW2`], and one elsewhere where it is; a file at that name that is not
 //! the image kept there stops the renewal ([`KeepsImage`]).
 //!
+//! The kexts that drive the Wi-Fi card, each on macOS releases of its own, are only for a VM with
+//! wireless on ([`Kext::is_for`]): the next start after it is turned on makes the image again with
+//! them, and turning it off leaves the image as it is, as they do nothing without the card.
+//!
 //! An image is read as reims-util writes it: qcow2 (or raw), a GPT, and a FAT32 EFI system
 //! partition holding EFI/OC/config.plist.
 
@@ -461,7 +465,7 @@ enum GuestKexts {
 /// bundles, disabled ones too), holds `set`; `same` tells whether it holds a kext's executable as
 /// reims-ctl carries it, which is asked where the kext has one.
 fn guest_kexts(
-    set: &'static [Kext],
+    set: &[&'static Kext],
     loaded: &[&str],
     listed: &[&str],
     same: &mut dyn FnMut(&Kext) -> bool,
@@ -487,7 +491,7 @@ fn guest_kexts(
     let mut last = None;
     let other: Vec<_> = set
         .iter()
-        .filter(|k| {
+        .filter(|&&k| {
             let i = at(k);
             let in_order = last < i;
             last = i;
@@ -503,12 +507,34 @@ fn guest_kexts(
     }
 }
 
+/// How an image holds the guest's kexts this reims-ctl carries, by the VM it is for
+/// ([`Kext::is_for`]): a VM's wireless can be turned on and off with the image as it was.
+#[derive(Clone, Debug, PartialEq)]
+struct ImageKexts {
+    /// Those of a VM without wireless. The Wi-Fi card's drivers, where the image has them, are not
+    /// looked at: they do nothing in a guest without the card.
+    wired: GuestKexts,
+    /// Those of a VM with wireless on: the whole set.
+    wireless: GuestKexts,
+}
+
+impl ImageKexts {
+    /// How the image holds those `vm` is to have.
+    fn of(&self, vm: &Vm) -> &GuestKexts {
+        if vm.config.wireless {
+            &self.wireless
+        } else {
+            &self.wired
+        }
+    }
+}
+
 /// How a VM's OpenCore image holds the guest's kexts this reims-ctl carries; None where the
 /// image cannot be read, an error where reims-ctl carries no set. What a read of the image finds
 /// is kept while its file stays as it was ([`KEPT`]): the interface's VM pane asks at each draw,
 /// a few times a second, and a read reads the image's config.plist and the kexts' executables,
 /// megabytes.
-fn image_guest_kexts(vm: &Vm) -> Option<Result<GuestKexts>> {
+fn image_guest_kexts(vm: &Vm) -> Option<Result<ImageKexts>> {
     let q = vm.config.q35.as_ref()?;
     let image = vm.path(&q.opencore);
     let format = q.opencore_format;
@@ -546,7 +572,7 @@ fn image_guest_kexts(vm: &Vm) -> Option<Result<GuestKexts>> {
 struct Kept {
     format: ImageFormat,
     stamp: Stamp,
-    kexts: GuestKexts,
+    kexts: ImageKexts,
 }
 
 /// What reads of images found, by the image's path ([`image_guest_kexts`]). A read's answer is
@@ -593,12 +619,12 @@ impl Stamp {
 
 /// How the image at `image` holds the guest's kexts `set` gives; None where the image cannot be
 /// read, an error where `set` gives one. Each executable is compared whole, however large
-/// ([`Fat32::holds`]).
+/// ([`Fat32::holds`]), and once.
 fn guest_kexts_in(
     image: &Path,
     format: ImageFormat,
     set: impl FnOnce() -> Result<&'static [Kext]>,
-) -> Option<Result<GuestKexts>> {
+) -> Option<Result<ImageKexts>> {
     let disk = Disk::open(image, format).ok()?;
     let fat = Fat32::open(&disk, esp(&disk).ok()?).ok()?;
     let config = fat.read_file("EFI/OC/config.plist").ok()??;
@@ -607,20 +633,25 @@ fn guest_kexts_in(
         Ok(s) => s,
         Err(e) => return Some(Err(e)),
     };
+    let mut compared = BTreeMap::new();
     let mut same = |k: &Kext| {
-        let (Some(exe), Some(carried)) = (k.executable, k.executable_bytes()) else {
-            return false;
-        };
-        let file = format!("EFI/OC/Kexts/{}/{exe}", k.bundle);
-        matches!(fat.holds(&file, carried), Ok(Some(true)))
+        *compared.entry(k.bundle).or_insert_with(|| {
+            let (Some(exe), Some(carried)) = (k.executable, k.executable_bytes()) else {
+                return false;
+            };
+            let file = format!("EFI/OC/Kexts/{}/{exe}", k.bundle);
+            matches!(fat.holds(&file, carried), Ok(Some(true)))
+        })
     };
-    let listed = config.configured_kexts();
-    Some(Ok(guest_kexts(
-        set,
-        &config.loaded_kexts(),
-        &listed,
-        &mut same,
-    )))
+    let (loaded, listed) = (config.loaded_kexts(), config.configured_kexts());
+    let mut held = |wireless: bool| {
+        let set: Vec<_> = set.iter().filter(|k| k.is_for(wireless)).collect();
+        guest_kexts(&set, &loaded, &listed, &mut same)
+    };
+    Some(Ok(ImageKexts {
+        wired: held(false),
+        wireless: held(true),
+    }))
 }
 
 /// What to tell of a VM on reims-vgpu's own GPU device whose OpenCore image lacks the guest's
@@ -634,7 +665,7 @@ pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
     if vm.config.graphics() != Graphics::ReimsVgpu {
         return None;
     }
-    match image_guest_kexts(vm)? {
+    match image_guest_kexts(vm)?.map(|kexts| kexts.of(vm).clone()) {
         Err(e) => Some(format!("{e:#}")),
         Ok(GuestKexts::Held | GuestKexts::Other(_) | GuestKexts::Older(_)) => None,
         Ok(GuestKexts::Lacks(b)) => Some(format!(
@@ -652,17 +683,15 @@ pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
 /// or reims-ctl carries none; false where the image cannot be read.
 pub fn guest_kexts_differ(vm: &Vm) -> bool {
     vm.config.graphics() == Graphics::ReimsVgpu
-        && matches!(
-            image_guest_kexts(vm),
-            Some(Err(_) | Ok(GuestKexts::Lacks(_) | GuestKexts::Older(_) | GuestKexts::Other(_)))
-        )
+        && image_guest_kexts(vm)
+            .is_some_and(|read| !matches!(read, Ok(kexts) if *kexts.of(vm) == GuestKexts::Held))
 }
 
 /// Whether a VM on reims-vgpu's own device has an OpenCore image that holds the guest's kexts this
-/// reims-ctl carries, each in the set's order and of its build.
+/// reims-ctl carries, each in the set's order and of its build, the Wi-Fi card's drivers aside.
 pub fn holds_guest_kexts(vm: &Vm) -> bool {
     vm.config.graphics() == Graphics::ReimsVgpu
-        && matches!(image_guest_kexts(vm), Some(Ok(GuestKexts::Held)))
+        && matches!(image_guest_kexts(vm), Some(Ok(kexts)) if kexts.wired == GuestKexts::Held)
 }
 
 /// Whether `vm`'s OpenCore image holds the guest's kexts this reims-ctl carries
@@ -683,16 +712,41 @@ pub fn holds_guest_kexts_once_prepared(vm: &Vm) -> bool {
 /// with this reims-ctl: each of the guest's kexts, but other builds of some than this reims-ctl
 /// carries, or out of the set's order ([`OlderKexts::Builds`]); or an older set of reims-vgpu's
 /// own kexts, without some of this set's, as an image made before Graft (11-08) has
-/// ([`OlderKexts::Set`]). None for any other image, or one that cannot be read.
+/// ([`OlderKexts::Set`]); or, for a VM with wireless on, all but the Wi-Fi card's drivers, as one
+/// made while it was off has ([`OlderKexts::NoWifi`]). None for any other image, or one that
+/// cannot be read.
 pub fn older_guest_kexts(vm: &Vm) -> Option<OlderKexts> {
     if vm.config.graphics() != Graphics::ReimsVgpu {
         return None;
     }
-    match image_guest_kexts(vm)? {
-        Ok(GuestKexts::Other(_)) => Some(OlderKexts::Builds),
-        Ok(GuestKexts::Older(lacks)) => Some(OlderKexts::Set(lacks)),
+    match image_guest_kexts(vm)?.ok()?.of(vm).clone() {
+        GuestKexts::Other(_) => Some(OlderKexts::Builds),
+        GuestKexts::Older(lacks) if lacks_wifi_alone(&lacks) => Some(OlderKexts::NoWifi),
+        GuestKexts::Older(lacks) => Some(OlderKexts::Set(lacks)),
         _ => None,
     }
+}
+
+/// Whether `lacks`, what an image has not of the set, is every driver of the Wi-Fi card, and no
+/// other kext.
+fn lacks_wifi_alone(lacks: &[&str]) -> bool {
+    let set = prebuilt::set().unwrap_or_default();
+    let wifi = set.iter().filter(|k| k.drives_wifi()).map(|k| k.bundle);
+    !lacks.is_empty() && wifi.eq(lacks.iter().copied())
+}
+
+/// What to tell as wireless is turned on for a VM whose OpenCore image has no driver for its Wi-Fi
+/// card: that its next start replaces the image ([`renew_keeping`]), and where the one it has,
+/// which may be one the user gave, is then. None where the image has it, or no start would add it.
+pub fn wifi_driver_note(vm: &Vm) -> Option<String> {
+    if older_guest_kexts(vm) != Some(OlderKexts::NoWifi) {
+        return None;
+    }
+    Some(format!(
+        "its next start makes it a new OpenCore image, which adds the driver of its Wi-Fi card, \
+         presenting the same Mac, and keeps the one it has as {}",
+        paths::tilde(&kept_at(vm)?)
+    ))
 }
 
 /// What an OpenCore image an older reims-ctl made holds of the guest's kexts
@@ -703,6 +757,8 @@ pub enum OlderKexts {
     Builds,
     /// An older set, without these of this one's.
     Set(Vec<&'static str>),
+    /// Each but the drivers of the Wi-Fi card, which the VM has with wireless on.
+    NoWifi,
 }
 
 /// Whether a VM's OpenCore image has OpenCore load any of reims-vgpu's own kexts, of this set or
@@ -749,10 +805,10 @@ pub fn made_for_other_graphics(vm: &Vm) -> bool {
 /// one, so a renewal stopped at any point leaves the old image or the whole new one at the VM's
 /// path, and either boots.
 /// It holds the kexts for the VM's graphics ([`reims_util::kext_args`]): on reims-vgpu's own
-/// device, the guest's that this reims-ctl carries. It keeps the installer's language the old
-/// image sets, where it sets one ([`Config::prev_lang`]), so a renewal changes neither the
-/// image's Mac nor its language. The VM keeps its OVMF: its variables hold
-/// its boot entries. The image is set in the VM's settings as they are once it is made, which
+/// device, the guest's that this reims-ctl carries, the Wi-Fi card's drivers among them where the VM
+/// has wireless on. It keeps the installer's language the old image sets, where it sets one
+/// ([`Config::prev_lang`]), so a renewal changes neither the image's Mac nor its language. The VM
+/// keeps its OVMF: its variables hold its boot entries. The image is set in the VM's settings as they are once it is made, which
 /// `vm` becomes: others may be saved meanwhile. Returns what happened, and, where the old image
 /// loaded reims-vgpu's kexts on other graphics, what they left in the guest
 /// ([`crate::macos::gva_note`]).
@@ -823,7 +879,7 @@ fn renewal(
         && show_picker.is_none_or(|p| p == config.shows_picker())
         && let Some(set) = mergeable_set(vm, &config, &old)?
     {
-        return merge_guest_kexts(vm, &old, &config, set, &id, picker, progress);
+        return merge_guest_kexts(vm, &old, &config, &set, &id, picker, progress);
     }
     let image = vm.dir.join("opencore.qcow2");
     let new = vm.dir.join("opencore.new.qcow2");
@@ -836,7 +892,7 @@ fn renewal(
         None
     };
     let dropped = holds_unused_guest_kexts(vm);
-    let kexts = reims_util::kext_args(vm.config.graphics())?;
+    let kexts = reims_util::kext_args(vm.config.graphics(), vm.config.wireless)?;
     let made = reims_util::opencore_as(&new, &id, picker, &kexts, &prev_lang, progress).and_then(|()| {
         let config = Config::read(&new, ImageFormat::Qcow2)
             .context("read the new OpenCore image before replacing the old one")?;
@@ -1040,6 +1096,34 @@ fn look(p: &Path) -> Look {
     Some((identity(p), Stamp::of(p)))
 }
 
+/// The entry of `old`, an image of `vm`'s of `format`, where it is a file in the VM's directory,
+/// which a renewal keeps there under the name for its format ([`kept_name`]); None for one outside
+/// it or a link, whose file stays where it is. And where it is then.
+fn old_image_at(vm: &Vm, old: &Path, format: ImageFormat) -> (Option<PathBuf>, PathBuf) {
+    // Compared as a made image's old one is ([`renewal`]): links, '.' and '..' resolved.
+    let from = std::fs::canonicalize(&vm.dir)
+        .ok()
+        .and_then(|dir| Some((entry(old)?, dir)))
+        .filter(|(e, dir)| e.starts_with(dir))
+        .map(|(e, _)| e);
+    let link = std::fs::symlink_metadata(old).is_ok_and(|m| m.is_symlink());
+    if let Some(from) = from.filter(|_| !link) {
+        return (Some(from), vm.dir.join(kept_name(format)));
+    }
+    // A link's target, named as the link names it.
+    let at = match std::fs::read_link(old) {
+        Ok(target) if link => old.parent().unwrap_or(Path::new("")).join(target),
+        _ => old.to_path_buf(),
+    };
+    (None, at)
+}
+
+/// Where a renewal that keeps `vm`'s OpenCore image leaves it ([`renew_keeping`]).
+pub fn kept_at(vm: &Vm) -> Option<PathBuf> {
+    let q = vm.config.q35.as_ref()?;
+    Some(old_image_at(vm, &vm.path(&q.opencore), q.opencore_format).1)
+}
+
 /// Where [`renew_keeping`] leaves `old`, `name`'s image of `format`, when it makes the VM a new
 /// one at `image`: one in the VM's directory is kept there under the name for its format
 /// ([`kept_name`]), replacing the image an earlier renewal kept there, whose SHA-256 the VM's
@@ -1060,24 +1144,12 @@ fn old_image(
 ) -> Result<OldImage> {
     let refused = |e: anyhow::Error| anyhow::Error::new(KeepsImage(format!("{e:#}")));
     let before = vm.config.q35.as_ref().and_then(|q| q.opencore_kept.clone());
-    let at = vm.dir.join(kept_name(format));
     let other = vm.dir.join(match format {
         ImageFormat::Raw => OLD_QCOW2,
         ImageFormat::Qcow2 => OLD_IMAGE,
     });
-    // Compared as a made image's old one is ([`renewal`]): links, '.' and '..' resolved.
-    let from = std::fs::canonicalize(&vm.dir)
-        .ok()
-        .and_then(|dir| Some((entry(old)?, dir)))
-        .filter(|(e, dir)| e.starts_with(dir))
-        .map(|(e, _)| e);
-    let link = std::fs::symlink_metadata(old).is_ok_and(|m| m.is_symlink());
-    let Some(from) = from.filter(|_| !link) else {
-        // A link's target, named as the link names it.
-        let at = match std::fs::read_link(old) {
-            Ok(target) if link => old.parent().unwrap_or(Path::new("")).join(target),
-            _ => old.to_path_buf(),
-        };
+    let (from, at) = old_image_at(vm, old, format);
+    let Some(from) = from else {
         return Ok(OldImage {
             keep: Keep::Stays,
             at,
@@ -1209,11 +1281,11 @@ fn sha256_of(p: &Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The guest's kexts this reims-ctl carries, where `old`'s image can take them without being
-/// made again: a raw image whose config loads each of the set, in the set's order, and names
-/// each's executable at the path the set gives, with every file the set writes already on its EFI
-/// system partition. Then everything else the image holds — the support kexts, drivers and
-/// patches of an image of the user's own — stays as it is. None where the image is qcow2, whose
+/// The guest's kexts this reims-ctl carries for the VM ([`Kext::is_for`]), where `old`'s image can
+/// take them without being made again: a raw image whose config loads each of them, in the set's
+/// order, and names each's executable at the path the set gives, with every file the set writes
+/// already on its EFI system partition. Then everything else the image holds — the support kexts,
+/// drivers and patches of an image of the user's own — stays as it is. None where the image is qcow2, whose
 /// unallocated clusters no write can take ([`Qcow2::write`]), or lacks one of those: it is made
 /// again, the old one kept ([`old_image`]). Every image reims-ctl makes is qcow2 (reims-util's
 /// and [`renew`]'s), so an image of reims-ctl's own is made new, as before merges, and so is a
@@ -1227,14 +1299,14 @@ fn sha256_of(p: &Path) -> Result<String> {
 /// files are looked for on its volume, so no chain there that a merge could not follow stops its
 /// renewal. A file of the set whose chain on the volume a merge could not follow, or that is a
 /// directory, is an error ([`Fat32::file_chain`]), before the image is copied.
-fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static [Kext]>> {
+fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<Vec<&'static Kext>>> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(None);
     };
     if vm.config.graphics() != Graphics::ReimsVgpu || q.opencore_format != ImageFormat::Raw {
         return Ok(None);
     }
-    let set = prebuilt::set()?;
+    let set = prebuilt::set_for(vm.config.wireless)?;
     let loaded = config.loaded_kexts();
     let disk = Disk::open(old, q.opencore_format)?;
     if disk.size() > merge_most() {
@@ -1242,7 +1314,7 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
     }
     let fat = Fat32::open(&disk, esp(&disk)?)?;
     let mut last = None;
-    for k in set {
+    for k in &set {
         let at = loaded.iter().position(|b| b.eq_ignore_ascii_case(k.bundle));
         if at.is_none() || at <= last {
             return Ok(None);
@@ -1329,7 +1401,7 @@ fn merge_guest_kexts(
     vm: &mut Vm,
     old: &Path,
     config: &Config,
-    set: &'static [Kext],
+    set: &[&'static Kext],
     id: &Identity,
     picker: bool,
     progress: &mut dyn FnMut(&str),
@@ -4827,6 +4899,136 @@ pub(crate) mod tests {
         (on_reims_vgpu(dir, image, ImageFormat::Raw), args)
     }
 
+    /// [`image_with_set`] with the first `n` of the Wi-Fi card's drivers too, the last's executable
+    /// `w`, or as carried.
+    fn image_with_wifi(n: usize, w: Option<&[u8]>) -> Vec<u8> {
+        let set = prebuilt::set().unwrap();
+        let drivers: Vec<_> = set.iter().filter(|k| k.drives_wifi()).take(n).collect();
+        let entries: String = drivers.iter().map(|k| set_entry(k.bundle)).collect();
+        let mut files: Vec<(String, &[u8])> = Vec::new();
+        for (i, k) in drivers.iter().enumerate() {
+            for (path, bytes) in k.files {
+                let other = w.filter(|_| i + 1 == n && k.executable == Some(*path));
+                let at = format!("EFI/OC/Kexts/{}/{path}", k.bundle);
+                files.push((at, other.unwrap_or(bytes)));
+            }
+        }
+        let more: Vec<_> = files.iter().map(|(p, b)| (p.as_str(), *b)).collect();
+        image_loading(&(set_entries() + &entries), carried_a(), &more)
+    }
+
+    /// The drivers of the Wi-Fi card are wanted of the image of a VM with wireless on alone. One
+    /// without them is then to be made new, which is told with where the image it has goes; it still
+    /// holds the kexts of the VM's graphics. One with some of them, as made before a release's was
+    /// added, has an older set, and one of another build is another build, with wireless on, and
+    /// either is nothing with it off.
+    #[test]
+    fn the_wifi_cards_driver_is_wanted_with_wireless_on() {
+        let env = crate::testenv::Env::new("wifi-driver");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wants = |image: &[u8], wireless| {
+            let mut v = on_reims_vgpu(&dir, image, ImageFormat::Raw);
+            v.config.wireless = wireless;
+            assert!(holds_guest_kexts(&v) && holds_guest_kexts_once_prepared(&v));
+            assert_eq!(missing_guest_kexts(&v), None);
+            assert_eq!(made_for_other_graphics(&v), older_guest_kexts(&v).is_some());
+            (older_guest_kexts(&v), wifi_driver_note(&v))
+        };
+        let without = image_with_set(carried_a(), &[]);
+        assert_eq!(wants(&without, false), (None, None));
+        let (older, note) = wants(&without, true);
+        assert_eq!(older, Some(OlderKexts::NoWifi));
+        let note = note.unwrap();
+        assert!(
+            note.starts_with("its next start makes it a new OpenCore image")
+                && note.ends_with("opencore.old.img"),
+            "{note}"
+        );
+        let all = prebuilt::WIFI_KEXTS.len();
+        let with = image_with_wifi(all, None);
+        assert_eq!(wants(&with, false), (None, None));
+        assert_eq!(wants(&with, true), (None, None));
+        let some = image_with_wifi(1, None);
+        assert_eq!(wants(&some, false), (None, None));
+        let lacks = prebuilt::WIFI_KEXTS[1..].to_vec();
+        assert_eq!(wants(&some, true), (Some(OlderKexts::Set(lacks)), None));
+        let other = image_with_wifi(all, Some(b"another build"));
+        assert_eq!(wants(&other, false), (None, None));
+        assert_eq!(wants(&other, true), (Some(OlderKexts::Builds), None));
+
+        // A VM on VMware SVGA is to have none of the set, with wireless on as with it off.
+        let mut v = on_reims_vgpu(&dir, &without, ImageFormat::Raw);
+        v.config.wireless = true;
+        v.config.graphics = Some(Graphics::VmwareSvga);
+        assert!(older_guest_kexts(&v).is_none() && wifi_driver_note(&v).is_none());
+        assert!(holds_unused_guest_kexts(&v));
+        // An image of the user's own that lists none of the set is left as it is, and warned of.
+        let own = image_of(&[("EFI/OC/config.plist", plist(&enabled("C.kext")).as_bytes())]);
+        let mut v = on_reims_vgpu(&dir, &own, ImageFormat::Raw);
+        v.config.wireless = true;
+        assert!(older_guest_kexts(&v).is_none() && wifi_driver_note(&v).is_none());
+        let said = missing_guest_kexts(&v).unwrap();
+        let all = [&["A.kext", "B.kext"][..], &prebuilt::WIFI_KEXTS[..]].concat();
+        assert!(said.contains(&format!("({})", all.join(", "))), "{said}");
+    }
+
+    /// The first start with wireless on makes the VM's image new with the Wi-Fi card's drivers,
+    /// saying before where the image it has goes, one of the user's own that a merge would keep
+    /// too; the next leaves it. With wireless off again the image stays as it is, and one made new
+    /// then has no such driver.
+    #[test]
+    fn the_first_start_with_wireless_on_adds_the_wifi_cards_driver() {
+        let env = crate::testenv::Env::new("wifi-driver-start");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = image_with_set(carried_a(), &[("EFI/OC/Drivers/Own.efi", b"own")]);
+        let (mut v, args) = older_set_vm(&env, &dir, &own);
+        let started = |v: &mut Vm| {
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(v, &mut |s| said.push(s.to_string()));
+            assert!(warned.is_empty(), "{warned:?}");
+            said
+        };
+        let switch = |v: &mut Vm, wireless| {
+            v.config.wireless = wireless;
+            v.save().unwrap();
+        };
+        assert_eq!(started(&mut v), Vec::<String>::new());
+
+        switch(&mut v, true);
+        let with = qcow2(&image_with_wifi(prebuilt::WIFI_KEXTS.len(), None));
+        std::fs::write(env.root.join("made.img"), &with).unwrap();
+        let said = started(&mut v);
+        assert!(
+            said[0]
+                .starts_with("its OpenCore image has no driver for the VM's Wi-Fi card: keeping")
+                && said[0].contains("opencore.old.img and making it a new one that has it"),
+            "{said:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(OLD_IMAGE)).unwrap(), own);
+        let given = std::fs::read_to_string(&args).unwrap();
+        assert!(
+            (prebuilt::WIFI_KEXTS.iter()).all(|k| given.contains(k)),
+            "{given}"
+        );
+        assert!(older_guest_kexts(&v).is_none() && v.config.wireless);
+        std::fs::remove_file(&args).unwrap();
+
+        for wireless in [true, false] {
+            switch(&mut v, wireless);
+            assert_eq!(started(&mut v), Vec::<String>::new());
+            assert!(!args.exists());
+            assert_eq!(std::fs::read(dir.join("opencore.qcow2")).unwrap(), with);
+        }
+        renew(&mut v, None, &mut |_| {}).unwrap();
+        let given = std::fs::read_to_string(&args).unwrap();
+        assert!(
+            given.contains("B.kext") && !given.contains("ReimsWlan"),
+            "{given}"
+        );
+    }
+
     /// The kexts an image reims-util made before today's set lists, by when it did, all but Lilu
     /// reims-vgpu's own.
     const OLDER_IMAGES: [(&str, &[&str]); 3] = [
@@ -5366,7 +5568,9 @@ pub(crate) mod tests {
                     ImageFormat::Qcow2 => qcow2(&raw),
                 };
                 std::fs::write(&p, image).unwrap();
-                guest_kexts_in(&p, format, || Ok(set)).unwrap().unwrap()
+                let read = guest_kexts_in(&p, format, || Ok(set)).unwrap().unwrap();
+                assert_eq!(read.wired, read.wireless);
+                read.wired
             };
             assert_eq!(held(big), GuestKexts::Held, "{format:?}");
             assert_eq!(
@@ -5430,7 +5634,7 @@ pub(crate) mod tests {
     /// not) and else from none, and one out of order or of another build is another.
     #[test]
     fn an_image_holds_the_guest_kexts_loaded_in_order_as_carried() {
-        let set = crate::prebuilt::set().unwrap();
+        let set = &crate::prebuilt::set_for(false).unwrap();
         let kexts =
             |loaded: &[&str], listed: &[&str]| guest_kexts(set, loaded, listed, &mut |_| true);
         let all = ["Lilu.kext", "ReimsVgpu.kext", "a.KEXT", "B.kext"];

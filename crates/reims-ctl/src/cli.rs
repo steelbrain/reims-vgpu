@@ -1859,6 +1859,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     }
     if vm.config.wireless {
         set_up_wireless(&vm, host);
+        if let Some(note) = opencore::wifi_driver_note(&vm) {
+            println!("{name}: {note}");
+        }
     }
     if let Some(steps) = runtime::install_steps(&vm) {
         println!("{steps}");
@@ -2650,6 +2653,8 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
             }
         } else if let Some(w) = opencore::missing_guest_kexts(&vm) {
             println!("{name}: {w}");
+        } else if opencore::wifi_driver_note(&vm).is_some() {
+            // Told below.
         } else if vm.config.graphics() == vm::Graphics::ReimsVgpu {
             println!(
                 "{name}: its OpenCore image holds other builds of reims-vgpu's macOS drivers than \
@@ -2661,6 +2666,12 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
                  makes it a new one without them"
             );
         }
+    }
+    // After a new image for the graphics, which has it.
+    if (a.wireless == Some(true) || a.graphics.is_some())
+        && let Some(note) = opencore::wifi_driver_note(&vm)
+    {
+        println!("{}: {note}", vm.name());
     }
     show(&vm, host);
     Ok(())

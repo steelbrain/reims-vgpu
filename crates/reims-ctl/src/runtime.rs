@@ -2206,7 +2206,8 @@ fn private_dir(d: &Path) -> Result<()> {
 /// graphics, a new one without them; and for one on reims-vgpu whose image holds other builds of
 /// them, or an older set of reims-vgpu's own kexts, as one an older reims-ctl made does after an
 /// update (one made before 11-08 lacks Graft), this reims-ctl's
-/// ([`crate::opencore::older_guest_kexts`]): a raw image of the user's own that loads them in
+/// ([`crate::opencore::older_guest_kexts`]), as does one without the driver of the Wi-Fi card of a
+/// VM with wireless on, whose image is made new: a raw image of the user's own that loads them in
 /// order keeps everything else, and any other is made new, the old one kept: one in the VM's
 /// directory there as [`crate::opencore::OLD_IMAGE`] or [`crate::opencore::OLD_QCOW2`], by its
 /// format, and one elsewhere where it is. An image that lists none of
@@ -2244,10 +2245,21 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         let graphics = vm.config.graphics().name();
         let holds = format!("loads reims-vgpu's macOS drivers, which {graphics} has no use for");
         let new = "a new one without them";
-        Some((holds, "making it a new one without them", new))
+        Some((holds, "making it a new one without them".to_string(), new))
     } else {
         crate::opencore::older_guest_kexts(vm).map(|older| {
+            let new = "one with this reims-ctl's";
+            let does = "replacing them with this reims-ctl's".to_string();
             let holds = match older {
+                crate::opencore::OlderKexts::NoWifi => {
+                    let holds = "has no driver for the VM's Wi-Fi card".to_string();
+                    let at = crate::opencore::kept_at(vm).unwrap_or_default();
+                    let does = format!(
+                        "keeping it as {} and making it a new one that has it",
+                        crate::paths::tilde(&at)
+                    );
+                    return (holds, does, "a new one with it");
+                }
                 crate::opencore::OlderKexts::Builds => "holds other builds of reims-vgpu's macOS \
                                                         drivers than this reims-ctl carries"
                     .to_string(),
@@ -2256,8 +2268,7 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
                     lacks.join(", ")
                 ),
             };
-            let new = "one with this reims-ctl's";
-            (holds, "replacing them with this reims-ctl's", new)
+            (holds, does, new)
         })
     };
     if let Some((holds, does, new)) = renewal {

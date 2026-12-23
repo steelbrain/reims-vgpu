@@ -1853,7 +1853,7 @@ fn make_q35(
         .unwrap_or_else(random_mac);
     let (oc_name, oc_format) = match &spec.opencore {
         None => {
-            let kexts = reims_util::kext_args(graphics)?;
+            let kexts = reims_util::kext_args(graphics, spec.wireless)?;
             let image = dir.join("opencore.qcow2");
             match &kept {
                 Some((beside, id, beside_lang)) => {

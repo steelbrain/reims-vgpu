@@ -2770,13 +2770,14 @@ impl App {
             }
             FormKind::Edit(name) => {
                 let dir = Registry::load()?.open(name)?.dir;
-                let (mut vm, (installer, picker, image)) = Vm::change(&dir, |vm| {
+                let (mut vm, (installer, picker, image, wireless)) = Vm::change(&dir, |vm| {
                     let installer = installer_change(vm, f)?;
                     let picker = picker_change(vm, f)?;
                     let graphics = vm.config.graphics();
                     let wireless = vm.config.wireless;
                     apply_edit(vm, f, self.gpus.as_deref())?;
-                    if vm.config.wireless && !wireless {
+                    let wireless = vm.config.wireless && !wireless;
+                    if wireless {
                         crate::wireless::check_vm(vm, self.host)?;
                     }
                     // A change of graphics makes the OpenCore image for them, where the VM is
@@ -2796,14 +2797,20 @@ impl App {
                     if image {
                         update::refuse_replaced()?;
                     }
-                    Ok((installer, picker, image))
+                    Ok((installer, picker, image, wireless))
                 })?;
                 let note = if runtime::running(&vm) {
                     " (at its next start)"
                 } else {
                     ""
                 };
-                self.say(&format!("{name}: saved{note}"), Level::Ok);
+                // Where wireless was turned on, and no new image is made here.
+                let driver = (wireless && !image)
+                    .then(|| opencore::wifi_driver_note(&vm))
+                    .flatten()
+                    .map(|n| format!("; {n}"))
+                    .unwrap_or_default();
+                self.say(&format!("{name}: saved{note}{driver}"), Level::Ok);
                 self.reload()?;
                 // After the rest is saved: a DMG takes seconds to convert, and a new OpenCore image
                 // about as long. The image first: the form, submitted again after a failure, finds

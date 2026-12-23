@@ -281,7 +281,10 @@ computer does too. While the VM is on a Wi-Fi network, its wired network shows a
 comes back about 5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either. Start
 the VM from your computer's own desktop: over SSH, the system doesn't let it change networks. If
 NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you start it again.
-A VM on VMware SVGA graphics can't have wireless.
+
+The first start after you turn wireless on makes the VM a new OpenCore image, which adds the Wi-Fi
+driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own, what
+you changed in it isn't carried over. A VM on VMware SVGA graphics can't have wireless.
 
 Bluetooth needs a small system service, which `reims-ctl` offers to install when you turn wireless
 on. It says first what it installs, and asks for your password once. Your computer keeps its
