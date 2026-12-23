@@ -299,9 +299,11 @@ is lost. So shut macOS down first, or run `reims-ctl stop NAME`, which asks macO
 waits for it. How much the host asks before it goes depends on your session:
 
 - On Reims OS, the menu and the power button name the running VMs and ask you first.
-- On sway and other sessions without a desktop of their own, and for a VM started with no desktop,
-  `systemctl poweroff` and `systemctl reboot` are refused while macOS runs. With `-i`
-  (`systemctl reboot -i`) they go on, and the VM is cut off. This needs systemd 257 or later.
+- On sway and other sessions without a desktop of their own, and for a VM started at the computer
+  with no desktop, `systemctl poweroff` and `systemctl reboot` are refused while macOS runs. With
+  `-i` (`systemctl reboot -i`) they go on, and the VM is cut off. This needs systemd 257 or later.
+- A VM you started over SSH, while you aren't also logged in at the computer, is cut off without a
+  question: Linux lets only someone at the computer hold up a shutdown.
 - On KDE Plasma's Wayland session, the VM's window asks whether to turn the VM off. A VM with no
   window (`--headless`) is cut off without a question.
 - On GNOME and the other desktops, nothing asks you.
@@ -450,7 +452,7 @@ If you write the program, compile with `MPSGraphOptimizationLevel0`, or use macO
 
 ## A macOS debug kernel may not start on an AMD host
 
-On a Linux host whose CPU has AVX-512, such as a Zen 4 Ryzen, `reims-ctl` turns on AVX-512's
+On a Linux or Windows host whose CPU has AVX-512, such as a Zen 4 Ryzen, `reims-ctl` turns on AVX-512's
 registers for the threads of a macOS VM's apps. Apps still see no AVX-512, but the CPU runs their
 code faster: on a Ryzen 7 8745H, a CPU benchmark's scores went up about 10%. macOS's usual kernels
 work with this. A DEVELOPMENT or DEBUG kernel, from a Kernel Debug Kit, checks at startup that the

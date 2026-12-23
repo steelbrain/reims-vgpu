@@ -21,6 +21,9 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | the folder you cloned | the source, and what was built in it |
 
 On Linux, `scripts/install-ctl.sh --remove-usb-rule` removes the rule that let VMs use this
-computer's USB devices; run it before you delete the clone. On Windows, `~` is your user folder. The
+computer's USB devices; run it before you delete the clone. If you gave a VM one of this computer's
+disks and added the rule `reims-ctl` showed you for it, delete that rule too, or the disk stays
+yours to write: `sudo rm /etc/udev/rules.d/71-reims-ctl-disk-*.rules`. Delete
+`/etc/tmpfiles.d/reims-ctl-min-ttl.conf` if you added it. On Windows, `~` is your user folder. The
 packages the install added, Rust and the Windows Hypervisor Platform stay, as other programs may
 use them.
