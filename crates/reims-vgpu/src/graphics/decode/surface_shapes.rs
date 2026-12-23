@@ -6151,6 +6151,9 @@ mod tests {
         use zerocopy::IntoBytes as _;
         let mut r = shaped();
         let (cache, pages) = (cache_id(&r), pages_id(&r));
+        // The platform makes the buffer's memory as it makes a texture over it; the fake does not.
+        // Without it the surface's first fill goes past the buffer, whose write is then none.
+        buffer_made(&r);
         over_buffer(&mut r, 30, (32, 8));
         let view = RgfxTextureView {
             header: RgfxMsgHeader {
