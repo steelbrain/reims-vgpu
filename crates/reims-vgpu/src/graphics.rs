@@ -3280,11 +3280,6 @@ pub(crate) struct Presented<P: Platform> {
     /// cached surface's block ([`Self::copy_shown`]), made at the first; `None` within where the
     /// platform made none. It runs no work but those copies.
     copies: OnceLock<Option<P::CommandQueue>>,
-    /// The texture a release made ready for the display's copy, by the release's ticket, until the
-    /// copy takes it ([`Self::copy_for_release`]): one at most.
-    copy_made: Mutex<Option<(u64, P::Texture)>>,
-    /// The releases' tickets given out ([`Self::copy_for_release`]).
-    copy_tickets: AtomicU64,
     /// The display's view of the copy it shows, or showed last, by which a release finds that
     /// copy among the textures it showed before (`retired`) ([`Self::copy_for_release`]).
     copy_view: Mutex<Weak<ShownView<P>>>,
@@ -3316,8 +3311,6 @@ impl<P: Platform> Presented<P> {
             answers: PresentAnswers::new(now),
             color: Mutex::new((0, Arc::default())),
             copies: OnceLock::new(),
-            copy_made: Mutex::new(None),
-            copy_tickets: AtomicU64::new(0),
             copy_view: Mutex::new(Weak::new()),
         }
     }
@@ -3428,18 +3421,17 @@ impl<P: Platform> Presented<P> {
     /// Makes ready the display's copy of what it shows, `width` by `height` pixels of pixel format
     /// `format`, for the release of the cached surface's block it shows ([`Self::copy_shown`]):
     /// the display's copy queue, made at the first, and a texture of the display's own on `device`
-    /// ([`COPY_USAGE`], [`COPY_STORAGE`]), which takes the place of one made before that no copy
-    /// took. The copy the display showed before, where it keeps it still (`retired`), is let go of
-    /// first, so the display holds one copy at most. On the release's thread, which may wait: a
-    /// copy is the display's own texture, over none of the guest's pages. The release's ticket,
-    /// by which its copy takes the texture; where the platform made none, the copy shows the
-    /// scanout.
+    /// ([`COPY_USAGE`], [`COPY_STORAGE`]), returned; `None` where the platform made either not, and
+    /// the release's copy shows the scanout. The copy the display showed before, where it keeps it
+    /// still (`retired`), is let go of first, so the display keeps one copy at most. On the
+    /// release's thread, which may wait: a copy is the display's own texture, over none of the
+    /// guest's pages.
     fn copy_for_release(
         &self,
         platform: &P,
         device: &P::Device,
         (width, height, format): (u64, u64, u64),
-    ) -> u64 {
+    ) -> Option<P::Texture> {
         let copy_view = self.copy_view.lock().clone();
         let earlier: Vec<RetiredTexture<P>> = {
             let mut retired = self.retired.lock();
@@ -3448,9 +3440,8 @@ impl<P: Platform> Presented<P> {
             *retired = others;
             copies
         };
-        let unused = self.copy_made.lock().take();
         if let Err(refusal) =
-            reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop((earlier, unused)))
+            reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(earlier))
         {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:% = refusal;
@@ -3458,13 +3449,7 @@ impl<P: Platform> Presented<P> {
                  refused: {refusal}"
             );
         }
-        let ticket = self.copy_tickets.fetch_add(1, Ordering::Relaxed) + 1;
-        if (self.copies)
-            .get_or_init(|| device.new_command_queue())
-            .is_none()
-        {
-            return ticket;
-        }
+        (self.copies.get_or_init(|| device.new_command_queue())).as_ref()?;
         let descriptor = platform.texture_descriptor(&TextureDesc {
             pixel_format: format,
             width,
@@ -3473,40 +3458,23 @@ impl<P: Platform> Presented<P> {
             resource_options: Some(COPY_STORAGE),
             ..TextureDesc::default()
         });
-        match refusing(|| device.new_texture(OnFault::Return, &descriptor)) {
-            Ok(Some(texture)) => {
-                fault_walk::name_role::<P>(Role::Presented, HostObject::Texture(&texture));
-                *self.copy_made.lock() = Some((ticket, texture));
-            }
-            Ok(None) => {}
-            Err(raise) => log::debug!(
+        let made = refusing(|| device.new_texture(OnFault::Return, &descriptor));
+        let texture = made.unwrap_or_else(|raise| {
+            log::debug!(
                 target: "reims_vgpu::graphics", kind:% = raise;
                 "the display's copy's texture, {width}x{height} of pixel format {format}, was \
                  refused: {raise}"
-            ),
-        }
-        ticket
-    }
-
-    /// `then`, the answer to the release of the `size` bytes at region offset `at.0`, given once
-    /// the display's copy of what it shows over them, made ready under `ticket`
-    /// ([`Self::copy_for_release`]), is shown in its place, and the texture over them let go of
-    /// through `let_go` ([`Self::copy_shown`]).
-    fn after_copied(
-        self: &Arc<Self>,
-        ticket: u64,
-        at: (u64, u64),
-        let_go: LetGoAfter,
-        then: DrainAnswer,
-    ) -> DrainAnswer {
-        let presented = Arc::clone(self);
-        Box::new(move || presented.copy_shown(ticket, at, let_go, then))
+            );
+            None
+        })?;
+        fault_walk::name_role::<P>(Role::Presented, HostObject::Texture(&texture));
+        Some(texture)
     }
 
     /// A release's copy, once the writers of the released block have finished
     /// ([`GraphicsControl::release_block`]): where the display still shows a texture over the `size`
-    /// bytes at region offset `at.0`, copies it, on the display's copy queue, into the texture
-    /// made ready under `ticket` ([`Self::copy_for_release`]), and once the copy has finished
+    /// bytes at region offset `at.0`, copies it, on the display's copy queue, into `made`, the
+    /// texture made ready for it ([`Self::copy_for_release`]), and once the copy has finished
     /// shows the copy in its place ([`Self::shown_copied`]); shows the scanout instead where the
     /// copy's texture or queue was not made, the texture shown is not of the copy's size and
     /// format, the platform refused the copy or its command buffer failed, a lost device's among
@@ -3516,21 +3484,11 @@ impl<P: Platform> Presented<P> {
     /// the one on its queue, completed or failed, behind the GPU's work committed before it.
     fn copy_shown(
         self: &Arc<Self>,
-        ticket: u64,
+        made: Option<P::Texture>,
         at: (u64, u64),
         let_go: LetGoAfter,
         then: DrainAnswer,
     ) {
-        let made = {
-            let mut made = self.copy_made.lock();
-            match made.take() {
-                Some((t, texture)) if t == ticket => Some(texture),
-                other => {
-                    *made = other;
-                    None
-                }
-            }
-        };
         let source = (self.texture.lock().as_ref())
             .filter(|shown| shown.hold.meets(at.0, at.1))
             .map(|shown| Handle::clone_ref(&shown.texture));
@@ -3874,17 +3832,6 @@ impl<P: Platform> Presented<P> {
             );
         }
         drop(hold);
-        // A copy made for a release and not yet shown: its release finds the scanout shown and
-        // answers with no copy.
-        let made = self.copy_made.lock().take();
-        if let Err(refusal) = reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(made))
-        {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
-                "the display's copy made for a release was let go of at the device's reset, and \
-                 its release was refused: {refusal}"
-            );
-        }
         let window = self.window.lock().clone();
         if let Some(window) = window {
             window.new_frame();
@@ -4486,13 +4433,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // once the block's writers have finished ([`Presented::copy_for_release`],
         // [`Presented::copy_shown`]).
         let cached = decoder.cache_in_place(release.offset);
-        let copies: Vec<(Arc<Presented<P>>, u64)> = (self.presented.iter())
+        let copies: Vec<(Arc<Presented<P>>, Option<P::Texture>)> = (self.presented.iter())
             .filter_map(|presented| {
                 let shown = presented.shows_block(release.offset, release.size)?;
                 reims_vgpu_vulkan::answer::count_kind(release_shown_code(cached));
                 cached.is_some().then(|| {
-                    let ticket = presented.copy_for_release(&self.platform, &self.device, shown);
-                    (Arc::clone(presented), ticket)
+                    let made = presented.copy_for_release(&self.platform, &self.device, shown);
+                    (Arc::clone(presented), made)
                 })
             })
             .collect();
@@ -4515,8 +4462,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // Before that, each display that shows a cached surface's texture over the block shows its
         // copy in its place and lets go of what it held over the block.
         let at = (release.offset, release.size);
-        let answer = (copies.into_iter()).fold(answer, |answer, (presented, ticket)| {
-            presented.after_copied(ticket, at, decoder.let_go_after(), answer)
+        let answer = (copies.into_iter()).fold(answer, |then, (presented, made)| {
+            let let_go = decoder.let_go_after();
+            let copied: DrainAnswer =
+                Box::new(move || presented.copy_shown(made, at, let_go, then));
+            copied
         });
         let m = Arc::clone(&marks);
         let answer: DrainAnswer = Box::new(move || {
