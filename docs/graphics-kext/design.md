@@ -2157,24 +2157,32 @@ Stages:
       UUID the client registered sends the host `-uui` for it, and so does
       a client's close for each UUID it holds, as Apple's kext does. The
       host closes the session of a `-uui`, a `-dec`, `-enc` or `-mep`, each
-      session at an `-all`, the one a create of its UUID replaces, and
-      each at the device's release, as the device's reset closes them
-      (`paravirt::Host`): its requests
-      waiting for the guest end at once, it sends nothing more, and its
-      thread carries out no message past the one in hand.
+      session at an `-all`, and the one a create of its UUID replaces
+      (`paravirt::Host`): its requests waiting for the guest end at once, it
+      sends nothing more but the `rels` of what it was lent, and its thread
+      carries out no message past the one in hand. The device's release ends
+      each session as the device's reset does.
     - **A lent surface is the host's until its `rels`.** The kext holds
       each surface it lends, retained and its memory wired, from the send
       until the host's `rels` names its lend (a `VT_MESSAGE` event of the
       box alone: its size, `rels`, then each lend, big-endian), whatever
-      becomes of the client; the service's stop lets go of every lend. The
-      host lets go of a message's surfaces at once where no session takes
-      the message, and of a decoder's output once it has emitted the frame
-      written into its pages. At the device's reset the host ends every
-      session, as `-all` does, and the reset returns only once each one's
-      message in hand has ended (`paravirt::Host::end_sessions`), so nothing
-      of a session writes the rebooted guest's memory; one that has not
-      ended within the reset's bound ends the process, as GPU work that
-      outlives it does.
+      becomes of the client; the service's stop lets go of every lend. It
+      holds 64 at most, and refuses a message that lends past them, so a
+      lend the host never gives back costs the guest's video a place until
+      the guest's reboot. The host lets go of a message's surfaces at once
+      where no session takes the message, of a decoder's output once it has
+      emitted the frame written into its pages, and of all a session the
+      guest closed was lent once its message in hand is done, its encoder
+      gone first. The kext finds a `rels`' lends by their names alone, with
+      no client or UUID asked, so one that comes after the client is gone
+      gives them back, on every kext since the service lent its first. At
+      the device's reset the host ends every session as `-all` does, but
+      with no `rels`, as the kext that starts next numbers its lends from
+      the start again, and the reset returns only once each one's message
+      in hand has ended (`paravirt::Host::end_sessions`), so nothing of a
+      session writes the rebooted guest's memory; one that has not ended
+      within the reset's bound ends the process, as GPU work that outlives
+      it does.
     - **The answers are the host's arms'.** `decs` lists one decoder for
       each codec the caps decode, `dcap` its profiles and level from the
       caps' entry; a codec the host lacks is not listed, so VideoToolbox

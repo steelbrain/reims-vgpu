@@ -15,11 +15,17 @@
 //! besides ([`Shared::request_then`]: a decoder's `Dbuf` frees the buffer such a reply names), for
 //! the last [`LATE_KEPT`] requests that stopped waiting.
 //!
-//! The device's reset ends every session ([`Session::close`]): the guest's kext let go of every
-//! lend at its stop, and the pages a lent surface named may be the rebooted guest's. A closed
-//! session sends nothing, its requests end at once unanswered, and its thread carries out no
-//! message past the one in hand, letting go of what each lent; [`Ended`] waits for the thread's
-//! end, past which nothing of the session writes the guest's memory.
+//! A session the guest closes ([`Session::close`]) sends the guest nothing more but the `rels` of
+//! what it was lent: its requests end at once unanswered, and its thread carries out no message
+//! past the one in hand, letting go of what each lent. The guest's kext holds a lend until its
+//! `rels` whatever became of the client, so a lend kept back would stay wired, one of the bounded
+//! number it holds, until the guest's reboot.
+//!
+//! The device's reset ends a session ([`Session::end`]) as a close does, and its `rels` stay
+//! unsent too: the guest's kext let go of every lend at its stop, and numbers its lends from the
+//! start again, so a late `rels` could name one of the rebooted guest's. The pages a lent surface
+//! named may be the rebooted guest's: [`Ended`] waits for the thread's end, past which nothing of
+//! the session writes the guest's memory.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -108,8 +114,10 @@ pub(crate) struct Shared {
     late: Mutex<VecDeque<(u64, Late)>>,
     /// The next host request's reply identifier.
     next_request: AtomicU64,
-    /// The device's reset ended the session ([`Self::close`]).
+    /// The guest closed the session or the device's reset ended it ([`Self::close`]).
     closed: AtomicBool,
+    /// The device's reset ended the session ([`Self::end`]).
+    ended: AtomicBool,
     /// What runs as a request's wait ends with no answer, before the request stops waiting: the
     /// tests' way into the instant a reply may come in.
     #[cfg(test)]
@@ -134,6 +142,7 @@ impl Shared {
             late: Mutex::new(VecDeque::new()),
             next_request: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             #[cfg(test)]
             at_timeout: Mutex::new(None),
             #[cfg(test)]
@@ -156,9 +165,12 @@ impl Shared {
     /// Sends `message` on the last link; false where there is none, the session is closed, or it
     /// was not sent.
     pub(crate) fn send(&self, message: &[u8]) -> bool {
-        if self.closed() {
-            return false;
-        }
+        !self.closed() && self.send_on_link(message)
+    }
+
+    /// Sends `message` on the last link, the session closed or not; false where there is none or
+    /// it was not sent.
+    fn send_on_link(&self, message: &[u8]) -> bool {
         let link = self.link.lock().clone();
         link.is_some_and(|link| link.send(message))
     }
@@ -181,22 +193,29 @@ impl Shared {
         }
     }
 
-    /// Ends the session's exchange with the guest, as the device's reset does: nothing more is
-    /// sent, and the host's requests waiting for a reply end at once unanswered, as one that
-    /// begins after this does. Its thread then carries out no further message
-    /// ([`Self::closed`]).
+    /// Closes the session, as the guest does: nothing more is sent but the `rels` of what the
+    /// guest lent it ([`Self::let_go`]), and the host's requests waiting for a reply end at once
+    /// unanswered, as one that begins after this does. Its thread then carries out no further
+    /// message ([`Self::closed`]).
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         let waiting = std::mem::take(&mut *self.waiting.lock());
         drop(waiting);
     }
 
-    /// Whether the device's reset ended the session ([`Self::close`]).
+    /// Closes the session as the device's reset does: no `rels` is sent either (the module doc).
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        self.close();
+    }
+
+    /// Whether the guest closed the session or the device's reset ended it ([`Self::close`]).
     pub(crate) fn closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Lets go of `surfaces`, where there are any: a `rels` of their IDs.
+    /// Lets go of `surfaces`, where there are any: a `rels` of their IDs, which a session the
+    /// guest closed sends still, and one the device's reset ended does not (the module doc).
     pub(crate) fn let_go(&self, surfaces: &[Arc<dyn LentSurface>]) {
         if surfaces.is_empty() {
             return;
@@ -206,7 +225,8 @@ impl Shared {
             surface.letting_go();
         }
         let ids: Vec<u64> = surfaces.iter().map(|surface| surface.id()).collect();
-        if !self.send(&surface_release(&ids)) {
+        let ended = self.ended.load(Ordering::SeqCst);
+        if ended || !self.send_on_link(&surface_release(&ids)) {
             log::warn!(
                 "hardware video: a release of {} lent surfaces was not sent",
                 ids.len()
@@ -403,14 +423,21 @@ impl Session {
         Arc::clone(&self.shared)
     }
 
-    /// Ends the session as the device's reset does ([`Shared::close`]): its thread carries out
-    /// no message past the one in hand, and ends once that one is done and its queue let go of,
+    /// Closes the session as the guest does ([`Shared::close`]): its thread carries out no
+    /// message past the one in hand, and ends once that one is done and its queue let go of,
     /// which the [`Ended`] answered waits for.
     pub(crate) fn close(self) -> Ended {
         self.shared.close();
         let Self { queue, ended, .. } = self;
         drop(queue);
         Ended(ended)
+    }
+
+    /// Ends the session as the device's reset does ([`Shared::end`]), its thread as
+    /// [`Self::close`] says.
+    pub(crate) fn end(self) -> Ended {
+        self.shared.end();
+        self.close()
     }
 
     /// Takes the guest's message `bytes` for the session, with the surfaces it lent and the link

@@ -741,8 +741,8 @@ impl Worker {
     fn run(mut self) {
         while let Ok(job) = self.jobs.recv() {
             let mut surfaces = job.surfaces;
-            // Past the device's reset, which closed the session, no message is carried out: none
-            // writes the guest's memory.
+            // Past the session's close, the guest's or the device's reset's, no message is
+            // carried out: none writes the guest's memory.
             let handled = if self.shared.closed() {
                 Ok(())
             } else {

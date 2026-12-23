@@ -186,11 +186,11 @@ impl Host {
         }
     }
 
-    /// Ends every session, as `-all` does, for the device's reset: the guest's kext let go of
-    /// every lend at its stop, and the rebooted guest may use the pages a lent surface named.
-    /// Each session sends nothing more, its requests waiting for the guest end at once, and its
-    /// thread carries out no message past the one in hand, letting go of what each lent; its
-    /// UUID is answered as one with no session. [`Self::sessions_left`] waits for the threads.
+    /// Ends every session for the device's reset: the guest's kext let go of every lend at its
+    /// stop, and the rebooted guest may use the pages a lent surface named. Each session sends
+    /// nothing more, no `rels` either ([`Session::end`]), its requests waiting for the guest end
+    /// at once, and its thread carries out no message past the one in hand; its UUID is answered
+    /// as one with no session. [`Self::sessions_left`] waits for the threads.
     pub fn end_sessions(&self) {
         // Under `ending`'s lock, so a wait that finds none ending finds none taken but not yet
         // ending, whichever of the reset's two ends them.
@@ -198,7 +198,7 @@ impl Host {
         let ended: Vec<Session> = std::mem::take(&mut *self.sessions.lock())
             .into_values()
             .collect();
-        ending.extend(ended.into_iter().map(Session::close));
+        ending.extend(ended.into_iter().map(Session::end));
     }
 
     /// What the session of `uuid` and its thread share, where it has one: the tests' view of it.
@@ -340,9 +340,9 @@ impl Host {
                 Err(error) => Answer::status(error.status()),
             },
             // `-all` ends every session, any other close the one of its UUID, where there is
-            // one. Each is closed as the device's reset closes it ([`Session::close`]): the
-            // guest has let go of it, so its requests waiting for the guest end at once, it sends
-            // nothing more, and its thread carries out no message past the one in hand.
+            // one ([`Session::close`]): the guest has let go of it, so its requests waiting for
+            // the guest end at once, it sends nothing more but the `rels` of what it was lent, and
+            // its thread carries out no message past the one in hand.
             HostMessage::Destroy => {
                 let ended: Vec<Session> = if header.message_type == FourCc::new(*b"-all") {
                     std::mem::take(&mut *self.sessions.lock())

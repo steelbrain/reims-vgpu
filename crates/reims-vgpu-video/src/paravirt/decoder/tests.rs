@@ -2102,6 +2102,39 @@ fn a_hosts_teardown_closes_each_session() {
     );
 }
 
+/// The surfaces a session was lent go back though the guest closes it (`-uui`, which the kext
+/// sends for a client that died): the one a tile decodes into, once that decode is done, and that
+/// of the tile behind it, which is never decoded. Nothing else of the session reaches the guest.
+/// The kext holds a lend until its `rels`, 64 at most: lends kept back at each close left later
+/// sessions none, and the guest's hardware video failed until its reboot.
+#[test]
+fn a_session_the_guest_closes_gives_back_the_surfaces_it_was_lent() {
+    let (guest, held) = Guest::gated(Some(TILES));
+    guest.start_tiles(&avcc(&SPS, 4));
+    guest.next_of(b"TDrs");
+    guest.next_of(b"dsts");
+    let sample = one_sample(&SAMPLE, None, false);
+    let whole = ((0, 0), (64, 48), (0, 0));
+    guest.tile(0, whole, GuestUuid([0xc1; 16]), 40, &sample);
+    held.entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first tile's decode holds");
+    guest.tile(1, whole, GuestUuid([0xc2; 16]), 41, &sample);
+
+    let answer = guest.send(b"-uui", MessageFlags::NONE, 0, Vec::new(), |_| {});
+    assert_eq!(answer.status, 0, "the close is taken");
+    assert!(guest.quiet(), "a decode in hand may still write");
+    // Two releases: a second decode, were it to come, would not hold the session's thread.
+    for _ in 0..2 {
+        held.release.send(()).unwrap();
+    }
+    assert_eq!(guest.next(), surface_release(&[40]), "the tile in hand's");
+    assert_eq!(guest.next(), surface_release(&[41]), "the one behind it");
+    assert!(guest.quiet(), "nothing else of the closed session");
+    let written: Vec<u64> = guest.calls.lock().iter().map(|c| c.2).collect();
+    assert_eq!(written, [40], "no tile decoded past the close");
+}
+
 /// The device's reset ends a session whose tile is decoding ([`Host::end_sessions`]): the
 /// reset's wait ([`Host::sessions_left`]) does not end while that decode may still write the
 /// guest's surface, and ends once it has. Past the wait nothing of the session writes the guest's

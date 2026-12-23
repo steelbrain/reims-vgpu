@@ -927,6 +927,24 @@ fn an_invalidate_lets_go_of_the_frames_the_encoder_holds() {
     assert_eq!(status_of(&reply), Some(0));
 }
 
+/// The surfaces of the frames an encoder holds go back though the guest closes the session
+/// (`-uui`, which the kext sends for a client that died), in one `rels`, and nothing else of the
+/// session reaches the guest: the kext holds a lend until its `rels`, whatever became of the
+/// client.
+#[test]
+fn a_session_the_guest_closes_gives_back_the_frames_the_encoder_holds() {
+    let guest = Guest::new(Mode::Hold, Ok(()));
+    guest.started(64, 48);
+    for frame in 0..2 {
+        guest.frame(frame, 20 + frame as u64, None);
+        guest.next_of(b"efrm");
+    }
+    let answer = guest.request(b"-uui", 9, Vec::new(), |_| {});
+    assert_eq!(answer.status, 0, "the close is taken");
+    assert_eq!(guest.next_release(), [20, 21]);
+    assert!(guest.quiet(), "nothing else of the closed session");
+}
+
 /// The device's reset ends a session whose frame is encoding ([`Host::end_sessions`]): the
 /// reset's wait ([`Host::sessions_left`]) does not end while that encode may still read the
 /// guest's surface, and ends once it has. Past the wait nothing of the session reads the guest's

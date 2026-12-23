@@ -359,8 +359,8 @@ impl Worker {
     fn run(mut self) {
         while let Ok(job) = self.jobs.recv() {
             let mut surfaces = job.surfaces;
-            // Past the device's reset, which closed the session, no message is carried out: none
-            // writes the guest's memory.
+            // Past the session's close, the guest's or the device's reset's, no message is
+            // carried out: none writes the guest's memory.
             let handled = if self.shared.closed() {
                 Ok(())
             } else {
@@ -382,6 +382,8 @@ impl Worker {
             .filter(|pending| pending.submitted && !pending.emitted)
             .count();
         self.counts.held_at_end = u64::try_from(held).unwrap_or(u64::MAX);
+        // The encoder goes first, as at `einv`: it may read a frame it holds until then.
+        self.running = None;
         self.let_go_of_pending();
         if let Some(line) = self.counts.line(self.encoder.codec) {
             log::info!("{line}");
