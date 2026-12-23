@@ -34,6 +34,9 @@ const UNTOUCHED: u8 = 0xee;
 /// A picture the GPU's gather wrote into the surface, as a decode answers it.
 const GPU: Decoded = Decoded::Landed(LandedBy::Gpu);
 
+/// A picture CUDA copied into the surface, as a decode answers it.
+const HARDWARE: Decoded = Decoded::Landed(LandedBy::Hardware);
+
 /// A picture the CPU copied into the surface, as a decode answers it.
 const CPU: Decoded = Decoded::Landed(LandedBy::Cpu);
 
@@ -524,7 +527,6 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                     NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
                 let mut guest = NvGuestDecoder::<RtPlatform> {
                     decoder: AnnexBDecoder::new(&video.gpu, codec, &runtime),
-                    said: Vec::new(),
                     gathers: Err("a 4:2:0 stream's".to_owned()),
                     gathered: 0,
                 };
@@ -580,7 +582,7 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                         memory.pages.fill(UNTOUCHED);
                         let landed = guest.decode(sets, &packet.data, &output);
                         assert!(
-                            matches!(landed, Ok(Decoded::Landed(_))),
+                            matches!(landed, Ok(HARDWARE)),
                             "{at}: picture {n}: {landed:?}"
                         );
                         let picture = (reference.decode(&packet.data))
@@ -620,11 +622,6 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                     }
                 }
                 assert_eq!(pictures, 6, "{at}");
-                assert_eq!(
-                    guest.said,
-                    Vec::<String>::new(),
-                    "{at}: pictures copied by the CPU"
-                );
             }
         }
     });
@@ -780,7 +777,6 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
                 NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
             let mut guest = NvGuestDecoder::<RtPlatform> {
                 decoder: AnnexBDecoder::new(&video.gpu, codec, &runtime),
-                said: Vec::new(),
                 gathers: Err("a 4:2:0 stream's".to_owned()),
                 gathered: 0,
             };
@@ -816,7 +812,7 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
                     let region = [0, 0, width, height];
                     let landed = guest.decode_region(sets, &packet.data, &output, region);
                     assert!(
-                        matches!(landed, Ok(Decoded::Landed(_))),
+                        matches!(landed, Ok(HARDWARE)),
                         "{at}: picture {n}: {landed:?}"
                     );
                     let picture = (reference.decode(&packet.data))
@@ -838,11 +834,6 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
                 }
             }
             assert_eq!(pictures, 6, "{at}");
-            assert_eq!(
-                guest.said,
-                Vec::<String>::new(),
-                "{at}: pictures copied by the CPU"
-            );
         }
     });
 }
@@ -1001,19 +992,19 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
             decoder.lands_range_extensions();
             let mut guest = NvGuestDecoder::<RtPlatform> {
                 decoder,
-                said: Vec::new(),
                 gathers: Err("the card test's".to_owned()),
                 gathered: 0,
             };
             let before = converted();
             let (mut got, mut busy) = (Vec::new(), std::time::Duration::ZERO);
+            let mut cpu_copies = 0;
             for (n, unit) in hevc::nal::access_units(&file).into_iter().enumerate() {
                 memory.pages.fill(UNTOUCHED);
                 let start = runtime.now();
                 let landed = guest.decode(&[], unit, &output);
                 busy += runtime.now().saturating_duration_since(start);
                 match landed {
-                    Ok(Decoded::Landed(_)) => {}
+                    Ok(Decoded::Landed(by)) => cpu_copies += u32::from(by == LandedBy::Cpu),
                     Ok(Decoded::Skipped) => continue,
                     Ok(Decoded::ReferenceMissing) => {
                         panic!("{name}: access unit {n}: an arm's answer is no missing reference")
@@ -1058,12 +1049,11 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
                 String::new()
             };
             println!(
-                "CARD {name}: '{}' {} of {} frames, {}, CPU copies {:?}, CPU conversions {conversions}{rate}",
+                "CARD {name}: '{}' {} of {} frames, {}, {cpu_copies} CPU copies, {conversions} CPU conversions{rate}",
                 format.fourcc(),
                 got.len(),
                 want.len(),
                 if equal { "equal" } else { "NOT EQUAL" },
-                guest.said,
             );
             if !equal {
                 wrong.push(format!(
@@ -1160,7 +1150,6 @@ fn with_a_4_4_4_decoder(
         decoder.lands_range_extensions();
         let mut guest = NvGuestDecoder::<RtPlatform> {
             decoder,
-            said: Vec::new(),
             gathers: Ok(Gathers {
                 gpu: Arc::clone(&video.gpu),
                 gatherer: Gatherer::new(Arc::clone(&video.gathers)),
@@ -1206,7 +1195,6 @@ fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
             matches!(&failed, Err(VideoError::Malfunction(why)) if why.contains("its wait")),
             "the second picture: {failed:?}"
         );
-        assert_eq!(guest.said, Vec::<String>::new(), "no copy of the CPU's");
         assert_eq!(converted(), before, "no interleave of the CPU's");
         let route = guest.gathers.as_ref().expect("the route goes on");
         assert!(route.scratch.is_none(), "the scratch out of use");
@@ -1218,7 +1206,6 @@ fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
         assert_eq!(guest.gathered, 2, "written by the GPU");
         let route = guest.gathers.as_mut().expect("the route");
         assert!(route.scratch.is_some(), "a new scratch");
-        assert_eq!(guest.said, Vec::<String>::new());
         route.gatherer.fail_next_wait();
 
         let ended = counted(GATHERS_ENDED_CODE);
@@ -1227,7 +1214,6 @@ fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
             matches!(&failed, Err(VideoError::Malfunction(why)) if why.contains("its wait")),
             "the fourth picture: {failed:?}"
         );
-        assert_eq!(guest.said, Vec::<String>::new(), "no copy of the CPU's");
         assert_eq!(converted(), before, "no interleave of the CPU's");
         let route = guest.gathers.as_ref().expect("the route, ended");
         assert!(route.scratch.is_some(), "the second scratch where it lies");
@@ -1247,10 +1233,6 @@ fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
             assert_eq!(guest.gathered, 2, "picture {n}: not by the GPU");
         }
         assert_eq!(converted(), before + 2, "interleaved by the CPU");
-        assert_eq!(
-            guest.said,
-            ["the GPU's writes ended: its wait: a wait the test failed"]
-        );
         let route = guest.gathers.as_ref().expect("the route, ended");
         assert!(route.scratch.is_some() && route.out_of_use.keeps());
         assert_eq!(counted(GATHERS_ENDED_CODE), ended + 1, "counted once");
@@ -1287,7 +1269,6 @@ fn a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_ag
             assert_eq!(route.out_of_use.ended(), None, "picture {n}: nothing ended");
             assert!(guest.lands_4_4_4_by_gpu());
         }
-        assert_eq!(guest.said, Vec::<String>::new(), "no copy of the CPU's");
         assert_eq!(converted(), before, "no interleave of the CPU's");
 
         assert_eq!(next(guest), Ok(GPU), "the fifth picture");

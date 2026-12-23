@@ -42,7 +42,7 @@
 //!   (`super::imports_caches`): a copy of the source's planes, where they lie, in the surface's
 //!   pages or its device caches, into memory NVENC registers as input ([`fill`]), so that no CPU
 //!   copies the frame. Else, and where the copy or NVENC's read of it is declined, or the
-//!   platform refuses a command of the copy (said once a session, with why, at info), from the
+//!   platform refuses a command of the copy (said once a process, with why, at info), from the
 //!   source's host bytes, which NVENC's input buffer takes by the CPU's copy. NVENC encodes the
 //!   same bytes either way. It writes the access unit in Annex-B form, its parameter sets before
 //!   each IDR picture (the crate's `repeatSPSPPS`), so it is written as it comes. One that does
@@ -429,11 +429,10 @@ impl State {
     }
 }
 
-/// A session's GPU filler, its frames' to share, or why it has none; the reasons a frame was
-/// uploaded instead, each said once; and the filler whose copy failed, if one did.
+/// A session's GPU filler, its frames' to share, or why it has none; and the filler whose copy
+/// failed, if one did.
 struct Fills<P: Platform> {
     filler: Result<Filler<P>, String>,
-    said: Vec<String>,
     /// The filler whose copy failed on the GPU, which may write its input still: kept, and its
     /// input with it, while the session lives. The session's frames are uploaded from then on, so
     /// it is the one filler a session keeps so.
@@ -441,22 +440,18 @@ struct Fills<P: Platform> {
 }
 
 impl<P: Platform> Fills<P> {
-    /// Says, once a session, and at info once per process (`kind`), why a frame was uploaded by
-    /// the CPU.
-    fn uploaded_because(&mut self, why: String) {
-        if !self.said.contains(&why) {
-            log::info!(
-                kind:% = why;
-                "hardware video: {ENCODE_NAME}: a frame uploaded by the CPU: {why}"
-            );
-            self.said.push(why);
-        }
+    /// Says, at info once per process (`kind`), why a frame was uploaded by the CPU.
+    fn uploaded_because(why: &str) {
+        log::info!(
+            kind:% = why;
+            "hardware video: {ENCODE_NAME}: a frame uploaded by the CPU: {why}"
+        );
     }
 
     /// The packets of frame `index` of `size`, encoded by `encoder` from `planes`, luma and
     /// chroma, where they lie, copied by the GPU into memory NVENC reads (module doc); `None`
     /// where the copy or NVENC's read of it was declined, or the platform refused a command of
-    /// the copy, nothing encoded, which is said once a session: the frame is uploaded. `Err`
+    /// the copy, nothing encoded, which is said once a process: the frame is uploaded. `Err`
     /// where the copy failed once on the GPU.
     fn encode_filled(
         &mut self,
@@ -516,7 +511,7 @@ impl<P: Platform> Fills<P> {
             }
             Err(why) => why.clone(),
         };
-        self.uploaded_because(declined);
+        Self::uploaded_because(&declined);
         Ok(None)
     }
 }
@@ -559,7 +554,6 @@ impl<P: Platform> NvencHostEncoder<P> {
             })),
             fills: Arc::new(Mutex::new(Fills {
                 filler,
-                said: Vec::new(),
                 _failed: None,
             })),
             profiles: (supports.iter())
@@ -682,7 +676,7 @@ impl<P: Platform> NvencFrame<P> {
 
     /// The frame's packets, encoded from `source`'s planes where they lie, copied by the GPU into
     /// memory NVENC reads (module doc); `None` where the copy or NVENC's read of it was declined,
-    /// nothing encoded, which is said once a session. `Err` where the copy failed once on the
+    /// nothing encoded, which is said once a process. `Err` where the copy failed once on the
     /// GPU, or NVENC did not take the frame it read.
     fn filled(
         &self,

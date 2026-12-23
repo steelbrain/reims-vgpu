@@ -404,12 +404,10 @@ impl State {
     }
 }
 
-/// A session's GPU filler, its frames' to share, or why it has none; the reasons a frame was
-/// uploaded instead, each said once; and how many frames went each way, which the session logs
-/// at its end.
+/// A session's GPU filler, its frames' to share, or why it has none; and how many frames
+/// went each way, which the session logs at its end.
 struct Fills<P: Platform> {
     filler: Result<Box<dyn GpuFiller<P>>, String>,
-    said: Vec<String>,
     /// The filler whose write failed on the GPU, which may write its input still: kept, and its
     /// input with it, while the session lives. The session's frames are uploaded from then on, so
     /// it is the one filler a session keeps so.
@@ -423,25 +421,20 @@ impl<P: Platform> Fills<P> {
     fn new(filler: Result<Box<dyn GpuFiller<P>>, String>) -> Self {
         Self {
             filler,
-            said: Vec::new(),
             _failed: None,
             filled: 0,
             uploaded: 0,
         }
     }
 
-    /// Says, once a session, and at info once per process (`kind`), why a frame was uploaded by
-    /// the CPU.
-    fn uploaded_because(&mut self, why: String) {
-        if !self.said.contains(&why) {
-            log::info!(kind:% = why; "hardware video: {NAME}: a frame uploaded by the CPU: {why}");
-            self.said.push(why);
-        }
+    /// Says, at info once per process (`kind`), why a frame was uploaded by the CPU.
+    fn uploaded_because(why: &str) {
+        log::info!(kind:% = why; "hardware video: {NAME}: a frame uploaded by the CPU: {why}");
     }
 
     /// The input of `encoder`'s that the session's filler wrote the frame into from `luma` and
     /// `chroma` where they lie (module doc); `None` where the write was declined, nothing
-    /// written, which is said once a session. `Err` where it failed once on the GPU: the
+    /// written, which is said once a process. `Err` where it failed once on the GPU: the
     /// filler is kept, and the session's frames are uploaded from here on.
     fn fill(
         &mut self,
@@ -452,8 +445,7 @@ impl<P: Platform> Fills<P> {
         let filled = match &mut self.filler {
             Ok(filler) => filler.fill(encoder, luma, chroma),
             Err(why) => {
-                let why = why.clone();
-                self.uploaded_because(why);
+                Self::uploaded_because(why);
                 return Ok(None);
             }
         };
@@ -463,7 +455,7 @@ impl<P: Platform> Fills<P> {
                 Ok(Some(target))
             }
             Ok(Filled::Declined(why)) => {
-                self.uploaded_because(format!("the GPU's copy: {why}"));
+                Self::uploaded_because(&format!("the GPU's copy: {why}"));
                 Ok(None)
             }
             Err(error) => {
@@ -621,7 +613,7 @@ impl<P: Platform> VaFrame<P> {
 
     /// The frame encoded from `source`'s planes where they lie, written by the GPU into an input
     /// of the encoder's (module doc), into `out`; `None` where the write was declined, nothing
-    /// written, which is said once a session. `Err` where the encode failed, or the write
+    /// written, which is said once a process. `Err` where the encode failed, or the write
     /// failed once on the GPU.
     fn filled(
         &self,
@@ -858,7 +850,7 @@ impl<P: Platform> VaGuestEncoder<P> {
 
     /// The frame of `times` encoded from `planes`, the source surface's luma and chroma in
     /// `buffer`, over its pages, written by the GPU into an input of the encoder's (module doc);
-    /// `None` where the write was declined, nothing written, which is said once a session. `Err`
+    /// `None` where the write was declined, nothing written, which is said once a process. `Err`
     /// where the encode failed, or the write failed once on the GPU.
     fn filled(
         &mut self,

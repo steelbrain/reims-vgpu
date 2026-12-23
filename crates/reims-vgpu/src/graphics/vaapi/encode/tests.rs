@@ -1318,11 +1318,6 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
                 }
                 read.extend(by_cpu.flush().unwrap());
                 filled.extend(by_gpu.flush().unwrap());
-                assert!(
-                    by_gpu.fills.said.is_empty(),
-                    "{profile:?}: frames uploaded by the CPU: {:?}",
-                    by_gpu.fills.said
-                );
                 assert_eq!(
                     (by_gpu.fills.filled, by_gpu.fills.uploaded),
                     (6, 0),
@@ -1584,11 +1579,6 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
             coded.extend(encoder.encode(&source, &frame).expect("the frame taken"));
         }
         coded.extend(encoder.flush().expect("the flush"));
-        assert!(
-            encoder.fills.said.is_empty(),
-            "frames not repacked by the GPU: {:?}",
-            encoder.fills.said
-        );
         assert_eq!((encoder.fills.filled, encoder.fills.uploaded), (6, 0));
         let samples: Vec<_> = (coded.into_iter()).map(|c| c.expect("a sample")).collect();
         assert_eq!(samples.len(), 6, "samples");

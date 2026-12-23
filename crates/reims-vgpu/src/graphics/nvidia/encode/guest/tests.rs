@@ -491,11 +491,8 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
                 }
                 read.extend(by_cpu.flush().expect("a flush"));
                 filled.extend(by_gpu.flush().expect("a flush"));
-                assert!(
-                    by_gpu.fills.said.is_empty(),
-                    "{profile:?}: frames uploaded by the CPU: {:?}",
-                    by_gpu.fills.said
-                );
+                let filler = by_gpu.fills.filler.as_ref().expect("the filler");
+                assert_eq!(filler.filled(), 12, "{profile:?}: every frame by the GPU");
                 let read: Vec<EncodedSample> =
                     read.into_iter().map(|c| c.expect("a sample")).collect();
                 let filled: Vec<EncodedSample> =
@@ -640,7 +637,6 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
             };
             assert!(expected, "{said}");
         }
-        assert!(guest.fills.said.is_empty(), "{:?}", guest.fills.said);
         let filler = guest.fills.filler.as_ref().expect("the filler");
         assert_eq!(filler.filled(), 4, "frame 2 alone not copied");
         let input = filler.input().expect("its input");

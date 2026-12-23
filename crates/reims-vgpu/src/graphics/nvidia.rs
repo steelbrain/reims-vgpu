@@ -40,7 +40,7 @@
 //!     ([`PlanePages`]): their view registered with CUDA, once a mapping, and
 //!     written by DMA.
 //!
-//!   Elsewhere, and where CUDA refuses the import or the view (logged once a session with why),
+//!   Elsewhere, and where CUDA refuses the import or the view (logged once a process with why),
 //!   the picture is read back into the decoder's staging memory and copied by the CPU.
 //! - **An encode's frame** is copied by the GPU into an exportable buffer CUDA imported, which
 //!   NVENC reads, where CUDA imports the device's exportable buffers (`encode`'s module doc).
@@ -85,7 +85,7 @@
 //!     the surface's two planes from it, through a Shared buffer over the surface's pages
 //!     (`super::gather`, counted as `video-pictures-gpu-gathered`). Where that is refused, and
 //!     past 8 bits, which the kernel does not take, the picture is read back and interleaved by
-//!     the CPU (counted as `video-pictures-cpu-converted`), the reason logged once a decoder: a
+//!     the CPU (counted as `video-pictures-cpu-converted`), the reason logged once a process: a
 //!     scratch the device or CUDA does not make, which the decoder does not ask again, no buffer
 //!     over the surface, a plane off a 32-bit word, the kernel's pipeline refused, a command of
 //!     the pass or of a new scratch's zero fill that the platform refused (`gather::zero_fill`),
@@ -861,7 +861,6 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         };
         Some(Box::new(NvGuestDecoder {
             decoder,
-            said: Vec::new(),
             gathers,
             gathered: 0,
         }))
@@ -1198,8 +1197,6 @@ impl<P: Platform> HostPicture<P> for NvdecPicture<P> {
 /// by the CPU.
 struct NvGuestDecoder<P: Platform> {
     decoder: AnnexBDecoder,
-    /// The reasons its pictures were copied by the CPU, each logged once.
-    said: Vec<String>,
     /// Its GPU writes of 4:4:4 pictures, which end where its scratch is refused or a second pass's
     /// wait fails (`Gathers::out_of_use`); `Err` says why it has none: CUDA imports no
     /// exportable buffer of the device.
@@ -1334,15 +1331,12 @@ impl<P: Platform> Gathers<P> {
 }
 
 impl<P: Platform> NvGuestDecoder<P> {
-    /// Logs, once a decoder, why a picture was copied by the CPU.
-    fn copied_because(&mut self, why: String) {
-        if !self.said.contains(&why) {
-            log::info!(
-                kind:% = why;
-                "hardware video: {NAME}: a VideoToolbox picture copied by the CPU: {why}"
-            );
-            self.said.push(why);
-        }
+    /// Logs, at info once per process (`kind`), why a picture was copied by the CPU.
+    fn copied_because(why: &str) {
+        log::info!(
+            kind:% = why;
+            "hardware video: {NAME}: a VideoToolbox picture copied by the CPU: {why}"
+        );
     }
 }
 
@@ -1444,7 +1438,7 @@ impl<P: Platform> NvGuestDecoder<P> {
         };
         match written {
             Ok(()) => return Ok(Decoded::Landed(by)),
-            Err(why) => self.copied_because(why),
+            Err(why) => Self::copied_because(&why),
         }
         let read = picture.read_back(size).map_err(video_error)?;
         let view = surface_view(output.memory)?;

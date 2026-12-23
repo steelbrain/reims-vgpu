@@ -213,7 +213,6 @@ impl<P: Platform> Backend for VtBackend<P> {
             device: self.device.clone_ref(),
             clock: Arc::clone(&self.clock),
             kept: VecDeque::new(),
-            said: Vec::new(),
             tiles,
         }))
     }
@@ -228,8 +227,6 @@ struct VtDecoder<P: Platform> {
     /// The clock a stalled decode's answer is held on ([`answered_once_written`]).
     clock: Arc<dyn Runtime>,
     kept: Kept<OnceCell<Result<P::Buffer, String>>>,
-    /// The reasons a view has no buffer, each logged once.
-    said: Vec<String>,
     /// The tiles it decodes into regions of an output, where the arm lands parts of pictures.
     tiles: Option<TileLimits>,
 }
@@ -380,14 +377,11 @@ impl<P: Platform> VtDecoder<P> {
             true => match made() {
                 Ok(buffer) => Some(buffer),
                 Err(why) => {
-                    if !self.said.contains(why) {
-                        log::info!(
-                            target: "reims_vgpu::graphics::vt",
-                            "hardware video: a VideoToolbox picture lands with no buffer over its \
-                             surface: {why}"
-                        );
-                        self.said.push(why.clone());
-                    }
+                    log::info!(
+                        target: "reims_vgpu::graphics::vt", kind:% = why;
+                        "hardware video: a VideoToolbox picture lands with no buffer over its \
+                         surface: {why}"
+                    );
                     None
                 }
             },
@@ -476,7 +470,6 @@ impl<P: Platform> EncoderBackend for VtEncoderBackend<P> {
             views: self.views.clone(),
             device: self.device.clone_ref(),
             kept: VecDeque::new(),
-            said: Vec::new(),
         }))
     }
 }
@@ -488,8 +481,6 @@ struct VtEncoder<P: Platform> {
     views: LentViews<P>,
     device: P::Device,
     kept: Kept<Option<Result<P::Buffer, String>>>,
-    /// The reasons a view has no buffer, each logged once.
-    said: Vec<String>,
 }
 
 /// The status of an encode that `error` failed: counted ([`VT_ENCODE_FAILED`]), and logged once
@@ -542,14 +533,10 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
                 let buffer = match buffer {
                     Ok(buffer) => Some(&*buffer),
                     Err(why) => {
-                        if !self.said.contains(why) {
-                            log::info!(
-                                target: "reims_vgpu::graphics::vt",
-                                "hardware video: a VideoToolbox source frame read by the CPU: \
-                                 {why}"
-                            );
-                            self.said.push(why.clone());
-                        }
+                        log::info!(
+                            target: "reims_vgpu::graphics::vt", kind:% = why;
+                            "hardware video: a VideoToolbox source frame read by the CPU: {why}"
+                        );
                         None
                     }
                 };
@@ -1064,7 +1051,6 @@ mod tests {
             device: p.device(),
             clock,
             kept: VecDeque::new(),
-            said: Vec::new(),
             tiles: None,
         };
         let record = nv12();

@@ -22,7 +22,7 @@
 //!   (`super::super::vt`), and is waited for: the rows and bytes that the CPU's split of the read
 //!   back writes (`ReadBack::copy_packed_into`), and nothing else of the surface.
 //! - **Refusals** come before anything is written into the surface, and the picture is then read
-//!   back and split by the CPU, the reason logged once a decoder: no buffer over the surface, a
+//!   back and split by the CPU, the reason logged once a process: no buffer over the surface, a
 //!   crop the kernel does not write (`gather::gathers`), the driver's decline of the scratch
 //!   (an odd size past the decoded picture), a pass whose command the platform refused, and the
 //!   platform's refusal of a command of a new scratch's zero fill (`gather::zero_fill`), which

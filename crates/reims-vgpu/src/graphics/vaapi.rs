@@ -90,7 +90,7 @@
 //!   crop into the surface through a buffer over its pages, made once a picture of the surface
 //!   needs it; else it is read back and copied by the CPU into the surface's pages. Each picture
 //!   copied by the GPU or the CPU is counted (`vt::GPU_COPIED`, `vt::CPU_COPIED`), and why it was
-//!   logged once a decoder and reason. A 4:2:0
+//!   logged once a process and reason. A 4:2:0
 //!   stream of H.264, or of HEVC's Main or Main 10, decodes where the driver's decoder the VA
 //!   crate's decoder picks for it takes its coded size (`declines_4_2_0`, from the driver's own
 //!   answers: the least size its surfaces list, the largest its config and its surfaces list);
@@ -639,7 +639,6 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             next_id: 0,
             imports: Arc::clone(&self.imports),
             copier: self.copier(),
-            said: Arc::new(Mutex::new(Vec::new())),
             targets: self.targets(),
             roles: Arc::new(RoleCounts::default()),
         };
@@ -719,7 +718,6 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             codec,
             next_id: 0,
             imports: Arc::clone(&self.imports),
-            said: Vec::new(),
             #[cfg(unix)]
             copier: (self.copies.as_ref())
                 .ok_or_else(|| "the platform makes no GPU copies".to_owned())
@@ -1269,13 +1267,12 @@ impl<P: Platform> CacheTargets<P> {
     /// driver's check passed none of the codec's formats, where the output's planes do not both
     /// lie in one device cache made for the host's video ([`OutputPlane::cache`]), and for a
     /// reference picture where references are kept apart (module doc). Each reason a picture's
-    /// target is not given then is logged once a session, in `said`, but the check's, which the
+    /// target is not given then is logged once a process, but the check's, which the
     /// open logged, and the picture's role is counted in `roles`.
     fn target_for(
         self: &Arc<Self>,
         codec: TargetCodec,
         output: &DecodeOutput<P>,
-        said: &Arc<Mutex<Vec<String>>>,
         roles: &Arc<RoleCounts>,
     ) -> Option<TargetFor> {
         if !self.checks.passed_any(codec) {
@@ -1286,21 +1283,17 @@ impl<P: Platform> CacheTargets<P> {
             return None;
         };
         if cache.key() != other.key() {
-            say(
-                said,
-                "the output's planes lie in two device caches".to_owned(),
-            );
+            outside_its_cache("the output's planes lie in two device caches");
             return None;
         }
         let planes = [
             (Room::of(luma), luma.offset, luma.rows_held),
             (Room::of(chroma), chroma.offset, chroma.rows_held),
         ];
-        let (targets, cache, buffer, said, roles) = (
+        let (targets, cache, buffer, roles) = (
             Arc::clone(self),
             cache.clone(),
             CacheOf::of(luma),
-            Arc::clone(said),
             Arc::clone(roles),
         );
         Some(Box::new(move |shape, role| {
@@ -1308,7 +1301,7 @@ impl<P: Platform> CacheTargets<P> {
                 return None;
             }
             let made = targets.target(codec, shape, &cache, &buffer, planes);
-            made.map_err(|why| say(&said, why)).ok()
+            made.map_err(|why| outside_its_cache(&why)).ok()
         }))
     }
 
@@ -1541,7 +1534,6 @@ impl<P: Platform> CacheTargets<P> {
         self: &Arc<Self>,
         _codec: TargetCodec,
         _output: &DecodeOutput<P>,
-        _said: &Arc<Mutex<Vec<String>>>,
         _roles: &Arc<RoleCounts>,
     ) -> Option<TargetFor> {
         match self.never {}
@@ -1588,18 +1580,13 @@ impl RoleCounts {
     }
 }
 
-/// Logs `why` once in `said`'s session, and at info once per process (`kind`): why a picture was
-/// not decoded into its cache.
+/// Logs why a picture was not decoded into its cache, at info once per process (`kind`).
 #[cfg(unix)]
-fn say(said: &Mutex<Vec<String>>, why: String) {
-    let mut said = said.lock();
-    if !said.contains(&why) {
-        log::info!(
-            kind:% = why;
-            "hardware video: {NAME}: a picture not decoded into its device cache: {why}"
-        );
-        said.push(why);
-    }
+fn outside_its_cache(why: &str) {
+    log::info!(
+        kind:% = why;
+        "hardware video: {NAME}: a picture not decoded into its device cache: {why}"
+    );
 }
 
 /// A session's decoder: VP9's VideoToolbox's alone (`VaGuestDecoder`), as no session of the
@@ -1621,9 +1608,6 @@ struct VaDecoder<P: Platform> {
     imports: Arc<GuestWrites>,
     /// The session's GPU copies of its pictures, or why it has none.
     copier: SessionCopier<P>,
-    /// The reasons the session's pictures were copied by the CPU, or not decoded into their
-    /// caches, each logged once.
-    said: Arc<Mutex<Vec<String>>>,
     /// What decodes its pictures straight into their caches, where the video does.
     targets: Option<Arc<CacheTargets<P>>>,
     /// The roles of the pictures it asked a cache for.
@@ -1677,9 +1661,7 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
         };
         let target_for = (self.targets.as_ref())
             .zip(codec)
-            .and_then(|(targets, codec)| {
-                targets.target_for(codec, output, &self.said, &self.roles)
-            });
+            .and_then(|(targets, codec)| targets.target_for(codec, output, &self.roles));
         let mut frames = match self.frames(au, target_for) {
             Ok(frames) => frames,
             Err(error) if error.is_picture_error() => return Err(picture_error(error)),
@@ -1696,7 +1678,6 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
             frame,
             imports: Arc::clone(&self.imports),
             copier: self.copier.clone(),
-            said: Arc::clone(&self.said),
             targets: self.targets.clone(),
         })))
     }
@@ -1748,8 +1729,6 @@ struct VaGuestDecoder<P: Platform> {
     /// The id the next access unit is tagged with.
     next_id: u64,
     imports: Arc<GuestWrites>,
-    /// The reasons its pictures were copied by the GPU or the CPU, each logged once.
-    said: Vec<String>,
     /// Its GPU copies of the 4:2:0 pictures the driver declined to write in place, or why it has
     /// none.
     #[cfg(unix)]
@@ -1777,32 +1756,26 @@ impl<P: Platform> VaGuestDecoder<P> {
     }
 
     /// Counts a picture copied by the CPU ([`vt::CPU_COPIED`](super::vt::CPU_COPIED)), and logs
-    /// why, once a decoder.
-    fn copied_by_cpu(&mut self, why: String) {
+    /// why, at info once per process (`kind`).
+    fn copied_by_cpu(why: &str) {
         use super::vt::CPU_COPIED;
         reims_vgpu_vulkan::answer::count_kind(CPU_COPIED);
-        if !self.said.contains(&why) {
-            log::info!(
-                kind:% = why;
-                "hardware video: {NAME}: a VideoToolbox picture copied by the CPU ({CPU_COPIED}; \
-                 the rest are counted): {why}"
-            );
-            self.said.push(why);
-        }
+        log::info!(
+            kind:% = why;
+            "hardware video: {NAME}: a VideoToolbox picture copied by the CPU ({CPU_COPIED}; the \
+             rest are counted): {why}"
+        );
     }
 
-    /// Logs, once a decoder, why a picture the GPU copied (counted by the copier) was not
-    /// written in place: the driver's decline.
-    fn copied_by_gpu(&mut self, why: String) {
-        if !self.said.contains(&why) {
-            log::info!(
-                kind:% = why;
-                "hardware video: {NAME}: a VideoToolbox picture copied by the GPU from a scratch \
-                 ({}; the rest are counted): {why}",
-                super::vt::GPU_COPIED
-            );
-            self.said.push(why);
-        }
+    /// Logs, at info once per process (`kind`), why a picture the GPU copied (counted by the
+    /// copier) was not written in place: the driver's decline.
+    fn copied_by_gpu(why: &str) {
+        log::info!(
+            kind:% = why;
+            "hardware video: {NAME}: a VideoToolbox picture copied by the GPU from a scratch ({}; \
+             the rest are counted): {why}",
+            super::vt::GPU_COPIED
+        );
     }
 }
 
@@ -1911,13 +1884,13 @@ impl<P: Platform> VaGuestDecoder<P> {
             };
             match self.copy_by_gpu(&frame, output)? {
                 Ok(()) => {
-                    self.copied_by_gpu(in_place);
+                    Self::copied_by_gpu(&in_place);
                     return Ok(Decoded::Landed(LandedBy::Gpu));
                 }
                 Err(why) => format!("{in_place}; and the GPU's copy: {why}"),
             }
         };
-        self.copied_by_cpu(declined);
+        Self::copied_by_cpu(&declined);
         let back = frame.read_back().map_err(video_error)?;
         let view = (output.memory.host_view())
             .map_err(|error| VideoError::Malfunction(error.to_string()))?;
@@ -2116,7 +2089,6 @@ struct VaPicture<P: Platform> {
     frame: Frame,
     imports: Arc<GuestWrites>,
     copier: SessionCopier<P>,
-    said: Arc<Mutex<Vec<String>>>,
     /// The caches the video decodes into, where it does: the driver's video processing writes a
     /// picture decoded elsewhere into its output's cache through their memory.
     targets: Option<Arc<CacheTargets<P>>>,
@@ -2147,14 +2119,9 @@ impl<P: Platform> VaPicture<P> {
         }
     }
 
-    /// Logs, once a session, and at info once per process (`kind`), why a picture was copied by
-    /// the CPU.
-    fn copied_because(&self, why: String) {
-        let mut said = self.said.lock();
-        if !said.contains(&why) {
-            log::info!(kind:% = why; "hardware video: {NAME}: a picture copied by the CPU: {why}");
-            said.push(why);
-        }
+    /// Logs, at info once per process (`kind`), why a picture was copied by the CPU.
+    fn copied_because(why: &str) {
+        log::info!(kind:% = why; "hardware video: {NAME}: a picture copied by the CPU: {why}");
     }
 }
 
@@ -2271,7 +2238,7 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
             }
             Err(why) => format!("{declined}; and no GPU copy: {why}"),
         };
-        self.copied_because(declined);
+        Self::copied_because(&declined);
         let back = self.frame.read_back()?;
         let planes = to.host_for_cpu()?;
         // The copy writes the crop alone: a crop short of the planes lands over their zeros.
