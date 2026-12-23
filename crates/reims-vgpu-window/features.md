@@ -448,7 +448,7 @@ Unset or unparsable values give the defaults below.
   `test: env::the_refresh_rate_is_a_positive_number_of_hertz`,
   `test: reims-vgpu-graphics::device::tests::a_display_of_a_set_rate_offers_every_size_at_it_alone`,
   `test: reims-vgpu-graphics::device::tests::a_set_rate_above_the_screen_s_is_lowered_to_it`,
-  `test: reims-vgpu-graphics::device::tests::an_older_kext_is_offered_the_screen_s_rate_whatever_rate_is_set`,
+  `test: reims-vgpu-graphics::device::tests::a_firmware_driver_is_offered_the_screen_s_rate_whatever_rate_is_set`,
   `test: reims-vgpu::graphics::tests::displays::a_display_s_screen_passes_on_the_rate_set_for_it`,
   `manual` (a borderless boot on a 120 Hz screen with the rate set to 60, and
   one with it set to 120 on a disk new to the display)
