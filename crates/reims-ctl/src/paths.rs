@@ -16,9 +16,11 @@
 //! `REIMS_CTL_CONFIG_DIR` and `REIMS_CTL_DATA_DIR` replace the first two (tests use them).
 //!
 //! On Windows the layout is the same, in the user's profile (`%USERPROFILE%`), and the runtime
-//! directory is `reims-ctl` in the user's own temporary directory (`%TEMP%`), which holds every
-//! VM's QMP socket, whatever drive the VM is on (`vm::qmp_socket_outside`); a `%TEMP%` too long
-//! for a socket's path there is refused at a start (`vm::check_socket_path`). Paths there are
+//! directory is `reims-ctl\run` in the user's local application data (`%LOCALAPPDATA%`), which holds
+//! every VM's QMP socket, whatever drive the VM is on (`vm::qmp_socket_outside`), and not in the
+//! temporary directory, which Windows and cleaning programs empty of old files while a VM runs;
+//! `reims-ctl` in `%TEMP%` is the short one, for a socket the first has no room for. A path too
+//! long for a socket in both is refused at a start (`vm::check_socket_path`). Paths there are
 //! in Windows' own form, `\` between their parts: those reims-ctl makes, those a variable above
 //! or the user gives it ([`native`]), and those it prints with the home as `~` ([`tilde`]).
 
@@ -122,16 +124,37 @@ pub fn short_runtime_dir() -> PathBuf {
     PathBuf::from(format!("/tmp/reims-ctl-{}", crate::os::uid()))
 }
 
-/// `reims-ctl` in the user's own temporary directory, `%TEMP%`.
+/// [`windows_runtime_dir`] of the user's own directories.
 #[cfg(windows)]
 pub fn runtime_dir() -> PathBuf {
-    std::env::temp_dir().join("reims-ctl")
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join("AppData").join("Local"));
+    windows_runtime_dir(&local, &short_runtime_dir())
 }
 
-/// The runtime directory: Windows has no shorter one of the user's own.
+/// The runtime directory on Windows: `reims-ctl\run` in `local`, `%LOCALAPPDATA%`. A cleaner of
+/// temporary files (Storage Sense, Disk Cleanup) can delete a running VM's socket in `%TEMP%`,
+/// `temp`'s place, as nothing holds a socket's file open; nothing cleans this one. `temp` where it
+/// alone is in ASCII, as Windows can spell a user's folder with other letters in its short form
+/// there: QEMU takes its arguments in Windows' code page and Winsock a socket's path as UTF-8, so
+/// only ASCII names one file to both.
+#[cfg(any(windows, test))]
+fn windows_runtime_dir(local: &Path, temp: &Path) -> PathBuf {
+    let ascii = |p: &Path| p.as_os_str().as_encoded_bytes().is_ascii();
+    if ascii(temp) && !ascii(local) {
+        temp.to_path_buf()
+    } else {
+        local.join("reims-ctl").join("run")
+    }
+}
+
+/// `reims-ctl` in the user's own temporary directory, `%TEMP%`, which a user can point at a
+/// shorter path; where a reims-ctl before 2026-12-24 put every VM's socket.
 #[cfg(windows)]
 pub fn short_runtime_dir() -> PathBuf {
-    runtime_dir()
+    std::env::temp_dir().join("reims-ctl")
 }
 
 /// Where a bug report's zip goes: `$XDG_DOWNLOAD_DIR`, else `~/Downloads`, else the home.
@@ -249,6 +272,28 @@ mod tests {
             r"~\.local\share\reims-ctl"
         );
         assert_eq!(tilde(Path::new("C:/vms/a")), r"C:\vms\a");
+    }
+
+    /// Windows' runtime directory is in the local application data, never in the temporary
+    /// directory, which cleaners empty under a running VM; but where only the temporary directory's
+    /// path is in ASCII, which alone names one file to QEMU and to Winsock.
+    #[test]
+    fn windows_runtime_directory_is_outside_the_temporary_one() {
+        let at = |local: &str, temp: &str| windows_runtime_dir(Path::new(local), Path::new(temp));
+        let run = |local: &str| Path::new(local).join("reims-ctl").join("run");
+        let (local, temp) = (
+            "/Users/me/AppData/Local",
+            "/Users/me/AppData/Local/Temp/reims-ctl",
+        );
+        assert_eq!(at(local, temp), run(local));
+        assert!(!at(local, temp).starts_with(Path::new(temp).parent().unwrap()));
+        let (named, short) = (
+            "/Users/Jos\u{e9} Mu\u{f1}oz/AppData/Local",
+            "/Users/JOSMUO~1/AppData/Local/Temp/reims-ctl",
+        );
+        assert_eq!(at(named, short), Path::new(short));
+        let long = "/Users/Jos\u{e9} Mu\u{f1}oz/AppData/Local/Temp/reims-ctl";
+        assert_eq!(at(named, long), run(named));
     }
 
     /// Elsewhere a path is printed as given, and `~\` is a name like any other.
