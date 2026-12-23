@@ -8164,9 +8164,9 @@ registers only once its bundle is on disk:
   a system that never mounts one makes nothing wait, and goes on looking: a
   volume that mounts later, on a slow host, in an update's long first boot or as
   single-user mode is left, still gets its pass before launchd starts
-  WindowServer (`rgfx_data_wait`). The check looks again while it is false. The settling
-  connection waits up to 5 s for it, and leaves the accelerator unregistered
-  for the boot where the pass is still under way.
+  WindowServer (`rgfx_data_wait`). The check looks again while it is false. The
+  settling connection waits up to 5 s for it, and leaves the accelerator
+  unregistered for the boot where the pass is still under way.
 - **Only RgfxGate's own bundle counts.** RgfxGate's hooks admit the executable
   it carries alone, by its code directory's hash. An older build's of the same
   wire version has the kext's marker and is refused, so registering for it
