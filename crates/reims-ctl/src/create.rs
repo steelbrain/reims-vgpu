@@ -645,7 +645,8 @@ fn create_vmapple(
                 return anyhow::anyhow!("the restore was stopped, and {} was not made", spec.name);
             }
             let said = format!("{e:#}");
-            let ours = (crate::downloads::dirs().iter()).any(|d| ipsw.parent() == Some(d.as_path()));
+            let ours =
+                (crate::downloads::dirs().iter()).any(|d| ipsw.parent() == Some(d.as_path()));
             // The next create would take the same file.
             let again = if ours && said.contains("damaged") {
                 format!(

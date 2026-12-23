@@ -5903,6 +5903,7 @@ mod tests {
     #[test]
     fn a_crash_after_a_long_run_is_told() {
         let f = FakeQemu::new("long-run", "running", false);
+        std::fs::create_dir_all(f.vm.logs_dir()).unwrap();
         let counts = "reims-vgpu: degradation counts: x 1\n";
         let write = |counts_of: usize, end: &str| {
             let head = "reims-ctl 0.1.0 started t at now\nexec qemu \\\n  \
@@ -6583,9 +6584,13 @@ mod tests {
     fn a_vm_the_hypervisor_failed_on_says_so() {
         for (status, log) in [
             ("internal-error", "KVM internal error. Suberror: 1\n"),
-            ("paused", "qemu-system-x86_64: WHPX: Unexpected VP exit code 4\n"),
+            (
+                "paused",
+                "qemu-system-x86_64: WHPX: Unexpected VP exit code 4\n",
+            ),
         ] {
             let f = FakeQemu::new("hypervisor", status, false);
+            std::fs::create_dir_all(f.vm.logs_dir()).unwrap();
             std::fs::write(f.vm.qemu_log(), format!("qemu\n----\n{log}")).unwrap();
             let (name, p) = (f.vm.name(), pid(&f.vm));
             let state = paused(&f.vm, PAUSE_WAIT).unwrap();

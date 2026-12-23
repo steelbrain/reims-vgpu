@@ -6412,7 +6412,10 @@ mod tests {
         let (line, level) = said(&app);
         assert_eq!(level, Level::Error);
         assert!(line.starts_with("t: stopped. Start it again; "), "{line}");
-        assert!(line.contains("needs. QEMU ended without shutting it down"), "{line}");
+        assert!(
+            line.contains("needs. QEMU ended without shutting it down"),
+            "{line}"
+        );
     }
 
     /// What the copy key gives Windows' clip.exe is UTF-16, which it takes whatever the console's
