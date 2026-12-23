@@ -6304,7 +6304,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     made
                 };
-                let range = (m.offset, texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image)));
+                let range = (
+                    m.offset,
+                    texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image)),
+                );
                 Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range))
             }
             RGFX_CMD_TEXTURE_FROM_IOSURFACE => {
@@ -8538,7 +8541,11 @@ fn refused_reflection(obj_id: u64, seqno: u64, kind: u32) -> RgfxPipelineReflect
 
 /// A `PIPELINE_REFLECTION` message header for a create at `seqno`.
 fn reflection_header(seqno: u64) -> RgfxMsgHeader {
-    RgfxMsgHeader::of(RGFX_EVT_PIPELINE_REFLECTION, size_of::<RgfxPipelineReflection>(), seqno)
+    RgfxMsgHeader::of(
+        RGFX_EVT_PIPELINE_REFLECTION,
+        size_of::<RgfxPipelineReflection>(),
+        seqno,
+    )
 }
 
 /// The `count` [`RgfxFunctionConstant`]s at byte `offset` of `message`, or `None`

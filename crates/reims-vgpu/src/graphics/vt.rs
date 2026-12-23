@@ -125,8 +125,7 @@ const VIEWS_KEPT: usize = 32;
 /// The host's view of the pages of a surface the guest lent, whose memory is `memory`, for the
 /// CPU to reach them: from its offset, the view holds the surface's length whole.
 pub(super) fn surface_view(memory: &dyn DeviceMemory) -> Result<HostView, VideoError> {
-    let view =
-        (memory.host_view()).map_err(|error| VideoError::Malfunction(error.to_string()))?;
+    let view = (memory.host_view()).map_err(|error| VideoError::Malfunction(error.to_string()))?;
     if (view.offset.checked_add(memory.length())).is_none_or(|end| end > view.size) {
         return Err(VideoError::Malfunction(
             "the host's view is shorter than the surface".to_owned(),

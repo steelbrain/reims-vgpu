@@ -58,30 +58,36 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         let mut rt = reims_vgpu_vulkan::rt_platform::trip::Stages::default();
-        let made = every(TARGET, "reims-vgpu-trip", PERIOD, platform, move |clock, over| {
-            let ms = clock.now_wall().as_nanos() / 1_000_000;
-            let ours = trip::take();
-            let part = rt.take();
-            let window = window_times::line(&window_times::take_trip());
-            let imports = reims_vgpu_vulkan::rt_platform::buffer::live_imports();
-            let blocks = reims_vgpu_vulkan::rt_platform::device::live_blocks_now();
-            let live = (imports, blocks);
-            if let Some(line) = line(ms, over, &ours, part.as_deref(), &window, live) {
-                log::debug!(target: TARGET, "{line}");
-                if let Some(metrics) = rt.metrics() {
-                    log::debug!(
-                        target: TARGET,
-                        "rt metrics at {}.{:03}: {metrics}",
-                        ms / 1_000,
-                        ms % 1_000
-                    );
+        let made = every(
+            TARGET,
+            "reims-vgpu-trip",
+            PERIOD,
+            platform,
+            move |clock, over| {
+                let ms = clock.now_wall().as_nanos() / 1_000_000;
+                let ours = trip::take();
+                let part = rt.take();
+                let window = window_times::line(&window_times::take_trip());
+                let imports = reims_vgpu_vulkan::rt_platform::buffer::live_imports();
+                let blocks = reims_vgpu_vulkan::rt_platform::device::live_blocks_now();
+                let live = (imports, blocks);
+                if let Some(line) = line(ms, over, &ours, part.as_deref(), &window, live) {
+                    log::debug!(target: TARGET, "{line}");
+                    if let Some(metrics) = rt.metrics() {
+                        log::debug!(
+                            target: TARGET,
+                            "rt metrics at {}.{:03}: {metrics}",
+                            ms / 1_000,
+                            ms % 1_000
+                        );
+                    }
                 }
-            }
-            let cards = reims_vgpu_vulkan::core::trip::take_cards();
-            for line in card_lines(ms, trip::now_ns(), &cards) {
-                log::debug!(target: TARGET, "{line}");
-            }
-        });
+                let cards = reims_vgpu_vulkan::core::trip::take_cards();
+                for line in card_lines(ms, trip::now_ns(), &cards) {
+                    log::debug!(target: TARGET, "{line}");
+                }
+            },
+        );
         if made {
             reims_vgpu_vulkan::core::trip::set_clock(trip::now_ns);
             trip::turn_on();

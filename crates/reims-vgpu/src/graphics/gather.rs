@@ -58,9 +58,7 @@ use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
 use super::video_host::OutOfUse;
-use super::video_pass::{
-    Dispatch, GROUP_WIDTH, Pipeline, Undone, encode, ended, make_arguments,
-};
+use super::video_pass::{Dispatch, GROUP_WIDTH, Pipeline, Undone, encode, ended, make_arguments};
 
 /// The platform library's kernel that writes a plane of the surface (`shaders.metal`).
 const GATHER_KERNEL: &str = "videoGather444";

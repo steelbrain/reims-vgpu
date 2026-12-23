@@ -37,9 +37,7 @@ use reims_vgpu_vulkan::core::platform::types::{
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::FromBytes;
 
-use super::op_body::{
-    Listed, Tail, bind_each, body, each, head, resolve_resources, run, tail,
-};
+use super::op_body::{Listed, Tail, bind_each, body, each, head, resolve_resources, run, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
 
@@ -247,7 +245,8 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
             .map(|r| {
                 each(
                     found,
-                    r.iter().filter(|e| e.kind != RGFX_RESOURCE_KIND_NONE)
+                    r.iter()
+                        .filter(|e| e.kind != RGFX_RESOURCE_KIND_NONE)
                         .map(|e| e.obj_id),
                 )
             })

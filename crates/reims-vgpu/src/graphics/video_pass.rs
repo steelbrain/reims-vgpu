@@ -134,13 +134,12 @@ pub(crate) fn encode<P: Platform>(
         Ok(None) => return Err("no compute encoder".to_owned()),
         Err(raise) => return Err(format!("its compute encoder: {raise}")),
     };
-    let one = |command: ComputeCmd<'_, P>, what: &str| match compute
-        .encode(OnFault::Return, command)
-    {
-        Ok(encoded) if encoded.recorded() => Ok(()),
-        Ok(_) => Err(format!("{what}: refused by the platform")),
-        Err(raise) => Err(format!("{what}: {raise}")),
-    };
+    let one =
+        |command: ComputeCmd<'_, P>, what: &str| match compute.encode(OnFault::Return, command) {
+            Ok(encoded) if encoded.recorded() => Ok(()),
+            Ok(_) => Err(format!("{what}: refused by the platform")),
+            Err(raise) => Err(format!("{what}: {raise}")),
+        };
     let from_first = |length: usize| NsRange {
         location: 0,
         length: length as u64,

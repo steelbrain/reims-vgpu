@@ -4135,8 +4135,8 @@ fn a_display_command_behind_a_slow_compile_is_answered() {
     guest.send(
         &device,
         RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0)
-        .as_bytes()
-        .to_vec(),
+            .as_bytes()
+            .to_vec(),
     );
     let displays = next_event(&mut guest, RGFX_EVT_DISPLAYS);
     let (header, _) = RgfxMsgHeader::read_from_prefix(&displays).unwrap();
@@ -7466,8 +7466,8 @@ fn a_display_command_behind_a_slow_library_create_is_answered() {
     guest.send(
         &device,
         RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0)
-        .as_bytes()
-        .to_vec(),
+            .as_bytes()
+            .to_vec(),
     );
     let displays = next_event(&mut guest, RGFX_EVT_DISPLAYS);
     let (header, _) = RgfxMsgHeader::read_from_prefix(&displays).unwrap();
@@ -14486,8 +14486,8 @@ fn a_display_command_behind_a_slow_icb_create_is_answered() {
     guest.send(
         &device,
         RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0)
-        .as_bytes()
-        .to_vec(),
+            .as_bytes()
+            .to_vec(),
     );
     let displays = next_event(&mut guest, RGFX_EVT_DISPLAYS);
     let (header, _) = RgfxMsgHeader::read_from_prefix(&displays).unwrap();

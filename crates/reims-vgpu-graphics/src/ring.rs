@@ -938,10 +938,7 @@ mod tests {
 
     fn message(r#type: u32, seqno: u64, len: usize) -> Vec<u8> {
         let mut bytes = vec![0xab; len];
-        bytes[..16].copy_from_slice(
-            RgfxMsgHeader::of(r#type, len, seqno)
-            .as_bytes(),
-        );
+        bytes[..16].copy_from_slice(RgfxMsgHeader::of(r#type, len, seqno).as_bytes());
         bytes
     }
 

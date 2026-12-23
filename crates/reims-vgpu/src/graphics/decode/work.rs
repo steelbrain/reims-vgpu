@@ -89,11 +89,17 @@ fn counts() -> &'static Counts {
 pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let made = every(TARGET, "reims-vgpu-gfx-work", PERIOD, platform, move |_, over| {
-            if let Some(line) = counts().take_line(over) {
-                log::debug!(target: TARGET, "{line}");
-            }
-        });
+        let made = every(
+            TARGET,
+            "reims-vgpu-gfx-work",
+            PERIOD,
+            platform,
+            move |_, over| {
+                if let Some(line) = counts().take_line(over) {
+                    log::debug!(target: TARGET, "{line}");
+                }
+            },
+        );
         if made {
             ON.store(true, Ordering::Relaxed);
         }

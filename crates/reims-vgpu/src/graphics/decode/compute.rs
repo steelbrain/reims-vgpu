@@ -57,9 +57,7 @@ use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, Ns
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 
 use super::GraphicsDecoder;
-use super::op_body::{
-    Listed, Tail, bind_each, body, each, head, resolve_resources, run, tail,
-};
+use super::op_body::{Listed, Tail, bind_each, body, each, head, resolve_resources, run, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 
 /// Whether compute op `tag` dispatches (or executes an indirect command buffer): one dropped

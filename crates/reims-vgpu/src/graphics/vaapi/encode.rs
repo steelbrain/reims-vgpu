@@ -85,7 +85,8 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame, same_rate_mode};
 use super::super::video_host::{
     BackendError, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodedFrame, HostEncoder,
-    Limits, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, new_sequence, rate_bits, variable_rates,
+    Limits, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, new_sequence, rate_bits,
+    variable_rates,
 };
 use super::super::vt_encode::{
     buffer_planes, encoders_of, host_planes, quality_percent, source_planes,

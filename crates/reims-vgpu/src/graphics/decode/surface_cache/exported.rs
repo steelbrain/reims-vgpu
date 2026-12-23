@@ -688,7 +688,14 @@ impl<P: Platform> SurfaceCaches<P> {
             })
         };
         let insert = ShapeTable::insert_plane;
-        self.take_planes(block, (key, &ask.keys), (planes, memory), fits, insert, taken)
+        self.take_planes(
+            block,
+            (key, &ask.keys),
+            (planes, memory),
+            fits,
+            insert,
+            taken,
+        )
     }
 
     /// Adds the surface of `planes` in `memory`, its planes' keys `keys`, to the block at

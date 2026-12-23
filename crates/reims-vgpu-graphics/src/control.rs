@@ -390,8 +390,8 @@ pub(crate) fn complete(seqno: u64, status: u32) -> Vec<u8> {
 fn displays(shared: &Shared, seqno: u64) -> Vec<u8> {
     let seen = shared.displays_seen();
     let mut bytes = RgfxMsgHeader::of(RGFX_EVT_DISPLAYS, 0, seqno)
-    .as_bytes()
-    .to_vec();
+        .as_bytes()
+        .to_vec();
     bytes.extend_from_slice(&seen.to_le_bytes());
     for (id, display) in (0..seen).zip(shared.displays.iter()) {
         let modes = shared.offered_modes(display);

@@ -304,11 +304,17 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         let mut lines = Lines::default();
-        let made = every(TARGET, "reims-vgpu-gfx-copies", PERIOD, platform, move |_, _| {
-            if let Some(line) = lines.take(figures()) {
-                log::debug!(target: TARGET, "{line}");
-            }
-        });
+        let made = every(
+            TARGET,
+            "reims-vgpu-gfx-copies",
+            PERIOD,
+            platform,
+            move |_, _| {
+                if let Some(line) = lines.take(figures()) {
+                    log::debug!(target: TARGET, "{line}");
+                }
+            },
+        );
         if made {
             ON.store(true, Ordering::Relaxed);
         }

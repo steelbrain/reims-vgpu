@@ -6469,7 +6469,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 "{what} (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
             );
             let (header, _) = RgfxMsgHeader::read_from_prefix(message).ok()?;
-            Some(refused(RgfxMsgHeader::of(event, size_of::<A>(), header.seqno)))
+            Some(refused(RgfxMsgHeader::of(
+                event,
+                size_of::<A>(),
+                header.seqno,
+            )))
         })
     }
 
@@ -6480,9 +6484,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn rate_map_state(&self, poster: &CompletionPoster, message: &[u8]) {
         let what = "a rate map's create or reset";
         let reset = message_identity(message).0 == RGFX_CMD_RATE_MAP_RESET;
-        let ask = |decoder: &GraphicsDecoder<P>| {
-            decoder.rate_map_state(&self.device, message, reset)
-        };
+        let ask =
+            |decoder: &GraphicsDecoder<P>| decoder.rate_map_state(&self.device, message, reset);
         let refused = |header| RgfxRateMapState {
             header,
             status: RGFX_STATUS_REFUSED,

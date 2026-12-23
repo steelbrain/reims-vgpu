@@ -190,31 +190,37 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         let mut rt = rt_platform::summary::Part::default();
-        let made = every(TARGET, "reims-vgpu-summary", PERIOD, platform, move |clock, over| {
-            let stamp = stamp(clock.now_wall(), reims_vgpu_vulkan::core::trace::now());
-            let mut presents = std::mem::take(&mut *PRESENTS.lock());
-            let mut draws = std::mem::take(&mut *DRAWS.lock());
-            let rt_live = rt_platform::summary::live_textures_and_buffers();
-            let [kept_part, largest_part] = kept::take(rt_live);
-            let parts = [
-                Some(presents_part(over, &mut presents)),
-                Some(draws_part(&mut draws)),
-                Some(window_times::line(&window_times::take())),
-                rt.take(),
-                Some(rt.copied()),
-                Some(managed::line(&managed::take())),
-                Some(waits_part(&long_waits::take())),
-                kept_part,
-                largest_part,
-            ];
-            for part in parts.into_iter().flatten() {
-                log::debug!(
-                    target: TARGET,
-                    "{stamp} over {:.1} s: {part}",
-                    over.as_secs_f64()
-                );
-            }
-        });
+        let made = every(
+            TARGET,
+            "reims-vgpu-summary",
+            PERIOD,
+            platform,
+            move |clock, over| {
+                let stamp = stamp(clock.now_wall(), reims_vgpu_vulkan::core::trace::now());
+                let mut presents = std::mem::take(&mut *PRESENTS.lock());
+                let mut draws = std::mem::take(&mut *DRAWS.lock());
+                let rt_live = rt_platform::summary::live_textures_and_buffers();
+                let [kept_part, largest_part] = kept::take(rt_live);
+                let parts = [
+                    Some(presents_part(over, &mut presents)),
+                    Some(draws_part(&mut draws)),
+                    Some(window_times::line(&window_times::take())),
+                    rt.take(),
+                    Some(rt.copied()),
+                    Some(managed::line(&managed::take())),
+                    Some(waits_part(&long_waits::take())),
+                    kept_part,
+                    largest_part,
+                ];
+                for part in parts.into_iter().flatten() {
+                    log::debug!(
+                        target: TARGET,
+                        "{stamp} over {:.1} s: {part}",
+                        over.as_secs_f64()
+                    );
+                }
+            },
+        );
         if made {
             long_waits::count();
             window_times::count();

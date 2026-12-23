@@ -1079,7 +1079,10 @@ pub(super) fn encode_planes<P: Platform>(
 ) -> Option<String> {
     let bound = [0, 1].map(|n| {
         let fill = &fills[n];
-        [(planes.sources[n], fill.bound), (planes.destinations[n], fill.at)]
+        [
+            (planes.sources[n], fill.bound),
+            (planes.destinations[n], fill.at),
+        ]
     });
     let dispatches = [0, 1].map(|n| Dispatch {
         what: "a plane's dispatch",
