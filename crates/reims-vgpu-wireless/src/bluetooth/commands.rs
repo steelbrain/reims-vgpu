@@ -84,7 +84,9 @@ const fn known(opcode: u16, bit: u16, returns: usize) -> Known {
     }
 }
 
-/// One entry of [`KNOWN`] that the map of supported commands has no bit for.
+/// One entry of [`KNOWN`] that the map of supported commands has no bit for, or that the model
+/// answers and does not name: macOS asks for the data length's commands whatever is named, and the
+/// model has no such feature ([`identity::LE_FEATURES`]).
 const fn unlisted(opcode: u16, returns: usize) -> Known {
     Known {
         opcode,
@@ -159,11 +161,11 @@ pub const KNOWN: &[Known] = &[
     known(0x200f, 214, 2),   // LE Read Filter Accept List Size
     known(0x2018, 223, 9),   // LE Rand
     known(0x201c, 227, 9),   // LE Read Supported States
-    known(0x2023, 271, 5),   // LE Read Suggested Default Data Length
-    known(0x2024, 272, 1),   // LE Write Suggested Default Data Length
+    unlisted(0x2023, 5),     // LE Read Suggested Default Data Length
+    unlisted(0x2024, 1),     // LE Write Suggested Default Data Length
     known(0x2029, 277, 1),   // LE Clear Resolving List
     known(0x202a, 278, 2),   // LE Read Resolving List Size
-    known(0x202f, 283, 9),   // LE Read Maximum Data Length
+    unlisted(0x202f, 9),     // LE Read Maximum Data Length
 ];
 
 /// The entry of [`KNOWN`] for `opcode`.

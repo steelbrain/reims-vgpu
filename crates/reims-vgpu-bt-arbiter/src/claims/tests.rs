@@ -395,7 +395,42 @@ fn the_guest_is_told_an_le_feature_with_its_commands_alone() {
         ..Claims::default()
     };
     let told = whole.answer(Stack::Guest, &read).unwrap();
-    assert_eq!(told, [0, 0xed, 0xdd, 0x01, 0x08, 0, 0, 0, 0]);
+    assert_eq!(told, [0, 0x4d, 0x84, 0x01, 0x08, 0, 0, 0, 0]);
+}
+
+/// The guest is told no LE feature whose events a macOS guest's LE event mask, the subevents 1
+/// to 5, leaves out, nor a command of one: the connection parameters request, the data packet
+/// length extension, the extended filter policies, the 2M and Coded PHYs, extended advertising
+/// and channel selection algorithm #2. The host is told all of them.
+#[test]
+fn the_guest_is_told_no_le_feature_whose_events_macos_does_not_ask_for() {
+    let all = Claims {
+        le_features: [0xff; 8],
+        commands: [0xff; 64],
+        sets: 4,
+        ..Claims::default()
+    };
+    let read = Command {
+        opcode: 0x2003,
+        params: Vec::new(),
+    };
+    let of = |stack| {
+        let told = all.answer(stack, &read).unwrap();
+        u64::from_le_bytes(told[1..].try_into().unwrap())
+    };
+    assert_eq!(of(Stack::Host), u64::MAX);
+    for bit in [1, 5, 7, 8, 11, 12, 13, 14] {
+        assert_eq!(of(Stack::Guest) & (1_u64 << bit), 0, "feature {bit}");
+    }
+    let told = all.commands_for(Stack::Guest);
+    let others = [
+        0x2020, 0x2021, 0x2022, 0x2023, 0x2024, 0x202f, 0x2030, 0x2031, 0x2032, 0x2041, 0x2042,
+        0x2043,
+    ];
+    for op in others.into_iter().chain(0x2035..=0x203d_u16) {
+        assert!(!bits::has(&told, op), "{op:#06x}");
+        assert!(bits::has(&all.commands_for(Stack::Host), op), "{op:#06x}");
+    }
 }
 
 /// The link manager's features by page and bit, each with the commands the specification ties to

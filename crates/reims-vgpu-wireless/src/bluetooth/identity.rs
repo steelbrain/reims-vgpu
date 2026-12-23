@@ -40,9 +40,10 @@ pub const FEATURES: [u8; 8] = [0xa7, 0x00, 0x00, 0x46, 0x40, 0x00, 0x0b, 0x80];
 /// what the host last wrote (secure simple pairing, LE, secure connections).
 pub const MAX_FEATURE_PAGE: u8 = 1;
 
-/// The LE features LE Read Local Supported Features answers: LE encryption, the data packet
-/// length extension and link-layer privacy.
-pub const LE_FEATURES: [u8; 8] = [0x61, 0, 0, 0, 0, 0, 0, 0];
+/// The LE features LE Read Local Supported Features answers: LE encryption and link-layer
+/// privacy, and no data packet length extension, as the arbiter tells the guest none of the host
+/// adapter's.
+pub const LE_FEATURES: [u8; 8] = [0x41, 0, 0, 0, 0, 0, 0, 0];
 
 /// The LE states and roles LE Read Supported States answers.
 pub const LE_STATES: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0xff, 0x03, 0, 0];

@@ -608,7 +608,8 @@ const MACOS_START: [(u16, &[u8]); 32] = [
 
 /// Every command of macOS's start that the model sends the arbiter succeeds there, and is named
 /// among the guest's where the model takes its name from the arbiter: macOS 26.7.2 leaves the
-/// adapter off where one it needs is not named (LE Read Supported States).
+/// adapter off where one it needs is not named (LE Read Supported States). LE Read Maximum Data
+/// Length alone is not named, as the guest is not told of the feature macOS asks it for.
 #[test]
 fn every_command_of_macos_start_is_named_and_succeeds() {
     let mut rig = Rig::new(Caps {
@@ -622,8 +623,8 @@ fn every_command_of_macos_start_is_named_and_succeeds() {
             continue;
         }
         assert!(
-            !sharing::shared(op) || bits::has(&named, op),
-            "{op:#06x} is not named"
+            !sharing::shared(op) || bits::has(&named, op) != (op == 0x202f),
+            "{op:#06x}: named or not"
         );
         let answer = rig.send(Stack::Guest, op, params);
         assert_eq!(answer.first(), Some(&hci::SUCCESS), "{op:#06x}");

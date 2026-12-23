@@ -161,19 +161,17 @@ const READS: [u16; 12] = [
 /// ([`bits`]): the reads answered here, its LE event mask and random address, its connections'
 /// creation, scanning, its entries in the filter accept list and the resolving list with
 /// address resolution, the reads and sums that change nothing in R, and the commands on a link
-/// of its own. A macOS guest leaves its adapter off where LE Read Supported States is not among
+/// of its own. The arbiter takes more from the guest than these, those of the LE features it is
+/// not told of ([`GUEST_LE_FEATURES`]) among them. A macOS guest leaves its adapter off where LE Read Supported States is not among
 /// them (measured on macOS 26.7.2). Each later share of LE state with the guest adds its
 /// commands here.
-const GUEST_COMMANDS: [u16; 45] = [
+const GUEST_COMMANDS: [u16; 35] = [
     0x2001, // LE Set Event Mask
     0x2005, // LE Set Random Address
     0x200d, // LE Create Connection
     0x200e, // LE Create Connection Cancel
-    0x2043, // LE Extended Create Connection
     0x200b, // LE Set Scan Parameters
     0x200c, // LE Set Scan Enable
-    0x2041, // LE Set Extended Scan Parameters
-    0x2042, // LE Set Extended Scan Enable
     0x2010, // LE Clear Filter Accept List
     0x2011, // LE Add Device To Filter Accept List
     0x2012, // LE Remove Device From Filter Accept List
@@ -191,8 +189,6 @@ const GUEST_COMMANDS: [u16; 45] = [
     0x2017, // LE Encrypt
     0x2018, // LE Rand
     0x201c, // LE Read Supported States
-    0x202f, // LE Read Maximum Data Length
-    0x2031, // LE Set Default PHY
     0x204b, // LE Read Transmit Power
     0x0406, // Disconnect
     0x041d, // Read Remote Version Information
@@ -205,11 +201,6 @@ const GUEST_COMMANDS: [u16; 45] = [
     0x2019, // LE Enable Encryption
     0x201a, // LE Long Term Key Request Reply
     0x201b, // LE Long Term Key Request Negative Reply
-    0x2020, // LE Remote Connection Parameter Request Reply
-    0x2021, // LE Remote Connection Parameter Request Negative Reply
-    0x2022, // LE Set Data Length
-    0x2030, // LE Read PHY
-    0x2032, // LE Set PHY
 ];
 
 /// BR/EDR's settings the guest writes and reads in a view of its own, which the arbiter answers
@@ -349,42 +340,38 @@ pub(crate) const GUEST_SCO: [u16; 5] = [
     0x043e, // Enhanced Accept Synchronous Connection Request
 ];
 
-/// The advertising commands the guest is told R has where it shares R's advertising sets: the
-/// extended sets' own, and legacy advertising's, which the arbiter carries on a set of the
-/// guest's.
-const GUEST_ADVERTISING: [u16; 13] = [
-    0x2006, 0x2008, 0x2009, 0x200a, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c,
-    0x203d,
-];
+/// The advertising commands the guest is told R has where it shares R's advertising sets: legacy
+/// advertising's, which the arbiter carries on a set of the guest's. The guest is not told of
+/// extended advertising ([`GUEST_LE_FEATURES`]), nor of its commands, which the arbiter takes from
+/// it all the same.
+const GUEST_ADVERTISING: [u16; 4] = [0x2006, 0x2008, 0x2009, 0x200a];
 
 /// The LE features the guest is told where R has them, each by its bit (volume 6, part B, 4.6)
 /// with the commands it is told with: it is told a feature only where it is told every one of
 /// them, and no other feature at all. A stack goes by the features to choose its commands, and
 /// macOS leaves the adapter off where one it chose so is not named: it reads the LE buffers with
 /// LE Read Buffer Size [v2] where the isochronous channels are there, which the guest has not.
-const GUEST_LE_FEATURES: [(u8, &[u16]); 16] = [
+///
+/// None is here whose events a macOS guest does not ask for: its LE event mask is that of
+/// Bluetooth 4.0, the subevents 1 to 5 (measured on macOS 11.7.11 to 26.7.2), and it goes by the
+/// features all the same. Where both ends of a link have the data packet length extension
+/// (bit 5), it sends nothing on the link before LE Data Length Change comes, so no pairing starts
+/// (measured on macOS 26.7.2), and its next state waits for LE PHY Update Complete so, for the 2M
+/// and Coded PHYs (bits 8 and 11; read from its states' names). The others left out are the
+/// connection parameters request (bit 1, LE Remote Connection Parameter Request), the extended
+/// scanning filter policies (bit 7, LE Directed Advertising Report), extended advertising
+/// (bit 12, its own reports and ends) and channel selection algorithm #2 (bit 14, LE Channel
+/// Selection Algorithm). Link-layer privacy stays: a connection's completion comes in the form
+/// the mask asks for ([`crate::conn::for_mask`]). The guest's links are so at 1M, 27 bytes a
+/// packet on the air, as an adapter of Bluetooth 4.0 has them.
+const GUEST_LE_FEATURES: [(u8, &[u16]); 9] = [
     (0, &[0x2019, 0x201a, 0x201b]), // LE Encryption
-    (1, &[0x2020, 0x2021]),         // Connection Parameters Request Procedure
     (2, &[]),                       // Extended Reject Indication
     (3, &[0x2016]),                 // Peripheral-initiated Features Exchange
-    (5, &[0x2022, 0x202f]),         // LE Data Packet Length Extension
     // LL Privacy. The timeout of R's own resolvable addresses (0x202e) is the arbiter's alone.
     (6, &[0x2027, 0x2028, 0x2029, 0x202a, 0x202d, 0x204e]),
-    (7, &[]),                       // Extended Scanning Filter Policies
-    (8, &[0x2030, 0x2031, 0x2032]), // LE 2M PHY
-    (9, &[]),                       // Stable Modulation Index, transmitter
-    (10, &[]),                      // Stable Modulation Index, receiver
-    // LE Coded PHY
-    (11, &[0x2030, 0x2031, 0x2032, 0x2041, 0x2042]),
-    // LE Extended Advertising
-    (
-        12,
-        &[
-            0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d, 0x2041, 0x2042,
-            0x2043,
-        ],
-    ),
-    (14, &[]), // Channel Selection Algorithm #2
+    (9, &[]),  // Stable Modulation Index, transmitter
+    (10, &[]), // Stable Modulation Index, receiver
     (15, &[]), // LE Power Class 1
     (16, &[]), // Minimum Number of Used Channels Procedure
     (27, &[]), // Remote Public Key Validation

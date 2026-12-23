@@ -94,7 +94,8 @@ fn events_are_framed() {
 
 /// The bit of each command the model answers in the map of supported commands (octet × 8 +
 /// bit), as the Core specification's table gives it (Vol 4, Part E, 6.27), or None where the
-/// table has no bit for the command. Kept apart from [`KNOWN`], which the tests check against it.
+/// table has no bit for the command or the model does not name it: the data length's commands, as
+/// it has no such feature. Kept apart from [`KNOWN`], which the tests check against it.
 const SPEC_BITS: &[(u16, Option<u16>)] = &[
     (0x0401, Some(0)),   // HCI_Inquiry
     (0x0402, Some(1)),   // HCI_Inquiry_Cancel
@@ -159,11 +160,11 @@ const SPEC_BITS: &[(u16, Option<u16>)] = &[
     (0x200f, Some(214)), // HCI_LE_Read_Filter_Accept_List_Size
     (0x2018, Some(223)), // HCI_LE_Rand
     (0x201c, Some(227)), // HCI_LE_Read_Supported_States
-    (0x2023, Some(271)), // HCI_LE_Read_Suggested_Default_Data_Length
-    (0x2024, Some(272)), // HCI_LE_Write_Suggested_Default_Data_Length
+    (0x2023, None),      // HCI_LE_Read_Suggested_Default_Data_Length
+    (0x2024, None),      // HCI_LE_Write_Suggested_Default_Data_Length
     (0x2029, Some(277)), // HCI_LE_Clear_Resolving_List
     (0x202a, Some(278)), // HCI_LE_Read_Resolving_List_Size
-    (0x202f, Some(283)), // HCI_LE_Read_Maximum_Data_Length
+    (0x202f, None),      // HCI_LE_Read_Maximum_Data_Length
 ];
 
 /// The known table is the specification's: the same commands as [`SPEC_BITS`], each with its
@@ -219,7 +220,7 @@ fn supported_commands_map_and_answers_agree() {
                 assert!(!unknown, "{opcode:#06x} is known and answered Unknown");
                 match k.bit {
                     Some(bit) => assert!(set(bit), "{opcode:#06x}: its bit {bit} is clear"),
-                    None => assert_eq!(opcode, 0x1002),
+                    None => assert!(matches!(opcode, 0x1002 | 0x2023 | 0x2024 | 0x202f)),
                 }
                 answered += 1;
             }
