@@ -974,10 +974,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// rgfxWriteBackQueue's queue, made once.
 	std::once_flag _writeBackOnce;
 	dispatch_queue_t _writeBackQueue;
-	NSUInteger _gpuPriority;           // kept for -GPUPriority (setGPUPriority: SPI)
-	unsigned short _gpuPriorityOffset; // and the offsets and background priority with it
-	NSUInteger _backgroundGpuPriority;
-	unsigned short _backgroundGpuPriorityOffset;
+	NSUInteger _gpuPriority; // kept for -GPUPriority (setGPUPriority: SPI)
+	NSUInteger _backgroundGpuPriority; // and -backgroundGPUPriority
 	// The chunks its command buffers' inline bytes go to (RgfxUploads.h), made with the first
 	// command buffer, over the queue's region.
 	std::shared_ptr<RgfxUploadPool> _uploadPool;
@@ -1641,7 +1639,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (BOOL)setGPUPriority:(NSUInteger)priority offset:(unsigned short)offset
 {
 	_gpuPriority = priority;
-	_gpuPriorityOffset = offset;
 	return YES;
 }
 
@@ -1654,7 +1651,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (BOOL)setBackgroundGPUPriority:(NSUInteger)priority offset:(unsigned short)offset
 {
 	_backgroundGpuPriority = priority;
-	_backgroundGpuPriorityOffset = offset;
 	return YES;
 }
 

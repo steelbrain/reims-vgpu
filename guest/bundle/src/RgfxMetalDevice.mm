@@ -1102,8 +1102,6 @@ id rgfxTargetDeviceArchitecture()
 	std::mutex _queueRingsLock;  // queues are made and end on any thread
 	io_connect_t _conn;          // our accelerator user client (BAR-2 region map + doorbell)
 	std::unique_ptr<RgfxRingWriter> _controlRing; // the lifecycle, forwarded to the kext
-	mach_vm_address_t _mapBase;  // the window's base in this process (0 until the context opens)
-	mach_vm_size_t _mapSize;     // the window's size, the region's
 	// The context's doorbell page in this process (RgfxDoorbellPage.hpp): null where the kext
 	// mapped none, and the kext's doorbell call rings.
 	volatile uint32_t *_doorbellPage;
@@ -1150,8 +1148,6 @@ RGFX_LOG_UNRECOGNIZED
 	_serializer = nullptr;
 	_region = nullptr;
 	_replyReader = nullptr;
-	_mapBase = 0;
-	_mapSize = 0;
 	_doorbellPage = nullptr;
 
 	// Wire transport handshake: open our own user client on the accelerator, take the kext's
@@ -1265,8 +1261,6 @@ RGFX_LOG_UNRECOGNIZED
 	}
 	const mach_vm_address_t addr = ctx[3];
 	const mach_vm_size_t mapSize = ctx[4];
-	_mapBase = addr;
-	_mapSize = mapSize;
 	_doorbellPage = rgfxDoorbellPageOf(ctx);
 	volatile uint8_t *base = reinterpret_cast<volatile uint8_t *>(addr);
 	_ids.setBases(ctx[1], ctx[2], ctx[5]);

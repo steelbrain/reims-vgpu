@@ -349,9 +349,9 @@ struct RgfxAirNode {
 	bool hasLocation = false, indexIsGlobal = false, countIsGlobal = false;
 	uint32_t index = 0, count = 0;
 	uint64_t indexGlobal = UINT64_MAX, countGlobal = UINT64_MAX;
-	// Those globals' names in the module (empty where it names none), which Metal's refusal of a
+	// `indexGlobal`'s name in the module (empty where it names none), which Metal's refusal of a
 	// location the values do not decide prints (RgfxInvalidLocationError).
-	std::string indexGlobalName, countGlobalName;
+	std::string indexGlobalName;
 	RgfxAirAccess access = RgfxAirAccess::Unknown;
 	bool hasAddressSpace = false, hasBufferSize = false, hasTypeSize = false, hasTypeAlign = false;
 	uint32_t addressSpace = 0, bufferSize = 0, typeSize = 0, typeAlign = 0;
@@ -359,12 +359,10 @@ struct RgfxAirNode {
 	bool unused = false;
 	std::shared_ptr<const std::vector<RgfxAirMember>> layout;
 	// `air.render_target` n, its kind: a fragment function's input of colour attachment n's value;
-	// `renderTargetIsGlobal` where function constants compute n, which the module's initialiser
-	// stores in the global `renderTargetGlobal`, `renderTarget` then 0. `air.raster_order_group`:
-	// the input's raster order group, or a texture's.
+	// `renderTargetIsGlobal` where function constants compute n, `renderTarget` then 0.
+	// `air.raster_order_group`: the input's raster order group, or a texture's.
 	bool hasRenderTarget = false, renderTargetIsGlobal = false, hasRasterOrderGroup = false;
 	uint32_t renderTarget = 0, rasterOrderGroup = 0;
-	uint64_t renderTargetGlobal = UINT64_MAX;
 	// `air.imageblock`: its layout's name (`explicit`, `implicit`); `air.imageblock_data_size`: its
 	// data's size in bytes; `air.imageblock_master`: the master struct imageblock data views.
 	std::string imageblockLayout;
@@ -437,16 +435,13 @@ bool rgfxReadAirEntries(const uint8_t *bitcode, size_t size, RgfxAirEntries &out
 
 // What the three readers above answer for one module, from one read of its bitstream: each
 // `...Read` and its value are what that reader returns and puts in `out` for the same bytes. The
-// entry points' are there only where the read asked for them (`withEntries`).
+// entry points' are there only where the read asked for them (rgfxReadAirModule's `entries`).
 struct RgfxAirModule {
 	bool functionsRead = false;
 	std::vector<RgfxAirFunction> functions; // rgfxReadAirFunctions
 	bool visibleRead = false;
 	std::vector<RgfxAirVisible> visible; // rgfxReadAirVisible
-	// Whether the read took the entry points (rgfxReadAirModule's `entries`); where it did not,
-	// `entriesRead` is false and `entries` empty, whatever the module holds.
-	bool withEntries = false;
-	bool entriesRead = false;
+	bool entriesRead = false; // false, and `entries` empty, where the read did not take them
 	RgfxAirEntries entries; // rgfxReadAirEntries
 };
 

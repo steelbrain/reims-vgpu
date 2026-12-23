@@ -310,10 +310,10 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
 
 /// At the post of the command buffer of queue `queueObjId`, just before it goes on its ring:
 /// where the buffer uses or writes a surface (`uses`, rgfxIOSurfaceNameUses' answer, and
-/// `writes`), names in `enc`'s op stream, once (RGFX_OP_SURFACE_ORDER), the buffers of other queues it runs after: each queue
-/// once, at its highest seqno, of the writers of every surface it uses, and the readers of every
-/// surface it writes, as the blocks hold them now. The post is where the kext gets the buffer, as
-/// a Mac's kernel gets it at its submission, which waits for every buffer enqueued before it on
+/// `writes`), names in `enc`'s op stream, once (RGFX_OP_SURFACE_ORDER), the buffers of other queues
+/// it runs after: each queue once, at its highest seqno, of the writers of every surface it uses,
+/// and the readers of every surface it writes, as the blocks hold them now. The post is where the
+/// kext gets the buffer, as a Mac's kernel gets it at its submission, which waits for every buffer enqueued before it on
 /// its queue to be committed: a buffer committed behind one not yet committed runs after the
 /// accesses of other queues posted meanwhile, as it would on a Mac. The answer is the surfaces it
 /// only reads, whose readers it raises once posted (rgfxIOSurfaceNoteRead). `named` is set to the

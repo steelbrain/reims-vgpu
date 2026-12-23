@@ -2023,7 +2023,6 @@ bool nodeKeys(const Module &m, uint64_t id, unsigned depth,
 			if (mdGlobalVariable(m, node->ops[i + 2])) {
 				out.countIsGlobal = true;
 				out.countGlobal = mdAt(m, node->ops[i + 2])->value;
-				out.countGlobalName = globalName(m, out.countGlobal);
 			} else if (!mdInteger(m, node->ops[i + 2], count) || count < 1 || count > INT32_MAX) {
 				return false;
 			}
@@ -2087,7 +2086,6 @@ bool nodeKeys(const Module &m, uint64_t id, unsigned depth,
 			out.kind = k;
 			if (i + 1 < node->ops.size() && mdGlobalVariable(m, node->ops[i + 1])) {
 				out.renderTargetIsGlobal = true;
-				out.renderTargetGlobal = mdAt(m, node->ops[i + 1])->value;
 			} else if (!mdUnsigned(m, *node, i + 1, out.renderTarget)) {
 				return false;
 			}
@@ -3438,7 +3436,6 @@ bool rgfxAirSpecialise(const RgfxAirEntries &module, const RgfxAirEntry &entry, 
 void rgfxReadAirModule(const uint8_t *bitcode, size_t size, RgfxAirModule &out, bool entries)
 {
 	out = {};
-	out.withEntries = entries;
 	// One read with the module's code, which the entry points' specialisation takes. A module
 	// whose code does not read answers no entry points, as rgfxReadAirEntries does, and its
 	// functions and visible functions are read again without its code.

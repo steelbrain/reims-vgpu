@@ -120,7 +120,7 @@ static bool operator==(const RgfxAirNode &a, const RgfxAirNode &b)
 	       a.predicateGlobal == b.predicateGlobal && a.countIsGlobal == b.countIsGlobal &&
 	       a.indexGlobal == b.indexGlobal && a.countGlobal == b.countGlobal && a.hasRenderTarget == b.hasRenderTarget &&
 	       a.renderTarget == b.renderTarget && a.renderTargetIsGlobal == b.renderTargetIsGlobal &&
-	       a.renderTargetGlobal == b.renderTargetGlobal && a.hasRasterOrderGroup == b.hasRasterOrderGroup &&
+	       a.hasRasterOrderGroup == b.hasRasterOrderGroup &&
 	       a.rasterOrderGroup == b.rasterOrderGroup && a.imageblockLayout == b.imageblockLayout &&
 	       a.hasImageblockDataSize == b.hasImageblockDataSize && a.imageblockDataSize == b.imageblockDataSize &&
 	       sameValue(a.imageblockMaster, b.imageblockMaster) && a.hasMesh == b.hasMesh &&
@@ -379,7 +379,7 @@ size_t moduleReadsAsReaders(const std::vector<uint8_t> &lib, const std::string &
 		      what + " " + f.name + ": one read's arguments are rgfxReadAirFunctions'");
 		check(once.visibleRead == visRead && once.visible == vis,
 		      what + " " + f.name + ": one read's visible functions are rgfxReadAirVisible's");
-		check(once.withEntries && once.entriesRead == entriesRead && once.entries == entries,
+		check(once.entriesRead == entriesRead && once.entries == entries,
 		      what + " " + f.name + ": one read's nodes are rgfxReadAirEntries'");
 		RgfxAirModule plain;
 		rgfxReadAirModule(bc.data(), bc.size(), plain, false);
@@ -387,7 +387,7 @@ size_t moduleReadsAsReaders(const std::vector<uint8_t> &lib, const std::string &
 		          plain.visible == vis,
 		      what + " " + f.name + ": a read without the entry points answers the arguments and visible "
 		                            "functions alike");
-		check(!plain.withEntries && !plain.entriesRead && plain.entries == RgfxAirEntries{} &&
+		check(!plain.entriesRead && plain.entries == RgfxAirEntries{} &&
 		          rgfxAirModuleCost(plain, bc.size()) == bc.size(),
 		      what + " " + f.name + ": and holds no entry points and no code");
 		const std::shared_ptr<const RgfxAirModule> kept = rgfxAirModules().moduleOf(bc.data(), bc.size());
@@ -1980,7 +1980,7 @@ int main()
 		      "f_fetch_group: colour attachment 0's read in raster order group 0");
 		const RgfxAirNode at = entriesOf("f_fetch_at").entries.at(0).arguments.at(2);
 		check(at.kind == "air.render_target" && at.hasRenderTarget && at.renderTargetIsGlobal &&
-		          at.renderTargetGlobal != UINT64_MAX && !at.hasRasterOrderGroup && at.name == "last",
+		          !at.hasRasterOrderGroup && at.name == "last",
 		      "f_fetch_at: a colour attachment's read at an index kFetchAt computes");
 		// An imageblock of an explicit layout, and a fragment function's input of its imageblock
 		// data: each its size and its layout.
@@ -2281,13 +2281,13 @@ int main()
 		// it answers both kinds.
 		RgfxAirModuleCache lazy(1u << 20);
 		const auto plainA = lazy.moduleOf(a.data(), a.size(), false);
-		check(plainA != nullptr && !plainA->withEntries && plainA->functions == pa->functions &&
+		check(plainA != nullptr && !plainA->entriesRead && plainA->functions == pa->functions &&
 		          plainA->visible == pa->visible && lazy.reads() == 1 && lazy.keptBytes() == a.size(),
 		      "a read without the entry points is kept at its bytes' cost");
 		check(lazy.moduleOf(a2.data(), a2.size(), false) == plainA && lazy.reads() == 1,
 		      "and taken by the next ask without them");
 		const auto fullA = lazy.moduleOf(a.data(), a.size(), true);
-		check(fullA != plainA && fullA->withEntries && fullA->entriesRead == pa->entriesRead &&
+		check(fullA != plainA && fullA->entriesRead == pa->entriesRead &&
 		          fullA->entries == pa->entries && lazy.reads() == 2 && lazy.kept() == 1 &&
 		          lazy.keptBytes() == ca,
 		      "an ask with the entry points reads them, kept beside the first at its code's cost");
@@ -2295,7 +2295,7 @@ int main()
 		          lazy.reads() == 2,
 		      "each kind of ask then takes its own read");
 		const auto fullB = lazy.moduleOf(b.data(), b.size(), true);
-		check(fullB != nullptr && fullB->withEntries && lazy.moduleOf(b.data(), b.size(), false) == fullB &&
+		check(fullB != nullptr && fullB->entriesRead && lazy.moduleOf(b.data(), b.size(), false) == fullB &&
 		          lazy.reads() == 3 && lazy.keptBytes() == ca + cb,
 		      "a read with the entry points that came first answers an ask without them too");
 		// The process's own, which every library reads through.
