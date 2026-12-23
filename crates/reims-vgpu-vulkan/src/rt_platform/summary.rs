@@ -23,8 +23,9 @@
 //! - its command buffers' waits from their commit to their scheduling, their count and time in
 //!   all, and those of 32.8 ms or more by rt's stage bucket, `[i:n,...]` (bucket `i` from 2^i us to
 //!   under 2^(i+1) us, the last from 2^22 us; from bucket 15, 2^15 us, on), and the longest since
-//!   the device was made with how long before the line its command buffer was committed, on rt's
-//!   host clock (`Metrics::longest_unsubmitted_at`), where rt recorded one; then the segments its
+//!   the device was made with what it waited for (`Metrics::longest_unsubmitted_cause`) and how
+//!   long before the line its command buffer was committed, on rt's host clock
+//!   (`Metrics::longest_unsubmitted_at`), where rt recorded one; then the segments its
 //!   submit thread held for an event's value that neither the host had set nor a submitted signal
 //!   promised, their count, and those held 32.8 ms or more by bucket ([`long_waits`]);
 //! - rt's own command buffers (its uploads and Managed buffers' copy-ins) it submitted, which it
@@ -174,7 +175,8 @@ pub(crate) fn line(
     let longest_at = match now.longest_unsubmitted_at {
         0 => String::new(),
         at => format!(
-            ", its commit {:.3} s before this line",
+            ", for {}, its commit {:.3} s before this line",
+            waited_for(now.longest_unsubmitted_cause),
             Duration::from_nanos(host_now.saturating_sub(at)).as_secs_f64()
         ),
     };
@@ -309,6 +311,19 @@ pub(crate) fn line(
     )
 }
 
+/// What the command buffer that waited longest for its scheduling waited for, in the line's words.
+fn waited_for(cause: rt::UnsubmittedCause) -> &'static str {
+    match cause {
+        rt::UnsubmittedCause::EventUncommitted => "an event nothing committed signals",
+        rt::UnsubmittedCause::EventHeld => "an event whose signaller waited too",
+        rt::UnsubmittedCause::Uncommitted => "the commit of one enqueued before it",
+        rt::UnsubmittedCause::Handler => "other scheduled handlers",
+        rt::UnsubmittedCause::Submission => "earlier submissions",
+        rt::UnsubmittedCause::Memory => "memory",
+        _ => "no one cause",
+    }
+}
+
 /// What rt's stage histogram rose by from `before` to `now`, each bucket where it fell what it
 /// is: in all, and as `[i:n,...]` each bucket from 2^15 us (32.768 ms) on that rose, by its index
 /// (bucket `i` from 2^i us to under 2^(i+1) us, the last from 2^22 us).
@@ -402,6 +417,7 @@ mod tests {
         before.longest_unsubmitted_at = 500_000_000;
         now.longest_unsubmitted_nanos = 65_000_000;
         now.longest_unsubmitted_at = 1_000_000_000;
+        now.longest_unsubmitted_cause = rt::UnsubmittedCause::Uncommitted;
         before.runtime_command_buffers = 30;
         now.runtime_command_buffers = 30 + 12;
         now.bytes_copied = 1_000 + 4_096 + 512 + 2_048 + 64;
@@ -479,8 +495,9 @@ mod tests {
              was made 140.0 ms; \
              queue-lock waits 2.3 ms, the longest since the device was made 0.9 ms; commit to \
              scheduled 43 in 250.0 ms, past 32.8 ms [15:2,16:1], the longest since the device was \
-             made 65.0 ms, its commit 12.345 s before this line; event holds 4, past 32.8 ms \
-             [16:1]; own command buffers 12; bytes copied 6720: staging 64, \
+             made 65.0 ms, for the commit of one enqueued before it, its commit 12.345 s before \
+             this line; event holds 4, past 32.8 ms [16:1]; own command buffers 12; \
+             bytes copied 6720: staging 64, \
              attachment reads 512, over-copies 4096 (dma-buf 4000, pitch 96), resolve copies \
              2048; counted texture_clears 2, \
              texture_clear_bytes 524288, texture_clear_barriers 1, heap_moves 5, \
