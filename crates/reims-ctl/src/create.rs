@@ -478,7 +478,7 @@ pub fn create_with(
         })
     );
     let stops = copies || foreign.is_some();
-    let _busy = stops.then(restore::Busy::new);
+    let _busy = stops.then(|| restore::RUNNING.one());
     let made = Made {
         macos: macos.as_deref(),
         copy_of: copy_of.as_deref(),
@@ -586,7 +586,7 @@ fn create_vmapple(
 ) -> Result<Vm> {
     // Held until the directory of a failed restore is gone, which the interface waits for as it
     // quits.
-    let _busy = restore::Busy::new();
+    let _busy = restore::RUNNING.one();
     let Some(want) = spec.ipsw.clone() else {
         bail!(
             "an arm64 VM is made from an IPSW: give one with --ipsw, or a macOS to download, such \
@@ -1879,7 +1879,7 @@ pub fn is_dmg(p: &Path) -> Result<bool> {
 /// It stops at Ctrl-C where its caller has it ([`restore::stop_at_interrupt`]) and as the interface
 /// quits, and removes the part it wrote.
 pub fn installer_media(src: &Path, dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<PathBuf> {
-    let _busy = restore::Busy::new();
+    let _busy = restore::RUNNING.one();
     installer_media_until(src, dir, progress, restore::cancel_flag())
 }
 
@@ -3209,7 +3209,7 @@ esac
         assert!(started.elapsed() < Duration::from_secs(30));
         assert!(!dir.exists());
         assert!(Registry::load().unwrap().find("t").is_none());
-        assert_eq!(restore::running(), 0);
+        assert_eq!(restore::RUNNING.now(), 0);
         assert_eq!(std::fs::read(&disk).unwrap(), b"a VDI");
     }
 
@@ -4337,7 +4337,7 @@ esac
         );
         assert!(!dir.exists());
         assert!(Registry::load().unwrap().find("t").is_none());
-        assert_eq!(restore::running(), 0);
+        assert_eq!(restore::RUNNING.now(), 0);
         // Its log is kept out of the VM's directory.
         let kept = env.root.join("cache/reims-ctl/restore/logs/t/restore.log");
         assert_eq!(std::fs::read(&kept).unwrap(), b"what the restore did");
@@ -4440,7 +4440,7 @@ esac
         );
         assert!(!env.root.join("vms/u").exists());
         assert!(Registry::load().unwrap().find("u").is_none());
-        assert_eq!(restore::running(), 0);
+        assert_eq!(restore::RUNNING.now(), 0);
     }
 
     /// What an arm64 create needs is checked before its directory is made.

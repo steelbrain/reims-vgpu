@@ -44,12 +44,13 @@ use crate::record::old_text;
 use crate::reims_util::size;
 use crate::runtime;
 use crate::vm::{CONFIG_FILE, ImageFormat, Vm, VmConfig};
+use crate::work::Count;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// The directory of a VM's snapshots, in its directory.
 pub const DIR: &str = "snapshots";
@@ -327,8 +328,8 @@ pub fn check_name(name: &str) -> Result<String> {
 /// the interface quits ([`stop_all`]).
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
-/// The takes and restores running in this process ([`Busy`]).
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The takes and restores running in this process.
+static RUNNING: Count = Count::new();
 
 /// The flag the takes and restores of this process watch.
 pub fn cancel_flag() -> &'static AtomicBool {
@@ -345,30 +346,7 @@ pub fn stop_at_interrupt() {
 /// put the VM back as it was; whether they all did.
 pub fn stop_all(timeout: Duration) -> bool {
     CANCEL.store(true, Ordering::SeqCst);
-    let end = Instant::now() + timeout;
-    while RUNNING.load(Ordering::SeqCst) > 0 {
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    true
-}
-
-/// Held by a take or restore while it runs.
-struct Busy(());
-
-impl Busy {
-    fn new() -> Busy {
-        RUNNING.fetch_add(1, Ordering::SeqCst);
-        Busy(())
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
-    }
+    RUNNING.wait(timeout)
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -732,7 +710,7 @@ pub fn take(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
-    let _busy = Busy::new();
+    let _busy = RUNNING.one();
     let _held = crate::hold::with_disk(vm, "taking a snapshot of it")?;
     refuse_waiting(vm)?;
     stopped(vm, "take the snapshot")?;
@@ -1166,7 +1144,7 @@ pub fn restore(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<String> {
-    let _busy = Busy::new();
+    let _busy = RUNNING.one();
     let _held = crate::hold::with_disk(vm, "restoring a snapshot of it")?;
     crate::suspend::refuse_saved(vm, "its snapshots wait")?;
     stopped(vm, "restore the snapshot")?;

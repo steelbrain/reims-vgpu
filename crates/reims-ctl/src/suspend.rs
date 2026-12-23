@@ -43,12 +43,13 @@ use crate::host::{Host, Profile};
 use crate::qmp::Qmp;
 use crate::runtime;
 use crate::vm::Vm;
+use crate::work::{Count, Counted};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -366,28 +367,12 @@ pub fn discard(vm: &Vm) -> Result<bool> {
 /// Ctrl-C ([`stop_at_interrupt`]).
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
-/// The suspended VMs this process brings back ([`Loading`]).
-static LOADING: AtomicUsize = AtomicUsize::new(0);
-
-/// Held by a start that brings a suspended VM back, from before its QEMU runs until its guest
-/// does, or until that QEMU has ended.
-pub struct Loading(());
-
-impl Loading {
-    pub fn new() -> Loading {
-        LOADING.fetch_add(1, Ordering::SeqCst);
-        Loading(())
-    }
-}
-
-impl Drop for Loading {
-    fn drop(&mut self) {
-        LOADING.fetch_sub(1, Ordering::SeqCst);
-    }
-}
+/// The suspended VMs this process brings back: each start that does, from before its QEMU runs
+/// until its guest does, or until that QEMU has ended.
+pub static LOADING: Count = Count::new();
 
 /// The suspends running in this process ([`Lock`]).
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
+static RUNNING: Count = Count::new();
 
 /// The flag the suspends of this process watch.
 pub fn cancel_flag() -> &'static AtomicBool {
@@ -416,12 +401,12 @@ pub fn finish_all() {
         ),
     ];
     for (running, says) in work {
-        if running.load(Ordering::SeqCst) == 0 {
+        if running.now() == 0 {
             continue;
         }
         stop_at_interrupt();
         crate::os::say(says);
-        while running.load(Ordering::SeqCst) > 0 {
+        while running.now() > 0 {
             std::thread::sleep(LOOK);
         }
     }
@@ -434,6 +419,8 @@ struct Lock {
     #[expect(dead_code, reason = "held for its lock alone")]
     file: std::fs::File,
     path: PathBuf,
+    #[expect(dead_code, reason = "held for its count alone")]
+    counted: Counted,
 }
 
 impl Lock {
@@ -456,15 +443,17 @@ impl Lock {
                 }
             }
         }
-        RUNNING.fetch_add(1, Ordering::SeqCst);
-        Ok(Lock { file, path })
+        Ok(Lock {
+            file,
+            path,
+            counted: RUNNING.one(),
+        })
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

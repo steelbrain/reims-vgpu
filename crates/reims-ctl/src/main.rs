@@ -47,6 +47,7 @@ mod update;
 mod usb;
 mod view;
 mod vm;
+mod work;
 
 fn main() {
     quiet_on_closed_stdout();

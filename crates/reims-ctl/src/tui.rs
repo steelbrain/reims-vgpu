@@ -91,7 +91,7 @@ pub fn run() -> Result<()> {
 /// running as the interface ends, and waits while each removes its VM's files, so none is left half
 /// made.
 fn stop_restores() {
-    if crate::restore::running() == 0 {
+    if crate::restore::RUNNING.now() == 0 {
         return;
     }
     println!(
@@ -99,7 +99,7 @@ fn stop_restores() {
          files…"
     );
     crate::restore::cancel();
-    if !crate::restore::wait_stopped(Duration::from_secs(120)) {
+    if !crate::restore::RUNNING.wait(Duration::from_secs(120)) {
         eprintln!(
             "warning: a restore, copy or conversion did not stop within 2 minutes: its VM's \
              directory may be left, which the next create of the VM removes"

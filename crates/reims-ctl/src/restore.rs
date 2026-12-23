@@ -17,10 +17,11 @@
 //! ([`cancel`]): the create removes the VM's directory, so nothing of the VM is left.
 
 use crate::paths;
+use crate::work::Count;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// What a restore is given.
 pub struct Request<'a> {
@@ -243,10 +244,10 @@ fn gib(bytes: u64) -> String {
 /// installer: at Ctrl-C ([`stop_at_interrupt`]), or as the interface quits.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
-/// The creates of arm64 VMs running in this process, each from its restore's start to its
-/// directory's removal where it fails, and of x86-64 VMs whose disk is converted, each from
-/// taking its directory to that ([`Busy`]).
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The creates running in this process that stop at [`cancel`]: arm64 VMs', each from its restore's
+/// start to its directory's removal where it fails; x86-64 VMs' whose disk is copied or converted,
+/// each from taking its directory to that; and a DMG installer's conversion.
+pub static RUNNING: Count = Count::new();
 
 /// The flag a restore watches.
 pub fn cancel_flag() -> &'static AtomicBool {
@@ -256,42 +257,6 @@ pub fn cancel_flag() -> &'static AtomicBool {
 /// Stops every restore of this process.
 pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
-}
-
-/// The creates running in this process that stop at [`cancel`]: arm64 VMs', and x86-64 VMs'
-/// whose disk is copied or converted.
-pub fn running() -> usize {
-    RUNNING.load(Ordering::SeqCst)
-}
-
-/// Waits up to `timeout` for every create [`running`] counts to end; whether they did.
-pub fn wait_stopped(timeout: Duration) -> bool {
-    let end = Instant::now() + timeout;
-    while running() > 0 {
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    true
-}
-
-/// Held by an arm64 create while it runs, its restore and its cleanup, and by an x86-64 create
-/// whose disk is copied or converted, from taking its directory to its cleanup, and by a DMG
-/// installer's conversion.
-pub struct Busy(());
-
-impl Busy {
-    pub fn new() -> Busy {
-        RUNNING.fetch_add(1, Ordering::SeqCst);
-        Busy(())
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 /// Ctrl-C (SIGINT), SIGTERM and the terminal's close, and Ctrl+Break on Windows, stop the restores

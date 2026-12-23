@@ -51,10 +51,11 @@ use crate::copy::file_system_of;
 use crate::paths;
 use crate::reims_util::size;
 use crate::vm::{ImageFormat, Vm};
+use crate::work::Count;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 #[cfg(test)]
 use tests::file_system_of;
@@ -69,38 +70,15 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 /// Set as the interface quits ([`stop_all`]): no compaction runs after it.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
-/// The starts of this process looking at or compacting their disks ([`Busy`]).
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The starts of this process looking at or compacting their disks.
+static RUNNING: Count = Count::new();
 
 /// Stops the compactions running in this process and waits up to `timeout` for each to remove
 /// its copy, leaving its disk as it was; whether they all did.
 pub fn stop_all(timeout: Duration) -> bool {
     QUITTING.store(true, Ordering::SeqCst);
     CANCEL.store(true, Ordering::SeqCst);
-    let end = Instant::now() + timeout;
-    while RUNNING.load(Ordering::SeqCst) > 0 {
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    true
-}
-
-/// Held by a start while it looks at or compacts its disk.
-struct Busy(());
-
-impl Busy {
-    fn new() -> Busy {
-        RUNNING.fetch_add(1, Ordering::SeqCst);
-        Busy(())
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
-    }
+    RUNNING.wait(timeout)
 }
 
 /// A start stopped while it looked at or compacted its VM's disk: before the VM started, its
@@ -169,7 +147,7 @@ fn left_copies(disk: &Path) -> Vec<PathBuf> {
 pub fn at_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<bool> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let _busy = Busy::new();
+    let _busy = RUNNING.one();
     // Cleared before QUITTING is read, which stop_all sets before CANCEL.
     CANCEL.store(false, Ordering::SeqCst);
     if QUITTING.load(Ordering::SeqCst) {

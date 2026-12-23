@@ -2700,7 +2700,7 @@ fn bring_back(
         args: saved.args(),
         ..qemu::invocation(vm, &ctx)?
     };
-    let loading = crate::suspend::Loading::new();
+    let loading = crate::suspend::LOADING.one();
     let (pid, note) = run_qemu(vm, host, &ctx, &inv, false, progress)
         .map_err(|e| anyhow!("{}", crate::suspend::kept(vm, &e)))?;
     if let Err(e) = saved.load(vm, progress, crate::suspend::cancel_flag()) {
