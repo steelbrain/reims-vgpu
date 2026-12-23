@@ -12,11 +12,12 @@
 //!   ([`StageFills::fill`]): a stage is never filled twice at once.
 //! - **One end a key.** A fill's end ([`FillEnd`]) is kept for its key, and a later refusal of
 //!   that key starts no fill: it is answered that end at once, so nothing loops between a refusal
-//!   and a fill. A stage filled or breached keeps its end for the process's run. A failed fill's
-//!   end tells of the host at that moment (no room for what runs it, no process) and not of the
-//!   stage, so it is kept for [`FAILED_KEPT`] alone: the first refusal after that starts one fill
-//!   again, and the stage compiles once the host can. A cancelled fill keeps nothing: the next
-//!   refusal starts its stage's fill again.
+//!   and a fill. A stage breached keeps its end for the process's run. The other two ends are kept
+//!   for [`END_KEPT`] alone, and the first refusal after that starts one fill again. A failed
+//!   fill's end tells of the host at that moment (no room for what runs it, no process) and not of
+//!   the stage, which compiles once the host can. A filled stage is refused again only where the
+//!   store let go of its compile since, as one of bounded size does of those used longest ago. A
+//!   cancelled fill keeps nothing: the next refusal starts its stage's fill again.
 //! - **Nothing waits but a hold.** [`StageFills::fill`] returns at once. A walk's dispatch waits
 //!   for its fill ([`Fill::wait`]); a make is made again at its fill's end ([`Fill::on_end`]); a
 //!   make ahead waits for nothing.
@@ -49,21 +50,23 @@ use std::time::Duration;
 use super::os::clock::MonoTime;
 use crate::core::sync::{Condvar, Mutex};
 
-/// How long a failed fill's end is kept for its key ([`StageFills::fill`]): a stage whose fill
-/// fails each time is filled once in this long at most, however often it is refused.
-pub const FAILED_KEPT: Duration = Duration::from_secs(60);
+/// How long the end of a fill that failed, or filled its stage, is kept for its key
+/// ([`StageFills::fill`]): a stage whose fill fails each time, or whose compile the store does not
+/// hold after it, is filled once in this long at most, however often it is refused.
+pub const END_KEPT: Duration = Duration::from_secs(60);
 
 /// How a stage's fill ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillEnd {
-    /// The store has the stage's compile: a make of the stage finds it there.
+    /// The store has the stage's compile: a make of the stage finds it there. One refused
+    /// [`END_KEPT`] later, the store having let go of it, has the stage filled again.
     Filled,
     /// The compile passed its memory or time cap, failed, or ended what ran it by a fault before
     /// its answer, and the platform recorded the breach: a make of the stage refuses.
     Breached,
     /// The fill ended with nothing recorded (what runs it did not start, ended early with no
     /// fault, could not open its device, or passed a memory cap the host's room set): a make of
-    /// the stage refuses as before the fill, and one refused [`FAILED_KEPT`] later has the stage
+    /// the stage refuses as before the fill, and one refused [`END_KEPT`] later has the stage
     /// filled again.
     Failed,
     /// The fill was cancelled (a device's reset, the process's exit). Nothing is kept for its key.
@@ -104,7 +107,7 @@ pub type Cancel = Box<dyn FnOnce() + Send>;
 /// can start, it ends the fill [`FillEnd::Failed`] itself.
 pub type Start<K> = Box<dyn Fn(&K, Site, FillDone) -> Cancel + Send + Sync>;
 
-/// The clock the fills time their ends by ([`FAILED_KEPT`]).
+/// The clock the fills time their ends by ([`END_KEPT`]).
 pub type Now = Box<dyn Fn() -> MonoTime + Send + Sync>;
 
 /// A fill's state.
@@ -318,8 +321,8 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
     }
 
     /// The fill of `key`, asked for by a refusal at `site`: the one running, else one that has
-    /// ended with the end kept for its key (a failed one for [`FAILED_KEPT`]), else a fill started
-    /// now, for `site`. Returns at once.
+    /// ended with the end kept for its key (a breach's for good, another for [`END_KEPT`]), else a
+    /// fill started now, for `site`. Returns at once.
     pub fn fill(&self, key: K, site: Site) -> Arc<Fill> {
         let now = (self.shared.now)();
         let fill = {
@@ -331,7 +334,7 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
                 return Arc::clone(fill);
             }
             if let Some(&(end, at)) = state.ended.get(&key)
-                && (end != FillEnd::Failed || now.saturating_duration_since(at) < FAILED_KEPT)
+                && (end == FillEnd::Breached || now.saturating_duration_since(at) < END_KEPT)
             {
                 return Fill::ended_with(end);
             }
@@ -665,9 +668,8 @@ mod tests {
     }
 
     /// A stage whose fill failed, as on a host with no room for it then, is refused with no other
-    /// fill for [`FAILED_KEPT`] of the failure, however often it is asked for; asked for after
-    /// that, it is filled again, once, and a fill that fills it is kept. A breach is never asked
-    /// again
+    /// fill for [`END_KEPT`] of the failure, however often it is asked for; asked for after
+    /// that, it is filled again, once. A breach is never asked again
     #[test]
     fn a_failed_stage_is_filled_again_a_while_later_and_a_breached_one_never() {
         let fake = Fake::default();
@@ -676,7 +678,7 @@ mod tests {
             let _ = fills.fill(key, Site::Make);
             fake.end(end);
         }
-        fake.pass(FAILED_KEPT - Duration::from_nanos(1));
+        fake.pass(END_KEPT - Duration::from_nanos(1));
         assert_eq!(
             fills.fill(1, Site::Dispatch).end(),
             Some(FillEnd::Failed),
@@ -692,20 +694,44 @@ mod tests {
         assert_eq!(fake.starts(), 3);
 
         // Failed again: kept as long from this end.
-        fake.pass(FAILED_KEPT);
+        fake.pass(END_KEPT);
         fake.end(FillEnd::Failed);
         assert_eq!(again.end(), Some(FillEnd::Failed));
         assert_eq!(fills.fill(1, Site::Dispatch).end(), Some(FillEnd::Failed));
         assert_eq!(fake.starts(), 3);
 
-        fake.pass(FAILED_KEPT);
+        fake.pass(END_KEPT);
         let third = fills.fill(1, Site::Dispatch);
         fake.end(FillEnd::Filled);
         assert_eq!(third.end(), Some(FillEnd::Filled));
-        fake.pass(10 * FAILED_KEPT);
-        assert_eq!(fills.fill(1, Site::Dispatch).end(), Some(FillEnd::Filled));
+        fake.pass(10 * END_KEPT);
         assert_eq!(fills.fill(2, Site::Dispatch).end(), Some(FillEnd::Breached));
         assert_eq!(fake.starts(), 4);
+    }
+
+    /// A stage filled, whose compile the store let go of since, is refused again: asked for
+    /// [`END_KEPT`] after its fill's end or later, it is filled again, once, and a dispatch of it
+    /// is made after that fill. Asked for before, as by a refusal from before the fill's end, it
+    /// starts none.
+    #[test]
+    fn a_filled_stage_the_store_let_go_of_is_filled_again() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        let _ = fills.fill(1, Site::Dispatch);
+        fake.end(FillEnd::Filled);
+        fake.pass(END_KEPT - Duration::from_nanos(1));
+        let within = fills.fill(1, Site::Dispatch);
+        assert_eq!(within.end(), Some(FillEnd::Filled), "within the time");
+        assert_eq!(fake.starts(), 1);
+
+        fake.pass(Duration::from_nanos(1));
+        let again = fills.fill(1, Site::Dispatch);
+        assert_eq!(again.end(), None, "asked past the time: it runs");
+        assert!(Arc::ptr_eq(&again, &fills.fill(1, Site::Make)), "one fill");
+        fake.end(FillEnd::Filled);
+        assert_eq!(again.end(), Some(FillEnd::Filled));
+        assert_eq!(fills.fill(1, Site::Dispatch).end(), Some(FillEnd::Filled));
+        assert_eq!(fake.starts(), 2);
     }
 
     /// A cancel ends every running fill as cancelled at once, cancels what runs each, and keeps

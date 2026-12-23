@@ -35,12 +35,15 @@
 //! - **What the guest meets.** A failed or a breached fill alike fails the guest's create of the
 //!   pipeline held for it, and skips the dispatches that waited for it, counted under its end's
 //!   code. After a failed fill, each make or dispatch of the stage within the next minute
-//!   (`FAILED_KEPT`) is answered the kept end as these were, and the first after it asks a helper
+//!   (`END_KEPT`) is answered the kept end as these were, and the first after it asks a helper
 //!   again: a stage refused while the host was short of memory compiles once it has room, with no
-//!   restart of the VM. After a breach, each later make or dispatch of the stage, in this run and as
-//!   long as rt keeps the breach, is rt's refusal at once (`Gap::StageSize`, counted under
-//!   `rt-refused-gap`), with no helper asked: a create fails, and a dispatch encodes nothing and
-//!   fails its command buffer with `Internal` (1), as the first did (`super::compute`).
+//!   restart of the VM. A filled stage refused more than a minute after its fill, as rt's cache
+//!   directory keeps a bounded size and removes the entries used longest ago, asks a helper again
+//!   too, and its dispatch waits as the first did. After a breach, each later make or dispatch of
+//!   the stage, in this run and as long as rt keeps the breach, is rt's refusal at once
+//!   (`Gap::StageSize`, counted under `rt-refused-gap`), with no helper asked: a create fails, and
+//!   a dispatch encodes nothing and fails its command buffer with `Internal` (1), as the first did
+//!   (`super::compute`).
 //! - A cancel of the fill kills the helper.
 //!
 //! Where there is no helper to run, no fill starts, and the stage's fill ends
@@ -377,7 +380,7 @@ fn fill_end<S>(
 ) -> (FillEnd, Option<rt::StageBreach>) {
     match (said, end) {
         (Some(Ok(_)), _) => (FillEnd::Filled, None),
-        // rt kept nothing: a helper is asked again once the failed end is let go (`FAILED_KEPT`).
+        // rt kept nothing: a helper is asked again once the failed end is let go (`END_KEPT`).
         (Some(Err(rt::StageFill::Compile(result))), _) if of_the_host(*result) => {
             (FillEnd::Failed, None)
         }
