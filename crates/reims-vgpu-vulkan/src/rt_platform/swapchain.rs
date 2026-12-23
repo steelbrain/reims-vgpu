@@ -775,7 +775,7 @@ impl RtSwapchain {
             return true;
         };
         let clock = crate::os::OsClock::new();
-        let now = || u64::try_from(clock.now_mono().as_nanos()).unwrap_or(u64::MAX);
+        let now = || clock.now_mono().as_nanos();
         let (began, long) = (now(), long_waits::begin());
         let mut failed = None;
         let shows = |number, timeout| {
