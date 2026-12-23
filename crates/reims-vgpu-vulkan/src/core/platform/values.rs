@@ -250,6 +250,7 @@ pub struct IcbDesc {
     pub max_kernel_buffer_bind_count: u64,
     pub inherit_pipeline_state: bool,
     pub inherit_buffers: bool,
+    pub support_dynamic_attribute_stride: bool,
     /// `setResourceIndex:` (SPI), when set.
     pub resource_index: Option<u64>,
 }

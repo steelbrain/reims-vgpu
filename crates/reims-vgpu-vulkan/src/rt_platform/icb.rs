@@ -6,8 +6,8 @@
 //! ([`RtIndirectRenderCommand`]).
 //!
 //! - **Its make** (`newIndirectCommandBufferWithDescriptor:maxCommandCount:options:`, [`make`]) is
-//!   rt's, of the descriptor's command types, `inheritPipelineState`, `inheritBuffers` and vertex,
-//!   fragment and kernel buffer bind counts, each count past 32 bits handed to rt as `u32::MAX`,
+//!   rt's, of the descriptor's command types, `inheritPipelineState`, `inheritBuffers`,
+//!   `supportDynamicAttributeStride` and vertex, fragment and kernel buffer bind counts, each count past 32 bits handed to rt as `u32::MAX`,
 //!   which rt refuses as past its own bound. The descriptor's other properties have no field of
 //!   rt's: the commands draw with the executing encoder's other render states, whatever the
 //!   `inherit*` properties say, as rt documents an M4's commands do. The options are not read: rt keeps the
@@ -26,9 +26,10 @@
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
 //!   the address of the device's zeros, which the host has rt take again too. No record holds a
-//!   command's own pipeline state, which rt keeps on the CPU, so a buffer of commands that set
-//!   theirs lies in rt's own memory everywhere, which no later process takes again: a VM isn't
-//!   suspended while its guest holds one.
+//!   command's own pipeline state or its vertex buffers' strides, which rt keeps on the CPU, so a
+//!   buffer of commands that set theirs, or that may bind a stride, lies in rt's own memory
+//!   everywhere, which no later process takes again: a VM isn't suspended while its guest holds
+//!   one. No record holds a command's barrier either, which a VM's suspend loses.
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
@@ -60,6 +61,15 @@
 //!   (`super::blit`); a `useResource:` of it is rt's, the command buffer keeping its records until
 //!   it retires (`super::compute`'s `declared`). Every buffer of rt's holds draws alone, so a
 //!   compute encoder's execution of one is Metal's refusal, counted (`rt-refused-metal`).
+//! - **Barriers and strides.** A command's barrier (`setBarrier`, `clearBarrier`) and the attribute
+//!   stride it binds a vertex buffer with (`setVertexBuffer:offset:attributeStride:atIndex:`) are
+//!   rt's: a command of a barrier draws after what the commands before it wrote, and a layout of
+//!   `MTLBufferLayoutStrideDynamic` fetches at the stride. rt runs the commands from a barrier on,
+//!   and neighbouring ones of other strides, as executions of their own. A stride other than
+//!   Metal's static one on a buffer made without `supportDynamicAttributeStride` is Metal's
+//!   refusal, the slot as it was. While a command buffer that executes or copies the command isn't
+//!   committed yet, another barrier or stride of it is rt's gap
+//!   (`IndirectCommandBuffers-StateAfterExecution`), and it draws with what it had.
 //! - **Its commands' own pipeline states.** An execution of a buffer made without
 //!   `inheritPipelineState` needs no state of the encoder's and leaves it the one it has. rt runs
 //!   it as one execution for each run of neighbouring commands of one state, where Metal runs one.
@@ -86,11 +96,8 @@
 //!   (`IndirectCommandBuffers-UnflaggedState`), and so is one that reads what else a command cannot
 //!   carry (`IndirectCommandBuffers-DrawInput`). A device without the extension runs the commands
 //!   as indirect draws whose functions read the slots from the records, and has neither bound.
-//! - **Unbuilt** ([`Unbuilt::Icb`]), each counted: a command's barrier (`setBarrier`), which isn't
-//!   passed to rt, so the command draws without it; a vertex buffer's attribute stride other than
-//!   Metal's static one (`setVertexBuffer:offset:attributeStride:atIndex:`), which isn't either, so
-//!   the slot is bound to nothing; and the getters Metal's private interface gives a command, which
-//!   answer 0 or nil, rt reading no command back.
+//! - **Unbuilt** ([`Unbuilt::Icb`]), counted: the getters Metal's private interface gives a command,
+//!   which answer 0 or nil, rt reading no command back.
 
 use std::ops::Range;
 
@@ -250,6 +257,7 @@ fn described(desc: &IcbDesc) -> rt::IndirectCommandBufferDescriptor {
     d.command_types = rt::IndirectCommandType::from_bits(desc.command_types);
     d.inherit_pipeline_state = desc.inherit_pipeline_state;
     d.inherit_buffers = desc.inherit_buffers;
+    d.support_dynamic_attribute_stride = desc.support_dynamic_attribute_stride;
     d.max_vertex_buffer_bind_count = count(desc.max_vertex_buffer_bind_count);
     d.max_fragment_buffer_bind_count = count(desc.max_fragment_buffer_bind_count);
     d.max_kernel_buffer_bind_count = count(desc.max_kernel_buffer_bind_count);
@@ -258,10 +266,11 @@ fn described(desc: &IcbDesc) -> rt::IndirectCommandBufferDescriptor {
 
 /// The bytes the records of `max_count` commands of `desc` take in a block of the host's (rt's
 /// `indirect_command_buffer_size_and_align`); `None` where rt makes no such buffer, and for one
-/// whose commands set their own pipeline states, which the records don't hold: its block's bytes
-/// wouldn't make it again.
+/// whose commands set their own pipeline states or may bind strides, which the records don't hold:
+/// its block's bytes wouldn't make it again.
 pub(super) fn length(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<u64> {
-    if desc.resource_index.is_some() || !desc.inherit_pipeline_state {
+    let kept_by_rt = !desc.inherit_pipeline_state || desc.support_dynamic_attribute_stride;
+    if desc.resource_index.is_some() || kept_by_rt {
         return None;
     }
     let taken =
@@ -403,9 +412,8 @@ fn encode(
     cmd: IcbRenderCmd<'_, RtPlatform>,
 ) -> Result<(), Stop> {
     match cmd {
-        // No command of rt's holds a barrier.
-        IcbRenderCmd::ClearBarrier => {}
-        IcbRenderCmd::SetBarrier => return Err(Stop::Unbuilt(Unbuilt::Icb)),
+        IcbRenderCmd::ClearBarrier => command.clear_barrier()?,
+        IcbRenderCmd::SetBarrier => command.set_barrier()?,
         IcbRenderCmd::Reset => command.reset(),
         IcbRenderCmd::SetRenderPipelineState { pipeline_state } => {
             command.set_render_pipeline_state(pipeline_state.ok_or(NIL)?.rt())?;
@@ -421,12 +429,11 @@ fn encode(
             stride,
             index,
         } => {
-            let buffer = buffer.map(|b| b.rt());
+            let (buffer, index) = (buffer.map(|b| b.rt()), small(index)?);
             if stride == STRIDE_STATIC || buffer.is_none() {
-                command.set_vertex_buffer(buffer, offset, small(index)?)?;
+                command.set_vertex_buffer(buffer, offset, index)?;
             } else {
-                command.set_vertex_buffer(None, 0, small(index)?)?;
-                return Err(Stop::Unbuilt(Unbuilt::Icb));
+                command.set_vertex_buffer_with_attribute_stride(buffer, offset, stride, index)?;
             }
         }
         IcbRenderCmd::SetFragmentBuffer {

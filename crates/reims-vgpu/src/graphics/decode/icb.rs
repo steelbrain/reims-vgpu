@@ -22,7 +22,8 @@
 use reims_vgpu_graphics::icb::*;
 use reims_vgpu_graphics::wire::{
     RGFX_ICB_INHERIT_BUFFERS, RGFX_ICB_INHERIT_PIPELINE_STATE, RGFX_ICB_SLOTS_RENDER,
-    RgfxIcbCreate, RgfxIcbSlotPagesRun, RgfxIcbSlotRun, RgfxIcbSlots, RgfxIcbState, RgfxIcbWrite,
+    RGFX_ICB_SUPPORT_DYNAMIC_ATTRIBUTE_STRIDE, RgfxIcbCreate, RgfxIcbSlotPagesRun, RgfxIcbSlotRun,
+    RgfxIcbSlots, RgfxIcbState, RgfxIcbWrite,
 };
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -149,7 +150,7 @@ fn note_pipeline((mask, pipeline): (u64, u64), pending: &mut HashSet<u64>, named
 
 /// The platform's descriptor of an `ICB_CREATE`, of the fields the platform makes a buffer from.
 /// The rest (the object, mesh, threadgroup memory, scissor and viewport counts, the other inherits
-/// and the supports) is of commands and states no buffer of the platform's holds.
+/// and supports) is of commands and states no buffer of the platform's holds.
 pub(super) fn icb_desc(m: &RgfxIcbCreate) -> IcbDesc {
     IcbDesc {
         command_types: m.command_types.into(),
@@ -158,6 +159,7 @@ pub(super) fn icb_desc(m: &RgfxIcbCreate) -> IcbDesc {
         max_kernel_buffer_bind_count: m.max_kernel_buffer_bind_count.into(),
         inherit_pipeline_state: m.flags & RGFX_ICB_INHERIT_PIPELINE_STATE != 0,
         inherit_buffers: m.flags & RGFX_ICB_INHERIT_BUFFERS != 0,
+        support_dynamic_attribute_stride: m.flags & RGFX_ICB_SUPPORT_DYNAMIC_ATTRIBUTE_STRIDE != 0,
         // The host's device numbers its buffers itself, which the answer gives the guest.
         resource_index: None,
     }
@@ -2059,6 +2061,15 @@ mod tests {
                 vec![Arg::val(&expected), Arg::U64(16), Arg::U64(0x200)]
             )]
         );
+        let strided = RgfxIcbCreate {
+            flags: m.flags | RGFX_ICB_SUPPORT_DYNAMIC_ATTRIBUTE_STRIDE,
+            ..m
+        };
+        let expected = IcbDesc {
+            support_dynamic_attribute_stride: true,
+            ..expected
+        };
+        assert_eq!(icb_desc(&strided), expected);
         let Some(ObjHandle::Icb(stored)) = dec.named(21) else {
             panic!("no indirect command buffer under 21");
         };

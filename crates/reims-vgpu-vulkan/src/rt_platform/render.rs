@@ -6047,10 +6047,10 @@ mod tests {
     /// of a primitive type Metal has none of, one of no index buffer, of indices at an
     /// odd byte or of a value past 32 bits, after which the command draws nothing; a pipeline
     /// state and a buffer past the descriptor's bind count, after which it draws as before; a
-    /// command or a range past the buffer's. Unbuilt, each counted: a barrier, without which the
-    /// command draws, and an attribute stride other than the static one, whose slot is bound to
-    /// nothing. Where rt makes no indirect command buffer on the device, the test prints so and
-    /// stops.
+    /// command or a range past the buffer's; an attribute stride other than the static one, of a
+    /// buffer made without `supportDynamicAttributeStride`, the slot as it was. A command's barrier
+    /// begins an execution of its own on the device, and a cleared one none. Where rt makes no
+    /// indirect command buffer on the device, the test prints so and stops.
     #[test]
     fn the_cpu_encodes_indirect_draws_on_vulkan() {
         let platform = RtPlatform::new();
@@ -6323,22 +6323,118 @@ mod tests {
         assert_eq!(each(), [green, blue, green, blue]);
         assert_eq!(since(), [metal, gaps, 0]);
 
-        // The static attribute stride binds as no stride does. Another stride and a barrier are
-        // unbuilt: the slot is bound to nothing, and the command draws without the barrier.
+        // The static attribute stride binds as no stride does. Another stride is Metal's refusal,
+        // the buffer made to take none.
         let strided = |stride: u64| IcbRenderCmd::SetVertexBufferAttributeStride {
             buffer: Some(positions),
             offset: 0,
             stride,
             index: 0,
         };
-        encoded_by_cpu(icb, 1, [strided(u64::MAX), IcbRenderCmd::ClearBarrier]);
+        encoded_by_cpu(icb, 1, [strided(u64::MAX)]);
         assert_eq!(drawn(1, 1), blue);
         assert_eq!(since(), [metal, gaps, 0]);
-        encoded_by_cpu(icb, 1, [IcbRenderCmd::SetBarrier]);
-        assert_eq!(drawn(1, 1), blue);
         encoded_by_cpu(icb, 2, [strided(16)]);
-        assert_eq!(drawn(2, 1), red);
-        assert_eq!(since(), [metal, gaps, 2]);
+        assert_eq!(drawn(2, 1), green);
+        assert_eq!(since(), [metal + 1, gaps, 0]);
+
+        // The four commands are one execution on the device, and two with a barrier on command 1.
+        let runs = |what: &str| {
+            let runs = || device.rt().counters().metrics().indirect_state_runs;
+            let before = runs();
+            assert_eq!(drawn(0, 4), blue, "{what}");
+            runs() - before
+        };
+        assert_eq!(runs("no barrier"), 0);
+        encoded_by_cpu(icb, 1, [IcbRenderCmd::SetBarrier]);
+        assert_eq!(runs("a barrier"), 2);
+        encoded_by_cpu(icb, 1, [IcbRenderCmd::ClearBarrier]);
+        assert_eq!(runs("the barrier cleared"), 0);
+        assert_eq!(each(), [green, blue, green, blue]);
+        assert_eq!(since(), [metal + 1, gaps, 0]);
+    }
+
+    /// A command of a buffer made with `supportDynamicAttributeStride` draws a state whose vertex
+    /// layout's stride is set per bind (`MTLBufferLayoutStrideDynamic`) at the stride the CPU binds
+    /// its vertex buffer with, and at a stride of 0 after a plain bind, where the triangle covers
+    /// no pixel. No record holds a stride, so such a buffer's commands take no block of the host's.
+    /// Where rt makes no indirect command buffer on the device, the test prints so and stops.
+    #[test]
+    fn an_indirect_draw_fetches_at_the_stride_of_its_bind_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        if !makes_commands(&device) {
+            return;
+        }
+        let fixed = IcbDesc {
+            command_types: 1,
+            ..icb_desc(1)
+        };
+        let desc = IcbDesc {
+            support_dynamic_attribute_stride: true,
+            ..fixed
+        };
+        assert!(device.indirect_command_buffer_length(&fixed, 1).is_some());
+        assert_eq!(device.indirect_command_buffer_length(&desc, 1), None);
+        let icb = device.new_indirect_command_buffer(&desc, 1, 0);
+        let icb = &icb.expect("never a raise").expect("a buffer of strides");
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        let color = function(&device, COLOR, "render_color");
+        let state = &vdesc_state_with(&device, &color, u64::MAX, |desc| {
+            desc.support_indirect_command_buffers = true;
+        });
+        let buffer = &triangle(&device);
+        // The colour the command leaves on the whole target, cleared to opaque red, once `bind`
+        // and a draw of the triangle are encoded.
+        let drawn = |bind| {
+            let draw = IcbRenderCmd::DrawPrimitives {
+                primitive_type: TRIANGLE,
+                vertex_start: 0,
+                vertex_count: 3,
+                instance_count: 1,
+                base_instance: 0,
+            };
+            encoded_by_cpu(icb, 0, [bind, draw]);
+            let made = queue.command_buffer(on).expect("never a raise");
+            let made = made.expect("a command buffer");
+            assert_eq!(
+                run(&made, &pass(&target, 2), executed(state, icb, (0, 1))),
+                CommandBufferStatus::COMPLETED
+            );
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            let first = [texels[0], texels[1], texels[2], texels[3]];
+            assert!(texels.chunks(4).all(|texel| texel == first), "{texels:?}");
+            first
+        };
+        let strided = |stride: u64| IcbRenderCmd::SetVertexBufferAttributeStride {
+            buffer: Some(buffer),
+            offset: 0,
+            stride,
+            index: 0,
+        };
+        let plain = || IcbRenderCmd::SetVertexBuffer {
+            buffer: Some(buffer),
+            offset: 0,
+            index: 0,
+        };
+        let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+        let before = refusals();
+        assert_eq!(drawn(strided(12)), green);
+        assert_eq!(drawn(plain()), red);
+        assert_eq!(drawn(strided(12)), green);
+        assert_eq!(refusals(), before, "nothing refused");
     }
 
     /// A command of an indirect command buffer is its buffers' addresses, and nothing keeps the
