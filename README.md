@@ -152,8 +152,14 @@ n=$(curl -fsL $r.atom | grep -om1 "nightly-[0-9a-f.-]*")
 sudo pacman -Syu --config $c'
 ```
 
-If it ends with error 404 for `reimsos.db`, the newest nightly has no Reims OS packages: nothing was
-changed, and you can run it again after the next one.
+If pacman says `failed retrieving file 'reimsos.db'` with error 404 and stops, the newest nightly has
+no Reims OS packages, or there is no nightly now. Nothing was installed or changed; run the command
+again after the next nightly.
+
+Reims OS's packages come from this project's GitHub releases over HTTPS, and they are not signed.
+`SigLevel = Never` tells pacman so, for these packages alone. pacman still checks each one against
+the checksum the release lists, which finds a damaged download, but not a release that someone else
+replaced on GitHub. The other packages are checked by their signatures as before.
 
 ### Set up a VM
 

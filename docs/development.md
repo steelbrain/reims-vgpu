@@ -281,7 +281,9 @@ the last one that `reims-ctl update` found, or the newest weekly once that night
   pacman can't refuse for them.
 - The packages are not signed. `SigLevel = Never` is for `[reimsos]` alone: pacman checks each
   package against the SHA-256 in the database, and both come from GitHub over HTTPS, as the ISO
-  did. A release that brings signatures can turn their check on in the same update that installs
+  did. That finds a damaged download. It does not find a release whose files someone with access
+  to it replaced, database and all, and those packages would run as root at the next update. A
+  release that brings signatures can turn their check on in the same update that installs
   the key, since the rule is in the file that reimsos-channel writes.
 - The newest weekly may have no packages: the first release to carry them is a nightly, and a
   release whose Reims OS jobs failed has none. The last of the servers is
@@ -300,10 +302,12 @@ the last one that `reims-ctl update` found, or the newest weekly once that night
   sudo pacman -Syu --config $c'
   ```
 
-  It takes the newest nightly's packages by a configuration of its own, so where that nightly has
-  none, or the user answers no, `/etc/pacman.conf` is as it was and the command can be run again.
-  The upgrade of reimsos-settings then writes `[reimsos]` for the weekly releases. The build it
-  installed stays until a weekly is newer.
+  It takes the packages of the feed's first nightly, wherever a weekly stands, by a configuration of
+  its own, a file in `/tmp` that goes at the next restart. Where that nightly has no packages, or
+  the feed names no nightly, pacman ends with "failed retrieving file 'reimsos.db'" and error 404.
+  Then, or where the user answers no, `/etc/pacman.conf` is as it was, and the command can be run
+  again. Where the nightly has them, reimsos-settings' upgrade writes `[reimsos]` for the weekly
+  releases, and the build it installed stays until a weekly is newer.
 
 `os/check-pkgs.sh releases` runs all of this in a container against `os/check-release-pages.py`,
 which answers as GitHub's pages do, and so do reims-ctl's tests (`release/tests.rs`) for the
