@@ -596,7 +596,11 @@ fn raw<P: ApiPlatform>(label: &str, device: &P::Device, sizes: &[u64], rounds: u
     }
 }
 
-/// The rt platform's downloads (module docs).
+/// The rt platform's downloads (module docs). It runs alone (`.config/nextest.toml`): on an RTX
+/// 3090 (driver 620.70.06) in a run of every NVIDIA test, the ignored ones too, the tests of
+/// `graphics::nvidia::`, `video_host::` and `surface_cache::` failed 3 of 4 runs with this one
+/// among them, and `graphics::nvidia::` beside it alone 1 of 4, each failure an NVDEC decode whose
+/// status was 8 (cuvidDecodeStatus_Error); without it they failed none of 8 (2026-11-19).
 #[test]
 #[ignore = "a measurement: run it alone, holding the host's GPU"]
 fn download_costs_vulkan() {
