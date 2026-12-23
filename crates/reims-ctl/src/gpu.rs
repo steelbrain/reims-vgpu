@@ -2,7 +2,7 @@
 //!
 //! On Linux and Windows the library runs on Vulkan. Of the host's GPUs it opens the one the host's
 //! user picked, else the only one, else the first in the runtime's order of kinds, discrete
-//! before integrated; it times none (reims-vgpu-vulkan's `device_choice`, `chosen_untimed`). The
+//! before integrated; it times none (reims-vgpu-vulkan's `device_choice`). The
 //! list comes from asking each driver's manifest (an ICD JSON file) in a child process
 //! (`reims-ctl __vulkan-probe`), so a driver that hangs or crashes costs only that one. The
 //! manifests are the loader's: on Linux in its search paths, on Windows in the registry

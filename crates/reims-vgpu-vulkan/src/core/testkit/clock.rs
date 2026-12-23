@@ -24,7 +24,7 @@
 //! clock, beside its device's timed waits and polls). A real sleep in their place only hopes the
 //! thread got there, and a check made behind it passes untested when that thread is late.
 
-#![allow(unsafe_code)] // architecture 17.3: fake/clock.rs (a timed wait's registered condvar and mutex)
+#![allow(unsafe_code)] // architecture 17.3: testkit/clock.rs (a timed wait's registered condvar and mutex)
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

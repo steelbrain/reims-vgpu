@@ -7,7 +7,7 @@
 //! allocation that lives as long as its last `Arc`. This module is the only place in `fake` that
 //! dereferences one.
 
-#![allow(unsafe_code)] // architecture 17.3: fake/guest_ram.rs
+#![allow(unsafe_code)] // architecture 17.3: testkit/guest_ram.rs
 
 use std::alloc::{Layout, alloc_zeroed};
 use std::sync::Arc;

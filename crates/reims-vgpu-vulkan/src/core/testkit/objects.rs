@@ -1594,7 +1594,7 @@ impl World {
             Some(w) => w,
             None => crate::core::testkit::capture::die(
                 crate::core::raise::death::DeathKind::Abort,
-                "fake/objects.rs",
+                "testkit/objects.rs",
             ),
         }
     }

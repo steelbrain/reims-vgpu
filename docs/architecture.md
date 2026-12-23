@@ -83,13 +83,13 @@ table is retired and not reused.
 | D18 | The guest's RAM is reached only through the host's mapping of it, by copies and the platform's imports; there is never a Rust reference into guest memory (15.1). | The guest writes concurrently; a Rust reference into memory another writer changes is undefined behaviour. |
 | D19 | Integer widths and wrap points are visible: std's `wrapping_*`, `overflowing_*`, `checked_*`, `From`/`TryFrom`, and `num::` for the few with odd semantics (17.4). | Widths and wrap points are behaviour. |
 | D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`rt::Pool`) for what Metal autoreleases, and a release that crosses the API is held to its point in the API's order by a holder (`rt::Held`) (7.4). | Metal's autoreleased returns must be drained (the 65th command buffer); the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
-| D24 | The display's present shaders are the library's own, in Metal Shading Language (`vulkan/src/gpu/shaders.metal`), which the Vulkan platform loads as the metallib its build makes of that source, once per device (4.7). | No shader of Apple's is read at run time or committed. |
+| D24 | The display's present shaders are the library's own, in Metal Shading Language (`reims-vgpu-vulkan/src/gpu/shaders.metal`), which the Vulkan platform loads as the metallib its build makes of that source, once per device (4.7). | No shader of Apple's is read at run time or committed. |
 | D27 | The C API: prefix `rvg_`; an opaque handle; one config struct per object, headed by `struct_size`; one callback table per object, with one `ctx` and one `destroy` (the window's from its own config); a status from every call that can fail; no Objective-C types, dispatch queues or blocks; a cbindgen header (11). | A C host calls it with nothing of Objective-C, as QEMU's `reims-graphics-pci` does. |
 | D29 | QEMU's `reims-graphics-pci` is C on the C API, and links the library statically through pkg-config (12). | |
 | D32 | arm64 only, for every Rust binary built for macOS (`aarch64-apple-darwin`); on Linux, `x86_64-unknown-linux-gnu`; on Windows, `x86_64-pc-windows-gnullvm`. | rustc's arm64e target has no pointer authentication, and its binaries crash before `main` (`rust-toolchain.toml` has the measurement). |
 | D33 | A path no guest or host input reaches stays unreached: it is not brought to life. | |
-| D34 | Nothing with a `Drop` is live in a frame an Objective-C exception can unwind: a Metal call runs in a closure that borrows its receiver and arguments (a `Retained` result exists only once the method has returned), and a foreign boundary's body runs in an inner function (4.6). | A foreign unwind runs landing pads; a value dropped there is a release at a point the code never chose (`vulkan/src/os/macos/msg.rs`). |
-| D35 | Every Objective-C call catches its own exception where it starts: a call into AppKit or Foundation runs in the macOS message layer (`vulkan/src/os/macos/msg.rs`), and a call into host code under `host_call` (6.7). No Rust unwind handler sits below the library's Rust code that sends Objective-C messages either: the queues' workers and the device's threads are pthreads the platform starts (`Threads`) with an `extern "C-unwind"` start routine. Every `rvg_` function is `extern "C"` (6.5). | An exception out of a call ends the process at that call, before any frame of the library's unwinds (D34), whatever the caller holds. |
+| D34 | Nothing with a `Drop` is live in a frame an Objective-C exception can unwind: a Metal call runs in a closure that borrows its receiver and arguments (a `Retained` result exists only once the method has returned), and a foreign boundary's body runs in an inner function (4.6). | A foreign unwind runs landing pads; a value dropped there is a release at a point the code never chose (`reims-vgpu-vulkan/src/os/macos/msg.rs`). |
+| D35 | Every Objective-C call catches its own exception where it starts: a call into AppKit or Foundation runs in the macOS message layer (`reims-vgpu-vulkan/src/os/macos/msg.rs`), and a call into host code under `host_call` (6.7). No Rust unwind handler sits below the library's Rust code that sends Objective-C messages either: the queues' workers and the device's threads are pthreads the platform starts (`Threads`) with an `extern "C-unwind"` start routine. Every `rvg_` function is `extern "C"` (6.5). | An exception out of a call ends the process at that call, before any frame of the library's unwinds (D34), whatever the caller holds. |
 | D36 | objc2's debug checks are on in dev builds; release has none. | The checks panic on a message to nil, a missing method and an encoding the runtime disagrees with; the tests that send to real Metal check every send they make. |
 | D41 | Platform types follow the runtime's encodings: the tile dispatch's render target array index is `u32`. | The runtime's `method_getTypeEncoding` gives the type. |
 | D43 | Core denies `unsafe_code` at its root; the modules of 17.3 allow it. | `forbid` cannot be lowered per module. |
@@ -362,9 +362,9 @@ Never converted into one another, with no `From` between them (D8):
 ### 6.2 Raises and the hold
 
 `raise.rs`, `raise/on_fault.rs` and `rt/held.rs`:
-- `Raise { id: RaiseId, detail, origin }`. `RaiseId` has one variant per area, each wrapping the
-  area's `RaiseKind`, whose `Display` is a dotted id; `Platform` is a raise inside Metal, whose
-  origin names the op. `Raise::new` is pure.
+- `Raise { id: RaiseId, detail, origin }`. `RaiseId`'s `Display` is a dotted id: `Platform` is a
+  raise at a send, whose origin names the op, and `Memory` one for want of memory. `Raise::new` is
+  pure.
 - **The hold** (`rt::Hold`) names the holder that what a unit's work holds deep (`hold.keep`), and
   what a raise it ends carries (`hold.land`), go to (7.4). A function takes it as a parameter only
   where it needs it. It is `Copy`, and `!Send`, so it never reaches a queue's block, a thread or a
@@ -521,10 +521,10 @@ so a block that takes a recursive lock its caller holds would re-enter it.
 - On Linux with glibc, the heap's trim thread (`reims-vgpu.heap-trim`, 256 KiB, started by the
   platform). It starts at the first pipeline make of 250 ms or more, and never ends. After such a
   make it hands back to Linux the heap that the make's translation left free, one trim at a time
-  (`vulkan/src/os/linux/heap_trim.rs`).
+  (`reims-vgpu-vulkan/src/os/linux/heap_trim.rs`).
 
 No thread of the library's that runs Rust code sending Objective-C messages has a Rust unwind
-handler at its base (D35): the platform starts them as pthreads (`vulkan/src/os/macos/threads.rs`).
+handler at its base (D35): the platform starts them as pthreads (`reims-vgpu-vulkan/src/os/macos/threads.rs`).
 
 ### 7.4 Autorelease pools and release points
 
@@ -1050,11 +1050,11 @@ crosses the API, or the platform under it, forces them.
 
 | mechanism | where | forced by |
 |---|---|---|
-| a real autorelease pool around each unit of work, and a last-resort one on the library's threads | `rt/pool.rs`, `rt/queue.rs`, `reims-vgpu/src/entry.rs`, `vulkan/src/os/macos/autorelease.rs` | Metal: what it autoreleases (an uncommitted command buffer in a dev build, its encoders) must go at the unit's end, or the queue's 65th `-commandBuffer` hangs |
+| a real autorelease pool around each unit of work, and a last-resort one on the library's threads | `rt/pool.rs`, `rt/queue.rs`, `reims-vgpu/src/entry.rs`, `reims-vgpu-vulkan/src/os/macos/autorelease.rs` | Metal: what it autoreleases (an uncommitted command buffer in a dev build, its encoders) must go at the unit's end, or the queue's 65th `-commandBuffer` hangs |
 | named release points for a drop that crosses the API (`Held`, `Hold::keep`) | `rt/held.rs` | the order of host callbacks against the rest of the API (7.4) |
 | a label at each raise site: `Err`, a death at the raise, or the caller's `OnFault` | `raise.rs`, `raise/on_fault.rs` | where a run dies: a raise no frame handles ends the process at the raise, before any drop (6.2) |
-| every Objective-C call inside a catch: the message layer around AppKit, `host_call` around every host call | `vulkan/src/os/macos/msg.rs`, `reims-vgpu-c/src/ffi.rs` | an exception out of Metal, Foundation or host code ends the process at the call (D35, 6.7) |
-| one typed call per Metal method, each ordered call where its caller makes it, with raw guest values; descriptor values applied to real descriptors in a stated order | `platform/`, `vulkan/src/rt_platform/` | Metal's results, aborts and numbering (resource indices, GPU addresses) follow the calls a process makes (D4, D5) |
+| every Objective-C call inside a catch: the message layer around AppKit, `host_call` around every host call | `reims-vgpu-vulkan/src/os/macos/msg.rs`, `reims-vgpu-c/src/ffi.rs` | an exception out of Metal, Foundation or host code ends the process at the call (D35, 6.7) |
+| one typed call per Metal method, each ordered call where its caller makes it, with raw guest values; descriptor values applied to real descriptors in a stated order | `platform/`, `reims-vgpu-vulkan/src/rt_platform/` | Metal's results, aborts and numbering (resource indices, GPU addresses) follow the calls a process makes (D4, D5) |
 | one display thread per process for the cursor callbacks | `reims-vgpu/src/platform.rs` | the order of the cursor callbacks across devices (D49) |
 | a window that closes at the device's release first, and waits for nothing, the main thread included | `reims-vgpu/src/window.rs`, `reims-vgpu-window/src/handle.rs` | where the tables' `destroy`s land, and a host whose main thread creates the device before it runs its run loop (D51) |
 | `extern "C"` exports, each inside `ffi::export`, and the library's panic hook | `reims-vgpu-c/src/ffi.rs`, `singleton.rs` | the header: nothing unwinds into the caller, and a panic of the library's ends the process before any drop (6.5) |

@@ -5,7 +5,7 @@
 //! Lists are kept as the standard indexes them, `ScalingList[sizeId]
 //! [matrixId][i]` with `i` in coding order, the up-right diagonal scan
 //! (6.5.3). An accelerator lays them out as its API wants: VA-API's in
-//! raster order (the VA-API crate's `src/va/hevc.rs`, `iq_matrix`).
+//! raster order (`vaapi::va::hevc`'s `iq_matrix`).
 
 use super::Error;
 use super::bits::BitReader;

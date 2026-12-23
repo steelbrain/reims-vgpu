@@ -88,7 +88,7 @@ starts on a host without libva.
   `libva_win32.dll` instead (`LoadLibraryW`, so the program's own folder
   first, then the system's and `PATH`), and opens the display with
   `vaGetDisplayWin32` on the DXGI adapter whose LUID Vulkan answers for
-  the runtime device (reims-vgpu-vulkan's `host_gpus::adapter_luid_of`).
+  the runtime device (reims-vgpu-vulkan's `rt_platform::HostGpu`).
   libva-win32 loads the driver the adapter's registry names, else
   `vaon12`, Mesa's driver on Direct3D 12, which MSYS2's libva looks for
   beside its own DLL. reims-ctl's install (`scripts/install-ctl.sh`)
@@ -485,10 +485,9 @@ own with zero copy on and off:
 The reims-graphics device's H.264 and HEVC decode runs on this crate
 where its GPU is not one NVDEC opens: the device's video chooser
 (reims-vgpu's `src/graphics/video_choice.rs`) tries NVDEC, then VA-API on
-the render node of the runtime device's own GPU, whatever its vendor
-(`host_gpus::render_node_of`), or on Windows on its DXGI adapter
-(`host_gpus::adapter_luid_of`; on the rt platform by the LUID Vulkan
-answers for its device, `rt_platform::HostGpu`). The arm
+the render node of the runtime device's own GPU, whatever its vendor, or
+on Windows on its DXGI adapter, by the node's numbers or the LUID Vulkan
+answers for the device (`rt_platform::HostGpu`). The arm
 (`src/graphics/vaapi.rs`) runs the module's `H264Decoder` and
 `HevcDecoder` in a host video session of reims-vgpu's
 (`src/graphics/video_host.rs`), whose event the host signals.

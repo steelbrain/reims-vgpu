@@ -14,7 +14,7 @@
 //!
 //! **The choice.** The candidates are the physical devices that meet rt's floor, which rt lists in
 //! the loader's order and picks none of (`Instance::physical_devices`, read from code). The pick
-//! among them is the library's (`crate::device_choice::chosen_untimed`): the device the host's
+//! among them is the library's (`crate::device_choice::chosen`): the device the host's
 //! user's selection variables name, else the one GPU, else the first by kind: discrete GPUs, then
 //! integrated, virtual and CPU ones, each kind in the loader's order. It times no GPU, so a weak
 //! discrete GPU beside a strong integrated one is picked wrongly: an RX 550 beside a Radeon 780M,
@@ -3987,8 +3987,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         true
     }
 
-    /// The device-local heaps' budgets, as the Vulkan platform answers
-    /// (`crate::gpu::identity::device_local_budget`).
+    /// The device-local heaps' budgets (`crate::gpu::identity::device_local_budget_of`).
     fn own_memory_budget(&self) -> u64 {
         let raw = self.rt.raw();
         // SAFETY: the instance and physical device are rt's, read only, while the device lives.

@@ -1,10 +1,10 @@
 //! The refusal scope, [`refusing`]: where a death on this thread refuses the op that met it, and
 //! the process goes on.
 //!
-//! The reims-graphics lane's host side runs each guest op inside a scope
+//! The device (reims-vgpu's `graphics`) runs each guest op inside a scope
 //! (docs/graphics-kext/design.md, "Guest input the host refuses"). There, a death that would end
 //! the process, a platform refusing a create or an encode among them, unwinds to the innermost
-//! scope instead, which answers [`Refusal`]. The lane then refuses the op to the guest. Outside a
+//! scope instead, which answers [`Refusal`]. The device then refuses the op to the guest. Outside a
 //! scope [`trap`] returns at once, and the death writes its line and ends the process.
 //!
 //! **Panics.** A panic is a bug (architecture 6.5), and one inside a scope is refused as a death

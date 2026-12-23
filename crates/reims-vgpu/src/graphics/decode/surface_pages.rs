@@ -808,7 +808,7 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
 
     /// A dma-buf of the view's pages behind `ranges`: the guest's RAM pages the view maps, which
     /// the Vulkan platform's backing table resolves to the files behind them, made by udmabuf
-    /// (`platform/vulkan/lent_memory.rs`). The view is mapped while this lives.
+    /// (reims-vgpu-vulkan's `os/linux/device_lend.rs`). The view is mapped while this lives.
     #[cfg(target_os = "linux")]
     fn dma_buf_of(&self, ranges: &[(usize, usize)]) -> Result<SurfaceDmaBuf, DmaBufError> {
         let first = NonNull::new(self.base.as_ptr::<u8>())
@@ -7257,7 +7257,8 @@ pub(super) mod tests {
         );
     }
 
-    /// The fake imports of [`released_pages_views_are_kept_at_most_32_none_of_their_imports_known`]:
+    /// The fake imports of
+    /// [`released_pages_views_are_kept_within_the_bounds_none_of_their_imports_known`]:
     /// the addresses made, those forgotten for good (their imports then freed), and those known
     /// now, by each import's [`KnownSwitch`].
     type KnownLog = (Vec<u64>, Vec<u64>, std::collections::BTreeSet<u64>);

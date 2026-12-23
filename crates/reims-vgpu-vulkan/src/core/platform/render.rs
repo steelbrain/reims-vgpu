@@ -66,17 +66,17 @@ pub enum RenderCmd<'a, P: Platform> {
     /// `dispatchThreadsPerTile:`
     DispatchThreadsPerTile { threads_per_tile: MtlSize },
     /// `dispatchThreadsPerTile:inRegion:` (SPI)
-    /// Undeclared in every header: types from core's send, checked against the runtime encodings
-    /// (`metal/tests/spi_encodings.rs`). The region is in pixels: every tile it touches runs a
-    /// full tile of threads (measured on the M3 Max, macOS 26.6).
+    /// Undeclared in every header: types from core's send, checked against the runtime
+    /// encodings. The region is in pixels: every tile it touches runs a full tile of threads
+    /// (measured on the M3 Max, macOS 26.6).
     DispatchThreadsPerTileInRegion {
         threads_per_tile: MtlSize,
         region: MtlRegion,
     },
     /// `dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:` (SPI)
-    /// Undeclared in every header: types from core's send, checked against the runtime encodings
-    /// (`metal/tests/spi_encodings.rs`). The index is `unsigned int` (runtime `I`), and the
-    /// command record's field is a `uint32_t`, sent as it is (D41).
+    /// Undeclared in every header: types from core's send, checked against the runtime
+    /// encodings. The index is `unsigned int` (runtime `I`), and the command record's field is a
+    /// `uint32_t`, sent as it is (D41).
     DispatchThreadsPerTileInRegionIndex {
         threads_per_tile: MtlSize,
         region: MtlRegion,

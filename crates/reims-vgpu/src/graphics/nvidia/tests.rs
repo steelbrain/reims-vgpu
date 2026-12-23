@@ -101,9 +101,10 @@ fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, 
     assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
 }
 
-/// As [`a_picture_lands_in_an_imported_device_cache_as_it_reads_back`], on the rt platform: its
-/// exportable buffers are blocks of their own, exported as opaque fds, which CUDA imports, and
-/// the acquire is rt's (`rt_platform::export`).
+/// A picture NVDEC decoded, copied within the GPU into a device cache CUDA imported, reads back
+/// through the runtime as NVDEC's own read back of it ([`lands_in_an_imported_device_cache`]). The
+/// rt platform's exportable buffers are blocks of their own, exported as opaque fds, and the
+/// acquire is rt's (`rt_platform::export`).
 /// The rt device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]

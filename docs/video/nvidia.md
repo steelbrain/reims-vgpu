@@ -545,7 +545,7 @@ its place at the next frame, which is an IDR picture
     late frame is read from.
 - **reims-vgpu's NVDEC arm**, on the NVIDIA host
   (`crates/reims-vgpu/src/graphics/nvidia/tests.rs`, ignored):
-  `a_picture_lands_in_an_imported_device_cache_as_it_reads_back`, a picture
+  `a_picture_lands_in_an_imported_rt_cache_as_it_reads_back`, a picture
   copied within the GPU into a device cache CUDA imported, read through the
   runtime as NVDEC's own read back of it; and
   `an_encode_first_processs_waits_run_on_the_arms_runtime`, an encode made

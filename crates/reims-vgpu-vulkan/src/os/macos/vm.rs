@@ -333,7 +333,7 @@ mod tests {
             v.deallocate(a, page());
         }
 
-        /// A `MappingTask`'s reservation is VM_PROT_NONE
+        /// A range whose maximum is set to none reads as `VM_PROT_NONE`
         #[test]
         fn protect_none() {
             let v = vm();

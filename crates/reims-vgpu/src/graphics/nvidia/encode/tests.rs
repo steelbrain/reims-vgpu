@@ -959,8 +959,8 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
     }
 }
 
-/// A layout of a frame's source in [`each_frame_filled_by_the_gpu_encodes_as_uploaded`]: where
-/// its planes lie and their pitches.
+/// A layout of a frame's source in [`each_frame_filled_by_the_gpu_encodes_as_uploaded_on_rt`]:
+/// where its planes lie and their pitches.
 struct Layout {
     what: &'static str,
     /// In a device cache (a Private buffer, written by a copy from a Shared one) rather than in
@@ -970,9 +970,8 @@ struct Layout {
     planes: [(usize, usize); 2],
 }
 
-/// [`each_frame_filled_by_the_gpu_encodes_as_uploaded`] on the rt platform: its input is a
-/// buffer of rt's exported block, which each frame's blit releases to CUDA after its copies
-/// (`fill`'s module doc).
+/// Each frame the GPU fills encodes as the same frame uploaded: its input is a buffer of rt's
+/// exported block, which each frame's blit releases to CUDA after its copies (`fill`'s module doc).
 /// The rt device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
