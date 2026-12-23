@@ -3227,7 +3227,10 @@ pub(crate) mod tests {
                 q.installer = installer;
                 let a = invocation(&vm, &ctx(linux())).unwrap().args;
                 let disk = a.iter().find(|x| x.starts_with("id=disk,")).unwrap();
-                assert!(!disk.contains("cache.") && !disk.contains(",cache="), "{disk}");
+                assert!(
+                    !disk.contains("cache.") && !disk.contains(",cache="),
+                    "{disk}"
+                );
             }
         }
     }
