@@ -6221,6 +6221,44 @@ mod tests {
         assert_eq!(r.dec.caches().counts().synchronized, 1);
     }
 
+    /// A synchronize in the last encoder of a command buffer whose length and encoders would have
+    /// it dealt to two threads (`split`, "Two threads at once") copies the write its first encoder
+    /// made into the surface's pages, before the buffer's completion is posted: the buffer is
+    /// walked whole, as a chunk walked on the helper would not have seen the write, nor its
+    /// landing have reached the buffer's completion
+    #[test]
+    fn a_synchronize_in_a_long_buffer_lands_its_first_encoder_s_write() {
+        use reims_vgpu_graphics::ops::{RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END};
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        texture_image(&mut r, 21, 80, (32, 8));
+        source(&mut r);
+        r.p.world().split_command_buffers();
+        r.dec.set_context(Some(0));
+        r.dec.set_deal_min_bytes(Some(0));
+        r.dec.set_deal_chunk_bytes(Some(0));
+        r.dec.set_helper_first(true);
+        let mut ops = vec![write_op(21, (32, 8))];
+        for _ in 0..7 {
+            ops.push((RGFX_OP_ENCODER_END, Vec::new()));
+            ops.push((RGFX_OP_ENCODER_BEGIN_BLIT, Vec::new()));
+        }
+        ops.push(sync_op(21, false));
+        let mark = r.p.call_log().mark();
+        blits_with(&mut r, 0x100, true, &ops);
+        let out = copies_out(&r.p.call_log().since(mark), cache);
+        assert_eq!(out.len(), 1, "the shape's KiB, into a piece: {out:?}");
+        assert_eq!((out[0].1, out[0].3), (0, 1024));
+        buffer_bytes(&r, out[0].0, Some(0xc3));
+        complete_staged(&r);
+        let pages = ram_bytes(&r, 1, 1024, None);
+        assert!(
+            pages.iter().all(|&b| b == 0xc3),
+            "the write in the pages: {:x?}",
+            &pages[..8]
+        );
+    }
+
     /// A command buffer whose synchronize's staged copy is still to land has left its queue's
     /// count as its completion handler ended, its `CB_COMPLETE` unposted: a save's read of the
     /// command buffers in flight ([`GraphicsDecoder::buffers_in_flight`]) answers none only once

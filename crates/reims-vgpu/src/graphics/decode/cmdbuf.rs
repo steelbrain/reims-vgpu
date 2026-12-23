@@ -5173,12 +5173,14 @@ const DEALT_BEHIND_WORK: usize = 2;
 /// optimization, or a residency of resources (`useResource:`, which may name an indirect command
 /// buffer): what each of those does keeps the platform's progress of the command buffer, or
 /// commands read at its commit, which keep it whole (the Vulkan platform's
-/// `CommandBufferObject::splits`). So no event's signal or wait, compute or video encoder, rate map
-/// or indirect command buffer lies in any chunk, every chunk holds an encoder, and the platform
-/// cuts the buffer at each chunk's end, or keeps it whole only where it fails from an encoder in it
-/// on ([`PartCut`]). `None` otherwise, and for a stream that does not parse, which the walk then
-/// faults at. Reads each op's header, and a render pass's flags; a stream shorter than `min_bytes`
-/// is not read.
+/// `CommandBufferObject::splits`); and no synchronize of a resource or a texture, which copies
+/// what the walk saw written before it, in every chunk before its own
+/// ([`GraphicsDecoder::synchronize_surface`]). So no event's signal or wait, compute or video
+/// encoder, rate map, indirect command buffer or synchronize lies in any chunk, every chunk holds
+/// an encoder, and the platform cuts the buffer at each chunk's end, or keeps it whole only where
+/// it fails from an encoder in it on ([`PartCut`]). `None` otherwise, and for a stream that does
+/// not parse, which the walk then faults at. Reads each op's header, and a render pass's flags; a
+/// stream shorter than `min_bytes` is not read.
 fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option<Vec<usize>> {
     if ops.len() < min_bytes || most < 2 {
         return None;
@@ -5224,7 +5226,9 @@ fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option
             | RGFX_OP_RENDER_USE_RESOURCES_STAGES
             | RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER
             | RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER
-            | RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => return None,
+            | RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER
+            | RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE
+            | RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE => return None,
             tag if matches!(op_group(tag), RGFX_OP_GROUP_RENDER | RGFX_OP_GROUP_BLIT) => {}
             _ => return None,
         }
@@ -15963,8 +15967,8 @@ mod tests {
     /// ends the least bytes of a chunk after the last cut, into the most chunks at most, where it
     /// holds 8 render or blit encoders and the least bytes at least, a queue barrier in them or
     /// not; never where it holds an event's signal or wait, a compute or video encoder, a
-    /// rasterization rate map's pass, an indirect command buffer's command or a residency of
-    /// resources.
+    /// rasterization rate map's pass, an indirect command buffer's command, a residency of
+    /// resources or a synchronize.
     #[test]
     fn deal_cuts_only_streams_of_render_and_blit_encoders() {
         let pass = render_ops().len();
@@ -16032,6 +16036,18 @@ mod tests {
             None,
             "a wait"
         );
+        for tag in [
+            RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
+            RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE,
+        ] {
+            let synchronize = [
+                op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+                op(tag, &[0; 16]),
+                op(RGFX_OP_ENCODER_END, &[]),
+            ]
+            .concat();
+            assert_eq!(deal(&with(synchronize), 0, 0, 64), None, "{tag:#x}");
+        }
         let mut short = eight.clone();
         short.truncate(eight.len() - 4);
         assert_eq!(deal(&short, 0, 0, 64), None, "a stream that does not parse");

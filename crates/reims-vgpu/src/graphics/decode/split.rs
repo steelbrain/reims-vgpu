@@ -241,8 +241,8 @@
 //! pin 92; m3-max-30753, measured). So a buffer that may be cut, of
 //! [`DEAL_MIN_BYTES`](super::cmdbuf::DEAL_MIN_BYTES) of ops and
 //! [`DEAL_MIN_ENCODERS`](super::cmdbuf::DEAL_MIN_ENCODERS) at least, all of them render and
-//! blit encoders that hold no event, rate map, indirect command buffer or residency of
-//! resources (`cmdbuf.rs`'s `deal`), is cut at encoder ends into chunks of
+//! blit encoders that hold no event, rate map, indirect command buffer, residency of resources
+//! or synchronize (`cmdbuf.rs`'s `deal`), is cut at encoder ends into chunks of
 //! [`DEAL_CHUNK_BYTES`](super::cmdbuf::DEAL_CHUNK_BYTES) of ops or more (into two chunks, at the
 //! first encoder's end past half its ops, where its walk starts behind work its queue committed
 //! and not yet complete: "How many parts"), dealt to the lane's
@@ -270,7 +270,10 @@
 //! What stays as it was is what a walk in parts keeps (above): the parts run in their order on
 //! the queue, their outcome is all of theirs, the last part carries the buffer's handlers,
 //! records and tickets, and the context's gate is held from its first part's commit to its last.
-//! No chunk signals or waits for an event, so no value goes to the guest from a helper. A walk
+//! No chunk signals or waits for an event, so no value goes to the guest from a helper. None
+//! synchronizes a resource: that copies into an IOSurface's pages what the walk saw written before
+//! it, which a chunk walked beside those before it has not seen, and its landing goes with the
+//! buffer's completion. A walk
 //! that faults or stops in a chunk answers as the first such chunk in their order does, as a
 //! whole walk that faults there after its parts: the parts committed before it ran, and nothing
 //! at or after it is committed. Where a part fails from one of its encoders on (a draw of
