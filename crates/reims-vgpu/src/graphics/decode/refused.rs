@@ -47,6 +47,7 @@ use std::collections::HashSet;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RgfxObjectCreate,
 };
+use reims_vgpu_vulkan::core::platform::render::RenderStage;
 use reims_vgpu_vulkan::core::raise::{Origin, Raise, RaiseResult};
 
 use super::read;
@@ -243,6 +244,18 @@ pub(crate) enum Stage {
     Kernel,
     /// The encoder's own state: its pipeline, its depth/stencil state, its tessellation factors.
     Encoder,
+}
+
+impl From<RenderStage> for Stage {
+    fn from(stage: RenderStage) -> Self {
+        match stage {
+            RenderStage::Vertex => Self::Vertex,
+            RenderStage::Fragment => Self::Fragment,
+            RenderStage::Tile => Self::Tile,
+            RenderStage::Object => Self::Object,
+            RenderStage::Mesh => Self::Mesh,
+        }
+    }
 }
 
 /// What a binding binds.

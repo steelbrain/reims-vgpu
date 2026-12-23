@@ -41,6 +41,34 @@ use super::op_body::{Listed, Tail, bind_each, body, each, head, resolve_resource
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
 
+/// The stage the bind op `tag` names: each kind of bind has a tag for each stage, and the five
+/// tags of a kind one body. The vertex stage's are the tags not listed.
+fn stage_of(tag: u16) -> RenderStage {
+    match tag {
+        RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS
+        | RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS => RenderStage::Fragment,
+        RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_TILE_BUFFERS
+        | RGFX_OP_RENDER_SET_TILE_TEXTURES
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS => RenderStage::Tile,
+        RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_OBJECT_BUFFERS
+        | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS => RenderStage::Object,
+        RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_MESH_BUFFERS
+        | RGFX_OP_RENDER_SET_MESH_TEXTURES
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => RenderStage::Mesh,
+        _ => RenderStage::Vertex,
+    }
+}
+
 /// Binds a buffer-binding array of `stage`'s from slot `first`, its objects (nil for 0) pushed
 /// onto `buffers` in order: an object whose create the host refused is nil, and marks its slot in
 /// `marks` ([`bind_each`]).
@@ -1143,57 +1171,24 @@ pub(crate) fn decode_op<P: Platform>(
             )?
             .go_on();
         }
-        RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET => {
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET => {
+            let stage = stage_of(tag);
             let m: RgfxOpSetVertexBufferOffset = body(tag, payload)?;
             // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
             if pass
                 .refused
-                .holds(Slot::new(Stage::Vertex, Bound::Buffer, m.index))
+                .holds(Slot::new(stage.into(), Bound::Buffer, m.index))
             {
                 return Ok(true);
             }
             enc.encode(
                 on,
                 RenderCmd::SetBufferOffset {
-                    stage: RenderStage::Vertex,
-                    offset: m.offset,
-                    index: m.index,
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET => {
-            let m: RgfxOpSetFragmentBufferOffset = body(tag, payload)?;
-            // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
-            if pass
-                .refused
-                .holds(Slot::new(Stage::Fragment, Bound::Buffer, m.index))
-            {
-                return Ok(true);
-            }
-            enc.encode(
-                on,
-                RenderCmd::SetBufferOffset {
-                    stage: RenderStage::Fragment,
-                    offset: m.offset,
-                    index: m.index,
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET => {
-            let m: RgfxOpSetTileBufferOffset = body(tag, payload)?;
-            // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
-            if pass
-                .refused
-                .holds(Slot::new(Stage::Tile, Bound::Buffer, m.index))
-            {
-                return Ok(true);
-            }
-            enc.encode(
-                on,
-                RenderCmd::SetBufferOffset {
-                    stage: RenderStage::Tile,
+                    stage,
                     offset: m.offset,
                     index: m.index,
                 },
@@ -1428,7 +1423,12 @@ pub(crate) fn decode_op<P: Platform>(
         }
 
         // ---- Array-tailed: buffers ----
-        RGFX_OP_RENDER_SET_VERTEX_BUFFERS => {
+        RGFX_OP_RENDER_SET_VERTEX_BUFFERS
+        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS
+        | RGFX_OP_RENDER_SET_TILE_BUFFERS
+        | RGFX_OP_RENDER_SET_OBJECT_BUFFERS
+        | RGFX_OP_RENDER_SET_MESH_BUFFERS => {
+            let stage = stage_of(tag);
             let m: RgfxOpSetVertexBuffers = body(tag, payload)?;
             let es: Tail<'_, RgfxBufferBinding> = tail(
                 tag,
@@ -1436,66 +1436,14 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexBuffers>(),
                 m.range_length as usize,
             )?;
-            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let at = (&pass.refused, stage.into(), m.range_location);
             let mut buffers = Listed::new(es.len());
             bind_buffers(objs, &es, at, &mut buffers)?;
             let offsets = offsets_of(&es);
             enc.encode(
                 on,
                 RenderCmd::SetBuffers {
-                    stage: RenderStage::Vertex,
-                    buffers: buffers.as_slice(),
-                    offsets: offsets.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS => {
-            let m: RgfxOpSetFragmentBuffers = body(tag, payload)?;
-            let es: Tail<'_, RgfxBufferBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetFragmentBuffers>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Fragment, m.range_location);
-            let mut buffers = Listed::new(es.len());
-            bind_buffers(objs, &es, at, &mut buffers)?;
-            let offsets = offsets_of(&es);
-            enc.encode(
-                on,
-                RenderCmd::SetBuffers {
-                    stage: RenderStage::Fragment,
-                    buffers: buffers.as_slice(),
-                    offsets: offsets.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_TILE_BUFFERS => {
-            let m: RgfxOpSetTileBuffers = body(tag, payload)?;
-            let es: Tail<'_, RgfxBufferBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetTileBuffers>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Tile, m.range_location);
-            let mut buffers = Listed::new(es.len());
-            bind_buffers(objs, &es, at, &mut buffers)?;
-            let offsets = offsets_of(&es);
-            enc.encode(
-                on,
-                RenderCmd::SetBuffers {
-                    stage: RenderStage::Tile,
+                    stage,
                     buffers: buffers.as_slice(),
                     offsets: offsets.as_slice(),
                     range: NsRange {
@@ -1542,7 +1490,12 @@ pub(crate) fn decode_op<P: Platform>(
         }
 
         // ---- Array-tailed: textures ----
-        RGFX_OP_RENDER_SET_VERTEX_TEXTURES => {
+        RGFX_OP_RENDER_SET_VERTEX_TEXTURES
+        | RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES
+        | RGFX_OP_RENDER_SET_TILE_TEXTURES
+        | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
+        | RGFX_OP_RENDER_SET_MESH_TEXTURES => {
+            let stage = stage_of(tag);
             let m: RgfxOpSetVertexTextures = body(tag, payload)?;
             let es: Tail<'_, RgfxTextureBinding> = tail(
                 tag,
@@ -1550,61 +1503,13 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexTextures>(),
                 m.range_length as usize,
             )?;
-            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let at = (&pass.refused, stage.into(), m.range_location);
             let mut textures = Listed::new(es.len());
             bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
                 RenderCmd::SetTextures {
-                    stage: RenderStage::Vertex,
-                    textures: textures.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES => {
-            let m: RgfxOpSetFragmentTextures = body(tag, payload)?;
-            let es: Tail<'_, RgfxTextureBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetFragmentTextures>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Fragment, m.range_location);
-            let mut textures = Listed::new(es.len());
-            bind_textures(objs, &es, at, &mut textures)?;
-            enc.encode(
-                on,
-                RenderCmd::SetTextures {
-                    stage: RenderStage::Fragment,
-                    textures: textures.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_TILE_TEXTURES => {
-            let m: RgfxOpSetTileTextures = body(tag, payload)?;
-            let es: Tail<'_, RgfxTextureBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetTileTextures>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Tile, m.range_location);
-            let mut textures = Listed::new(es.len());
-            bind_textures(objs, &es, at, &mut textures)?;
-            enc.encode(
-                on,
-                RenderCmd::SetTextures {
-                    stage: RenderStage::Tile,
+                    stage,
                     textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1616,7 +1521,12 @@ pub(crate) fn decode_op<P: Platform>(
         }
 
         // ---- Array-tailed: samplers ----
-        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES => {
+        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => {
+            let stage = stage_of(tag);
             let m: RgfxOpSetVertexSamplerStates = body(tag, payload)?;
             let es: Tail<'_, RgfxSamplerBinding> = tail(
                 tag,
@@ -1624,13 +1534,13 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let at = (&pass.refused, stage.into(), m.range_location);
             let mut samplers = Listed::new(es.len());
             bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
                 RenderCmd::SetSamplerStates {
-                    stage: RenderStage::Vertex,
+                    stage,
                     samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1640,55 +1550,12 @@ pub(crate) fn decode_op<P: Platform>(
             )?
             .go_on();
         }
-        RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES => {
-            let m: RgfxOpSetFragmentSamplerStates = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetFragmentSamplerStates>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Fragment, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers(objs, &es, at, &mut samplers)?;
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStates {
-                    stage: RenderStage::Fragment,
-                    samplers: samplers.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES => {
-            let m: RgfxOpSetTileSamplerStates = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetTileSamplerStates>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Tile, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers(objs, &es, at, &mut samplers)?;
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStates {
-                    stage: RenderStage::Tile,
-                    samplers: samplers.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS => {
+        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
+            let stage = stage_of(tag);
             let m: RgfxOpSetVertexSamplerStatesLodClamps = body(tag, payload)?;
             let es: Tail<'_, RgfxSamplerLodBinding> = tail(
                 tag,
@@ -1696,68 +1563,14 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let at = (&pass.refused, stage.into(), m.range_location);
             let mut samplers = Listed::new(es.len());
             bind_samplers_lod(objs, &es, at, &mut samplers)?;
             let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
                 RenderCmd::SetSamplerStatesLodClamps {
-                    stage: RenderStage::Vertex,
-                    samplers: samplers.as_slice(),
-                    lod_min_clamps: mins.as_slice(),
-                    lod_max_clamps: maxs.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS => {
-            let m: RgfxOpSetFragmentSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetFragmentSamplerStatesLodClamps>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Fragment, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers_lod(objs, &es, at, &mut samplers)?;
-            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStatesLodClamps {
-                    stage: RenderStage::Fragment,
-                    samplers: samplers.as_slice(),
-                    lod_min_clamps: mins.as_slice(),
-                    lod_max_clamps: maxs.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS => {
-            let m: RgfxOpSetTileSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetTileSamplerStatesLodClamps>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Tile, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers_lod(objs, &es, at, &mut samplers)?;
-            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStatesLodClamps {
-                    stage: RenderStage::Tile,
+                    stage,
                     samplers: samplers.as_slice(),
                     lod_min_clamps: mins.as_slice(),
                     lod_max_clamps: maxs.as_slice(),
@@ -1770,247 +1583,7 @@ pub(crate) fn decode_op<P: Platform>(
             .go_on();
         }
 
-        // ---- The object and mesh stages, and the mesh draws ----
-        RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET => {
-            let m: RgfxOpSetObjectBufferOffset = body(tag, payload)?;
-            // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
-            if pass
-                .refused
-                .holds(Slot::new(Stage::Object, Bound::Buffer, m.index))
-            {
-                return Ok(true);
-            }
-            enc.encode(
-                on,
-                RenderCmd::SetBufferOffset {
-                    stage: RenderStage::Object,
-                    offset: m.offset,
-                    index: m.index,
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_OBJECT_BUFFERS => {
-            let m: RgfxOpSetObjectBuffers = body(tag, payload)?;
-            let es: Tail<'_, RgfxBufferBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetObjectBuffers>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Object, m.range_location);
-            let mut buffers = Listed::new(es.len());
-            bind_buffers(objs, &es, at, &mut buffers)?;
-            let offsets = offsets_of(&es);
-            enc.encode(
-                on,
-                RenderCmd::SetBuffers {
-                    stage: RenderStage::Object,
-                    buffers: buffers.as_slice(),
-                    offsets: offsets.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_OBJECT_TEXTURES => {
-            let m: RgfxOpSetObjectTextures = body(tag, payload)?;
-            let es: Tail<'_, RgfxTextureBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetObjectTextures>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Object, m.range_location);
-            let mut textures = Listed::new(es.len());
-            bind_textures(objs, &es, at, &mut textures)?;
-            enc.encode(
-                on,
-                RenderCmd::SetTextures {
-                    stage: RenderStage::Object,
-                    textures: textures.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES => {
-            let m: RgfxOpSetObjectSamplerStates = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetObjectSamplerStates>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Object, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers(objs, &es, at, &mut samplers)?;
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStates {
-                    stage: RenderStage::Object,
-                    samplers: samplers.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS => {
-            let m: RgfxOpSetObjectSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetObjectSamplerStatesLodClamps>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Object, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers_lod(objs, &es, at, &mut samplers)?;
-            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStatesLodClamps {
-                    stage: RenderStage::Object,
-                    samplers: samplers.as_slice(),
-                    lod_min_clamps: mins.as_slice(),
-                    lod_max_clamps: maxs.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET => {
-            let m: RgfxOpSetMeshBufferOffset = body(tag, payload)?;
-            // The slot holds nil for a refused buffer ([`refused`]): nothing to offset.
-            if pass
-                .refused
-                .holds(Slot::new(Stage::Mesh, Bound::Buffer, m.index))
-            {
-                return Ok(true);
-            }
-            enc.encode(
-                on,
-                RenderCmd::SetBufferOffset {
-                    stage: RenderStage::Mesh,
-                    offset: m.offset,
-                    index: m.index,
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_MESH_BUFFERS => {
-            let m: RgfxOpSetMeshBuffers = body(tag, payload)?;
-            let es: Tail<'_, RgfxBufferBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetMeshBuffers>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Mesh, m.range_location);
-            let mut buffers = Listed::new(es.len());
-            bind_buffers(objs, &es, at, &mut buffers)?;
-            let offsets = offsets_of(&es);
-            enc.encode(
-                on,
-                RenderCmd::SetBuffers {
-                    stage: RenderStage::Mesh,
-                    buffers: buffers.as_slice(),
-                    offsets: offsets.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_MESH_TEXTURES => {
-            let m: RgfxOpSetMeshTextures = body(tag, payload)?;
-            let es: Tail<'_, RgfxTextureBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetMeshTextures>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Mesh, m.range_location);
-            let mut textures = Listed::new(es.len());
-            bind_textures(objs, &es, at, &mut textures)?;
-            enc.encode(
-                on,
-                RenderCmd::SetTextures {
-                    stage: RenderStage::Mesh,
-                    textures: textures.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => {
-            let m: RgfxOpSetMeshSamplerStates = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetMeshSamplerStates>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Mesh, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers(objs, &es, at, &mut samplers)?;
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStates {
-                    stage: RenderStage::Mesh,
-                    samplers: samplers.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
-            let m: RgfxOpSetMeshSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetMeshSamplerStatesLodClamps>(),
-                m.range_length as usize,
-            )?;
-            let at = (&pass.refused, Stage::Mesh, m.range_location);
-            let mut samplers = Listed::new(es.len());
-            bind_samplers_lod(objs, &es, at, &mut samplers)?;
-            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
-            enc.encode(
-                on,
-                RenderCmd::SetSamplerStatesLodClamps {
-                    stage: RenderStage::Mesh,
-                    samplers: samplers.as_slice(),
-                    lod_min_clamps: mins.as_slice(),
-                    lod_max_clamps: maxs.as_slice(),
-                    range: NsRange {
-                        location: m.range_location,
-                        length: m.range_length,
-                    },
-                },
-            )?
-            .go_on();
-        }
+        // ---- The object stage's memory, and the mesh draws ----
         RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH => {
             let m: RgfxOpSetObjectThreadgroupMemoryLength = body(tag, payload)?;
             enc.encode(
