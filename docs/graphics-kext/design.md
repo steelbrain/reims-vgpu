@@ -6212,13 +6212,12 @@ a texture's a Shared buffer of the slabs where the device takes
   platform's own.
 - **A texture** takes its form from the platform's answer of whether the GPU
   shares the CPU's memory:
-  - **Shared memory:** one copy. A one-level 2D texture or 2D array of a
-    linear format is a texture over its block's Shared buffer (an array by the
-    linear SPI, whose slices lie as the layout's); the range messages are
-    checked and do nothing more. A one-slice 2D texture the GPU could not use
-    there is two copies, by the host's pick or as an older pair's create asks
-    ("Which textures lie in place", below). A texture of any other shape (more
-    levels, a cube, a 3D texture, a block-compressed format) is two copies, as
+  - **Shared memory:** one copy. A one-level 2D texture of one slice and
+    a linear format is a texture over its block's Shared buffer; the range
+    messages are checked and do nothing more. One the GPU could not use there is
+    two copies, by the host's pick or as an older pair's create asks ("Which
+    textures lie in place", below). A texture of any other shape (more levels, a
+    2D array, a cube, a 3D texture, a block-compressed format) is two copies, as
     below: no texture over a buffer has its shape, and without the CPU copy an
     upload would be a staging blit of its own command buffer, many times a
     Managed one's (dgpu-oracle.md Q17). The guest's `getBytes:` of it reads its
@@ -6266,18 +6265,17 @@ a texture's a Shared buffer of the slabs where the device takes
   - The usage, the format and the kind of memory, each of which a driver may
     refuse for a linear image over imported pages.
 
-  So the host picks. Where the guest took `MANAGED_PLACE`, the host asks the
-  platform, as it makes a one-level, one-sample 2D texture of one slice and a
-  linear format, whether the texture would lie in place, and makes two copies
-  of one that would not. It is then what a Managed texture is on a discrete
-  GPU, an image of the GPU's own that a `replaceRegion:` and a synchronize copy
-  to and from: an upload is copied once and not at each use, and a GPU write is
-  copied back only where a synchronize asks. Its `getBytes:` reads the GPU's
-  copy on the device, and its `virtualAddress` answers NULL, as a mipmapped
-  one's do.
+  So the host picks: it asks the platform, as it makes a one-level, one-sample
+  2D texture of one slice and a linear format, whether the texture would lie in
+  place, and makes two copies of one that would not. It is then what a Managed
+  texture is on a discrete GPU, an image of the GPU's own that a
+  `replaceRegion:` and a synchronize copy to and from: an upload is copied once
+  and not at each use, and a GPU write is copied back only where a synchronize
+  asks. Its `getBytes:` reads the GPU's copy on the device, and its
+  `virtualAddress` answers NULL, as a mipmapped one's do.
   - The guest predicts nothing. The first `getBytes:` or `virtualAddress` of a
-    texture that could lie over its copy (a one-level 2D array among them,
-    which is two copies where the platform refuses it) posts what its control
+    texture that could lie over its copy (a one-level 2D array among them, which
+    is two copies) posts what its control
     ring holds, then a `MANAGED_TEXTURE_PLACE` (ring 0, `0x242`) naming the
     texture, and keeps the answer for the texture's life. The host answers
     with a `COMPLETE`: `OK` for a texture over its CPU copy, and `NOT_FOUND`

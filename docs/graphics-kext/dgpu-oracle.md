@@ -202,19 +202,18 @@ the M3).
 | texture: the three above with only the rect (64,64)-(192,128) replaced (`mtexcap part`) | B in the rect, A elsewhere, while the wait holds the buffer; A where the replace came 29 ms after the GPU's start | B in the rect, A elsewhere, in all three |
 
 Our stack: on a discrete host Managed resources are two copies. `didModifyRange:` copies the
-named range to the GPU copy, ordered before the next commit, and the whole of a buffer of at most
-64 KiB while no command may have written its GPU copy; `synchronizeResource:` copies
-back inside the blit encoder; `replaceRegion:` uploads its region (decode/managed.rs). On a
-unified host they are one copy, as on Intel, a one-level 2D array by the linear SPI among them,
-but for a texture of a shape no texture over a buffer has (more than one level, a cube or 3D
-texture, multisampled, or of a block-compressed format): it keeps two copies there too, and the
-bundle's `getBytes:` of it reads its GPU copy, copied on the device, so the GPU's writes show
-with no synchronize, as on Intel. **Relaxation: none.** AMD is
-looser than Metal's contract in one way that an app relies on: it uploads more than the named
-range when the GPU copy is clean. The Memoji picker and editor write each mesh's 128-byte matrix
-into one Managed buffer and never name it, only bytes beside it: while ours uploaded the named
-range alone, the heads were missing on every discrete card (macOS 26.7.2, issue 300). So ours
-uploads the whole buffer there too, up to 64 KiB (metal2vulkan-runtime's
+named range to the GPU copy, ordered before the next commit, and the whole of a buffer of at
+most 64 KiB while no command may have written its GPU copy; `synchronizeResource:` copies back
+inside the blit encoder; `replaceRegion:` uploads its region (decode/managed.rs). On a unified
+host they are one copy, as on Intel, but for a texture of a shape no texture over a buffer has
+(more than one level, an array, a cube or 3D texture, multisampled, or of a block-compressed
+format): it keeps two copies there too, and the bundle's `getBytes:` of it reads its GPU copy,
+copied on the device, so the GPU's writes show with no synchronize, as on Intel. **Relaxation:
+none.** AMD is looser than Metal's contract in one way that an app relies on: it uploads more
+than the named range when the GPU copy is clean. The Memoji picker and editor write each mesh's
+128-byte matrix into one Managed buffer and never name it, only bytes beside it: while ours
+uploaded the named range alone, the heads were missing on every discrete card (macOS 26.7.2,
+issue 300). So ours uploads the whole buffer there too, up to 64 KiB (metal2vulkan-runtime's
 `Buffer::did_modify_range`). A longer buffer's unnamed bytes stay undefined, as Metal has them.
 The bundle's own upload chunks, which name every byte they wrote, are copied by their ranges
 (`Buffer::did_modify_range_only`).

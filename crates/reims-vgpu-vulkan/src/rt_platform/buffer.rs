@@ -243,11 +243,10 @@
 //! made only of rows Metal takes (`tiled::bad_layout`): any other is nil, counted as Metal's
 //! refusal.
 //!
-//! **Linear textures** (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`): the
-//! texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes, of a shape rt makes
-//! over a buffer (`over_buffer_shape`). Of any other, a 2D array among them, nil, without asking
-//! rt, which refuses each there as its gap, and counted nowhere: the answer is the one rt's refusal
-//! gave, so its callers answer as before.
+//! **Textures over a buffer** (`newTextureWithDescriptor:offset:bytesPerRow:`, which the guest's
+//! `newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:` asks for too): of a shape rt
+//! makes over a buffer (`over_buffer_shape`). Of any other, a 2D array among them, nil, without
+//! asking rt, which refuses each there as its gap, and counted nowhere.
 //!
 //! **Deferred memory** ([`deferred_of_length`],
 //! `GpuDevice::new_deferred_buffer_of_length`). A deferred buffer is a Private one of the host's
@@ -3453,31 +3452,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         self.deferred.is_none() || self.rt.get().is_some()
     }
 
-    /// As `newTextureWithDescriptor:offset:bytesPerRow:`, of a shape rt makes over a buffer
-    /// (`over_buffer_shape`: a 2D texture of one level, sample and slice, or a texture buffer),
-    /// whose `bytes_per_image` reads nothing. Nil for any other shape, a 2D array among them,
-    /// without asking rt, which refuses each there, and counted nowhere (the module's docs,
-    /// "Linear textures").
-    fn new_linear_texture(
-        &self,
-        descriptor: &RtObj<TextureFields>,
-        offset: u64,
-        bytes_per_row: u64,
-        bytes_per_image: u64,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:", self, descriptor, offset, bytes_per_row, bytes_per_image), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let _ = bytes_per_image;
-            if !over_buffer_shape(&descriptor.desc()) {
-                return Ok(None);
-            }
-            let sel = "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:";
-            Ok(self.texture(sel, descriptor, offset, bytes_per_row))
-        })
-    }
-
     /// rt's texture over the buffer's bytes (rt's `Buffer::new_texture`), at an index as
-    /// `newTextureWithDescriptor:`'s, of the buffer's storage mode. Nil where rt refuses it (a
-    /// texture other than 2D of one level, rows or an offset off the format's texels), counted.
+    /// `newTextureWithDescriptor:`'s, of the buffer's storage mode. Nil for a shape rt makes none
+    /// of over a buffer (`over_buffer_shape`), without asking it, and where rt refuses it (rows or
+    /// an offset off the format's texels), counted.
     fn new_texture(
         &self,
         on: OnFault,
@@ -3485,11 +3463,23 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         offset: u64,
         bytes_per_row: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureWithDescriptor:offset:bytesPerRow:", self, descriptor, offset, bytes_per_row), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let _ = on;
-            let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
-            Ok(self.texture(sel, descriptor, offset, bytes_per_row))
-        })
+        recorded!(
+            (
+                "newTextureWithDescriptor:offset:bytesPerRow:",
+                self,
+                descriptor,
+                offset,
+                bytes_per_row
+            ),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                let _ = on;
+                if !over_buffer_shape(&descriptor.desc()) {
+                    return Ok(None);
+                }
+                let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
+                Ok(self.texture(sel, descriptor, offset, bytes_per_row))
+            }
+        )
     }
 
     /// rt's tiled texture over the buffer's bytes from `offset`, rows `bytes_per_row` apart (rt's
@@ -4200,20 +4190,19 @@ mod tests {
         assert!(texture.is_some());
     }
 
-    /// Linear textures (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) over a
-    /// Shared buffer on the GPU the test holds: a 2D texture of one level made; a 2D array of 2
-    /// slices, the shape a one-level `Managed` 2D array on unified memory asks, and a 2D texture
-    /// of 2 levels, which rt makes no texture over a buffer of, nil without asking rt: no refusal
-    /// counted under any of rt's kinds, and no `TextureOverBuffer` gap in the boot diagnostics.
+    /// Textures over a Shared buffer on the GPU the test holds: a 2D texture of one level made; a
+    /// 2D array of 2 slices, which a guest's linear texture may ask, and a 2D texture of 2 levels,
+    /// which rt makes no texture over a buffer of, nil without asking rt: no refusal counted under
+    /// any of rt's kinds, and no `TextureOverBuffer` gap in the boot diagnostics.
     #[test]
-    fn a_linear_texture_is_a_2d_one_of_one_level_alone_on_vulkan() {
+    fn a_texture_over_a_buffer_is_a_2d_one_of_one_level_alone_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let buffer = device.new_buffer_of_length(OnFault::Return, 64 * 64 * 4, 0);
         let buffer = buffer.expect("never a raise").expect("a buffer");
-        let linear = |desc: &TextureDesc| {
+        let over = |desc: &TextureDesc| {
             let descriptor = platform.texture_descriptor(desc);
-            let made = buffer.new_linear_texture(&descriptor, 0, 256, 256 * desc.height);
+            let made = buffer.new_texture(OnFault::Return, &descriptor, 0, 256);
             made.expect("never a raise")
         };
         let refusals = || {
@@ -4228,7 +4217,7 @@ mod tests {
             height: 4,
             ..TextureDesc::default()
         };
-        assert!(linear(&plain).is_some(), "a 2D texture of one level");
+        assert!(over(&plain).is_some(), "a 2D texture of one level");
         let array = TextureDesc {
             texture_type: 3,
             array_length: 2,
@@ -4239,7 +4228,7 @@ mod tests {
             ..plain
         };
         for desc in [array, levels] {
-            assert!(linear(&desc).is_none(), "{desc:?}");
+            assert!(over(&desc).is_none(), "{desc:?}");
         }
         assert_eq!(refusals(), before, "nothing counted");
     }

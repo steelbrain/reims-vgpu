@@ -1267,9 +1267,6 @@ pub(crate) struct Shared<P: Platform> {
     /// CPU copy's address, which the platform keeps, or the buffer is kept where it made it
     /// ([`GraphicsDecoder::set_managed_at_copy`]).
     managed_at_copy: AtomicBool,
-    /// Whether the guest's driver took `MANAGED_PLACE`, where the host picks how each `Managed`
-    /// texture is kept ([`GraphicsDecoder::set_managed_place`]).
-    managed_place: AtomicBool,
     /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]),
     /// under their lock, whose long holds are logged ([`surface_pages::ViewsLock`]).
     surface_views: surface_pages::ViewsLock<P>,
@@ -2104,7 +2101,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             pins_in_blocks: AtomicBool::new(false),
             refuses_shared_heaps: AtomicBool::new(false),
             managed_at_copy: AtomicBool::new(false),
-            managed_place: AtomicBool::new(false),
             surface_views: surface_pages::ViewsLock::new(
                 surface_pages::SurfaceViews::new(
                     None,
@@ -2494,15 +2490,6 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// as without the bit, and counted (`managed::MANAGED_AT_COPY_UNKEPT`).
     pub(crate) fn set_managed_at_copy(&self, taken: bool) {
         (self.shared.managed_at_copy).store(taken, Ordering::Release);
-    }
-
-    /// Tells the decoder whether the guest's driver took `MANAGED_PLACE`
-    /// (`RGFX_FEATURE_EXT_MANAGED_PLACE`), as [`Self::set_managed_at_copy`]: where it did, a
-    /// `Managed` texture that could lie over its CPU copy does where the platform lays it in place
-    /// there, and is two copies elsewhere, and the guest asks which
-    /// ([`Self::managed_texture_place`]).
-    pub(crate) fn set_managed_place(&self, taken: bool) {
-        (self.shared.managed_place).store(taken, Ordering::Release);
     }
 
     /// Counts an object of `kind` the guest pinned at `pin`, made at `made` ([`unkept::made`]):
@@ -5804,12 +5791,33 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.store(m.obj_id, entry);
                 Ok(())
             }
-            RGFX_CMD_TEXTURE_FROM_BUFFER => {
-                let m = message_of::<RgfxTextureFromBuffer>(message)?;
-                // The form the platform makes it by, which the creator picks where the guest took
-                // `TEXTURE_CREATOR` (`creator`).
-                let levels = m.desc.mipmap_level_count;
-                let tiled = creator::tiled(&m.header, message, levels)?;
+            RGFX_CMD_TEXTURE_FROM_BUFFER | RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER => {
+                // The linear form gives the bytes between a 2D array's slices too, which nothing
+                // reads but the line of a refusal: the platform makes no array over a buffer, and
+                // is nil for one.
+                let (m, tiled, bytes_per_image) = match header.r#type {
+                    RGFX_CMD_TEXTURE_FROM_BUFFER => {
+                        let m = message_of::<RgfxTextureFromBuffer>(message)?;
+                        // The form the platform makes it by, which the creator picks where the
+                        // guest took `TEXTURE_CREATOR` (`creator`).
+                        let levels = m.desc.mipmap_level_count;
+                        let tiled = creator::tiled(&m.header, message, levels)?;
+                        (m, tiled, None)
+                    }
+                    _ => {
+                        let m = message_of::<RgfxLinearTextureFromBuffer>(message)?;
+                        let over = RgfxTextureFromBuffer {
+                            header: m.header,
+                            obj_id: m.obj_id,
+                            resource_id: m.resource_id,
+                            buffer_obj_id: m.buffer_obj_id,
+                            offset: m.offset,
+                            bytes_per_row: m.bytes_per_row,
+                            desc: m.desc,
+                        };
+                        (over, false, Some(m.bytes_per_image))
+                    }
+                };
                 let desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
                 let descriptor = self.platform.texture_descriptor(&desc);
                 self.texture_over_cache(device, m.buffer_obj_id)?;
@@ -5842,50 +5850,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                             desc: &m.desc,
                             offset: m.offset,
                             bytes_per_row: m.bytes_per_row,
-                            bytes_per_image: None,
+                            bytes_per_image,
                             surface: None,
                         });
                     }
                     made
                 };
-                let range = (m.offset, texture_bytes(&m.desc, m.bytes_per_row, None));
-                Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range)?)
-            }
-            RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER => {
-                let m = message_of::<RgfxLinearTextureFromBuffer>(message)?;
-                let desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
-                let descriptor = self.platform.texture_descriptor(&desc);
-                // As TEXTURE_FROM_BUFFER's, by the platform's linear form, which takes a 2D
-                // array and the bytes between its slices.
-                self.texture_over_cache(device, m.buffer_obj_id)?;
-                let made = {
-                    let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
-                        return Err(DecodeError::BadReference.into());
-                    };
-                    let made = buffer.new_linear_texture(
-                        &descriptor,
-                        m.offset,
-                        m.bytes_per_row,
-                        m.bytes_per_image,
-                    )?;
-                    if made.is_none() {
-                        log_refused_texture(&TextureOverBuffer {
-                            obj_id: m.obj_id,
-                            buffer_obj_id: m.buffer_obj_id,
-                            buffer_length: buffer.length(),
-                            desc: &m.desc,
-                            offset: m.offset,
-                            bytes_per_row: m.bytes_per_row,
-                            bytes_per_image: Some(m.bytes_per_image),
-                            surface: None,
-                        });
-                    }
-                    made
-                };
-                let range = (
-                    m.offset,
-                    texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image)),
-                );
+                let bytes = texture_bytes(&m.desc, m.bytes_per_row, bytes_per_image);
+                let range = (m.offset, bytes);
                 Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range)?)
             }
             RGFX_CMD_TEXTURE_FROM_IOSURFACE => {
@@ -11291,10 +11263,7 @@ mod tests {
         let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
         let script = p.script();
         script.push("newTextureWithDescriptor:offset:bytesPerRow:", Step::Nil);
-        script.push(
-            "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:",
-            Step::Nil,
-        );
+        script.push("newTextureWithDescriptor:offset:bytesPerRow:", Step::Nil);
         script.push("newTextureWithDescriptor:iosurface:plane:", Step::Nil);
         for message in [
             from_buffer.as_bytes(),

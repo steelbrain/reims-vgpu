@@ -371,29 +371,6 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         self.buffer(|m| m.deferred) != Some(false)
     }
 
-    fn new_linear_texture(
-        &self,
-        descriptor: &<FakePlatform as Platform>::TextureDescriptor,
-        offset: u64,
-        bytes_per_row: u64,
-        bytes_per_image: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
-        let desc = descriptor.desc();
-        let parent = self.erase();
-        let refused = self.over_refused(&desc, offset, bytes_per_row, false);
-        self.make(
-            Policy::Caught,
-            "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:",
-            vec![
-                Arg::obj(descriptor),
-                Arg::U64(offset),
-                Arg::U64(bytes_per_row),
-                Arg::U64(bytes_per_image),
-            ],
-            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
-        )
-    }
-
     fn new_texture(
         &self,
         on: OnFault,

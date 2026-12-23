@@ -120,7 +120,7 @@ into ordered slabs, or between two textures whose memory meets where one is plac
 sample and slice, or a texture buffer (`Gap::TextureOverBuffer`), so a linear texture
 (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D
 array among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`,
-"Linear textures"): a `Managed` 2D array on unified memory is two copies there, logged once
+"Textures over a buffer"), and a `Managed` 2D array on unified memory is two copies
 (`graphics/decode/managed.rs`). A tiled texture
 (`newTiledTextureWithDescriptor:offset:bytesPerRow:`, rt's `Buffer::new_tiled_texture`) of more than
 one level is rt's tiled form, its levels past the first made at each take: a filterable format's by

@@ -56,14 +56,6 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     fn gpu_address(&self) -> u64;
     /// sel: length
     fn length(&self) -> u64;
-    /// sel: newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage: SPI
-    fn new_linear_texture(
-        &self,
-        descriptor: &P::TextureDescriptor,
-        offset: u64,
-        bytes_per_row: u64,
-        bytes_per_image: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
     /// sel: newTextureWithDescriptor:offset:bytesPerRow:
     /// Reached both under a handler and with none: `on` says which this call is.
     fn new_texture(

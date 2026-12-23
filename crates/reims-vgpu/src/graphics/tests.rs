@@ -7641,12 +7641,11 @@ fn texture_from_buffer(obj_id: u64, resource_id: u64, buffer: u64) -> Vec<u8> {
     .to_vec()
 }
 
-/// A `LINEAR_TEXTURE_FROM_BUFFER` is made over its buffer by the platform's linear form, with the
-/// offset, the bytes per row and the bytes per image the guest asked, and lies in the buffer's
-/// block as a texture over a buffer does. It is 2D: the Vulkan platform makes no linear 2D array,
-/// and answers nil for one, as the fake does
+/// A `LINEAR_TEXTURE_FROM_BUFFER` is made over its buffer as a `TEXTURE_FROM_BUFFER` is, at the
+/// offset and with the bytes per row the guest asked, and lies in the buffer's block as any
+/// texture over a buffer does
 #[test]
-fn a_linear_texture_is_made_by_the_platform_s_linear_form() {
+fn a_linear_texture_is_made_as_any_over_a_buffer() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
@@ -7682,18 +7681,9 @@ fn a_linear_texture_is_made_by_the_platform_s_linear_form() {
     assert_eq!(device.decoder_object_count(), 2);
     let calls = platform
         .call_log()
-        .calls_to("newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:");
+        .calls_to("newTextureWithDescriptor:offset:bytesPerRow:");
     assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].args[1..],
-        [Arg::U64(0x1000), Arg::U64(256), Arg::U64(0x4000)]
-    );
-    assert!(
-        platform
-            .call_log()
-            .calls_to("newTextureWithDescriptor:offset:bytesPerRow:")
-            .is_empty()
-    );
+    assert_eq!(calls[0].args[1..], [Arg::U64(0x1000), Arg::U64(256)]);
 }
 
 /// A `PAGES_BUFFER_ADDRESS` of a buffer a `BUFFER_OVER_HOST_MEMORY` made, posted right after the

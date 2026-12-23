@@ -7044,7 +7044,6 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         let decoder = self.control.decoder();
         decoder.set_managed_at_copy(taken & RGFX_FEATURE_MANAGED_AT_COPY != 0);
         decoder.set_surface_hold(taken_ext & RGFX_FEATURE_EXT_SURFACE_HOLD != 0);
-        decoder.set_managed_place(taken_ext & RGFX_FEATURE_EXT_MANAGED_PLACE != 0);
     }
 
     fn pool_take(&self, take: &RgfxPoolTake, answer: PoolAnswer) {
