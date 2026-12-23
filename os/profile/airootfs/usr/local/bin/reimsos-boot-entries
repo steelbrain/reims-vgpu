@@ -53,7 +53,9 @@ conf=$root$esp/limine.conf
     echo "reimsos-boot-entries: no limine.conf at ESP_PATH \"$esp\"" >&2
     exit 1
 }
-sed -i 's|^/+CachyOS$|/+Reims OS|' "$conf"
+# The machine-id comment goes under the entry's name, where the entry tool's documentation has it:
+# above the name it belongs to no entry.
+sed -i -e '/^comment: machine-id=/{N;s|^\(.*\)\n\(/+\)CachyOS$|\2Reims OS\n\1|}' "$conf"
 
 # The top-level entries of the limine.conf in $1, each with its sub-entries; before them the
 # macros the file sets. A machine-id comment above the first entry, where CachyOS's installer
@@ -69,8 +71,9 @@ entries() {
         done
         if [[ -n $roots && -z $there ]]; then
             echo "reimsos-boot-entries: left out \"$title\": its root is gone ($roots)" >&2
-        elif [[ $title == 'Other systems and bootloaders' ]] && grep -qF "$title" "$conf"; then
-            echo "reimsos-boot-entries: left out \"$title\": the installer found them again" >&2
+        elif grep -qxF -e "/$title" -e "/+$title" "$conf"; then
+            # The other bootloaders the installer found again, and the fallback's entry.
+            echo "reimsos-boot-entries: left out \"$title\": it is in the menu already" >&2
         elif [[ $others != *"$block"* ]]; then
             blocks+=$block
         fi

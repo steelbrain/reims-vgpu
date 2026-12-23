@@ -313,6 +313,8 @@ comment: machine-id=22222222222222222222222222222222
 /+Other systems and bootloaders
 //Windows
 	protocol: efi_chainload
+/EFI fallback
+path: boot():/EFI/BOOT/BOOTX64.EFI
 EOF
 printf '%s\n' '/Arch Linux' '  protocol: linux' '  cmdline: root=/dev/mapper/root' > "$boot/EFI/limine/limine.conf"
 "$entries" keep "$root"
@@ -323,7 +325,9 @@ echo 'ESP_PATH="/boot"' > "$root/etc/default/limine"
 cp "$boot/limine.conf" "$out/limine.conf"
 check "Limine's menu has Reims OS first, then the other systems, less one whose disk is gone" test \
     "$(grep -E '^/[^/]' "$boot/limine.conf" | paste -sd ,)" == \
-    '/+Reims OS,/+Other systems and bootloaders,/+CachyOS,/+Reims OS (installed before),/Arch Linux'
+    '/+Reims OS,/+Other systems and bootloaders,/+CachyOS,/+Reims OS (installed before),/EFI fallback,/Arch Linux'
+check "Reims OS's machine-id is under its name" \
+    grep -qx 'comment: machine-id=33333333333333333333333333333333' <(grep -A 1 -x '/+Reims OS' "$boot/limine.conf")
 # shellcheck disable=SC2016 # a macro of limine.conf's
 check "each with its machine-id and what is under it" test \
     "$(grep -A 5 '^/+CachyOS$' "$boot/limine.conf" | tr -s ' \n' ' ')" == \
