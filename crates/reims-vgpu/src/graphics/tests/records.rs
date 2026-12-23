@@ -1100,7 +1100,8 @@ fn an_app_s_block_taken_as_a_suspend_is_asked_refuses_nothing() {
 
     let (stopped, reads) = asked(&mut machine(), true, false);
     let why = stopped.unwrap_err();
-    assert!(why.contains("1 Private heap"), "{why}");
+    let lost = "3 GPU object(s) (1 buffer, 1 heap, 1 texture)";
+    assert!(why.contains(lost), "{why}");
     assert_eq!(reads, 1);
 
     let mut vm = machine();
