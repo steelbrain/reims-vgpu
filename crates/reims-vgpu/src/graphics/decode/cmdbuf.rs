@@ -822,16 +822,6 @@ fn leaving(handler: CompletedHandler, in_flight: InFlight) -> CompletedHandler {
     })
 }
 
-/// Marks `part`, a command buffer's part before its last about to be committed, to join the next
-/// one's completion where its walk's `s` holds no event's wait or signal in it
-/// ([`Splitting::events`]): its completion is then observed by nothing but its handler from
-/// [`Parts::part_handler`], which notes its outcome for the last part's and lets its place among
-/// its queue's command buffers go (the module docs of [`super::split`], "Its parts'
-/// completions"). Whether it marked it: `false` where the platform took no mark.
-fn joins_next<P: Platform>(part: &P::CommandBuffer, s: &Splitting) -> bool {
-    !s.events && part.set_completion_joins_next(true)
-}
-
 /// A command buffer's walk where it may be committed in parts ([`super::split`]).
 struct Splitting {
     /// Its context.
@@ -848,10 +838,6 @@ struct Splitting {
     parts: Option<Arc<Parts>>,
     /// The platform keeps it whole from now on.
     whole: bool,
-    /// The part being walked into its current command buffer waits for or signals an event: at
-    /// its begin, for a cache's fill or another queue's buffer ([`Begun`]'s `waits_at_begin`),
-    /// or by an op, so its completion is observed: committed unmarked ([`joins_next`]).
-    events: bool,
     /// Its queue's rate of GPU time to walk time, which its parts' completions update.
     rate: Arc<QueueRate>,
     /// Its queue's marks: a wait for its parts ends as the queue ends.
@@ -1019,9 +1005,6 @@ pub(crate) struct Begun<P: Platform> {
     marks: Arc<Marks>,
     /// It waits on the GPU for a buffer of another queue that has not finished.
     waits_for_order: bool,
-    /// Its command buffer waits on the GPU for an event from its begin: a fill of a device cache
-    /// it uses, or a buffer of another queue ([`Self::waits_for_order`]).
-    waits_at_begin: bool,
     /// Its queue's records the host may post at their commit.
     line: Arc<Line>,
     /// Its queue's rate of GPU time to walk time ([`super::split`], "How far ahead of the
@@ -2474,11 +2457,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let answer = early.then_some(&mut answer as &mut dyn FnMut());
         let super::surface_cache::Begin {
-            waits: fill_waits,
             follows,
             failure,
             uses,
             counted,
+            ..
         } = (self.surface_caches).before_answering(device, &cb, &take.uses, &reach, answer)?;
         // The buffers of other queues it runs after, on the GPU, kept for the work the host starts
         // off it (`surface_order`): those its op names, and the decodes completed ahead of their
@@ -2526,7 +2509,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             order: take.order.is_some(),
             marks: Arc::clone(&counts.order),
             waits_for_order,
-            waits_at_begin: fill_waits || waits_for_order,
             line: Arc::clone(&counts.line),
             rate: Arc::clone(&counts.rate),
             submitted,
@@ -2584,7 +2566,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             order,
             marks,
             waits_for_order,
-            waits_at_begin,
             line,
             rate,
             submitted,
@@ -2651,7 +2632,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 hold: None,
                 parts: None,
                 whole: false,
-                events: waits_at_begin,
                 rate: Arc::clone(&rate),
                 marks: Arc::clone(&marks),
                 paced: true,
@@ -3512,18 +3492,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         let parts =
             Arc::clone((s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))));
         // The part's own place among its queue's command buffers, until its completion; the
-        // buffer's goes on to its last part. A part cut behind incomplete work is committed
-        // unmarked, so its completion is seen at its own end, which a paced walk waits for.
+        // buffer's goes on to its last part.
         let place = InFlight::new(&s.in_flight, &s.out).commits();
         let cut = (walked, clock.now_mono());
         cb.add_completion_seen_handler(ON, parts.part_handler(place, Some(cut)))?;
-        let joins = !behind && joins_next::<P>(cb, s);
         self.name_firsts();
         match cb.split(ON)? {
             Some(next) => {
                 *cb = next;
                 s.hold = Some(hold);
-                s.events = false;
                 self.note_part_cut();
                 if s.paced && self.paces_here() {
                     s.paced = self.pace(&parts, s.context, &s.marks);
@@ -3533,10 +3510,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             None => {
                 // Kept whole: the handler just added sees the buffer's own completion, which
                 // its outcome then is ([`Parts::merged`]); the gate stays held only where parts
-                // are out. Its last part, unmarked.
-                if joins {
-                    cb.set_completion_joins_next(false);
-                }
+                // are out.
                 s.whole = true;
                 if !first {
                     s.hold = Some(hold);
@@ -4136,21 +4110,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                     );
                     let committing = part.as_ref().unwrap_or(&*cb);
                     committing.add_completion_seen_handler(ON, parts.part_handler(place, None))?;
-                    let joins = joins_next::<P>(committing, s);
                     match committing.commit_part(ON)? {
                         PartCut::Cut => {
                             deal.parts_out = true;
-                            s.events = false;
                             self.note_part_cut();
                         }
                         PartCut::Fails => {
                             // Kept whole, as a cut the platform refuses keeps it
                             // ([`Self::split_here`]): the handler just added sees its completion,
-                            // and the gate stays held only where parts are out. Its commit is
-                            // the whole's, the last part's, unmarked.
-                            if joins {
-                                committing.set_completion_joins_next(false);
-                            }
+                            // and the gate stays held only where parts are out.
                             s.whole = true;
                             if !deal.parts_out {
                                 s.hold = None;
@@ -4409,9 +4377,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             match op_group(tag) {
                 RGFX_OP_GROUP_FRAMING => {
                     let event = matches!(tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT);
-                    // An event's wait or signal: the part it goes into is observed.
                     if event && let Some(s) = split.as_mut() {
-                        s.events = true;
                         s.paced = false;
                     }
                     // Counted as a stand-in reads the buffer's event ops ([`event_ops`]), for
@@ -15421,11 +15387,6 @@ mod tests {
         assert!(p.call_log().calls_to("split").is_empty());
         let committed = p.world().committed();
         assert_eq!(committed.len(), 1, "a platform that keeps it whole");
-        assert_eq!(
-            p.world().joins_next(committed[0]),
-            Some(false),
-            "its commit the whole's, unmarked"
-        );
 
         let Split { p, mut dec, .. } = splitting();
         let device = p.device();
@@ -15811,113 +15772,10 @@ mod tests {
         );
     }
 
-    /// Whether each of `parts` is marked to join the next one's completion
-    /// (`CommandBuffer::set_completion_joins_next`).
-    fn marks(p: &FakePlatform, parts: &[ObjId]) -> Vec<bool> {
-        (parts.iter())
-            .map(|part| p.world().joins_next(*part).expect("a live command buffer"))
-            .collect()
-    }
-
-    /// A command buffer's parts but its last are marked to join the next one's completion, each
-    /// where it waits for and signals no event ([`super::super::split`], "Its parts'
-    /// completions"): a part that signals an event, plain or shared, goes unmarked, and so does
-    /// the last, which carries the buffer's records. A marked part's completion posts nothing the
-    /// guest sees, however late it comes, and a fault in one fails the buffer as before.
+    /// A command buffer that waits on the GPU from its begin, for a buffer of another queue it
+    /// runs after (its `SURFACE_ORDER`), waits in the first of its parts.
     #[test]
-    fn a_buffer_s_parts_but_its_last_join_the_next_completion_unless_they_signal() {
-        use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
-        let Split {
-            p, mut dec, posted, ..
-        } = splitting();
-        let device = p.device();
-        create_events(&p, &mut dec, 0);
-        let signals = Arc::clone(&posted);
-        dec.set_signal_sink(Arc::new(move |m| {
-            let value = u32::try_from(m.value).unwrap();
-            signals.lock().push((m.header.r#type, m.obj_id, value));
-        }));
-        let ok = CommandBufferStatus::COMPLETED;
-
-        let message = command_buffer_message(390, 120, &passes(4));
-        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-        let parts = p.world().committed();
-        assert_eq!(marks(&p, &parts), [true, true, true, false]);
-        posted.lock().clear();
-        for part in &parts[..3] {
-            assert!(p.world().complete(*part, ok, None, CompleteOn::Caller));
-            assert!(
-                posted.lock().is_empty(),
-                "a marked part's completion posts nothing"
-            );
-        }
-        p.world().complete_all(CompleteOn::Caller);
-        assert_eq!(*posted.lock(), [(RGFX_EVT_CB_COMPLETE, 390, RGFX_CB_OK)]);
-
-        // A part that signals the plain event 6, and one that signals the shared event 7, which
-        // the guest has as the event reaches it: neither is marked.
-        let ops = [
-            blit_ops(),
-            event_op(RGFX_OP_SIGNAL_EVENT, 6, 1),
-            blit_ops(),
-            event_op(RGFX_OP_SIGNAL_EVENT, 7, 2),
-            blit_ops(),
-            blit_ops(),
-        ]
-        .concat();
-        let mark = p.call_log().mark();
-        let message = command_buffer_message(391, 121, &ops);
-        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-        let parts = p.world().committed();
-        let signalled: Vec<_> = (p.call_log().since(mark).into_iter())
-            .filter(|c| c.sel == "encodeSignalEvent:value:")
-            .map(|c| c.obj)
-            .collect();
-        assert_eq!(signalled, parts[1..3], "each signal in a part of its own");
-        assert_eq!(marks(&p, &parts), [true, false, false, false]);
-        posted.lock().clear();
-        assert!(p.world().complete(parts[0], ok, None, CompleteOn::Caller));
-        assert!(posted.lock().is_empty());
-        for part in &parts[1..3] {
-            assert!(p.world().complete(*part, ok, None, CompleteOn::Caller));
-        }
-        assert_eq!(*posted.lock(), [(RGFX_EVT_EVENT_SIGNALLED, 7, 2)]);
-        p.world().complete_all(CompleteOn::Caller);
-        posted.lock().clear();
-
-        // A marked part fails: the buffer's error, as before.
-        let message = command_buffer_message(392, 122, &passes(3));
-        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-        let parts = p.world().committed();
-        assert_eq!(marks(&p, &parts), [true, true, false]);
-        posted.lock().clear();
-        let error = NsErrorText {
-            domain: "MTLCommandBufferErrorDomain".to_owned(),
-            code: 3,
-            description: "Page Fault".to_owned(),
-        };
-        let failed = CommandBufferStatus::ERROR;
-        assert!(
-            p.world()
-                .complete(parts[1], failed, Some(error), CompleteOn::Caller)
-        );
-        assert!(posted.lock().is_empty());
-        p.world().complete_all(CompleteOn::Caller);
-        assert_eq!(
-            *posted.lock(),
-            [(
-                RGFX_EVT_CB_COMPLETE,
-                392,
-                reims_vgpu_graphics::wire::RGFX_CB_PAGE_FAULT
-            )]
-        );
-    }
-
-    /// The first part of a command buffer that waits on the GPU from its begin, for a buffer of
-    /// another queue it runs after (its `SURFACE_ORDER`), is not marked to join the next one's
-    /// completion; its later parts but the last are.
-    #[test]
-    fn a_first_part_that_waits_from_its_begin_is_not_marked() {
+    fn a_wait_from_a_buffer_s_begin_is_in_its_first_part() {
         use reims_vgpu_graphics::ops::{RGFX_OP_SURFACE_ORDER, RgfxSurfaceOrderWait};
         let Split { p, mut dec, .. } = splitting();
         let device = p.device();
@@ -15946,7 +15804,6 @@ mod tests {
             .map(|c| c.obj)
             .collect();
         assert_eq!(waited, parts[..1], "the wait in its first part");
-        assert_eq!(marks(&p, parts), [false, true, false]);
     }
 
     /// A walk behind a command buffer its queue committed and has not yet seen complete cuts its
@@ -15956,8 +15813,7 @@ mod tests {
     /// part seen complete as the walk goes, it cuts at each encoder's end as before; behind an
     /// earlier buffer of its queue whose walks measured a low rate of GPU time to walk time it
     /// cuts none, and behind one whose walks measured a high one it cuts at each encoder's end;
-    /// a part cut behind such work is committed unmarked, so its completion is seen at its own
-    /// end; dealt behind one, it is two parts, and dealt with nothing out, a part each chunk. The
+    /// dealt behind one, it is two parts, and dealt with nothing out, a part each chunk. The
     /// guest has each buffer's `CB_COMPLETE` once, after its last part, as before.
     #[test]
     fn a_walk_behind_incomplete_work_cuts_its_parts_by_their_estimated_gpu_time() {
@@ -15969,14 +15825,11 @@ mod tests {
         let ok = (RGFX_EVT_CB_COMPLETE, RGFX_CB_OK);
         let rate = Arc::clone(&dec.queue_counts(1).expect("queue 1").rate);
 
-        // Behind its own first part, nothing estimated: a part each encoder, its first marked and
-        // the others, cut behind it, not.
+        // Behind its own first part, nothing estimated: a part each encoder.
         let cut = dec.parts_cut();
         let message = command_buffer_message(400, 130, &passes(4));
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         assert_eq!(dec.parts_cut() - cut, 3, "a part each encoder but the last");
-        let parts = p.world().committed();
-        assert_eq!(marks(&p, &parts), [true, false, false, false]);
         p.world().complete_all(CompleteOn::Caller);
         assert_eq!(answered(&posted).last(), Some(&ok));
 
@@ -16018,7 +15871,7 @@ mod tests {
         assert_eq!(completes, [ok, ok]);
 
         // Where they measured a GPU time 100 times their walk's, a part reaches 16 ms at 160 µs of
-        // walk: a part each encoder, none marked.
+        // walk: a part each encoder.
         rate.set(100.0);
         let earlier = command_buffer_message(404, 134, &blit_ops());
         assert_eq!(dec.decode(&device, &earlier).unwrap(), Ok(()));
@@ -16026,8 +15879,6 @@ mod tests {
         let message = command_buffer_message(405, 135, &passes(4));
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         assert_eq!(dec.parts_cut() - cut, 3, "a part each encoder but the last");
-        let parts = p.world().committed();
-        assert_eq!(marks(&p, &parts[1..]), [false, false, false, false]);
         p.world().complete_all(CompleteOn::Caller);
         let completes: Vec<_> = (answered(&posted).into_iter())
             .filter(|(kind, _)| *kind == RGFX_EVT_CB_COMPLETE)
@@ -16395,14 +16246,13 @@ mod tests {
     /// call of the platform's but the command buffers' makes, commits, parts and handlers, which a
     /// dealt walk makes otherwise than a whole one.
     fn walk_calls(p: &FakePlatform, mark: u64) -> Vec<(bool, Shape, Option<ObjId>)> {
-        const NOT_THE_WALK: [&str; 7] = [
+        const NOT_THE_WALK: [&str; 6] = [
             "commandBuffer",
             "commit",
             "split",
             "part",
             "commitPart",
             "fold",
-            "setCompletionJoinsNext",
         ];
         (p.call_log().since(mark).into_iter())
             .filter(|c| !NOT_THE_WALK.contains(&c.sel) && !c.sel.contains("Handler"))
@@ -16956,11 +16806,6 @@ mod tests {
             let parts = p.world().committed();
             assert_eq!(parts, cbs_of(&dealt), "each chunk a part, in their order");
             assert_eq!(
-                marks(&p, &parts),
-                [true, true, true, true, true, true, true, false],
-                "every part but the last joins the next one's completion"
-            );
-            assert_eq!(
                 answered(&posted),
                 [(RGFX_EVT_CB_SCHEDULED, RGFX_CB_OK)],
                 "at its take"
@@ -17355,13 +17200,6 @@ mod tests {
                 parts,
                 cbs[..=failing as usize],
                 "{seqno}: the parts before it, then the whole"
-            );
-            let mut marked = vec![true; failing as usize];
-            marked.push(false);
-            assert_eq!(
-                marks(&p, &parts),
-                marked,
-                "{seqno}: the parts before it marked, the whole not"
             );
             records.lock().clear();
             let error = NsErrorText {

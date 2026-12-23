@@ -10689,7 +10689,8 @@ pub(crate) struct Reach {
 
 /// What a command buffer's begin readied of the caches ([`Caches::before_answering`]).
 pub(crate) struct Begin<P: Platform> {
-    /// It waits on the GPU for a copy of a cache.
+    /// It waits on the GPU for a copy of a cache, which the tests alone read.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) waits: bool,
     /// It follows a deferred copy of a cache ([`Uses`]'s `follows`).
     pub(crate) follows: bool,

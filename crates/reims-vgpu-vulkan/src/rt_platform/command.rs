@@ -135,7 +135,7 @@
 //! - **Parts.** A part is an ordinary rt command buffer of the same queue, committed on it: `split`
 //!   commits the work so far and answers the next part, `part` makes one uncommitted, and
 //!   `commit_part` commits the command buffer as a part. rt's submit thread groups the queue's
-//!   submissions itself, so `set_completion_joins_next` keeps the trait's default: never marked.
+//!   submissions itself.
 //!   A command buffer is kept whole ([`KeptWhole`], in its order) while an encoder is open, under
 //!   protection options or once an encoder was made under them, once it signals an event as it
 //!   is scheduled, and once committed. rt's indirect command buffers are read by the GPU as an
@@ -3254,7 +3254,6 @@ mod tests {
             encoder.encode(on, BlitCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
         );
-        assert!(!first.set_completion_joins_next(true));
         assert_eq!(first.commit_part(on), Ok(PartCut::Cut));
         assert_eq!(first.commit_part(on), whole(KeptWhole::Committed));
         let third = second

@@ -55,9 +55,9 @@
 //! a compute encoder's GPU time follows its grid and not its walk, so the parts before measure
 //! the next one poorly. On the UHD Graphics 630, consecutive parts of an ML burst's buffer took
 //! 0.4 to 102 times their walk, and the rate its first parts measured let a later one run for
-//! 16.6 ms of walk, which took 642 ms of GPU time (lane splitcut, m3-max-38430). Such a part is committed unmarked ("Its parts'
-//! completions", below), so its completion is seen at its own end. A buffer dealt to two threads
-//! behind such work is dealt in two chunks, one a thread ("Two threads at once", below).
+//! 16.6 ms of walk, which took 642 ms of GPU time (lane splitcut, m3-max-38430). A buffer
+//! dealt to two threads behind such work is dealt in two chunks, one a thread ("Two threads at
+//! once", below).
 //! Each part is a submission to the driver and a job of its scheduler, and a part committed
 //! behind work only adds one where the GPU keeps up with the walk: the GPU starts it no earlier
 //! than the work before it ends. On an
@@ -195,31 +195,6 @@
 //! HUD, RenderBox's frame statistics), none paces frames from them. The
 //! handler the merge runs reads the last part's own GPU end ([`last_part_end`]), for the presents'
 //! late-show lines (`graphics/present.rs`).
-//!
-//! **Its parts' completions.** Each part before the last is marked to join the next one's
-//! completion as it is committed (`CommandBuffer::set_completion_joins_next`), so the platform may
-//! send several of a queue's parts found ready together, and the part behind them, to its driver
-//! in one submission, rather than each in a submission of its own: each costs the driver's
-//! submission, which grows with the memory the part's work lists. A marked part's work, its order
-//! on the queue and its GPU times are unchanged, but it is seen complete, and its handlers run,
-//! only once the last of its submission completed, late by the GPU time of at most three
-//! batches of work after it (the runtime's bound of a submission). Nothing
-//! observes that but its own handler ([`Parts::part_handler`]), which notes its outcome for the
-//! last part's and lets its place among its queue's command buffers go, a hold the guest never
-//! sees. So a part is marked only where its completion carries nothing else: never the last part,
-//! which carries the buffer's handlers, records, tickets and its queue's surface signal; never a
-//! part that waits for or signals an event, at its begin (a device cache's fill, a buffer of
-//! another queue in the surface order) or by an op, whose value another queue's GPU, the guest
-//! or the device's listener waits for; never a part cut behind incomplete work its queue committed
-//! ("How many parts"), whose completion a paced walk waits for ("How far ahead of the GPU"); and
-//! a part the platform keeps whole is unmarked again, as its commit is then the whole's. A fence a marked part updates is reached as late as its
-//! completion: the GPU's order of its work is unchanged, and a wait of another queue's for it is
-//! met at the end of the part's submission, never early. A fault in a marked part fails the
-//! buffer as before: its error reaches the last part's record, whose handler runs after every
-//! earlier part's in the queue's commit order. The guest sees its command buffer complete at its
-//! last part's own end, as before: the platform sends the first unmarked command buffer behind
-//! marked ones last in their submission, seen complete at its own end, and never holds it for
-//! later work.
 //!
 //! **What another message sees** ([`SplitGate`]). While a buffer of a context has parts out, from
 //! its first part's commit to its last, no other command buffer of the context is committed, and
