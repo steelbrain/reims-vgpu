@@ -888,6 +888,7 @@ void ReimsWlanInterface::takeLink()
 // finds it, the link up, and the join's steps done. macOS then asks for the network joined.
 void ReimsWlanInterface::announce()
 {
+	// Ahead of the rest: macOS asks for the network joined (getWCL_BSS_INFO) as the link comes up.
 	hostLink.told = true;
 	taking = false;
 	counters.linkUps++;
@@ -963,8 +964,9 @@ void ReimsWlanInterface::onQuality(const RwlQuality &now)
 	if (!hostLink.told)
 		return;
 #if RWLN_MACOS >= 26
-	// macOS 15 takes the quality in another layout, which is not written here: it is told of the
-	// network stack's measure alone.
+	// These keep a link macOS 26 would end for the beacons it missed. macOS 15 counts none: it asks
+	// for the network joined every 5 s, and ends a link only once it had no answer for 60 s. It takes
+	// the quality in another layout too, which is not written here.
 	const uint64_t at = uptimeMs();
 	const uint32_t beacons = rwlnBeaconsIn(at - qualityAt, network.beacon_interval);
 	qualityAt = at;
