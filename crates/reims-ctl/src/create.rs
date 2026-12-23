@@ -2111,6 +2111,7 @@ fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::Instant;
 
     /// A sysfs topology for [`HybridCores::of_sysfs`]: each online CPU's package and core id,
