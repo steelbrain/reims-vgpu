@@ -339,10 +339,16 @@ fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind_on_nvde
 /// A session on `arm` whose first picture's work, at `point`, is answered done 6 s after it began,
 /// past the device's 5 s wait (`DEVICE_WAIT`), its decoder stopped: that picture and the inter
 /// frame after it fail, and from the stream's next key frame on each picture lands as `vpxdec`
-/// decodes it, on a decoder made again once the late work was done. Every rule is kept.
+/// decodes it, on a decoder made again once the late work was done. The first picture's answer,
+/// which nothing may hold past the 5 s, is put off by 2 s more, so that the key frame comes once
+/// the late work is done. Every rule is kept.
 fn a_session_whose_late_work_is_done_starts_again_at_a_key_frame(arm: Arm, point: Point) {
     let stream = Stream::vp9_profile_0().behind_its_first(2);
-    let schedule = Schedule::new().with(point, 0, Duration::from_secs(6));
+    let schedule = Schedule::new().with(point, 0, Duration::from_secs(6)).with(
+        Point::Answer,
+        0,
+        Duration::from_secs(2),
+    );
     let played = played_of(arm, &stream, 0, Some(6), schedule);
     played.assert_kept();
     assert_eq!(played.frames.len(), 6, "{}", played.report());
@@ -358,16 +364,14 @@ fn a_session_whose_late_work_is_done_starts_again_at_a_key_frame(arm: Arm, point
     }
 }
 
-/// [`a_session_whose_late_work_is_done_starts_again_at_a_key_frame`] on VA-API, its decode late,
-/// the runs behind it holding its answer until both are done.
+/// [`a_session_whose_late_work_is_done_starts_again_at_a_key_frame`] on VA-API, its decode late.
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_session_whose_late_work_is_done_starts_again_at_a_key_frame_on_va_api() {
     a_session_whose_late_work_is_done_starts_again_at_a_key_frame(Arm::VaApi, Point::DecodeWait);
 }
 
-/// [`a_session_whose_late_work_is_done_starts_again_at_a_key_frame`] on NVDEC, its copies late,
-/// which hold its answer until they are done.
+/// [`a_session_whose_late_work_is_done_starts_again_at_a_key_frame`] on NVDEC, its copies late.
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_session_whose_late_work_is_done_starts_again_at_a_key_frame_on_nvdec() {
