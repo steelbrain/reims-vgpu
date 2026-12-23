@@ -2884,9 +2884,10 @@ how loud it is, from the guest's `StartupMute` and `SystemAudioVolume`.
 `ahead-ms` is off by default, and reims-ctl alone sets it, on this codec. A
 guest that stops the stream early finds it where the codec had read to, one
 that resets the codec with the controller finds it at zero, and what the
-codec had taken plays to its end unless another sound starts. The held sound is not in a saved VM's state: a VM
-suspended during its chime comes back without the rest of it
-(`tests/qtest/intel-hda-test.c`, `/intel-hda/ahead`).
+codec had taken plays to its end unless another sound starts. The held
+sound is not in a saved VM's state: a VM suspended during its chime comes
+back without the rest of it (`tests/qtest/intel-hda-test.c`,
+`/intel-hda/ahead`).
 
 A VM that names no backend gets one chosen at each start, from what answers
 on the host then, among the backends its QEMU was built with
