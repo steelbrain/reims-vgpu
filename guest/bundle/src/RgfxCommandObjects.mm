@@ -139,7 +139,7 @@ RGFX_LOG_UNRECOGNIZED
 // the buffer's error names it by (MTLCommandBufferEncoderInfoErrorKey). The buffer and the encoder
 // both hold it: an encoder goes at its end, and is told its label and signposts till then.
 @interface RgfxEncoderInfo : NSObject <MTLCommandBufferEncoderInfo>
-@property(readwrite, copy, nonatomic) NSString *label;
+@property(readwrite, nonatomic) NSString *label;
 @property(readwrite, nonatomic) MTLCommandEncoderErrorState errorState;
 - (void)rgfxAddSignpost:(NSString *)string;
 @end
@@ -149,6 +149,11 @@ RGFX_LOG_UNRECOGNIZED
 }
 RGFX_LOG_UNRECOGNIZED
 
+// The protocol's property is not declared copy, so the setter copies.
+- (void)setLabel:(NSString *)label
+{
+	_label = [label copy];
+}
 - (void)rgfxAddSignpost:(NSString *)string
 {
 	if (string == nil)
