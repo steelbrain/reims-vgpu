@@ -639,7 +639,6 @@ use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
 use super::cmdbuf::OnQueue;
 use super::refusing;
-use super::surface_order::Marks;
 use super::surface_pages::{PagesOf, PagesRefusal, SurfaceView, Unmade, buffer_over};
 use super::worker::{Job, Worker};
 use crate::platform::InPlaceRefused;
