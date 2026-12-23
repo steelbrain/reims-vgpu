@@ -107,6 +107,22 @@ unsafe impl Send for Library {}
 // SAFETY: as above: nothing about the handle is mutated after load.
 unsafe impl Sync for Library {}
 
+impl Library {
+    /// The library `name` at the handle its load on this thread just gave, or, where that is
+    /// null, why there is none, read before anything else can fail on the thread.
+    fn opened(name: &'static str, handle: *mut c_void) -> Result<Self, LoadError> {
+        let opened = NonNull::new(handle).ok_or_else(|| LoadError {
+            library: name,
+            symbol: None,
+            reason: last_error(),
+        });
+        // The library may have registered exit-time destructors: the host's exit gate runs its
+        // handler before them (`Runtime::arm_exit`).
+        super::wait::arm_exit();
+        opened.map(|handle| Self { handle, name })
+    }
+}
+
 #[cfg(unix)]
 impl Library {
     /// Loads the library `name` from the loader's search path.
@@ -116,20 +132,7 @@ impl Library {
         // initialisers, which for the driver's libraries register nothing
         // in this process's globals.
         let handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-        // The library may have registered exit-time destructors: the host's exit gate runs its
-        // handler before them (`Runtime::arm_exit`).
-        super::wait::arm_exit();
-        match NonNull::new(handle) {
-            Some(handle) => Ok(Self {
-                handle,
-                name: library,
-            }),
-            None => Err(LoadError {
-                library,
-                symbol: None,
-                reason: last_error(),
-            }),
-        }
+        Self::opened(library, handle)
     }
 
     /// The address of the function `symbol`.
@@ -164,20 +167,7 @@ impl Library {
                 LOAD_LIBRARY_SEARCH_SYSTEM32,
             )
         };
-        // The library may have registered exit-time destructors: the host's exit gate runs its
-        // handler before them (`Runtime::arm_exit`).
-        super::wait::arm_exit();
-        match NonNull::new(handle) {
-            Some(handle) => Ok(Self {
-                handle,
-                name: library,
-            }),
-            None => Err(LoadError {
-                library,
-                symbol: None,
-                reason: last_error(),
-            }),
-        }
+        Self::opened(library, handle)
     }
 
     /// The address of the function `symbol`.
