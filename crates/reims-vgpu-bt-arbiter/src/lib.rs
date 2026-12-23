@@ -42,6 +42,11 @@
 //!   ([`classify`]): vendor commands (a patch download among them) and the writes of the
 //!   controller's stored link keys.
 //!
+//! A known limit: R's data for a link can come before the event that tells of the link, as a USB
+//! adapter sends the two over endpoints of their own. No stack owns the handle yet, so such a
+//! packet goes to the host's stack, which drops it, also where the link becomes the guest's.
+//! Linux drops it on an adapter of its own too.
+//!
 //! Every end is untrusted input: R's events and data as much as H's and G's commands. Nothing
 //! any end sends makes the arbiter panic, and every queue, table and map it keeps is bounded,
 //! each bound stated where it is kept with its source (a controller's answer or a size the
