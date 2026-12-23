@@ -182,8 +182,8 @@ pub enum Graphics {
     /// reims-vgpu's kexts, which reims-ctl puts in the VM's OpenCore image
     /// ([`crate::prebuilt`]), on the VM's displays ([`Display`]), each in a window of the
     /// library's. The default. Settings an older reims-ctl saved for apple-gfx, Apple's
-    /// paravirtualized GPU, which reims-vgpu no longer has, read as it ([`crate::migrate`] makes
-    /// their OpenCore image again for it).
+    /// paravirtualized GPU, which reims-vgpu no longer has, read as it (a start makes their
+    /// OpenCore image again for it, [`crate::runtime::prepare`]).
     #[default]
     #[serde(alias = "apple-gfx")]
     ReimsVgpu,

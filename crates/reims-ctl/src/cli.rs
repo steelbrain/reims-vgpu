@@ -478,16 +478,12 @@ restart it for you.";
 
 const UPDATE_MIGRATIONS: &str = "\
 After an update, the new reims-ctl's first run (its restart from the interface, or the next \
-command) updates the VMs an older reims-ctl made, once, with a line for each VM. A VM whose \
-settings name no graphics, as those a reims-ctl from before reims-vgpu's own GPU device made, \
-runs that device, and one whose settings name apple-gfx, Apple's paravirtualized GPU, which \
-reims-vgpu no longer has, moves to it. Either's OpenCore image is made again for the device, \
-presenting the same Mac, with its macOS drivers and without the ported drivers older images \
-held, and the old image is kept beside it as <image>.pre-migration-1, or -3 for one that was on \
-apple-gfx. A VM that is running then is updated at its next start. One that can't be updated \
-stays as it was, and its line says why. A VM on VMware SVGA keeps it; where its OpenCore image \
-still loads the ported drivers, the image is made again without them, and the old one is kept \
-as <image>.pre-migration-2.";
+command) updates the settings of the VMs an older reims-ctl made, once, with a line for each VM \
+it changes. One that another reims-ctl is using then is updated at its next start. One that can't \
+be updated stays as it was, and its line says why. A VM's OpenCore image gets the new macOS \
+drivers at the VM's next start, presenting the same Mac, and the old image is kept (reims-ctl \
+update-opencore --help). A VM whose settings name no graphics, or apple-gfx, Apple's \
+paravirtualized GPU, which reims-vgpu no longer has, runs reims-vgpu's own GPU device.";
 
 const UPDATE_OPENCORE_HELP: &str = "\
 The new image is made for the VM's graphics. On reims-vgpu it holds the macOS drivers of \

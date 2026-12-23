@@ -1930,7 +1930,7 @@ fn private_dir(d: &Path) -> Result<()> {
 }
 
 /// What a start of a stopped VM does to its settings and OpenCore image first, before [`start`]:
-/// an update's change that waited while it ran ([`crate::migrate::at_start`]); the move of its
+/// an update's change that waited for it ([`crate::migrate::at_start`]); the move of its
 /// disk from SATA to NVMe, for a VM whose settings name no controller ([`move_to_nvme`]); then a
 /// renewal of its image ([`crate::opencore::renew_keeping`]): for one on another device whose
 /// image loads reims-vgpu's guest kexts, as an image made for reims-vgpu does after a change of
@@ -1966,7 +1966,7 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     {
         return w;
     }
-    // An update's change that waited while the VM ran (crate::migrate).
+    // An update's change that waited for this start (crate::migrate).
     crate::migrate::at_start(vm, progress);
     w.extend(move_to_nvme(vm, progress));
     let name = vm.name().to_string();
