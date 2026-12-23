@@ -1907,6 +1907,22 @@ fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Result<Option<(String,
     Ok(None)
 }
 
+/// What deleting the VM in `dir` with its files loses that its disks alone don't tell, in sentences
+/// for the question before it: the way back of a restore cut off part way, and the apps of a
+/// suspended VM.
+pub fn also_lost(dir: &Path) -> String {
+    let mut lost = (Vm::load(dir).ok())
+        .and_then(|vm| crate::snapshot::cut_off(&vm))
+        .map(|m| format!("{m}. Deleting its files loses the VM as it was before it. "))
+        .unwrap_or_default();
+    if crate::suspend::saved_in(dir) {
+        lost.push_str(
+            "It is suspended: deleting its files also loses what was unsaved in its open apps. ",
+        );
+    }
+    lost
+}
+
 fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
     let reg = Registry::load()?;
     let entry = reg
@@ -1919,14 +1935,12 @@ fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
         } else {
             format!("and {} with its disks", paths::tilde(&entry.dir))
         };
-        // Deleting its files throws away the way back of a restore cut off part way.
-        let cut = (!keep_files)
-            .then(|| Vm::load(&entry.dir).ok())
-            .flatten()
-            .and_then(|vm| crate::snapshot::cut_off(&vm))
-            .map(|m| format!("{m}. Deleting {name}'s files loses the VM as it was before it. "))
-            .unwrap_or_default();
-        if !confirm(&format!("{cut}Delete {name}, {what}?")) {
+        let lost = if keep_files {
+            String::new()
+        } else {
+            also_lost(&entry.dir)
+        };
+        if !confirm(&format!("{lost}Delete {name}, {what}?")) {
             println!("nothing deleted");
             return Ok(());
         }

@@ -1714,15 +1714,11 @@ impl App {
             return self.say_state(&s, Level::Warn, &name, Some(p));
         }
         let dir = paths::tilde(&row.dir);
-        // Deleting its files throws away the way back of a restore cut off part way.
-        let cut = (crate::vm::Vm::load(&row.dir).ok())
-            .and_then(|v| crate::snapshot::cut_off(&v))
-            .map(|m| format!("{m}. Deleting its files loses the VM as it was before it. "))
-            .unwrap_or_default();
+        let lost = crate::cli::also_lost(&row.dir);
         self.overlay = Some(Overlay::Confirm {
             title: format!("Delete {name}?"),
             body: format!(
-                "{cut}Deleting the VM and its files removes {dir}, with its disks, for good. Keeping its \
+                "{lost}Deleting the VM and its files removes {dir}, with its disks, for good. Keeping its \
                  files only takes it off this list. A disk used in place, outside that directory, stays either way."
             ),
             options: vec![
@@ -4545,6 +4541,20 @@ mod tests {
                     "{body}"
                 );
             }
+            _ => panic!("no question before the delete"),
+        }
+        // Suspended, what it was doing goes too.
+        std::fs::remove_file(env.root.join("vms/t/snapshots/.restoring")).unwrap();
+        crate::suspend::suspended_on(&env.root.join("vms/t"), &[]);
+        press(&mut app, [KeyCode::Esc, KeyCode::Char('d')]);
+        match &app.overlay {
+            Some(Overlay::Confirm { body, .. }) => assert!(
+                body.starts_with(
+                    "It is suspended: deleting its files also loses what was unsaved in its open \
+                     apps. Deleting the VM and its files removes "
+                ),
+                "{body}"
+            ),
             _ => panic!("no question before the delete"),
         }
     }
