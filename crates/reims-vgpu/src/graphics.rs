@@ -990,80 +990,25 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 // cache", Age).
                 decoder.start_views_age();
             }
-            // Every host keeps IOSurfaces' device caches where the kext asks (`SURFACE_CACHE`), as
-            // a Mac's GPU keeps its own copy of each surface it uses, synced with the pages at the
-            // CPU's locks, within a budget of the GPU's memory (`decode::surface_cache`, "Within a
-            // budget"). A GPU of its own memory places its `Managed` buffers' CPU copies in the
-            // guest's heaps. Every host answers a
-            // command buffer's ask for its submission, and a waiting thread's for its scheduling
-            // (`SCHEDULED_ASK`), orders command buffers of different queues
-            // over the IOSurfaces they share where the guest names the order, commits a process's
-            // command buffers across its queues in the order it names, makes a queue the
-            // kext asks unshared (WindowServer's) as any other, and tells a
-            // guest producer waiting for room on a submission ring that the device took from it
-            // (the device carries SUBMIT_ROOM out). The platform makes indirect command buffers on
-            // every host, so every host decodes their messages, slots included. Every host reads a
-            // `Managed` texture's or buffer's CPU copy where its Shared buffer's contents lie, so
-            // the guest may lay the copies in its slabs. Every host takes the texture resource ids'
-            // grants in small chunks (`RESOURCE_ID_SMALL_CHUNK`). Every host lets the guest read
-            // the clock its VBLANKs are stamped on (the device answers HOST_TIME). A host that maps
-            // the guest's pages maps a process's own pages too, for its no-copy buffers
-            // (`BUFFER_OVER_PAGES`) and its
-            // indirect command buffers' slots (`ICB_SLOTS_IN_PAGES`), and the pages it maps
-            // read-only, which it keeps every object over from writing (`READ_ONLY_PAGES`), those
-            // of them no one writes read once (`UNCHANGING_PAGES`). Every
-            // host carries the display pipe's colour out (`DISPLAY_COLOR`), its window drawing
-            // through it, names the shared events one process hands another
-            // (`SHARED_EVENT_NAMES`), and tells the guest its window's screen's scale
-            // (`DISPLAY_SCALE`). Every host carries out `barrierAfterQueueStages:beforeStages:`
-            // where the guest writes it, on the encoder it stands in (`QUEUE_BARRIER`), so a
-            // queue need not order its encoders with fences of its own. A host whose GPU has mesh
-            // shaders makes mesh render pipelines
-            // and draws them (`MESH_PIPELINES`). A host whose device makes compute pipelines of
-            // OpenCL mode links an OpenCL kernel's function the bundle names so (`OPENCL_MODE`). A
-            // host whose device takes the private render state Apple's OpenGL renderer sets makes
-            // the guest's render pipelines with it (`PRIVATE_RENDER_STATE`). Every host carries a
-            // texture's `didModifyData` to its platform (`TEXTURE_DID_MODIFY_DATA`), shows black
-            // while the guest's display sleeps (`DISPLAY_POWER`), and makes its compute pipeline
-            // states' function handles and visible function tables (`FUNCTION_POINTERS`). A host
-            // whose platform makes rasterization rate maps makes the guest's on it (`RATE_MAPS`),
-            // of the layer counts the device info answers ([`device_info::makes_rate_maps`]): rt
-            // makes none. A host that routes queues' doorbells takes the doorbell
-            // of a buffer that asks for its `CB_SUBMITTED` apart from the rest (`DOORBELL_ASKS`;
-            // [`offers_doorbell_asks`]), so it may take the rest where it runs nothing of the
-            // device's. Every host takes the guest's stamps of its command buffers
-            // (`GUEST_TIMES`), a diagnostic of the time before it takes each. A host that maps
-            // BAR 4 has each process ring its queues on a doorbell page of its own
-            // (`DOORBELL_PAGES`). Every host takes the
-            // bytes a command buffer wrote in its `Managed` chunks of `set*Bytes:` data from the
-            // buffer's own stream (`UPLOADS_WRITTEN`, `decode::managed`). Every host shows the
-            // guest's cursor converted through the colour chain the guest gives it
-            // (`CURSOR_COLOR`), which the device applies before the screen is handed the image.
-            // Every host takes the guest's note that a no-copy buffer's identity left its Metal
-            // with no message naming the buffer (`BUFFER_ESCAPED`, `decode::escape`), which it
-            // marks and counts. A host with the guest's Shared pool lets its processes take
-            // blocks of it for their buffers' slabs (`POOL`), where the pool is offered (below).
-            // Every host fills a surface's device cache again at the generation it holds where a
-            // use asks it, the CPU having written the pages after the lock that moved it
-            // (`SURFACE_REFILL`, `decode::surface_cache`, "Refill"). On a platform that imports a
-            // pages block's view as a block it knows, a host answers the block's `SURFACE_PAGES`
-            // before it makes the view and its import, which it does after the answer, so the
-            // guest's call waits for neither (`IMPORT_ADDRESSES_LATER`, `start_surface_pages`).
-            // No other platform offers it: its guests' answers carry the view's address as before.
-            // Nor is it offered where an import may write bytes of its pages back as it found them
-            // (`ApiPlatform::imports_write_pages`): the process may write the memory it gave
-            // `newBufferWithBytesNoCopy:` once the call returns, so the call waits for the import.
+            // What each feature lets the guest ask is its constant's doc; the reasons here are of
+            // those a host does not always offer.
+            let when = |offered: bool, bits: u64| if offered { bits } else { 0 };
             let view_imports = platform.view_imports();
             let in_place = u64::from(RGFX_FEATURE_SURFACE_PAGES)
                 | u64::from(RGFX_FEATURE_PAGES_BUFFERS)
                 | RGFX_FEATURE_ICB_SLOTS_IN_PAGES
                 | RGFX_FEATURE_READ_ONLY_PAGES
                 | RGFX_FEATURE_UNCHANGING_PAGES
-                | if view_imports.is_some() && !platform.imports_write_pages() {
-                    u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER)
-                } else {
-                    0
-                };
+                // On a platform that imports a pages block's view as a block it knows, a block's
+                // `SURFACE_PAGES` is answered before the view and its import are made, so the
+                // guest's call waits for neither (`start_surface_pages`). Not where an import may
+                // write bytes of its pages back as it found them
+                // (`ApiPlatform::imports_write_pages`): the process may write the memory it gave
+                // `newBufferWithBytesNoCopy:` once the call returns, so the call waits.
+                | when(
+                    view_imports.is_some() && !platform.imports_write_pages(),
+                    u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER),
+                );
             let features = u64::from(RGFX_FEATURE_CB_SUBMITTED)
                 | u64::from(RGFX_FEATURE_QUIET_SCHEDULED)
                 | u64::from(RGFX_FEATURE_SURFACE_ORDER)
@@ -1083,11 +1028,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_DISPLAY_SCALE
                 | RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA
                 | RGFX_FEATURE_DISPLAY_POWER
-                | if makes_rate_maps {
-                    RGFX_FEATURE_RATE_MAPS
-                } else {
-                    0
-                }
+                // Of the layer counts the device info answers: rt makes none.
+                | when(makes_rate_maps, RGFX_FEATURE_RATE_MAPS)
                 | RGFX_FEATURE_FUNCTION_POINTERS
                 | RGFX_FEATURE_DYNAMIC_LIBRARIES
                 | RGFX_FEATURE_PIPELINE_KEYS
@@ -1096,38 +1038,28 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_CURSOR_COLOR
                 | RGFX_FEATURE_BUFFER_ESCAPED
                 | RGFX_FEATURE_SURFACE_REFILL
-                | if offers_doorbell_asks(&config.callbacks) {
-                    RGFX_FEATURE_DOORBELL_ASKS
-                } else {
-                    0
-                }
-                | if config.doorbell_pages {
-                    RGFX_FEATURE_DOORBELL_PAGES
-                } else {
-                    0
-                }
-                | if gpu_device.makes_opencl_mode_pipelines() {
-                    u64::from(RGFX_FEATURE_OPENCL_MODE)
-                } else {
-                    0
-                }
-                | if gpu_device.takes_private_render_state() {
-                    u64::from(RGFX_FEATURE_PRIVATE_RENDER_STATE)
-                } else {
-                    0
-                }
-                | if meshes {
-                    u64::from(RGFX_FEATURE_MESH_PIPELINES)
-                } else {
-                    0
-                }
+                // A host that routes queues' doorbells takes the doorbell of a buffer that asks
+                // for its `CB_SUBMITTED` apart from the rest, so it may take the rest where it
+                // runs nothing of the device's.
+                | when(offers_doorbell_asks(&config.callbacks), RGFX_FEATURE_DOORBELL_ASKS)
+                // One that maps BAR 4 has each process ring its queues on a page of its own.
+                | when(config.doorbell_pages, RGFX_FEATURE_DOORBELL_PAGES)
+                | when(
+                    gpu_device.makes_opencl_mode_pipelines(),
+                    u64::from(RGFX_FEATURE_OPENCL_MODE),
+                )
+                // The private render state is what Apple's OpenGL renderer sets.
+                | when(
+                    gpu_device.takes_private_render_state(),
+                    u64::from(RGFX_FEATURE_PRIVATE_RENDER_STATE),
+                )
+                | when(meshes, u64::from(RGFX_FEATURE_MESH_PIPELINES))
                 // A `Managed` buffer at its CPU copy's address ([`managed_at_copy`]).
                 | managed_at_copy(unified_memory, P::PINS_IN_BLOCKS, pool_ledger.is_some())
-                | if pool_ledger.is_some() {
-                    RGFX_FEATURE_POOL | RGFX_FEATURE_POOL_ADDRESSES
-                } else {
-                    0
-                }
+                | when(
+                    pool_ledger.is_some(),
+                    RGFX_FEATURE_POOL | RGFX_FEATURE_POOL_ADDRESSES,
+                )
                 // The contexts' Private blocks, ranges of addresses the host picks, which need
                 // no memory: on every host and for every guest.
                 | RGFX_FEATURE_PRIVATE_BLOCKS
@@ -1136,11 +1068,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_IMPORT_ADDRESSES
                 // A window's pointer drives the guest's own mouse while a game hides
                 // the cursor ([`crate::window`]); a device with no window has no pointer to.
-                | if config.window.is_some() {
-                    RGFX_FEATURE_POINTER_MOTION
-                } else {
-                    0
-                };
+                | when(config.window.is_some(), RGFX_FEATURE_POINTER_MOTION);
             // Every host that maps the surfaces' pages keeps a device cache of each surface the
             // kext caches, and keeps fresh surfaces in them alone where the kext defers their
             // pages, the few a process wrote without a lock carried in. A GPU that shares the
@@ -1405,20 +1333,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let cursors: Vec<Arc<HostCursor>> = (0..count)
                 .map(|display| Arc::new(HostCursor::new(&platform, &config.callbacks, display)))
                 .collect();
-            // A host whose GPU's memory is its own may make an image in place over guest pages it
-            // imports by their pointer by copying the bytes out and back, so it offers the hold
-            // that orders a guest's CPU writes around such a make (`SURFACE_HOLD`,
-            // `decode::surface_cache`'s `shapes`, "The hold"), where it maps the pages at all. Every
-            // host offers a display's other rates and paces it at the one the guest sets
-            // (`DISPLAY_RATE`), asks the guest to shut down where its user stops the VM
-            // (`STOP_REQUEST`), makes each guest queue with the count of command buffers the
-            // guest's queue holds (`QUEUE_COUNT`), counts textures over buffers by the creator
-            // the guest names (`TEXTURE_CREATOR`, `decode::creator`), tells the guest that its
-            // VM came back from a suspend (`RESUMED`), and tells it when a pipeline it
-            // asks after has ended its compile (`PIPELINE_AWAIT`, `compile`, "An await"). One whose
-            // GPU shares the CPU's memory lays a `Managed` texture over its CPU copy where it can,
-            // and makes it two copies where its GPU could not use the copy's bytes in place, and
-            // answers the guest which it is (`MANAGED_PLACE`, `decode::managed`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
@@ -1427,6 +1341,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_EXT_RESUMED
                 | RGFX_FEATURE_EXT_PIPELINE_AWAIT
                 | managed_features(unified_memory)
+                // A device of one memory may make an image in place over the guest's
+                // pages it imports by copying the bytes out and back, so it offers the hold that
+                // orders a guest's CPU writes around such a make (`decode::surface_cache`'s
+                // `shapes`, "The hold").
                 | if unified_memory && decoder.surface_pages_available() {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {
