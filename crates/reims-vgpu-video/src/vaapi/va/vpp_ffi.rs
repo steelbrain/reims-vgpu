@@ -121,9 +121,8 @@ impl VAProcPipelineParameterBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vaapi::va::ffi::layout_check::check_layout;
     use core::mem::{offset_of, size_of};
-    use std::io::Write;
-    use std::process::{Command, Stdio};
 
     /// What the C side prints, line for line.
     const LAYOUT_C: &str = include_str!("vpp_ffi_layout.c");
@@ -186,30 +185,6 @@ mod tests {
     #[test]
     #[ignore = "needs libva's headers and a C compiler: run on the test host"]
     fn vpp_layouts_match_libva_headers() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("rvgv-vpp-layout-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let binary = dir.join("layout");
-        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-        let mut compile = Command::new(cc)
-            .args(["-x", "c", "-", "-o"])
-            .arg(&binary)
-            .stdin(Stdio::piped())
-            .spawn()?;
-        compile
-            .stdin
-            .take()
-            .ok_or("no stdin")?
-            .write_all(LAYOUT_C.as_bytes())?;
-        if !compile.wait()?.success() {
-            return Err("the C compiler failed".into());
-        }
-        let output = Command::new(&binary).output()?;
-        std::fs::remove_dir_all(&dir)?;
-        let c_lines: Vec<String> = String::from_utf8(output.stdout)?
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(rust_layout(), c_lines);
-        Ok(())
+        check_layout("vpp-layout", LAYOUT_C, &rust_layout())
     }
 }
