@@ -138,6 +138,7 @@ use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
+use reims_vgpu_vulkan::core::present_call;
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
 use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -6961,6 +6962,8 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     }
 
     fn refreshed(&self, display: u32, period_ns: u64) {
+        // First, as it takes no lock.
+        present_call::say_standing();
         if let Some(presented) = self.control.presented.get(display as usize) {
             stepped(|| presented.refreshed(std::time::Duration::from_nanos(period_ns)));
         }

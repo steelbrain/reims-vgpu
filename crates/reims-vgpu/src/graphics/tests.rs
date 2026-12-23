@@ -10527,6 +10527,57 @@ fn a_pause_for_the_host_s_full_disk_is_said_in_the_log() {
     );
 }
 
+/// A window system that holds the call that takes a window's frame is said in the log while it
+/// does, by the display's own refreshes, which go on as a present of the guest waits for the GPU
+/// work held with it: once, with the present mode, and again as the call returns. A call that
+/// returns at once writes nothing, nor does the next one held within the minute
+#[test]
+fn a_present_the_window_system_holds_is_said_in_the_log() {
+    use reims_vgpu_vulkan::core::{logging, present_call, trace};
+    let lines = Arc::new(super::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Info,
+        Box::new(move |level, _, message| {
+            if message.contains("the window system") {
+                seen.lock().push((level, message.to_owned()));
+            }
+        }),
+    ));
+    // A copy: an assertion that fails with the lines locked would lock them again to print them.
+    let said = || lines.lock().clone();
+    trace::set_clock(reims_vgpu_vulkan::gpu::timing::trace_clock);
+    let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    let (mut guest, _ring) = surface_and_queue(&device);
+    // The guest's frame, whose buffer does not run while the call is held.
+    write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
+    guest.send(&device, present_surface(0x77));
+    presents_waiting(&device, 1);
+    present_call::say_returned(present_call::begin(false).end());
+    let call = present_call::begin(false);
+    std::thread::sleep(Duration::from_millis(1000));
+    let early = said();
+    assert!(early.is_empty(), "{early:?}");
+    std::thread::sleep(Duration::from_millis(1500));
+    present_call::say_returned(call.end());
+    let call = present_call::begin(true);
+    std::thread::sleep(Duration::from_millis(2500));
+    present_call::say_returned(call.end());
+    logging::clear_hook();
+    let lines = said();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!((lines.iter()).all(|(level, _)| *level == log::Level::Info));
+    assert!(
+        lines[0].1.starts_with("the window system holds a window's frame for 2.")
+            && lines[0].1.contains("vkQueuePresentKHR with FIFO: "),
+        "{lines:?}"
+    );
+    assert!(
+        (lines[1].1).starts_with("the window system took the window's frame after 2."),
+        "{lines:?}"
+    );
+}
+
 /// The host's summary counts a present at the end of the window's first draw of its surface: the
 /// time from its take to that end, and from its show to it, on the platform's clock. A second
 /// draw of the surface counts nothing more

@@ -131,6 +131,7 @@ use ash::{khr, vk};
 use metal2vulkan_runtime as rt;
 
 use crate::core::long_waits;
+use crate::core::present_call;
 use crate::core::platform::Handle as _;
 use crate::core::platform::os::Clock as _;
 use crate::core::sync::MutexGuard;
@@ -974,16 +975,20 @@ impl RtSwapchain {
         }
         let api = &self.swapchain_api;
         let counted = window_times::on();
+        let mailbox = self.is_mailbox();
         let mut called = 0;
         let mut call_returned = 0;
+        let mut held = None;
         let present = |queue: vk::Queue| {
             called = trace::now();
+            let call = present_call::begin(mailbox);
             // SAFETY: the present is the only call on rt's presenting queue, inside its lock; the
             // image was taken from this swapchain and its semaphore's signal is submitted, as its
             // command buffer is scheduled. A fence is chained only where the device enabled
             // `swapchainMaintenance1`, and is unsignalled with nothing pending on it.
             let presented = unsafe { api.queue_present(queue, &info) };
             call_returned = trace::now();
+            held = call.end();
             presented
         };
         let asked = scheduling.map(|_| trace::now());
@@ -993,6 +998,7 @@ impl RtSwapchain {
         let presented = self.device.rt().with_present_queue(present);
         let returned = scheduling.map(|_| trace::now());
         drop(wsi);
+        present_call::say_returned(held);
         began.end("window-present");
         self.blocked = call_returned.saturating_sub(called);
         if let Some(locking) = locking {
@@ -1642,7 +1648,8 @@ mod tests {
     /// clear; the swapchain is made again at a new size; an image taken for a frame that encodes
     /// nothing is the next draw's, and the swapchain ends with it taken, its move home settled.
     /// rt refuses nothing on the way. The present mode is logged once, at the first make: the
-    /// remake at the new size makes as many images.
+    /// remake at the new size makes as many images. The call of each present is marked while it
+    /// runs, for the line of one the window system holds ([`present_call`]).
     #[test]
     fn a_window_presents_rt_drawables_on_vulkan() {
         let platform = RtPlatform::new();
@@ -1698,7 +1705,9 @@ mod tests {
             blit.end_encoding();
             assert!(swapchain.encode_ready(frame, &made), "frame {n}");
             assert_eq!(made.commit(on), Ok(()));
+            assert_eq!(present_call::made_and_returned(), n > 0, "frame {n}");
             assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
+            assert!(present_call::made_and_returned(), "frame {n}");
             assert_eq!(made.wait_until_completed(on), Ok(()));
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
             let at: HostPtr = buffer.contents();
