@@ -450,7 +450,11 @@ struct LibraryToolState {
 	std::once_flag _linkageRead;
 	RgfxMetallibLinkage _linkage;
 	BOOL _dynamic;       // a dynamic library's bytes (rgfxMetallibIsDynamic)
-	std::mutex _airLock; // guards the five below
+	std::mutex _airLock; // guards the six below
+	// The .metallib of `_source`'s functions, where that is a container of Metal's compiler
+	// (RgfxMetallibOfClLibrary), made at the first read of one: every function of the library is
+	// read from it, and making it copies and hashes them all. Empty where `_source` is a .metallib.
+	std::vector<uint8_t> _compiledMetallib;
 	// The module `_source` holds for each function a read below asked for, by name, as the process
 	// read it (rgfxAirModules), with why there is none (null where there is one): read without its
 	// entry points, and with them.
@@ -709,10 +713,10 @@ bool rgfxAirUnreadFirstLog(const std::string &name)
 	// for the shadow.
 	const uint8_t *bytes = static_cast<const uint8_t *>(mapped);
 	rgfxMetallibAirSlice(bytes, size);
-	std::vector<uint8_t> clKernels;
-	if (map != nil && RgfxMetallibOfClLibrary(bytes, size, clKernels)) {
-		bytes = clKernels.data();
-		size = clKernels.size();
+	if (!_compiledMetallib.empty() ||
+	    (map != nil && RgfxMetallibOfClLibrary(bytes, size, _compiledMetallib))) {
+		bytes = _compiledMetallib.data();
+		size = _compiledMetallib.size();
 	}
 	const uint8_t *bitcode = nullptr;
 	size_t bitcodeSize = 0;
