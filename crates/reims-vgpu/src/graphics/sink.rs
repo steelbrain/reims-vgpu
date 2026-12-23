@@ -200,7 +200,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::os::OsVm;
 use reims_vgpu_window::{DrawnCursor, DrawnOverlay, ImagePlace, PixelRect};
 
-use reims_vgpu_vulkan::core::display::pipeline::{DisplayPipelineCache, PipelineKey};
+use reims_vgpu_vulkan::core::display::pipeline::DisplayPipelineCache;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlScissorRect, MtlViewport};
 
@@ -1948,10 +1948,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     ) -> Option<P::CommandBuffer> {
         let region = place.region;
         let converter = self.converter()?;
-        let pipeline = converter.pipelines.pipeline_for(PipelineKey {
-            format: texture.pixel_format(),
-            gamma: false,
-        })?;
+        let pipeline = converter.pipelines.pipeline_for(texture.pixel_format())?;
         let command_buffer = self.surface_command_buffer()?;
         let (texture_width, texture_height) = (texture.width(), texture.height());
         let x = region.x.min(texture_width);

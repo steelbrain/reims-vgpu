@@ -16,8 +16,6 @@ pub enum DeathKind {
     NoVertexFunction,
     /// The library has no fragment function.
     NoFragmentFunction,
-    /// The library has no gamma fragment function.
-    NoGammaFragmentFunction,
 }
 
 impl DeathKind {
@@ -27,7 +25,6 @@ impl DeathKind {
             DeathKind::NoLibrary => "display.pipeline.no_library",
             DeathKind::NoVertexFunction => "display.pipeline.no_vertex_function",
             DeathKind::NoFragmentFunction => "display.pipeline.no_fragment_function",
-            DeathKind::NoGammaFragmentFunction => "display.pipeline.no_gamma_fragment_function",
         }
     }
 

@@ -1,5 +1,5 @@
-//! A display's render pipelines, by the target's pixel format and whether there is a gamma
-//! table. The table is looked up and set under its mutex, never iterated.
+//! A display's render pipelines, by the target's pixel format. The table is looked up and set under
+//! its mutex, never iterated.
 
 use crate::core::collections::LookupMap;
 use crate::core::display::DeathKind;
@@ -11,23 +11,10 @@ use crate::core::raise::OnFault;
 
 /// The name of the vertex function in the platform's shader library.
 pub const VERTEX_FUNCTION: &str = "displayPresentVertex";
-/// The fragment function without a gamma table.
+/// The name of the fragment function.
 pub const FRAGMENT_FUNCTION: &str = "displayPresentFragment";
-/// The fragment function with the gamma table and the colour matrix.
-pub const FRAGMENT_FUNCTION_GAMMA_COLOR_MATRIX: &str =
-    "displayPresentFragmentWithGammaTableAndColorMatrix";
 /// The pipeline label.
 pub const PIPELINE_LABEL: &str = "reims-vgpu.display-present";
-
-/// Which pipeline: the render target's pixel format, and whether it applies the gamma table and
-/// the colour matrix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct PipelineKey {
-    /// The render target's `MTLPixelFormat`.
-    pub format: u64,
-    /// Whether the gamma table and the colour matrix apply.
-    pub gamma: bool,
-}
 
 /// A display's render pipelines.
 pub struct DisplayPipelineCache<P: Platform> {
@@ -35,17 +22,15 @@ pub struct DisplayPipelineCache<P: Platform> {
     pub mtl_device: P::Device,
     /// The vertex function.
     pub vertex_function: P::Function,
-    /// The fragment function without a gamma table.
+    /// The fragment function.
     pub fragment_function: P::Function,
-    /// The fragment function with the gamma table and the colour matrix.
-    pub fragment_function_gamma_color_matrix: P::Function,
-    /// The pipelines made so far.
-    pub table: parking_lot::Mutex<LookupMap<PipelineKey, P::RenderPipeline>>,
+    /// The pipelines made so far, by the render target's `MTLPixelFormat`.
+    pub table: parking_lot::Mutex<LookupMap<u64, P::RenderPipeline>>,
 }
 
 impl<P: Platform> DisplayPipelineCache<P> {
-    /// Loads the platform's shader library and its three display functions; Metal giving none
-    /// of one dies. Always `Some`. Only a display's creation, an API entry with no handler,
+    /// Loads the platform's shader library and its two display functions; Metal giving none of one
+    /// dies. Always `Some`. Only a display's creation, an API entry with no handler,
     /// makes one, so a Metal raise dies at its send.
     pub fn new(device: P::Device) -> Option<Self> {
         // The error is never read.
@@ -58,40 +43,36 @@ impl<P: Platform> DisplayPipelineCache<P> {
             Ok(function) => function,
             Err(raised) => raised.fatal(),
         };
-        // The three functions, then the three checks.
+        // The two functions, then the two checks.
         let vertex = function(VERTEX_FUNCTION);
         let fragment = function(FRAGMENT_FUNCTION);
-        let fragment_gamma = function(FRAGMENT_FUNCTION_GAMMA_COLOR_MATRIX);
         let Some(vertex_function) = vertex else {
             crate::fatal!(DeathKind::NoVertexFunction)
         };
         let Some(fragment_function) = fragment else {
             crate::fatal!(DeathKind::NoFragmentFunction)
         };
-        let Some(fragment_function_gamma_color_matrix) = fragment_gamma else {
-            crate::fatal!(DeathKind::NoGammaFragmentFunction)
-        };
         let made = DisplayPipelineCache {
             mtl_device: device,
             vertex_function,
             fragment_function,
-            fragment_function_gamma_color_matrix,
             table: parking_lot::Mutex::new(LookupMap::new()),
         };
         drop(library);
         Some(made)
     }
 
-    /// The pipeline for `key` (a new reference), made and kept on a miss. A miss makes it in both
-    /// of its steps, its creation and then its finish ([`RenderPipeline::finish`]), here on the
-    /// calling thread under the table's lock, so the display's first draw with it makes nothing.
+    /// The pipeline for a render target of `format`, its `MTLPixelFormat` (a new reference), made
+    /// and kept on a miss. A miss makes it in both of its steps, its creation and then its finish
+    /// ([`RenderPipeline::finish`]), here on the calling thread under the table's lock, so the
+    /// display's first draw with it makes nothing.
     /// A failed creation or finish answers nil and keeps nothing, so it is tried again next time.
     /// No path reaches it under a handler: a raise making the pipeline dies at its send.
     ///
     /// [`RenderPipeline::finish`]: crate::core::platform::resource::RenderPipeline::finish
-    pub fn pipeline_for(&self, key: PipelineKey) -> Option<P::RenderPipeline> {
+    pub fn pipeline_for(&self, format: u64) -> Option<P::RenderPipeline> {
         let mut table = self.table.lock();
-        if let Some(pipeline) = table.get(&key) {
+        if let Some(pipeline) = table.get(&format) {
             return Some(pipeline.clone_ref());
         }
         let pipeline = self
@@ -99,12 +80,8 @@ impl<P: Platform> DisplayPipelineCache<P> {
             .new_render_pipeline_state(&RenderPipelineDesc {
                 label: Some(PIPELINE_LABEL),
                 vertex: &self.vertex_function,
-                fragment: if key.gamma {
-                    &self.fragment_function_gamma_color_matrix
-                } else {
-                    &self.fragment_function
-                },
-                color0_pixel_format: key.format,
+                fragment: &self.fragment_function,
+                color0_pixel_format: format,
                 resource_index: None,
             })
             .ok()
@@ -112,7 +89,7 @@ impl<P: Platform> DisplayPipelineCache<P> {
             // The finish's error is never read either.
             .filter(|p| p.finish().is_ok());
         if let Some(p) = &pipeline {
-            table.insert(key, p.clone_ref());
+            table.insert(format, p.clone_ref());
         }
         // The table's lock is let go first.
         drop(table);
@@ -142,15 +119,14 @@ mod tests {
     mod cache_init {
         use super::*;
 
-        /// The shader library, then the three functions by name, in order.
+        /// The shader library, then the two functions by name, in order.
         #[test]
-        fn loads_library_and_three_functions() {
+        fn loads_library_and_two_functions() {
             let p = FakePlatform::new();
             let _c = cache(&p);
             let log = p.call_log();
             assert!(log.contains_in_order(&[
                 "newLibraryWithSource:options:error:",
-                "newFunctionWithName:",
                 "newFunctionWithName:",
                 "newFunctionWithName:",
             ]));
@@ -164,7 +140,6 @@ mod tests {
                 vec![
                     Arg::Str("displayPresentVertex".into()),
                     Arg::Str("displayPresentFragment".into()),
-                    Arg::Str("displayPresentFragmentWithGammaTableAndColorMatrix".into()),
                 ]
             );
         }
@@ -182,13 +157,12 @@ mod tests {
             }
         }
 
-        /// A missing function asserts at its line, after all three were asked for.
+        /// A missing function asserts at its line, after both were asked for.
         #[test]
         fn missing_function_asserts_at_its_line() {
             for (skip, kind) in [
                 (0u64, DeathKind::NoVertexFunction),
                 (1, DeathKind::NoFragmentFunction),
-                (2, DeathKind::NoGammaFragmentFunction),
             ] {
                 let p = FakePlatform::new();
                 p.script().after("newFunctionWithName:", skip, Step::Nil);
@@ -196,7 +170,7 @@ mod tests {
                     DisplayPipelineCache::<FakePlatform>::new(p.device()).map(|_| ())
                 });
                 assert_eq!(r.err(), Some(kind.site()));
-                assert_eq!(p.call_log().count("newFunctionWithName:"), 3);
+                assert_eq!(p.call_log().count("newFunctionWithName:"), 2);
             }
         }
 
@@ -225,44 +199,35 @@ mod tests {
     mod pipeline_for_descriptor {
         use super::*;
 
-        /// The descriptor a miss makes the pipeline from: the label, the vertex function, the
-        /// fragment function by `gamma`, the key's pixel format and no resource index.
-        fn desc<'a>(
-            c: &'a DisplayPipelineCache<FakePlatform>,
-            key: PipelineKey,
-        ) -> RenderPipelineDesc<'a, FakePlatform> {
+        /// The descriptor a miss makes the pipeline from: the label, the two functions, the pixel
+        /// format and no resource index.
+        fn desc(
+            c: &DisplayPipelineCache<FakePlatform>,
+            format: u64,
+        ) -> RenderPipelineDesc<'_, FakePlatform> {
             RenderPipelineDesc {
                 label: Some("reims-vgpu.display-present"),
                 vertex: &c.vertex_function,
-                fragment: if key.gamma {
-                    &c.fragment_function_gamma_color_matrix
-                } else {
-                    &c.fragment_function
-                },
-                color0_pixel_format: key.format,
+                fragment: &c.fragment_function,
+                color0_pixel_format: format,
                 resource_index: None,
             }
         }
 
-        /// A miss makes the pipeline from its descriptor: label, vertex function, the fragment
-        /// function by `gamma`, the pixel format; then a hit returns the same pipeline without
-        /// Metal.
+        /// A miss makes the pipeline from its descriptor: label, functions, the pixel format; then a
+        /// hit returns the same pipeline without Metal.
         #[test]
         fn miss_builds_then_hit_reuses() {
             let p = FakePlatform::new();
             let c = cache(&p);
-            let key = PipelineKey {
-                format: 80,
-                gamma: true,
-            };
             let m = p.call_log().mark();
-            let a = c.pipeline_for(key).unwrap();
+            let a = c.pipeline_for(80).unwrap();
             let calls = p.call_log().since(m);
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0].sel, "newRenderPipelineStateWithDescriptor:error:");
-            assert_eq!(calls[0].args, vec![Arg::val(&desc(&c, key))]);
+            assert_eq!(calls[0].args, vec![Arg::val(&desc(&c, 80))]);
             let m = p.call_log().mark();
-            let b = c.pipeline_for(key).unwrap();
+            let b = c.pipeline_for(80).unwrap();
             assert!(p.call_log().since(m).is_empty());
             assert_eq!(a.id(), b.id());
         }
@@ -273,38 +238,26 @@ mod tests {
         fn miss_finishes_the_pipeline_it_made() {
             let p = FakePlatform::new();
             let c = cache(&p);
-            let key = PipelineKey {
-                format: 80,
-                gamma: false,
-            };
-            let a = c.pipeline_for(key).unwrap();
+            let a = c.pipeline_for(80).unwrap();
             let finished = p.world().finished();
             assert_eq!(finished.len(), 1, "{finished:?}");
             assert_eq!(finished[0].state, a.id());
             let thread = std::thread::current().name().map(str::to_owned);
             assert_eq!(finished[0].thread, thread);
-            c.pipeline_for(key).unwrap();
+            c.pipeline_for(80).unwrap();
             assert_eq!(p.world().finished().len(), 1);
         }
 
-        /// Without gamma the plain fragment function; each key its own pipeline.
+        /// Each format its own pipeline.
         #[test]
-        fn no_gamma_uses_plain_fragment() {
+        fn each_format_has_its_own_pipeline() {
             let p = FakePlatform::new();
             let c = cache(&p);
-            let with = PipelineKey {
-                format: 80,
-                gamma: true,
-            };
-            let without = PipelineKey {
-                format: 80,
-                gamma: false,
-            };
-            let a = c.pipeline_for(with).unwrap();
+            let a = c.pipeline_for(80).unwrap();
             let m = p.call_log().mark();
-            let b = c.pipeline_for(without).unwrap();
+            let b = c.pipeline_for(124).unwrap();
             let made = p.call_log().since(m);
-            assert_eq!(made[0].args, vec![Arg::val(&desc(&c, without))]);
+            assert_eq!(made[0].args, vec![Arg::val(&desc(&c, 124))]);
             assert_ne!(a.id(), b.id());
         }
 
@@ -313,17 +266,13 @@ mod tests {
         fn failure_is_not_cached() {
             let p = FakePlatform::new();
             let c = cache(&p);
-            let key = PipelineKey {
-                format: 124,
-                gamma: false,
-            };
             p.script().push(
                 "newRenderPipelineStateWithDescriptor:error:",
                 Step::Error(Default::default()),
             );
-            assert!(c.pipeline_for(key).is_none());
+            assert!(c.pipeline_for(124).is_none());
             assert!(c.table.lock().is_empty());
-            assert!(c.pipeline_for(key).is_some());
+            assert!(c.pipeline_for(124).is_some());
             assert_eq!(
                 p.call_log()
                     .count("newRenderPipelineStateWithDescriptor:error:"),
@@ -337,14 +286,10 @@ mod tests {
         fn a_failed_finish_is_not_cached() {
             let p = FakePlatform::new();
             let c = cache(&p);
-            let key = PipelineKey {
-                format: 80,
-                gamma: true,
-            };
             p.script().push(FINISH, Step::Error(Default::default()));
-            assert!(c.pipeline_for(key).is_none());
+            assert!(c.pipeline_for(80).is_none());
             assert!(c.table.lock().is_empty());
-            let made = c.pipeline_for(key).unwrap();
+            let made = c.pipeline_for(80).unwrap();
             let finished = p.world().finished();
             assert_eq!(finished.len(), 2, "{finished:?}");
             assert_eq!(finished[1].state, made.id());
@@ -362,8 +307,7 @@ mod tests {
     fn drop_releases_pipelines() {
         let p = FakePlatform::new();
         let c = cache(&p);
-        let key = PipelineKey::default();
-        let a = c.pipeline_for(key).unwrap();
+        let a = c.pipeline_for(80).unwrap();
         let held = a.retain_count();
         drop(c);
         assert_eq!(a.retain_count(), held - 1);

@@ -1145,7 +1145,7 @@ mod tests {
     /// it waits for no make; a hit, and a finish of the pipeline it answered, make nothing
     #[test]
     fn the_display_s_pipeline_is_finished_at_its_make_on_vulkan() {
-        use crate::core::display::pipeline::{DisplayPipelineCache, PipelineKey};
+        use crate::core::display::pipeline::DisplayPipelineCache;
         use crate::core::platform::Handle as _;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
@@ -1157,15 +1157,11 @@ mod tests {
         };
         let cache = DisplayPipelineCache::<RtPlatform>::new(device.clone_ref());
         let cache = cache.expect("the display's functions");
-        let key = PipelineKey {
-            format: 80,
-            gamma: false,
-        };
         let finish = pipelines_a_finish_makes(device.rt());
         let before = made();
-        let pipeline = cache.pipeline_for(key).expect("the display's pipeline");
+        let pipeline = cache.pipeline_for(80).expect("the display's pipeline");
         assert_eq!(made(), (before.0 + finish, before.1 + 1));
-        let again = cache.pipeline_for(key).expect("the display's pipeline");
+        let again = cache.pipeline_for(80).expect("the display's pipeline");
         assert_eq!(pipeline.id(), again.id());
         assert_eq!(pipeline.finish(), Ok(()));
         assert_eq!(made(), (before.0 + finish, before.1 + 1));
