@@ -178,10 +178,10 @@ use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsErrorText};
 use reims_vgpu_vulkan::core::platform::values::{
     AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, ComputeFields,
     DepthStencilDesc, DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
-    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, MeshFields, NilCause, OptionSet,
-    PagesAccess, PagesPlane, PrivateRenderDesc, RenderFields, SamplerDesc, StageInputDesc,
-    StencilDesc, SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc,
-    VertexDesc,
+    FullRenderPipelineDesc, HeapDesc, HeapMade, LinkedFunctionsDesc, MeshFields, NilCause,
+    OptionSet, PagesAccess, PagesPlane, PrivateRenderDesc, RenderFields, SamplerDesc,
+    StageInputDesc, StencilDesc, SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc,
+    TextureDesc, VertexDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
@@ -5574,31 +5574,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // host choose). Heaps over host memory land with that region's decode.
                 let pin = (m.gpu_address != 0).then_some(m.gpu_address);
                 let desc = HeapDesc {
-                    size: m.size_bytes,
-                    heap_type: host_heap_type(m.heap_type),
-                    options: vec![OptionSet::ResourceOptions(m.options.into())],
-                    pinned_gpu_address: pin,
                     pin_block: self.pin_block(pin, m.size_bytes),
+                    ..heap_desc(m.size_bytes, m.heap_type, m.options, pin)
                 };
                 let kind = unkept::Kind::of_heap(m.options.into());
                 let made = kind.making(|| device.new_heap(&desc))?;
-                match made.heap {
-                    Some(heap) => {
-                        let live = self.made_as(kind, pin, heap.gpu_address());
-                        self.store(m.obj_id, Entry::of(ObjHandle::Heap(heap)).counted(live));
-                        Ok(())
-                    }
-                    None => {
-                        heap_refused(
-                            m.obj_id,
-                            m.size_bytes,
-                            m.heap_type,
-                            m.options,
-                            m.gpu_address,
-                        );
-                        Err(DecodeError::refused_for(made.nil).into())
-                    }
-                }
+                self.heap_made(m.obj_id, &desc, kind, made, None, None)
             }
             RGFX_CMD_HEAP_OVER_HOST_MEMORY => {
                 let m = message_of::<RgfxHeapOverHostMemory>(message)?;
@@ -5622,39 +5603,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                         length,
                     )
                 };
-                let region = Arc::clone(&self.region);
-                let pin = (m.gpu_address != 0).then_some(m.gpu_address);
-                let desc = HeapDesc {
-                    size: m.size_bytes,
-                    heap_type: host_heap_type(m.heap_type),
-                    options: vec![OptionSet::ResourceOptions(m.options.into())],
-                    pinned_gpu_address: pin,
-                    pin_block: None,
-                };
-                let made = unkept::Kind::Region.making(|| {
-                    let deallocator: NoCopyDeallocator = Box::new(move || drop(region));
-                    device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
-                })?;
-                match made.heap {
-                    Some(heap) => {
-                        let live = self.made_as(unkept::Kind::Region, pin, heap.gpu_address());
-                        let entry = Entry::of(ObjHandle::Heap(heap))
-                            .over(Some((m.region_offset, length)))
-                            .counted(live);
-                        self.store(m.obj_id, entry);
-                        Ok(())
-                    }
-                    None => {
-                        heap_refused(
-                            m.obj_id,
-                            m.size_bytes,
-                            m.heap_type,
-                            m.options,
-                            m.gpu_address,
-                        );
-                        Err(DecodeError::refused_for(made.nil).into())
-                    }
-                }
+                let (region, span) = (Arc::clone(&self.region), (m.region_offset, length));
+                self.heap_over(device, &m, unkept::Kind::Region, bytes, region, span, None)
             }
             RGFX_CMD_HEAP_OVER_POOL => {
                 let m = message_of::<RgfxHeapOverHostMemory>(message)?;
@@ -5675,13 +5625,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     .checked_add(m.region_offset)
                     .filter(|&at| at.checked_add(length).is_some())
                     .ok_or(DecodeError::BadReference)?;
-                let desc = HeapDesc {
-                    size: m.size_bytes,
-                    heap_type: host_heap_type(m.heap_type),
-                    options: vec![OptionSet::ResourceOptions(m.options.into())],
-                    pinned_gpu_address: (m.gpu_address != 0).then_some(m.gpu_address),
-                    pin_block: None,
-                };
                 let made = ledger.over_held(context, m.region_offset, length, |first, keep| {
                     let at = HostPtr::from_ptr(first.as_ptr());
                     // SAFETY: the bytes lie in one block the context holds (checked under the
@@ -5689,42 +5632,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // source, which `keep`, which the deallocator holds until the platform runs
                     // it, holds off.
                     let bytes = unsafe { HostRange::new(at, length) };
-                    let made = unkept::Kind::Pool.making(|| {
-                        let deallocator: NoCopyDeallocator = Box::new(move || drop(keep));
-                        device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
-                    })?;
-                    let nil = made.nil;
-                    Ok::<_, Raise>(
-                        made.heap
-                            .map(|heap| {
-                                let pin = desc.pinned_gpu_address;
-                                let live =
-                                    self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
-                                let mut entry = Entry::of(ObjHandle::Heap(heap))
-                                    .over(Some((span, length)))
-                                    .counted(live);
-                                entry.ram = Some((at, length));
-                                self.store(m.obj_id, entry);
-                            })
-                            .ok_or(nil),
-                    )
+                    let (span, ram) = ((span, length), Some((at, length)));
+                    self.heap_over(device, &m, unkept::Kind::Pool, bytes, keep, span, ram)
                 });
-                match made {
-                    None => Err(DecodeError::BadReference.into()),
-                    Some(made) => match made? {
-                        Ok(()) => Ok(()),
-                        Err(nil) => {
-                            heap_refused(
-                                m.obj_id,
-                                m.size_bytes,
-                                m.heap_type,
-                                m.options,
-                                m.gpu_address,
-                            );
-                            Err(DecodeError::refused_for(nil).into())
-                        }
-                    },
-                }
+                made.unwrap_or_else(|| Err(DecodeError::BadReference.into()))
             }
             RGFX_CMD_TEXTURE_CREATE => {
                 let m = message_of::<RgfxTextureCreate>(message)?;
@@ -6250,6 +6161,59 @@ impl<P: Platform> GraphicsDecoder<P> {
         let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
         entry.unshaped = self.unshaped_hold(over_cache, span, desc, offset, length);
         self.store(obj_id, entry.over_cache(over_cache));
+        Ok(())
+    }
+
+    /// Makes the heap `m` asks for over `bytes` of the guest's memory, of `kind`, and stores it over
+    /// the `span` they are, at `ram` where they are the guest's RAM ([`Self::heap_made`]). The
+    /// heap's deallocator holds `keep`, which keeps the bytes mapped, until the platform let go of
+    /// its import of them.
+    #[allow(clippy::too_many_arguments)] // the two creates' answers to where the bytes lie
+    fn heap_over(
+        &self,
+        device: &P::Device,
+        m: &RgfxHeapOverHostMemory,
+        kind: unkept::Kind,
+        bytes: HostRange,
+        keep: impl Send + 'static,
+        span: (u64, u64),
+        ram: Option<(HostPtr, u64)>,
+    ) -> Handled {
+        let pin = (m.gpu_address != 0).then_some(m.gpu_address);
+        let desc = heap_desc(m.size_bytes, m.heap_type, m.options, pin);
+        let made = kind.making(|| {
+            let deallocator: NoCopyDeallocator = Box::new(move || drop(keep));
+            device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
+        })?;
+        self.heap_made(m.obj_id, &desc, kind, made, Some(span), ram)
+    }
+
+    /// The end of a create of a heap of `kind` as `desc` asks: the heap the platform made is stored
+    /// under `obj_id`, over the `span` of the guest's memory where it lies over one, at `ram` where
+    /// that is the guest's RAM. For a nil answer (a size of 0, memory the device cannot allocate,
+    /// or an address its space cannot honour) the create is refused, and its line names what was
+    /// asked for, as the refusal's own names only its message.
+    fn heap_made(
+        &self,
+        obj_id: u64,
+        desc: &HeapDesc,
+        kind: unkept::Kind,
+        made: HeapMade<P>,
+        span: Option<(u64, u64)>,
+        ram: Option<(HostPtr, u64)>,
+    ) -> Handled {
+        let Some(heap) = made.heap else {
+            log::warn!(
+                target: "reims_vgpu::graphics",
+                "heap {obj_id:#x} not made: the platform answered nil for {desc:x?}, its numbers \
+                 in hex"
+            );
+            return Err(DecodeError::refused_for(made.nil).into());
+        };
+        let live = self.made_as(kind, desc.pinned_gpu_address, heap.gpu_address());
+        let mut entry = Entry::of(ObjHandle::Heap(heap)).over(span).counted(live);
+        entry.ram = ram;
+        self.store(obj_id, entry);
         Ok(())
     }
 
@@ -8665,15 +8629,16 @@ resolvers! {
     (require_function_handle, get_function_handle, FunctionHandle, FunctionHandle, "function handle"),
 }
 
-/// The line of a heap create the platform answered nil for (a size of 0, memory the device
-/// cannot allocate, or an address its space cannot honour), which names what the guest asked
-/// for, as the refusal's own line names only its message.
-fn heap_refused(obj_id: u64, size: u64, heap_type: i32, options: u32, gpu_address: u64) {
-    log::warn!(
-        target: "reims_vgpu::graphics",
-        "heap {obj_id:#x} not made: the platform answered nil for {size:#x} bytes of type \
-         {heap_type}, options {options:#x}, at GPU address {gpu_address:#x}"
-    );
+/// The descriptor of a heap of `size` bytes, `heap_type` ([`host_heap_type`]) and the guest's
+/// `options`, at `pin` where the guest picked its address.
+fn heap_desc(size: u64, heap_type: i32, options: u32, pin: Option<u64>) -> HeapDesc {
+    HeapDesc {
+        size,
+        heap_type: host_heap_type(heap_type),
+        options: vec![OptionSet::ResourceOptions(options.into())],
+        pinned_gpu_address: pin,
+        pin_block: None,
+    }
 }
 
 /// Logs a `HEAP_CREATE` of a Shared heap refused unmade, where the Mac the device imitates for
