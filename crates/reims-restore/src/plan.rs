@@ -656,18 +656,11 @@ fn bootability(t: &mut Tree, at: &str, names: &[String]) {
     names.sort();
     for name in names {
         let rest = &name[PREFIX.len()..];
-        if rest.is_empty() {
-            continue;
-        }
-        let dir = name.ends_with('/');
         let rel = match rest.strip_prefix("Bootability/") {
             Some(r) => r.to_owned(),
             None => format!("Restore/{rest}"),
         };
-        if rel.trim_end_matches('/').is_empty() {
-            continue;
-        }
-        add(t, &rel, (!dir).then_some(name.as_str()));
+        add(t, &rel, Some(name));
         if rest == "Firmware/Bootability.dmg.trustcache" {
             add(t, "Bootability.trustcache", Some(name));
         }
@@ -770,8 +763,6 @@ mod tests {
 
     fn names() -> Vec<String> {
         [
-            "BootabilityBundle/Restore/",
-            "BootabilityBundle/Restore/Bootability/",
             "BootabilityBundle/Restore/Bootability/BootabilityBrain.framework/Resources",
             "BootabilityBundle/Restore/Bootability/System/Library/CoreServices/RestoreVersion.plist",
             "BootabilityBundle/Restore/BuildManifest.plist",

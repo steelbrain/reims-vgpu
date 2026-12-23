@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
@@ -35,13 +35,6 @@ pub struct Member {
     pub method: Method,
     /// The CRC-32 of its contents.
     pub crc32: u32,
-    /// Its Unix mode (type and permission bits), where the zip records one.
-    pub mode: Option<u32>,
-    /// Its modification time, Unix seconds: the zip's extended timestamp where it has one, else
-    /// its DOS time read as UTC.
-    pub mtime: u32,
-    /// Whether it is a directory.
-    pub dir: bool,
 }
 
 /// A stored member's bytes, read at offsets.
@@ -49,11 +42,9 @@ pub type Range = SubRange<Arc<dyn ReadAt>>;
 
 /// An open IPSW.
 pub struct Ipsw {
-    path: PathBuf,
     src: Arc<dyn ReadAt>,
+    /// Its members by name, without the zip's entries for directories.
     members: HashMap<String, Member>,
-    /// Its directories' entries, by name (ending with `/`).
-    dirs: HashMap<String, Member>,
 }
 
 /// Reads the member `name` of the IPSW whose bytes `src` gives, and nothing else but the zip's
@@ -89,28 +80,12 @@ impl Ipsw {
                 )
             })?;
         let mut members = HashMap::new();
-        let mut dirs = HashMap::new();
         for i in 0..zip.len() {
             let f = zip
                 .by_index_raw(i)
                 .with_context(|| format!("read member {i} of {}", path.display()))?;
             let name = f.name().context("a member's name")?.into_owned();
-            let mtime = mtime(&f);
             if f.is_dir() {
-                dirs.insert(
-                    name.clone(),
-                    Member {
-                        name,
-                        data_start: 0,
-                        compressed_size: 0,
-                        size: 0,
-                        method: Method::Stored,
-                        crc32: 0,
-                        mode: f.unix_mode(),
-                        mtime,
-                        dir: true,
-                    },
-                );
                 continue;
             }
             let method = match f.compression() {
@@ -133,9 +108,6 @@ impl Ipsw {
                     size: f.size(),
                     method,
                     crc32: f.crc32(),
-                    mode: f.unix_mode(),
-                    mtime,
-                    dir: false,
                 },
             );
         }
@@ -152,17 +124,7 @@ impl Ipsw {
                 );
             }
         }
-        Ok(Self {
-            path: path.to_owned(),
-            src,
-            members,
-            dirs,
-        })
-    }
-
-    /// The IPSW's path.
-    pub fn path(&self) -> &Path {
-        &self.path
+        Ok(Self { src, members })
     }
 
     /// The member called `name`.
@@ -175,18 +137,6 @@ impl Ipsw {
     /// Whether the IPSW has a member called `name`.
     pub fn has(&self, name: &str) -> bool {
         self.members.contains_key(name)
-    }
-
-    /// The members whose names start with `prefix`, directories too, by name.
-    pub fn entries(&self, prefix: &str) -> Vec<&Member> {
-        let mut v: Vec<&Member> = self
-            .members
-            .values()
-            .chain(self.dirs.values())
-            .filter(|m| m.name.starts_with(prefix))
-            .collect();
-        v.sort_by(|a, b| a.name.cmp(&b.name));
-        v
     }
 
     /// Every member's name.
@@ -310,40 +260,6 @@ impl ReadAt for CheckedRange {
     fn len(&self) -> u64 {
         self.range.len()
     }
-}
-
-/// A zip entry's modification time, Unix seconds.
-fn mtime<R: std::io::Read>(f: &zip::read::ZipFile<'_, R>) -> u32 {
-    for e in f.extra_data_fields() {
-        if let zip::ExtraField::ExtendedTimestamp(t) = e
-            && let Some(t) = t.mod_time()
-        {
-            return t;
-        }
-    }
-    f.last_modified().map_or(0, |d| {
-        unix_seconds(
-            d.year().into(),
-            d.month().into(),
-            d.day().into(),
-            d.hour().into(),
-            d.minute().into(),
-            d.second().into(),
-        )
-    })
-}
-
-/// A UTC civil time as Unix seconds (0 before 1970, clamped to u32).
-fn unix_seconds(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> u32 {
-    // days from 1970-01-01, by the proleptic Gregorian calendar
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (mo + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    (days * 86400 + h * 3600 + mi * 60 + s).clamp(0, u32::MAX.into()) as u32
 }
 
 /// A member's stream that checks its size and CRC-32 at its end.
@@ -477,56 +393,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_members_unix_mode_is_kept() {
+    fn a_directory_is_no_member() {
         let p = tempfile_path::TempPath::new("zip");
         let mut w = zip::ZipWriter::new(File::create(&p.0).unwrap());
-        // Made on Unix, as Apple's IPSWs are: the writer marks a member made on Windows as DOS's,
-        // whose mode the reader makes up (0o664), unless the options name the system.
         let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored)
-            .system(zip::System::Unix)
-            .unix_permissions(0o755);
-        w.start_file("tool", opts).unwrap();
-        w.write_all(b"#!").unwrap();
-        w.finish().unwrap();
-        let ipsw = Ipsw::open(&p.0).unwrap();
-        assert_eq!(
-            ipsw.member("tool").unwrap().mode.map(|m| m & 0o777),
-            Some(0o755)
-        );
-    }
-
-    #[test]
-    fn entries_list_directories_and_times() {
-        let p = tempfile_path::TempPath::new("zip");
-        let mut w = zip::ZipWriter::new(File::create(&p.0).unwrap());
-        let t = zip::DateTime::from_date_and_time(2024, 7, 29, 12, 30, 10).unwrap();
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored)
-            .last_modified_time(t);
-        w.add_directory("Firmware/", opts.unix_permissions(0o755))
-            .unwrap();
+            .compression_method(zip::CompressionMethod::Stored);
+        w.add_directory("Firmware/", opts).unwrap();
         w.start_file("Firmware/a.im4p", opts).unwrap();
         w.write_all(b"abc").unwrap();
-        w.start_file("other", opts).unwrap();
         w.finish().unwrap();
         let ipsw = Ipsw::open(&p.0).unwrap();
-        let e = ipsw.entries("Firmware/");
-        let names: Vec<_> = e.iter().map(|m| (m.name.as_str(), m.dir, m.size)).collect();
-        assert_eq!(
-            names,
-            [("Firmware/", true, 0), ("Firmware/a.im4p", false, 3)]
-        );
-        // 2024-07-29 12:30:10 UTC
-        assert_eq!(e[1].mtime, 1_722_256_210);
         assert!(!ipsw.has("Firmware/"));
-    }
-
-    #[test]
-    fn civil_times_become_unix_seconds() {
-        assert_eq!(unix_seconds(1970, 1, 1, 0, 0, 0), 0);
-        assert_eq!(unix_seconds(2000, 3, 1, 0, 0, 0), 951_868_800);
-        assert_eq!(unix_seconds(1960, 1, 1, 0, 0, 0), 0);
+        assert_eq!(ipsw.names().collect::<Vec<_>>(), ["Firmware/a.im4p"]);
     }
 
     #[test]
