@@ -248,15 +248,14 @@
 //! No chunk signals or waits for an event, so no value goes to the guest from a helper. None
 //! synchronizes a resource: that copies into an IOSurface's pages what the walk saw written before
 //! it, which a chunk walked beside those before it has not seen, and its landing goes with the
-//! buffer's completion. A walk
-//! that faults or stops in a chunk answers as the first such chunk in their order does, as a
-//! whole walk that faults there after its parts: the parts committed before it ran, and nothing
-//! at or after it is committed. Chunks no helper has started by the end of the lane's first are taken back
-//! and walked by the lane's thread into the buffer's current part, as a walk goes on, so a walk
-//! never waits for a helper to come free. Each op is walked once, on one thread or the other:
-//! what a walk does once a buffer (its names found, its uses of laid-out device caches told at
-//! the commit, in the chunks' order) is done once. A `cbpar` trace event gives each buffer's
-//! chunks and their walks, and a `cbdeal` event each chunk's.
+//! buffer's completion. A walk that faults or stops in a chunk answers as the first such chunk in
+//! their order does, as a whole walk that faults there after its parts: the parts committed before
+//! it ran, and nothing at or after it is committed. Chunks no helper has started by the end of the
+//! lane's first are taken back and walked by the lane's thread into the buffer's current part, as a
+//! walk goes on, so a walk never waits for a helper to come free. Each op is walked once, on one
+//! thread or the other: what a walk does once a buffer (its names found, its uses of laid-out
+//! device caches told at the commit, in the chunks' order) is done once. A `cbpar` trace event
+//! gives each buffer's chunks and their walks, and a `cbdeal` event each chunk's.
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};

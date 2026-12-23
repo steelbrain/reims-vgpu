@@ -148,10 +148,9 @@
 //!   Vulkan platform's `cbdone`, with its commit's time and rt's submission and GPU times
 //!   ([`trace_commit`]), so a traced walk splits a command buffer's wait at its submission's end
 //!   and its GPU's start and end; each signal and wait of an event it encodes, as rt takes it,
-//!   writes `evsignal` or `evwait`, with
-//!   the command buffer, as its `cbdone` names it, the event and the value
-//!   ([`trace_event_op`]), so a traced walk finds the command buffer that signals the value
-//!   another waits for; and commits and completions write rt's metrics, first-use waits and
+//!   writes `evsignal` or `evwait`, with the command buffer, as its `cbdone` names it, the event
+//!   and the value ([`trace_event_op`]), so a traced walk finds the command buffer that signals the
+//!   value another waits for; and commits and completions write rt's metrics, first-use waits and
 //!   lowerings among them, at most every 50 ms ([`trace_metrics`]).
 //! - **The trip** (`core::trip`), where the host installed its clock: when rt's completed handler
 //!   entered, on the thread that runs the decoder's handlers, and each commit's call into rt.
@@ -176,8 +175,8 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::collections::hasher::KeyBuild;
 use crate::core::platform::command::{
-    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies,
-    ScheduledHandler, WorkNames, run_completed,
+    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, ScheduledHandler, WorkNames,
+    run_completed,
 };
 use crate::core::platform::event::EventRef;
 use crate::core::platform::os::Clock as _;
