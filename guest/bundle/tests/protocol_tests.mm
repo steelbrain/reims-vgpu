@@ -1970,7 +1970,8 @@ void test_compute_function_table_bindings()
 
 // copyFromTexture:toTexture: copies as many whole surfaces as both have: lined up at the
 // level of one that is the other's first level's size, the levels both have from there, and
-// the slices both have (six faces a cube); textures no level of which lines up copy nothing.
+// the slices both have (six faces a cube); textures no level of which lines up copy nothing. An
+// optimize for the CPU's or the GPU's access sends nothing.
 void test_blit_copy_texture_to_texture()
 {
 	QueueFixture fx;
@@ -2008,6 +2009,10 @@ void test_blit_copy_texture_to_texture()
 	[benc copyFromTexture:tSmall toTexture:tBig]; // small's level 0 is big's level 2
 	[benc copyFromTexture:tCube toTexture:tCube]; // 6 faces, 1 level
 	[benc copyFromTexture:tOdd toTexture:tBig];   // nothing lines up: no op
+	[benc optimizeContentsForGPUAccess:tBig];     // an optimize for either side: no op
+	[benc optimizeContentsForGPUAccess:tBig slice:0 level:0];
+	[benc optimizeContentsForCPUAccess:tBig];
+	[benc optimizeContentsForCPUAccess:tBig slice:0 level:0];
 	[benc endEncoding];
 	[cb commit];
 	uint64_t seqno = 0;
@@ -2022,6 +2027,9 @@ void test_blit_copy_texture_to_texture()
 	auto c2 = findOp(ops, RGFX_OP_BLIT_COPY_TEXTURE_SLICES, 2)->as<RgfxBlitOpCopyTextureSlices>();
 	CHECK(c2.slice_count == 6 && c2.level_count == 1);
 	CHECK(findOp(ops, RGFX_OP_BLIT_COPY_TEXTURE_SLICES, 3) == nullptr);
+	for (uint16_t optimize : {RGFX_OP_BLIT_OPTIMIZE_FOR_CPU, RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE,
+	                          RGFX_OP_BLIT_OPTIMIZE_FOR_GPU, RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE})
+		CHECK(findOp(ops, optimize, 0) == nullptr);
 	fx.complete(cb, seqno);
 	} // @autoreleasepool
 }
@@ -2441,7 +2449,7 @@ bool positionIs(const RgfxRenderPassSamplePositions &p, uint32_t i, float x, flo
 
 // A pass's sample positions travel after its colour records, in render and parallel passes; a
 // pass without them carries none, and a count the device makes no texture of answers no encoder
-// and sends nothing, as Metal's validation stops it. setDepthStoreActionOptions: is its op.
+// and sends nothing, as Metal's validation stops it. A store action's options send nothing.
 void test_sample_positions()
 {
 	RgfxSampleCountDevice *device = [RgfxSampleCountDevice new];
@@ -2503,16 +2511,7 @@ void test_sample_positions()
 		CHECK(positionIs(p1, 0, 0.25f, 0.25f) && positionIs(p1, 1, 0.75f, 0.75f));
 		CHECK(passPositions(*b2).count == 0);
 	}
-	const Op *o0 = findOp(ops, RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS, 0);
-	const Op *o1 = findOp(ops, RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS, 1);
-	CHECK(o0 != nullptr && o1 != nullptr);
-	if (o0 != nullptr && o1 != nullptr) {
-		CHECK(o0->body.size() == sizeof(RgfxOpSetDepthStoreActionOptions));
-		CHECK(o0->as<RgfxOpSetDepthStoreActionOptions>().store_action_options ==
-		      MTLStoreActionOptionCustomSamplePositions);
-		CHECK(o1->as<RgfxOpSetDepthStoreActionOptions>().store_action_options ==
-		      MTLStoreActionOptionNone);
-	}
+	CHECK(findOp(ops, RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS, 0) == nullptr);
 	fx.complete(cb, seqno);
 	} // @autoreleasepool
 }

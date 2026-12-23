@@ -4698,19 +4698,16 @@ RGFX_LOG_UNRECOGNIZED
 {                                                                                                  \
 	_enc->renderSetStencilStoreAction(static_cast<uint64_t>(storeAction));                         \
 }                                                                                                  \
+/* The host's stores have no options, so nothing of them is sent. */                               \
 - (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions                       \
                            atIndex:(NSUInteger)colorAttachmentIndex                                \
 {                                                                                                  \
-	_enc->renderSetColorStoreActionOptions(static_cast<uint64_t>(storeActionOptions),              \
-	                                       colorAttachmentIndex);                                  \
 }                                                                                                  \
 - (void)setStencilStoreActionOptions:(MTLStoreActionOptions)storeActionOptions                     \
 {                                                                                                  \
-	_enc->renderSetStencilStoreActionOptions(static_cast<uint64_t>(storeActionOptions));           \
 }                                                                                                  \
 - (void)setDepthStoreActionOptions:(MTLStoreActionOptions)storeActionOptions                       \
 {                                                                                                  \
-	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));             \
 }
 
 // The bindings the vertex, fragment and tile stages set alike, by the ops of `STAGE`: buffers,
@@ -6582,25 +6579,22 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
 	_enc->blitWaitForFence(rgfxNamed(_enc, fence));
 }
+// The host lays a texture out one way, and Metal's optimize changes no texel: nothing is sent.
 - (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture
 {
-	_enc->blitOptimizeForGpu(rgfxNamed(_enc, texture));
 }
 - (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture
                                slice:(NSUInteger)slice
                                level:(NSUInteger)level
 {
-	_enc->blitOptimizeForGpuSlice(rgfxNamed(_enc, texture), slice, level);
 }
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture
 {
-	_enc->blitOptimizeForCpu(rgfxNamed(_enc, texture));
 }
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture
                                slice:(NSUInteger)slice
                                level:(NSUInteger)level
 {
-	_enc->blitOptimizeForCpuSlice(rgfxNamed(_enc, texture), slice, level);
 }
 // Each range within its buffer's commands (RgfxIcbClamp), as the encoders' executes; a copy
 // takes no more commands than the destination has from its index.

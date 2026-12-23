@@ -337,11 +337,7 @@ public:
 	void renderSetProvokingVertexMode(uint64_t mode);
 	void renderSetDepthStoreAction(uint64_t store_action);
 	void renderSetStencilStoreAction(uint64_t store_action);
-	void renderSetStencilStoreActionOptions(uint64_t store_action_options);
-	void renderSetDepthStoreActionOptions(uint64_t store_action_options);
 	void renderSetColorStoreAction(uint64_t store_action, uint64_t color_attachment_index);
-	void renderSetColorStoreActionOptions(uint64_t store_action_options,
-	                                      uint64_t color_attachment_index);
 	void renderSetVisibilityResultMode(uint64_t mode, uint64_t offset);
 	void renderSetVertexBufferOffset(uint64_t offset, uint64_t index);
 	void renderSetFragmentBufferOffset(uint64_t offset, uint64_t index);
@@ -493,10 +489,6 @@ public:
 	void blitFillBuffer(RgfxObjId buffer, uint64_t range_location, uint64_t range_length,
 	                    uint8_t value);
 	void blitGenerateMipmaps(RgfxObjId texture);
-	void blitOptimizeForCpu(RgfxObjId texture);
-	void blitOptimizeForCpuSlice(RgfxObjId texture, uint64_t slice, uint64_t level);
-	void blitOptimizeForGpu(RgfxObjId texture);
-	void blitOptimizeForGpuSlice(RgfxObjId texture, uint64_t slice, uint64_t level);
 	void blitOptimizeIndirectCommandBuffer(RgfxObjId icb, uint64_t range_location,
 	                                       uint64_t range_length);
 	void blitResetCommandsInBuffer(RgfxObjId icb, uint64_t range_location, uint64_t range_length);

@@ -3164,8 +3164,7 @@ void test_guest_times_go_first()
 }
 
 // A pass's sample positions follow its colour records, and its flag says so; a pass without
-// them carries none, whatever flag its description held. The depth store action options are
-// one op.
+// them carries none, whatever flag its description held.
 void test_render_pass_sample_positions()
 {
 	TestRing ring(0x8000);
@@ -3185,7 +3184,6 @@ void test_render_pass_sample_positions()
 	std::memcpy(&positions.position_bits[1][0], &xy[2], 4);
 	std::memcpy(&positions.position_bits[1][1], &xy[3], 4);
 	enc.beginRenderPass(pass, colors, 2, &positions);
-	enc.renderSetDepthStoreActionOptions(1);
 	enc.endEncoder();
 	pass.flags = RGFX_PASS_FLAG_SAMPLE_POSITIONS | RGFX_PASS_FLAG_RT_SIZE;
 	enc.beginRenderPass(pass, colors, 1);
@@ -3216,12 +3214,7 @@ void test_render_pass_sample_positions()
 	CHECK(std::memcmp(&gotPositions, &positions, sizeof(positions)) == 0);
 
 	CHECK(walk.next(&tag, &flags, &len, &body, &body_len));
-	CHECK(tag == RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS);
-	CHECK(body_len == sizeof(RgfxOpSetDepthStoreActionOptions));
-	RgfxOpSetDepthStoreActionOptions options = {};
-	std::memcpy(&options, body, sizeof(options));
-	CHECK(options.store_action_options == 1);
-	CHECK(walk.next(&tag, &flags, &len, &body, &body_len) && tag == RGFX_OP_ENCODER_END);
+	CHECK(tag == RGFX_OP_ENCODER_END);
 
 	CHECK(walk.next(&tag, &flags, &len, &body, &body_len));
 	CHECK(tag == RGFX_OP_ENCODER_BEGIN_RENDER);

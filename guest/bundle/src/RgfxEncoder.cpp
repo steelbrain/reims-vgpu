@@ -1020,35 +1020,12 @@ void RgfxEncoder::renderSetStencilStoreAction(uint64_t store_action)
 	appendOp(RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetStencilStoreActionOptions(uint64_t store_action_options)
-{
-	RgfxOpSetStencilStoreActionOptions b = {};
-	b.store_action_options = store_action_options;
-	appendOp(RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetDepthStoreActionOptions(uint64_t store_action_options)
-{
-	RgfxOpSetDepthStoreActionOptions b = {};
-	b.store_action_options = store_action_options;
-	appendOp(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS, &b, sizeof(b));
-}
-
 void RgfxEncoder::renderSetColorStoreAction(uint64_t store_action, uint64_t color_attachment_index)
 {
 	RgfxOpSetColorStoreAction b = {};
 	b.store_action = store_action;
 	b.color_attachment_index = color_attachment_index;
 	appendOp(RGFX_OP_RENDER_SET_COLOR_STORE_ACTION, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetColorStoreActionOptions(uint64_t store_action_options,
-                                                   uint64_t color_attachment_index)
-{
-	RgfxOpSetColorStoreActionOptions b = {};
-	b.store_action_options = store_action_options;
-	b.color_attachment_index = color_attachment_index;
-	appendOp(RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS, &b, sizeof(b));
 }
 
 void RgfxEncoder::renderSetVisibilityResultMode(uint64_t mode, uint64_t offset)
@@ -1764,38 +1741,6 @@ void RgfxEncoder::blitGenerateMipmaps(RgfxObjId texture)
 	RgfxBlitOpGenerateMipmaps b = {};
 	b.texture_obj_id = texture;
 	appendOp(RGFX_OP_BLIT_GENERATE_MIPMAPS, &b, sizeof(b));
-}
-
-void RgfxEncoder::blitOptimizeForCpu(RgfxObjId texture)
-{
-	RgfxBlitOpOptimizeForCpu b = {};
-	b.texture_obj_id = texture;
-	appendOp(RGFX_OP_BLIT_OPTIMIZE_FOR_CPU, &b, sizeof(b));
-}
-
-void RgfxEncoder::blitOptimizeForCpuSlice(RgfxObjId texture, uint64_t slice, uint64_t level)
-{
-	RgfxBlitOpOptimizeForCpuSlice b = {};
-	b.texture_obj_id = texture;
-	b.slice = slice;
-	b.level = level;
-	appendOp(RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE, &b, sizeof(b));
-}
-
-void RgfxEncoder::blitOptimizeForGpu(RgfxObjId texture)
-{
-	RgfxBlitOpOptimizeForGpu b = {};
-	b.texture_obj_id = texture;
-	appendOp(RGFX_OP_BLIT_OPTIMIZE_FOR_GPU, &b, sizeof(b));
-}
-
-void RgfxEncoder::blitOptimizeForGpuSlice(RgfxObjId texture, uint64_t slice, uint64_t level)
-{
-	RgfxBlitOpOptimizeForGpuSlice b = {};
-	b.texture_obj_id = texture;
-	b.slice = slice;
-	b.level = level;
-	appendOp(RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE, &b, sizeof(b));
 }
 
 void RgfxEncoder::blitOptimizeIndirectCommandBuffer(RgfxObjId icb, uint64_t range_location,
