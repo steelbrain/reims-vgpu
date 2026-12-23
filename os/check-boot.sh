@@ -22,7 +22,7 @@
 # and prints nothing (a UEFI application that loops forever) stalls the attempt right after
 # OVMF's line for starting it, with the VM's CPU running; unset, nothing changes.
 #
-# The UEFI boots' VM is the lab's (os/check-iso.sh): UEFI through OVMF, the ISO as a disc, and
+# The UEFI boots' VM: UEFI through OVMF, the ISO as a disc, and
 # virtio-vga, which the guest's Mesa draws on with its CPU. Each boot, one at a time:
 #   1. "Reims OS installer", systemd-boot's default, which it boots after its 5 s timeout;
 #   2. "Reims OS installer (safe graphics)", chosen in systemd-boot's menu once it shows on the

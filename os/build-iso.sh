@@ -40,9 +40,8 @@
 #      they name found, and fails the build where one is not;
 #   5. writes into the out directory the ISO, reimsos-<version>-x86_64.iso (<version> is
 #      --version's, a release's version such as 2026-12-06.37a1d7a, else the build's day in UTC,
-#      2026.12.06), its package list (.pkgs.txt: the live system's, then the repository's),
-#      SHA256SUMS, and for os/check-iso.sh the ISO's kernel and initramfs and the ISO's volume
-#      label (iso-label.txt), which its kernel finds the ISO by;
+#      2026.12.06), its package list (.pkgs.txt: the live system's, then the repository's)
+#      and SHA256SUMS;
 #   6. fails where the ISO is 2 GiB or more, the most a GitHub release takes in one file.
 #
 # What it reaches: Arch Linux's mirrors (the container's mirrorlist), CachyOS's mirror (the
@@ -261,18 +260,10 @@ mv -f "$iso" "$out/$name.iso"
     fi
 } > "$out/$name.pkgs.txt"
 
-# For os/check-iso.sh, which boots the ISO's kernel directly to measure each session.
-boot=$work/mkarchiso/iso/arch/boot/x86_64
-cp "$boot/vmlinuz-linux-cachyos" "$boot/initramfs-linux-cachyos.img" "$out/"
-# profiledef.sh computes the label from the date; the ISO itself says which one it got.
-label=$(xorriso -indev "$out/$name.iso" -pvd_info 2>/dev/null | sed -n 's/^Volume Id *: *//p')
-[[ -n $label ]] || die "could not read the ISO's volume label"
-echo "$label" > "$out/iso-label.txt"
-
-(cd "$out" && sha256sum -- *.iso *.pkgs.txt vmlinuz-linux-cachyos initramfs-linux-cachyos.img > SHA256SUMS)
+(cd "$out" && sha256sum -- *.iso *.pkgs.txt > SHA256SUMS)
 
 size=$(stat -c %s "$out/$name.iso")
-echo "build-iso: $out/$name.iso: $size bytes ($((size / 1024 / 1024)) MiB), label $label"
+echo "build-iso: $out/$name.iso: $size bytes ($((size / 1024 / 1024)) MiB)"
 echo "build-iso: $(grep -c '^[^#]' "$out/$name.pkgs.txt") packages"
 ((size < release_file_limit)) ||
     die "the ISO is $size bytes: a GitHub release takes files under 2 GiB ($release_file_limit bytes)"

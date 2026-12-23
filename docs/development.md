@@ -208,9 +208,8 @@ nightly:
   fails it too. A check job installs the packages in new containers (`os/check-pkgs.sh` fresh and
   corrupt), and updates an install through a server of its own that answers as the releases do
   (`releases`, below). Where either job fails, the release is made with the archives alone, its notes say
-  that Reims OS's jobs failed, and the run ends failed. The run's artifacts keep the ISO's kernel,
-  initramfs and volume label for 7 days, for `os/check-iso.sh` in the lab, and the boot check's
-  serial logs, reads and screendumps.
+  that Reims OS's jobs failed, and the run ends failed. The run's artifacts keep the ISO and the
+  boot check's serial logs, reads and screendumps for 7 days.
 - Don't push a change of a file in `.github/workflows` to master while a scheduled run is under
   way, about 45 minutes from 08:00 UTC. GitHub refuses a release of a commit whose workflow files
   differ from the default branch's, with "HTTP 403: Resource not accessible by integration" or a
@@ -355,7 +354,7 @@ edk2-ovmf 202611-1 stalls in OVMF on about one UEFI boot in six until a QMP comm
 The check reads QEMU's own log of the serial console from the VM's start, not the script's
 socket, which gets only what the VM writes while it is connected; `os/check-boot-test.py` tests
 it and the power-off. These entries have not been booted on a machine with an NVIDIA card: the
-release job and the lab (`os/check-iso.sh`, `os/check-boot.sh`) boot the ISO in VMs alone.
+release job and the lab (`os/check-boot.sh`) boot the ISO in VMs alone.
 
 ### Reims OS's session
 
