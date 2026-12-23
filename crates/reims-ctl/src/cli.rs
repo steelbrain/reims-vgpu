@@ -237,6 +237,9 @@ pub enum Cmd {
         /// Take this device back from the VM (repeatable)
         #[arg(long, value_name = "DEVICE")]
         remove: Vec<String>,
+        /// Do not ask before a drive is taken back from a running VM
+        #[arg(long, short, requires = "remove")]
+        yes: bool,
     },
     /// List this host's disks, and give a VM whole ones or take them back (Linux)
     #[command(after_help = DISKS_HELP)]
@@ -513,7 +516,8 @@ name; --add takes the ID of a device that isn't plugged in, too.
 A device a VM has is the guest's while the VM runs: QEMU takes it from this host's drivers, and \
 macOS in the guest drives it, as a Mac drives a device plugged into it. It comes back to this \
 host when the VM stops, or when you take it back. While the VM runs, --add and --remove attach \
-and detach it at once; either way the VM keeps it for its next start.
+and detach it at once; either way the VM keeps it for its next start. Eject a drive in macOS before \
+you take it back from a running VM: --remove asks first, unless you add --yes.
 
 An x86-64 VM takes up to {x86} devices, and an arm64 VM up to {arm}. An x86-64 VM given any \
 device starts with room for at least {free} more, so you can add them while it runs; one you add \
@@ -1306,7 +1310,12 @@ pub fn main(cli: Cli) -> Result<i32> {
             None => downloads(),
             Some(DownloadsCmd::Delete { names, yes }) => delete_downloads(&names, yes)?,
         },
-        Cmd::Usb { name, add, remove } => usb(host, name.as_deref(), &add, &remove)?,
+        Cmd::Usb {
+            name,
+            add,
+            remove,
+            yes,
+        } => usb(host, name.as_deref(), &add, &remove, yes)?,
         Cmd::Disks { name, add, remove } => disks(host, name.as_deref(), &add, &remove)?,
         Cmd::Logs {
             name,
@@ -2656,7 +2665,7 @@ fn usb_verdict(
 
 /// `reims-ctl usb`: this host's USB devices, or a VM's choice of them, changed by `add` and
 /// `remove` first.
-fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String]) -> Result<()> {
+fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String], yes: bool) -> Result<()> {
     use crate::usb;
     if let Err(why) = usb::available(host) {
         bail!("{why}");
@@ -2708,6 +2717,14 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String]) -> Res
             match (r.chosen.is_some(), on) {
                 (true, true) => println!("{name}: {} has it already", r.name()),
                 (false, false) => println!("{name}: {} isn't the VM's", r.name()),
+                (true, false)
+                    if !yes
+                        && runtime::running(&vm)
+                        && usb::eject_first(name, r)
+                            .is_some_and(|q| !confirm(&format!("{q} Take it back now?"))) =>
+                {
+                    println!("{name}: {} stays the VM's", r.name())
+                }
                 _ => picks.push(r.clone()),
             }
         }

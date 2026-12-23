@@ -304,6 +304,17 @@ enum Action {
     DeleteDownload(String),
     /// Shows the downloads again.
     Downloads,
+    /// Takes the device of a row of the VM's USB devices back, or gives it, then shows them again.
+    ToggleUsb {
+        vm: String,
+        row: usb::Row,
+        choice: usize,
+    },
+    /// Shows the VM's USB devices again, `choice` selected.
+    Usb {
+        vm: String,
+        choice: usize,
+    },
     /// Opens the form of a new VM of the profile.
     Create(Profile),
     /// Takes a snapshot of the VM, by the name given or the time; with `copy`, the full copy of
@@ -1584,6 +1595,17 @@ impl App {
                 }
                 self.open_downloads();
             }
+            Action::ToggleUsb { vm, row, choice } => {
+                self.toggle_usb(&vm, &usb::host_devices(), &row);
+                self.act(Action::Usb { vm, choice });
+            }
+            Action::Usb { vm, choice } => {
+                self.overlay = Some(Overlay::Usb {
+                    vm,
+                    devices: usb::host_devices(),
+                    choice,
+                })
+            }
             Action::Quit => self.quit = true,
             Action::Snapshots(vm) => self.open_snapshots_of(&vm),
             Action::TakeSnapshot { vm, name, copy } => self.take_snapshot(&vm, name, copy),
@@ -2070,6 +2092,12 @@ impl App {
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
                 if let Some(row) = rows.get(choice) {
+                    if self.runs(&vm)
+                        && let Some(ask) = usb::eject_first(&vm, row)
+                    {
+                        self.overlay = Some(ask_eject(vm, row.clone(), choice, ask));
+                        return;
+                    }
                     self.toggle_usb(&vm, &devices, row);
                 }
             }
@@ -3473,6 +3501,24 @@ const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.9
      titled window opens on, and the rates of the screen a borderless window fills. A rate above \
      the screen's is lowered to the screen's, which the VM's logs/qemu.log says. On a headless \
      start (reims-ctl start NAME --headless) it is 60 Hz.";
+
+/// The question before `row`'s drive, the row `choice` of the running VM `vm`'s USB devices, is
+/// taken back: `ask` says why ([`usb::eject_first`]). Either answer shows the devices again.
+fn ask_eject(vm: String, row: usb::Row, choice: usize, ask: String) -> Overlay {
+    let keep = Action::Usb {
+        vm: vm.clone(),
+        choice,
+    };
+    Overlay::Confirm {
+        title: "Take back a drive".into(),
+        body: ask,
+        options: vec![
+            ("Take back", Action::ToggleUsb { vm, row, choice }),
+            ("Keep", keep),
+        ],
+        choice: 1,
+    }
+}
 
 /// Gives the host back the USB devices of a VM that ended, where its QEMU did not
 /// ([`usb::give_back`]): on a thread of its own, as a driver can take its time over a device.
@@ -5443,6 +5489,54 @@ mod tests {
         assert!(matches!(app.overlay, Some(Overlay::Usb { .. })));
         press(&mut app, [KeyCode::Esc]);
         assert!(app.overlay.is_none());
+    }
+
+    /// Space on a drive that a running VM has asks first, with Keep selected, which leaves the
+    /// drive with the VM and shows the devices again.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_vms_drive_is_taken_back_only_once_asked() {
+        let env = crate::testenv::Env::new("tui-usb-drive");
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vm = vm_row("t").vm.unwrap();
+        vm.dir = dir.clone();
+        let stick = usb::HostDevice {
+            vendor: 0xfffe,
+            product: 2,
+            port: "9-1".into(),
+            bus: 9,
+            address: 2,
+            name: "Stick".into(),
+            kinds: vec!["storage"],
+            held: false,
+            serial: None,
+        };
+        vm.config.usb = vec![usb::choice_of(&stick, &[])];
+        vm.save().unwrap();
+        let mut reg = Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.save().unwrap();
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        let mut app = App::with(LINUX);
+        app.reload().unwrap();
+        app.overlay = Some(Overlay::Usb {
+            vm: "t".into(),
+            devices: vec![stick],
+            choice: 0,
+        });
+        press(&mut app, [KeyCode::Char(' ')]);
+        let asked = matches!(
+            &app.overlay,
+            Some(Overlay::Confirm { body, options, choice, .. })
+                if body.contains("Eject it in macOS first.") && options[*choice].0 == "Keep"
+        );
+        press(&mut app, [KeyCode::Enter]);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        assert!(asked);
+        assert!(matches!(app.overlay, Some(Overlay::Usb { .. })));
+        assert_eq!(Vm::load(&dir).unwrap().config.usb.len(), 1);
     }
 
     /// P opens a VM's host disks, on a Linux host alone: a disk it was given that is not

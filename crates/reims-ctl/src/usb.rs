@@ -553,6 +553,20 @@ pub fn toggle(chosen: &[UsbDevice], devices: &[HostDevice], row: &Row) -> Vec<Us
     kept
 }
 
+/// What taking `row`'s device back from the running VM `name` asks first, where it is a drive the
+/// guest may have mounted: to macOS it is the drive pulled out. None for any other device, and for
+/// one the VM doesn't have or that isn't plugged in.
+pub fn eject_first(name: &str, row: &Row) -> Option<String> {
+    let d = row.device.as_ref().filter(|_| row.chosen.is_some())?;
+    d.kinds.contains(&"storage").then(|| {
+        format!(
+            "To macOS in {name}, taking {} back now is pulling it out: what macOS has not written \
+             to it yet is lost. Eject it in macOS first.",
+            row.name()
+        )
+    })
+}
+
 /// The id of the `usb-host` device that passes `u` through, which `device_del` names: from its
 /// IDs and port, in the letters, digits, `-` and `.` QEMU's ids take.
 pub fn qemu_id(u: &UsbDevice) -> String {
@@ -2195,6 +2209,33 @@ mod tests {
             assert!(!never_reset(0x05ac, p), "{p:#x}");
         }
         assert!(!never_reset(0x1050, 0x12a8));
+    }
+
+    /// A drive a VM has is ejected in macOS before it is taken back; another device, or a drive the
+    /// VM doesn't have, is taken or given with no question.
+    #[cfg(unix)]
+    #[test]
+    fn a_drive_is_ejected_in_macos_before_it_is_taken_back() {
+        let s = Sysfs::new("eject");
+        s.device("1-1", "0781:5583", 5, &[("product", "Ultra Fit")])
+            .interface("1-1:1.0", "08/06/50")
+            .device("1-2", "1050:0407", 6, &[("product", "YubiKey")])
+            .interface("1-2:1.0", "0b/00/00");
+        let devices = read_devices(&s.0, || "");
+        let given = [
+            choice("0781:5583", None, "Ultra Fit"),
+            choice("1050:0407", None, "YubiKey"),
+        ];
+        let had = rows(&given, &devices);
+        let said = eject_first("mac", &had[0]).unwrap();
+        assert!(
+            said.contains("taking Ultra Fit back now is pulling it out")
+                && said.contains("Eject it in macOS first."),
+            "{said}"
+        );
+        assert_eq!(eject_first("mac", &had[1]), None);
+        assert_eq!(eject_first("mac", &rows(&[], &devices)[0]), None);
+        assert_eq!(eject_first("mac", &rows(&given, &[])[0]), None);
     }
 
     /// The host's drivers are asked for the devices of a VM that ended whose interfaces have none
