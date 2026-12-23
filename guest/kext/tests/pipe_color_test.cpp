@@ -1,7 +1,8 @@
 // The display pipe's colour (RgfxPipeColor.hpp), built natively: the gamma selectors' structures
 // are decoded and refused as macOS 26's kernel refuses them, one too large to come inline is read
-// from its descriptor, a table belongs to the transaction begun, plane 1's is accepted and not shown, and a stage goes to the host in parts of at most
-// RGFX_COLOR_PART_ENTRIES entries, in order, its entries as they came.
+// from its descriptor, a table belongs to the transaction begun, plane 1's is accepted and not
+// shown, and a stage goes to the host in parts of at most RGFX_COLOR_PART_ENTRIES entries, in
+// order, its entries as they came.
 #include <cstdio>
 #include <cstring>
 #include <vector>
