@@ -632,14 +632,4 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         }?;
         Ok(answered(self, refusal, kept, encoded))
     }
-
-    /// 0, as the Vulkan platform's pass, which has no tiles (`rt_platform/render.rs`).
-    fn tile_height(&self) -> u64 {
-        0
-    }
-
-    /// 0, as [`Self::tile_height`].
-    fn tile_width(&self) -> u64 {
-        0
-    }
 }

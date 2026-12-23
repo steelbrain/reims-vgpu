@@ -678,9 +678,7 @@ use crate::core::platform::device::{
 };
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::stage::StageFills;
-use crate::core::platform::types::{
-    ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign, TextureLevelInfo, TextureLevelQuery,
-};
+use crate::core::platform::types::{ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign};
 use crate::core::platform::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
     FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
@@ -3382,9 +3380,6 @@ fn rt_queue(
 }
 
 impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
-    /// Nothing: rt takes a library of any platform's.
-    fn allow_foreign_libraries(&self) {}
-
     /// The translator's layout of the descriptors, Metal's encoder's (`super::argument`); `None`,
     /// counted, where Metal makes no encoder.
     fn argument_layout(&self, arguments: &[ArgumentDesc]) -> RaiseResult<Option<ArgumentLayout>> {
@@ -4061,11 +4056,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// device.
     fn pixel_format_info(&self, format: u64) -> PixelFormatInfo {
         super::format::description(&self.rt, format)
-    }
-
-    /// rt's layout of the level ([`super::format::level_layout`]).
-    fn texture_level_info(&self, q: &TextureLevelQuery) -> TextureLevelInfo {
-        super::format::level_layout(&self.rt, q)
     }
 
     /// Read as the device was made ([`answers::caps`]).
@@ -6145,15 +6135,5 @@ mod tests {
 
         let bgra8 = device.pixel_format_info(80);
         assert_eq!(bgra8.name.as_deref(), Some("MTLPixelFormatBGRA8Unorm"));
-        let q = TextureLevelQuery {
-            pixel_format: 80,
-            width: 64,
-            height: 32,
-            depth: 1,
-            array_length: 1,
-            ..TextureLevelQuery::default()
-        };
-        let level = device.texture_level_info(&q);
-        assert_eq!((level.bytes_per_row, level.aligned_height), (256, 32));
     }
 }

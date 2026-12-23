@@ -295,19 +295,4 @@ pub trait ComputeEncoder<P: Platform>: Handle {
     /// ([`Encoded`]): for a caller that adds the update for itself, whose work after relies on
     /// it.
     fn update_fence(&self, on: OnFault, fence: &P::Fence) -> RaiseResult<Encoded>;
-    /// sel: encodeEndDoWhile:offset:comparison:referenceValue: SPI
-    /// Declared on MTLComputeCommandEncoderSPI (protocol).
-    fn encode_end_do_while(
-        &self,
-        buffer: Option<&P::Buffer>,
-        offset: u64,
-        comparison: u64,
-        reference_value: u32,
-    ) -> RaiseResult<bool>;
-    /// sel: encodeEndIf SPI
-    /// Declared on MTLComputeCommandEncoderSPI (protocol).
-    fn encode_end_if(&self) -> RaiseResult<bool>;
-    /// sel: encodeEndWhile SPI
-    /// Declared on MTLComputeCommandEncoderSPI (protocol).
-    fn encode_end_while(&self) -> RaiseResult<bool>;
 }

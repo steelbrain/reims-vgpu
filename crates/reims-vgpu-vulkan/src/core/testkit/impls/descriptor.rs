@@ -28,9 +28,6 @@ use crate::core::raise::{OnFault, RaiseResult};
 pub struct TextureDescriptorModel {
     /// What its setters set, and Metal's defaults for the rest.
     pub desc: TexDesc,
-    /// What `rotation` answers in place of the rotation set
-    /// ([`Fk::set_reported_rotation`]).
-    pub reported_rotation: Option<u64>,
     /// Whether `setResourceOptions:` set its resource options, by whose modes a heap takes a
     /// texture of it ([`Fk::options_if_set`]).
     pub options_set: bool,
@@ -43,37 +40,8 @@ impl TextureDescriptor<FakePlatform> for Fk<kind::TextureDescriptor> {
         self.with_model_mut(|m: &mut TextureDescriptorModel| m.options_set = true);
     }
 
-    fn set_rotation(&self, rotation: u64) {
-        self.with_desc(|d| d.rotation = rotation);
-    }
-
     fn set_usage(&self, usage: u64) {
         self.with_desc(|d| d.usage = usage);
-    }
-
-    fn set_width(&self, width: u64) {
-        self.with_desc(|d| d.width = width);
-    }
-
-    fn set_height(&self, height: u64) {
-        self.with_desc(|d| d.height = height);
-    }
-
-    fn set_depth(&self, depth: u64) {
-        self.with_desc(|d| d.depth = depth);
-    }
-
-    fn set_texture_type(&self, texture_type: u64) {
-        self.with_desc(|d| d.texture_type = texture_type);
-    }
-
-    fn set_pixel_format(&self, pixel_format: u64) {
-        self.set_logged("setPixelFormat:", vec![Arg::U64(pixel_format)]);
-        self.with_desc(|d| d.pixel_format = pixel_format);
-    }
-
-    fn rotation(&self) -> u64 {
-        self.with_model(|m: &TextureDescriptorModel| m.reported_rotation.unwrap_or(m.desc.rotation))
     }
 
     fn storage_mode(&self) -> u64 {
@@ -106,12 +74,6 @@ impl Fk<kind::TextureDescriptor> {
     /// Changes what the descriptor holds.
     fn with_desc(&self, f: impl FnOnce(&mut TexDesc)) {
         self.with_model_mut(|m: &mut TextureDescriptorModel| f(&mut m.desc));
-    }
-
-    /// Makes `rotation` answer `rotation`, whatever is set: a descriptor that does not keep the
-    /// rotation it is given.
-    pub fn set_reported_rotation(&self, rotation: u64) {
-        self.with_model_mut(|m: &mut TextureDescriptorModel| m.reported_rotation = Some(rotation));
     }
 
     /// Sets `desc`: the two setters whose position Metal observes, `setPixelFormat:` then

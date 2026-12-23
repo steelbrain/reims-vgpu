@@ -45,8 +45,7 @@
 //!   stage's fill; one that records nothing (a refusal, a skip, a form rt has not built) counts
 //!   none.
 //! - **Unbuilt**: an indirect `dispatchThreads` ([`Unbuilt::ComputeCommand`]), and command
-//!   predication (`encodeStart*`, `encodeEnd*`, [`Unbuilt::Predication`]): each encodes nothing,
-//!   counted, and an `encodeEnd*` answers NO, as Metal's answers with nothing open.
+//!   predication (`encodeStart*`, [`Unbuilt::Predication`]): each encodes nothing, counted.
 //! - **No usage**: `useResources:count:usage:` of usage 0 declares nothing, and is no refusal: no
 //!   line, no count (a nil resource of a concurrent encoder's is still Metal's refusal, below).
 //!   Measured with `useResource:usage:` and the render encoder's `useResource:usage:stages:` on a
@@ -93,7 +92,7 @@ use super::copied::Used;
 use super::diag::{FunctionName, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::stage::{StageKey, skipped, unfilled_at_dispatch};
-use super::unbuilt::{Unbuilt, naming_functions, refuse};
+use super::unbuilt::{Unbuilt, naming_functions};
 use super::{RtObj, RtPlatform};
 
 /// An index, a length or a size past rt's 32 bits.
@@ -628,54 +627,6 @@ impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
-
-    /// Unbuilt: NO, as with nothing open ([`Unbuilt::Predication`]).
-    fn encode_end_do_while(
-        &self,
-        buffer: Option<&<RtPlatform as Platform>::Buffer>,
-        offset: u64,
-        comparison: u64,
-        reference_value: u32,
-    ) -> RaiseResult<bool> {
-        let recorded_call = crate::recorder::rec_call!(
-            "encodeEndDoWhile:offset:comparison:referenceValue:",
-            self,
-            buffer,
-            offset,
-            comparison,
-            reference_value
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<bool> {
-            let _ = (buffer, offset, comparison, reference_value);
-            let sel = "encodeEndDoWhile:offset:comparison:referenceValue:";
-            refuse(Unbuilt::Predication, sel);
-            Ok(false)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
-    /// Unbuilt: NO, as with nothing open ([`Unbuilt::Predication`]).
-    fn encode_end_if(&self) -> RaiseResult<bool> {
-        let recorded_call = crate::recorder::rec_call!("encodeEndIf", self);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<bool> {
-            refuse(Unbuilt::Predication, "encodeEndIf");
-            Ok(false)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
-    /// Unbuilt: NO, as with nothing open ([`Unbuilt::Predication`]).
-    fn encode_end_while(&self) -> RaiseResult<bool> {
-        let recorded_call = crate::recorder::rec_call!("encodeEndWhile", self);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<bool> {
-            refuse(Unbuilt::Predication, "encodeEndWhile");
-            Ok(false)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
 }
 
 #[cfg(test)]
@@ -1040,9 +991,6 @@ mod tests {
             (Encoded::REFUSED, Encoded::RECORDED, Encoded::RECORDED),
             "the indirect dispatchThreads, a pipeline state, the stage-in region"
         );
-        assert_eq!(encoder.encode_end_if(), Ok(false));
-        assert_eq!(encoder.encode_end_while(), Ok(false));
-        assert_eq!(encoder.encode_end_do_while(None, 0, 0, 0), Ok(false));
         assert_eq!(
             encoder.encode(on, ComputeCmd::EndEncoding),
             Ok(Encoded::RECORDED)
@@ -1060,7 +1008,7 @@ mod tests {
         assert_eq!(counted(unbuilt), unbuilt_before + 1);
         assert_eq!(counted(gap.0), gap.1 + 1);
         assert_eq!(gaps_named(indirect_region), indirect_region_before + 1);
-        assert_eq!(counted(predication), predication_before + 5);
+        assert_eq!(counted(predication), predication_before + 2);
         // A dispatch with none set, a nil indirect buffer, a dispatch with nil set, lengths
         // apart, usage 8, an index past 32 bits, and a command after `endEncoding`; and rt's
         // refusal on a rule of its own of an empty slot's offset (`Refusal::NoBufferAtIndex`).

@@ -171,58 +171,12 @@ impl<P: Platform> TextureDescriptor<P> for RtObj<TextureFields> {
         });
         crate::recorder::rec_done!(recorded_call, ());
     }
-    fn set_rotation(&self, rotation: u64) {
-        let recorded_call = crate::recorder::rec_call!("setRotation:", self, rotation);
-        crate::recorder::run(|| {
-            self.lock().rotation = Some(rotation);
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
     fn set_usage(&self, usage: u64) {
         let recorded_call = crate::recorder::rec_call!("setUsage:", self, usage);
         crate::recorder::run(|| {
             self.lock().usage = usage;
         });
         crate::recorder::rec_done!(recorded_call, ());
-    }
-    fn set_width(&self, width: u64) {
-        let recorded_call = crate::recorder::rec_call!("setWidth:", self, width);
-        crate::recorder::run(|| {
-            self.lock().width = width;
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
-    fn set_height(&self, height: u64) {
-        let recorded_call = crate::recorder::rec_call!("setHeight:", self, height);
-        crate::recorder::run(|| {
-            self.lock().height = height;
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
-    fn set_depth(&self, depth: u64) {
-        let recorded_call = crate::recorder::rec_call!("setDepth:", self, depth);
-        crate::recorder::run(|| {
-            self.lock().depth = depth;
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
-    fn set_texture_type(&self, texture_type: u64) {
-        let recorded_call = crate::recorder::rec_call!("setTextureType:", self, texture_type);
-        crate::recorder::run(|| {
-            self.lock().texture_type = texture_type;
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
-    fn set_pixel_format(&self, pixel_format: u64) {
-        let recorded_call = crate::recorder::rec_call!("setPixelFormat:", self, pixel_format);
-        crate::recorder::run(|| {
-            self.lock().pixel_format = pixel_format;
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
-    /// As set, 0 before any set.
-    fn rotation(&self) -> u64 {
-        self.lock().rotation.unwrap_or(0)
     }
     /// Bits 4 to 7 of the resource options, as Metal's descriptor reads them: 0 before any set.
     fn storage_mode(&self) -> u64 {

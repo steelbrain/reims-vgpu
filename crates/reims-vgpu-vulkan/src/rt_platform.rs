@@ -1154,15 +1154,15 @@ mod tests {
     fn a_texture_descriptor_reads_back_what_was_set() {
         type D = RtObj<TextureFields>;
         let platform = RtPlatform::new();
-        let d: D = platform.texture_descriptor(&TextureDesc::default());
-        TextureDescriptor::<RtPlatform>::set_pixel_format(&d, 80);
-        TextureDescriptor::<RtPlatform>::set_texture_type(&d, 3);
+        let d: D = platform.texture_descriptor(&TextureDesc {
+            pixel_format: 80,
+            texture_type: 3,
+            ..TextureDesc::default()
+        });
         TextureDescriptor::<RtPlatform>::set_resource_options(&d, 0x20);
-        TextureDescriptor::<RtPlatform>::set_rotation(&d, 2);
         assert_eq!(TextureDescriptor::<RtPlatform>::pixel_format(&d), 80);
         assert_eq!(TextureDescriptor::<RtPlatform>::texture_type(&d), 3);
         assert_eq!(TextureDescriptor::<RtPlatform>::storage_mode(&d), 2);
-        assert_eq!(TextureDescriptor::<RtPlatform>::rotation(&d), 2);
         assert_eq!(d.clone_ref().id(), d.id());
         let other: D = platform.texture_descriptor(&TextureDesc::default());
         assert_ne!(other.id(), d.id());

@@ -26,7 +26,7 @@ use crate::core::platform::device::*;
 use crate::core::platform::stage::{self, Site};
 use crate::core::platform::types::{
     ArgumentKind, ArgumentLayout, ArgumentMember, MtlSize, NsErrorText, PixelFormatInfo,
-    SizeAndAlign, TextureLevelInfo, TextureLevelQuery,
+    SizeAndAlign,
 };
 use crate::core::platform::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
@@ -198,10 +198,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn settle_managed_copies(&self) -> Result<(), String> {
         fatal(self.act(Policy::Fatal, "settleManagedCopies", vec![]));
         Ok(())
-    }
-
-    fn allow_foreign_libraries(&self) {
-        fatal(self.act(Policy::Fatal, "allowLibrariesFromOtherPlatforms", vec![]));
     }
 
     /// The fake's layout: each argument's elements in turn, 8 bytes each, in the order given;
@@ -790,19 +786,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 block_width: 1,
                 block_height: 1,
                 block_depth: 1,
-            },
-        )
-    }
-
-    fn texture_level_info(&self, q: &TextureLevelQuery) -> TextureLevelInfo {
-        self.get_logged(
-            "MTLGetTextureLevelInfoForDeviceWithOptions()",
-            vec![Arg::val(q)],
-            || TextureLevelInfo {
-                aligned_height: q.height,
-                bytes_per_pixel: 4,
-                bytes_per_row: q.width.wrapping_mul(4),
-                ..TextureLevelInfo::default()
             },
         )
     }

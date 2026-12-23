@@ -27,23 +27,8 @@ pub trait TextureDescriptor<P: Platform>: Handle {
     // The properties core sets on a made descriptor, and the ones it reads back.
     /// sel: setResourceOptions: — the parent resource's options, set after the build.
     fn set_resource_options(&self, resource_options: u64);
-    /// sel: setRotation: SPI
-    fn set_rotation(&self, rotation: u64);
     /// sel: setUsage: — on a descriptor the class method made.
     fn set_usage(&self, usage: u64);
-    /// sel: setWidth: — a later plane's, on the descriptor made for the first.
-    fn set_width(&self, width: u64);
-    /// sel: setHeight: — a later plane's, on the descriptor made for the first.
-    fn set_height(&self, height: u64);
-    /// sel: setDepth: — a later plane's, on the descriptor made for the first.
-    fn set_depth(&self, depth: u64);
-    /// sel: setTextureType: — a later plane's, on the descriptor made for the first.
-    fn set_texture_type(&self, texture_type: u64);
-    /// sel: setPixelFormat: — a later plane's, on the descriptor made for the first, with the
-    /// raw value (a pixel format Metal refuses aborts here).
-    fn set_pixel_format(&self, pixel_format: u64);
-    /// sel: rotation SPI — Metal's reading of the rotation set.
-    fn rotation(&self) -> u64;
     /// sel: storageMode
     fn storage_mode(&self) -> u64;
     /// sel: pixelFormat

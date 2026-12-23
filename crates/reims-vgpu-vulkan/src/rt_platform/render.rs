@@ -112,8 +112,7 @@
 //!   transform disabled, vertex amplification, and an attachment marked cleared). So is a line
 //!   width other than 1, which is set nowhere, so the encoder's later lines draw 1 pixel wide: rt
 //!   keeps such a width but refuses each draw of lines under it (`Gap::Draw` of `LineWidth`),
-//!   which would draw them not at all. `tileWidth` and `tileHeight` answer 0, counted under
-//!   [`Unbuilt::RenderPass`]: rt's pass has no tiles.
+//!   which would draw them not at all.
 //! - **Metal's refusals**, each encoding nothing, counted (`rt-refused-metal`): a draw with no
 //!   pipeline state set, or with nil set since; a value no Metal enumeration has (a primitive,
 //!   index or fill type, a cull mode, a winding, a depth clip mode, a store action, a visibility
@@ -155,7 +154,7 @@ use super::diag::{self, Bound, Point, Target, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::render_pipeline::{Formats, Raster, RtRenderPipeline};
 use super::texture::RtTexture;
-use super::unbuilt::{Named, Unbuilt, naming_functions, refuse};
+use super::unbuilt::{Named, Unbuilt, naming_functions};
 use super::{RtBuffer, RtObj, RtPlatform};
 
 /// A count, a base or an index past rt's 32 bits.
@@ -1526,18 +1525,6 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
     fn encoding<T>(&self, run: impl FnOnce() -> T) -> T {
         let _held = self.open.lock();
         run()
-    }
-
-    /// 0, counted ([`Unbuilt::RenderPass`]): rt's pass has no tiles.
-    fn tile_height(&self) -> u64 {
-        refuse(Unbuilt::RenderPass, "tileHeight");
-        0
-    }
-
-    /// 0, counted ([`Unbuilt::RenderPass`]): rt's pass has no tiles.
-    fn tile_width(&self) -> u64 {
-        refuse(Unbuilt::RenderPass, "tileWidth");
-        0
     }
 }
 
@@ -2970,16 +2957,13 @@ mod tests {
 
         // What rt has no form of, what Metal's validation stops, and what records nothing; the
         // draws stopped draw nothing over the cleared target.
-        let (unbuilt, pass_unbuilt) = (Unbuilt::RenderCommand.code(), Unbuilt::RenderPass.code());
-        let (before, unbuilt_before, pass_before) =
-            (counted(metal), counted(unbuilt), counted(pass_unbuilt));
+        let unbuilt = Unbuilt::RenderCommand.code();
+        let (before, unbuilt_before) = (counted(metal), counted(unbuilt));
         let gap = RtRefusal::Gap.code();
         let gap_before = counted(gap);
         let commands = made();
         let encoder = commands.render_encoder(on, &pass(&target, 2));
         let encoder = encoder.expect("never a raise").expect("a render encoder");
-        assert_eq!(encoder.tile_width(), 0);
-        assert_eq!(encoder.tile_height(), 0);
         let cmds = [
             RenderCmd::DrawPrimitives {
                 primitive_type: TRIANGLE,
@@ -3055,9 +3039,8 @@ mod tests {
         assert_eq!(counted(metal), before + 9);
         assert_eq!(counted(unbuilt), unbuilt_before + 1);
         assert_eq!(counted(gap), gap_before);
-        assert_eq!(counted(pass_unbuilt), pass_before + 2);
         // Each command answers whether rt recorded it: refused where it stopped, each stop
-        // counted above (the tile size's two are no commands'), recorded otherwise.
+        // counted above, recorded otherwise.
         let refused = answers.iter().filter(|a| !a.recorded()).count();
         assert_eq!(refused, 9 + 1, "{answers:?}");
         let last = answers.len() - 1;

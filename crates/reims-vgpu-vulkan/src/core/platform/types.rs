@@ -1,6 +1,5 @@
 //! Plain Metal value types: `MtlSize`/`Origin`/`Region`, `NsRange`, `SizeAndAlign`, `ClearColor`,
-//! `Swizzle`, `PixelFormatInfo`, `TextureLevelInfo`,
-//! `CommandBufferStatus`, and the other structs core passes by value.
+//! `Swizzle`, `PixelFormatInfo`, `CommandBufferStatus`, and the other structs core passes by value.
 //!
 //! Widths follow the Objective-C runtime's encodings (D41): `NSUInteger` is `u64`, `float` is
 //! `f32`, `double` is `f64`, `MTLTextureSwizzle` is `u8`. Every struct is `#[repr(C)]` with its
@@ -268,61 +267,6 @@ pub struct PixelFormatInfo {
     pub block_depth: u64,
 }
 
-/// `MTLGetTextureLevelInfoForDeviceWithOptions`'s arguments after the device (passes
-/// `format, w, h, 1, 1, 0, 0`). The parameter names are ours: the function has C linkage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct TextureLevelQuery {
-    /// `pixelFormat`.
-    pub pixel_format: u64,
-    /// `width`.
-    pub width: u64,
-    /// `height`.
-    pub height: u64,
-    /// `depth`.
-    pub depth: u64,
-    /// `arrayLength`.
-    pub array_length: u64,
-    /// `options`.
-    pub options: u64,
-    /// `flags`.
-    pub flags: u64,
-}
-
-/// `MTLTextureLevelInfo`: what `MTLGetTextureLevelInfoForDeviceWithOptions` returns, 0x68 bytes.
-/// The function has C linkage, so nothing states the fields' names; the three core reads carry
-/// names that are ours, the rest stay `field_xx`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[repr(C)]
-pub struct TextureLevelInfo {
-    /// +0x00.
-    pub field_0: u64,
-    /// +0x08.
-    pub field_8: u64,
-    /// +0x10.
-    pub field_10: u64,
-    /// +0x18.
-    pub field_18: u64,
-    /// +0x20.
-    pub field_20: u64,
-    /// +0x28.
-    pub field_28: u64,
-    /// +0x30.
-    pub field_30: u64,
-    /// +0x38: the height rounded up to whole blocks (name is ours: core multiplies it by
-    /// the array length).
-    pub aligned_height: u64,
-    /// +0x40.
-    pub field_40: u64,
-    /// +0x48 (name is ours: compared with the surface's bytes per element).
-    pub bytes_per_pixel: u64,
-    /// +0x50 (name is ours: compared with the surface's row bytes).
-    pub bytes_per_row: u64,
-    /// +0x58.
-    pub field_58: u64,
-    /// +0x60.
-    pub field_60: u64,
-}
-
 /// `MTLCommandBufferStatus` (`NSUInteger`), raw as Metal returns it (4.2 item 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
@@ -430,7 +374,6 @@ nil_default_is_default!(
     MtlSamplePosition,
     VertexAmplificationViewMapping,
     PixelFormatInfo,
-    TextureLevelInfo,
     CommandBufferStatus,
     crate::core::host::HostPtr,
 );
@@ -446,10 +389,6 @@ const _: () = assert!(size_of::<MtlViewport>() == 48);
 const _: () = assert!(size_of::<MtlScissorRect>() == 32);
 const _: () = assert!(size_of::<MtlSamplePosition>() == 8);
 const _: () = assert!(size_of::<VertexAmplificationViewMapping>() == 8);
-const _: () = assert!(size_of::<TextureLevelInfo>() == 0x68);
-const _: () = assert!(std::mem::offset_of!(TextureLevelInfo, aligned_height) == 0x38);
-const _: () = assert!(std::mem::offset_of!(TextureLevelInfo, bytes_per_pixel) == 0x48);
-const _: () = assert!(std::mem::offset_of!(TextureLevelInfo, bytes_per_row) == 0x50);
 
 #[cfg(test)]
 mod tests {

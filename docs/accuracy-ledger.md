@@ -72,7 +72,7 @@ many times. The pieces, by code:
 | `rt-unbuilt-mesh-pipeline` | mesh render pipeline states: nil and an `NSError` |
 | `rt-unbuilt-render-command` | mesh draws, tile dispatches, resolve textures, and private settings other than Metal's default: nothing encoded, a line width other than 1 drawing later lines 1 pixel wide |
 | `rt-unbuilt-compute-command` | an indirect `dispatchThreads`: nothing encoded |
-| `rt-unbuilt-predication` | command predication: a start encodes nothing, an end answers NO |
+| `rt-unbuilt-predication` | command predication: a start encodes nothing |
 | `rt-unbuilt-protection` | protection options other than 0: the command buffer runs as one with none |
 | `rt-unbuilt-fill-texture` | `fillTexture:level:slice:region:bytes:length:`: nothing encoded |
 | `rt-unbuilt-blit` | a texture fill with a colour, a buffer fill with a 4-byte pattern of more than one byte value, copies between textures with blit options, and copies between a buffer and a texture with blit options other than one plane of depth and stencil: nothing encoded |

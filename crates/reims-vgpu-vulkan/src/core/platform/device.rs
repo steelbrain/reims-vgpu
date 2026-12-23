@@ -16,9 +16,7 @@ use std::sync::Arc;
 
 use super::caps::{DeviceCaps, IdentityCaps};
 use super::host_range::HostRange;
-use super::types::{
-    ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign, TextureLevelInfo, TextureLevelQuery,
-};
+use super::types::{ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign};
 use super::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
     FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
@@ -95,10 +93,6 @@ pub const METAL_MAX_COMMAND_BUFFER_COUNT: u32 = 64;
 
 /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
 pub trait GpuDevice<P: Platform>: Handle {
-    /// sel: allowLibrariesFromOtherPlatforms SPI
-    /// Side effect only; sent once per device, where no handler is live: a raise inside it dies
-    /// at the send.
-    fn allow_foreign_libraries(&self);
     /// sel: newArgumentEncoderWithArguments: — the layout of the encoder Metal makes of
     /// `arguments`, in their order: its `encodedLength`, its `alignment` and where each argument
     /// lands. Nothing is kept. `None` where Metal makes no encoder (nil, or a raise a handler
@@ -534,9 +528,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// C SPI `MTLPixelFormatGetInfoForDevice(device, format)`
     /// 0x38 bytes, copied out whole.
     fn pixel_format_info(&self, format: u64) -> PixelFormatInfo;
-    /// C SPI `MTLGetTextureLevelInfoForDeviceWithOptions(device, …)`
-    /// 0x68 bytes.
-    fn texture_level_info(&self, q: &TextureLevelQuery) -> TextureLevelInfo;
 
     // Capabilities and creators from values.
     /// The device's capabilities: read in full on the first call for this device, then shared.

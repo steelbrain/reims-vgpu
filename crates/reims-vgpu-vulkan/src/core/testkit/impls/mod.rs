@@ -506,19 +506,13 @@ mod tests {
     /// The model setters change what the free getters answer, and log nothing
     #[test]
     fn model_setters() {
-        use crate::core::platform::descriptor::TextureDescriptor;
         use crate::core::platform::icb::{IndirectCommandBuffer, IndirectRenderCommand};
         use crate::core::platform::rate_map::{RateMap, RateMapDescriptor, RateMapLayerDescriptor};
         use crate::core::platform::resource::ComputePipeline;
         use crate::core::platform::types::SizeAndAlign;
         let p = FakePlatform::new();
         let d = p.device();
-        let td = p.texture_descriptor(&TextureDesc {
-            rotation: Some(1),
-            ..TextureDesc::default()
-        });
-        td.set_reported_rotation(3);
-        assert_eq!(td.rotation(), 3);
+        let td = p.texture_descriptor(&TextureDesc::default());
         let t = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
         let quiet = p.call_log().mark();
         t.set_gpu_resource_id(0x77);
@@ -2133,29 +2127,5 @@ mod tests {
         assert_eq!(counted, REFUSED, "a pass with no visibility result buffer");
         let end = bare.encode(OnFault::Die, RenderCmd::EndEncoding).unwrap();
         assert_eq!(end, RECORDED);
-    }
-
-    /// The tile size answers 0 and an `encodeEnd*` answers NO, as the Vulkan platform's: its
-    /// pass has no tiles, and it builds no command predication, so none is open.
-    #[test]
-    fn tiles_and_predication_answer_as_the_platform_does() {
-        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
-        use crate::core::platform::render::{RenderCmd, RenderEncoder};
-        let p = FakePlatform::new();
-        let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_sized_pass();
-        let r = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
-        assert_eq!((r.tile_width(), r.tile_height()), (0, 0));
-        r.encode(OnFault::Die, RenderCmd::EndEncoding)
-            .unwrap()
-            .go_on();
-        let c = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
-        assert_eq!(c.encode_end_if(), Ok(false));
-        assert_eq!(c.encode_end_while(), Ok(false));
-        assert_eq!(c.encode_end_do_while(None, 0, 0, 0), Ok(false));
-        c.encode(OnFault::Die, ComputeCmd::EndEncoding)
-            .unwrap()
-            .go_on();
     }
 }

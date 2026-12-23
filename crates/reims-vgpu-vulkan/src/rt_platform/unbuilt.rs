@@ -101,8 +101,7 @@ pub enum Unbuilt {
     /// Compute commands rt has no form of: an indirect `dispatchThreads`
     /// (`dispatchThreadsWithIndirectBuffer:indirectBufferOffset:`). It encodes nothing.
     ComputeCommand,
-    /// Command predication (`encodeStart*`, `encodeEnd*`): rt has none. A start encodes nothing,
-    /// and an end answers NO.
+    /// Command predication (`encodeStart*`): rt has none. A start encodes nothing.
     Predication,
     /// Protection options other than 0 (`setProtectionOptions:`): rt protects no work. The
     /// command buffer runs as one with none.

@@ -1280,13 +1280,12 @@ mod tests {
         assert_eq!(d.pixel_format(), 80);
         assert_eq!(d.texture_type(), 2);
         assert_eq!(d.storage_mode(), 2);
-        assert_eq!(d.rotation(), 1);
+        assert_eq!(d.desc().rotation, 1);
         let m = p.call_log().mark();
         d.set_resource_options(0);
-        d.set_rotation(2);
         d.set_usage(3);
         assert_eq!(sels(&p, m), ["setResourceOptions:"]);
-        assert_eq!((d.rotation(), d.storage_mode()), (2, 0));
+        assert_eq!(d.storage_mode(), 0);
         let t = p.device().new_texture(OnFault::Die, &d).unwrap().unwrap();
         assert_eq!(
             crate::core::platform::resource::Texture::resource_index(&t),

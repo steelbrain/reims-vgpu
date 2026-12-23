@@ -4,8 +4,7 @@
 //! `platform/resource.rs`.
 //!
 //! Conventions (architecture 4.2): a method with arguments, and every encode, returns
-//! `RaiseResult<T>`; the zero-argument getters `tile_width`/`tile_height` return `u64`. An object
-//! argument is `Option<&P::X>` unless every caller is shown never to pass nil, and the `nil:` line
+//! `RaiseResult<T>`. An object argument is `Option<&P::X>` unless every caller is shown never to pass nil, and the `nil:` line
 //! of such a method says why. A C array passed with a count or a range is a slice whose length is
 //! that count or `range.length`; its elements are `Option` because they are filled from lookups
 //! that return nil. An SPI selector the encoder does not implement raises
@@ -861,12 +860,4 @@ pub trait RenderEncoder<P: Platform>: Handle {
     {
         run()
     }
-    /// sel: tileHeight
-    /// Declared on MTLRenderCommandEncoder (protocol).
-    /// A zero-argument getter: a raise dies at the send (4.2 item 3).
-    fn tile_height(&self) -> u64;
-    /// sel: tileWidth
-    /// Declared on MTLRenderCommandEncoder (protocol).
-    /// A zero-argument getter: a raise dies at the send (4.2 item 3).
-    fn tile_width(&self) -> u64;
 }

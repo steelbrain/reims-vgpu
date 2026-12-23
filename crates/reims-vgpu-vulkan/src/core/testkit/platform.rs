@@ -260,7 +260,6 @@ impl Platform for FakePlatform {
                     mipmap_level_count: levels,
                     ..TexDesc::default()
                 },
-                reported_rotation: None,
                 options_set: false,
             })))
     }
