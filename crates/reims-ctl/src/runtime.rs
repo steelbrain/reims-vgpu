@@ -982,12 +982,14 @@ fn sata_disk(vm: &Vm, q: &Q35, installer: &Path) -> String {
 }
 
 /// What is known to be wrong with `vm` on this host, as the interface's view of it and
-/// `reims-ctl show` list it: the host's kernel, which keeps it from starting, what in its
-/// settings its guest does not work with, then what starting it warns of.
+/// `reims-ctl show` list it: the host's kernel, which keeps it from starting, that it is still on
+/// an older build of reims-vgpu, what in its settings its guest does not work with, then what
+/// starting it warns of.
 pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
     let graphics = vm.config.graphics();
     crate::create::old_kernel_note(vm.name(), host, graphics, host_kernel())
         .into_iter()
+        .chain(crate::suspend::old_build(vm))
         .chain(vm.config.incompatibilities())
         .chain(warnings(vm, host))
         .chain(crate::usb::problems(vm))

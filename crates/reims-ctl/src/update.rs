@@ -212,6 +212,13 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
     if let Some(slower) = slower_start(Host::current()).filter(|_| done == Outcome::Updated) {
         println!("{slower}");
     }
+    if done == Outcome::Updated {
+        let vms = crate::vm::Registry::load().unwrap_or_default().vms;
+        let vms = vms.iter().filter_map(|e| crate::vm::Vm::load(&e.dir).ok());
+        for old in vms.filter_map(|vm| crate::suspend::left_by_an_update(&vm)) {
+            println!("{old}");
+        }
+    }
     Ok(done)
 }
 

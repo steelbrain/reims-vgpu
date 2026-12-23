@@ -1090,6 +1090,42 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     assert_eq!(again, (program, now));
 }
 
+/// A suspended VM whose kept QEMU is not the installed one is said to be on the older build, with
+/// the way to the new one; not while they are the same build, linked or copied, nor for a VM that
+/// has none kept or is not suspended
+#[test]
+fn a_vm_suspended_on_an_older_build_says_so() {
+    let env = Env::new("suspend-old");
+    let vm = vm(&env);
+    let build = env.root.join("qemu");
+    std::fs::create_dir_all(build.join("bin")).unwrap();
+    let installed = build.join("bin").join(vm.config.profile.qemu_binary());
+    std::fs::write(&installed, "one").unwrap();
+    assert_eq!(kept_build(&vm), None);
+    keep_qemu(&vm.dir, &installed, Vec::new()).unwrap();
+    assert_eq!(kept_build(&vm), None, "neither suspended nor running");
+    suspended_on(&vm.dir, &[]);
+    let kept = kept_build(&vm).unwrap();
+    assert!(same_build(&kept, &installed));
+
+    // An update puts another file in its place.
+    std::fs::remove_file(&installed).unwrap();
+    std::fs::write(&installed, "another").unwrap();
+    assert!(!same_build(&kept, &installed));
+    // One of the same size, of another time.
+    std::fs::write(&installed, "two").unwrap();
+    let day = std::fs::metadata(&kept).unwrap().modified().unwrap() + Duration::from_secs(86400);
+    let f = (std::fs::OpenOptions::new().write(true).open(&installed)).unwrap();
+    f.set_modified(day).unwrap();
+    assert!(!same_build(&kept, &installed));
+    let said = left_by_an_update(&vm).unwrap();
+    assert!(
+        said.starts_with("t is still on the reims-vgpu it was suspended with")
+            && said.ends_with("start it, shut down macOS in it once, and start it again."),
+        "{said}"
+    );
+}
+
 /// A VM that was brought back is suspended and brought back again, and again: what it runs on is
 /// kept through all of them, for a QEMU of reims-ctl's and for one the user named, of which only
 /// the device's option ROM is. A state that names a file that is gone is refused, by the suspend

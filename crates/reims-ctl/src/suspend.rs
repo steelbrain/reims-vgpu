@@ -12,7 +12,8 @@
 //! - `suspended-qemu/`: the QEMU the VM ran on, its build's whole directory (hard links where the
 //!   file system makes them, else copies) and its device's option ROM. Another build of the
 //!   library refuses the state, so an update of reims-ctl, which replaces QEMU, leaves the way
-//!   back whole. A VM brought back runs on it, and the VM's next boot removes it.
+//!   back whole. A VM brought back runs on it, and the VM's next boot removes it. One that is only
+//!   ever suspended so stays on it, which reims-ctl says once another is installed ([`old_build`]).
 //!
 //! A suspend builds `suspended.part/` and renames it into place last, once the state and the
 //! record are on the disk; QEMU quits after that. Any failure before the rename removes it and
@@ -220,6 +221,50 @@ pub fn since(vm: &Vm) -> Option<String> {
         Ok(r) => r.suspended,
         Err(_) => "an unknown time".to_string(),
     })
+}
+
+/// What the user of `vm` is told where it is suspended on, or runs again on, a build of reims-vgpu
+/// other than the one installed: no update reaches it until macOS shuts down.
+pub fn old_build(vm: &Vm) -> Option<String> {
+    let installed = crate::install::qemu_binary(vm.config.profile).ok()?;
+    kept_build(vm)
+        .filter(|kept| !same_build(kept, &installed))
+        .map(|_| old_build_line(vm))
+}
+
+/// [`old_build`] right after an update, which installed another build than any VM keeps.
+pub fn left_by_an_update(vm: &Vm) -> Option<String> {
+    kept_build(vm).map(|_| old_build_line(vm))
+}
+
+/// The kept QEMU ([`keep_qemu`]) that `vm` is suspended on, or that it runs on since it was brought
+/// back; None where it has none of a build of reims-ctl's.
+fn kept_build(vm: &Vm) -> Option<PathBuf> {
+    let bin = vm.dir.join(QEMU).join("build").join("bin");
+    let kept = bin.join(vm.config.profile.qemu_binary());
+    (kept.is_file() && (saved(vm) || runtime::running(vm))).then_some(kept)
+}
+
+/// Whether the QEMU `kept` is the file `installed`, linked or copied ([`link_tree`]): of its size,
+/// and last changed when it was, but for the 2 s to which some file systems keep that time.
+fn same_build(kept: &Path, installed: &Path) -> bool {
+    let of = |p: &Path| std::fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?)));
+    let (Ok((a, then)), Ok((b, now))) = (of(kept), of(installed)) else {
+        return true;
+    };
+    let apart = now
+        .duration_since(then)
+        .unwrap_or_else(|earlier| earlier.duration());
+    a == b && apart <= Duration::from_secs(2)
+}
+
+fn old_build_line(vm: &Vm) -> String {
+    let first = if saved(vm) { "start it, " } else { "" };
+    format!(
+        "{} is still on the reims-vgpu it was suspended with, not the one installed now. To bring \
+         it up to date, {first}shut down macOS in it once, and start it again.",
+        vm.name()
+    )
 }
 
 /// Refuses what waits while `vm` is suspended: `what`, such as `its settings can't change`, with
@@ -1303,6 +1348,12 @@ fn link_tree(from: &Path, to: &Path) -> Result<()> {
             std::fs::copy(src.with_file_name(target), &dst)?;
         } else if std::fs::hard_link(&src, &dst).is_err() {
             std::fs::copy(&src, &dst)?;
+            // As the link would have it, which tells the build from another ([`same_build`]).
+            if let Ok(changed) = e.metadata().and_then(|m| m.modified())
+                && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&dst)
+            {
+                let _ = f.set_modified(changed);
+            }
         }
     }
     Ok(())

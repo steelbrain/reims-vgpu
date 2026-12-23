@@ -1620,11 +1620,13 @@ fn list(json: bool) -> Result<()> {
         "{:<20} {:<10} {:>5} {:>7} {:<11} DIR",
         "NAME", "STATE", "CPUS", "MEMORY", "GRAPHICS"
     );
-    // Why each paused VM is paused, and how to see a headless one's screen, below the table.
+    // Why each paused VM is paused, how to see a headless one's screen, and which is still on an
+    // older reims-vgpu, below the table.
     let mut notes = Vec::new();
     for e in &reg.vms {
         match Vm::load(&e.dir) {
             Ok(vm) => {
+                notes.extend(crate::suspend::old_build(&vm));
                 let c = &vm.config;
                 let state = if !runtime::running(&vm) {
                     if crate::suspend::saved(&vm) {
