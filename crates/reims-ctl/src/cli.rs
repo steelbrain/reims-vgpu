@@ -2362,6 +2362,12 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
             c.extra_env.insert(k.into(), v.into());
         }
     }
+    // Said now, not at the next start.
+    if a.audio_backend.is_some()
+        && let Ok(qemu) = install::qemu_binary(vm.config.profile)
+    {
+        runtime::refuse_no_backend(&vm, &install::audio_backends(&qemu))?;
+    }
     vm.save()?;
     let note = if runtime::running(&vm) {
         " (at its next start)"

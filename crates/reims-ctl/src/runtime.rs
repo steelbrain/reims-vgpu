@@ -1113,19 +1113,24 @@ fn default_audio_backend(vm: &Vm, backends: &[String]) -> String {
     }
 }
 
+/// Refuses the audio backend `vm` names where its QEMU, which has `backends`, has none of that name;
+/// no `backends` where that can't be told.
+pub fn refuse_no_backend(vm: &Vm, backends: &[String]) -> Result<()> {
+    match &vm.config.audio.backend {
+        Some(b) if !backends.is_empty() && !backends.contains(b) => bail!(
+            "this QEMU has no {b} audio backend; it has {}",
+            backends.join(", ")
+        ),
+        _ => Ok(()),
+    }
+}
+
 pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     let qemu = crate::install::qemu_binary(vm.config.profile)?;
     let backends = crate::install::audio_backends(&qemu);
     let audio_backend = default_audio_backend(vm, &backends);
-    if vm.config.audio.enabled
-        && let Some(b) = &vm.config.audio.backend
-        && !backends.is_empty()
-        && !backends.contains(b)
-    {
-        bail!(
-            "this QEMU has no {b} audio backend; it has {}",
-            backends.join(", ")
-        );
+    if vm.config.audio.enabled {
+        refuse_no_backend(vm, &backends)?;
     }
     let screen = crate::host::has_screen(&vm.config.extra_env);
     if vm.config.graphics() == Graphics::VmwareSvga && screen {
@@ -5811,6 +5816,28 @@ mod tests {
         );
         assert!(!crate::suspend::saved(&f.vm));
         assert_eq!(*f.status.lock().unwrap(), "running");
+    }
+
+    /// An audio backend the VM's QEMU was not built with is refused, naming those it has; where
+    /// they can't be told, or the VM names none, nothing is.
+    #[test]
+    fn an_audio_backend_its_qemu_lacks_is_refused() {
+        let mut config = crate::vm::tests::x86_64_config();
+        config.audio.backend = Some("pipewier".into());
+        let mut vm = Vm {
+            dir: "/vms/t".into(),
+            config,
+        };
+        let has = ["none", "pipewire"].map(String::from);
+        assert_eq!(
+            refuse_no_backend(&vm, &has).unwrap_err().to_string(),
+            "this QEMU has no pipewier audio backend; it has none, pipewire"
+        );
+        assert!(refuse_no_backend(&vm, &[]).is_ok());
+        for named in [Some("pipewire".to_string()), None] {
+            vm.config.audio.backend = named;
+            assert!(refuse_no_backend(&vm, &has).is_ok());
+        }
     }
 
     /// A resume of a VM whose disk is still full, which QEMU pauses again at once as it runs the
