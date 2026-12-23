@@ -136,25 +136,9 @@ pub struct EncoderCapabilities {
     /// `VAConfigAttribEncMaxRefFrames`: list 0 in the low 16 bits, list 1
     /// in the high.
     pub max_ref_frames: Option<u32>,
-    /// `VAConfigAttribEncMaxSlices`.
-    pub max_slices: Option<u32>,
-    /// `VAConfigAttribEncSliceStructure`: `VA_ENC_SLICE_STRUCTURE_*` bits.
-    pub slice_structure: Option<u32>,
     /// `VAConfigAttribEncQualityRange`: the lowest quality level (1 is the
     /// best).
     pub quality_range: Option<u32>,
-    /// `VAConfigAttribEncIntraRefresh`.
-    pub intra_refresh: Option<u32>,
-    /// `VAConfigAttribEncSkipFrame`.
-    pub skip_frame: Option<u32>,
-    /// `VAConfigAttribEncROI`.
-    pub roi: Option<u32>,
-    /// `VAConfigAttribEncRateControlExt`.
-    pub rate_control_ext: Option<u32>,
-    /// `VAConfigAttribMaxFrameSize`.
-    pub max_frame_size: Option<u32>,
-    /// `VAConfigAttribPredictionDirection`: `VA_PREDICTION_DIRECTION_*`.
-    pub prediction_direction: Option<u32>,
     /// `VAConfigAttribMaxPictureWidth`.
     pub max_width: Option<u32>,
     /// `VAConfigAttribMaxPictureHeight`.
@@ -180,15 +164,7 @@ impl EncoderCapabilities {
             ffi::VAConfigAttribRateControl,
             ffi::VAConfigAttribEncPackedHeaders,
             ffi::VAConfigAttribEncMaxRefFrames,
-            ffi::VAConfigAttribEncMaxSlices,
-            enc::VAConfigAttribEncSliceStructure,
             enc::VAConfigAttribEncQualityRange,
-            enc::VAConfigAttribEncIntraRefresh,
-            enc::VAConfigAttribEncSkipFrame,
-            enc::VAConfigAttribEncROI,
-            enc::VAConfigAttribEncRateControlExt,
-            enc::VAConfigAttribMaxFrameSize,
-            enc::VAConfigAttribPredictionDirection,
             ffi::VAConfigAttribMaxPictureWidth,
             ffi::VAConfigAttribMaxPictureHeight,
             enc::VAConfigAttribEncHEVCFeatures,
@@ -202,19 +178,11 @@ impl EncoderCapabilities {
             rate_control: v[1],
             packed_headers: v[2],
             max_ref_frames: v[3],
-            max_slices: v[4],
-            slice_structure: v[5],
-            quality_range: v[6],
-            intra_refresh: v[7],
-            skip_frame: v[8],
-            roi: v[9],
-            rate_control_ext: v[10],
-            max_frame_size: v[11],
-            prediction_direction: v[12],
-            max_width: v[13],
-            max_height: v[14],
-            hevc_features: v[15],
-            hevc_block_sizes: v[16],
+            quality_range: v[4],
+            max_width: v[5],
+            max_height: v[6],
+            hevc_features: v[7],
+            hevc_block_sizes: v[8],
         }))
     }
 

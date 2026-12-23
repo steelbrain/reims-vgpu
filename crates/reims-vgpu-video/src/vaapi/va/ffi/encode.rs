@@ -32,14 +32,7 @@ pub(crate) const VAEntrypointEncSlice: VAEntrypoint = 6;
 pub(crate) const VAEntrypointEncSliceLP: VAEntrypoint = 8;
 
 // VAConfigAttribType.
-pub(crate) const VAConfigAttribEncSliceStructure: VAConfigAttribType = 15;
 pub(crate) const VAConfigAttribEncQualityRange: VAConfigAttribType = 21;
-pub(crate) const VAConfigAttribEncIntraRefresh: VAConfigAttribType = 23;
-pub(crate) const VAConfigAttribEncSkipFrame: VAConfigAttribType = 24;
-pub(crate) const VAConfigAttribEncROI: VAConfigAttribType = 25;
-pub(crate) const VAConfigAttribEncRateControlExt: VAConfigAttribType = 26;
-pub(crate) const VAConfigAttribMaxFrameSize: VAConfigAttribType = 38;
-pub(crate) const VAConfigAttribPredictionDirection: VAConfigAttribType = 39;
 pub(crate) const VAConfigAttribEncHEVCFeatures: VAConfigAttribType = 50;
 pub(crate) const VAConfigAttribEncHEVCBlockSizes: VAConfigAttribType = 51;
 
@@ -972,14 +965,7 @@ mod tests {
             out,
             VAEntrypointEncSlice,
             VAEntrypointEncSliceLP,
-            VAConfigAttribEncSliceStructure,
             VAConfigAttribEncQualityRange,
-            VAConfigAttribEncIntraRefresh,
-            VAConfigAttribEncSkipFrame,
-            VAConfigAttribEncROI,
-            VAConfigAttribEncRateControlExt,
-            VAConfigAttribMaxFrameSize,
-            VAConfigAttribPredictionDirection,
             VAConfigAttribEncHEVCFeatures,
             VAConfigAttribEncHEVCBlockSizes,
             VA_RC_CBR,

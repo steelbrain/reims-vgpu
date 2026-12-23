@@ -35,7 +35,7 @@ Intel runs were made on the Iris Xe of an i9-13900H on iHD. Paths are
 | The bounded waits ("Waiting for the GPU"), and their tests on a held GPU | `src/vaapi/va/wait.rs`, `src/vaapi/va/wait/`, `src/vaapi/va/spin.rs` |
 | The encoders: `VideoEncoder` and its accelerator | `src/vaapi/va/encoder.rs`, `src/vaapi/va/encoder/`, `src/vaapi/va/ffi/encode.rs` |
 | The reims-graphics device's decode on VA-API: each picture written in place by the driver's video processing, copied by the runtime device's GPU, or copied by the CPU ("The reims-graphics device") | reims-vgpu's `src/graphics/vaapi.rs`, `src/graphics/vaapi/rt_windows.rs`, `src/graphics/video_host.rs` |
-| `vaapi-probe`, which stands in for `vainfo`; `vaapi-encode-probe`, the encoders' attributes | `examples/vaapi-probe.rs`, `examples/vaapi-encode-probe.rs` |
+| `vaapi-probe`, which stands in for `vainfo` | `examples/vaapi-probe.rs` |
 | H.264's hardware check and its tools | `tools/h264-check.sh`, `examples/h264-framemd5/`, `examples/h264-info.rs`, `examples/h264-poc1.rs`, `examples/h264-craft.rs` |
 | HEVC's hardware check and its tools | `tools/hevc-check.sh`, `examples/hevc-framemd5.rs`, `examples/hevc-info.rs`, `examples/hevc-cut.rs`, `examples/hevc-craft.rs` |
 | The encoders' tool | `examples/vaapi-encode/` |
@@ -1499,7 +1499,7 @@ is the `vaapi` module's.
 | Our rate control under a hard limit (below) | `src/codec/encode/limit_rate.rs` |
 | The core over an `Accelerator` trait, as `h264::Decoder` is | `src/codec/encode/encoder.rs` |
 | libva's encode binding, checked against the headers | `src/vaapi/va/ffi/encode.rs`, `src/vaapi/va/ffi/encode_layout.c` |
-| The driver's encoder attributes, and `vaapi-encode-probe` | `src/vaapi/va/encoder/caps.rs`, `examples/vaapi-encode-probe.rs` |
+| The driver's encoder attributes | `src/vaapi/va/encoder/caps.rs` |
 | The VA accelerator: config, context, surfaces, buffers, coded buffer | `src/vaapi/va/encoder/accelerator.rs`, `params.rs`, `surfaces.rs` |
 | `VideoEncoder` | `src/vaapi/va/encoder.rs` |
 | The checks' tool | `examples/vaapi-encode/` |
@@ -1510,8 +1510,9 @@ GOP planning (`KeyFrames`, `DecodeTimes`), the configuration records
 
 ### What the driver offers
 
-`vaapi-encode-probe`, run 2026-10-24 on both AMD GPUs, Mesa 26.2.4. The
-answers are the same on both nodes, and for every profile but where shown.
+Asked 2026-10-24 on both AMD GPUs, Mesa 26.2.4. The answers are the same on
+both nodes, and for every profile but where shown. libva-utils' `vainfo -a`
+prints them.
 
 | attribute | H.264 (CB, Main, High) | HEVC (Main, Main 10) |
 |---|---|---|

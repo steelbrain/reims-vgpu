@@ -356,14 +356,7 @@ int main(void)
     RC(frame_tolerance_mode);
     C(VAEntrypointEncSlice);
     C(VAEntrypointEncSliceLP);
-    C(VAConfigAttribEncSliceStructure);
     C(VAConfigAttribEncQualityRange);
-    C(VAConfigAttribEncIntraRefresh);
-    C(VAConfigAttribEncSkipFrame);
-    C(VAConfigAttribEncROI);
-    C(VAConfigAttribEncRateControlExt);
-    C(VAConfigAttribMaxFrameSize);
-    C(VAConfigAttribPredictionDirection);
     C(VAConfigAttribEncHEVCFeatures);
     C(VAConfigAttribEncHEVCBlockSizes);
     C(VA_RC_CBR);
