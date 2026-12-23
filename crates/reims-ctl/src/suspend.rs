@@ -896,9 +896,9 @@ fn save_stopped(
         std::io::Write::write_all(&mut f, text.as_bytes())?;
         f.sync_all()
     })?;
-    crate::snapshot::sync_dir(part);
+    let _ = crate::os::sync_dir(part);
     std::fs::rename(part, vm.dir.join(DIR))?;
-    crate::snapshot::sync_dir(&vm.dir);
+    let _ = crate::os::sync_dir(&vm.dir);
     Ok(())
 }
 
@@ -1294,7 +1294,7 @@ impl Saved {
         let used = vm.dir.join(USED);
         let _ = std::fs::remove_dir_all(&used);
         std::fs::rename(&self.dir, &used)?;
-        crate::snapshot::sync_dir(&vm.dir);
+        let _ = crate::os::sync_dir(&vm.dir);
         if let Err(e) = q.execute("cont", None) {
             std::fs::rename(&used, &self.dir)?;
             return Err(e);

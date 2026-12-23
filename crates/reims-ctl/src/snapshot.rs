@@ -1011,7 +1011,7 @@ fn write_journal(vm: &Vm, j: &Journal) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("write {}", f.display()));
     }
-    sync_dir(&vm.dir.join(DIR));
+    let _ = crate::os::sync_dir(&vm.dir.join(DIR));
     Ok(())
 }
 
@@ -1022,17 +1022,6 @@ fn sync_file(p: &Path) -> Result<()> {
         .open(p)
         .and_then(|h| h.sync_all())
         .with_context(|| format!("sync {}", p.display()))
-}
-
-/// Syncs a directory's entries, its renames among them, to the disk where the OS lets a program
-/// ask (on Windows, NTFS logs its renames itself).
-pub(crate) fn sync_dir(d: &Path) {
-    #[cfg(unix)]
-    if let Ok(h) = std::fs::File::open(d) {
-        let _ = h.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = d;
 }
 
 /// What to say where a restore of `vm`'s was cut off part way, its journal there: the VM does
@@ -1382,7 +1371,7 @@ fn forward(
             c.moved.push((live, old));
         }
     }
-    sync_dir(&vm.dir);
+    let _ = crate::os::sync_dir(&vm.dir);
     // The settings last.
     j.step = Step::Settings;
     write_journal(vm, j)?;
@@ -1432,7 +1421,7 @@ fn resume(
                 .with_context(|| format!("move {}", live.display()))?;
         }
     }
-    sync_dir(&vm.dir);
+    let _ = crate::os::sync_dir(&vm.dir);
     j.step = j.step.max(Step::Settings);
     write_journal(vm, j)?;
     write_whole(&vm.dir.join(CONFIG_FILE), settings)?;
