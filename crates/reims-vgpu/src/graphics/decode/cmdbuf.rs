@@ -2233,11 +2233,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Asked of the table as it is, no view of it taken for the look, and only where the
         // buffer's answer may wait for a make; a table another thread holds counts as never ran,
         // and its dispatches are then read.
-        let hold = self.hold_for_makes.get();
+        let may_wait = self.hold_for_makes.get();
         let context = std::cell::OnceCell::new();
         let ran = |state: u64| {
             let of = || self.context.and_then(|context| self.context_state(context));
-            !hold
+            !may_wait
                 || (context.get_or_init(of).as_ref()).is_some_and(|context| {
                     context.try_all_dispatched(std::iter::once(state)) == Some(true)
                 })
