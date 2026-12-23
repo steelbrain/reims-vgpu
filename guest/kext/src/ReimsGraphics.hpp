@@ -593,6 +593,7 @@ private:
 	static constexpr UInt32 kServiceNoRoom = 1u << 1;
 	UInt32 serviceDisplay(ReimsGraphics *fb);
 	UInt32 postKept(ReimsGraphics *fb);
+	bool postCursor(const RgfxMoveCursor &m);
 	// A PRESENT_SURFACE, with the surface's CPU generation where it is `cached`; makePresent makes
 	// it of this display, and sendPresent puts it on the ring where it fits, and counts its
 	// surface shown.
@@ -815,9 +816,12 @@ private:
 
 	// Display 0's alone, held across the post of what a display keeps for want of room on ring 0
 	// (RgfxKeptPosts.hpp), before interruptLock and the ring's submitLock where they are taken.
+	// On x86-64 hiddenLock is taken before it.
 	IOSimpleLock *keptLock;
+	// Under it: this display's MOVE_CURSOR that found no room (postCursor).
+	RgfxKeptPost<RgfxMoveCursor> keptCursor;
 #if defined(__arm64e__)
-	// Under it: this display's present that found no room (presentOrKeep).
+	// And its present (presentOrKeep).
 	RgfxKeptPost<Present> keptPresent;
 #endif
 

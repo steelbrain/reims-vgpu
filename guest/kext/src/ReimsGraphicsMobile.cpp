@@ -1228,10 +1228,10 @@ void ReimsGraphics::postMobileCursorColor()
 }
 
 // MOVE_CURSOR where the cursor's place or visibility changes: the hot spot at the swap's position
-// plus the image's hot spot in its surface. Never waits: a post the ring has no room for is
-// left, and the next swap's layer 1 posts it again. Once posted, the cursor shown is the landing
-// of display 0's post of a move, if one is out, and each display's place that changed is told
-// the host (ReimsGraphicsPointer.cpp).
+// plus the image's hot spot in its surface. Never waits: a post the ring has no room for is kept
+// for the work loop (postCursor), as no swap may come after this one. Posted or kept, the cursor
+// shown is the landing of display 0's post of a move, if one is out, and each display's place that
+// changed is told the host (ReimsGraphicsPointer.cpp).
 bool ReimsGraphics::postMobileCursorMove(int32_t x, int32_t y, bool visible)
 {
 	int32_t mx = 0, my = 0;
@@ -1242,7 +1242,7 @@ bool ReimsGraphics::postMobileCursorMove(int32_t x, int32_t y, bool visible)
 	m.x = mx;
 	m.y = my;
 	m.visible = visible ? 1u : 0u;
-	if (!tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr))
+	if (!postCursor(m))
 		return false;
 	mobileCursor.posted(mx, my, visible);
 	ReimsGraphics *owner = isHead() ? device : this;

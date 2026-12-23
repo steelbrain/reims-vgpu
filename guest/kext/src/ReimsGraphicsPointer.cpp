@@ -296,8 +296,7 @@ void ReimsGraphics::lookAtHiddenCursor(thread_call_param_t self, thread_call_par
 		RgfxHiddenCursor *cursor = &me->hiddenCursors[index];
 		const RgfxSharedCursorAt at = cursor->hidden ? fbs[i]->sharedCursorAt()
 		                                             : RgfxSharedCursorAt{};
-		if (rgfxHiddenCursorMoved(cursor, at, &m.x, &m.y) &&
-		    me->tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr))
+		if (rgfxHiddenCursorMoved(cursor, at, &m.x, &m.y) && fbs[i]->postCursor(m))
 			rgfxHiddenCursorReported(cursor, at);
 		IOSimpleLockUnlock(me->hiddenLock);
 	}

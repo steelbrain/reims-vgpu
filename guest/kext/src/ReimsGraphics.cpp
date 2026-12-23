@@ -1020,17 +1020,40 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 // What display `fb` keeps for want of room (RgfxKeptPosts.hpp), posted again.
 UInt32 ReimsGraphics::postKept(ReimsGraphics *fb)
 {
-	RgfxKeptAgain again = RgfxKeptAgain::Nothing;
-#if defined(__arm64e__)
+	const auto served = [](RgfxKeptAgain again) -> UInt32 {
+		return again == RgfxKeptAgain::Nothing  ? 0
+		       : again == RgfxKeptAgain::Posted ? kServiceDid
+		                                        : kServiceDid | kServiceNoRoom;
+	};
+	UInt32 did = 0;
 	IOSimpleLockLock(keptLock);
-	again = rgfxPostKept(fb->keptPresent, [fb](const Present &p) {
+	did |= served(rgfxPostKept(fb->keptCursor, [fb](const RgfxMoveCursor &m) {
+		return fb->tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
+	}));
+#if defined(__arm64e__)
+	did |= served(rgfxPostKept(fb->keptPresent, [fb](const Present &p) {
 		return fb->sendPresent(p, &fb->mobilePresentSeqno);
-	});
-	IOSimpleLockUnlock(keptLock);
+	}));
 #endif
-	return again == RgfxKeptAgain::Nothing  ? 0
-	       : again == RgfxKeptAgain::Posted ? kServiceDid
-	                                        : kServiceDid | kServiceNoRoom;
+	IOSimpleLockUnlock(keptLock);
+	return did;
+}
+
+// MOVE_CURSOR `m` of this display on the ring, or kept, the display's newest alone, for the work
+// loop to post once there is room (RgfxKeptPosts.hpp): false where the device is stopped. Never
+// blocks.
+bool ReimsGraphics::postCursor(const RgfxMoveCursor &m)
+{
+	if (!device || !device->ready)
+		return false;
+	IOSimpleLockLock(device->keptLock);
+	const bool posted = rgfxPostOrKeep(keptCursor, m, [this](const RgfxMoveCursor &c) {
+		return tryPost(RGFX_CMD_MOVE_CURSOR, &c, sizeof(c), nullptr);
+	});
+	IOSimpleLockUnlock(device->keptLock);
+	if (!posted)
+		kickWorkLoop();
+	return true;
 }
 
 UInt32 ReimsGraphics::copyDisplays(ReimsGraphics **out)
@@ -2192,6 +2215,7 @@ bool ReimsGraphics::start(IOService *provider)
 	vtConsumed = 0;
 	displayBoundsTaken = false;
 	boundsTold = {};
+	keptCursor = {};
 	displayCount = 0;
 	refreshes = {};
 	wranglerNotifier = nullptr;
@@ -2888,6 +2912,7 @@ bool ReimsGraphics::startHead(IOService *provider)
 	displayRateTaken = device->displayRateTaken;
 	displayPowerTaken = device->displayPowerTaken;
 	assignedLength = device->assignedLength;
+	keptCursor = {};
 	started = false;
 	modeSet.reset();
 	largestScanout = 0;
@@ -3696,8 +3721,9 @@ IOReturn ReimsGraphics::setCursorImage(void *cursorImage)
 }
 
 // IOFramebuffer gives the image's top-left corner; MOVE_CURSOR takes the
-// hotspot's place. On x86-64, the displays' rectangles that changed follow it
-// (tellBounds). Never blocks.
+// hotspot's place. The displays' rectangles that changed follow it (tellBounds).
+// Never blocks: a hide, or a last move, may be followed by no other call, so a state
+// that finds the ring full is kept for the work loop to post (postCursor).
 IOReturn ReimsGraphics::setCursorState(SInt32 x, SInt32 y, bool visible)
 {
 	RgfxMoveCursor m = {};
@@ -3705,14 +3731,13 @@ IOReturn ReimsGraphics::setCursorState(SInt32 x, SInt32 y, bool visible)
 	m.x = x + static_cast<SInt32>(hotX);
 	m.y = y + static_cast<SInt32>(hotY);
 	m.visible = visible ? 1u : 0u;
-#if defined(__x86_64__)
 	// The move and what it left of the cursor, under the hidden cursor's lock: a look at the hidden
 	// cursor posts its report under it too, so none follows a show it was read before.
 	ReimsGraphics *owner = isHead() ? device : this;
 	IOSimpleLock *hidden = owner->hiddenLock;
 	if (hidden)
 		IOSimpleLockLock(hidden);
-	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
+	const bool posted = postCursor(m);
 	if (hidden) {
 		const UInt32 index = owner->drivenIndex(displayId);
 		if (posted && index < RGFX_DISPLAYS_MAX)
@@ -3721,9 +3746,6 @@ IOReturn ReimsGraphics::setCursorState(SInt32 x, SInt32 y, bool visible)
 		IOSimpleLockUnlock(hidden);
 	}
 	owner->tellBounds();
-#else
-	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
-#endif
 	return posted ? kIOReturnSuccess : kIOReturnBusy;
 }
 

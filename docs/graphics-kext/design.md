@@ -2760,9 +2760,9 @@ only where no negotiation can carry it.
   queue's. The waiting producer looks again at that record: one interrupt after
   the host's take, not at a sleep's end. Every host offers it. A display's
   state whose poster may not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in
-  the display class's gate) waits so without a thread: the kext keeps the
-  newest one of each display that found ring 0 full, and its work loop posts it
-  at the record (`RgfxKeptPosts.hpp`).
+  the display class's gate, and each `MOVE_CURSOR`) waits so without a thread:
+  the kext keeps the newest one of each display that found ring 0 full, and its
+  work loop posts it at the record (`RgfxKeptPosts.hpp`).
 - Bit 18 is `COMMIT_ORDER`: a command buffer is committed after the buffers of
   its process's other queues it names (`RGFX_OP_COMMIT_ORDER`; "Commit order",
   below).
