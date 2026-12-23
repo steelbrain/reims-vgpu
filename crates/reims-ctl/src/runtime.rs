@@ -38,7 +38,8 @@ use crate::vm::{DEFAULT_STOP_TIMEOUT, DiskController, Graphics, ImageFormat, Q35
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// QEMU's pid, while it runs.
@@ -1234,7 +1235,60 @@ pub fn refuse_no_backend(vm: &Vm, backends: &[String]) -> Result<()> {
     }
 }
 
-pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
+/// What finds the Vulkan driver of a VM's GPU: [`crate::gpu::driver_at_start`].
+type AskDriver = dyn Fn(&Vm, Host) -> Option<PathBuf> + Send + Sync;
+
+/// The Vulkan driver of a VM's GPU ([`AskDriver`]), asked for at a start's first moment on a
+/// thread of its own: a driver can take longer to answer than the rest of the start takes to be
+/// ready for QEMU. A start refused meanwhile does not wait for the answer.
+struct AskedDriver {
+    /// The VM it was asked for: its settings then.
+    vm: Vm,
+    host: Host,
+    ask: Arc<AskDriver>,
+    answer: std::thread::JoinHandle<Option<PathBuf>>,
+}
+
+impl AskedDriver {
+    /// Asks for `vm`'s, as it starts with `extras`.
+    fn new(vm: &Vm, host: Host, extras: &StartExtras) -> Self {
+        Self::by(vm, host, extras, Arc::new(crate::gpu::driver_at_start))
+    }
+
+    /// [`AskedDriver::new`], by `ask`.
+    fn by(vm: &Vm, host: Host, extras: &StartExtras, ask: Arc<AskDriver>) -> Self {
+        let mut vm = vm.clone();
+        extras.apply(&mut vm.config);
+        let (asked, by) = (vm.clone(), Arc::clone(&ask));
+        Self {
+            vm,
+            host,
+            ask,
+            answer: std::thread::spawn(move || by(&asked, host)),
+        }
+    }
+
+    /// The answer for `vm`, the VM as it starts: asked again where its GPU's settings changed since
+    /// ([`refind_gpu`]).
+    fn answer(self, vm: &Vm) -> Option<PathBuf> {
+        if vm.config.gpu != self.vm.config.gpu {
+            return (self.ask)(vm, self.host);
+        }
+        self.answer.join().unwrap_or_default()
+    }
+}
+
+/// What QEMU's command reads of the host for `vm`, with its GPU's driver as `asked` answers.
+fn context(vm: &Vm, host: Host, asked: AskedDriver) -> Result<Ctx> {
+    let ctx = context_but_gpu(vm, host)?;
+    Ok(Ctx {
+        gpu_driver: asked.answer(vm),
+        ..ctx
+    })
+}
+
+/// [`context`] with no GPU driver found ([`Ctx::gpu_driver`]).
+fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     let qemu = crate::install::qemu_binary(vm.config.profile)?;
     let backends = crate::install::audio_backends(&qemu);
     let audio_backend = default_audio_backend(vm, &backends);
@@ -1296,6 +1350,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         screen,
         headless: false,
         graphics_rom: graphics_rom(vm)?,
+        gpu_driver: None,
         arm64,
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_holds_macos: disk_holds_macos(vm),
@@ -1460,13 +1515,14 @@ pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invoc
 }
 
 /// [`invocation_for_print`], with `vm` as the start runs it ([`as_started`]), which a script of
-/// `reims-ctl command` is written from with the command ([`script_inputs`]).
+/// `reims-ctl command` is written from with the command ([`script_inputs`]). Its QEMU loads every
+/// Vulkan driver, as a script has no second try of a start's ([`every_driver_after`]).
 pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocation, Vm)> {
     crate::update::refuse_replaced()?;
     let _ = trim_aux(vm);
     let started = as_started(vm, host, &crate::gpu::probes);
     let vm = &started;
-    let ctx = context(vm, host).unwrap_or_else(|_| {
+    let ctx = context_but_gpu(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
@@ -1492,6 +1548,7 @@ pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocat
             screen: crate::host::has_screen(&vm.config.extra_env),
             headless: false,
             graphics_rom: graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path()),
+            gpu_driver: None,
             arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
                 ambrosia: crate::ambrosia::path(),
                 bundle: crate::prebuilt::ambrosia_bundle_path(
@@ -2421,15 +2478,16 @@ pub fn start_after(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
     let held = hold_to_start(vm, progress)?;
+    let asked = AskedDriver::new(vm, host, extras);
     if crate::suspend::saved(vm) {
-        return bring_back(vm, host, headless, extras, held, progress);
+        return bring_back(vm, host, headless, extras, asked, held, progress);
     }
     let ready = ready_to_run(vm, host, extras, go, progress)?;
     let (vm, left_copy) = (&ready.vm, ready.left_copy);
     let first_boot = vm.config.profile == Profile::VmappleArm64 && crate::first_boot::left(vm);
     let ctx = Ctx {
         headless,
-        ..context(vm, host)?
+        ..context(vm, host, asked)?
     };
     // A VM asking for more vCPUs than this host has gets the host's count, said once; its
     // settings keep what it asks for.
@@ -2451,12 +2509,13 @@ pub fn start_after(
 /// on, loads the VM's state and lets the guest run on. A state that does not load is kept, and the
 /// QEMU, which never ran the guest, is ended. `headless` and `extras`, which are for a boot, are
 /// not taken: the VM comes back on the command it ran on, in the environment its settings give.
-/// `held` is let go of once the state is loaded.
+/// `asked` is its GPU's driver. `held` is let go of once the state is loaded.
 fn bring_back(
     vm: &Vm,
     host: Host,
     headless: bool,
     extras: &StartExtras,
+    asked: AskedDriver,
     held: crate::hold::Hold,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
@@ -2480,7 +2539,7 @@ fn bring_back(
     preflight(vm, host)?;
     let ctx = Ctx {
         headless: saved.headless(),
-        ..context(vm, host)?
+        ..context(vm, host, asked)?
     };
     let inv = Invocation {
         program: saved.program(),
@@ -2506,10 +2565,12 @@ fn bring_back(
 
 /// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
 /// start says of how it was launched ([`launch_note`]). A start Windows refused the VM's RAM runs
-/// once more after a wait ([`retry_after`]). `left_copy` is [`Ready::left_copy`]. Where another
-/// QEMU runs the VM first ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which
-/// holds the VM from no start ([`crate::hold`]), the start is refused and names it: the pid
-/// returned is one this start launched, which its caller may end.
+/// once more after a wait ([`retry_after`]), and one limited to its GPU's own Vulkan driver, on
+/// which the library opened no GPU, once more with every driver ([`every_driver_after`]).
+/// `left_copy` is [`Ready::left_copy`]. Where another QEMU runs the VM first
+/// ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which holds the VM from no
+/// start ([`crate::hold`]), the start is refused and names it: the pid returned is one this start
+/// launched, which its caller may end.
 fn run_qemu(
     vm: &Vm,
     host: Host,
@@ -2520,23 +2581,25 @@ fn run_qemu(
 ) -> Result<(i32, Option<String>)> {
     let manager = UserManager::current();
     let launch = launch(vm.name(), manager);
-    if let Launch::Scope(unit) = &launch {
-        scope_ended(
+    let last_ended = || match &launch {
+        Launch::Scope(unit) => scope_ended(
             vm.name(),
             unit,
             SCOPE_END_WAIT,
             || unit_active(unit),
             || pid(vm),
-        )?;
-    }
+        ),
+        _ => Ok(()),
+    };
+    last_ended()?;
     let note = launch_note(vm.name(), &launch);
     let sock = prepare_run(vm)?;
     // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
     crate::usb::hold_ios(Some(vm), &[]);
 
+    let mut inv = inv.clone();
     let mut tries = 0;
     'start: loop {
-        tries += 1;
         let mut log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -2589,6 +2652,18 @@ fn run_qemu(
             CameUp::NotStarted => bail!("QEMU did not start:\n{}", said_last(&vm.qemu_log(), 15)),
             CameUp::Exited => {
                 let log = said_last(&vm.qemu_log(), 15);
+                if let Some(every) = every_driver_after(&log, ctx.gpu_driver.as_deref(), &inv) {
+                    let line = format!(
+                        "the VM's GPU is not one the graphics library can use: {AGAIN} with every \
+                         Vulkan driver loaded, so that it can take another GPU"
+                    );
+                    progress(&line);
+                    log_again(vm, &line);
+                    inv = every;
+                    last_ended()?;
+                    continue 'start;
+                }
+                tries += 1;
                 let how = ram_refused(&log, vm.config.profile, host);
                 if let Some(wait) = retry_after(how, tries) {
                     let line = format!(
@@ -2682,11 +2757,12 @@ pub fn prepare_start(
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
     let _held = hold_to_start(vm, progress)?;
+    let asked = AskedDriver::new(vm, host, extras);
     let ready = ready_to_run(vm, host, extras, &mut |_, _| Ok(()), progress)?;
     let vm = &ready.vm;
     let ctx = Ctx {
         headless,
-        ..context(vm, host)?
+        ..context(vm, host, asked)?
     };
     script_is_current(vm, &qemu::invocation(vm, &ctx)?, written_from, headless)?;
     // A VM asking for more vCPUs than this host has gets the host's count, said as a start says
@@ -2937,6 +3013,29 @@ fn log_again(vm: &Vm, line: &str) {
         let _ = writeln!(log, "reims-ctl: {line}");
     }
 }
+
+/// `inv`, a start's command that loads the Vulkan driver `own` alone ([`Ctx::gpu_driver`]), with
+/// every driver loaded, where `log`, the tail of QEMU's log of that start, shows the library opened
+/// no GPU: the VM's GPU does not meet what the library asks of one, which reims-ctl cannot tell, and
+/// no other GPU was there to take, as the library takes one where every driver is loaded. None for
+/// a command that already loads every driver, or drivers the VM or the user names.
+pub fn every_driver_after(log: &str, own: Option<&Path>, inv: &Invocation) -> Option<Invocation> {
+    let own = own?.to_string_lossy();
+    let limits = |(k, v): &(String, String)| {
+        ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"].contains(&k.as_str()) && *v == own
+    };
+    if !log.contains(NO_GPU_OPENED) || !inv.env.iter().any(limits) {
+        return None;
+    }
+    let mut every = inv.clone();
+    every.env.retain(|e| !limits(e));
+    Some(every)
+}
+
+/// The code in the line the library writes on stderr where it opens no GPU: no device the loader
+/// lists meets what it asks of one. It is the library's name (`RtRefusal::NoDevice`'s, in
+/// reims-vgpu-vulkan's `rt_platform::unbuilt`), whose tests hold this constant to it.
+const NO_GPU_OPENED: &str = "rt-refused-no-device";
 
 /// How long a start waits before it runs QEMU once more, after its `tries`th try ended `how`
 /// ([`ram_refused`]): [`COMMIT_RETRY`] after a first try Windows refused the VM's RAM
@@ -4355,6 +4454,40 @@ mod tests {
         assert!(again.is_empty(), "{again:?}");
     }
 
+    /// A start asks for its GPU's driver and works on while the driver answers: once, for the VM
+    /// with what the start adds to its environment, and again only where its GPU's settings
+    /// changed meanwhile.
+    #[test]
+    fn a_start_works_on_while_its_gpus_driver_answers() {
+        use std::sync::{Mutex, mpsc};
+        let env = crate::testenv::Env::new("asked-driver");
+        let old = env.root.join("icd/old.json");
+        let (vm, host) = vm_with_driver(&env, Some("Intel(R) UHD Graphics 630"), &old);
+        let extras = StartExtras::parse(None, &["ADDED=yes".to_string()]).unwrap();
+        let (go, wait) = mpsc::channel::<()>();
+        let (wait, asked) = (Mutex::new(wait), Arc::new(Mutex::new(Vec::new())));
+        let seen = Arc::clone(&asked);
+        let ask: Arc<AskDriver> = Arc::new(move |vm: &Vm, _| {
+            let gone_on = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            assert_eq!(vm.config.extra_env["ADDED"], "yes");
+            seen.lock().unwrap().push(gone_on.is_ok());
+            vm.config.gpu.driver_file.clone()
+        });
+        let first = AskedDriver::by(&vm, host, &extras, Arc::clone(&ask));
+        go.send(()).unwrap();
+        let mut starts = vm.clone();
+        extras.apply(&mut starts.config);
+        assert_eq!(first.answer(&starts), Some(old));
+        assert_eq!(*asked.lock().unwrap(), [true], "the start waited");
+
+        let first = AskedDriver::by(&vm, host, &extras, ask);
+        let new = env.root.join("icd/new.json");
+        starts.config.gpu.driver_file = Some(new.clone());
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(first.answer(&starts), Some(new));
+    }
+
     /// A start of a VM whose GPU no driver offers now ends before QEMU runs, with one plain
     /// message that names the GPU and how to pick another, not the loader's; one whose settings
     /// name a manifest by its path alone, which is gone, names the path. Neither changes the
@@ -4710,6 +4843,47 @@ mod tests {
                 && note.contains("reims-ctl set mac --memory SIZE"),
             "{note}"
         );
+    }
+
+    /// A start that loaded its GPU's own Vulkan driver alone runs once more with every driver where
+    /// the library opened no GPU: a GPU below what the library asks of one is passed over for
+    /// another then, as before a start limited the loader. The GPU stays named, its other
+    /// variables too; the second try, another error, and drivers the VM or the user names get no
+    /// more tries.
+    #[test]
+    fn a_start_whose_gpu_the_library_cannot_use_loads_every_driver() {
+        let log = "2026-12-23T08:00:00.1Z reims-vgpu: MTLCreateSystemDefaultDevice: \
+                   metal2vulkan-runtime refused it (AMD Radeon 780M Graphics: Vulkan 1.1); refused \
+                   (rt-refused-no-device), the first of its kind\n\
+                   qemu-system-x86_64: -device reims-graphics-pci: no device";
+        let own = Path::new("/icd/radeon.json");
+        let var = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let pick = var("MESA_VK_DEVICE_SELECT", "1002:1900");
+        let of = |env: &[(String, String)]| Invocation {
+            program: "/bin/qemu".into(),
+            args: vec!["-S".into()],
+            env: env.to_vec(),
+            unset: Vec::new(),
+            dirs: Vec::new(),
+        };
+        let limited = of(&[
+            pick.clone(),
+            var("VK_DRIVER_FILES", "/icd/radeon.json"),
+            var("VK_ICD_FILENAMES", "/icd/radeon.json"),
+        ]);
+        let every = every_driver_after(log, Some(own), &limited).unwrap();
+        assert_eq!(every.env, std::slice::from_ref(&pick));
+        assert_eq!(
+            (&every.program, &every.args),
+            (&limited.program, &limited.args)
+        );
+
+        assert!(every_driver_after(log, Some(own), &every).is_none());
+        assert!(every_driver_after(log, None, &limited).is_none());
+        let users = of(&[pick, var("VK_DRIVER_FILES", "/icd/users.json")]);
+        assert!(every_driver_after(log, Some(own), &users).is_none());
+        let other = "qemu-system-x86_64: -device reims-graphics-pci: no memory";
+        assert!(every_driver_after(other, Some(own), &limited).is_none());
     }
 
     /// A start's QEMU ended for want of memory for the VM's RAM where it takes all of it as it
@@ -5475,8 +5649,12 @@ mod tests {
         );
         assert_eq!(stop_reason(&twice).as_deref(), Some(killed));
         // Between a start's two tries: the start goes on, with no word of a crash.
-        let again = "Windows did not give the VM its RAM: starting it once more in 10 s";
-        assert_eq!(why(&format!("an error\nreims-ctl: {again}\n")), None);
+        for line in [
+            "the VM's GPU is not one the graphics library can use: starting it once more with",
+            "Windows did not give the VM its RAM: starting it once more in 10 s",
+        ] {
+            assert_eq!(why(&format!("an error\nreims-ctl: {line}\n")), None);
+        }
         // Whether QEMU exited, writing the library's counts at its exit.
         let exited = |lines: &str| stopped(&run(traced, lines)).map(|s| s.exited);
         assert_eq!(

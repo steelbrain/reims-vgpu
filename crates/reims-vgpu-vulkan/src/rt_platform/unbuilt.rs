@@ -1329,6 +1329,19 @@ mod tests {
         assert!(counted(code) > before, "{code}");
     }
 
+    /// reims-ctl starts a VM's QEMU once more where its log says that the library opened no GPU,
+    /// by [`RtRefusal::NoDevice`]'s code: its constant is that code, so that neither is renamed
+    /// alone.
+    #[test]
+    fn reims_ctl_knows_the_no_device_refusal_by_its_code() {
+        let runtime = include_str!("../../../reims-ctl/src/runtime.rs");
+        let constant = format!(
+            "const NO_GPU_OPENED: &str = \"{}\";",
+            RtRefusal::NoDevice.code()
+        );
+        assert!(runtime.contains(&constant), "{constant}");
+    }
+
     /// The first refusal of each of rt's kinds by name has a line of its own, naming the call,
     /// rt's error as it displays and as it debugs, the kind, its code and what the call asked of
     /// rt where its site names it; the kind's next refusal writes none.
