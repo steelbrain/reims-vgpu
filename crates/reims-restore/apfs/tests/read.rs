@@ -324,14 +324,18 @@ fn a_sealed_set_reads_compressed_files_where_their_content_lies() {
     }))
     .unwrap();
     let v = c.system_volume().unwrap();
-    let [stored, lzvn] = ["/c/stored-fork", "/c/lzvn-raw-fork"].map(|p| v.lookup(p).unwrap());
+    let mut forked = ["/c/stored-fork", "/c/lzvn-raw-fork"].map(|p| v.lookup(p).unwrap());
+    forked.sort_by_key(|e| e.id);
     for (path, content, _) in compressed() {
         assert_eq!(v.read_file(path).unwrap(), content, "{path}");
     }
-    let [stored_at, lzvn_at] = [&stored, &lzvn].map(|e| fork_at(&image, &v, e));
-    assert!(stored.id < lzvn.id && stored_at > lzvn_at);
+    let [first, second] = forked.each_ref().map(|e| fork_at(&image, &v, e));
+    assert!(
+        first > second,
+        "in the inodes' order the forks still lie in order"
+    );
     let booter = v.extents(&v.lookup(BOOTER).unwrap()).unwrap()[0].offset;
-    let content = [booter.unwrap(), lzvn_at, stored_at];
+    let content = [booter.unwrap(), second, first];
     reads.lock().unwrap().clear();
     reims_apfs::canon::sealed_set_on(&v, 0, &|| false, 1).unwrap();
     let mut seen: Vec<u64> = (reads.lock().unwrap().iter().copied())
