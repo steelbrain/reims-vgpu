@@ -2139,148 +2139,78 @@ only where no negotiation can carry it.
   not the bundle's, one of the map before it (whose `Features` was 0x10f)
   among them, and a sandbox that refuses the call, leave the process with no
   Metal device, logged: the bundle works by no guess at the words.
-- Bits 3-8 are named (`QUIET_SCHEDULED`, `CONSUMED_DOORBELL`, `QUEUE_BARRIER`,
-  `CB_PARTS`, `PAGES_BUFFERS`, `QUEUE_VECTORS`; `wire.rs`). Of them every host
-  offers bit 5, `QUEUE_BARRIER`: it carries out `RGFX_OP_QUEUE_BARRIER`, the
-  guest's `barrierAfterQueueStages:beforeStages:`, on the open render, compute
-  or blit encoder at the op's place, a parallel pass's own and its
-  sub-encoders' on its one render encoder. The op with none of the three open
-  faults the buffer, and in a pass skipped whole it is dropped with the pass.
-  Both kexts take it, and where the word holds it the bundle writes the op at
-  each call, a parallel pass's own after its begin and a sub-encoder's in its
-  segment, and its queues make no barrier fences. A word without it (a host
-  before it) keeps the fences: each queue's eight, which every encoder waits
-  for and updates in turn, and a barrier waits for the seven others. A
-  snapshot whose guest took a feature the loading device does not offer, as
-  one built before it, is refused at the load, the device as it was. The host
-  offers bit 7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
-  takes it: a process's no-copy buffers lie over its own pages, wired by the
-  kext in a pages block (selector 4, "The accelerator's user client";
-  `BUFFER_OVER_PAGES`). Every host offers bit 3, `QUIET_SCHEDULED`, and
-  carries out its queue flag, `RGFX_QUEUE_QUIET_SCHEDULED`, where the driver
-  took it: on such a queue a `CB_SCHEDULED` raises the queue's vector only
-  where its buffer holds `RGFX_OP_SCHEDULED_WANTED`, a `SCHEDULED_ASK` names
-  the buffer (one that comes once the record is posted raises the vector then,
-  posting nothing), or the ring's `raise_all` is nonzero; any other is posted
-  with `armed` left as it was, so the next record that raises wakes the
-  process for both (`ring.rs`'s module doc). Both kexts take it and grant the
-  flag; the bundle asks it for each queue where the word also holds
-  `SCHEDULED_ASK`, writes `RGFX_OP_SCHEDULED_WANTED` before a buffer's ask for
-  its submission where the buffer has a scheduled handler or waiter at its
-  commit (a present's handler among them), posts `SCHEDULED_ASK` for every
-  thread that waits for a quiet buffer's scheduling, and reads a committed
-  buffer's status as Scheduled where its record is on the ring not yet taken
-  (`RgfxCommandQueue`'s `quiet`). No host offers the others yet,
-  the kext takes none of them, and the host carries out none of their queue
-  flags: each lands with its feature, which says what it changes.
-- Bit 9 is `IMPORT_ADDRESSES_LATER`: a pages block's `SURFACE_PAGES` is
-  answered before the host gives the block's view its address, and the host
-  places the buffers over the block ("Import addresses", below). A host offers
-  it where a view's address is an import of the block's pages, on
-  metal2vulkan-runtime's device, but not on Windows, and on no other platform.
-- Bit 10 is reserved for a pipeline's warm-up, bit 11 is `SURFACE_ORDER`: a
-  command buffer that uses IOSurfaces runs after the buffers of other queues
-  it names (`RGFX_OP_SURFACE_ORDER`; "Surface order", below), and bit 12 is
-  `INDIRECT_COMMAND_BUFFERS`.
-- Bit 13, `UNSHARED_QUEUES`, every host offers and the kext takes: the queue
-  flag `RGFX_QUEUE_UNSHARED` (`1 << 3`; `1 << 2` is reserved), which the kext
-  sets on WindowServer's queues, and which changes nothing today
-  ("WindowServer's queues are flagged", below).
-- Bit 14 is `MANAGED_AT_OFFSET`: ring 0 carries `BUFFER_MANAGED_AT_OFFSET`, a
-  Managed buffer whose CPU copy the host places in a heap over host memory of
-  the sender's, so no buffer imports host memory of its own (the slabs,
-  below). A host offers it where a Managed buffer is two copies, a GPU that does
-  not share the CPU's memory.
-- Bit 15 is `HEAP_OVER_PAGES`: ring 0 carries `HEAP_OVER_PAGES`, a heap over
-  the one run of guest RAM a pages block of the sender's holds, made over the
-  host's mapping of the guest's RAM rather than the block's view, so the
-  buffers placed in it cost what those of a heap over host memory do. A host
-  offers it with `PAGES_BUFFERS`.
-- Bit 16 is `SUBMIT_ROOM`: a guest producer that finds a submission ring full
-  stores 1 in the ring's `producer_waiting`, fences, and looks once more before
-  it waits. After each take that moves the ring's `consumer`, the host fences
-  and reads the flag, and where it reads 1 it stores 0 and posts a header-only
-  `RGFX_EVT_SUBMIT_ROOM` (0x408) on the ring's completion ring, ring 0's or the
-  queue's. The waiting producer looks again at that record: one interrupt after
-  the host's take, not at a sleep's end. Every host offers it. A display's
-  state whose poster may not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in
-  the display class's gate, and each `MOVE_CURSOR`) waits so without a thread:
-  the kext keeps the newest one of each display that found ring 0 full, and its
-  work loop posts it at the record (`RgfxKeptPosts.hpp`).
-- Bit 18 is `COMMIT_ORDER`: a command buffer is committed after the buffers of
-  its process's other queues it names (`RGFX_OP_COMMIT_ORDER`; "Commit order",
-  below).
-- Bit 19 is `SURFACE_DEFERRED`, which means nothing without `SURFACE_CACHE`:
-  a fresh cached surface only the GPU touches gets no guest pages until a CPU
-  lock needs them (`RGFX_SURFACE_PAGES_DEFERRED` and `_ATTACH`; `wire.rs`). A
-  host offers it where it offers `SURFACE_CACHE`, with its budget in
-  `DEFERRED_BUDGET_LO` and `_HI`.
-- Bit 20 is `HOST_TIME`: `HOST_TIME_LO` and `_HI` read the host's monotonic
-  clock, the one `VBLANK`s are stamped on, at the rate the guest's clock runs
-  ("Refresh times"), so the kext measures the two
-  clocks' offset rather than infer it from the `VBLANK`s' delivery ("Refresh
-  times", below). Every host offers it, and the kext takes it.
-- Bit 21 is `MANAGED_TEXTURE_SLABS`: a `MANAGED_TEXTURE_CREATE` may name any
-  Shared buffer over the sender's memory as its CPU copy, and the host reads
-  and writes the copy where the buffer's contents lie, so the bundle takes a
-  Managed texture's CPU copy from its slabs ("Managed storage", below). Every
-  host offers it, and the kext takes it.
-- Bit 22 is `MANAGED_BUFFER_SLABS`: ring 0 carries `MANAGED_BUFFER_CREATE`, a
-  Managed buffer whose CPU copy is the first bytes of any Shared buffer over
-  the sender's memory, read and written where that buffer's contents lie, so
-  the bundle takes a Managed buffer's CPU copy from its Shared slabs, its own
-  pages among them, on every host ("Managed storage", below). Every host
-  offers it, and the kext takes it.
-- Bit 23 is `SMALL_ID_CHUNKS`: ring 0 carries `RESOURCE_ID_SMALL_CHUNK`, a grant
-  of 16 texture resource ids, so the kext hands each process its ids 16 at a
-  time from the same pool ("Texture resource ids", below). Every host offers it,
-  and the kext takes it.
-- Bit 24 is `DISPLAY_COLOR`: the guest sends the display pipe's gamma tables
-  and colour matrix as `DISPLAY_COLOR` parts, which the next `PRESENT_SURFACE`
-  shows, and a present may keep the surface shown and change only the colour
-  (`RGFX_PRESENT_KEEP`; "The display's colour", below). Every host offers it;
-  one with no window answers its presents at once.
-- Bit 25 is `MESH_PIPELINES`: ring 0 carries `MESH_RENDER_PIPELINE_CREATE`
-  (0x22e), answered by a `PIPELINE_REFLECTION` of kind `MESH` (2) whose
-  made answer carries the state's object and mesh limits after its 80 bytes
-  (`RgfxMeshPipelineReflection`, 104 bytes in all), and command buffers carry
-  the object and mesh stages' bindings and the mesh draws (render ops
-  0x1051-0x105e). A host offers it where its GPU has mesh shaders
-  (`VK_EXT_mesh_shader` with its task and mesh stages), and the kext takes it.
-  No mesh pipeline supports indirect command buffers: the bundle ends the
-  process at one that asks, as the x86 Macs' Metal does (dgpu-oracle.md, Q22),
-  so no indirect command carries a mesh draw.
-- Bit 26 is `SHARED_EVENT_NAMES`: ring 0 carries `SHARED_EVENT_NAME`,
-  `SHARED_EVENT_IMPORT` and `SHARED_EVENT_UNNAME`, which the kext posts for the
-  shared events one process hands another, and the host posts the values one
-  holder gives the event to the others' listen queues ("Shared events across
-  processes", below). Every host offers it, and the kext takes it.
-- Bit 27 is `OPENCL_MODE`: a `COMPUTE_PIPELINE_CREATE` may carry
-  `RGFX_COMPUTE_PIPELINE_OPENCL_MODE`, and the host makes that pipeline of
-  OpenCL mode: Metal links the kernel behind three buffers of its own (the
-  global offsets and dimension count at 0, then 1 and 2) with its arguments at
-  their indices plus three. The bundle makes a kernel's function of OpenCL mode
-  (`newFunctionWithPluginData:bitcodeType:2`) only where the kext carries the
-  bit. A host offers it where its platform makes such pipelines: the Metal
-  platform where Metal's compute pipeline descriptors answer
-  `setOpenCLModeEnabled:` (the M3 Max on macOS 27, the AMD 5300M and Intel 630
-  on macOS 26.7.1), and the Vulkan platform always, its runtime linking the
-  kernel as Metal does.
-- Bit 28 is `PRIVATE_RENDER_STATE`: a `RENDER_PIPELINE_CREATE` may carry
-  `RGFX_RENDER_PIPELINE_PRIVATE_STATE` (flag bit 6), and then an
-  `RgfxRenderPipelinePrivateState` (24 bytes) follows its head, ahead of the
-  tail. It holds the descriptor's private state that Apple's OpenGL renderer
-  sets: `openGLModeEnabled`, `sampleMask`, `sampleCoverage`,
-  `sampleCoverageInvert`, `logicOperationEnabled`, `logicOperation` and
-  `depthStencilWriteDisabled`, each the guest's raw value. The bundle reads
-  them by key from every render pipeline descriptor where the kext took the
-  bit. Measured on the Intel 630 (macOS 26.7.1), the renderer sets
-  `openGLModeEnabled`, a sample mask and copy (2) on every pipeline. It sets
-  a GL logic operation, sample mask or sample coverage as their properties.
-  It sets `depthStencilWriteDisabled` on a pipeline that writes no depth or
-  stencil. It does alpha test, two-sided colour and the point sprite origin
-  in its shaders. A host offers it where its platform takes that state. The
-  Vulkan platform always does, filling metal2vulkan's `PrivateRenderState`.
+- **Each bit's rule is told once**, in its constant's doc in `wire.rs`
+  (`RGFX_FEATURE_*`, and `RGFX_FEATURE_EXT_*` for bits 64 up): the messages,
+  flags and ops it carries, what it means nothing without, which hosts offer
+  it, and what a guest that did not take it gets. A message's fields and
+  answers are its command's and struct's docs there, and an op's are in
+  `ops.rs`. The list below gives each bit's name, and only what those docs do
+  not say: which section here describes it, what the kext and the bundle do
+  with it, and what was measured. The kext takes every bit but those said
+  otherwise.
+- Bits 3-8 are `QUIET_SCHEDULED`, `CONSUMED_DOORBELL`, `QUEUE_BARRIER`,
+  `CB_PARTS`, `PAGES_BUFFERS` and `QUEUE_VECTORS`. No host offers bits 4, 6
+  and 8 yet, the kext takes none of them, and the host carries out none of
+  their queue flags: each lands with its feature.
+  - `QUIET_SCHEDULED` (`ring.rs`'s module doc): both kexts grant its queue
+    flag. The bundle asks it for each queue where the word also holds
+    `SCHEDULED_ASK`, writes `RGFX_OP_SCHEDULED_WANTED` before a buffer's ask
+    for its submission where the buffer has a scheduled handler or waiter at
+    its commit (a present's handler among them), posts `SCHEDULED_ASK` for
+    every thread that waits for a quiet buffer's scheduling, and reads a
+    committed buffer's status as Scheduled where its record is on the ring not
+    yet taken (`RgfxCommandQueue`'s `quiet`).
+  - `QUEUE_BARRIER`: in a pass skipped whole the op is dropped with the pass.
+    Where the word holds the bit the bundle writes the op at each call, a
+    parallel pass's own after its begin and a sub-encoder's in its segment,
+    and its queues make no barrier fences. A word without it (a host before
+    it) keeps the fences: each queue's eight, which every encoder waits for
+    and updates in turn, and a barrier waits for the seven others. A snapshot
+    whose guest took a feature the loading device does not offer, as one built
+    before it, is refused at the load, the device as it was.
+  - `PAGES_BUFFERS`: a process's no-copy buffers lie over its own pages, wired
+    by the kext in a pages block (selector 4, "The accelerator's user client").
+- Bit 9, `IMPORT_ADDRESSES_LATER`: "Import addresses", below.
+- Bit 10 is reserved for a pipeline's warm-up.
+- Bit 11, `SURFACE_ORDER`: "Surface order", below.
+- Bit 12, `INDIRECT_COMMAND_BUFFERS`, and bit 17, `ICB_SLOTS`.
+- Bit 13, `UNSHARED_QUEUES`: "WindowServer's queues are flagged", below. Its
+  queue flag is `1 << 3`; `1 << 2` is reserved.
+- Bit 14, `MANAGED_AT_OFFSET`: the slabs, below.
+- Bit 15, `HEAP_OVER_PAGES`: the heap is made over the host's mapping of the
+  guest's RAM rather than the block's view, so the buffers placed in it cost
+  what those of a heap over host memory do.
+- Bit 16, `SUBMIT_ROOM`: the waiting producer looks again one interrupt after
+  the host's take, not at a sleep's end. A display's state whose poster may
+  not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in the display class's
+  gate, and each `MOVE_CURSOR`) waits so without a thread: the kext keeps the
+  newest one of each display that found ring 0 full, and its work loop posts it
+  at the record (`RgfxKeptPosts.hpp`).
+- Bit 18, `COMMIT_ORDER`: "Commit order", below.
+- Bit 19, `SURFACE_DEFERRED`: Decided 14, *Deferred pages*.
+- Bit 20, `HOST_TIME`: "Refresh times", below. The kext measures the two
+  clocks' offset rather than infer it from the `VBLANK`s' delivery.
+- Bits 21 and 22, `MANAGED_TEXTURE_SLABS` and `MANAGED_BUFFER_SLABS`: "Managed
+  storage", below.
+- Bit 23, `SMALL_ID_CHUNKS`: "Texture resource ids", below.
+- Bit 24, `DISPLAY_COLOR`: "The display's colour", below.
+- Bit 25, `MESH_PIPELINES`: no mesh pipeline supports indirect command buffers.
+  The bundle ends the process at one that asks, as the x86 Macs' Metal does
+  (dgpu-oracle.md, Q22), so no indirect command carries a mesh draw.
+- Bit 26, `SHARED_EVENT_NAMES`: "Shared events across processes", below.
+- Bit 27, `OPENCL_MODE`: Metal links the kernel behind three buffers of its own
+  (the global offsets and dimension count at 0, then 1 and 2) with its
+  arguments at their indices plus three. The bundle makes a kernel's function
+  of OpenCL mode (`newFunctionWithPluginData:bitcodeType:2`) only where the
+  kext carries the bit. The Metal platform makes such pipelines where Metal's
+  compute pipeline descriptors answer `setOpenCLModeEnabled:` (the M3 Max on
+  macOS 27, the AMD 5300M and Intel 630 on macOS 26.7.1), and the Vulkan
+  platform always does, its runtime linking the kernel as Metal does.
+- Bit 28, `PRIVATE_RENDER_STATE`: the bundle reads the record's properties by
+  key from every render pipeline descriptor where the kext took the bit. The
+  renderer does alpha test, two-sided colour and the point sprite origin in its
+  shaders, not in this state. The Vulkan platform always takes the state,
+  filling metal2vulkan's `PrivateRenderState`.
 
   The guest's renderer sets the same properties on our device. This was
   measured over gl_cases' 48 cases in arm64 macOS 27.0.1 (the M3 Max under
@@ -2317,155 +2247,71 @@ only where no negotiation can carry it.
   the runtime no longer takes). x86 guests draw the
   case right on the 780M (RADV), the 3090 (NVIDIA) and the Iris Xe (ANV),
   whose devices have `logicOp`.
-- Bits 29 and 30 are `SURFACE_CACHE_REFUSED` and `SURFACE_DEFERRED_ASK`, a
-  device cache only of the surfaces whose pages the host's textures cannot
-  use in place, asked surface by surface. No host offers them (Decided 14,
-  "Device caches on a GPU that shares the CPU's memory"), and neither number
-  is given again.
-- Bit 31 is `UNCHANGING_PAGES`, which means nothing without
-  `READ_ONLY_PAGES`: a read-only pages block may be of pages its process can
-  never write and no one else writes, a file's on a volume mounted read-only,
-  anonymous memory with a copy pending, or anonymous memory its process's
-  mapping alone holds, and its `SURFACE_PAGES` then
-  carries `RGFX_SURFACE_PAGES_UNCHANGING` (1 << 6), with
-  `RGFX_SURFACE_PAGES_COPY_ON_WRITE` (1 << 7) where the process maps them
-  private and copy-on-write. The host reads such a block's pages once, as its
-  view is imported ("Unchanging pages", under "No-copy buffers"). A read-only
-  block not so marked may carry why not in its flags' bits 8 to 11
-  (`RGFX_SURFACE_PAGES_WHY_SHIFT`, the `RGFX_PAGES_WHY_*` values), a
-  diagnostic the host counts by. The kext takes it and carries it to the
-  bundle, which names such blocks to the kext (`PagesBlock`'s third input:
-  `kRgfxPagesUnchanging`, `kRgfxPagesCopyOnWrite`, and the why from bit 8,
-  where the kext sets `UnchangingPages`, and `kRgfxPagesSoleHolder` where it
-  sets `SoleHolderPages`). A host offers it where it offers
-  `READ_ONLY_PAGES`.
-- Bit 32, `FEATURES_HI`'s bit 0, is `SURFACE_DEFERRED_CARRY`, which means
-  nothing without `SURFACE_DEFERRED`: a deferral may carry the few resident
-  pages of a surface no CPU lock touched, its runs the surface's bytes in
-  order, each run of pages not resident `RGFX_PAGE_RUN_ZEROS` (Decided 14,
-  *Deferred pages*). The bundle lists them after the layout of its 0x109 call,
-  the kext proves them under its read of the surface, and the host fills the
-  cache from them as a new cache's first fill. A host offers it where it
-  offers the deferral.
-- Bit 33, `FEATURES_HI`'s bit 1, is `SCHEDULED_ASK`: a queue's ring carries
-  `SCHEDULED_ASK` (0x303), a thread's ask of a command buffer's scheduling
-  ("Scheduled", below). The bundle posts it from `waitUntilScheduled` on the
-  rings it writes itself, so the kext takes the bit with nothing of its own
-  to do. Every host offers it.
-- Bit 34, `FEATURES_HI`'s bit 2, is `PAGES_16K`: every run of guest RAM the
-  guest names, and a `SURFACE_PAGES`' length, is whole 16 KiB pages from a
-  16 KiB page's first byte, as an arm64 guest's pages are. A host whose page
-  is 16 KiB (a Mac) can map guest RAM for its GPU only in whole pages of its
-  own, so it offers its features over guest RAM (`SURFACE_PAGES`,
-  `PAGES_BUFFERS`, `HEAP_OVER_PAGES`, and with them `SURFACE_CACHE`,
-  `SURFACE_DEFERRED` and `SURFACE_DEFERRED_CARRY`) only to a guest that
-  took `PAGES_16K`, where it maps the guest's RAM at all:
-  - until the driver takes it, `FEATURES_LO` and `_HI` read the host's
-    other bits and `PAGES_16K`, and `DEFERRED_BUDGET_LO` and `_HI` read 0,
-    exactly as from a host that maps no guest RAM, and a write cannot take
-    the features over guest RAM;
-  - the `DRIVER_FEATURES_HI` write that takes it shows them in `FEATURES_LO`
-    and `_HI` (and the budget), and that write and later ones may take them;
-    a write that lets `PAGES_16K` go lets them go, and a reset hides them;
-  - the arm64 kext writes `DRIVER_FEATURES_HI` with `PAGES_16K` first, reads
-    the offer again, and then writes both halves as before. An x86-64 kext
-    never takes it, so an x86-64 guest on a Mac reads the features it read
-    before the bit: the guest RAM features stay hidden, and its surfaces are
-    copied into the region.
-  The device info's `features_lo` and `linear_row_alignment` stay as a host
-  that maps no guest RAM writes them, as the info is written before any
-  guest takes the bit. A host whose page is 4 KiB never offers `PAGES_16K`:
-  every guest's runs are whole pages of its own there.
-- Bit 35, `FEATURES_HI`'s bit 3, is `DISPLAY_SCALE`: each display's record in
-  `DISPLAYS` is followed by the scale of the host screen that shows it, the
-  screen's pixels a point in 120ths (120 at 1x, 240 at 2x, 252 at KDE's 2.1;
-  0 while no window has drawn the display), and a change of the scale alone
-  is a change of the display's mode, told with `DISPLAY_CHANGED` ("Display",
-  below). Every host offers it, and the kext takes it.
-- Bit 36, `FEATURES_HI`'s bit 4, is `TEXTURE_DID_MODIFY_DATA`: ring 0 carries
-  `TEXTURE_DID_MODIFY_DATA` (0x232, `RgfxTextureDidModifyData`, the texture's
-  `ObjId`), the bundle's post of a mipmapped texture over a buffer's
-  `didModifyData` (SPI). A tiled texture (the platform's tiled form, above:
-  a `TEXTURE_FROM_BUFFER` the tiled creator made, or one of more than one
-  level with no record) is a copy of the buffer's bytes with every level made
-  from them, taken at its first use, as the x86 Macs' (dgpu-oracle.md, Q11):
-  a CPU write of the bytes with no call reaches none of it, and a GPU write
-  into it stays in it, so the bundle's `getBytes:` of level 0, which reads
-  the buffer, does not show it. The platform's `didModifyData` makes it take
-  them again at its next use. The bundle makes one over a Shared buffer, and
-  over a Managed one where its device answers `hasUnifiedMemory`, as the
-  Intel 630 does, and the platform makes it over those buffers alone. The
-  runtime's tiled form makes the levels past the first at each take: a
-  filterable format's by its blits' linear filter, an integer format's each
-  the bottom-right texel of the 2x2 above it and `RGB9E5Float`'s zero, where
-  the two x86 Macs make those their own ways (counted under rt's
-  `Buffer::TILED_LEVELS_NOTE`). A block-compressed, depth or stencil format
-  is nil at any level count, as Metal's validation ends the make (counted,
-  `rt-tiled-refused-compressed`, `rt-tiled-refused-depth` and
-  `rt-tiled-refused-stencil`). A format whose levels the runtime's blits do
-  not make on the host's GPU, or a shape it makes none over a buffer of, is
-  the platform's own take of level 0 alone, taken at its first use and again
-  after the message, its later levels not made, where both x86 Macs make
-  every level, counted (`rt-tiled-levels-gap`). Its `getBytes:` of a
-  level past the first is a blit from the platform's level
-  (`rt-tiled-level-reads` bounds how often), as the 630's reads its copy.
-  The host carries it out as a range message ("Range messages", below), so a
-  command buffer of the process begun after it takes the bytes, a CPU write
-  made after the call among them. Every host offers it, and the kext takes
-  it; a guest that did not take it posts nothing, and the copy keeps what it
-  took. Where the guest also took `TEXTURE_CREATOR` (bit 71, above), the
-  bundle posts it for every texture the tiled creator made, of one level
-  too, and for a level-0 `replaceRegion:` of one; the host carries it out
-  alike, each such texture taking the bytes again. A guest's tiled texture
-  of one level with no record is the public form's, which reads the bytes as
-  they lie, and its driver posts no message for it.
-- Bit 37, `FEATURES_HI`'s bit 5, is `DISPLAY_POWER`: ring 0 carries
-  `SET_DISPLAY_POWER` (8, `RgfxSetDisplayPower`: display u32, on u32),
-  answered by `COMPLETE`, which turns the display's panel off while the
-  guest's display sleeps and on at its wake ("The display's sleep", below).
-  Every host offers it, and the x86-64 kext takes it.
-- Bit 38, `FEATURES_HI`'s bit 6, is `RATE_MAPS`: ring 0 carries
-  `RATE_MAP_CREATE` (0x233) and `RATE_MAP_RESET` (0x234), both
-  `RgfxRateMapCreate` (the map's `ObjId`, the descriptor's screen size, its
-  private mutability where set, and its layers' `RgfxRateMapLayer` records
-  with their samples after them), answered by `RATE_MAP_STATE` (0x40a,
-  `RgfxRateMapState`: the status, and the map's screen size, granularity,
-  layer count, mutability and parameter data's size and alignment), and
-  `RATE_MAP_QUERY` (0x235, `RgfxRateMapQuery`), answered by `RATE_MAP_ANSWER`
-  (0x40b, `RgfxRateMapAnswer`): a layer's physical size, a coordinate mapped
-  either way, or a copy of the parameter data into a buffer of the sender's,
-  which the platform writes where the buffer's contents lie before it
-  answers. A render pass names its map after its other records
-  (`RGFX_PASS_FLAG_RATE_MAP`, `RgfxRenderPassRateMap`). The platform compiles
-  each map, so its answers and its parameter data are the platform's, and the
-  layer counts it makes maps of are the device info's
-  (`largest_rasterization_rate_map_layer_count`). A host offers it where that
-  count is one or more (`device_info::makes_rate_maps`), and the kext takes it;
-  a bundle on a host that did not offer it makes no map and supports no layer
-  count. rt makes no rate map and answers 0, so a host on rt does not offer it.
-- Bit 39, `FEATURES_HI`'s bit 7, is `FUNCTION_POINTERS`: a compute pipeline
-  state's function handles and visible function tables. Ring 0 carries
-  `FUNCTION_HANDLE_CREATE` (0x236, `RgfxFunctionHandleCreate`: the handle's
-  `ObjId`, the pipeline state's, and its function as an `RgfxLinkedFunction`
-  record of `RGFX_LINKED_FUNCTIONS`, its strings and constants after the
-  head) and `FUNCTION_TABLE_CREATE` (0x237, `RgfxFunctionTableCreate`: the
-  table's `ObjId`, the pipeline state's and its entry count), each answered
-  by `FUNCTION_POINTER_STATE` (0x40c, `RgfxFunctionPointerState`: the status,
-  and for a table its `gpuResourceID`, `allocatedSize` and `resourceOptions`),
-  and `FUNCTION_TABLE_SET` (0x238, `RgfxFunctionTableSet`: the table's
-  `ObjId`, the first entry and the count, then that many handle `ObjId`s, 0 a
-  nil entry), which the device does not answer. The platform makes the handle
-  of the function among those the state's kernel links, and a function it
-  does not link is `RGFX_STATUS_NOT_FOUND`, Metal's nil; a message naming a
-  state still being compiled waits for it. A set is carried out before any
-  command buffer the process posts after it, so a dispatch encoded before a
-  set and committed after it calls the entry set. A compute pass binds a table
-  at a buffer index (`RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE`, 0x201e) or
-  a range of them (`RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES`, 0x201f), and
-  an argument buffer holds a table by its `gpuResourceID`, which the kernel
-  reads with or without `useResource:`. Render stages carry no function
-  pointers. Every host offers it, and the kext takes it; a bundle on a host
-  that did not offer it makes no handle or table, and answers NO to
+- Bits 29 and 30, `SURFACE_CACHE_REFUSED` and `SURFACE_DEFERRED_ASK`: Decided
+  14, "Device caches on a GPU that shares the CPU's memory". No host offers
+  them, and neither number is given again.
+- Bit 31, `UNCHANGING_PAGES`: "Unchanging pages", under "No-copy buffers". The
+  kext carries it to the bundle, which names such blocks to the kext
+  (`PagesBlock`'s third input: `kRgfxPagesUnchanging`, `kRgfxPagesCopyOnWrite`,
+  and the why from bit 8, where the kext sets `UnchangingPages`, and
+  `kRgfxPagesSoleHolder` where it sets `SoleHolderPages`).
+- Bit 32, `SURFACE_DEFERRED_CARRY`: Decided 14, *Deferred pages*. The bundle
+  lists the resident pages after the layout of its 0x109 call, and the kext
+  proves them under its read of the surface.
+- Bit 33, `SCHEDULED_ASK`: "Scheduled", below. The bundle posts it from
+  `waitUntilScheduled` on the rings it writes itself, so the kext takes the bit
+  with nothing of its own to do.
+- Bit 34, `PAGES_16K`: a Mac host can map guest RAM for its GPU only in whole
+  pages of its own, 16 KiB. The arm64 kext writes `DRIVER_FEATURES_HI` with
+  `PAGES_16K` first, reads the offer again, and then writes both halves as
+  before; until the take, `DEFERRED_BUDGET_LO` and `_HI` read 0 as the features
+  over guest RAM do, and a write that lets the bit go lets them go. An x86-64
+  kext never takes it, so on a Mac an x86-64 guest's surfaces are copied into
+  the region. The device info's `features_lo` and `linear_row_alignment` stay
+  as a host that maps no guest RAM writes them, as the info is written before
+  any guest takes the bit.
+- Bit 35, `DISPLAY_SCALE`: "The display's density", below. The scale is in
+  120ths of a pixel a point (120 at 1x, 240 at 2x, 252 at KDE's 2.1; 0 while no
+  window has drawn the display), and a change of it alone is a change of the
+  display's mode, told with `DISPLAY_CHANGED`.
+- Bit 36, `TEXTURE_DID_MODIFY_DATA`: a tiled texture (the platform's tiled
+  form, bit 71 below) is a copy of the buffer's bytes, taken at its first use,
+  as the x86 Macs' (dgpu-oracle.md, Q11): a CPU write of the bytes with no call
+  reaches none of it, and a GPU write into it stays in it, so the bundle's
+  `getBytes:` of level 0, which reads the buffer, does not show it. The bundle
+  makes one over a Shared buffer, and over a Managed one where its device
+  answers `hasUnifiedMemory`, as the Intel 630 does, and the platform makes it
+  over those buffers alone. The runtime's tiled form makes the levels past the
+  first at each take: a filterable format's by its blits' linear filter, an
+  integer format's each the bottom-right texel of the 2x2 above it and
+  `RGB9E5Float`'s zero, where the two x86 Macs make those their own ways
+  (counted under rt's `Buffer::TILED_LEVELS_NOTE`). A block-compressed, depth
+  or stencil format is nil at any level count, as Metal's validation ends the
+  make (counted, `rt-tiled-refused-compressed`, `rt-tiled-refused-depth` and
+  `rt-tiled-refused-stencil`). A format whose levels the runtime's blits do not
+  make on the host's GPU, or a shape it makes none over a buffer of, is the
+  platform's own take of level 0 alone, taken at its first use and again after
+  the message, its later levels not made, where both x86 Macs make every level,
+  counted (`rt-tiled-levels-gap`). Its `getBytes:` of a level past the first is
+  a blit from the platform's level (`rt-tiled-level-reads` bounds how often), as
+  the 630's reads its copy. The host carries the message out as a range message
+  ("Range messages", below).
+- Bit 37, `DISPLAY_POWER`: "The display's sleep", below. The x86-64 kext takes
+  it.
+- Bit 38, `RATE_MAPS`: the platform compiles each map, so its answers and its
+  parameter data are the platform's, and it writes a copy of the data where the
+  buffer's contents lie before it answers. A host offers it where the device
+  info's `largest_rasterization_rate_map_layer_count` is one or more
+  (`device_info::makes_rate_maps`); a bundle on a host that did not offer it
+  makes no map and supports no layer count. rt makes no rate map and answers 0,
+  so a host on rt does not offer it.
+- Bit 39, `FUNCTION_POINTERS`: a message naming a state still being compiled
+  waits for it. A set is carried out before any command buffer the process
+  posts after it, so a dispatch encoded before a set and committed after it
+  calls the entry set. An argument buffer holds a table by its
+  `gpuResourceID`, which the kernel reads with or without `useResource:`.
+  Render stages carry no function pointers. A bundle on a host that did not
+  offer it makes no handle or table, and answers NO to
   `supportsFunctionPointers`.
 - Bit 40, `DYNAMIC_LIBRARIES`: Metal reads the file each install name names
   when it creates the pipeline, for a library made from a file alone. The
@@ -2509,34 +2355,17 @@ only where no negotiation can carry it.
   take, every doorbell is on `DOORBELL` as before the bit: the device ignores
   `DOORBELL_PAGE_BIND` and drops every write to BAR4
   (`without_doorbell_pages_the_doorbells_are_the_register_s`).
-- Bit 47, `FEATURES_HI`'s bit 15, is `PIPELINE_ANSWERS`, which means nothing
-  without `PIPELINE_KEYS`: ring 0 carries the kext's `PIPELINE_ANSWERS`
-  (0x2f9, `RgfxPipelineAnswersQuery`: `first` and `most`), which asks for the
-  keyed answers the device kept from earlier runs of the host. The device keeps
-  none, and answers a `COMPLETE` of the query's `seqno` whose `status`, how
-  many went, is 0. It makes nothing and holds up no command buffer. Every host
-  offers the bit, so a guest suspended with it taken resumes; a host without it
-  refuses the message as one it does not know.
-- Bit 48, `FEATURES_HI`'s bit 16, is `MULTI_DISPLAY`: the device has two
-  displays or more, and a guest that takes it drives each ("Multiple
-  displays", below). A host offers it only on a device of two displays or
-  more, and the x86-64 kext takes it.
-- Bit 49, `FEATURES_HI`'s bit 17, is `POINTER_OVER`, meaningful only with
-  `MULTI_DISPLAY`: the guest moves its cursor onto the display the host's
-  pointer is over when the event `POINTER_OVER` says so ("The pointer across
-  displays", below). The device offers it beside `MULTI_DISPLAY`, only on a
-  device of two displays or more, and sends the event only to a guest that
-  took both. Both kexts take it, the arm64e kext with `MULTI_DISPLAY` alone
-  (where the firmware placed a node for display 1 too); the firmware drivers
-  do not.
-- Bit 50, `FEATURES_HI`'s bit 18, is `DISPLAY_BOUNDS`, meaningful only with
-  `MULTI_DISPLAY` and `POINTER_OVER`: the guest tells the host each display's
-  rectangle in its desktop with the command `DISPLAY_BOUNDS`, by which the
-  host carries a drag past one display's edge onto the display
-  the guest placed there ("A drag across displays", below). The device offers
-  it beside the two, only on a device of two displays or more, and carries
-  the pointer past an edge only for a guest that took all three. Both kexts
-  take it, the arm64e kext with `MULTI_DISPLAY` alone; the firmware drivers
+- Bit 47, `PIPELINE_ANSWERS`: the device keeps no answers from earlier runs, so
+  a query of them gets none. The bit is offered for a guest suspended with it
+  taken.
+- Bit 48, `MULTI_DISPLAY`: "Multiple displays", below.
+- Bit 49, `POINTER_OVER`: "The pointer across displays", below. Both kexts take
+  it, the arm64e kext with `MULTI_DISPLAY` alone (where the firmware placed a
+  node for display 1 too); the firmware drivers do not.
+- Bit 50, `DISPLAY_BOUNDS`: "A drag across displays", below. Taken as bit 49
+  is.
+- Bit 51, `POINTER_MOTION`: "A pointer for games", below. It is offered on a
+  device of one display as of several. Both kexts take it; the firmware drivers
   do not.
 - Bit 52, `VT_MESSAGES`: item 17 of "Decided". The device refuses a
   `VT_MESSAGE` of a guest that did not take it as one it could not read

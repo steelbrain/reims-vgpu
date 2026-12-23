@@ -704,7 +704,6 @@ impl<P: Platform> SurfaceCaches<P> {
         let wanted = cache.surface.asked && !cache.surface.is_made();
         let held = (cache.shapes.iter()).any(|s| keys.iter().any(|k| s.key.same_plane(k)));
         if !wanted || held || !fits {
-            cache.surface.unmade(PictureLanding::SurfaceUntaken);
             return (None, (planes, Some(memory)));
         }
         let Ok(images) = <[P::Texture; 2]>::try_from(planes) else {

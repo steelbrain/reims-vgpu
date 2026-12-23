@@ -4662,7 +4662,6 @@ impl<P: Platform> SurfaceCaches<P> {
             surface: exported::CacheSurface::new(video, layout.as_deref()),
             layout,
             generation: None,
-            host_read: 0,
             written: false,
             // Its make's zeros, until its first fill, or its first copy with its pages named.
             changed: Changed::All,
@@ -4675,7 +4674,6 @@ impl<P: Platform> SurfaceCaches<P> {
             zeros: false,
             users: HashMap::default(),
             ended: HashMap::default(),
-            fill_waited: FillWaited::default(),
             asked: 0,
             made: 0,
             event: None,
@@ -4773,11 +4771,7 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         let held = made.buffer_held();
         self.by_block.insert(block, made);
-        let pages = Pages {
-            runs: host_pages,
-            writes: 0,
-        };
-        self.watched.0.lock().insert(block, pages);
+        self.pages_at.insert(block, host_pages);
         self.owed.insert(block);
         self.hold_bytes(held);
         self.counts.made += 1;
@@ -12237,6 +12231,38 @@ impl<P: Platform> Caches<P> {
         self.lock().set_cache_budget(budget);
     }
 
+    /// Has the caches' budget read again from `read` as it comes due
+    /// ([`Self::read_cache_budget_again`]), first [`BUDGET_KEPT`] on, on `now`'s clock: set once,
+    /// at the device's make, beside [`Self::set_cache_budget`]; a second is ignored.
+    pub(crate) fn follow_cache_budget(
+        &self,
+        read: impl Fn() -> u64 + Send + Sync + 'static,
+        now: Now,
+    ) {
+        let due = now().saturating_add(BUDGET_KEPT).as_nanos();
+        let _ = self.budget_source.set(BudgetSource {
+            read: Box::new(read),
+            now,
+            due: AtomicU64::new(due),
+        });
+    }
+
+    /// Reads the caches' budget again, more or less than it was, where [`BUDGET_KEPT`] went by
+    /// since it was last read, and nowhere else: the platform is asked with no lock held, on the
+    /// age rule's timer's thread ([`AgeTimer`]), so no frame waits for its answer.
+    pub(super) fn read_cache_budget_again(&self) {
+        let Some(source) = self.budget_source.get() else {
+            return;
+        };
+        let now = (source.now)();
+        if now.as_nanos() < source.due.load(Ordering::Relaxed) {
+            return;
+        }
+        let due = now.saturating_add(BUDGET_KEPT).as_nanos();
+        source.due.store(due, Ordering::Relaxed);
+        self.set_cache_budget((source.read)());
+    }
+
     /// Has a deferral carry its surface's resident pages from now on
     /// ([`SurfaceCaches::set_deferred_carries`]): set once, at the device's make.
     pub(crate) fn set_deferred_carries(&self) {
@@ -12316,7 +12342,7 @@ impl<P: Platform> Caches<P> {
             u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX)
         });
         let counts = &mut state.counts.shapes;
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
         if gave_up {
             counts.hold_begin_gave_up += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS_GAVE_UP);

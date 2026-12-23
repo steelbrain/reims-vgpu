@@ -21,6 +21,10 @@ pub(crate) fn every<P: Platform>(
         return false;
     }
     let platform = Arc::clone(platform);
+    #[expect(
+        clippy::disallowed_types,
+        reason = "no driver runs on it: it logs counters"
+    )]
     let made = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
