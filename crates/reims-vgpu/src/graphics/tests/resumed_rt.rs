@@ -5,6 +5,7 @@
 
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
+use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 
@@ -254,7 +255,7 @@ impl Vm {
 /// Nothing is checked on a device that gives no address again, where no VM is suspended.
 #[test]
 fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
-    let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE;
+    let page = reims_vgpu_vulkan::os::OsVm::new().page_size();
     // As much RAM as the pool's headroom at least, which bounds the pool's range
     // ([`PoolConfig::sized`]); the test uses its first pages alone.
     let ram = costs::guest_ram(2 * HEADROOM, false);
@@ -286,7 +287,7 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         } else {
             u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER)
         }
-        | pages_16k_here();
+        | RGFX_FEATURE_PAGES_16K;
     let taken = wanted & (u64::from(offered[1]) << 32 | u64::from(offered[0]));
     (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
     (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);

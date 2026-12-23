@@ -171,9 +171,10 @@
 //! The runs are the guest's: each must be whole pages of the guest's (4 KiB) and of the host's
 //! from a page, lie in guest RAM, and the runs must sum to the surface's length; else the block
 //! gets no view, `SURFACE_PAGES` is refused, and the kext gives the surface a copy block instead.
-//! On a host of 16 KiB pages (a Mac) the runs are whole 16 KiB pages, which only a guest that takes
-//! `RGFX_FEATURE_PAGES_16K` lays out: the device offers the in-place features to no other guest
-//! there (`reims_vgpu_graphics::device`).
+//! On a host of 16 KiB pages (a Mac, or Linux on Apple silicon) the runs are whole 16 KiB pages,
+//! which only a guest that takes `RGFX_FEATURE_PAGES_16K` lays out: the device offers the in-place
+//! features to no other guest there (`reims_vgpu_graphics::device`). On an arm64 Linux host of
+//! 4 KiB pages they are 4 KiB pages, as on an x86-64 one.
 //!
 //! On a Mac each run of a view takes a kernel map entry of its own, at most one a 16 KiB page of
 //! the surface (2,025 for a 3840 x 2160 surface of 4 bytes a pixel), and Mach counts them against
@@ -504,6 +505,12 @@ pub(crate) const GUEST_PAGE: u64 = 4096;
 /// The page of a guest that takes `RGFX_FEATURE_PAGES_16K`: its runs are whole pages of it, as a
 /// host of 16 KiB pages needs them.
 pub(crate) const GUEST_PAGE_16K: u64 = 16384;
+
+/// Whether a guest's runs can be whole pages of a host whose page is `page` bytes, and core's
+/// mappings take them ([`SurfaceViews::available`]).
+fn runs_fill(page: u64) -> bool {
+    page.is_multiple_of(MAPPING_PAGE) && (page == GUEST_PAGE || page == GUEST_PAGE_16K)
+}
 
 /// The most bytes of guest pages the cache's views map, past which the oldest go, whether a block
 /// holds them or not: it bounds every pages view mapped, held or not, once the cache keeps it. A
@@ -1632,10 +1639,7 @@ impl<P: Platform> SurfaceViews<P> {
     ///
     /// [`RGFX_FEATURE_SURFACE_PAGES`]: reims_vgpu_graphics::wire::RGFX_FEATURE_SURFACE_PAGES
     pub(crate) fn available(&self, platform: &P) -> bool {
-        let page = platform.vm().page_size();
-        self.memory.is_some()
-            && page == MAPPING_PAGE
-            && (page == GUEST_PAGE || page == GUEST_PAGE_16K)
+        self.memory.is_some() && runs_fill(platform.vm().page_size())
     }
 
     /// Whether the guest's runs must be whole 16 KiB pages for a view: a host of 16 KiB pages,
@@ -4900,13 +4904,14 @@ pub(super) mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
+        use reims_vgpu_vulkan::core::testkit::guest_ram::PAGE_SIZE;
         use reims_vgpu_vulkan::core::testkit::{HeldCall, Step};
 
         use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, piece_of};
         use crate::platform::counted;
 
         /// The views' let-go worker's bound: 16 jobs, and 16 pages of views.
-        const BOUND: (usize, u64) = (16, 16 * MAPPING_PAGE);
+        const BOUND: (usize, u64) = (16, 16 * PAGE_SIZE);
         /// The most views and bytes of one piece of the age's: an eighth of that, 2 views of 2
         /// pages.
         const PIECE: (usize, u64) = piece_of(BOUND.0, BOUND.1);
@@ -4926,10 +4931,10 @@ pub(super) mod tests {
             }
         }
 
-        assert_eq!(PIECE, (2, 2 * MAPPING_PAGE));
+        assert_eq!(PIECE, (2, 2 * PAGE_SIZE));
         let mut r = rig_bounded(VIEWS + 16, BOUND);
         let page = r.page;
-        assert_eq!(page, MAPPING_PAGE);
+        assert_eq!(page, PAGE_SIZE);
         assert_eq!(r.dec.views_let_go_bound().piece(), PIECE);
         let bound = (VIEWS + 1) * page;
         r.dec.views_of_surfaces().set_cache_bounds(bound, KEPT);
@@ -7843,6 +7848,18 @@ pub(super) mod tests {
         assert_eq!(r.dec.views_of_surfaces().private_len(), 1);
         assert_eq!(Arc::strong_count(&view), 1);
         let _ = r.private_view(BLOCK + 0x4000);
+    }
+
+    /// Views are made on hosts of 4 KiB and of 16 KiB pages, an arm64 Linux host of either among
+    /// them, but where core's mappings take no 4 KiB page (an arm64 Mac's build), and on none of
+    /// 64 KiB pages, which no guest's runs are whole pages of
+    #[test]
+    fn hosts_of_the_guests_pages_make_views() {
+        let mac = cfg!(all(target_arch = "aarch64", target_os = "macos"));
+        assert_eq!(
+            [4096, 16384, 65536].map(super::runs_fill),
+            [!mac, true, false]
+        );
     }
 
     /// With no memory map the device has no `SURFACE_PAGES` and makes no view

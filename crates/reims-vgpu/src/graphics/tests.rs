@@ -14863,11 +14863,9 @@ fn surface_device_paced(
 }
 
 /// `PAGES_16K` on a host of 16 KiB pages, which a guest there takes to be offered the guest RAM's
-/// features (the arm64e kext); nothing on a host of 4 KiB pages. The host's page is the mapping
-/// granule wherever the device offers those features at all
-/// (`surface_pages::SurfaceViews::available`).
+/// features (the arm64e kext); nothing on a host of 4 KiB pages. The host is the testkit's.
 fn pages_16k_here() -> u64 {
-    match reims_vgpu_vulkan::core::memory::PAGE_SIZE {
+    match reims_vgpu_vulkan::core::testkit::guest_ram::PAGE_SIZE {
         16384 => RGFX_FEATURE_PAGES_16K,
         _ => 0,
     }

@@ -35,12 +35,16 @@ use std::fmt;
 use crate::core::raise::DeathId;
 use crate::core::raise::death::{self, DeathSite};
 
-/// The granule a mapping's length is whole multiples of ([`map::MemoryMap::new_range_mapping`]):
-/// 16 KiB, 4 KiB in an x86-64 build.
-pub const PAGE_SIZE: u64 = if cfg!(target_arch = "x86_64") {
-    4096
-} else {
+/// The granule a mapping's length is whole multiples of ([`map::MemoryMap::new_range_mapping`]),
+/// the least page a host of the build's target has: 16 KiB on an arm64 Mac, 4 KiB on every other,
+/// an arm64 Linux host among them, whose kernel is built for pages of 4, 16 or 64 KiB
+/// ([`HostVm::page_size`] says which).
+///
+/// [`HostVm::page_size`]: crate::core::platform::os::vm::HostVm::page_size
+pub const PAGE_SIZE: u64 = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
     16384
+} else {
+    4096
 };
 
 /// Where memory ends the process.

@@ -143,6 +143,7 @@ use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
+use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
@@ -1114,6 +1115,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 let memory = CoreMemoryMap::new(Arc::clone(&platform), &map.to_core())
                     .ok_or(Error::InvalidArgument)?;
                 decoder.set_guest_memory(memory, lease);
+                if !decoder.surface_pages_available() {
+                    log::warn!(
+                        target: "reims_vgpu::graphics",
+                        "the host's memory pages are {} KiB: the guest's surfaces and buffers are \
+                         copied, not used in place, which is slower (a kernel of 4 or 16 KiB \
+                         pages uses them in place)",
+                        platform.vm().page_size() >> 10
+                    );
+                }
                 // The views' cache lets go of the views no block took for a while on a timer of
                 // its own, as the guest may make no new view (`decode::surface_pages`, "The
                 // cache", Age).
