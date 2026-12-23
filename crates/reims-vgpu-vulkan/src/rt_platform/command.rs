@@ -1540,7 +1540,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 ))?;
                 super::copied::declare(&self.rt, &escaped, writes_unbound)?;
                 super::copied::copy_in(&copies);
-                self.kept.takes().take(&self.device);
+                if let Err(error) = self.kept.takes().take(&self.device) {
+                    self.kept.refused(&error);
+                }
                 // Not complete until its first completed handler runs, which a refusal never runs.
                 let loss = &self.failure.loss;
                 let work = self.failure.work.get();
