@@ -2259,16 +2259,12 @@ fn entries(bytes: &[u8]) -> Vec<(usize, Entry)> {
     out
 }
 
-pub(crate) fn le16(b: &[u8], o: usize) -> u16 {
+fn le16(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
 }
 
-pub(crate) fn le32(b: &[u8], o: usize) -> u32 {
+fn le32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-}
-
-pub(crate) fn le64(b: &[u8], o: usize) -> u64 {
-    u64::from(le32(b, o)) | u64::from(le32(b, o + 4)) << 32
 }
 
 fn be32(b: &[u8], o: usize) -> u32 {

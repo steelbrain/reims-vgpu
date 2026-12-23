@@ -396,8 +396,9 @@ pub(crate) mod tests {
         assert_eq!(found[0].describe(), "26.7.2 (25G332)");
         // The Preboot volume's file-system tree, whose nodes say so in their headers (`o_subtype`).
         let mut img = std::fs::read(&d).unwrap();
-        let tree = |b: &&mut [u8]| b[28..32] == reims_apfs::ondisk::obj::FSTREE.to_le_bytes();
-        img.chunks_exact_mut(4096).find(tree).unwrap()[100] ^= 1;
+        let tree = reims_apfs::ondisk::obj::FSTREE.to_le_bytes();
+        let mut blocks = img.as_chunks_mut::<4096>().0.iter_mut();
+        blocks.find(|b| b[28..32] == tree).unwrap()[100] ^= 1;
         std::fs::write(&d, img).unwrap();
         assert!(read().is_err());
         std::fs::write(&d, vec![0u8; 1 << 16]).unwrap();
