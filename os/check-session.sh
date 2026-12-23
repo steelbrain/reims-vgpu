@@ -31,7 +31,7 @@ pacman-key --init > /dev/null 2>&1
 pacman-key --populate archlinux > /dev/null 2>&1
 printf '%s\n' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" >> /etc/pacman.conf
 # The session's own, as the installer has them (packages@reimsos), then the check's.
-pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wmenu ly openssh sudo ttf-dejavu \
+pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wofi ly openssh sudo ttf-dejavu \
     grim wtype jq python sshpass > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
 
 # Arch Linux's sway has the file capability cap_sys_nice. A container without it, as Docker's
@@ -128,8 +128,7 @@ read -r width height < <(as swaymsg -t get_outputs | jq -r '.[0].rect | "\(.widt
 check "sway has the installer's keyboard layout" test \
     "$(tr '\0' '\n' < "/proc/$(pgrep -u check -x sway)/environ" | grep '^XKB_DEFAULT_' | sort | paste -sd ' ')" == \
     'XKB_DEFAULT_LAYOUT=ch XKB_DEFAULT_MODEL=pc105 XKB_DEFAULT_OPTIONS=terminate:ctrl_alt_bksp XKB_DEFAULT_VARIANT=fr'
-check "and its configuration names no other" test \
-    -z "$(as swaymsg -t get_config | jq -r .config | grep -E '^[^#]*xkb_')"
+check "and its configuration names no other" bash -c "! grep -rE '^[^#]*xkb_' /etc/sway"
 check "the session starts reims-ctl in a terminal" soon ctls 1
 check "the terminal fills the screen and has the keyboard" soon in_front foot
 check "it is the one window" count 1
@@ -166,9 +165,15 @@ check "Windows+Enter opens a terminal" soon in_front foot
 
 
 keys -M logo -k d -m logo
-check "Windows+D opens the list of apps" soon pgrep -u check -x wmenu-run
+check "Windows+D opens the list of apps" soon pgrep -u check -x wofi
 picture 5-apps
-keys -k Escape
+keys reims-ctl -k Return
+check "which has reims-ctl" soon ctls 1
+picture 5-apps-reims-ctl
+keys q
+check "reims-ctl from the list leaves a shell too" soon ctls 0
+keys exit -k Return
+check "and closes" soon count 1
 
 keys -M logo -M shift -k q -m shift -m logo
 check "Windows+Shift+Q closes the window" soon count 0
