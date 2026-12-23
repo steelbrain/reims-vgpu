@@ -5,6 +5,7 @@ use crate::host::{Host, Profile};
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
 use crate::{gpu, install, logs, opencore, paths, qemu, reims_util, runtime, update, view};
 use anyhow::{Context, Result, anyhow, bail};
+use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,36 @@ const AFTER_HELP: &str = if cfg!(windows) {
     "VMs live in ~/.local/share/reims-ctl/vms unless created elsewhere (--dir); \
      `reims-ctl command NAME` prints the QEMU command a VM runs, for scripts of your own."
 };
+
+/// What stands for each space of a line to copy ([`whole`]) while clap lays the help out: a
+/// character it breaks no line at, and as wide as the space [`help_text`] puts back.
+const KEPT_SPACE: char = '\u{a0}';
+
+/// A line of the help that a person copies, kept on one line of the output whatever the
+/// terminal's width: clap wraps the help at that width, 100 columns at most, and a rule or a
+/// command with a line break in it does not work where it is pasted.
+fn whole(line: &str) -> String {
+    line.replace(' ', &KEPT_SPACE.to_string())
+}
+
+/// The help clap laid out, with the spaces of the lines to copy ([`whole`]) as spaces again.
+fn help_text(help: &clap::Error) -> String {
+    let text = help.render().ansi().to_string();
+    text.replace(KEPT_SPACE, " ")
+}
+
+/// The command line, or, where it asks for the help or is wrong, what clap says of it and the
+/// end of the process, as [`Parser::parse`] ends it.
+pub fn parse() -> Cli {
+    Cli::try_parse().unwrap_or_else(|e| {
+        if e.kind() != ErrorKind::DisplayHelp {
+            e.exit();
+        }
+        // As clap prints it: a reader that is gone is no error here.
+        let _ = write!(anstream::stdout(), "{}", help_text(&e));
+        std::process::exit(e.exit_code());
+    })
+}
 
 /// What `reims-ctl --version` says: the build's version, its commit's date and short hash, and
 /// the build's stamp, the commit its checkout was at, `-dirty` where it had local changes
@@ -503,8 +534,8 @@ checkout; with a prebuilt archive, add it yourself, as root:
 
   {rule}
 
-Over SSH, without a session at the screen, you need to be in the kvm group (sudo usermod -aG \
-kvm $USER, then log in again).
+Over SSH, without a session at the screen, you need to be in the kvm group ({join}, then log \
+in again).
 
 On Linux, usbmuxd takes an iPhone or iPad as it's plugged in, and the guest can't use one usbmuxd \
 holds. The file's second line keeps usbmuxd off one while a VM given it runs; plug it in again \
@@ -518,8 +549,9 @@ In a checkout, scripts/install-ctl.sh --remove-usb-rule removes the file.",
         arm = crate::usb::devices_max(Profile::VmappleArm64),
         free = crate::usb::FREE_AT_START,
         file = crate::usb::UDEV_RULE_FILE,
-        rule = crate::usb::UDEV_RULE,
-        hold = crate::usb::UDEV_HOLD_RULE,
+        rule = whole(crate::usb::UDEV_RULE),
+        join = whole("sudo usermod -aG kvm $USER"),
+        hold = whole(crate::usb::UDEV_HOLD_RULE),
     )
 }
 
@@ -3758,6 +3790,26 @@ mod tests {
             "Nothing is saved",
         ] {
             assert!(help.contains(said), "{said:?} not in {help}");
+        }
+    }
+
+    /// The rules and the command `usb --help` gives to copy each stand on one line, with plain
+    /// spaces, at any width: a rule broken across lines, as clap's wrapping broke it, is none.
+    #[test]
+    fn a_line_to_copy_out_of_the_help_is_whole() {
+        for width in [40, 80, 100, 200] {
+            let error = <Cli as clap::CommandFactory>::command()
+                .mut_subcommand("usb", |usb| usb.term_width(width))
+                .try_get_matches_from(["reims-ctl", "usb", "--help"])
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+            let help = help_text(&error);
+            for rule in [crate::usb::UDEV_RULE, crate::usb::UDEV_HOLD_RULE] {
+                let line = format!("  {rule}");
+                assert!(help.lines().any(|l| l == line), "{width}: {rule} not in {help}");
+            }
+            assert!(help.contains("(sudo usermod -aG kvm $USER,"), "{width}: {help}");
+            assert!(!help.contains(KEPT_SPACE), "{width}: {help}");
         }
     }
 

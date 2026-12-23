@@ -46,12 +46,10 @@ mod usb;
 mod view;
 mod vm;
 
-use clap::Parser;
-
 fn main() {
     quiet_on_closed_stdout();
     update::note_binary();
-    let cli = cli::Cli::parse();
+    let cli = cli::parse();
     match cli::main(cli) {
         Ok(code) => std::process::exit(code),
         Err(e) => {

@@ -14,6 +14,8 @@ description = "Create, boot and manage macOS VMs on QEMU with reims-vgpu"
 [workspace]
 
 [dependencies]
+# Prints clap's help as clap does, without its styles where stdout is no terminal (cli.rs, parse).
+anstream = "1.0.0"
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive", "env", "wrap_help"] }
 crc32fast = "1.5.2"
