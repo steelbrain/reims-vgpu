@@ -861,11 +861,39 @@ impl<P: Platform> Context<P> {
     pub(crate) fn insert_after(
         &self,
         id: u64,
+        entry: Entry<P>,
+        seen_from: Option<u64>,
+        pending: Vec<Pending>,
+    ) -> Made<P> {
+        self.insert_in(&mut self.tables.write(), id, entry, seen_from, pending)
+    }
+
+    /// [`Self::insert_after`], where `live` answers, under the table's lock, that the entry is
+    /// still to be stored; `None` where it is not.
+    pub(crate) fn insert_if(
+        &self,
+        id: u64,
+        entry: Entry<P>,
+        seen_from: Option<u64>,
+        pending: Vec<Pending>,
+        live: impl FnOnce() -> bool,
+    ) -> Option<Made<P>> {
+        let mut t = self.tables.write();
+        if !live() {
+            return None;
+        }
+        Some(self.insert_in(&mut t, id, entry, seen_from, pending))
+    }
+
+    /// [`Self::insert_after`], in the table `t`, whose lock the caller holds.
+    fn insert_in(
+        &self,
+        t: &mut Tables<P>,
+        id: u64,
         mut entry: Entry<P>,
         seen_from: Option<u64>,
         pending: Vec<Pending>,
     ) -> Made<P> {
-        let mut t = self.tables.write();
         name_for_loss(id, &entry);
         t.clock += 1;
         entry.made = t.clock;
@@ -876,32 +904,6 @@ impl<P: Platform> Context<P> {
         let replaced = (t.live.insert(id, owned))
             .and_then(|old| t.retire(id, old, &mut self.views.lock(), pending));
         (at, replaced)
-    }
-
-    /// [`Self::insert_after`], where `live` answers, under the table's lock, that the entry is
-    /// still to be stored; `None` where it is not.
-    pub(crate) fn insert_if(
-        &self,
-        id: u64,
-        mut entry: Entry<P>,
-        seen_from: Option<u64>,
-        pending: Vec<Pending>,
-        live: impl FnOnce() -> bool,
-    ) -> Option<Made<P>> {
-        let mut t = self.tables.write();
-        if !live() {
-            return None;
-        }
-        name_for_loss(id, &entry);
-        t.clock += 1;
-        entry.made = t.clock;
-        entry.seen = seen_from.map_or(t.clock, |at| at.min(t.clock));
-        t.count_span(entry.span);
-        let owned = Owned::new(entry);
-        let at = owned.0;
-        let replaced = (t.live.insert(id, owned))
-            .and_then(|old| t.retire(id, old, &mut self.views.lock(), pending));
-        Some((at, replaced))
     }
 
     /// The table's clock now: a view taken now is taken at it ([`View::take`]).
