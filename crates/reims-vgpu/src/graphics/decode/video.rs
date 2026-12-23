@@ -57,6 +57,7 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_graphics::ops::video::{
     RGFX_OP_VIDEO_DECODE_H264, RGFX_OP_VIDEO_DECODE_H265, RGFX_OP_VIDEO_ENCODE_H264,
     RGFX_OP_VIDEO_ENCODE_H265, RGFX_VIDEO_ENCODE_FORCE_KEYFRAME, RGFX_VIDEO_ENCODE_IN_PLACE,
@@ -77,7 +78,6 @@ use reims_vgpu_video::paravirt::{
     self, Encoder, EncoderConfig, OutputAlignment, Ready, SourceFrame, Stream,
 };
 use reims_vgpu_vulkan::core::platform::Handle as _;
-use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::event::EventRef;
