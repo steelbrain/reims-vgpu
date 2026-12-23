@@ -85,8 +85,11 @@
 //! pass ends in the part so far, its attachments stored, and goes on in the next part, which loads
 //! them, with everything set on its encoder as it was. The walk looks each
 //! [`PASS_LOOK_OPS`](super::cmdbuf::PASS_LOOK_OPS) ops of a pass and cuts where all of these hold:
-//! - nothing its queue committed is incomplete, the buffer's own parts among it (`behind_work`):
-//!   behind such work the GPU has work already, and a cut would only add to it;
+//! - nothing its queue committed is incomplete but one part of the buffer's own at the most
+//!   (`work_holds_pass`): behind other work the GPU has work already, and a cut would only add to
+//!   it; behind one part the next waits ready for the GPU, which else goes idle from that part's
+//!   end until the walk sees its completion and cuts again. Such a part is committed unmarked, as
+//!   one cut behind work at an encoder's end;
 //! - the part was walked [`PASS_CUT_LEAST`] at least, and [`PASS_CUT_TIMES`] times what the cut's
 //!   store and load of the attachments, and its resolve of them, cost ([`pass_cut_least`]);
 //! - the ops left in the buffer, at the pass's own rate of time to bytes so far ([`walk_left`]),
@@ -793,6 +796,11 @@ impl Parts {
             drop(seen);
             drop(keep);
         })
+    }
+
+    /// How many of the walk's parts are committed and not seen complete.
+    pub(crate) fn out(&self) -> usize {
+        self.ahead.lock().out
     }
 
     /// The walk's estimate of its parts' GPU time ([`Estimate`]).

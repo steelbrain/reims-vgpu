@@ -3434,6 +3434,18 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// Whether work its queue committed and not complete holds the next cut inside a pass of the
+    /// buffer split as `s`: any but one part of the buffer's own ([`super::split`], "Inside a
+    /// render pass"). A part leaves its parts' count before its queue's, so the queue's, read
+    /// first, holds it where the parts' does.
+    fn work_holds_pass(&self, s: &Splitting) -> bool {
+        if !self.behind_work(&s.out) {
+            return false;
+        }
+        let out = s.out.load(Ordering::Acquire);
+        out != 1 || s.parts.as_ref().is_none_or(|parts| parts.out() != 1)
+    }
+
     /// Inside a render pass, `rest` its stream's ops left, at a look of `looks`: cuts the pass of
     /// `enc` where the module docs of [`super::split`], "Inside a render pass", say, as
     /// [`Self::split_here`] cuts between two encoders, the pass going on in the next part
@@ -3461,7 +3473,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let walked = now.saturating_duration_since(s.since);
         let (began, from) = *looks.began.get_or_insert((now, rest.len()));
         let ops = (now.saturating_duration_since(began), from, rest.len());
-        let due = !self.behind_work(&s.out) && looks.cut_due(walked, ops, || cb.pass_moved(enc));
+        let due = !self.work_holds_pass(s) && looks.cut_due(walked, ops, || cb.pass_moved(enc));
         #[cfg(test)]
         let due = even_cut(from, rest.len(), &mut looks.taken).unwrap_or(due);
         if !due {
@@ -15534,23 +15546,27 @@ mod tests {
         assert_eq!(sent(cut), sent(commands(&p, mark)));
     }
 
-    /// A pass is not cut behind work its queue committed and not yet complete, its buffer's own
-    /// part among it, nor before its attachments' store and load are a small part of what was
-    /// walked and what is left.
+    /// A pass is cut behind one part of its buffer's own at the most, and not behind another
+    /// buffer of its queue, nor before its attachments' store and load are a small part of what
+    /// was walked and what is left.
     #[test]
     fn a_pass_is_cut_only_where_the_gpu_would_wait_for_long() {
         use super::super::split::{PASS_CUT_LEAST, pass_cut_least, walk_left};
         let Split { p, mut dec, .. } = cutting();
         dec.set_cut_behind_work(false);
         let ops = pass_of(&many_draws(8 * u64::from(PASS_LOOK_OPS)));
-        let message = command_buffer_message(370, 95, &ops);
-        assert_eq!(dec.decode(&p.device(), &message).unwrap(), Ok(()));
-        assert_eq!(p.call_log().calls_to("splitPass").len(), 1);
-        assert_eq!(
-            p.world().committed().len(),
-            2,
-            "one part out holds the next cut"
-        );
+        let cuts = || p.call_log().calls_to("splitPass").len();
+        let mut walk = |stamp, ops: &[u8]| {
+            let message = command_buffer_message(stamp, stamp - 275, ops);
+            assert_eq!(dec.decode(&p.device(), &message).unwrap(), Ok(()));
+        };
+        walk(370, &ops);
+        assert_eq!(cuts(), 2, "two parts out hold the next cut");
+        assert_eq!(p.world().committed().len(), 3);
+        p.world().complete_all(CompleteOn::Caller);
+        walk(371, &pass_of(&many_draws(1)));
+        walk(372, &ops);
+        assert_eq!(cuts(), 2, "another buffer's work holds every cut");
 
         let ms = Duration::from_millis;
         let moved = |attachments, resolves| PassMoved {
