@@ -299,13 +299,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)rgfxMakesMeshPipelines;
 @end
 
-/// A device that says whether the kext took RGFX_FEATURE_QUEUE_BARRIER, so that the host carries
-/// out an encoder's barrierAfterQueueStages:beforeStages: as RGFX_OP_QUEUE_BARRIER, and its queues
-/// keep no barrier fences (QUEUE BARRIERS, RgfxCommandObjects.mm).
-@protocol RgfxQueueBarrierDevice
-- (BOOL)rgfxTakesQueueBarriers;
-@end
-
 /// A render command encoder: each selector forwards to the matching RgfxEncoder
 /// render op. The pass framing (RGFX_OP_ENCODER_BEGIN_RENDER) is written by the
 /// command buffer when it vends the encoder; `endEncoding` writes RGFX_OP_ENCODER_END

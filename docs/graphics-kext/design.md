@@ -2162,13 +2162,10 @@ only where no negotiation can carry it.
     committed buffer's status as Scheduled where its record is on the ring not
     yet taken (`RgfxCommandQueue`'s `quiet`).
   - `QUEUE_BARRIER`: in a pass skipped whole the op is dropped with the pass.
-    Where the word holds the bit the bundle writes the op at each call, a
-    parallel pass's own after its begin and a sub-encoder's in its segment,
-    and its queues make no barrier fences. A word without it (a host before
-    it) keeps the fences: each queue's eight, which every encoder waits for
-    and updates in turn, and a barrier waits for the seven others. A snapshot
-    whose guest took a feature the loading device does not offer, as one built
-    before it, is refused at the load, the device as it was.
+    The bundle writes the op at each call, a parallel pass's own after its
+    begin and a sub-encoder's in its segment. A snapshot whose guest took a
+    feature the loading device does not offer, as one built before it, is
+    refused at the load, the device as it was.
   - `PAGES_BUFFERS`: a process's no-copy buffers lie over its own pages, wired
     by the kext in a pages block (selector 4, "The accelerator's user client").
 - Bit 9, `IMPORT_ADDRESSES_LATER`: "Import addresses", below.

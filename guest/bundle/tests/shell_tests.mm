@@ -12853,12 +12853,11 @@ void test_command_graph()
 	CHECK(qc.obj_id == 1);
 	CHECK(qc.submit_data_size == submit.dataSize);
 
-	// A command buffer: the next objId after the queue's eight barrier fences (10), bound to
-	// the queue, not yet enqueued.
+	// A command buffer: the next objId, bound to the queue, not yet enqueued.
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	CHECK(cb != nil);
 	CHECK([cb conformsToProtocol:@protocol(MTLCommandBuffer)]);
-	CHECK(((RgfxResource *)cb).rgfxObjId == 10);
+	CHECK(((RgfxResource *)cb).rgfxObjId == 2);
 	CHECK(cb.commandQueue == queue);
 	CHECK(cb.retainedReferences == YES);
 	CHECK(cb.status == MTLCommandBufferStatusNotEnqueued);
@@ -12937,7 +12936,7 @@ void test_command_graph()
 	RgfxCommandBuffer cbh = {};
 	std::memcpy(&cbh, bytes.data(), sizeof(cbh));
 	CHECK(cbh.queue_obj_id == 1);
-	CHECK(cbh.cb_obj_id == 10);
+	CHECK(cbh.cb_obj_id == 2);
 	CHECK(cbh.op_bytes == bytes.size() - RGFX_COMMAND_BUFFER_OPS_OFFSET);
 
 	// The exact op sequence the three encoders produced.
@@ -12954,7 +12953,6 @@ void test_command_graph()
 		RGFX_OP_RENDER_USE_RESOURCES,
 		RGFX_OP_RENDER_DRAW_PRIMITIVES,
 		RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
-		RGFX_OP_RENDER_UPDATE_FENCE, // the queue barrier fence (QUEUE BARRIERS)
 		RGFX_OP_ENCODER_END,
 		RGFX_OP_ENCODER_BEGIN_COMPUTE,
 		RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
@@ -12963,7 +12961,6 @@ void test_command_graph()
 		RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS,
 		RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE,
 		RGFX_OP_COMPUTE_UPDATE_FENCE,
-		RGFX_OP_COMPUTE_UPDATE_FENCE, // the queue barrier fence
 		RGFX_OP_ENCODER_END,
 		RGFX_OP_ENCODER_BEGIN_BLIT,
 		RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER,
@@ -12971,7 +12968,6 @@ void test_command_graph()
 		RGFX_OP_BLIT_GENERATE_MIPMAPS,
 		RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE,
 		RGFX_OP_BLIT_WAIT_FOR_FENCE,
-		RGFX_OP_BLIT_UPDATE_FENCE, // the queue barrier fence
 		RGFX_OP_ENCODER_END,
 	};
 	const size_t want_n = sizeof(want) / sizeof(want[0]);
@@ -13077,10 +13073,9 @@ void test_command_graph()
 			CHECK(b.threadgroups_width == 16 && b.threadgroups_height == 8);
 			CHECK(b.threads_width == 32);
 		} else if (tag == RGFX_OP_COMPUTE_UPDATE_FENCE) {
-			// The app's fence, then the queue's barrier fence at the encoder's end.
 			RgfxComputeOpUpdateFence b;
 			std::memcpy(&b, body, sizeof(b));
-			CHECK(b.fence_obj_id == 30 || (i + 1 < want_n && want[i + 1] == RGFX_OP_ENCODER_END));
+			CHECK(b.fence_obj_id == 30);
 		} else if (tag == RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER) {
 			RgfxBlitOpCopyBufferToBuffer b;
 			std::memcpy(&b, body, sizeof(b));
@@ -13163,7 +13158,6 @@ void test_parallel_render_encoder()
 	const uint16_t want[] = {
 		RGFX_OP_ENCODER_BEGIN_RENDER,     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
 		RGFX_OP_RENDER_DRAW_PRIMITIVES,   RGFX_OP_RENDER_DRAW_PRIMITIVES,
-		RGFX_OP_RENDER_UPDATE_FENCE, // the pass's queue barrier fence (QUEUE BARRIERS)
 		RGFX_OP_ENCODER_END,
 	};
 	const size_t want_n = sizeof(want) / sizeof(want[0]);
@@ -14111,8 +14105,6 @@ void test_command_buffer_event_ops()
 			const uint8_t *body = nullptr;
 			size_t bodyLen = 0;
 			CHECK(walk.next(&tag, &len, &body, &bodyLen));
-			if (opGroup(tag) != RGFX_OP_GROUP_FRAMING)
-				continue; // the queue's barrier fence
 			CHECK(i < sizeof(want) / sizeof(want[0]));
 			CHECK(tag == want[i].tag);
 			if (tag == RGFX_OP_SIGNAL_EVENT || tag == RGFX_OP_WAIT_EVENT) {
@@ -14284,16 +14276,6 @@ void test_gl_renderer_spi()
 			drainRing(f.control);
 			return postedOps(f.submit);
 		};
-		// Each pass's encoder takes the queue's next barrier fence, which its ENCODER_BEGIN_RENDER
-		// and its fence ops name; every other op's bytes, and the ops' tags and sizes, are
-		// compared whole.
-		auto shape = [](std::vector<std::pair<uint16_t, std::vector<uint8_t>>> ops) {
-			for (auto &op : ops)
-				if (op.first == RGFX_OP_ENCODER_BEGIN_RENDER || op.first == RGFX_OP_RENDER_UPDATE_FENCE ||
-				    op.first == RGFX_OP_RENDER_WAIT_FOR_FENCE)
-					op.second.assign(op.second.size(), 0);
-			return ops;
-		};
 		// Where two differ, the first op that does is printed.
 		auto same = [](const std::vector<std::pair<uint16_t, std::vector<uint8_t>>> &a,
 		               const std::vector<std::pair<uint16_t, std::vector<uint8_t>>> &b) {
@@ -14305,10 +14287,10 @@ void test_gl_renderer_spi()
 				}
 			return a == b;
 		};
-		const auto plainOps = shape(pass(false, false));
+		const auto plainOps = pass(false, false);
 		CHECK(!plainOps.empty());
-		CHECK(same(shape(pass(true, false)), plainOps));
-		CHECK(same(shape(pass(false, true)), plainOps));
+		CHECK(same(pass(true, false), plainOps));
+		CHECK(same(pass(false, true), plainOps));
 		// A depth/stencil state answers YES to the renderer's four queries, a state that tests
 		// and writes nothing among them.
 		MTLDepthStencilDescriptor *none = [MTLDepthStencilDescriptor new];
@@ -14747,10 +14729,8 @@ void test_parallel_sub_encoders_start_from_defaults()
 		CHECK(ops[at].first == RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE);
 		CHECK(ops[at + 1].first == RGFX_OP_RENDER_DRAW_PRIMITIVES && body(at + 1)[8] == 3);
 		CHECK(ops[at + 2].first == RGFX_OP_RENDER_DRAW_PRIMITIVES && body(at + 2)[8] == 6);
-		// Then the pass's end (after its queue barrier fence's update).
+		// Then the pass's end.
 		at += 3;
-		while (at < ops.size() && ops[at].first == RGFX_OP_RENDER_UPDATE_FENCE)
-			at++;
 		CHECK(at + 1 == ops.size() && ops[at].first == RGFX_OP_ENCODER_END);
 		CHECK(f.queue != nil);
 	}

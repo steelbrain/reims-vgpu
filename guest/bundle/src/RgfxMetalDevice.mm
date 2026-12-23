@@ -2415,13 +2415,6 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 	return (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0;
 }
 
-// Whether the host carries out queue barriers as their op (RgfxQueueBarrierDevice): its
-// QUEUE_BARRIER feature taken.
-- (BOOL)rgfxTakesQueueBarriers
-{
-	return (_caps.features() & RGFX_FEATURE_QUEUE_BARRIER) != 0;
-}
-
 - (BOOL)rgfxMakesOpenCLModePipelines
 {
 	return (_caps.features() & RGFX_FEATURE_OPENCL_MODE) != 0;

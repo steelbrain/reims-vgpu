@@ -205,19 +205,8 @@ template <typename T> T expectMessage(TestRing &ring, uint32_t type)
 	return msg;
 }
 
-/// A queue's QUEUE_CREATE, then the FENCE_CREATEs of its barrier fences, which it makes with
-/// itself where its device did not take QUEUE_BARRIER (RgfxCommandObjects.mm, QUEUE BARRIERS).
+/// A queue's QUEUE_CREATE, which is all a queue posts as it is made.
 inline RgfxQueueCreate expectQueueCreate(TestRing &ring)
-{
-	RgfxQueueCreate q = expectMessage<RgfxQueueCreate>(ring, RGFX_CMD_QUEUE_CREATE);
-	for (int i = 0; i < 8; i++)
-		(void)expectMessage<RgfxObjectCreate>(ring, RGFX_CMD_FENCE_CREATE);
-	return q;
-}
-
-/// A queue's QUEUE_CREATE where its device took QUEUE_BARRIER, its barriers their op: no barrier
-/// fence follows it on `ring`, nor anything else.
-inline RgfxQueueCreate expectQueueCreateWithoutFences(TestRing &ring)
 {
 	RgfxQueueCreate q = expectMessage<RgfxQueueCreate>(ring, RGFX_CMD_QUEUE_CREATE);
 	RgfxMsgHeader h = {};

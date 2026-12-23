@@ -18,17 +18,8 @@
  * buffer at their offset there.
  *
  * QUEUE BARRIERS. barrierAfterQueueStages:beforeStages: is RGFX_OP_QUEUE_BARRIER, with its raw
- * stages, at each call, where the device's word holds RGFX_FEATURE_QUEUE_BARRIER
- * (RgfxQueueBarrierDevice): the host carries it out on the encoder at its place, and the queue
- * keeps no fences for it. Where the word does not hold it (a host before the feature), the
- * barrier waits for every encoder made before it on the queue, through the queue's eight
- * barrier fences (RgfxBarrierSlot). Every encoder takes the next fence in turn, waits at its
- * start for the encoder that last took it, and updates it at its end, so the fence each encoder
- * updated last is done only once every earlier encoder of that fence is. A barrier then waits for
- * the other seven, which covers every encoder before it: over-synchronising, as the barrier may
- * (all stages, all resources). The order is the order the encoders were made in, which is the
- * queue's where its command buffers are committed in the order they were encoded. A queue takes
- * one form as it is made, for its life.
+ * stages, at each call: the host carries it out on the encoder at its place, and the queue keeps
+ * no fences for it. Every host offers RGFX_FEATURE_QUEUE_BARRIER, and the kext takes it.
  *
  * Of the render SPI with no public selector these classes send three: line width, provoking vertex
  * and primitive restart. The depth/stencil "cleared" hints do nothing, as Metal's base encoders
@@ -49,7 +40,6 @@
 #import "RgfxBuffer.h"
 #import "RgfxComputePipelineState.h"
 #import "RgfxEvent.h"
-#import "RgfxFence.h"
 #import "RgfxSharedEvent.h"
 #import "RgfxIOSurface.h"
 #import "RgfxIndirectCommandBuffer.h"
@@ -856,9 +846,6 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 - (uint32_t)rgfxPresentWaits;
 @end
 
-/// How many barrier fences a queue has (QUEUE BARRIERS, above).
-constexpr uint32_t kRgfxBarrierFences = 8;
-
 /// The quality of service of a queue no descriptor names (qosLevel).
 constexpr NSUInteger kRgfxDefaultQosLevel = 2;
 
@@ -867,17 +854,6 @@ constexpr NSUInteger kRgfxDefaultQosLevel = 2;
 /// (measured, macOS 26.7.1, docs/graphics-kext/dgpu-oracle.md Q50).
 constexpr NSUInteger kRgfxDefaultGpuPriority = 1;
 constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
-
-/// An encoder's place among its queue's barrier fences: the fences, the one it takes, and how
-/// many of them encoders before it took. All fences 0 where the queue has none (no route, or
-/// barriers written as their op).
-struct RgfxBarrierSlot {
-	RgfxObjId fences[kRgfxBarrierFences] = {};
-	uint32_t slot = 0;    // the fence the encoder updates at its end
-	uint32_t earlier = 0; // the fences earlier encoders took: 0..earlier-1, all once past eight
-	bool waitOwn = false; // an earlier encoder took the encoder's fence: wait for it first
-	bool op = false;      // a barrier is RGFX_OP_QUEUE_BARRIER, and there are no fences
-};
 
 @interface RgfxCommandQueue ()
 - (std::shared_ptr<RgfxUploadPool>)rgfxUploadPool;
@@ -902,8 +878,6 @@ struct RgfxBarrierSlot {
 /// retire, one at a time in the ring's order (rgfxHostDone:): a serial queue of the queue's own,
 /// made with its first such buffer, which runs no handler.
 - (dispatch_queue_t)rgfxWriteBackQueue;
-/// The next encoder's barrier fence, of the fences the queue made with itself.
-- (RgfxBarrierSlot)rgfxTakeBarrierSlot;
 /// Runs `record` on the queue's completion queue, behind the records before it, or here.
 - (void)rgfxDeliver:(dispatch_block_t)record here:(BOOL)here;
 /// Puts `cb` last in the enqueue order, where it is not in it yet: whether it was not.
@@ -994,12 +968,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	std::shared_ptr<RgfxBodyPool> _bodyPool;
 	// The buffers its last command buffers were built in, made with the queue.
 	std::shared_ptr<RgfxMessageStores> _messageStores;
-	// The barrier fences (QUEUE BARRIERS), made with the queue and never changed, and the encoders
-	// made, counted by any thread; none where its barriers are their op (`_barrierOps`, set as it
-	// is made and never changed).
-	NSArray<RgfxFence *> *_barrierFences;
-	std::atomic<uint64_t> _encodersMade;
-	BOOL _barrierOps;
 	uint64_t _traceId; // globalTraceObjectID
 	// rgfxMessageReserve's bytes. Command buffers commit on any thread; a lost update only
 	// sizes one message's first allocation.
@@ -1113,18 +1081,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 		    "com.Metal.CompletionQueueDispatch",
 		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE,
 		                                            0));
-		// Its barriers are their op where the device took QUEUE_BARRIER; else its barrier fences
-		// (QUEUE BARRIERS), made with it, so every encoder takes one.
-		q->_barrierOps = [(id)device respondsToSelector:@selector(rgfxTakesQueueBarriers)] &&
-		                 [(id<RgfxQueueBarrierDevice>)device rgfxTakesQueueBarriers];
-		NSMutableArray<RgfxFence *> *fences = [NSMutableArray array];
-		for (uint32_t i = 0; i < kRgfxBarrierFences && !q->_barrierOps; i++) {
-			RgfxFence *f = [RgfxFence fenceWithDevice:device serializer:serializer];
-			if (f == nil)
-				break;
-			[fences addObject:f];
-		}
-		q->_barrierFences = fences.count == kRgfxBarrierFences ? fences : @[];
 		// As Metal's base queue starts (_MTLCommandQueue, macOS 27.0.1): its
 		// process tracked for background work, its buffers run, and the quality of service of
 		// a queue no descriptor names, 2 (measured: the AMD 5300M's and the Intel 630's queues
@@ -1340,25 +1296,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	if (_uploadPool == nullptr)
 		_uploadPool = std::make_shared<RgfxUploadPool>(region, serializer, device, slabs, managed);
 	return _uploadPool;
-}
-
-// No lock: the fences and the form never change after the queue is made, and the count is atomic.
-- (RgfxBarrierSlot)rgfxTakeBarrierSlot
-{
-	RgfxBarrierSlot b;
-	if (_barrierOps) {
-		b.op = true;
-		return b;
-	}
-	if (_barrierFences.count != kRgfxBarrierFences)
-		return b;
-	for (uint32_t i = 0; i < kRgfxBarrierFences; i++)
-		b.fences[i] = [_barrierFences[i] rgfxObjId];
-	const uint64_t n = _encodersMade.fetch_add(1);
-	b.slot = static_cast<uint32_t>(n % kRgfxBarrierFences);
-	b.earlier = static_cast<uint32_t>(n < kRgfxBarrierFences ? n : kRgfxBarrierFences);
-	b.waitOwn = n >= kRgfxBarrierFences;
-	return b;
 }
 
 // ENQUEUE ORDER. The queue's command buffers run in the order they were enqueued, whatever
@@ -2024,10 +1961,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
 // The tile size its pass descriptor asked for (0: the device's choice).
 - (void)rgfxSetTileWidth:(NSUInteger)width height:(NSUInteger)height;
-// Its barrier fence (QUEUE BARRIERS): `begin` for an encoder of its own pass, which waits for
-// its fence's last encoder now and updates the fence at its end; not for a parallel pass's
-// sub-encoder, whose pass does both.
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot begin:(BOOL)begin;
 // A parallel pass's sub-encoder: `segment` is the stream it writes, its own (SegmentOf), which
 // the pass joins at its end (rgfxSegment).
 - (void)rgfxAdoptSegment:(std::unique_ptr<RgfxEncoder>)segment;
@@ -2039,12 +1972,10 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
 // The dispatch type its pass was opened with.
 - (void)rgfxSetDispatchType:(MTLDispatchType)dispatchType;
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot;
 @end
 @interface RgfxBlitCommandEncoder ()
 // The command buffer that made it (commandBuffer).
 - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot;
 @end
 @interface RgfxParallelRenderCommandEncoder ()
 // The command buffer that made it (commandBuffer).
@@ -2054,14 +1985,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // The pass's descriptor, a copy of which gives the size of its target, the default viewport and
 // scissor rectangle each sub-encoder starts from, where one is to be set back.
 - (void)rgfxSetPass:(MTLRenderPassDescriptor *)pass;
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot;
 @end
 
 namespace {
-
-// The render stages a queue barrier's fences wait before and update after: every stage the
-// device's pipelines have.
-constexpr uint64_t kRgfxBarrierRenderStages = MTLRenderStageVertex | MTLRenderStageFragment;
 
 // A command buffer's surface accesses (RgfxCmdBuffer's _surfaceSlots): named in its surfaces'
 // slots and to the kext; the host has finished it; posted held, its accesses left to its
@@ -2082,16 +2008,6 @@ struct RgfxScheduledSignal {
 // A waiting thread's ask of a command buffer's scheduling (RgfxCmdBuffer's _scheduledAsk): a
 // thread waits for it to be scheduled; its message is on its ring, held by nothing.
 constexpr uint32_t kRgfxAskWanted = 1, kRgfxAskPosted = 2;
-
-// The fences a barrier in the encoder of `b` waits for: every one but its own that an earlier
-// encoder took, calling `wait` with each.
-template <typename Wait> void rgfxWaitForEarlierEncoders(const RgfxBarrierSlot &b, Wait wait)
-{
-	for (uint32_t t = 0; t < b.earlier; t++) {
-		if (t != b.slot && b.fences[t] != 0)
-			wait(b.fences[t]);
-	}
-}
 
 // A handler can be a global block without an Objective-C class. Take and let it go
 // through the Blocks runtime alone. A list owns each copy until its call returns,
@@ -2471,7 +2387,6 @@ enum RgfxStage : unsigned {
 	[enc rgfxSetCommandBuffer:self];
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
-	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot] begin:YES];
 	return enc;
 }
 
@@ -2483,7 +2398,6 @@ enum RgfxStage : unsigned {
 	                                                                             device:self.device];
 	[enc rgfxSetCommandBuffer:self];
 	[enc rgfxSetUploads:_uploads];
-	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot]];
 	return enc;
 }
 
@@ -2504,7 +2418,6 @@ enum RgfxStage : unsigned {
 	[enc rgfxSetCommandBuffer:self];
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetDispatchType:dispatchType];
-	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot]];
 	return enc;
 }
 
@@ -2570,7 +2483,6 @@ enum RgfxStage : unsigned {
 	RgfxBlitCommandEncoder *enc = [[RgfxBlitCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                       device:self.device];
 	[enc rgfxSetCommandBuffer:self];
-	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot]];
 	return enc;
 }
 
@@ -2608,7 +2520,6 @@ enum RgfxStage : unsigned {
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
 	[enc rgfxSetPass:renderPassDescriptor];
-	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot]];
 	return enc;
 }
 
@@ -4734,8 +4645,6 @@ RGFX_LOG_UNRECOGNIZED                                                           
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for inline bytes
 	RgfxUploadCursor _uploadCursor;              // the run of it this encoder fills
 	NSUInteger _tileWidth, _tileHeight;          // the pass descriptor's tile size
-	RgfxBarrierSlot _barrier;                    // its queue barrier fence (QUEUE BARRIERS)
-	BOOL _barrierWaited;                         // a barrier has waited for the earlier encoders
 	RgfxSurfaceBindings _vertexSurfaces;         // the textures over IOSurfaces bound, by stage
 	RgfxSurfaceBindings _fragmentSurfaces;
 	RgfxSurfaceBindings _objectSurfaces;
@@ -4775,13 +4684,6 @@ RGFX_LOG_UNRECOGNIZED                                                           
 {
 	_tileWidth = width;
 	_tileHeight = height;
-}
-
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot begin:(BOOL)begin
-{
-	_barrier = slot;
-	if (begin && slot.waitOwn && slot.fences[slot.slot] != 0)
-		_enc->renderWaitForFence(slot.fences[slot.slot], kRgfxBarrierRenderStages);
 }
 
 - (instancetype)initWithEncoder:(RgfxEncoder *)enc
@@ -4838,8 +4740,6 @@ RGFX_ENCODER_COMMON
 - (void)endEncoding
 {
 	if (_emitEnd) {
-		if (_barrier.fences[_barrier.slot] != 0)
-			_enc->renderUpdateFence(_barrier.fences[_barrier.slot], kRgfxBarrierRenderStages);
 		_enc->endEncoder();
 	}
 	_vertexSurfaces.clear();
@@ -5569,23 +5469,11 @@ RGFX_ENCODER_COMMON
 	if (mapping != nil)
 		RGFX_UNSUPPORTED("color attachment mapping (no op on the wire)");
 }
-// The op at each call where the queue's barriers are their op; else waits for every encoder made
-// before this one on the queue (QUEUE BARRIERS), whatever the stages: once is enough, as no earlier
-// encoder is added after. A parallel pass's sub-encoder writes the op into its segment, at its
-// place among its commands.
+// The op at each call (QUEUE BARRIERS). A parallel pass's sub-encoder writes it into its segment,
+// at its place among its commands.
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
-	if (_barrier.op) {
-		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
-		                   static_cast<uint64_t>(beforeStages));
-		return;
-	}
-	if (_barrierWaited)
-		return;
-	_barrierWaited = YES;
-	rgfxWaitForEarlierEncoders(_barrier, [&](RgfxObjId fence) {
-		_enc->renderWaitForFence(fence, kRgfxBarrierRenderStages);
-	});
+	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
 }
 - (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)sampleBuffer
                  atSampleIndex:(NSUInteger)sampleIndex
@@ -6125,18 +6013,9 @@ RGFX_ENCODER_COMMON
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for inline bytes
 	RgfxUploadCursor _uploadCursor;             // the run of it this encoder fills
 	MTLDispatchType _dispatchType;              // the pass's; Serial, Metal's default, unless set
-	RgfxBarrierSlot _barrier;                   // its queue barrier fence (QUEUE BARRIERS)
-	BOOL _barrierWaited;
 	RgfxSurfaceBindings _surfaces;              // the textures over IOSurfaces bound
 	id _pipeline;                                // the last pipeline set, whose arguments are _air
 	std::shared_ptr<const RgfxAirFunction> _air; // the pipeline's function's arguments
-}
-
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot
-{
-	_barrier = slot;
-	if (slot.waitOwn && slot.fences[slot.slot] != 0)
-		_enc->computeWaitForFence(slot.fences[slot.slot]);
 }
 
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads
@@ -6179,8 +6058,6 @@ RGFX_ENCODER_OF_BUFFER
 RGFX_ENCODER_COMMON
 - (void)endEncoding
 {
-	if (_barrier.fences[_barrier.slot] != 0)
-		_enc->computeUpdateFence(_barrier.fences[_barrier.slot]);
 	_enc->endEncoder();
 	_surfaces.clear();
 	// What is left of its run of the inline bytes' chunk, for the buffer's next encoder.
@@ -6477,19 +6354,10 @@ RGFX_ENCODER_COMMON
 {
 	RGFX_UNSUPPORTED("counter sampling");
 }
-// The op at each call where the queue's barriers are their op; else waits for every encoder made
-// before this one on the queue (QUEUE BARRIERS).
+// The op at each call (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
-	if (_barrier.op) {
-		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
-		                   static_cast<uint64_t>(beforeStages));
-		return;
-	}
-	if (_barrierWaited)
-		return;
-	_barrierWaited = YES;
-	rgfxWaitForEarlierEncoders(_barrier, [&](RgfxObjId fence) { _enc->computeWaitForFence(fence); });
+	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
 }
 
 // --- what MPS sends a compute encoder beyond its protocol ----------------------------
@@ -6658,15 +6526,6 @@ struct RgfxTensorSlice {
 	uint64_t _traceId;
 	NSString *_encLabel;
 	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
-	RgfxBarrierSlot _barrier; // its queue barrier fence (QUEUE BARRIERS)
-	BOOL _barrierWaited;
-}
-
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot
-{
-	_barrier = slot;
-	if (slot.waitOwn && slot.fences[slot.slot] != 0)
-		_enc->blitWaitForFence(slot.fences[slot.slot]);
 }
 
 - (instancetype)initWithEncoder:(RgfxEncoder *)enc device:(id<MTLDevice>)device
@@ -6694,8 +6553,6 @@ RGFX_ENCODER_OF_BUFFER
 RGFX_ENCODER_COMMON
 - (void)endEncoding
 {
-	if (_barrier.fences[_barrier.slot] != 0)
-		_enc->blitUpdateFence(_barrier.fences[_barrier.slot]);
 	_enc->endEncoder();
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
 	_commandBuffer = nil;
@@ -6939,19 +6796,10 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
 	RGFX_UNSUPPORTED("tensors");
 }
-// The op at each call where the queue's barriers are their op; else waits for every encoder made
-// before this one on the queue (QUEUE BARRIERS).
+// The op at each call (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
-	if (_barrier.op) {
-		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
-		                   static_cast<uint64_t>(beforeStages));
-		return;
-	}
-	if (_barrierWaited)
-		return;
-	_barrierWaited = YES;
-	rgfxWaitForEarlierEncoders(_barrier, [&](RgfxObjId fence) { _enc->blitWaitForFence(fence); });
+	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
 }
 
 // --- MTLBlitCommandEncoderSPI -------------------------------------------------------------
@@ -7094,8 +6942,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	BOOL _ended;
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for its sub-encoders
 	NSUInteger _tileWidth, _tileHeight;
-	RgfxBarrierSlot _barrier; // the pass's queue barrier fence (QUEUE BARRIERS)
-	BOOL _barrierWaited;
 	MTLRenderPassDescriptor *_pass; // a copy of the pass's descriptor
 	// Its sub-encoders, in the order they were made, which is the order they run in; any
 	// thread may make one.
@@ -7106,13 +6952,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 - (void)rgfxSetPass:(MTLRenderPassDescriptor *)pass
 {
 	_pass = [pass copy];
-}
-
-- (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot
-{
-	_barrier = slot;
-	if (slot.waitOwn && slot.fences[slot.slot] != 0)
-		_enc->renderWaitForFence(slot.fences[slot.slot], kRgfxBarrierRenderStages);
 }
 
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads
@@ -7158,7 +6997,6 @@ RGFX_ENCODER_COMMON
 	[sub rgfxSetCommandBuffer:_commandBuffer];
 	[sub rgfxSetUploads:_uploads];
 	[sub rgfxSetTileWidth:_tileWidth height:_tileHeight];
-	[sub rgfxSetBarrierSlot:_barrier begin:NO];
 	os_unfair_lock_lock(&_subsLock);
 	[_subs addObject:sub];
 	os_unfair_lock_unlock(&_subsLock);
@@ -7188,8 +7026,6 @@ RGFX_ENCODER_COMMON
 			_enc->appendSegment(*segment, reset, target);
 			reset = set;
 		}
-		if (_barrier.fences[_barrier.slot] != 0)
-			_enc->renderUpdateFence(_barrier.fences[_barrier.slot], kRgfxBarrierRenderStages);
 		_enc->endEncoder();
 	}
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
@@ -7223,22 +7059,11 @@ RGFX_ENCODER_COMMON
 {
 	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
 }
-// The op at each call where the queue's barriers are their op, in the pass's own stream, before
-// every sub-encoder's commands; else waits for every encoder made before this pass on the queue
-// (QUEUE BARRIERS).
+// The op at each call, in the pass's own stream, before every sub-encoder's commands (QUEUE
+// BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
-	if (_barrier.op) {
-		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
-		                   static_cast<uint64_t>(beforeStages));
-		return;
-	}
-	if (_barrierWaited)
-		return;
-	_barrierWaited = YES;
-	rgfxWaitForEarlierEncoders(_barrier, [&](RgfxObjId fence) {
-		_enc->renderWaitForFence(fence, kRgfxBarrierRenderStages);
-	});
+	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
 }
 
 // --- MTLParallelRenderCommandEncoderSPI ---------------------------------------------------

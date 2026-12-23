@@ -853,7 +853,7 @@ void commitAndWait(id<MTLCommandBuffer> cb)
 // The wire-2 bundle's script: what today's kext and bundle do for a process that makes a queue,
 // commits two command buffers on it and goes.
 // - the device's start;
-// - the process's queue: its ring pair's blocks granted, its create, its barrier fences;
+// - the process's queue: its ring pair's blocks granted, its create;
 // - an empty command buffer, then one with a blit encoder and a compute encoder, each waited for;
 // - the queue's end: its destroy, its blocks released;
 // - the context's close, and the kext's reset.

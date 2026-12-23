@@ -14,7 +14,7 @@
 //    on later, so the host raises a buffer's CB_SCHEDULED only where something waits for it;
 //  - QUEUE_BARRIER (bit 5): the bundle writes RGFX_OP_QUEUE_BARRIER at each of its encoders'
 //    barrierAfterQueueStages:beforeStages:, which the host carries out on the encoder at its
-//    place, in place of the fences its queues kept for them, which needs nothing of the kext;
+//    place; it needs nothing of the kext;
 //  - PAGES_BUFFERS (bit 7): the kext makes pages blocks over a process's own memory
 //    (kRgfxAccelMethodPagesBlock), and the bundle lays its no-copy buffers over them
 //    (BUFFER_OVER_PAGES);
