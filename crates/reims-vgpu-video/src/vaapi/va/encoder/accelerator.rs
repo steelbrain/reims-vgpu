@@ -14,11 +14,9 @@
 //! makes another at its next frame ([`Accelerator::renew`]).
 //!
 //! A dropped encoder's session that coded a picture, and a stalled one's
-//! once the GPU is done with it, is kept open, in
-//! [`KEPT`], until a later session on the same render node is about to
-//! submit a picture after its first: then it is destroyed, its close
-//! followed on the VCN by that picture. radeonsi's VCN hangs otherwise
-//! ([`super`]'s docs).
+//! once the GPU is done with it, is kept open, in [`KEPT`], until a picture
+//! of a later session on the same render node follows its close on the VCN
+//! ([`super::kept`]). radeonsi's VCN hangs otherwise ([`super`]'s docs).
 //!
 //! A picture's input ([`Input`]) is a surface of the session's pool, which
 //! an upload wrote, or a surface imported over the caller's memory
@@ -40,7 +38,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::runtime::MonoTime;
-use crate::core::sync::Mutex;
 
 use super::super::buffer::{Buffer, render_encode};
 use super::super::caps::{Config, Context, Entrypoint, Profile};
@@ -48,6 +45,7 @@ use super::super::display::{Display, Error, check};
 use super::super::ffi::{self, encode as enc};
 use super::super::target::Target;
 use super::super::wait::{self, Work};
+use super::kept::Kept;
 use super::params;
 use super::surfaces::{Lent, Pool, Uploader};
 use crate::codec::encode::encoder::{
@@ -60,21 +58,16 @@ use crate::video_delay::{self, Delay, Point};
 /// is always free.
 const SPARE_SURFACES: usize = 1;
 
-/// The sessions of dropped and stalled encoders kept open, each with its
-/// display's render node (module docs).
-static KEPT: Mutex<Vec<(String, Session)>> = Mutex::new(Vec::new());
+/// The room a coded buffer has beyond the raw picture's bytes.
+const CODED_BUFFER_SPARE: usize = 1 << 20;
 
-/// Destroys the kept sessions on render node `node`.
-fn retire(node: &str) {
-    let retired: Vec<(String, Session)> = {
-        let mut kept = KEPT.lock();
-        let (retired, left) = std::mem::take(&mut *kept)
-            .into_iter()
-            .partition(|(n, _)| n == node);
-        *kept = left;
-        retired
-    };
-    drop(retired);
+/// The sessions of dropped and stalled encoders kept open (module docs).
+static KEPT: Kept<Session> = Kept::new();
+
+/// How many sessions are kept open on render node `node`.
+#[cfg(all(test, unix))]
+pub(super) fn kept(node: &str) -> usize {
+    KEPT.count(node)
 }
 
 /// What one stream's pictures are encoded with.
@@ -139,6 +132,13 @@ impl Session {
     fn context_id(&self) -> ffi::VAContextID {
         self.context.as_ref().map_or(ffi::VA_INVALID_ID, |c| c.id)
     }
+
+    /// The bytes of its surfaces' samples and its coded buffer: the driver's own memory for the
+    /// session is not known, and not counted.
+    fn bytes(&self) -> usize {
+        let surfaces = self.inputs.ids().len() + self.reconstructed.ids().len();
+        surfaces * (self.coded_buffer_size - CODED_BUFFER_SPARE) + self.coded_buffer_size
+    }
 }
 
 /// A stalled encoder's session, held until the GPU is done with it: then it
@@ -158,8 +158,8 @@ impl Drop for Late {
 /// Keeps `session` open where it coded a picture (module docs).
 fn keep_open(session: Option<Session>) {
     if let Some(session) = session.filter(|s| s.coded) {
-        KEPT.lock()
-            .push((session.display.path().to_owned(), session));
+        let (node, bytes) = (session.display.path().to_owned(), session.bytes());
+        KEPT.keep(&node, bytes, session);
     }
 }
 
@@ -373,7 +373,7 @@ impl Accelerator for VaAccelerator {
         let samples = u64::from(width) * u64::from(height)
             + u64::from(width) * u64::from(format.chroma_rows(height));
         let raw = usize::try_from(samples).unwrap_or(0) * format.bytes_per_sample();
-        let coded_buffer_size = raw + (1 << 20);
+        let coded_buffer_size = raw + CODED_BUFFER_SPARE;
         let coded_buffer = create_coded_buffer(&self.display, context.id, coded_buffer_size)?;
         let uploader = Uploader::new(
             &self.display,
@@ -425,28 +425,28 @@ impl Accelerator for VaAccelerator {
             .session
             .as_mut()
             .ok_or_else(|| Error::Unsupported("encoding before the stream is configured".into()))?;
-        if session.coded {
-            retire(self.display.path());
-        }
         // A picture coded again codes into its last try's surface, on the
         // same context: Mesa keeps its DPB by surface.
         let reconstructed = match session.attempt.take() {
             Some(surface) => surface,
             None => session.reconstructed.get()?,
         };
-        let coded = code_picture(
-            &self.display,
-            session,
-            (self.packed_headers, self.quality_range),
-            input,
-            p,
-            &reconstructed,
-        );
+        let coded = KEPT.code(self.display.path(), session.coded, || {
+            let coded = code_picture(
+                &self.display,
+                session,
+                (self.packed_headers, self.quality_range),
+                input,
+                p,
+                &reconstructed,
+            )?;
+            session.coded = true;
+            Ok(coded)
+        });
         match coded {
             Ok(coded) => {
                 if let Some(session) = self.session.as_mut() {
                     session.attempt = Some(reconstructed);
-                    session.coded = true;
                 }
                 Ok(coded)
             }

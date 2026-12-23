@@ -4,8 +4,8 @@
 //! [`accelerator::VaAccelerator`].
 //!
 //! A dropped encoder's session stays open until a later encoder on the
-//! render node has coded a picture and is about to code its next
-//! (`accelerator`'s docs). On radeonsi, an encode session begun on the VCN
+//! render node has coded a picture and is about to code its next, or that
+//! picture again (`kept`'s docs). On radeonsi, an encode session begun on the VCN
 //! after the last one was closed, with none open between, hangs the VCN at
 //! its first picture, faulting on a write to an address not mapped, and the
 //! kernel resets the ring, or the whole GPU where that fails. A pause of 3 s
@@ -53,6 +53,7 @@
 
 mod accelerator;
 mod caps;
+mod kept;
 mod params;
 mod surfaces;
 
@@ -578,7 +579,7 @@ fn driver_layout(
 #[cfg(unix)]
 mod tests {
     use super::*;
-    use crate::codec::encode::Plane;
+    use crate::codec::encode::{EncodedSample, Plane};
     use crate::vaapi::va::gated::GatedRuntime;
 
     /// The profiles the driver encodes whose frames are uploaded: all but 4:2:2's (`surfaces`).
@@ -606,43 +607,95 @@ mod tests {
             );
             return;
         }
-        let (width, height) = (320, 192);
         for made in 0..24 {
             let profile = profiles[made % profiles.len()];
-            let settings = EncoderSettings::new(profile, width, height);
-            let mut encoder = VideoEncoder::new(&display, settings)
+            let samples = one_encoder(&display, profile, 4)
                 .unwrap_or_else(|e| panic!("encoder {made} ({profile:?}): {e}"));
-            let row = width as usize * profile.input_format().bytes_per_sample();
-            let luma = vec![0x40; row * height as usize];
-            let chroma = vec![0x80; row * height as usize / 2];
-            let mut coded = Vec::new();
-            for id in 0..4 {
-                let frame = InputFrame {
-                    planes: [
-                        Plane {
-                            data: &luma,
-                            bytes_per_row: row,
-                        },
-                        Plane {
-                            data: &chroma,
-                            bytes_per_row: row,
-                        },
-                    ],
-                    pts: 3000 * id as i64,
-                    duration: 3000,
-                    force_key_frame: false,
-                    id,
-                };
-                let out = (encoder.encode(&frame))
-                    .unwrap_or_else(|e| panic!("encoder {made} ({profile:?}) frame {id}: {e}"));
-                coded.extend(out);
-            }
-            coded.extend(encoder.flush());
-            let samples = (coded.into_iter())
-                .map(|c| c.map_err(|f| (f.id, f.error.map(|e| e.to_string()))))
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap_or_else(|e| panic!("encoder {made} ({profile:?}): {e:?}"));
             assert_eq!(samples.len(), 4, "encoder {made} ({profile:?})");
+        }
+    }
+
+    /// The samples of `frames` frames, each a ramp, coded by an encoder of `profile` made for
+    /// them on `display`, 320x192, and dropped after them.
+    fn one_encoder(
+        display: &Display,
+        profile: encode::Profile,
+        frames: u64,
+    ) -> Result<Vec<EncodedSample>, String> {
+        let (width, height) = (320, 192);
+        let settings = EncoderSettings::new(profile, width, height);
+        let mut encoder = VideoEncoder::new(display, settings).map_err(|e| e.to_string())?;
+        let row = width as usize * profile.input_format().bytes_per_sample();
+        let luma: Vec<u8> = (0..row * height as usize).map(|i| (i / 7) as u8).collect();
+        let chroma = vec![0x80; row * height as usize / 2];
+        let mut coded = Vec::new();
+        for id in 0..frames {
+            let plane = |data| Plane {
+                data,
+                bytes_per_row: row,
+            };
+            let frame = InputFrame {
+                planes: [plane(&luma), plane(&chroma)],
+                pts: 3000 * id as i64,
+                duration: 3000,
+                force_key_frame: false,
+                id,
+            };
+            let out = encoder.encode(&frame);
+            coded.extend(out.map_err(|e| format!("frame {id}: {e}"))?);
+        }
+        coded.extend(encoder.flush());
+        (coded.into_iter())
+            .map(|c| c.map_err(|f| format!("frame {}: {:?}", f.id, f.error.map(|e| e.to_string()))))
+            .collect()
+    }
+
+    /// `encoders` encoders of `profile` made one after another from `display`, each coding one
+    /// frame and dropped: each codes its frame, and the sessions kept open stay within `kept`'s
+    /// bound. An encoder whose first picture closed the kept ones coded it twice: the sizes,
+    /// printed, show whether that changed it.
+    fn one_picture_each(display: &Display, profile: encode::Profile, encoders: usize) {
+        let mut sizes = Vec::new();
+        for made in 0..encoders {
+            let samples = one_encoder(display, profile, 1)
+                .unwrap_or_else(|e| panic!("encoder {made} ({profile:?}): {e}"));
+            assert_eq!(samples.len(), 1, "encoder {made} ({profile:?})");
+            sizes.push(samples[0].data.len());
+            let kept = accelerator::kept(display.path());
+            assert!(kept <= kept::MOST_KEPT, "encoder {made}: {kept} kept open");
+        }
+        eprintln!("{profile:?}: the frame's bytes, by encoder: {sizes:?}");
+    }
+
+    /// On the driver, 10 encoders of one picture each, of the first profile it encodes from
+    /// uploads: one more than closes the kept sessions the first time, the least that shows
+    /// whether an engine hangs after it (docs/video/bugs.md, U27), to run before the 60 of the
+    /// next test. Passes with a note where the driver encodes no such profile.
+    #[test]
+    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    fn ten_encoders_of_one_picture_each_code_it() {
+        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
+        match uploaded_profiles(&display).first() {
+            Some(&profile) => one_picture_each(&display, profile, 10),
+            None => eprintln!("{node}: not run: the driver encodes no uploaded profile"),
+        }
+    }
+
+    /// On the driver, 60 encoders of one picture each, one after another from one display, of
+    /// each profile it encodes from uploads, as an app's that makes one for each still. Passes
+    /// with a note where the driver encodes no such profile.
+    #[test]
+    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    fn encoders_of_one_picture_each_code_it_and_do_not_pile_up() {
+        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
+        let profiles = uploaded_profiles(&display);
+        if profiles.is_empty() {
+            eprintln!("{node}: not run: the driver encodes no uploaded profile");
+        }
+        for profile in profiles {
+            one_picture_each(&display, profile, 60);
         }
     }
 
