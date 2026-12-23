@@ -9,7 +9,7 @@
 //! ([`stitched`]). The two commands compile with the language Metal 4.0 and fast math, which are
 //! what Metal's own `newLibraryWithSource:options:error:` compiles the same source with: a new
 //! `MTLCompileOptions` reads `languageVersion` Metal 4.0 and `mathMode` Fast (measured on an M3
-//! Max, macOS 26.7, 25G229). A Mac needs Xcode's Metal toolchain (`xcrun -sdk macosx metal`); a
+//! Max, macOS 26.7, 25G229). They need Xcode's Metal toolchain (`xcrun -sdk macosx metal`); a
 //! `MACOSX_DEPLOYMENT_TARGET` changes no byte of the output. **Measured** with Metal 32023.922 on
 //! an M3 Max (2026-11-07): a compile in another directory writes the same metallib (the AIR names
 //! the source's path, the metallib does not), and so does a second compile, the stitched library's
@@ -22,17 +22,18 @@
 //! every metallib the directory holds (`RGFX_COMMITTED_METALLIBS`, `make -C guest test`). So a
 //! Mac's build compiles them only where it writes that directory, `cargo xtask metallibs`' build.
 //!
-//! Any other host (Linux) takes the metallibs a Mac compiled instead: those committed in
-//! `metallibs/` beside this file ([`COMMITTED`]), or those in the directory `RVG_METALLIB_DIR`
-//! names. Each file is copied once the directory's `metallibs.toml` names it with the sha256 of the
+//! A build takes the metallibs a Mac compiled before: those committed in `metallibs/` beside this
+//! file ([`COMMITTED`]), or, on any host but a Mac, those in the directory `RVG_METALLIB_DIR`
+//! names. So a Mac needs no Metal toolchain to build the library, which Apple's Command Line Tools
+//! lack and most people's Macs with it; it compiles them itself, with its Xcode, only where the
+//! committed ones are not of this tree's sources, as after an edit of one. Each file is copied once the directory's `metallibs.toml` names it with the sha256 of the
 //! commands and sources this tree would compile it from ([`digest`]); a file it names with another
-//! fails the build, which `cargo xtask metallibs` on a Mac mends. That command builds with
+//! fails the build off a Mac, which `cargo xtask metallibs` on a Mac mends. That command builds with
 //! `RVG_METALLIB_EXPORT=<dir>` (`metallibs/` unless it is given one), which compiles every file and
 //! then copies them and the record into `<dir>`. Every build writes the record of this tree's
 //! sources into `$OUT_DIR/metallibs.toml` too, which a test holds `metallibs/`'s equal to
 //! (`gpu::shaders`), so a source changed without its metallib fails `cargo xtask check` on a Mac.
-//! The record names no Xcode, so a Mac always compiles its own with its Xcode, and ignores
-//! `RVG_METALLIB_DIR`, with a warning.
+//! A Mac ignores `RVG_METALLIB_DIR`, with a warning.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -169,8 +170,8 @@ fn digest(step: &Step) -> Result<String, String> {
 /// The record of a directory of metallibs: `metallibs.toml`'s name.
 const RECORD: &str = "metallibs.toml";
 
-/// The directory beside this file that holds the metallibs a Mac compiled, which a build on any
-/// other host takes when `RVG_METALLIB_DIR` names none.
+/// The directory beside this file that holds the metallibs a Mac compiled, which a build takes
+/// (module docs).
 const COMMITTED: &str = "metallibs";
 
 fn main() -> Result<(), String> {
@@ -190,15 +191,18 @@ fn main() -> Result<(), String> {
     }
     if dir.is_some() {
         println!(
-            "cargo:warning=RVG_METALLIB_DIR is ignored on a Mac, which compiles its metallibs \
-             with its own Xcode"
+            "cargo:warning=RVG_METALLIB_DIR is ignored on a Mac, which takes the committed \
+             metallibs, or compiles its own where a source changed"
         );
     }
-    let export_to = std::env::var_os("RVG_METALLIB_EXPORT");
-    compile(&manifest, &out, export_to.is_some())?;
-    match export_to {
-        Some(dir) => export(&steps, &out, Path::new(&dir)),
-        None => Ok(()),
+    if let Some(dir) = std::env::var_os("RVG_METALLIB_EXPORT") {
+        compile(&manifest, &out, true)?;
+        return export(&steps, &out, Path::new(&dir));
+    }
+    match copy_checked(&steps, &manifest.join(COMMITTED), &out) {
+        Ok(()) => Ok(()),
+        // A source changed since they were compiled: this Mac compiles its own.
+        Err(_) => compile(&manifest, &out, false),
     }
 }
 
@@ -339,8 +343,9 @@ fn write_record(steps: &[Step], path: &Path) -> Result<(), String> {
 }
 
 /// What a build that compiles the metallibs, a Mac's, needs.
-const NEEDS: &str = "on a Mac the shaders need Xcode's Metal toolchain (`xcodebuild \
-                     -downloadComponent MetalToolchain`)";
+const NEEDS: &str = "a shader of this tree is newer than its committed metallib, and compiling it \
+                     on a Mac takes Xcode's Metal toolchain (`xcodebuild -downloadComponent \
+                     MetalToolchain`)";
 
 /// The build script's environment variable `name`.
 fn var(name: &str) -> Result<String, String> {

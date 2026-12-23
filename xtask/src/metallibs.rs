@@ -1,14 +1,14 @@
 //! `cargo xtask metallibs [<dir>]`: the Vulkan platform's metallibs, compiled on a Mac into a
-//! directory a build elsewhere takes them from. The runtime makes libraries of metallibs, and only
-//! Apple's tools compile Metal's language into them, so a build on Linux copies these instead,
+//! directory builds take them from. The runtime makes libraries of metallibs, and only Xcode's
+//! Metal toolchain compiles Metal's language into them, so a build copies these instead,
 //! once `reims-vgpu-vulkan/build.rs` has checked the directory's `metallibs.toml` against the
 //! tree's sources. With no `<dir>` it writes the directory the repository holds,
-//! `crates/reims-vgpu-vulkan/metallibs` ([`COMMITTED`]), which a build elsewhere takes by default;
-//! a `<dir>` of its own is for `RVG_METALLIB_DIR`.
+//! `crates/reims-vgpu-vulkan/metallibs` ([`COMMITTED`]), which a build takes by default; a `<dir>`
+//! of its own is for `RVG_METALLIB_DIR`.
 //!
-//! The command runs that build script with `RVG_METALLIB_EXPORT` set to `<dir>`: it compiles what
-//! every Mac build does and the metallibs the guest's tests alone read, then copies each one and
-//! the record of what it was built from into `<dir>`.
+//! The command runs that build script with `RVG_METALLIB_EXPORT` set to `<dir>`: it compiles
+//! every metallib, those the guest's tests alone read among them, then copies each one and the
+//! record of what it was built from into `<dir>`.
 
 use crate::util::{Res, repo_root};
 

@@ -1,9 +1,9 @@
 //! The library's own shaders: `shaders.metal` (the display's present functions), compiled by
-//! Apple's tools when this crate is built (`build.rs`) into [`METALLIB`], which the rt platform
-//! loads as the library core asks for with `newLibraryWithSource:options:error:`
+//! Apple's tools into [`METALLIB`], before this crate is built or as it is (`build.rs`), which the
+//! rt platform loads as the library core asks for with `newLibraryWithSource:options:error:`
 //! (`crate::rt_platform::library`).
 
-/// The metallib `build.rs` compiled `shaders.metal` into.
+/// The metallib of `shaders.metal`, as `build.rs` gives it.
 pub const METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
 
 #[cfg(test)]
