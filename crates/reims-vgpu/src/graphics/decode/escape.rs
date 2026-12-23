@@ -975,7 +975,7 @@ mod tests {
             "no views of guest RAM on a host page of {page:#x}"
         );
         // The pages block at `block` of `runs`, given as (page, pages) of the RAM.
-        let pages = |block: u64, runs: &[(u64, u64)]| {
+        let pages = |dec: &GraphicsDecoder<P>, block: u64, runs: &[(u64, u64)]| {
             let runs: Vec<RgfxPageRun> = (runs.iter())
                 .map(|&(first, count)| RgfxPageRun {
                     address: RAM + first * page,
@@ -1004,7 +1004,7 @@ mod tests {
             Runs::One => (3, vec![(3, 1)]),
             Runs::Two => (16, vec![(16, 1), (24, 1)]),
         };
-        pages(over, &runs_of);
+        pages(&dec, over, &runs_of);
         let buffer_over = RgfxBufferOverPages {
             header: header(RGFX_CMD_BUFFER_OVER_PAGES),
             obj_id: 10,
@@ -1024,7 +1024,7 @@ mod tests {
             "in place"
         );
         if runs == Runs::Two {
-            pages(slots, &[(32, 1), (40, 1)]);
+            pages(&dec, slots, &[(32, 1), (40, 1)]);
             // The indirect command buffer's slots in their pages block of two runs, which the
             // host reads and writes in place (`ICB_SLOTS_IN_PAGES`), in the block's view.
             let own = (dec.own_pages(&device, slots, 0x2000).unwrap()).expect("the slots' pages");

@@ -913,7 +913,7 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
 /// message names are rarely right at random. The fuzz seeds its messages with them well-formed
 /// ([`seeded`]), over `setup`'s objects and video, so each is carried out, and later messages are
 /// mutated from them.
-const SEEDED: [u32; 36] = [
+const SEEDED: [u32; 34] = [
     RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET,
     RGFX_CMD_TEXTURE_FROM_BUFFER,

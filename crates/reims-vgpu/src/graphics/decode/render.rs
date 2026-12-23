@@ -35,7 +35,6 @@ use reims_vgpu_vulkan::core::platform::types::{
     VertexAmplificationViewMapping,
 };
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
-use zerocopy::FromBytes;
 
 use super::op_body::{
     Listed, Tail, Tailed, bind_each, body, body_and_tail, each, head, resolve_resources, run,
