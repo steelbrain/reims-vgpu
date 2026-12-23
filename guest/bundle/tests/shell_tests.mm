@@ -21442,7 +21442,7 @@ void test_texture_views()
 	// green and blue over it.
 	CHECK(red.gpuResourceID._impl >> 32 == wordHere(0x00460f24) &&
 	      inner.gpuResourceID._impl >> 32 == wordHere(0x00460f24));
-	id<MTLTexture> over = [red
+	id<MTLTexture> crossed = [red
 	    newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm
 	                      textureType:MTLTextureType2DArray
 	                           levels:NSMakeRange(0, 7)
@@ -21451,7 +21451,7 @@ void test_texture_views()
 	                                      MTLTextureSwizzleAlpha, MTLTextureSwizzleZero,
 	                                      MTLTextureSwizzleGreen, MTLTextureSwizzleBlue)];
 	m = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
-	CHECK(over.gpuResourceID._impl == (wordHere(0x00460907) << 32 | m.resource_id));
+	CHECK(crossed.gpuResourceID._impl == (wordHere(0x00460907) << 32 | m.resource_id));
 
 	// Views Metal asserts at where no oracle measured whether it does: nil, and nothing posted
 	// (those every x86 Mac's Metal ends the process at are test_metal_ended_views_end_the_process).
