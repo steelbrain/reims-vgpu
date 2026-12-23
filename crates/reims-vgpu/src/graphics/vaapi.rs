@@ -134,8 +134,7 @@ use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
-    RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RgfxVideoCodecCaps,
-    RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 #[cfg(unix)]
 use reims_vgpu_video::codec::PictureRole;
