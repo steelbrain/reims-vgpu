@@ -40,12 +40,12 @@ pub struct Awake {
 /// Keeps the computer awake (the module doc).
 pub fn hold() -> Awake {
     // The tests' creates keep no one's computer awake.
-    #[cfg(all(unix, test))]
-    let held = None;
-    #[cfg(all(target_os = "macos", not(test)))]
-    let held = run(caffeinate());
-    #[cfg(all(target_os = "linux", not(test)))]
-    let held = {
+    #[cfg(target_os = "macos")]
+    let held = if cfg!(test) { None } else { run(caffeinate()) };
+    #[cfg(target_os = "linux")]
+    let held = if cfg!(test) {
+        None
+    } else {
         let desktop = crate::shutdown_lock::desktop();
         run(inhibit(&desktop)).or_else(|| run(inhibit("")))
     };
