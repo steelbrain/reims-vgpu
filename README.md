@@ -307,6 +307,10 @@ The VM can connect to Bluetooth devices you paired with your computer, such as h
 without asking you again. Such a device may then reconnect to the VM while the VM runs, and not to
 your computer. So turn wireless on only for VMs you trust.
 
+The one Bluetooth device we've used in a VM so far is a simulated mouse, not a real one. The
+[known issues](docs/known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits) list what else to
+expect.
+
 ```sh
 reims-ctl bluetooth-sharing           # whether the service is installed
 reims-ctl bluetooth-sharing install   # install it, renew it after an update, or start it again
