@@ -19003,10 +19003,10 @@ fn queue_barrier_is_offered_and_taken_only_where_written() {
 /// A snapshot's load takes the driver features the saving device's guest took: a device made as
 /// it was loads a snapshot whose guest took nothing, and one whose guest took every feature
 /// offered (`QUEUE_BARRIER` among them), and reads back what was taken. A snapshot whose guest
-/// took a feature the device does not offer is refused as not this device's, with one error line
-/// naming the bit and the device as it was, nothing taken and nothing quiesced: `MULTI_DISPLAY`,
-/// which a device of one display does not offer, and each bit an older library offered and none
-/// does now.
+/// took a feature the device does not offer is refused as not this device's, with a reason naming
+/// the bit, one error line, and the device as it was, nothing taken and nothing quiesced:
+/// `MULTI_DISPLAY`, which a device of one display does not offer, and each bit an older library
+/// offered and none does now.
 #[test]
 fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not_offer() {
     use reims_vgpu_vulkan::core::logging;
@@ -19073,24 +19073,28 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
             | u64::from(loader.mmio_read(RGFX_REG_FEATURES_LO.into()));
         assert_eq!(offered & lo_hi, 0);
         assert_eq!(loader.mmio_read(RGFX_REG_FEATURES_EXT.into()) & ext, 0);
-        lines.lock().clear();
-        let refused = kind(loaded(&loader, &bytes_of(&snap)));
-        assert_eq!(refused, Err(Error::InvalidArgument));
+        let refused = loaded(&loader, &bytes_of(&snap)).unwrap_err();
+        assert_eq!(refused.error(), Error::InvalidArgument);
         assert!(!loader.device.is_quiesced());
         assert_eq!(taken(&loader), (0, 0));
-        let lines = lines.lock().clone();
-        let refusals: Vec<&String> = (lines.iter())
-            .filter(|line| line.contains("snapshot load refused"))
-            .collect();
-        assert_eq!(refusals.len(), 1, "{lines:?}");
         let bit = if lo_hi != 0 {
             format!("{lo_hi:#x}")
         } else {
             format!("{ext:#x}")
         };
-        assert!(refusals[0].contains(&bit), "{lines:?}");
+        assert!(refused.why().contains(&bit), "{bit}: {refused:?}");
     }
     logging::clear_hook();
+    // The refusals are of one kind, whose first line alone is an error's.
+    let lines = lines.lock().clone();
+    let refusals: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("snapshot load refused"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "{lines:?}");
+    assert!(
+        refusals[0].contains(&format!("{RGFX_FEATURE_MULTI_DISPLAY:#x}")),
+        "{lines:?}"
+    );
     assert_ne!(all_taken.0 & u64::from(RGFX_FEATURE_QUEUE_BARRIER), 0);
 }
 
