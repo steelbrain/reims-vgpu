@@ -1,4 +1,4 @@
-use super::{ACL, COMMAND, DRV, EVENT, Framer, ISO, Limits, Packet, SCO, Split, Splitter, packet};
+use super::{ACL, COMMAND, DRV, EVENT, ISO, Limits, SCO, Split, Splitter, packet};
 
 /// The splitter keeps whole packets of every kind, however the bytes are split, and drops a
 /// byte that names no kind.
@@ -127,7 +127,7 @@ fn splitter_frames_a_driver_packet() {
 #[test]
 fn splitter_skips_a_driver_packet_past_its_cap() {
     let mut s = Splitter::new(Limits {
-        drv: 2,
+        drv: Some(2),
         ..Limits::SPEC
     });
     let mut bytes = vec![DRV, 0x01, 0x00, 0x03, 0x00, 1, 2, 3];
@@ -145,21 +145,20 @@ fn splitter_skips_a_driver_packet_past_its_cap() {
     assert!(s.idle());
 }
 
-/// The framer, between a host and a controller, takes no driver packet: its kind byte is
-/// unframed, and the bytes after it are read as packets' starts.
+/// A stream between a host and a controller carries no driver packet: its kind byte is unframed,
+/// and the bytes after it are read as packets' starts.
 #[test]
-fn framer_takes_no_driver_packet() {
-    let mut f = Framer::default();
-    let out = f.feed(&[DRV, COMMAND, 0x03, 0x0c, 0x00]);
+fn a_stream_without_driver_packets_drops_their_kind() {
+    let mut s = Splitter::new(Limits::H4);
     assert_eq!(
-        out,
+        s.feed(&[DRV, COMMAND, 0x03, 0x0c, 0x00]),
         vec![
-            Packet::Unframed(DRV),
-            Packet::Command {
-                opcode: 0x0c03,
-                params: Vec::new(),
+            Split::Unframed(DRV),
+            Split::Packet {
+                kind: COMMAND,
+                bytes: vec![0x03, 0x0c, 0x00],
             },
         ]
     );
-    assert!(f.idle());
+    assert!(s.idle());
 }

@@ -1,4 +1,4 @@
-//! The device: the H4 framer, the controller and the bytes waiting for the guest, behind one
+//! The device: the H4 splitter, the controller and the bytes waiting for the guest, behind one
 //! lock, with the counts the host has the device log; and, where it shares the host's adapter,
 //! its link to the arbiter ([`super::sharing`]).
 
@@ -20,9 +20,7 @@ use parking_lot::Mutex;
 use parking_lot::MutexGuard;
 
 use super::commands::{self, Controller, Effect};
-use super::h4::{self, Framer, Packet};
-#[cfg(unix)]
-use super::h4::{Limits, Split, Splitter};
+use super::h4::{self, Limits, Split, Splitter};
 use super::sharing::Sharing;
 #[cfg(unix)]
 use super::sharing::{self, Host};
@@ -72,17 +70,12 @@ struct Counts {
 #[derive(Debug)]
 struct Inner {
     config: Config,
-    framer: Framer,
+    /// The guest's packets, each split whole, a data packet's payload with it.
+    splitter: Splitter,
     controller: Controller,
     /// The controller's bytes the guest has not read yet.
     pending: VecDeque<u8>,
     counts: Counts,
-    /// The commands that write a setting the model has one value of, sent so far, each logged
-    /// at its first with the value the host sent.
-    settings: BTreeSet<u16>,
-    /// The pages of Read Local Extended Features asked so far, each logged at its first with the
-    /// bytes answered.
-    features_pages: BTreeSet<u8>,
     /// The commands the model does not know, asked so far, each logged at its first.
     asked: BTreeSet<u16>,
     /// Where the device shares the host's adapter: its link to the arbiter.
@@ -100,8 +93,6 @@ struct Shared {
     /// The link that is up, by number: a link's thread hands on what it reads only while its
     /// link is the device's.
     generation: u64,
-    /// The guest's packets while linked, each split whole, an ACL packet's payload with it.
-    splitter: Splitter,
     /// The model's own answer to the guest's read of claims the arbiter answers next, to merge
     /// with the arbiter's ([`sharing::merge`]): one at a time, as the guest has one command
     /// credit.
@@ -117,12 +108,10 @@ impl Device {
         Device {
             inner: Arc::new(Mutex::new(Inner {
                 config,
-                framer: Framer::default(),
+                splitter: Splitter::new(Limits::H4),
                 controller: Controller::new(config.address),
                 pending: VecDeque::new(),
                 counts: Counts::default(),
-                settings: BTreeSet::new(),
-                features_pages: BTreeSet::new(),
                 asked: BTreeSet::new(),
                 #[cfg(unix)]
                 shared: None,
@@ -142,7 +131,6 @@ impl Device {
                 sharing,
                 link: None,
                 generation: 0,
-                splitter: Splitter::new(Limits::SPEC),
                 merging: None,
                 reader: None,
             });
@@ -153,17 +141,13 @@ impl Device {
         device
     }
 
-    /// The bytes the guest's driver sent on the line, in order. The controller's answers to the
+    /// The bytes of the packets the guest's stack sent, in order. The controller's answers to the
     /// packets they end wait for [`Device::read`].
     pub fn write(&self, bytes: &[u8]) {
         let mut inner = self.inner.lock();
-        #[cfg(unix)]
-        if inner.splitting() {
-            return inner.write_linked(bytes);
-        }
-        let packets = inner.framer.feed(bytes);
-        for packet in packets {
-            inner.packet(packet);
+        let splits = inner.splitter.feed(bytes);
+        for split in splits {
+            inner.split(split);
         }
     }
 
@@ -282,7 +266,6 @@ impl Device {
         };
         shared.reader = Some(reader);
         shared.link = Some(stream);
-        shared.splitter = Splitter::new(Limits::SPEC);
         shared.merging = None;
         let hello = sharing::hello(shared.sharing.identity);
         if inner.send_to_arbiter(&hello) {
@@ -336,26 +319,51 @@ fn read_link(device: &Mutex<Inner>, mut stream: UnixStream, generation: u64, hos
 }
 
 impl Inner {
-    /// Answers one packet the host sent.
-    fn packet(&mut self, packet: Packet) {
-        match packet {
-            Packet::Command { opcode, params } => self.command(opcode, &params),
-            Packet::Skipped { kind, len } => {
-                let name = match kind {
-                    h4::ACL => "ACL data from the host".to_owned(),
-                    h4::SCO => "SCO data from the host".to_owned(),
-                    h4::ISO => "ISO data from the host".to_owned(),
-                    h4::EVENT => "an event from the host".to_owned(),
-                    k => format!("packet kind 0x{k:02x}"),
-                };
-                self.counts.other.note(&name, len);
+    /// One thing the guest's bytes gave. While linked, the commands [`sharing::forwards`] names
+    /// and the ACL and SCO data go to the arbiter. The model answers any other command, and one
+    /// that cannot go, the link failing or gone; anything else it drops, counted.
+    fn split(&mut self, split: Split) {
+        match split {
+            Split::Packet {
+                kind: h4::COMMAND,
+                bytes,
+            } => {
+                let opcode = u16::from_le_bytes([byte(&bytes, 0), byte(&bytes, 1)]);
+                let params = bytes.get(3..).unwrap_or(&[]);
+                #[cfg(unix)]
+                if sharing::forwards(opcode) && self.forward(opcode, params, &bytes) {
+                    return;
+                }
+                self.command(opcode, params);
             }
-            Packet::Unframed(b) => {
+            Split::Packet { kind, bytes } => {
+                #[cfg(unix)]
+                if self.forward_data(kind, &bytes) {
+                    return;
+                }
+                self.drop_data(kind, h4::payload_len(kind, &bytes));
+            }
+            Split::Oversize { kind, .. } => {
+                let name = format!("packet kind 0x{kind:02x} past its limit");
+                self.counts.other.note(&name, 0);
+            }
+            Split::Unframed(b) => {
                 self.counts
                     .other
                     .note(&format!("unframed byte 0x{b:02x}"), 1);
             }
         }
+    }
+
+    /// Counts a packet of `kind`, no command, that the model drops, as `len` bytes.
+    fn drop_data(&mut self, kind: u8, len: usize) {
+        let name = match kind {
+            h4::ACL => "ACL data from the host",
+            h4::SCO => "SCO data from the host",
+            h4::ISO => "ISO data from the host",
+            _ => "an event from the host",
+        };
+        self.counts.other.note(name, len);
     }
 
     /// Answers one command, counts it, and does what answering it did.
@@ -373,24 +381,6 @@ impl Inner {
                 }
             }
             Effect::Reset => self.counts.resets.note("HCI Reset", 0),
-            Effect::Setting(value) => {
-                if self.settings.insert(opcode) {
-                    log::info!(
-                        target: "reims_vgpu_wireless",
-                        "wireless: bluetooth command 0x{opcode:04x} sent 0x{value:02x}; answered status 0x{:02x}",
-                        returns.first().copied().unwrap_or(0)
-                    );
-                }
-            }
-            Effect::FeaturesPage(page) => {
-                if self.features_pages.insert(page) {
-                    log::info!(
-                        target: "reims_vgpu_wireless",
-                        "{}",
-                        answer_line(opcode, params, &returns)
-                    );
-                }
-            }
         }
     }
 
@@ -411,16 +401,11 @@ impl Inner {
     /// configured address, and no link to the arbiter (the device links again after). Counted.
     fn power_on(&mut self) {
         self.controller = Controller::new(self.config.address);
-        self.framer = Framer::default();
+        self.splitter = Splitter::new(Limits::H4);
         self.pending.clear();
         self.counts.resets.note("power-on reset", 0);
         #[cfg(unix)]
-        {
-            self.unlink(None);
-            if let Some(shared) = self.shared.as_mut() {
-                shared.splitter = Splitter::new(Limits::SPEC);
-            }
-        }
+        self.unlink(None);
     }
 }
 
@@ -452,65 +437,24 @@ pub(super) fn unknown_line(opcode: u16, params: &[u8]) -> String {
 /// The device while it shares the host's adapter ([`super::sharing`]).
 #[cfg(unix)]
 impl Inner {
-    /// Whether the guest's bytes go through the link's splitter: while a link is up, and after
-    /// it goes until the packet the splitter is in ends, so that the model's framer starts at a
-    /// packet's start.
-    fn splitting(&self) -> bool {
-        self.shared
-            .as_ref()
-            .is_some_and(|s| s.link.is_some() || !s.splitter.idle())
-    }
-
-    /// The guest's bytes while linked: the commands [`sharing::forwards`] names and the ACL and
-    /// SCO data go to the arbiter, and the model answers the rest as it does alone. A command
-    /// that cannot go, the link failing or gone, is answered alone, and data dropped as without
-    /// a link.
-    fn write_linked(&mut self, bytes: &[u8]) {
-        let Some(shared) = self.shared.as_mut() else {
-            return;
+    /// The guest's ACL or SCO data to the arbiter, `bytes` its header and payload, counted; data
+    /// the link fails on is dropped, and counted so. Whether it was the link's to take: false for
+    /// another kind, and where no link is up.
+    fn forward_data(&mut self, kind: u8, bytes: &[u8]) -> bool {
+        let sent = match kind {
+            h4::ACL => "ACL data to the arbiter",
+            h4::SCO => "SCO data to the arbiter",
+            _ => return false,
         };
-        let splits = shared.splitter.feed(bytes);
-        for split in splits {
-            match split {
-                Split::Packet {
-                    kind: h4::COMMAND,
-                    bytes,
-                } => {
-                    let opcode = u16::from_le_bytes([byte(&bytes, 0), byte(&bytes, 1)]);
-                    let params = bytes.get(3..).unwrap_or(&[]);
-                    let sent = sharing::forwards(opcode) && self.forward(opcode, params, &bytes);
-                    if !sent {
-                        self.command(opcode, params);
-                    }
-                }
-                Split::Packet {
-                    kind: kind @ (h4::ACL | h4::SCO),
-                    bytes,
-                } => {
-                    let mut packet = vec![kind];
-                    packet.extend_from_slice(&bytes);
-                    let (sent, dropped) = if kind == h4::ACL {
-                        ("ACL data to the arbiter", "ACL data from the host")
-                    } else {
-                        ("SCO data to the arbiter", "SCO data from the host")
-                    };
-                    if self.send_to_arbiter(&packet) {
-                        self.counts.sharing.note(sent, bytes.len());
-                    } else {
-                        self.counts.other.note(dropped, bytes.len());
-                    }
-                }
-                Split::Packet { kind, bytes } => {
-                    let len = bytes.len();
-                    self.packet(Packet::Skipped { kind, len });
-                }
-                Split::Oversize { kind, .. } => {
-                    let name = format!("packet kind 0x{kind:02x} past its limit");
-                    self.counts.other.note(&name, 0);
-                }
-                Split::Unframed(b) => self.packet(Packet::Unframed(b)),
-            }
+        if self.shared.as_ref().is_none_or(|s| s.link.is_none()) {
+            return false;
         }
+        if self.send_to_arbiter(&h4::packet(kind, bytes)) {
+            self.counts.sharing.note(sent, bytes.len());
+        } else {
+            self.drop_data(kind, bytes.len());
+        }
+        true
     }
 
     /// The guest's command `opcode`, with `params` and its whole H4 bytes `raw`, to the
@@ -642,24 +586,6 @@ impl Inner {
 }
 
 /// Byte `at` of `bytes`, 0 past them.
-#[cfg(unix)]
 fn byte(bytes: &[u8], at: usize) -> u8 {
     bytes.get(at).copied().unwrap_or(0)
-}
-
-/// The line the device logs for a command whose answer it logs in full: the opcode, the
-/// parameter bytes the host sent and the return parameters answered, status first, in hex.
-pub(super) fn answer_line(opcode: u16, params: &[u8], returns: &[u8]) -> String {
-    let hex = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    format!(
-        "wireless: bluetooth command 0x{opcode:04x} sent {}; answered {}",
-        hex(params),
-        hex(returns)
-    )
 }

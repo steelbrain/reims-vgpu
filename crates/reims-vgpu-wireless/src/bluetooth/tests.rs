@@ -1,8 +1,6 @@
 use super::commands::{self, KNOWN, UNKNOWN_COMMAND, lookup, supported_commands};
-use super::device::{answer_line, unknown_line};
-use super::h4::{self, Framer, Packet};
-use super::identity;
-use super::{Config, Device, MAX_PENDING};
+use super::device::unknown_line;
+use super::{Config, Device, MAX_PENDING, h4, identity};
 
 const ADDRESS: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
 
@@ -52,48 +50,40 @@ fn count(d: &Device, label: &str, name: &str) -> (u64, u64) {
         .map_or((0, 0), |(_, _, c, b)| (c, b))
 }
 
-/// The framer gives a command once its last parameter came, however the bytes are split, skips
-/// data packets whole by their headers' lengths, and drops a byte that names no kind
+/// Alone, the model answers the guest's commands, however their bytes are split, and drops the
+/// rest, counted: data packets by kind with their payloads' lengths, and a byte that names no
+/// kind by its value, a Linux user channel's driver packet's among them
 #[test]
-fn framer_frames_commands_and_skips_the_rest() {
-    let mut f = Framer::default();
+fn a_model_alone_drops_and_counts_all_but_commands() {
+    let d = device();
     let mut bytes = command(0x0c13, &[b'a'; 5]);
     bytes.extend_from_slice(&[h4::ACL, 0x01, 0x20, 0x03, 0x00, 9, 9, 9]);
     bytes.push(0x77);
     bytes.extend_from_slice(&[h4::ISO, 0x01, 0x00, 0x02, 0xc0, 1, 2]);
     bytes.extend_from_slice(&[h4::SCO, 0x01, 0x00, 0x00]);
+    bytes.extend_from_slice(&[h4::EVENT, 0x0e, 0x01, 0x05]);
+    bytes.push(h4::DRV);
     bytes.extend_from_slice(&command(commands::RESET, &[]));
-    let mut packets = Vec::new();
     for chunk in bytes.chunks(3) {
-        packets.extend(f.feed(chunk));
+        d.write(chunk);
     }
-    assert_eq!(
-        packets,
-        vec![
-            Packet::Command {
-                opcode: 0x0c13,
-                params: vec![b'a'; 5],
-            },
-            Packet::Skipped {
-                kind: h4::ACL,
-                len: 3
-            },
-            Packet::Unframed(0x77),
-            Packet::Skipped {
-                kind: h4::ISO,
-                len: 2
-            },
-            Packet::Skipped {
-                kind: h4::SCO,
-                len: 0
-            },
-            Packet::Command {
-                opcode: commands::RESET,
-                params: Vec::new(),
-            },
-        ]
-    );
-    assert!(f.idle());
+    let answers = [
+        commands::complete(0x0c13, &[0]),
+        commands::complete(commands::RESET, &[0]),
+    ];
+    assert_eq!(drain(&d), answers.concat());
+    assert_eq!(count(&d, "commands", "command 0x0c13"), (1, 5));
+    assert_eq!(count(&d, "commands", "command 0x0c03"), (1, 0));
+    for (name, counted) in [
+        ("ACL data from the host", (1, 3)),
+        ("unframed byte 0x77", (1, 1)),
+        ("ISO data from the host", (1, 2)),
+        ("SCO data from the host", (1, 0)),
+        ("an event from the host", (1, 1)),
+        ("unframed byte 0xf1", (1, 1)),
+    ] {
+        assert_eq!(count(&d, "other", name), counted, "{name}");
+    }
 }
 
 /// An event's bytes are its kind byte, code, length and parameters
@@ -265,10 +255,6 @@ fn flow_control_takes_only_off() {
         assert_eq!(ask(&d, 0x0c31, &[value]), vec![status], "{value:#04x}");
     }
     assert_eq!(count(&d, "commands", "command 0x0c31"), (6, 6));
-    let mut c = commands::Controller::new(ADDRESS);
-    assert_eq!(c.command(0x0c31, &[0x00]).0, vec![0x00]);
-    assert_eq!(c.command(0x0c31, &[0x01]).0, vec![0x11]);
-    assert_eq!(c.flow_control, 0);
 }
 
 /// Write and Read Default Erroneous Data Reporting are claimed (octet 18 bits 3 and 2): the write
@@ -459,28 +445,21 @@ fn le_advertising_tx_power_is_the_models_figure() {
     assert_eq!(ask(&d, 0x2007, &[]), vec![0, 0x04]);
 }
 
-/// Read Local Extended Features answers by the page asked, and the line the device logs at a
-/// page's first ask names the page sent and every byte answered
+/// Read Local Extended Features answers by the page asked: page 0 the model's features, page 1
+/// the host's, from what it last wrote
 #[test]
-fn extended_features_answer_is_logged_by_page() {
-    let mut c = commands::Controller::new(ADDRESS);
-    let (page0, effect) = c.command(0x1004, &[0]);
-    assert_eq!(effect, commands::Effect::FeaturesPage(0));
+fn extended_features_answer_by_page() {
+    let d = device();
+    let highest = identity::MAX_FEATURE_PAGE;
     assert_eq!(
-        page0,
-        [&[0, 0, identity::MAX_FEATURE_PAGE][..], &identity::FEATURES].concat()
+        ask(&d, 0x1004, &[0]),
+        [&[0, 0, highest][..], &identity::FEATURES].concat()
     );
+    ask(&d, 0x0c56, &[1]);
+    ask(&d, 0x0c6d, &[1, 0]);
     assert_eq!(
-        answer_line(0x1004, &[0], &page0),
-        "wireless: bluetooth command 0x1004 sent 00; answered 00 00 01 a7 00 00 46 40 00 0b 80"
-    );
-    c.command(0x0c56, &[1]);
-    c.command(0x0c6d, &[1, 0]);
-    let (page1, effect) = c.command(0x1004, &[1]);
-    assert_eq!(effect, commands::Effect::FeaturesPage(1));
-    assert_eq!(
-        answer_line(0x1004, &[1], &page1),
-        "wireless: bluetooth command 0x1004 sent 01; answered 00 01 01 03 00 00 00 00 00 00 00"
+        ask(&d, 0x1004, &[1]),
+        [0, 1, highest, 0x03, 0, 0, 0, 0, 0, 0, 0]
     );
 }
 

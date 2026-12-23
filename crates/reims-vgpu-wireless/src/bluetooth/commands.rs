@@ -170,12 +170,6 @@ pub enum Effect {
     None,
     /// The controller went back to its state after a reset (HCI Reset).
     Reset,
-    /// A write of Set Controller To Host Flow Control or Write Default Erroneous Data Reporting:
-    /// the value the host sent.
-    Setting(u8),
-    /// An answer to Read Local Extended Features for this page, which depends on the page the
-    /// host asks for: the device logs its bytes at the page's first ask.
-    FeaturesPage(u8),
     /// A command the model does not know.
     Unknown,
 }
@@ -191,9 +185,6 @@ pub struct Controller {
     simple_pairing: u8,
     le_host: [u8; 2],
     secure_connections: u8,
-    /// Set Controller To Host Flow Control's Flow_Control_Enable: 0, off, the only value the
-    /// model accepts.
-    pub flow_control: u8,
     /// Write Default Erroneous Data Reporting's value, disabled (0) or enabled (1), which Read
     /// Default Erroneous Data Reporting answers.
     pub erroneous_data_reporting: u8,
@@ -223,7 +214,6 @@ impl Controller {
             simple_pairing: 0,
             le_host: [0; 2],
             secure_connections: 0,
-            flow_control: 0,
             erroneous_data_reporting: 0,
             inquiry_mode: 0,
             link_policy: [0; 2],
@@ -284,12 +274,7 @@ impl Controller {
             0x0c31 => {
                 // Flow control on (1 to 3) would oblige the model to honour the host's buffer
                 // credits, which it does not.
-                let status = zero_only(p(0), 0x03);
-                if status == SUCCESS {
-                    self.flow_control = p(0);
-                }
-                put(0, &[status]);
-                return Effect::Setting(p(0));
+                put(0, &[zero_only(p(0), 0x03)]);
             }
             0x0c5a => put(1, &[self.erroneous_data_reporting]),
             0x0c5b => {
@@ -307,7 +292,6 @@ impl Controller {
                     self.erroneous_data_reporting = p(0);
                 }
                 put(0, &[status]);
-                return Effect::Setting(p(0));
             }
             0x0c1b => put(1, &self.page_scan_activity),
             0x0c1c => self.page_scan_activity = [p(0), p(1), p(2), p(3)],
@@ -355,7 +339,6 @@ impl Controller {
                     1 => put(3, &[self.host_features()]),
                     _ => {}
                 }
-                return Effect::FeaturesPage(page);
             }
             0x1005 => {
                 let (acl_len, acl_n) = identity::ACL_BUFFERS;
