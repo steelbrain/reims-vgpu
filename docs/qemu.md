@@ -221,6 +221,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | the `pipewire` and `pa` backends connect again to a sound server that was restarted, once a second while the guest uses its sound, and drop or record silence at the guest's rate until then, saying so once, where the VM stayed silent until it was started again; a voice opened while the server is away gets its stream then | `4a9362d6`, `f63d1884`, `4cd130e5` |
 | the `alsa` backend prepares a stream again that the host's sleep suspended, and goes on at the guest's rate without a card that is gone, saying so once, where the guest's sound stood still | `e84adec9` |
 | `virtio-snd` refuses a stream whose `period_bytes` or `buffer_bytes` is 0 with `VIRTIO_SND_S_BAD_MSG`, where a guest's period of 0 ended QEMU by a division by zero | `e829409b` |
+| `file-posix` answers a host's reached quota (EDQUOT) as a full disk (ENOSPC) where it writes, zeroes or grows an image, so `werror=enospc`, the default, pauses the VM where its guest got a write error; `tests/unit/test-file-quota.c` | `e159d3b5` |
 
 The branch's other commits are the apple-gfx work `96e1b470` removes, and
 `cfaadbfa09`, an HVF workaround that `478c28ff70` reverts, upstream having
