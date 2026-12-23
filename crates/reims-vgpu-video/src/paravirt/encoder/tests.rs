@@ -16,6 +16,10 @@ use crate::paravirt::image_description::tests::hand_written;
 use crate::paravirt::message::{MessageHeader, read_header};
 use crate::paravirt::{Answer, Host, MESSAGE_UNREAD, plist};
 
+/// How long a test waits for what the host is to do: a guard against a hang alone, which a machine
+/// busy with a whole check does not reach.
+const NO_HANG: Duration = Duration::from_secs(60);
+
 /// An `avcC` header of High profile, level 1.1, 4-byte lengths, and no parameter sets.
 const RECORD: [u8; 7] = [1, 0x64, 0, 0x0b, 0xff, 0xe0, 0];
 /// An IDR slice's first bytes, behind its 4-byte length.
@@ -465,7 +469,7 @@ impl Guest {
 
     fn next(&self) -> Vec<u8> {
         self.sent
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(NO_HANG)
             .expect("a message from the host")
     }
 
@@ -724,7 +728,7 @@ fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
     );
 
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
     let line = shared.end_line().expect("its end line");
     let says = "hardware video: a VideoToolbox encoder session of H.264 ended after 6 frames: 1 \
                 emitted with a sample; 1 dropped by the encoder; 1 failed by the encoder \
@@ -1219,7 +1223,7 @@ fn a_reset_waits_for_the_read_in_hand_and_no_session_reads_past_it() {
     guest.started(64, 48);
     guest.frame(0, 30, None);
     held.entered
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(NO_HANG)
         .expect("the first frame's encode holds");
     guest.frame(1, 31, None);
 
@@ -1234,7 +1238,7 @@ fn a_reset_waits_for_the_read_in_hand_and_no_session_reads_past_it() {
     for _ in 0..2 {
         held.release.send(()).unwrap();
     }
-    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
     assert_eq!(
         guest.read(),
         [30],
