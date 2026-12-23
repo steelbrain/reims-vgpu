@@ -93,9 +93,7 @@ constexpr UInt32 kMaxDimension = kRgfxDisplayMaxDimension;
 // neither waits for the host's work: the ring's room frees as the host's reader takes messages
 // off it into the contexts' lanes, which it does behind no compile, so a ring full for 5 s is a
 // host that stopped reading; and the asks answered within kAnswerTimeoutMs are the display's
-// commands, which the host's display answers on no context's lane, and the kept pipeline
-// answers at the start (seedSharedPipelines), which the host reads from its store before any
-// process runs, a short seed costing only a cold compile later. A wait behind a compile has no
+// commands, which the host's display answers on no context's lane. A wait behind a compile has no
 // deadline (RgfxAnswerWait.hpp).
 constexpr UInt32 kPostTimeoutMs = 5000;
 constexpr UInt32 kAnswerTimeoutMs = 5000;
@@ -483,8 +481,7 @@ IOReturn ReimsGraphics::command(UInt32 type, const void *message, UInt32 size)
 
 IOReturn ReimsGraphics::postLifecycle(UInt32 type, const void *message, UInt32 size,
                                       UInt32 replyType, void *reply, UInt32 replyCapacity,
-                                      UInt32 *replyLength, UInt64 *seqno, UInt32 timeoutMs,
-                                      const UInt32 *seedOrder)
+                                      UInt32 *replyLength, UInt64 *seqno, UInt32 timeoutMs)
 {
 	if (replyLength)
 		*replyLength = 0;
@@ -543,8 +540,6 @@ IOReturn ReimsGraphics::postLifecycle(UInt32 type, const void *message, UInt32 s
 	w->replyType = replyType;
 	w->length = 0;
 	w->done = false;
-	w->seed = seedOrder != nullptr;
-	w->order = seedOrder ? *seedOrder : 0;
 	IOLockUnlock(stateLock);
 
 	UInt64 s = 0;
@@ -567,7 +562,6 @@ IOReturn ReimsGraphics::postLifecycle(UInt32 type, const void *message, UInt32 s
 	}
 	w->replyType = 0;
 	w->seqno = 0;
-	w->seed = false;
 	IOLockWakeup(stateLock, lifecycleWaiters, false);
 	IOLockUnlock(stateLock);
 	// Once per command type and end a boot (docs/conventions.md).
@@ -676,43 +670,6 @@ void ReimsGraphics::learnSharedPipeline(const UInt8 *reply, UInt32 length)
 	IOLockLock(stateLock);
 	sharedPipelines->learn(reply, length);
 	IOLockUnlock(stateLock);
-}
-
-void ReimsGraphics::seedSharedPipelines()
-{
-	if (!sharedPipelines || !pipelineAnswersTaken)
-		return;
-	// A query's answers fill at most a quarter of the completion ring, so its other events go on.
-	constexpr UInt32 kSeedBatch = 64;
-	static_assert(kSeedBatch * SharedPipelines::kKeyedReplyBytes <= kRingBytes / 4,
-	              "a seed's answers leave the completion ring room");
-	UInt32 handed = 0;
-	while (handed < SharedPipelines::kSeeds) {
-		RgfxPipelineAnswersQuery query;
-		bzero(&query, sizeof(query));
-		query.first = handed;
-		query.most = kSeedBatch;
-		RgfxComplete reply;
-		bzero(&reply, sizeof(reply));
-		UInt32 length = 0;
-		const UInt32 order = handed;
-		IOReturn r = postLifecycle(RGFX_CMD_PIPELINE_ANSWERS, &query, sizeof(query),
-		                           RGFX_EVT_COMPLETE, &reply, sizeof(reply), &length, nullptr,
-		                           kAnswerTimeoutMs, &order);
-		if (r != kIOReturnSuccess || length < sizeof(reply) || reply.status > kSeedBatch) {
-			IOLog("ReimsGraphics: the device's kept pipeline answers stop at %u (0x%x, %u)\n",
-			      handed, r, reply.status);
-			break;
-		}
-		handed += reply.status;
-		if (reply.status < kSeedBatch)
-			break;
-	}
-	IOLockLock(stateLock);
-	const UInt32 kept = sharedPipelines->size();
-	IOLockUnlock(stateLock);
-	IOLog("ReimsGraphics: %u pipeline answers of earlier runs from the device, %u kept\n", handed,
-	      kept);
 }
 
 void ReimsGraphics::kickWorkLoop()
@@ -1657,23 +1614,6 @@ bool ReimsGraphics::answerLifecycle(UInt32 type, UInt64 seqno, const volatile UI
 		return false;
 	bool found = false;
 	IOLockLock(stateLock);
-	// A seed's answers (seedSharedPipelines): into the shared pipelines, in the order they come.
-	for (UInt32 i = 0; type == RGFX_EVT_PIPELINE_REFLECTION && i < kLifecycleWaiters && !found;
-	     i++) {
-		LifecycleWaiter &w = lifecycleWaiters[i];
-		if (!w.seed || w.done || __atomic_load_n(&w.seqno, __ATOMIC_ACQUIRE) != seqno)
-			continue;
-		found = true;
-		UInt8 reply[SharedPipelines::kKeyedReplyBytes];
-		RgfxMsgHeader h = {type, size + kHeaderBytes, seqno};
-		UInt32 n = size + kHeaderBytes < sizeof(reply) ? size + kHeaderBytes : sizeof(reply);
-		memcpy(reply, &h, kHeaderBytes);
-		for (UInt32 b = kHeaderBytes; b < n; b++)
-			reply[b] = payload[b - kHeaderBytes];
-		if (sharedPipelines)
-			sharedPipelines->seed(reply, n, w.order);
-		w.order++;
-	}
 	for (UInt32 i = 0; i < kLifecycleWaiters && !found; i++) {
 		LifecycleWaiter &w = lifecycleWaiters[i];
 		if (w.replyType != type || w.done ||
@@ -1695,8 +1635,7 @@ bool ReimsGraphics::answerLifecycle(UInt32 type, UInt64 seqno, const volatile UI
 	// look again. The shared pipelines take the device's own answer (RgfxSharedPipelines::
 	// answered): one posted for a kept answer whose pipeline the device did not make forgets the
 	// kept answer, so the next equal create waits for its own, and a made pipeline's keyed answer
-	// replaces the kept one, so a kept answer the device answers otherwise (a seed of an earlier
-	// run) answers no later create.
+	// replaces the kept one.
 	bool refused = false;
 	UInt8 refusedKey[DeferredAnswers::kKeyBytes];
 	if (!found && deferredAnswers.answer(RgfxMsgHeader{type, size + kHeaderBytes, seqno},
@@ -2185,7 +2124,6 @@ bool ReimsGraphics::start(IOService *provider)
 	hostTime = false;
 	guestTimes = false;
 	displayPowerTaken = false;
-	pipelineAnswersTaken = false;
 	multiDisplayTaken = false;
 	pointerMotionTaken = false;
 #if defined(__arm64e__)
@@ -2376,9 +2314,6 @@ bool ReimsGraphics::start(IOService *provider)
 		hostTime = (took & RGFX_FEATURE_HOST_TIME) != 0;
 		guestTimes = (took & RGFX_FEATURE_GUEST_TIMES) != 0;
 		displayPowerTaken = (took & RGFX_FEATURE_DISPLAY_POWER) != 0;
-		pipelineAnswersTaken =
-		    (took & (RGFX_FEATURE_PIPELINE_KEYS | RGFX_FEATURE_PIPELINE_ANSWERS)) ==
-		    (RGFX_FEATURE_PIPELINE_KEYS | RGFX_FEATURE_PIPELINE_ANSWERS);
 		multiDisplayTaken = (took & RGFX_FEATURE_MULTI_DISPLAY) != 0;
 		pointerMotionTaken = (took & RGFX_FEATURE_POINTER_MOTION) != 0;
 		vtMessagesTaken = (took & RGFX_FEATURE_VT_MESSAGES) != 0;
@@ -2448,8 +2383,6 @@ bool ReimsGraphics::start(IOService *provider)
 			accelerator->release();
 		}
 	}
-	// Before any process can make a pipeline: the bundle loads once the accelerator is published.
-	seedSharedPipelines();
 
 	publishFramebuffer();
 #if defined(__arm64e__)

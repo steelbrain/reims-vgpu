@@ -13,14 +13,9 @@
 // Ways entries a set, Sets sets, a key's set its first four bytes': a set full of other keys
 // replaces the one found or learnt longest ago. The caller holds a lock around every call.
 //
-// At its start the kext seeds the table with the answers the device kept of keyed creates of its
-// earlier runs (RGFX_CMD_PIPELINE_ANSWERS), which the device hands newest first: a seeded answer
-// takes only a free entry, so a full set keeps the newer ones, and ranks below every answer this
-// run learnt or found, the newer seed above the older, so a set full of seeds replaces its oldest.
 // The kext forgets a key's answer where the device refuses a create the kept answer answered
 // (forget), so the next equal create waits for its own, and keeps the device's own answer to every
-// create it posted without waiting (answered), so a kept answer the device now answers otherwise,
-// a seed of an earlier run among them, gives way to the device's for every later create.
+// create it posted without waiting (answered).
 // Header-only and free of the kernel's headers, so its native test
 // (tests/shared_pipelines_test.cpp) builds it as the kext does.
 //
@@ -40,8 +35,6 @@ public:
 	static constexpr uint32_t kKeyBytes = 32;
 	// A keyed reply's bytes: the reflection, then the key.
 	static constexpr uint32_t kKeyedReplyBytes = RGFX_PIPELINE_REFLECTION_KEY_OFFSET + kKeyBytes;
-	// How many answers the table holds, and the most a start seeds.
-	static constexpr uint32_t kSeeds = Sets * Ways;
 
 	// Learns the device's answer to a pipeline create, the `length` bytes of `reply` (its
 	// RGFX_EVT_PIPELINE_REFLECTION, header first), where it carries a made pipeline's key: true
@@ -64,23 +57,6 @@ public:
 			}
 		}
 		keep(slot, key, r, ++m_tick);
-		return true;
-	}
-
-	// Learns an answer the device kept from an earlier run, the `order`th newest it hands (0 the
-	// newest), the `length` bytes of `reply` as learn takes them, where its set has a free entry
-	// and its key no entry: true where it was kept. Fewer than kSeeds are ever seeded.
-	bool seed(const uint8_t *reply, uint32_t length, uint32_t order)
-	{
-		RgfxPipelineReflection r;
-		if (order >= kSeeds || !keepable(reply, length, &r))
-			return false;
-		const uint8_t *key = reply + RGFX_PIPELINE_REFLECTION_KEY_OFFSET;
-		Entry *set = setOf(key);
-		Entry *slot = same(set, key) ? nullptr : unused(set);
-		if (slot == nullptr)
-			return false;
-		keep(slot, key, r, kSeeds - order);
 		return true;
 	}
 
@@ -128,7 +104,7 @@ public:
 	void clear()
 	{
 		memset(m_entries, 0, sizeof(m_entries));
-		m_tick = kSeeds;
+		m_tick = 0;
 	}
 
 	// How many answers are kept.
@@ -205,8 +181,8 @@ private:
 	}
 
 	Entry m_entries[Sets * Ways] = {};
-	// Every rank this run gives is above every seed's (kSeeds - order).
-	uint64_t m_tick = kSeeds;
+	// The rank last given.
+	uint64_t m_tick = 0;
 };
 
 #endif // RGFX_SHARED_PIPELINES_HPP_

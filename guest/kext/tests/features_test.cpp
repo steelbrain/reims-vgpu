@@ -133,7 +133,8 @@ constexpr uint64_t kUnnamed = 1ull << 10;
 // Every bit the wire names from bit 3 that the kext does not carry out yet.
 constexpr uint64_t kNotCarried = RGFX_FEATURE_CONSUMED_DOORBELL |
                                  RGFX_FEATURE_CB_PARTS |
-                                 RGFX_FEATURE_QUEUE_VECTORS | (k16K & ~k16KCarried) |
+                                 RGFX_FEATURE_QUEUE_VECTORS | RGFX_FEATURE_PIPELINE_ANSWERS |
+                                 (k16K & ~k16KCarried) |
                                  (kDisplayPower & ~kDisplayPowerCarried) |
                                  (kMultiDisplay & ~kMultiDisplayCarried) |
                                  (kPointerOver & ~kPointerOverCarried) |
@@ -213,8 +214,6 @@ constexpr uint64_t kUnchangingPages = RGFX_FEATURE_UNCHANGING_PAGES;
 // Its kext binds a doorbell page to each context and maps it into the process, where its bundle
 // rings its queues.
 constexpr uint64_t kDoorbellPages = RGFX_FEATURE_DOORBELL_PAGES;
-// Its framebuffer seeds the answers kept for every process with the device's of earlier runs.
-constexpr uint64_t kPipelineAnswers = RGFX_FEATURE_PIPELINE_ANSWERS;
 // Its bundle tells the host, once, that a no-copy buffer's identity left with no message.
 constexpr uint64_t kBufferEscaped = RGFX_FEATURE_BUFFER_ESCAPED;
 // Its bundle asks the host to fill a cached surface's device cache again after a CPU's unlock.
@@ -228,7 +227,7 @@ constexpr uint64_t kCarried = kQuiet | kQueueBarrier | kPages | kOrder | kIcb | 
                               kScheduledAsk | kDisplayScale | kDidModify | kRateMaps |
                               kFunctionPointers | kDynamicLibraries | kPipelineKeys |
                               kSlotsInPages | kDoorbellAsks | kGuestTimes | kReadOnlyPages |
-                              kDoorbellPages | kPipelineAnswers | kDisplayPowerCarried |
+                              kDoorbellPages | kDisplayPowerCarried |
                               kMultiDisplayCarried | kPointerOverCarried | kDisplayBoundsCarried |
                               kPointerMotion | k16KCarried | kVtMessagesCarried | kUploadsWritten |
                               kVtRingCarried | kCursorColorCarried | kBufferEscaped |
@@ -249,7 +248,7 @@ int main()
 	// SURFACE_DEFERRED_ASK, UNCHANGING_PAGES, SURFACE_DEFERRED_CARRY, SCHEDULED_ASK, DISPLAY_SCALE,
 	// TEXTURE_DID_MODIFY_DATA, RATE_MAPS, FUNCTION_POINTERS, DYNAMIC_LIBRARIES, PIPELINE_KEYS,
 	// ICB_SLOTS_IN_PAGES, DOORBELL_ASKS, GUEST_TIMES, READ_ONLY_PAGES, DOORBELL_PAGES,
-	// PIPELINE_ANSWERS, POINTER_MOTION, MULTI_DISPLAY, POINTER_OVER, DISPLAY_BOUNDS,
+	// POINTER_MOTION, MULTI_DISPLAY, POINTER_OVER, DISPLAY_BOUNDS,
 	// UPLOADS_WRITTEN, BUFFER_ESCAPED, SURFACE_REFILL, POOL, POOL_ADDRESSES, PRIVATE_BLOCKS,
 	// IMPORT_ADDRESSES, IMPORT_ADDRESSES_LATER, SURFACE_CACHE_EVERY, MANAGED_AT_COPY, VT_MESSAGES,
 	// VT_RING and, the x86-64 kext, DISPLAY_POWER, or, the arm64e kext, PAGES_16K and
@@ -264,7 +263,7 @@ int main()
 	      "SCHEDULED_ASK, "
 	      "DISPLAY_SCALE, TEXTURE_DID_MODIFY_DATA, RATE_MAPS, FUNCTION_POINTERS, DYNAMIC_LIBRARIES, "
 	      "PIPELINE_KEYS, ICB_SLOTS_IN_PAGES, DOORBELL_ASKS, GUEST_TIMES, READ_ONLY_PAGES, "
-	      "DOORBELL_PAGES, PIPELINE_ANSWERS, POINTER_MOTION, MULTI_DISPLAY, POINTER_OVER, "
+	      "DOORBELL_PAGES, POINTER_MOTION, MULTI_DISPLAY, POINTER_OVER, "
 	      "DISPLAY_BOUNDS, UPLOADS_WRITTEN, BUFFER_ESCAPED, SURFACE_REFILL, POOL, POOL_ADDRESSES, "
 	      "PRIVATE_BLOCKS, IMPORT_ADDRESSES, IMPORT_ADDRESSES_LATER, SURFACE_CACHE_EVERY, "
 	      "MANAGED_AT_COPY, VT_MESSAGES, VT_RING and, on x86-64, "
@@ -465,11 +464,6 @@ int main()
 	check(rgfxFeatureWord(kRgfxOfferedFeatures | kDoorbellPages, kDoorbellPages) ==
 	          (kRgfxOfferedFeatures | kDoorbellPages),
 	      "DOORBELL_PAGES taken is in the word");
-	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kPipelineAnswers) ==
-	          kPipelineAnswers,
-	      "PIPELINE_ANSWERS offered, written");
-	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kPipelineKeys) == kPipelineKeys,
-	      "PIPELINE_ANSWERS not offered, not written");
 	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kDisplayPower) ==
 	          kDisplayPowerCarried,
 	      "DISPLAY_POWER offered, written by the x86-64 kext alone");

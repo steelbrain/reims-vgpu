@@ -161,10 +161,6 @@
 //    opens for a bundle that asks for one (RgfxDoorbellPages.hpp) and maps it into the context's
 //    process, where the bundle writes its queues' ring ids with no call into the kext, and the
 //    kext's own publish of a queue's ring (RgfxQueuePublish.hpp) rings there too;
-//  - PIPELINE_ANSWERS (bit 47), meaningful only with PIPELINE_KEYS: the framebuffer's start
-//    seeds the answers it keeps for every process (RgfxSharedPipelines.hpp) with those the device
-//    kept of keyed creates of its earlier runs (RGFX_CMD_PIPELINE_ANSWERS), so a create of a key
-//    an earlier boot made need not wait either;
 //  - MULTI_DISPLAY (bit 48): where the device has two displays or more, its DISPLAYS answer lists
 //    them all and it sends each one's events, and the framebuffer drives each display with a
 //    framebuffer of its own (ReimsGraphics.hpp, RgfxDisplayTable.hpp), which needs nothing of the
@@ -278,7 +274,7 @@ constexpr uint64_t kRgfxCarriedFeatures =
     RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA | RGFX_FEATURE_RATE_MAPS |
     RGFX_FEATURE_FUNCTION_POINTERS | RGFX_FEATURE_DYNAMIC_LIBRARIES | RGFX_FEATURE_PIPELINE_KEYS |
     RGFX_FEATURE_ICB_SLOTS_IN_PAGES | RGFX_FEATURE_DOORBELL_ASKS | RGFX_FEATURE_GUEST_TIMES |
-    RGFX_FEATURE_READ_ONLY_PAGES | RGFX_FEATURE_DOORBELL_PAGES | RGFX_FEATURE_PIPELINE_ANSWERS |
+    RGFX_FEATURE_READ_ONLY_PAGES | RGFX_FEATURE_DOORBELL_PAGES |
     RGFX_FEATURE_POINTER_MOTION | RGFX_FEATURE_MULTI_DISPLAY |
     RGFX_FEATURE_POINTER_OVER | RGFX_FEATURE_DISPLAY_BOUNDS | RGFX_FEATURE_UPLOADS_WRITTEN |
     RGFX_FEATURE_BUFFER_ESCAPED | RGFX_FEATURE_SURFACE_REFILL |

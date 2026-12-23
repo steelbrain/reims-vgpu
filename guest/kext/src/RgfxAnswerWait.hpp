@@ -18,15 +18,14 @@
 //    a POOL_TAKE's, whose context's close waits for the takes in flight (RgfxPoolBlocks.hpp).
 //  - any other value, a deadline in milliseconds, THREAD_UNINT: the ask ends at it unanswered,
 //    or at the device's stop. Kept only for asks whose answers never wait behind a compile, each
-//    caller saying why: the display's commands, a context's close, the device's kept pipeline
-//    answers at the start, and an arm64 guest's video asks.
+//    caller saying why: the display's commands, a context's close and an arm64 guest's video asks.
 //
 // The waiters are split by kind (rgfxWaiterKind), each kind taking only its own, so the asks
 // that wait with no deadline never take every waiter: the creates and queries a process submits,
 // and its shared events' names and imports, 32; a surface's pages and its cache's copy into them,
 // any process's, WindowServer's for its own surfaces and at its CPU locks among them, 16; and
-// the device's own asks of the host, a queue's create, a context's close, a pool's take, the kept
-// pipeline answers and an arm64 guest's video asks, 16. A thread finding its kind's waiters
+// the device's own asks of the host, a queue's create, a context's close, a pool's take and an
+// arm64 guest's video asks, 16. A thread finding its kind's waiters
 // taken waits for one in the ask's mode. The display's commands (ReimsGraphics::command) have 8
 // waiters of their own.
 //
@@ -122,7 +121,6 @@ constexpr RgfxWaiterKind rgfxWaiterKind(uint32_t type)
 	case RGFX_CMD_CONTEXT_CLOSE:
 	case RGFX_CMD_POOL_TAKE:
 	case RGFX_CMD_PRIVATE_TAKE:
-	case RGFX_CMD_PIPELINE_ANSWERS:
 	case RGFX_CMD_VT_MESSAGE:
 		return kRgfxWaitersDevice;
 	default:
