@@ -1138,8 +1138,9 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         let displays = crate::install::display_backends(&qemu);
         if !displays.is_empty() && !displays.iter().any(|d| d == "gtk") {
             bail!(
-                "this QEMU has no window of its own, which VMware SVGA shows the display in: \
-                 reims-ctl update builds one with GTK"
+                "this QEMU has no window of its own, which VMware SVGA shows the display in: {}, \
+                 which builds one with GTK",
+                crate::install::run_install_again()
             );
         }
     }
@@ -1147,8 +1148,9 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     // scripts/install-ctl.sh named it did.
     if !vm.config.usb.is_empty() && crate::install::has_device(&qemu, "usb-host") == Some(false) {
         bail!(
-            "this QEMU has no usb-host, which passes USB devices through: reims-ctl update builds \
-             one with it"
+            "this QEMU has no usb-host, which passes USB devices through: {}, which builds one \
+             with it",
+            crate::install::run_install_again()
         );
     }
     let arm64 = match vm.config.profile {

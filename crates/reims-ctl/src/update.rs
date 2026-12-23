@@ -191,11 +191,7 @@ fn from_checkout(channel: Option<Channel>) -> Result<Outcome> {
         switch(&i.repo, c)?;
     }
     if let Some(commit) = current(&i) {
-        println!(
-            "reims-ctl is up to date: it and its QEMU were installed from {commit}, the latest \
-             commit of {}. Nothing to build.",
-            following(&i.repo)
-        );
+        println!("{}", nothing_to_build(&i, &commit));
         return Ok(Outcome::Current);
     }
     let script = i.repo.join("scripts").join("install-ctl.sh");
@@ -213,6 +209,18 @@ fn from_checkout(channel: Option<Channel>) -> Result<Outcome> {
         bail!("the update failed (exit {})", status.code().unwrap_or(-1));
     }
     Ok(Outcome::Updated)
+}
+
+/// What an update says of the install `i`, already `commit`'s, the latest of the branch its
+/// checkout follows; and how to install it again all the same, as for a part a missing tool kept
+/// out of it, or a rule on the host the user said no to.
+fn nothing_to_build(i: &Install, commit: &str) -> String {
+    format!(
+        "reims-ctl is up to date: it and its QEMU were installed from {commit}, the latest commit \
+         of {}. Nothing to build. To install it again anyway, run {}",
+        following(&i.repo),
+        i.repo.join(crate::install::INSTALL_SCRIPT).display()
+    )
 }
 
 /// Runs `cmd`, which an update runs on the console (the install script's bash, git), to its end,
@@ -836,6 +844,15 @@ mod tests {
         assert_eq!(
             current(&install(&first, qemu_at(&first))),
             Some(first.clone())
+        );
+        assert_eq!(
+            nothing_to_build(&install(&first, qemu_at(&first)), &first),
+            format!(
+                "reims-ctl is up to date: it and its QEMU were installed from {first}, the latest \
+                 commit of the stable channel (master). Nothing to build. To install it again \
+                 anyway, run {}",
+                clone.join(crate::install::INSTALL_SCRIPT).display()
+            )
         );
         // A commit on the remote: the update builds it.
         commit_on(&origin, "two");

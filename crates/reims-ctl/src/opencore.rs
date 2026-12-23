@@ -772,15 +772,17 @@ fn renewal(
                 .configured_kexts()
                 .iter()
                 .any(|k| LEGACY_KEXTS.iter().any(|old| k.eq_ignore_ascii_case(old))),
-            "the installed reims-util still includes obsolete guest kexts: run reims-ctl update, \
-             which installs the reims-util it needs"
+            "the installed reims-util still includes obsolete guest kexts: {}, which installs the \
+             reims-util it needs",
+            crate::install::run_install_again()
         );
         // reims-util hides the picker unless --show-picker asks for it; an older one shows it.
         ensure!(
             config.shows_picker() == picker,
-            "the installed reims-util did not {} OpenCore's picker: run reims-ctl update, which \
-             installs the reims-util it needs",
-            if picker { "show" } else { "hide" }
+            "the installed reims-util did not {} OpenCore's picker: {}, which installs the \
+             reims-util it needs",
+            if picker { "show" } else { "hide" },
+            crate::install::run_install_again()
         );
         Ok(())
     });
@@ -865,10 +867,11 @@ fn renewal(
         kept.unwrap_or_default()
     );
     if guest_kexts_differ(vm) {
-        s.push_str(
+        s.push_str(&format!(
             "; the installed reims-util did not put reims-vgpu's macOS drivers in it as given: \
-             run reims-ctl update, which installs the reims-util it needs, and make it again",
-        );
+             {}, which installs the reims-util it needs, and make it again",
+            crate::install::run_install_again()
+        ));
     }
     // What the kexts left in the guest stays there.
     if dropped && let Some(n) = crate::macos::gva_note(vm) {

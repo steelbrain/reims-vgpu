@@ -147,10 +147,13 @@ pub fn ambrosia_bundle(vm_config: &Path, kvm: bool) -> Result<PathBuf> {
         "this reims-ctl was built without reims-vgpu's arm64 guest kexts \
          (guest/prebuilt-arm64e/set.toml): run reims-ctl update",
     )?;
-    let module = module.context(
-        "this reims-ctl was built without the device's driver module for Ambrosia, which clang \
-         builds as reims-ctl is built: install clang, then run reims-ctl update",
-    )?;
+    let module = module.with_context(|| {
+        format!(
+            "this reims-ctl was built without the device's driver module for Ambrosia, which clang \
+             builds as reims-ctl is built: install clang, then {}",
+            crate::install::run_install_again()
+        )
+    })?;
     let bundle = config_bundle(set, module, patches(vm_config, kvm)?)?;
     file_in(&dir(), "Config", "cpio", &bundle)
 }

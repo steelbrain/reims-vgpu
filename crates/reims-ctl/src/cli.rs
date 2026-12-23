@@ -470,7 +470,7 @@ serial number, MLB, UUID and ROM, read from the old image's config.plist), so ma
 machine, and the VM keeps its OVMF variables, which hold its boot entries. Its boot selection, \
 OpenCore's picker, is carried over unless --boot-selection gives it; hidden, OpenCore boots \
 macOS's startup disk at once. Whatever else was changed in the old image is not carried over. The \
-VM must be stopped; reims-ctl update installs the reims-util this reims-ctl needs.";
+VM must be stopped.";
 
 /// `usb --help`'s account of passthrough, with the udev rule the install adds.
 fn usb_help() -> String {
@@ -497,7 +497,7 @@ On Windows, QEMU opens a device through UsbDk where UsbDk is installed, and othe
 whose Windows driver is WinUSB, libusbK or libusb0, which Zadig can give it.
 
 On Linux, QEMU opens the device's file in /dev/bus/usb, which only root may write unless a udev rule \
-says otherwise. scripts/install-ctl.sh, which reims-ctl update runs, adds {file}, which gives \
+says otherwise. scripts/install-ctl.sh in your reims-vgpu checkout adds {file}, which gives \
 USB devices other than hubs to the kvm group and to the user at this host's screen:
 
   {rule}
@@ -2552,9 +2552,11 @@ fn usb_verdict(
     if usb_host == Some(false) {
         (
             !used,
-            "this QEMU has no usb-host, which passes USB devices through: reims-ctl \
-             update builds one with it"
-                .to_string(),
+            format!(
+                "this QEMU has no usb-host, which passes USB devices through: {}, which builds \
+                 one with it",
+                install::run_install_again()
+            ),
         )
     } else if let Some(why) = unlisted {
         (!used, why)
@@ -2933,9 +2935,11 @@ fn doctor_on(
             if carried {
                 "the arm64 guest's kexts and the device's module for Ambrosia".into()
             } else {
-                "this reims-ctl was built without the arm64 guest's kexts or the device's module \
-                 for Ambrosia, which clang builds: install clang, then run reims-ctl update"
-                    .to_string()
+                format!(
+                    "this reims-ctl was built without the arm64 guest's kexts or the device's \
+                     module for Ambrosia, which clang builds: install clang, then {}",
+                    install::run_install_again()
+                )
             },
         );
     }
@@ -3076,8 +3080,9 @@ fn doctor_on(
                         (Some(_), Some(stale)) => stale,
                         (Some(v), None) => format!("{} ({v})", b.display()),
                         (None, _) => format!(
-                            "{} does not run: reinstall it with reims-ctl update",
-                            b.display()
+                            "{} does not run: delete it, then {}, which installs it",
+                            b.display(),
+                            install::run_install_again()
                         ),
                     },
                 );

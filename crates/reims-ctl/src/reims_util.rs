@@ -65,7 +65,12 @@ pub fn binary() -> Result<PathBuf> {
         .into_iter()
         .chain(on_path)
         .find(|p| p.is_file())
-        .context("reims-util is not installed: run reims-ctl update, which installs it")
+        .with_context(|| {
+            format!(
+                "reims-util is not installed: {}, which installs it",
+                crate::install::run_install_again()
+            )
+        })
 }
 
 /// cargo's file name: `cargo`, and `cargo.exe` on Windows.
@@ -119,12 +124,12 @@ pub fn stale(bin: &Path) -> Option<String> {
     let commit = installed_commit(bin)?;
     (commit != REV).then(|| {
         format!(
-            "{} is reims-util's commit {}, not {}, the one this reims-ctl runs: reims-ctl update \
-             installs it (or {}, where reims-ctl was installed without it)",
+            "{} is reims-util's commit {}, not {}, the one this reims-ctl runs: {}, which \
+             installs it",
             bin.display(),
             &commit[..commit.len().min(7)],
             &REV[..7],
-            crate::install::INSTALL_SCRIPT
+            crate::install::run_install_again()
         )
     })
 }
@@ -825,7 +830,8 @@ mod tests {
     fn a_failed_renewal_names_a_stale_reims_util_s_fix_first() {
         assert_eq!(before_update_opencore(None), "");
         let note = "/u/bin/reims-util is reims-util's commit 7867384, not 0c13352, the one this \
-                    reims-ctl runs: reims-ctl update installs it";
+                    reims-ctl runs: run scripts/install-ctl.sh in your reims-vgpu checkout, which \
+                    installs it";
         let first = before_update_opencore(Some(note));
         assert!(first.starts_with(note), "{first}");
         assert!(first.ends_with("; then "), "{first}");

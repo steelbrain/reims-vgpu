@@ -862,8 +862,9 @@ fn host_notes(
         } else {
             format!(
                 "This host's usbmuxd takes USB device {shown} as it's plugged in, and the guest \
-                 then can't use it: run reims-ctl update, whose install adds the udev rule that \
-                 keeps usbmuxd off it while the VM runs."
+                 then can't use it: {}, which adds the udev rule that keeps usbmuxd off it while \
+                 the VM runs.",
+                crate::install::run_install_again()
             )
         }
     };
@@ -1364,17 +1365,23 @@ pub fn fix() -> String {
     }
     #[cfg(not(windows))]
     {
-        if Path::new(UDEV_RULE_FILE).exists() {
-            "the udev rule reims-ctl's install added gives USB devices to the kvm group and to \
-             whoever is at this host's screen: add yourself to kvm (sudo usermod -aG kvm $USER) and \
-             log in again"
-                .into()
-        } else {
-            format!(
-                "run reims-ctl update, whose install adds the udev rule {UDEV_RULE_FILE} for USB \
-                 devices (reims-ctl usb --help shows it)"
-            )
-        }
+        fix_with(Path::new(UDEV_RULE_FILE).exists())
+    }
+}
+
+/// [`fix`] on a Unix host, whose udev rule is there where `rule`.
+#[cfg(not(windows))]
+fn fix_with(rule: bool) -> String {
+    if rule {
+        "the udev rule reims-ctl's install added gives USB devices to the kvm group and to whoever \
+         is at this host's screen: add yourself to kvm (sudo usermod -aG kvm $USER) and log in again"
+            .into()
+    } else {
+        format!(
+            "{}, which adds the udev rule {UDEV_RULE_FILE} for USB devices (reims-ctl usb \
+             --help shows it)",
+            crate::install::run_install_again()
+        )
     }
 }
 
@@ -2667,7 +2674,7 @@ mod tests {
 
     /// On a host whose usbmuxd takes Apple's iOS devices, a VM given one is told what that does
     /// to the host's own tools for it, where nothing holds it now: with the install's line, that
-    /// they lose it while the VM runs; without it, that usbmuxd takes it, which an update ends.
+    /// they lose it while the VM runs; without it, that usbmuxd takes it, which another install ends.
     /// A host without usbmuxd, a held device, which `held_line` speaks for, and every other
     /// device get nothing.
     #[cfg(unix)]
@@ -2692,13 +2699,28 @@ mod tests {
             host_notes(&chosen, &devices, true, false),
             [
                 "This host's usbmuxd takes USB device iPhone (05ac:12a8) as it's plugged in, and \
-                 the guest then can't use it: run reims-ctl update, whose install adds the udev \
-                 rule that keeps usbmuxd off it while the VM runs."
+                 the guest then can't use it: run scripts/install-ctl.sh in your reims-vgpu \
+                 checkout, which adds the udev rule that keeps usbmuxd off it while the VM runs."
             ]
         );
         assert!(host_notes(&chosen, &devices, false, true).is_empty());
         devices[0].held = true;
         assert!(host_notes(&chosen, &devices, true, true).is_empty());
+    }
+
+    /// A user the udev rule is missing for is sent to the script that writes it, not to `reims-ctl
+    /// update`, which builds nothing and writes no rule where the install is current.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_missing_udev_rule_names_the_script_that_writes_it() {
+        assert_eq!(
+            fix_with(false),
+            format!(
+                "run scripts/install-ctl.sh in your reims-vgpu checkout, which adds the udev rule \
+                 {UDEV_RULE_FILE} for USB devices (reims-ctl usb --help shows it)"
+            )
+        );
+        assert!(fix_with(true).contains("add yourself to kvm"));
     }
 
     #[test]

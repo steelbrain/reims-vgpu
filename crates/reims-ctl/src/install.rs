@@ -40,6 +40,13 @@ pub const INSTALL_SCRIPT: &str = if cfg!(windows) {
     "scripts/install-ctl.sh"
 };
 
+/// What a message tells the user to run where something the install sets up is missing: a program
+/// beside reims-ctl, a part a missing tool kept out of the build, or a rule on the host. Not
+/// `reims-ctl update`, which does nothing where the install is already the latest commit's.
+pub fn run_install_again() -> String {
+    format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout")
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Install {
     /// The reims-vgpu checkout the install built from, which `update` pulls.
