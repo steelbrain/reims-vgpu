@@ -2999,7 +2999,6 @@ esac
     }
 
     /// A Linux host on x86-64.
-    #[cfg(unix)]
     fn linux_x86_64() -> Host {
         use crate::host::{Arch, Os};
         Host {
