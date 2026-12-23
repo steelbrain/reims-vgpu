@@ -15,8 +15,12 @@
 //!   the ask, or ended inside the answer, among them. rt tells of a make only once it ended, so a
 //!   make still running when the answer is read is not among them.
 //! - **A slow make by itself.** A make of [`SLOW_MAKE_NS`] or more, whether an answer ran over it
-//!   or not, is logged at info, the first and every tenth after it ([`slow_line`]): a make that
-//!   was hardly on a CPU waited for something, one that was on it throughout worked.
+//!   or not, is logged at info, the first and every tenth after it ([`slow_line`]).
+//! - **Reading a make's time on a CPU.** It is an upper bound: it holds what the thread did since
+//!   its make before too, on rt's block-maker thread the frees between the two. A make that was
+//!   hardly on a CPU waited for something; one that was on a CPU for most of its length worked,
+//!   unless a long free came just before it. On Windows the time counts in steps of 15.6 ms, so a
+//!   make of a few steps says little.
 //! - **The first-use waits of compute pipelines.** rt keeps its last 256 ended makes of a compute
 //!   kernel's `VkPipeline` for a dispatch's variant, whoever started it (a state's create, its
 //!   finish, a make ahead or a dispatch's first use), with when each began and ended, how many
@@ -64,11 +68,10 @@ pub struct PoolMake {
     pub class: rt::MemoryClass,
     /// The thread that made it, which rt told it on.
     pub thread: Thread,
-    /// The most of its nanoseconds its thread can have been on a CPU: what the thread's CPU time
-    /// grew since rt told it of its make before, or since it started, and no more than the make's
-    /// length, which it is where the OS gives no CPU time. rt tells of a make only once it ended,
-    /// so what the thread did between the two makes is in it: on rt's block-maker thread its
-    /// frees, on a take's thread its other work.
+    /// The most of its nanoseconds its thread can have been on a CPU (the module's docs): what the
+    /// thread's CPU time grew since rt told it of its make before, or since it started, as rt
+    /// tells of a make only once it ended, and no more than the make's length, which it is where
+    /// the OS gives no CPU time.
     pub cpu: u64,
 }
 
