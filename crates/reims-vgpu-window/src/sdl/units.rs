@@ -405,10 +405,7 @@ mod tests {
         // Placed a few pixels off by the window manager.
         assert_eq!(units.cascaded(first, &[(103, 41)]), (124, 74));
         assert_eq!(units.cascaded(first, &[(100, 300), (400, 50)]), first);
-        assert_eq!(
-            Units::new(1.0, 2.0).cascaded(first, &[first]),
-            (148, 98)
-        );
+        assert_eq!(Units::new(1.0, 2.0).cascaded(first, &[first]), (148, 98));
     }
 
     /// A screen's scale is its mode's density above 1, else its content scale
