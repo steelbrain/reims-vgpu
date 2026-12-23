@@ -1617,7 +1617,9 @@ fn a_guest_decoders_picture_copied_by_the_cpu_lies_in_its_planes() {
                 let bytes = memory.pages.bytes();
                 let first = bytes.iter().zip(&expected).position(|(a, b)| a != b);
                 assert_eq!(first, None, "{at}: the first byte off");
-                *(landed.entry((frame.bit_depth(), region.is_some())).or_default()) += 1;
+                *(landed
+                    .entry((frame.bit_depth(), region.is_some()))
+                    .or_default()) += 1;
                 pictures += 1;
             }
         }

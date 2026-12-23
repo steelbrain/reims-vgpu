@@ -145,11 +145,11 @@ use reims_vgpu_video::codec::encode::InputFormat;
 use reims_vgpu_video::core::backend::{
     BackendError as VideoError, Chroma, DeviceWrite, PixelFormat,
 };
+use reims_vgpu_video::core::device_memory::{self, DeviceMemory, GuestTarget};
 #[cfg(unix)]
 use reims_vgpu_video::core::device_memory::{
     DeviceImports, DmaBufError, MemoryIdentity, MemoryLife, SurfaceDmaBuf,
 };
-use reims_vgpu_video::core::device_memory::{self, DeviceMemory, GuestTarget};
 #[cfg(unix)]
 use reims_vgpu_video::core::device_wait::KeptMark;
 use reims_vgpu_video::core::fourcc::FourCc;
