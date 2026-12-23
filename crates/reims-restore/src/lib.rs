@@ -39,59 +39,22 @@ pub use reims_apfs::source;
 /// or this project.
 pub const USER_AGENT: &str = "InetURL/1.0";
 
-/// The headers each of the tool's HTTP clients sends, read off a local listener.
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_server;
 
+/// The headers each of the tool's HTTP clients sends, read off a local server.
 #[cfg(test)]
 pub(crate) mod sent_headers {
-    use std::io::{Read as _, Write as _};
-    use std::net::TcpListener;
+    use crate::test_server::Server;
 
     /// The header lines of the one request `send` makes to the URL it is given: lowercased
     /// names, in the order sent.
     pub fn of(send: impl FnOnce(&str)) -> Vec<(String, String)> {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/k", l.local_addr().unwrap());
-        let t = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
-            let mut req = Vec::new();
-            let mut b = [0u8; 4096];
-            let end = loop {
-                if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break i + 4;
-                }
-                let n = s.read(&mut b).unwrap();
-                assert!(n > 0, "the request ended before its headers did");
-                req.extend_from_slice(&b[..n]);
-            };
-            let head = String::from_utf8(req[..end].to_vec()).unwrap();
-            let body = head
-                .lines()
-                .filter_map(|l| l.split_once(':'))
-                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                .map_or(0, |(_, v)| v.trim().parse::<usize>().unwrap());
-            // read the body before answering, so closing resets nothing the client still sends
-            let mut have = req.len() - end;
-            while have < body {
-                let n = s.read(&mut b).unwrap();
-                assert!(n > 0, "the request ended before its body did");
-                have += n;
-            }
-            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .unwrap();
-            head
-        });
-        send(&url);
-        let head = t.join().unwrap();
-        head.split("\r\n")
-            .skip(1)
-            .take_while(|l| !l.is_empty())
-            .map(|l| {
-                let (k, v) = l.split_once(':').unwrap();
-                (k.trim().to_ascii_lowercase(), v.trim().to_owned())
-            })
-            .collect()
+        let s = Server::start(|_, _| (200, vec![], vec![]));
+        send(&s.url("/k"));
+        let mut requests = s.requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        requests.remove(0).headers
     }
 
     /// Checks that `h` holds the fixed User-Agent and no header beyond the host, the User-Agent,

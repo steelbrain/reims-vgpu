@@ -769,7 +769,6 @@ fn build_name(id: &Identity) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeMap;
-    use std::io::{Read, Write};
     use std::net::TcpListener;
 
     use super::*;
@@ -1194,51 +1193,17 @@ pub(crate) mod tests {
         );
     }
 
-    /// Serves `answers` on a local port, one connection each; returns the URL.
-    fn serve(answers: Vec<(&'static str, String)>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!(
-            "http://{}/TSS/controller?action=2",
-            listener.local_addr().unwrap()
-        );
-        std::thread::spawn(move || {
-            for (status, body) in answers {
-                let (mut s, _) = listener.accept().unwrap();
-                let mut req = Vec::new();
-                let mut buf = [0; 4096];
-                // Read the headers and the body Content-Length gives.
-                loop {
-                    let n = s.read(&mut buf).unwrap();
-                    req.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&req);
-                    if let Some(end) = text.find("\r\n\r\n") {
-                        let len = text
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap())
-                            })
-                            .unwrap_or(0);
-                        if req.len() >= end + 4 + len {
-                            break;
-                        }
-                    }
-                    if n == 0 {
-                        break;
-                    }
-                }
-                let head = String::from_utf8_lossy(&req).to_ascii_lowercase();
-                assert!(head.contains("user-agent: ineturl/1.0"), "{head}");
-                assert!(head.contains("<key>@apimg4ticket</key>"), "{head}");
-                let out = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                s.write_all(out.as_bytes()).unwrap();
-            }
+    /// Serves `answers` in turn, one to each request; returns the URL.
+    fn serve(answers: Vec<(u16, String)>) -> String {
+        let answers = std::sync::Mutex::new(answers.into_iter());
+        let s = crate::test_server::Server::start(move |_, q| {
+            assert_eq!(q.header("user-agent"), Some(crate::USER_AGENT));
+            let body = String::from_utf8_lossy(&q.body);
+            assert!(body.contains("<key>@ApImg4Ticket</key>"), "{body}");
+            let (status, body) = answers.lock().unwrap().next().expect("an answer left");
+            (status, vec![], body.into_bytes())
         });
-        url
+        s.url("/TSS/controller?action=2")
     }
 
     #[test]
@@ -1246,7 +1211,7 @@ pub(crate) mod tests {
         let bm = BuildManifest::parse(&manifest()).unwrap();
         let id = bm.vma2_identity(VARIANT_INSTALL).unwrap();
         let url = serve(vec![(
-            "200 OK",
+            200,
             "STATUS=94&MESSAGE=This device isn't eligible for the requested build.".into(),
         )]);
         let client = TssClient::with_url(url).retries(1, Duration::ZERO);
@@ -1281,9 +1246,9 @@ pub(crate) mod tests {
             String::from_utf8(xml).unwrap()
         );
         let url = serve(vec![
-            ("503 Service Unavailable", "busy".into()),
-            ("200 OK", "<html>no status</html>".into()),
-            ("200 OK", ok),
+            (503, "busy".into()),
+            (200, "<html>no status</html>".into()),
+            (200, ok),
         ]);
         let client = TssClient::with_url(url).retries(3, Duration::ZERO);
         assert_eq!(
