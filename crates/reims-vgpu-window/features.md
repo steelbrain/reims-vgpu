@@ -175,6 +175,11 @@ Unset or unparsable values give the defaults below.
   `test: geometry::only_a_point_s_pixels_past_a_window_that_fills_its_screen_are_cut`,
   `test: reims-vgpu::graphics::sink::a_frame_is_cut_only_where_the_layout_says_so`,
   `manual`
+- A frame the window system turns away, or a window whose surface it drops,
+  does not leave the window as it was until the guest draws something else:
+  the window draws the guest's picture again on its own, 8 ms later and once
+  more 100 ms after that, over a swapchain and a surface made again.
+  `test: present::a_frame_that_did_not_show_is_drawn_again_with_none_asked_for`
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
 - Until the guest's desktop first shows through its GPU driver, and after it

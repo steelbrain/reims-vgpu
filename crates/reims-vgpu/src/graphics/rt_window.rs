@@ -43,7 +43,7 @@ use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedIn
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
 use reims_vgpu_vulkan::rt_platform::window_times;
-use reims_vgpu_vulkan::swapchain::{Acquired, Refused};
+use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
 use reims_vgpu_window::{
     Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, Presenter, VulkanTarget, WindowSystem,
 };
@@ -214,6 +214,8 @@ impl Presenter for RtPresenter {
     /// of it where the window shows one ("The window's overlay"), and its present once
     /// rt has scheduled the draw; nothing, the image kept for the next draw, where the draw is
     /// refused (`sink`'s module doc, "A refused draw"), or rt refuses its present or its commit.
+    /// [`Drawn::Unshown`] where the window system did not take the frame, or it ended without
+    /// running: the window draws it again, over a swapchain made again.
     fn draw(
         &mut self,
         drawable: (u64, u64),
@@ -275,7 +277,7 @@ impl Presenter for RtPresenter {
                 return Drawn::Nothing;
             };
             match self.swapchain.present(frame, &command_buffer) {
-                true => {
+                Present::Taken => {
                     if is_surface_redraw(self.last_present, latest) {
                         window_times::redraw();
                     }
@@ -289,7 +291,8 @@ impl Presenter for RtPresenter {
                     }
                     Drawn::Presented
                 }
-                false => Drawn::Nothing,
+                Present::Unshown => Drawn::Unshown,
+                Present::Nothing => Drawn::Nothing,
             }
         })
     }

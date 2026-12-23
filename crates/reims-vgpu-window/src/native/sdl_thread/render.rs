@@ -12,7 +12,8 @@
 //! while the window is shown, once SDL's window and the layout exist, through a presenter the sink
 //! makes over the window ([`FrameSink::presenter`](crate::FrameSink::presenter)), which makes the
 //! window's Vulkan surface ([`VulkanTarget`]), as `crate::present` says: made at the first draw,
-//! tried again after [`RETRY`] where no image came in time, made again where one ends.
+//! tried again after [`RETRY`](crate::present::RETRY) where no image came in time, made again where
+//! one ends, and a frame that did not show is drawn again.
 //!
 //! Over the frame it draws the window's overlay where the window shows one
 //! ([`Surface::set_overlay`]: on Linux the question a close asks, `super::question`), and where
@@ -57,7 +58,7 @@ use sdl3_sys::everything::{SDL_Vulkan_CreateSurface, SDL_Window};
 use crate::geometry::Layout;
 use crate::handle::{DrawnCursor, DrawnOverlay, Window};
 use crate::pace::{CursorPace, DEFAULT_REFRESH};
-use crate::present::{Presenting, RETRY, VulkanTarget};
+use crate::present::{Presenting, VulkanTarget};
 use crate::told;
 
 /// The render thread's stack: 8 MiB, as the process's main thread has. The render thread's
@@ -361,14 +362,14 @@ impl Surface {
 
     /// Waits for the next draw, or for the presenter's next look `look` from now where it has
     /// one, or for a look asked with no draw ([`Surface::request_look`]); `None` at the window's
-    /// end. `retry` asks for the last draw again after [`RETRY`], where nothing newer comes first.
-    fn next(&self, retry: Option<Work>, look: Option<Duration>) -> Option<Next> {
+    /// end. `retry` asks for the last draw again after its wait, where nothing newer comes first.
+    fn next(&self, retry: Option<(Work, Duration)>, look: Option<Duration>) -> Option<Next> {
         let look_at: Option<MonoTime> = look.map(|look| super::now().saturating_add(look));
         let mut state = self.state.lock();
-        if let Some(work) = retry
+        if let Some((work, wait)) = retry
             && !state.closed
         {
-            self.wake.wait_for(&mut state, RETRY);
+            self.wake.wait_for(&mut state, wait);
             if state.closed {
                 return None;
             }
@@ -466,14 +467,13 @@ fn run(window: &Window) {
         }
         let cursor = window.drawn_cursor();
         let overlay = surface.overlay();
-        if draw(
+        let again = draw(
             &mut presenting,
             &work.layout,
             cursor.as_ref(),
             overlay.as_ref(),
-        ) {
-            retry = Some(work);
-        }
+        );
+        retry = again.map(|wait| (work, wait));
         look = looked(&mut presenting, surface);
         if presenting.shown() {
             window.set_shown();
@@ -501,13 +501,13 @@ fn looked(presenting: &mut Presenting, surface: &Surface) -> Option<Duration> {
 
 /// Has `presenting` draw the frame into `layout`'s drawable, over its pixels, at the scale the
 /// guest is told of its screen ([`Layout::screen_scale`]), with `cursor` and `overlay` over it:
-/// whether to draw again after [`RETRY`].
+/// how long to wait before the draw is made again with none asked for ([`Presenting::draw`]).
 fn draw(
     presenting: &mut Presenting,
     layout: &Layout,
     cursor: Option<&DrawnCursor>,
     overlay: Option<&DrawnOverlay>,
-) -> bool {
+) -> Option<Duration> {
     presenting.draw(
         layout.drawable,
         layout.screen_scale,
@@ -522,7 +522,7 @@ mod tests {
     use super::*;
     use crate::geometry::{self, Insets};
     use crate::handle::ImagePlace;
-    use crate::present::{Drawn, Presenter};
+    use crate::present::{Drawn, Presenter, RETRY};
 
     /// The process's device is made and let go on a thread of the render thread's own stack, as
     /// the render thread's presenter can ask for it first: the process's first device, so the
@@ -606,7 +606,7 @@ mod tests {
         let Some(Next::Draw(work)) = surface.next(None, None) else {
             panic!("a draw");
         };
-        let Some(Next::Draw(again)) = surface.next(Some(work), None) else {
+        let Some(Next::Draw(again)) = surface.next(Some((work, RETRY)), None) else {
             panic!("the draw again");
         };
         assert_eq!(

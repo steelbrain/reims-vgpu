@@ -103,7 +103,7 @@ use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, FIFO_IMAGES, FORMAT, Fences, Frame, MAILBOX_IMAGES,
-    Presents, RETIRED, Refused, Remaking, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
+    Present, Presents, RETIRED, Refused, Remaking, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
     image_usage, present_mode, refused, remake, take_image,
 };
 
@@ -749,11 +749,12 @@ impl RtSwapchain {
     /// [`RtSwapchain::encode_ready`]: once rt has scheduled it, on rt's presenting queue, with a
     /// fence of its own where the device has present fences. A swapchain the compositor reports
     /// out of date or suboptimal, or whose frame ended without running, is made again at the next
-    /// draw. Waits for the scheduling alone. False where nothing was presented: the commit was
-    /// refused (counted, `RtCommandBuffer`'s commit), and the image is kept for the next draw, the
-    /// frame ended without running, or rt's device is lost, as it is before any frame ends with
-    /// rt's error naming a lost device (the module doc, "A lost device").
-    pub fn present(&mut self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
+    /// draw. Waits for the scheduling alone. Whether the frame showed ([`Present`]): not where the
+    /// compositor did not take it or the frame ended without running, which a draw more may show,
+    /// and nothing was presented where the commit was refused (counted, `RtCommandBuffer`'s
+    /// commit), the image kept for the next draw, or where rt's device is lost, as it is before
+    /// any frame ends with rt's error naming a lost device (the module doc, "A lost device").
+    pub fn present(&mut self, frame: Frame, command_buffer: &RtCommandBuffer) -> Present {
         let raw = command_buffer.rt().clone();
         if matches!(
             raw.status(),
@@ -761,18 +762,18 @@ impl RtSwapchain {
         ) {
             // Not committed: its present goes with it, and the image stays taken for the next
             // draw (rt's guide, "Presenting").
-            return false;
+            return Present::Nothing;
         }
         self.held = None;
         let index = frame.index();
         let Some(chain) = self.chain.as_mut() else {
-            return false;
+            return Present::Nothing;
         };
         let Some(image) = usize::try_from(index)
             .ok()
             .and_then(|i| chain.images.get_mut(i))
         else {
-            return false;
+            return Present::Nothing;
         };
         // The image's frame is waited for before its swapchain goes, presented or not.
         image.last = Some(raw.clone());
@@ -785,7 +786,7 @@ impl RtSwapchain {
             if self.device.is_lost() {
                 // rt's loss, set before the frame ended with it: nothing is presented or made
                 // again (the module doc, "A lost device").
-                return false;
+                return Present::Nothing;
             }
             // It signals nothing, and the image stays taken, its move home perhaps not run: the
             // swapchain is made again, its retire settling the image (the module doc).
@@ -799,11 +800,11 @@ impl RtSwapchain {
             );
             image.acquired = true;
             self.stale = true;
-            return false;
+            return Present::Unshown;
         }
         if self.device.is_lost() {
             // Lost since the take: nothing is presented (the module doc, "A lost device").
-            return false;
+            return Present::Nothing;
         }
         let waits = [image.ready];
         let chains = [chain.raw];
@@ -868,15 +869,18 @@ impl RtSwapchain {
             fences.presented(image.presented, fence, presented);
         }
         match presented {
-            Ok(suboptimal) => self.stale |= suboptimal,
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.stale = true,
+            Ok(suboptimal) => {
+                self.stale |= suboptimal;
+                return Present::Taken;
+            }
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {}
             Err(e) => {
                 self.note("vkQueuePresentKHR", e);
                 log::warn!(target: TARGET, kind:? = e; "vkQueuePresentKHR: {e}");
-                self.stale = true;
             }
         }
-        true
+        self.stale = true;
+        Present::Unshown
     }
 
     /// Image `index` of the current swapchain.
@@ -1548,7 +1552,7 @@ mod tests {
             blit.end_encoding();
             assert!(swapchain.encode_ready(frame, &made), "frame {n}");
             assert_eq!(made.commit(on), Ok(()));
-            assert!(swapchain.present(frame, &made), "frame {n}");
+            assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
             assert_eq!(made.wait_until_completed(on), Ok(()));
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
             let at: HostPtr = buffer.contents();
@@ -1613,7 +1617,7 @@ mod tests {
         clear.expect("a clear of the drawable").end_encoding();
         assert!(swapchain.encode_ready(frame, &made));
         assert_eq!(made.commit(on), Ok(()));
-        assert!(swapchain.present(frame, &made));
+        assert_eq!(swapchain.present(frame, &made), Present::Taken);
         assert_eq!(made.wait_until_completed(on), Ok(()));
         drop(swapchain);
         trace::flush_before_death();
@@ -1691,7 +1695,7 @@ mod tests {
         });
         assert_eq!(made.add_completed_handler(on, handler), Ok(()));
         assert_eq!(made.commit(on), Ok(()));
-        assert!(swapchain.present(frame, &made));
+        assert_eq!(swapchain.present(frame, &made), Present::Taken);
         assert_eq!(made.wait_until_completed(on), Ok(()));
         let waited = done.recv_timeout(std::time::Duration::from_secs(10));
         waited.expect("the frame's completed handler ran");
@@ -1852,8 +1856,9 @@ mod tests {
         let size = (64, 48);
         let frame = take(&mut swapchain, size);
         let shown = clear_and_commit(&device, &swapchain, frame);
-        assert!(
+        assert_eq!(
             swapchain.present(frame, &shown),
+            Present::Taken,
             "the frame before the loss"
         );
         let kept = take(&mut swapchain, size);
@@ -1865,7 +1870,11 @@ mod tests {
         assert_eq!(device.rt().loss(), Some(loss), "rt's loss");
         window_times::count();
         let _ = window_times::take();
-        assert!(!swapchain.present(kept, &unshown), "nothing is presented");
+        assert_eq!(
+            swapchain.present(kept, &unshown),
+            Present::Nothing,
+            "nothing is presented"
+        );
         for size in [size, (80, 40), size] {
             assert!(
                 matches!(swapchain.acquire(size), Acquired::Lost),

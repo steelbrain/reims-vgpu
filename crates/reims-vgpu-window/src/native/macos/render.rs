@@ -12,7 +12,8 @@
 //!
 //! Each draw goes through the sink's presenter over a Vulkan surface of the layer
 //! ([`super::metal_surface::LayerTarget`]), as on Linux (`crate::present`): made at the first
-//! draw, tried again after [`RETRY`] where no image came in time, made again where one ends.
+//! draw, tried again after [`RETRY`](crate::present::RETRY) where no image came in time, made again
+//! where one ends, and a frame that did not show is drawn again.
 //! Its swapchain sizes the layer's drawables (from the layer's bounds and scale, which the view
 //! keeps), and takes them. The presenter goes before the thread lets its reference to the layer
 //! go.
@@ -50,7 +51,7 @@ use super::metal_surface::LayerTarget;
 use crate::geometry::Layout;
 use crate::handle::Window;
 use crate::pace::{CursorPace, DEFAULT_REFRESH};
-use crate::present::{Presenting, RETRY};
+use crate::present::Presenting;
 
 /// The render thread's stack.
 const STACK: usize = 512 * 1024;
@@ -281,13 +282,13 @@ impl Surface {
     }
 
     /// Waits for the next draw; `None` at the window's end. `retry` asks for a draw of that
-    /// layout again after [`RETRY`], where nothing newer comes first.
-    fn next(&self, want_layer: bool, retry: Option<Layout>) -> Option<Work> {
+    /// layout again after its wait, where nothing newer comes first.
+    fn next(&self, want_layer: bool, retry: Option<(Layout, Duration)>) -> Option<Work> {
         let mut state = self.state.lock();
-        if let Some(layout) = retry
+        if let Some((layout, wait)) = retry
             && !state.closed
         {
-            self.wake.wait_for(&mut state, RETRY);
+            self.wake.wait_for(&mut state, wait);
             if state.closed {
                 return None;
             }
@@ -350,15 +351,14 @@ fn run(window: &Window) {
         if presenting.needs_presenter() {
             presenting.make(|| sink.presenter(&LayerTarget(layer)), || None);
         }
-        if presenting.draw(
+        let again = presenting.draw(
             work.layout.drawable,
             work.layout.screen_scale,
             work.layout.place(),
             cursor.as_ref(),
             None,
-        ) {
-            retry = Some(work.layout);
-        }
+        );
+        retry = again.map(|wait| (work.layout, wait));
         if presenting.shown() {
             window.set_shown();
         }
@@ -374,6 +374,7 @@ fn run(window: &Window) {
 mod tests {
     use super::*;
     use crate::geometry::{self, Insets};
+    use crate::present::RETRY;
 
     /// A layout for a 100×50 point view at scale 2.
     fn a_layout() -> Layout {
@@ -574,7 +575,7 @@ mod tests {
         surface.set_visible(true);
         let work = surface.next(true, None).unwrap();
         assert!(work.layer.is_some());
-        let again = surface.next(false, Some(work.layout)).unwrap();
+        let again = surface.next(false, Some((work.layout, RETRY))).unwrap();
         assert_eq!(again.layout, a_layout(), "the draw comes again");
         assert!(again.layer.is_none());
         let mut s = SurfaceState {

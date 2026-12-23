@@ -5639,7 +5639,10 @@ mod tests {
                 );
                 assert!(swapchain.encode_ready(frame, &made));
                 assert_eq!(made.commit(on), Ok(()));
-                assert!(swapchain.present(frame, &made));
+                assert_eq!(
+                    swapchain.present(frame, &made),
+                    crate::swapchain::Present::Taken
+                );
                 assert_eq!(made.wait_until_completed(on), Ok(()));
                 let is_copy = |c: &&Call| c.selector.starts_with("copyFromTexture:");
                 let (calls, _) = recorded(streams, |calls| calls.iter().any(|c| is_copy(&c)));

@@ -12,6 +12,15 @@
 //! failed) is let go, and the next draw asks the sink for a new one, up to [`RENEWALS`] times in a
 //! row without a frame presented; the window then stays as it is.
 //!
+//! **A frame that did not show** is drawn again though the guest asks for no other: a guest whose
+//! picture stands still (its login window, an idle desktop) presents nothing more, and its window
+//! would stay as it was, or empty, until something else moved. So after a draw whose presenter
+//! ended, or whose frame the window system did not take ([`Drawn::Unshown`]), the render thread
+//! draws again on its own, after each of [`AGAIN`]'s waits in turn, until a frame is presented.
+//! Past them the next draw is the next asked for: its own draws leave the last presenter of
+//! [`RENEWALS`] to that one, so a window whose surface fails for longer than they take still
+//! shows once it has something to draw.
+//!
 //! **A lost device.** Where the GPU's driver reports the runtime's device lost, which nothing makes
 //! again, the presenter can draw no more ([`Drawn::Lost`]): the render thread keeps it to the
 //! window's end, asked to draw no more, so the window keeps the frame it shows, its swapchain made
@@ -47,6 +56,11 @@ pub(crate) const RETRY: Duration = Duration::from_millis(8);
 /// presented between: past that, the window stays as it is.
 const RENEWALS: u32 = 3;
 
+/// How long the render thread waits before each of the draws it makes on its own, with none asked
+/// for, after a frame that did not show (the module doc): fewer than [`RENEWALS`].
+const AGAIN: [Duration; 2] = [RETRY, Duration::from_millis(100)];
+const _: () = assert!(AGAIN.len() < RENEWALS as usize);
+
 /// What a draw did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {
@@ -55,6 +69,10 @@ pub enum Drawn {
     /// Nothing was drawn: the display has ended, or refused the encode. The image taken is kept
     /// for the next draw.
     Nothing,
+    /// The frame was drawn and did not show: the window system did not take it (its swapchain out
+    /// of date), or its commands ended without running. The next draw makes the swapchain again,
+    /// and the render thread draws again on its own (the module doc, "A frame that did not show").
+    Unshown,
     /// No image came in time: the draw is tried again.
     Retry,
     /// The presenter can draw no more: the render thread asks the sink for a new one at its next
@@ -167,6 +185,8 @@ pub(crate) struct Presenting {
     ended: bool,
     /// The presenters made again since the last frame presented.
     renewals: Renewals,
+    /// The draws in a row, since the last frame presented, whose frame did not show ([`AGAIN`]).
+    unshown: usize,
     /// What the host was told of the window, once ([`Told`]).
     told: Option<Told>,
 }
@@ -257,8 +277,10 @@ impl Presenting {
     }
 
     /// Has the presenter draw the current frame into an image of `drawable` pixels, `scale` of
-    /// them a point, at `place`, with `cursor` and `overlay` over it: whether to draw again
-    /// after [`RETRY`] (no image came in time). Nothing without a presenter.
+    /// them a point, at `place`, with `cursor` and `overlay` over it: how long to wait before the
+    /// draw is made again with none asked for ([`RETRY`] where no image came in time, [`AGAIN`]'s
+    /// where the frame did not show); `None` where the next draw is the next asked for. Nothing
+    /// without a presenter.
     pub(crate) fn draw(
         &mut self,
         drawable: (u64, u64),
@@ -266,13 +288,11 @@ impl Presenting {
         place: ImagePlace,
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
-    ) -> bool {
+    ) -> Option<Duration> {
         if self.ended {
-            return false;
+            return None;
         }
-        let Some(presenter) = self.presenter.as_mut() else {
-            return false;
-        };
+        let presenter = self.presenter.as_mut()?;
         let drawn = presenter.draw(drawable, scale, place, cursor, overlay);
         if drawn == Drawn::Presented && self.told.is_none() {
             self.told = Some(Told::Shown);
@@ -282,7 +302,7 @@ impl Presenting {
             // Kept to the window's end, asked no more, and no other made (the module doc, "A lost
             // device").
             self.end("its GPU's device is lost");
-            return false;
+            return None;
         }
         if drawn == Drawn::Ended {
             self.presenter = None;
@@ -293,8 +313,27 @@ impl Presenting {
                 "the window's presenter ended {RENEWALS} times in a row: the window stays as it is"
             );
             self.end("its swapchain ended again and again");
+            return None;
         }
-        drawn == Drawn::Retry
+        self.again(drawn)
+    }
+
+    /// How long to wait before the render thread draws again on its own after `drawn`
+    /// ([`Presenting::draw`]).
+    fn again(&mut self, drawn: Drawn) -> Option<Duration> {
+        match drawn {
+            Drawn::Retry => Some(RETRY),
+            Drawn::Ended | Drawn::Unshown => {
+                let wait = AGAIN.get(self.unshown).copied();
+                self.unshown = self.unshown.saturating_add(1);
+                wait
+            }
+            Drawn::Presented => {
+                self.unshown = 0;
+                None
+            }
+            Drawn::Nothing | Drawn::Lost => None,
+        }
     }
 }
 
@@ -309,7 +348,7 @@ impl Renewals {
         match drawn {
             Drawn::Presented => self.0 = 0,
             Drawn::Ended => self.0 = self.0.saturating_add(1),
-            Drawn::Nothing | Drawn::Retry | Drawn::Lost => {}
+            Drawn::Nothing | Drawn::Unshown | Drawn::Retry | Drawn::Lost => {}
         }
         self.0 <= RENEWALS
     }
@@ -399,8 +438,8 @@ mod tests {
     }
 
     /// The presenter is made at the first draw and kept; a draw with no image asks for a retry;
-    /// one that ends is made again at the next draw; a sink that makes none leaves the window as
-    /// it is, asked no more
+    /// one that ends asks for a draw more, which makes the presenter again; a sink that makes none
+    /// leaves the window as it is, asked no more
     #[test]
     fn presenting_makes_keeps_and_renews_the_presenter() {
         let mut p = Presenting::default();
@@ -410,16 +449,47 @@ mod tests {
             || None,
         );
         assert!(!p.needs_presenter());
-        assert!(p.draw((4, 4), 1.0, REGION, None, None), "no image: a retry");
-        assert!(!p.draw((4, 4), 1.0, REGION, None, None));
-        assert!(!p.draw((4, 4), 1.0, REGION, None, None));
+        let mut draw = || p.draw((4, 4), 1.0, REGION, None, None);
+        assert_eq!(draw(), Some(RETRY), "no image: a retry");
+        assert_eq!(draw(), None, "presented");
+        assert_eq!(draw(), Some(AGAIN[0]), "ended: drawn again");
         assert!(p.needs_presenter(), "an ended presenter is made again");
         p.make(|| None, || None);
         assert!(
             !p.needs_presenter(),
             "no presenter: the window stays as it is"
         );
-        assert!(!p.draw((4, 4), 1.0, REGION, None, None));
+        assert_eq!(p.draw((4, 4), 1.0, REGION, None, None), None);
+    }
+
+    /// A guest whose picture stands still asks for no other draw, so the window draws again on
+    /// its own after a presenter that ended and after a frame that did not show, a few times,
+    /// until one is presented; past them it waits for the next draw asked for, which still has a
+    /// presenter made for it. A frame that did not show is not one that shows the window, and a
+    /// draw the display refused is not made again on its own
+    #[test]
+    fn a_frame_that_did_not_show_is_drawn_again_with_none_asked_for() {
+        for drawn in [Drawn::Ended, Drawn::Unshown] {
+            let mut p = Presenting::default();
+            let draw = |p: &mut Presenting, drawn: Drawn| {
+                if p.needs_presenter() {
+                    p.make(|| scripted(&[]), || None);
+                }
+                p.presenter = scripted(&[drawn]);
+                p.draw((4, 4), 1.0, REGION, None, None)
+            };
+            for round in 0..2 {
+                for wait in AGAIN {
+                    assert_eq!(draw(&mut p, drawn), Some(wait), "{drawn:?}, round {round}");
+                }
+                assert_eq!(draw(&mut p, drawn), None, "{drawn:?}: the next asked for");
+                assert!(!p.ended, "{drawn:?}: a draw asked for is still made");
+                assert_eq!(p.shown(), round > 0, "{drawn:?}: nothing showed");
+                assert_eq!(draw(&mut p, Drawn::Presented), None, "{drawn:?}: it shows");
+                assert!(p.shown());
+            }
+            assert_eq!(draw(&mut p, Drawn::Nothing), None, "refused");
+        }
     }
 
     /// A presenter whose device is lost is kept to the window's end, so the window keeps the frame
@@ -436,10 +506,10 @@ mod tests {
             dropped: Arc::clone(&dropped),
         };
         p.make(|| Some(Box::new(losing)), || None);
-        assert!(!p.draw((4, 4), 1.0, REGION, None, None), "no retry");
+        assert_eq!(p.draw((4, 4), 1.0, REGION, None, None), None, "no retry");
         for _ in 0..100 {
             assert!(!p.needs_presenter(), "none made again");
-            assert!(!p.draw((4, 4), 1.0, REGION, None, None));
+            assert_eq!(p.draw((4, 4), 1.0, REGION, None, None), None);
         }
         assert_eq!(draws.load(Ordering::SeqCst), 1, "asked once, at the loss");
         assert!(
@@ -485,7 +555,7 @@ mod tests {
     fn a_lost_device_s_presenter_still_looks_until_its_holds_go() {
         let mut p = Presenting::default();
         p.make(|| Some(Box::new(LostLooking)), || None);
-        assert!(!p.draw((4, 4), 1.0, REGION, None, None));
+        assert_eq!(p.draw((4, 4), 1.0, REGION, None, None), None);
         assert!(p.ended, "the device is lost");
         assert_eq!(
             p.look(),

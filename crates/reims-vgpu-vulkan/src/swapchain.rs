@@ -170,6 +170,19 @@ pub enum Acquired {
     Lost,
 }
 
+/// What the present of a frame did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Present {
+    /// The window system took the frame.
+    Taken,
+    /// The frame did not show, and drawn again it may: the window system did not take it, or it
+    /// ended without running. The swapchain is made again at the next draw.
+    Unshown,
+    /// Nothing was presented, and nothing is made again for it: the frame's commit was refused,
+    /// its image kept for the next draw, or rt's device is lost.
+    Nothing,
+}
+
 /// An image a draw took, until it is presented or kept for the next draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
