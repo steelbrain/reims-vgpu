@@ -782,7 +782,7 @@ impl From<String> for Stop<String> {
 }
 
 /// `done`, its raise and its refusal told apart.
-fn split<T, E>(done: Result<T, Stop<E>>) -> RaiseResult<Result<T, E>> {
+fn told_apart<T, E>(done: Result<T, Stop<E>>) -> RaiseResult<Result<T, E>> {
     match done {
         Ok(done) => Ok(Ok(done)),
         Err(Stop::Refused(why)) => Ok(Err(why)),
@@ -5439,7 +5439,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         device: &P::Device,
         message: &[u8],
     ) -> RaiseResult<Result<(), DecodeError>> {
-        split(self.handle(device, message))
+        told_apart(self.handle(device, message))
     }
 
     /// [`Self::decode`]'s work, by the message's type.
@@ -7941,7 +7941,7 @@ pub(crate) fn compile_pipeline<P: Platform>(
     job: PipelineJob<P>,
 ) -> RaiseResult<CompiledPipeline<P>> {
     let (obj_id, seqno, kind) = (job.obj_id, job.seqno, job.kind());
-    let made = split(pipeline_made(device, (obj_id, seqno), job.shape))?;
+    let made = told_apart(pipeline_made(device, (obj_id, seqno), job.shape))?;
     Ok(made.unwrap_or_else(|reason| CompiledPipeline::refused(obj_id, seqno, kind, reason)))
 }
 
