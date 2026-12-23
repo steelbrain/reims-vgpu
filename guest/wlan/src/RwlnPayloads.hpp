@@ -212,6 +212,14 @@ inline void rwlnPutExtended(void *data, const RwlNetwork *network, const uint8_t
 
 // --- Requests -----------------------------------------------------------------------------------
 
+// Of a request to join, the kinds of security and the key's cipher: numbers of the family's, for
+// the registry's counters.
+inline void rwlnJoinKind(const void *candidates, uint32_t &security, uint32_t &cipher)
+{
+	security = rwlnGet<uint32_t>(candidates, 0x14);
+	cipher = rwlnGet<uint32_t>(candidates, 0x48);
+}
+
 // What the family asks to join (apple80211AssocCandidates), as the device's record; false for
 // what the device has no word for. The family names one access point at a time, the first
 // candidate.

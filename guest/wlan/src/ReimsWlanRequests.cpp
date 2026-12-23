@@ -259,10 +259,16 @@ IOReturn ReimsWlanInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *data)
 	RwlJoin join;
 	if (!rwlnReadJoin(data, join)) {
 		rwlnClear(&join, sizeof(join));
-		return kIOReturnUnsupported;
+		return gated([this, data] {
+			counters.unreadJoins++;
+			rwlnJoinKind(data, counters.unreadSecurity, counters.unreadCipher);
+			return kIOReturnUnsupported;
+		});
 	}
-	const IOReturn result =
-	    gated([this, &join] { return postJoin(join) ? kIOReturnSuccess : kIOReturnNotReady; });
+	const IOReturn result = gated([this, &join] {
+		counters.keys[join.key_kind & 3]++;
+		return postJoin(join) ? kIOReturnSuccess : kIOReturnNotReady;
+	});
 	rwlnClear(&join, sizeof(join));
 	return result;
 }

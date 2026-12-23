@@ -187,6 +187,8 @@ private:
 		uint32_t interrupts, sent, dropped, received, refusedFrames, dry;
 		uint32_t scans, networks, joins, joined, joinsFailed, leaves, linkUps, linkDowns, unasked;
 		uint32_t readies, badEvents, familyLinkUp, familyLinkDown;
+		uint32_t keys[4]; // the joins by RWL_KEY_*
+		uint32_t unreadJoins, unreadSecurity, unreadCipher;
 	} counters;
 	uint32_t messageCounts[0x100];
 	uint32_t requestCounts[kRwlnRequests];

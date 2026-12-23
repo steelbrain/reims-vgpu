@@ -147,6 +147,9 @@ void joins()
 	check(!Request(1u << 3, 1, 5).read(j), "WEP");
 	check(!Request(1u << 12, 10, 65).read(j), "a key longer than the record's");
 	check(!Request(1u << 3, 0, 0).read(j), "a secured network without a key");
+	uint32_t security = 0, cipher = 0;
+	rwlnJoinKind(Request(1u << 0, 8, 32).bytes.data(), security, cipher);
+	check(security == 1u << 0 && cipher == 8, "what kind of join it was");
 	Request named(0, 0, 0);
 	rwlnPut<uint32_t>(named.bytes.data(), 0x1c, 33);
 	check(!named.read(j), "a name too long");
