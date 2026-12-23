@@ -115,7 +115,10 @@
 //! directory, which lowers what a warm one loads, and set the bytes it wrote beside its blob's
 //! size. Beside the translations it carries the two sides of the pipelines' makes, as amounts: the
 //! nanoseconds rt's calls into the translator took, [`TRANSLATION_NS_CODE`]
-//! (`Metrics::translation_nanos`), and the `VkPipeline`s rt made, [`PIPELINES_CREATED_CODE`]
+//! (`Metrics::translation_nanos`), with those its looks for a lowering in the cache directory took
+//! on the threads that make the states, [`CACHE_LOOKUP_NS_CODE`] (`Metrics::cache_lookup_nanos`),
+//! and the longest look, [`CACHE_LOOKUP_MAX_NS_CODE`], so that a slow disk under the directory
+//! shows; and the `VkPipeline`s rt made, [`PIPELINES_CREATED_CODE`]
 //! (`Metrics::pipelines_created`), with the nanoseconds the driver's calls that made them took,
 //! [`PIPELINE_CREATION_NS_CODE`] (`Metrics::pipeline_creation_nanos`), the longest of those calls,
 //! [`PIPELINE_CREATION_MAX_NS_CODE`], and those the driver's creation feedback marked a hit in the
@@ -418,11 +421,13 @@
 //!
 //! **Its tests of texture buffers for a declared heap alone.** Where the device holds some
 //! format's texture buffer as words, a function that reaches one through an argument buffer has a
-//! twin that tests each one it reads, and a draw or dispatch runs the twin where such a texture
-//! buffer lives, or where its encoder declared a heap (`useHeap:`), in which one may be made after
-//! it is encoded. The test costs GPU time. rt counts those that ran the twin for the heap alone
-//! (`Metrics::heap_word_runs`), and the counts line carries them, [`HEAP_WORD_RUNS_CODE`], so a
-//! host's line says whether a guest pays it for nothing.
+//! twin that tests each one it reads, which costs GPU time, and a draw or dispatch runs the twin
+//! where such a texture buffer lives. Where none does and its encoder declared a heap (`useHeap:`),
+//! in which one may be made before it runs, rt records it with both pipelines, and its submission
+//! leaves the one that is needed; one whose counts lie in a buffer runs the twin. rt counts all of
+//! those (`Metrics::heap_word_runs`), [`HEAP_WORD_RUNS_CODE`], and those of them that ran the twin
+//! (`Metrics::tested_word_runs`), [`TESTED_WORD_RUNS_CODE`], so a host's line says whether a guest
+//! pays the test for a heap alone.
 //!
 //! **Its Direct3D 11 planes' hand-overs.** On Windows, each submission whose command buffers keep
 //! a plane of a Direct3D 11 surface (`super::d3d11_surface`), or whose uploads copy into or out of
@@ -780,6 +785,15 @@ pub const TRANSLATIONS_LOADED_CODE: &str = "rt-translations-loaded";
 /// The code of the nanoseconds rt's calls into the translator took, those refused among them
 /// (`Metrics::translation_nanos`), an amount on the counts line ([`fold_metrics`]).
 pub const TRANSLATION_NS_CODE: &str = "rt-translation-ns";
+
+/// The code of the nanoseconds the threads that make pipeline states spent looking for lowerings
+/// and render contents' records in rt's cache directory, the looks that found none among them
+/// (`Metrics::cache_lookup_nanos`), an amount on the counts line ([`fold_metrics`]).
+pub const CACHE_LOOKUP_NS_CODE: &str = "rt-cache-lookup-ns";
+
+/// The code of the longest of those looks, in nanoseconds (`Metrics::cache_lookup_max_nanos`), an
+/// amount risen to it ([`highest_metrics`]).
+pub const CACHE_LOOKUP_MAX_NS_CODE: &str = "rt-cache-lookup-max-ns";
 
 /// The code of the `VkPipeline`s rt made (`Metrics::pipelines_created`), an amount on the counts
 /// line ([`fold_metrics`]).
@@ -1367,10 +1381,14 @@ pub const INDIRECT_EXECUTIONS_CODE: &str = "rt-indirect-executions";
 /// counts line ([`fold_metrics`]).
 pub const INDIRECT_EXECUTION_COMMANDS_CODE: &str = "rt-indirect-execution-commands";
 
-/// The code of the draws and dispatches that tested the texture buffers their functions reach
-/// through argument buffers for one held as words only because their encoder had declared a heap
-/// (`Metrics::heap_word_runs`), an amount on the counts line ([`fold_metrics`]).
+/// The code of the draws and dispatches that may need to test the texture buffers their functions
+/// reach through argument buffers for one held as words only because their encoder had declared a
+/// heap (`Metrics::heap_word_runs`), an amount on the counts line ([`fold_metrics`]).
 pub const HEAP_WORD_RUNS_CODE: &str = "rt-heap-word-runs";
+
+/// The code of those of them that did test (`Metrics::tested_word_runs`), an amount on the counts
+/// line ([`fold_metrics`]).
+pub const TESTED_WORD_RUNS_CODE: &str = "rt-tested-word-runs";
 
 /// The code of the most bytes of preprocess regions that executions of indirect command buffers
 /// held at a look (`Gauges::preprocess_used_bytes`, [`note_gauges`]).
@@ -1556,11 +1574,11 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
 /// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
 /// runs and the dispatches that reached rows.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 140;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 142;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
-const HIGHEST_METRICS: usize = 10;
+const HIGHEST_METRICS: usize = 11;
 
 /// The highest of each of [`highest_metrics`]'s metrics a fold saw, in its order, over the
 /// process's devices.
@@ -1581,7 +1599,8 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
     crate::core::sync::Mutex::new(Vec::new());
 
 /// Counts by code (`crate::answer::count_kind_by`) what rt's over-copy metrics of the process's
-/// device, its command buffers held for room, its cache writes, its translations, its pipelines'
+/// device, its command buffers held for room, its cache writes, its translations, its looks in the
+/// cache directory, its pipelines'
 /// makes and their time, its render makes past the kernels' bound, its compute dispatches'
 /// first-use waits, its exported blocks addressed, its pipeline caches replaced and cache writes
 /// skipped past their bound, its reaper's looks at the cache skipped, its creations before the
@@ -1593,8 +1612,9 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// feedback loop, its draws' reads of them in place on a device without it and its in-pass barriers
 /// before those, and its copies into the attachments' shadows on a device without it, its draws of
 /// stencil output by bits, its executions of indirect command buffers and the commands they named,
-/// its draws and dispatches that tested texture buffers for a declared heap alone, its states' finishes and their waits, its over-copies of a kind rt kept
-/// none of, its flushes and invalidates of Shared memory, its restoring makes and their waits,
+/// its draws and dispatches that may need to test texture buffers for a declared heap alone and
+/// those that did, its states' finishes and their waits, its over-copies of a kind rt kept none of,
+/// its flushes and invalidates of Shared memory, its restoring makes and their waits,
 /// its allocations' retries and those that made the allocation, its idle frees by their idle
 /// age, its Private allocations made again after them, its idle frees by their cause, its submit
 /// thread's barriers, its Managed overs' releases owing a copy back and the copies back taken for
@@ -1637,8 +1657,9 @@ fn note_highest_metrics(m: &rt::Metrics) {
 /// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]), the longest render content make
 /// ([`RENDER_CONTENT_MAKE_MAX_NS_CODE`]), front ([`FRONT_LIBRARY_MAX_NS_CODE`]), back
 /// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]), the longest
-/// content lowered for rows ([`ROWS_CONTENT_NS_MOST_CODE`]), and the driver's longest pipeline
-/// creation ([`PIPELINE_CREATION_MAX_NS_CODE`]).
+/// content lowered for rows ([`ROWS_CONTENT_NS_MOST_CODE`]), the driver's longest pipeline
+/// creation ([`PIPELINE_CREATION_MAX_NS_CODE`]), and the longest look in the cache directory
+/// ([`CACHE_LOOKUP_MAX_NS_CODE`]).
 fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
     let weight = m.render_weight_past_kernel_bound_max;
     let wait = m.first_use_variant_wait_max_nanos;
@@ -1658,6 +1679,7 @@ fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
         (PIPELINE_LINK_MAX_NS_CODE, m.pipeline_link_max_nanos),
         (ROWS_CONTENT_NS_MOST_CODE, m.rows_content_max_nanos),
         (PIPELINE_CREATION_MAX_NS_CODE, m.pipeline_creation_max_nanos),
+        (CACHE_LOOKUP_MAX_NS_CODE, m.cache_lookup_max_nanos),
     ]
 }
 
@@ -2085,8 +2107,9 @@ fn over_copy_kind_line(
 /// ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the draws of stencil output by bits
 /// ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command buffers
 /// ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
-/// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the draws and dispatches that tested texture buffers for
-/// a declared heap alone ([`HEAP_WORD_RUNS_CODE`]), the main pipelines the states' finishes made
+/// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the draws and dispatches that may need to test
+/// texture buffers for a declared heap alone ([`HEAP_WORD_RUNS_CODE`]) and those that did
+/// ([`TESTED_WORD_RUNS_CODE`]), the main pipelines the states' finishes made
 /// ([`FINISHED_PIPELINES_CODE`]) and their nanoseconds ([`FINISHED_PIPELINE_NS_CODE`]), the
 /// first-use waits for an unfinished main pipeline ([`UNFINISHED_WAITS_CODE`]) and their
 /// nanoseconds ([`UNFINISHED_WAIT_NS_CODE`]), the over-copies of a kind rt kept none of
@@ -2136,6 +2159,7 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (TRANSLATIONS_CODE, m.translations),
         (TRANSLATIONS_LOADED_CODE, m.translations_loaded),
         (TRANSLATION_NS_CODE, m.translation_nanos),
+        (CACHE_LOOKUP_NS_CODE, m.cache_lookup_nanos),
         (PIPELINES_CREATED_CODE, m.pipelines_created),
         (PIPELINE_CREATION_NS_CODE, m.pipeline_creation_nanos),
         (PIPELINE_CACHE_HITS_CODE, m.pipeline_cache_hits),
@@ -2226,6 +2250,7 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
             m.indirect_execution_commands,
         ),
         (HEAP_WORD_RUNS_CODE, m.heap_word_runs),
+        (TESTED_WORD_RUNS_CODE, m.tested_word_runs),
         (FINISHED_PIPELINES_CODE, m.finished_pipelines),
         (FINISHED_PIPELINE_NS_CODE, m.finished_pipeline_nanos),
         (UNFINISHED_WAITS_CODE, m.first_use_unfinished_waits),
@@ -4739,6 +4764,7 @@ mod tests {
             TRANSLATIONS_CODE,
             TRANSLATIONS_LOADED_CODE,
             TRANSLATION_NS_CODE,
+            CACHE_LOOKUP_NS_CODE,
             PIPELINES_CREATED_CODE,
             PIPELINE_CREATION_NS_CODE,
             PIPELINE_CACHE_HITS_CODE,
@@ -4787,6 +4813,7 @@ mod tests {
             INDIRECT_EXECUTIONS_CODE,
             INDIRECT_EXECUTION_COMMANDS_CODE,
             HEAP_WORD_RUNS_CODE,
+            TESTED_WORD_RUNS_CODE,
             FINISHED_PIPELINES_CODE,
             FINISHED_PIPELINE_NS_CODE,
             UNFINISHED_WAITS_CODE,
@@ -4869,6 +4896,7 @@ mod tests {
         m.cache_bytes_written = 65_536;
         m.translations = 7;
         m.translation_nanos = 3_000_000;
+        m.cache_lookup_nanos = 700_000;
         m.pipelines_created = 4;
         m.pipeline_creation_nanos = 20_000_000;
         m.render_records_read = 2;
@@ -4912,6 +4940,7 @@ mod tests {
         m.indirect_executions = 4;
         m.indirect_execution_commands = 96;
         m.heap_word_runs = 7;
+        m.tested_word_runs = 2;
         m.finished_pipelines = 2;
         m.finished_pipeline_nanos = 12_000_000;
         m.first_use_unfinished_waits = 1;
@@ -4976,6 +5005,7 @@ mod tests {
         m.translations = 9;
         m.translations_loaded = 4;
         m.translation_nanos = 3_000_000 + 1_250_000;
+        m.cache_lookup_nanos = 700_000 + 250_000;
         m.pipelines_created = 6;
         m.pipeline_creation_nanos = 20_000_000 + 8_500_000;
         m.pipeline_cache_hits = 5;
@@ -5024,6 +5054,7 @@ mod tests {
         m.indirect_executions = 4 + 6;
         m.indirect_execution_commands = 96 + 150;
         m.heap_word_runs = 7 + 11;
+        m.tested_word_runs = 2 + 4;
         m.finished_pipelines = 5;
         m.finished_pipeline_nanos = 12_000_000 + 6_750_000;
         m.first_use_unfinished_waits = 3;
@@ -5087,13 +5118,14 @@ mod tests {
             rose,
             [
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 1, 4096, 2, 8192, 5, 3,
-                98_304, 9, 4, 4_250_000, 6, 28_500_000, 5, 2, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11,
-                2, 10, 4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6,
-                19, 21, 17, 5, 10, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432,
-                24, 10, 246, 18, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10,
-                20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6,
-                3_150, 3_310, 20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096, 3,
-                64_000_000, 3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000, 3, 51_800_000
+                98_304, 9, 4, 4_250_000, 950_000, 6, 28_500_000, 5, 2, 3, 1, 2, 3, 9_000, 2, 3, 1,
+                7, 5, 11, 2, 10, 4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12,
+                5, 8, 6, 19, 21, 17, 5, 10, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432,
+                786_432, 24, 10, 246, 18, 6, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25,
+                102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300,
+                30, 5, 1, 6, 3_150, 3_310, 20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6,
+                8192, 4096, 3, 64_000_000, 3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000,
+                3, 51_800_000
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
@@ -5266,7 +5298,7 @@ mod tests {
         assert_eq!(count() - before, 4_200_000);
         second.rows_content_max_nanos = 6_800_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000, 0]);
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000, 0, 0]);
         assert_eq!(count() - before, 6_800_000);
     }
 
@@ -5288,7 +5320,7 @@ mod tests {
         assert_eq!(count() - before, 7_000);
         m.first_use_variant_wait_max_nanos = 2_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 7_000);
     }
 
@@ -5310,8 +5342,29 @@ mod tests {
         assert_eq!(count() - before, 7_000_000);
         m.pipeline_creation_max_nanos = 3_000_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 7_000_000]);
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 7_000_000, 0]);
         assert_eq!(count() - before, 7_000_000);
+    }
+
+    /// The longest look in rt's cache directory goes to the counts at its longest over the
+    /// process's devices ([`note_highest_metrics`]), as the longest pipeline creation does.
+    #[test]
+    fn the_longest_cache_lookup_counts_its_rise_over_the_longest_counted() {
+        let count = || {
+            (crate::answer::degradation_counts().iter())
+                .find(|(c, _)| c == CACHE_LOOKUP_MAX_NS_CODE)
+                .map_or(0, |&(_, n)| n)
+        };
+        let before = count();
+        let mut highest = [0; HIGHEST_METRICS];
+        let mut m = rt::Metrics::default();
+        m.cache_lookup_max_nanos = 5_000_000;
+        raise_to(&mut highest, highest_metrics(&m));
+        assert_eq!(count() - before, 5_000_000);
+        m.cache_lookup_max_nanos = 40_000;
+        raise_to(&mut highest, highest_metrics(&m));
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5_000_000]);
+        assert_eq!(count() - before, 5_000_000);
     }
 
     /// The longest wait for an unfinished main pipeline goes to the counts at its longest over
@@ -5336,7 +5389,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.first_use_unfinished_wait_max_nanos = 5_000_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 5_000_000);
     }
 
@@ -5363,7 +5416,7 @@ mod tests {
         assert_eq!(count() - before, 2_400_000);
         second.longest_unsubmitted_nanos = 9_100_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 9_100_000);
     }
 
@@ -5398,7 +5451,9 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         assert_eq!(
             highest,
-            [0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0, 0]
+            [
+                0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0, 0, 0
+            ]
         );
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, [10_705_000, 1_200_000, 5_200_000, 110_000]);
@@ -5787,7 +5842,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.render_weight_past_kernel_bound_max = 61_500;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 61_500);
     }
 
