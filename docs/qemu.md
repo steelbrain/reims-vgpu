@@ -826,9 +826,7 @@ ANV binds no several dma-bufs behind one buffer (above), so a view of guest
 pages in more runs than udmabuf's `list_limit` is mapped from its files and
 imported by its pointer, and where the view is a surface's pages, each make
 of a texture in place over that import copies the bytes under the texture
-out and back (a restoring make,
-`crates/reims-vgpu-vulkan/src/rt_platform/device.rs`,
-`RESTORING_MAKES_CODE`). **Measured** on an Iris Xe (Mesa 26.2.6's ANV, Linux
+out and back (a restoring make, `rt-restoring-makes`). **Measured** on an Iris Xe (Mesa 26.2.6's ANV, Linux
 7.3.1-1-cachyos) with a colour-grading benchmark of about 153 s in an x86-64
 macOS 26.7.2 guest, two runs at each limit, alternated (potluck job
 `m3-max-96592`, 2026-12-09). At the kernel's default of 1,024, the guest's

@@ -19,9 +19,8 @@
 //! `Surface::external_writes_done`, which records nothing for a Direct3D 11 surface: each
 //! submission whose command buffers or uploads use a plane acquires it from
 //! `VK_QUEUE_FAMILY_EXTERNAL` at its start and releases it to that family at its end, so Direct3D
-//! 11 owns the planes' memory between rt's submissions
-//! (`super::device::D3D11_PLANE_SUBMISSIONS_CODE`). rt takes no keyed mutex, and the writer's textures have none. The writer waits
-//! for its write to be done on the GPU, and only then calls it.
+//! 11 owns the planes' memory between rt's submissions (`rt-d3d11-plane-submissions`). rt takes no
+//! keyed mutex, and the writer's textures have none. The writer waits for its write to be done on the GPU, and only then calls it.
 //!
 //! **Refusals.** Where rt makes no surface, the call answers `None`, counted
 //! ([`D3D11_SURFACE_REFUSED_CODE`]). The first of each kind of rt's error also writes a line

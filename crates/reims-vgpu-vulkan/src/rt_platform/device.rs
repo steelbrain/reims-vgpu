@@ -40,9 +40,9 @@
 //! **Its registry ID** folds its `deviceUUID` (`super::answers::registry_id`).
 //!
 //! **Its counts.** What rt counts of its device (`Metrics`) and what it holds now (`Gauges`) go to
-//! the process's counts lines (`crate::answer::write_counts`) under the `*_CODE` constants below,
-//! each beside rt's field of it, with a doc that says what it counts. A metric is folded in by its
-//! rise since the last fold ([`fold_metrics`]), a degradation or a measure ([`degrades`]); rt's
+//! the process's counts lines (`crate::answer::write_counts`) under the codes of the tables below,
+//! each beside rt's field of it, whose doc says what it counts. A metric is folded in by its
+//! rise since the last fold ([`fold_metrics`]), a degradation or a measure ([`Figure`]); rt's
 //! maxima ([`note_highest_metrics`]) and the gauges ([`note_gauges`]) are on the line at their
 //! highest over the process's devices. A gauge's highest is the highest a look saw: a value rt held
 //! between two looks is not seen. Only codes above zero are on a line, so an absent one reads as 0.
@@ -101,774 +101,236 @@ const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
 /// which their panic goes on in, or do nothing a caller waits for.
 pub const RUNTIME_THREADS: [&str; 4] = ["m2v-submit", "m2v-complete", "m2v-reaper", "m2v-blocks"];
 
-/// The code of rt's copies between a texture over a buffer and its image of its own, where the
-/// device's linear image cannot hold the texture in place (rt's `Metrics::over_copies`). rt gives
-/// each one cause, `rt-over-copies-<cause>` and `rt-over-copy-bytes-<cause>`
-/// ([`over_copy_counts`]), so the causes sum to these; a copy over an imported block
-/// ([`OVER_COPIES_IMPORTED_CODE`]) is counted under its import's cause too.
-pub const OVER_COPIES_CODE: &str = "rt-over-copies";
+/// One of rt's figures on the counts line.
+struct Figure {
+    /// Its code.
+    code: &'static str,
+    /// Its value in one read of rt's.
+    now: u64,
+    /// Whether it counts a degradation, a way rt took instead of the one Metal takes or a failure
+    /// it went on past; every other one is a measure of the work done.
+    degrades: bool,
+}
 
-/// The code of those copies' bytes (`Metrics::over_copy_bytes`).
-pub const OVER_COPY_BYTES_CODE: &str = "rt-over-copy-bytes";
+/// The figure of the code `code`, `now` in a read of rt's: a measure of the work done.
+fn measure((code, now): (&'static str, u64)) -> Figure {
+    Figure {
+        code,
+        now,
+        degrades: false,
+    }
+}
 
-/// The code of those copies over a buffer in an imported block (`Metrics::over_copies_imported`).
-pub const OVER_COPIES_IMPORTED_CODE: &str = "rt-over-copies-imported";
-
-/// The code of their bytes (`Metrics::over_copy_bytes_imported`).
-pub const OVER_COPY_BYTES_IMPORTED_CODE: &str = "rt-over-copy-bytes-imported";
-
-/// Codes of the counts line, each with the field of rt's `Metrics` or `Gauges` it counts, and the
-/// function that gives all of one read of rt's, each with its code.
+/// The function that gives rt's `Metrics` or `Gauges` of one read as figures of the counts line: a
+/// row's code, rt's field, whose doc in metal2vulkan-runtime's `counters.rs` says what it counts,
+/// and `degrades` where it counts a degradation. A comment says what rt's doc does not.
 macro_rules! counts {
     (
         $(#[$of:meta])* $all:ident($from:ty):
-        $($(#[$doc:meta])* $code:ident = $name:literal, $field:ident;)+
+        $($code:literal $field:ident $(, $degrades:ident)?;)+
     ) => {
-        $($(#[$doc])* pub const $code: &str = $name;)+
-
         $(#[$of])*
-        fn $all(from: &$from) -> Vec<(&'static str, u64)> {
-            vec![$(($code, from.$field)),+]
+        fn $all(from: &$from) -> Vec<Figure> {
+            vec![$(Figure {
+                code: $code,
+                now: from.$field,
+                degrades: counts!(@ $($degrades)?),
+            }),+]
         }
     };
+    (@) => { false };
+    (@ degrades) => { true };
 }
 
 counts! {
     /// The metrics of rt's that each count one thing ([`folded_counts`] adds the rest).
     one_field_counts(rt::Metrics):
-
-    /// The over-copies' bytes of a texture whose buffer's bytes are in Shared memory, an imported
-    /// block's among them.
-    OVER_COPY_BYTES_SHARED_CODE = "rt-over-copy-bytes-shared", over_copy_bytes_shared;
-
-    /// The over-copies' bytes of a texture whose buffer's bytes are in Private memory, an exported
-    /// block's among them: the rest of [`OVER_COPY_BYTES_CODE`]'s, past these and the Shared ones
-    /// ([`OVER_COPY_BYTES_SHARED_CODE`]), are over a Managed buffer's device copy.
-    OVER_COPY_BYTES_PRIVATE_CODE = "rt-over-copy-bytes-private", over_copy_bytes_private;
-
-    /// The over-copies of a kind rt kept none of, its 256 kinds being full: the copies whose kind
-    /// [`note_over_copy_kinds`] cannot log. Each cause's of them is an amount too,
-    /// `rt-over-copies-unkept-kind-` and the cause ([`unkept_kind_counts`]).
-    OVER_COPIES_UNKEPT_KIND_CODE = "rt-over-copies-unkept-kind", over_copies_unkept_kind;
-
-    /// The over-copies' batches: each run of them, in or back, that one command buffer records
-    /// together between one pair of barriers, whatever its count of copies.
-    OVER_COPY_BATCHES_CODE = "rt-over-copy-batches", over_copy_batches;
-
-    /// The bytes the commits' copy-ins copy from Managed buffers' bytes into their device copies,
-    /// which a discrete GPU's bus carries.
-    MANAGED_COPY_BYTES_CODE = "rt-managed-copy-bytes", managed_bytes_captured;
-
-    /// The bytes rt copied for a call. Less the over-copies' ([`OVER_COPY_BYTES_CODE`]), the
-    /// attachments' shadows' ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the resolves'
-    /// ([`RESOLVE_COPY_BYTES_CODE`]) and the plane stand-ins' ([`PLANE_COPY_IN_BYTES_CODE`],
-    /// [`PLANE_COPY_OUT_BYTES_CODE`]) it is what went through staging.
-    BYTES_COPIED_CODE = "rt-bytes-copied", bytes_copied;
-
-    /// The images of textures over a buffer rt made in an image of their own, the images the
-    /// over-copies copy, counted as each is made. A view that shares its parent's image counts
-    /// none.
-    TEXTURES_COPIED_OVER_MADE_CODE = "rt-textures-copied-over-made", textures_copied_over_made;
-
-    /// The command buffers scheduled behind a group they could not join that rt held until its
-    /// `VkQueue` had room.
-    HELD_FOR_ROOM_CODE = "rt-held-for-room", held_for_room;
-
-    /// The lowerings, refusals and render contents' records rt dropped rather than keep in its
-    /// cache directory, as 8 MiB waited for the thread that writes them.
-    CACHE_WRITES_DROPPED_CODE = "rt-cache-writes-dropped", cache_writes_dropped;
-
-    /// The bytes rt wrote to its cache directory, its pipeline cache blob's among them.
-    CACHE_BYTES_WRITTEN_CODE = "rt-cache-bytes-written", cache_bytes_written;
-
-    /// The modules rt's translator lowered: of a compute content, its partial-threadgroups variant,
-    /// the plain module of a kernel that observes its threadgroup partition, which its state keeps
-    /// beside the variant, and an emulated-SIMD-group variant; of a render content, each function
-    /// the cache directory did not hold. A boot on a cold directory lowers what a warm one loads
-    /// ([`TRANSLATIONS_LOADED_CODE`]).
-    TRANSLATIONS_CODE = "rt-translations", translations;
-
-    /// The lowered kernels pipeline states took from rt's cache directory in place of a lowering.
-    TRANSLATIONS_LOADED_CODE = "rt-translations-loaded", translations_loaded;
-
-    /// The nanoseconds rt's calls into the translator took, those refused among them.
-    TRANSLATION_NS_CODE = "rt-translation-ns", translation_nanos;
-
-    /// The nanoseconds the threads that make pipeline states spent looking for lowerings and render
-    /// contents' records in rt's cache directory, the looks that found none among them.
-    CACHE_LOOKUP_NS_CODE = "rt-cache-lookup-ns", cache_lookup_nanos;
-
-    /// The `VkPipeline`s rt made.
-    PIPELINES_CREATED_CODE = "rt-pipelines-created", pipelines_created;
-
-    /// The nanoseconds the driver's `vkCreate*Pipelines` calls took, those that failed among them.
-    PIPELINE_CREATION_NS_CODE = "rt-pipeline-creation-ns", pipeline_creation_nanos;
-
-    /// Those calls that made their pipeline and whose creation feedback the driver marked valid
-    /// with its pipeline cache hit bit.
-    PIPELINE_CACHE_HITS_CODE = "rt-pipeline-cache-hits", pipeline_cache_hits;
-
-    /// Those calls that made their pipeline and whose creation feedback the driver marked valid
-    /// without that bit. A feedback the driver leaves invalid counts as neither, so the two may sum
-    /// to fewer than the pipelines made.
-    PIPELINE_CACHE_MISSES_CODE = "rt-pipeline-cache-misses", pipeline_cache_misses;
-
-    /// The `VkPipeline`s rt linked from a render content's graphics pipeline libraries, of those it
-    /// made. rt makes a content as a front (its vertex input interface and pre-rasterization
-    /// shaders) and a back (its fragment shader and fragment output interface), and each
-    /// `VkPipeline` as a link of the two with no link-time optimization, on a device whose floor
-    /// answers `pipeline_libraries`: `VK_KHR_pipeline_library` and
-    /// `VK_EXT_graphics_pipeline_library` with its feature, fast linking and independent
-    /// interpolation decorations. On any other device it makes each whole, and this and the
-    /// libraries' codes stay 0. The floor answers no on a driver rt's driver-bug table lists for
-    /// them (`DriverBug::PipelineLibraries`): AMD's open-source driver and its proprietary one, on
-    /// which linked pipelines hung the GPU queue in multi-pass work that reads colour attachments
-    /// (read from code: metal2vulkan's `driver_bugs.rs` at fe179c8001). The capabilities line
-    /// [`open`] logs names both.
-    PIPELINES_LINKED_CODE = "rt-pipelines-linked", pipelines_linked;
-
-    /// The graphics pipeline libraries rt made, each a render content's front or back
-    /// ([`PIPELINES_LINKED_CODE`]), which count apart from the `VkPipeline`s made, though their
-    /// makes' time counts in the driver's nanoseconds.
-    LIBRARIES_MADE_CODE = "rt-libraries-made", libraries_made;
-
-    /// The render contents rt made, those the device's map of contents did not hold. One make's own
-    /// parts are [`render_make_parts`]'.
-    RENDER_CONTENT_MAKES_CODE = "rt-render-content-makes", render_content_makes;
-
-    /// The nanoseconds those makes took, each everything before its content's first `VkPipeline`.
-    RENDER_CONTENT_MAKE_NS_CODE = "rt-render-content-make-ns", render_content_make_nanos;
-
-    /// The fronts rt made, each a render content's vertex input interface and pre-rasterization
-    /// shaders.
-    FRONT_LIBRARIES_MADE_CODE = "rt-front-libraries-made", front_libraries_made;
-
-    /// The makes of a linked `VkPipeline` that took their front made.
-    FRONT_LIBRARIES_FOUND_CODE = "rt-front-libraries-found", front_libraries_found;
-
-    /// The nanoseconds the fronts' makes took.
-    FRONT_LIBRARY_NS_CODE = "rt-front-library-ns", front_library_nanos;
-
-    /// The backs rt made, each a render content's fragment shader and fragment output interface.
-    BACK_LIBRARIES_MADE_CODE = "rt-back-libraries-made", back_libraries_made;
-
-    /// The makes of a linked `VkPipeline` that took their back made.
-    BACK_LIBRARIES_FOUND_CODE = "rt-back-libraries-found", back_libraries_found;
-
-    /// The nanoseconds the backs' makes took.
-    BACK_LIBRARY_NS_CODE = "rt-back-library-ns", back_library_nanos;
-
-    /// The nanoseconds the links of a front and a back into a `VkPipeline` took
-    /// (`Metrics::pipeline_link_nanos`; their count is [`PIPELINES_LINKED_CODE`]'s).
-    PIPELINE_LINK_NS_CODE = "rt-pipeline-link-ns", pipeline_link_nanos;
-
-    /// The nanoseconds rt's translator calls made for render contents took, of
-    /// [`TRANSLATION_NS_CODE`]'s.
-    RENDER_TRANSLATION_NS_CODE = "rt-render-translation-ns", render_translation_nanos;
-
-    /// The fragment functions the translator lowered for render contents.
-    FRAGMENT_LOWERINGS_CODE = "rt-fragment-lowerings", fragment_lowerings;
-
-    /// The nanoseconds those lowerings took in the translator, of [`RENDER_TRANSLATION_NS_CODE`]'s.
-    FRAGMENT_LOWERING_NS_CODE = "rt-fragment-lowering-ns", fragment_lowering_nanos;
-
-    /// The render contents' records pipeline states read from rt's cache directory, each naming the
-    /// lowerings of the content's stages, which count among the translations loaded.
-    RENDER_RECORDS_READ_CODE = "rt-render-records-read", render_records_read;
-
-    /// The render contents' records that named a lowering rt's cache directory no longer held, so
-    /// the content was lowered again.
-    RENDER_RECORDS_STALE_CODE = "rt-render-records-stale", render_records_stale;
-
-    /// The render pipelines rt translated with a stage heavier than the kernels' stage bound, those
-    /// it refused past the render stages' own bound among them. rt compiles a kernel that heavy
-    /// only in the compile helper, and such a render stage in the process (rt's README, "Kernels
-    /// past the stage bound").
-    RENDER_MAKES_PAST_KERNEL_BOUND_CODE = "rt-render-makes-past-kernel-bound",
-        render_makes_past_kernel_bound;
-
-    /// The dispatches whose encoding waited while rt made the `VkPipeline` of their compute
-    /// kernel's variant (threadgroup size, threadgroup memory lengths, tiles) at its first use,
-    /// where no make ahead made it, or while another thread did. reims-vgpu's slow answers count
-    /// those, and the waits for an unfinished main pipeline ([`UNFINISHED_WAITS_CODE`]), that met a
-    /// guest answer of a frame or more (`super::overlap`).
-    FIRST_USE_WAITS_CODE = "rt-first-use-variant-waits", first_use_variant_waits;
-
-    /// Those waits' nanoseconds in all.
-    FIRST_USE_WAIT_NS_CODE = "rt-first-use-variant-wait-ns", first_use_variant_wait_nanos;
-
-    /// The states' main pipelines that their finishes made, after the state's creation answered
-    /// (`Metrics::finished_pipelines`; `super::pipeline`, "Its main pipeline"). rt's finishes that
-    /// failed (`Metrics::failed_finishes`) are not folded: the device counts each as the create's
-    /// late failure, reims-vgpu's `pipeline-finish-failed`, where every platform's finish answers,
-    /// a raise or death that rt never sees among them.
-    FINISHED_PIPELINES_CODE = "rt-finished-pipelines", finished_pipelines;
-
-    /// Those finishes' nanoseconds in all.
-    FINISHED_PIPELINE_NS_CODE = "rt-finished-pipeline-ns", finished_pipeline_nanos;
-
-    /// The dispatches and draws whose encoding waited for a state's main pipeline that no finish
-    /// had made yet, for the finish in flight or for their own make of it. They are the guest's
-    /// states' alone: the display finishes its own pipelines before it keeps them.
-    UNFINISHED_WAITS_CODE = "rt-first-use-unfinished-waits", first_use_unfinished_waits;
-
-    /// Those waits' nanoseconds in all.
-    UNFINISHED_WAIT_NS_CODE = "rt-first-use-unfinished-wait-ns", first_use_unfinished_wait_nanos;
-
-    /// The spans [`COMMIT_TO_SCHEDULED_CODES`] count, summed, in nanoseconds.
-    COMMIT_TO_SCHEDULED_NS_CODE = "rt-commit-to-scheduled-ns", commit_to_scheduled_nanos;
-
-    /// Rt's `vkQueueSubmit2` calls that met one of its block-maker thread's `vkFreeMemory` calls,
-    /// or one of an allocation's own pass of idle memory, inside the driver, which may have held
-    /// them behind the frees.
-    SUBMISSIONS_DURING_FREES_CODE = "rt-submissions-during-frees", submissions_during_frees;
-
-    /// The nanoseconds those calls took, each from its call to its return.
-    SUBMIT_CALL_NS_DURING_FREES_CODE = "rt-submit-call-ns-during-frees",
-        submit_call_nanos_during_frees;
-
-    /// Rt's copies of a tiled texture's buffer into the texture's image of its own: one at the
-    /// texture's first use in the command stream, and one after each `did_modify_data` or
-    /// `replace_region` that follows it. rt's docs say Metal's tiled texture takes the same copies,
-    /// so they are no over-copies.
-    TILED_FILLS_CODE = "rt-tiled-fills", tiled_fills;
-
-    /// Those copies' bytes.
-    TILED_FILL_BYTES_CODE = "rt-tiled-fill-bytes", tiled_fill_bytes;
-
-    /// The over-copies the commits' copy-ins make: after a copy-in's copies of a Managed buffer's
-    /// named ranges into its device copy, one into the image of its own of each live texture over a
-    /// range that meets them, whether or not the submission uses the texture; counted in
-    /// [`OVER_COPIES_CODE`] too.
-    OVER_COPIES_CAPTURED_CODE = "rt-over-copies-captured", over_copies_captured;
-
-    /// The over-copies into a texture's image that draws take where they reach the texture only at
-    /// slots its rows would serve, as its rows serve a kernel's slot: a render pipeline's functions
-    /// are not lowered for rows; counted in [`OVER_COPIES_CODE`] too.
-    OVER_COPIES_DRAW_ROWS_CODE = "rt-over-copies-draw-rows", over_copies_draw_rows;
-
-    /// The contents rt lowered for textures held as rows of their buffers: a compute state's
-    /// content made at the first dispatch that binds such a texture at a slot that may take its
-    /// rows, each a translation and its pipelines' compiles at encode.
-    ROWS_CONTENTS_CODE = "rt-rows-contents", rows_contents;
-
-    /// The nanoseconds those contents took, in total, each on the encoding thread that made it.
-    ROWS_CONTENT_NS_CODE = "rt-rows-content-ns", rows_content_nanos;
-
-    /// The contents lowered for rows that no dispatch runs: their module reads the rows of the
-    /// textures a function reaches through a handle, which rt does not make, so their dispatches
-    /// keep the copies.
-    ROWS_CONTENTS_UNRUN_CODE = "rt-rows-contents-unrun", rows_contents_unrun;
-
-    /// The dispatches that reached a texture over a buffer, which rt keeps in an image of its own
-    /// for its pitch, as rows of its buffer's bytes at a slot, with no copy for that texture. Draws
-    /// and samples keep the copy.
-    ROWS_DISPATCHES_CODE = "rt-rows-dispatches", rows_dispatches;
-
-    /// The imports of host memory held as they were given back, as no submission begun after their
-    /// making had completed: rt frees an import, and runs its release, only once one has.
-    IMPORTS_HELD_CODE = "rt-imports-held", imports_held;
-
-    /// Rt's own small submissions that settled such imports, each for every import given back by
-    /// then with no submission begun after its making.
-    IMPORT_SETTLES_CODE = "rt-import-settles", import_settles;
-
-    /// Rt's `vkFlushMappedMemoryRanges` calls over Shared memory. Where the Shared memory type is
-    /// not host-coherent (Mesa's Intel driver over the i915 kernel driver lists such a type on a
-    /// GPU with no cache it shares with the CPU), rt flushes the Shared memory a submission's
-    /// command buffers reach before it submits them, and flushes then invalidates what a command
-    /// buffer may write before the host can see its progress. The calls reach only what the command
-    /// buffer keeps: the buffers its commands bind, copy or render with, and what `useResources:`
-    /// and `useHeaps:` name (`super::compute`, `super::render`), not a range a command reaches only
-    /// through an address. On a host-coherent type, as on every GPU this project's tests and boots
-    /// run on, this and the four codes after it stay 0.
-    SHARED_FLUSHES_CODE = "rt-shared-flushes", shared_flushes;
-
-    /// The bytes those calls named, each range widened to whole multiples of the device's
-    /// `nonCoherentAtomSize`.
-    SHARED_FLUSHED_BYTES_CODE = "rt-shared-flushed-bytes", shared_flushed_bytes;
-
-    /// Rt's `vkInvalidateMappedMemoryRanges` calls over Shared memory.
-    SHARED_INVALIDATES_CODE = "rt-shared-invalidates", shared_invalidates;
-
-    /// The bytes those calls named, widened as the flushes' are.
-    SHARED_INVALIDATED_BYTES_CODE = "rt-shared-invalidated-bytes", shared_invalidated_bytes;
-
-    /// Those flushes and invalidates that did not return success: the work goes on as after a
-    /// success.
-    SHARED_COHERENCE_FAILURES_CODE = "rt-shared-coherence-failures", shared_coherence_failures;
-
-    /// Rt's makes of a texture in place over host memory that copied the bytes under it out and
-    /// back (`super::buffer`'s `RestoreFence`), each counted once its wait returned.
-    RESTORING_MAKES_CODE = "rt-restoring-makes", restoring_makes;
-
-    /// Those makes' waits for the GPU work already submitted, before their fence's `before`, in
-    /// nanoseconds in all.
-    RESTORING_MAKE_DRAIN_NS_CODE = "rt-restoring-make-drain-ns", restoring_make_drain_nanos;
-
-    /// Those makes' waits for the batch that carries their restore, inside the span, in nanoseconds
-    /// in all. The batch holds the GPU work submitted ahead of it on the one queue.
-    RESTORING_MAKE_WAIT_NS_CODE = "rt-restoring-make-wait-ns", restoring_make_wait_nanos;
-
-    /// Rt's submissions not yet seen complete as each of those waits began, in all: more than one
-    /// for a make where work was submitted ahead of its restore's batch.
-    RESTORING_MAKE_WAIT_SUBMISSIONS_CODE = "rt-restoring-make-wait-submissions",
-        restoring_make_wait_submissions;
-
-    /// Those makes whose restore went ahead of a group's command buffers in uploads that use memory
-    /// another API shares, so that their wait held the group's first part too.
-    RESTORING_MAKES_SHARED_CODE = "rt-restoring-makes-shared", restoring_makes_shared;
-
-    /// Those makes' waits for their restore, in nanoseconds in all.
-    RESTORING_MAKE_SHARED_WAIT_NS_CODE = "rt-restoring-make-shared-wait-ns",
-        restoring_make_shared_wait_nanos;
-
-    /// Rt's allocations whose first call ran short of memory, or reached the device's count of
-    /// allocations, and that rt made once more in the same memory type after frees of the pool's
-    /// idle memory, its own or those another thread had in flight.
-    ALLOCATION_RETRIES_CODE = "rt-allocation-retries", allocation_retries;
-
-    /// Those retries whose second call made the allocation.
-    ALLOCATION_RETRIES_MADE_CODE = "rt-allocation-retries-made", allocation_retries_made;
-
-    /// Rt's Private allocations made within a second after an idle Private one of the same length
-    /// was freed: memory given back and taken again.
-    PRIVATE_REMADE_AFTER_FREES_CODE = "rt-private-remade-after-frees", private_remade_after_frees;
-
-    /// Rt's upload barriers that its submit thread recorded as it sent a submission. Which
-    /// submission takes an upload follows the grouping of command buffers, which follows
-    /// completions, so two runs of one program may count them differently.
-    SUBMIT_BARRIERS_CODE = "rt-submit-barriers", submit_barriers;
-
-    /// Rt's releases of a texture over a Managed buffer's device copy, in an image of its own, that
-    /// owed the copy back of texels a command wrote.
-    MANAGED_OVER_RELEASES_CODE = "rt-managed-over-releases", managed_over_releases;
-
-    /// The copies back that the upload leading a submission took for those releases, one for each
-    /// texture whose buffer still lived; each counts among the over-copies too.
-    MANAGED_OVER_RELEASE_COPIES_CODE = "rt-managed-over-release-copies",
-        managed_over_release_copies;
-
-    /// The exported blocks a public call handed out a device address in, a buffer's `gpu_address`
-    /// or a texture buffer's storage element over its bytes, each counted at the first, which a
-    /// block's make never is. Only then does rt owe the textures over the block their copy in at a
-    /// submission that writes through a device address.
-    EXPORTED_BLOCKS_ADDRESSED_CODE = "rt-exported-blocks-addressed", exported_blocks_addressed;
-
-    /// The replacements of the device's `VkPipelineCache` by a fresh, empty one past its bound of
-    /// 256 MiB: the pipelines the old one held compile again where made again.
-    PIPELINE_CACHES_REPLACED_CODE = "rt-pipeline-caches-replaced", pipeline_caches_replaced;
-
-    /// The writes of the pipeline cache's data over the device's blob that rt skipped because the
-    /// data was past the bound of 256 MiB, so that the blob the next boot seeds from keeps what it
-    /// held.
-    PIPELINE_CACHE_WRITES_SKIPPED_CODE = "rt-pipeline-cache-writes-skipped",
-        pipeline_cache_writes_skipped;
-
-    /// The reaper's looks at the pipeline cache that rt skipped because a creation began after
-    /// creation was quiet, each made again once it is quiet again. A skipped look leaves
-    /// [`PIPELINE_CACHE_MOST_CODE`]'s size as it was.
-    PIPELINE_CACHE_LOOKS_SKIPPED_CODE = "rt-pipeline-cache-looks-skipped",
-        pipeline_cache_looks_skipped;
-
-    /// The `VkPipeline` creations that went through the device's empty pipeline cache while rt's
-    /// reaper read the device's blob into it: each compiles without the blob's data and is not in
-    /// this run's blob, so a later run compiles it again.
-    CREATIONS_BEFORE_SEED_CODE = "rt-creations-before-seed", creations_before_seed;
-
-    /// The dispatches, direct and indirect, that ran a kernel's emulated-SIMD-group module, their
-    /// threadgroup not whole groups of the width the kernel's own module runs, as 80 threads, or 32
-    /// on a device of 64-lane subgroups.
-    EMULATED_SIMDGROUP_DISPATCHES_CODE = "rt-emulated-simdgroup-dispatches",
-        emulated_simdgroup_dispatches;
-
-    /// The compiled contents, compute or render, a state's make dropped because an equal one landed
-    /// in the device's map of contents first, the state taking the map's.
-    KERNEL_MAKES_DROPPED_CODE = "rt-kernel-makes-dropped", kernel_makes_dropped;
-
-    /// The resolves of passes' multisample attachments, one per attachment a pass resolves, counted
-    /// as its encoder ends: where the resolve copies ([`RESOLVE_COPIES_CODE`]) stay 0, it shows
-    /// that a boot's resolves ran.
-    RESOLVES_CODE = "rt-resolves", resolves;
-
-    /// The copies of what a pass resolved into a texture's resolve image into the bytes of the
-    /// buffer the texture is in place over, one a pass, a copy Metal does not make. The resolve
-    /// image is a one-sample image rt makes at the first pass that resolves into such a texture
-    /// whose buffer's linear image takes no attachment usage, and frees with the texture.
-    RESOLVE_COPIES_CODE = "rt-resolve-copies", resolve_copies;
-
-    /// The bytes of those copies.
-    RESOLVE_COPY_BYTES_CODE = "rt-resolve-copy-bytes", resolve_copy_bytes;
-
-    /// The copies of a surface plane into its stand-in as a pass that renders through the stand-in
-    /// begins, one for each such attachment that loads, a copy Metal does not make. The stand-in is
-    /// an optimal image rt makes, at most one for each format of the plane, and frees with the
-    /// plane: a pass renders or resolves into it where it mixes a plane whose `LINEAR` tiling
-    /// renders only through `VK_FORMAT_FEATURE_2_LINEAR_COLOR_ATTACHMENT_BIT_NV` with another
-    /// attachment. On a device whose `LINEAR` tiling renders the plane's format rt makes none, and
-    /// the stand-ins' six codes stay 0.
-    PLANE_COPIES_IN_CODE = "rt-plane-copies-in", plane_copies_in;
-
-    /// The bytes of those copies.
-    PLANE_COPY_IN_BYTES_CODE = "rt-plane-copy-in-bytes", plane_copy_in_bytes;
-
-    /// The copies of a plane's stand-in back into the plane as such a pass ends, one for each
-    /// attachment that stores and each resolve into a plane.
-    PLANE_COPIES_OUT_CODE = "rt-plane-copies-out", plane_copies_out;
-
-    /// The bytes of those copies.
-    PLANE_COPY_OUT_BYTES_CODE = "rt-plane-copy-out-bytes", plane_copy_out_bytes;
-
-    /// The draws of an `RGB8_444_2P` texture's planes into its image of floats as a pass that loads
-    /// it begins, draws Metal does not make. A pass into such a texture held as its two planes
-    /// (rt's `Buffer::new_ycbcr_texture`) renders into an `RGBA16Float` image of rt's, made at the
-    /// first such pass and freed with the texture, which holds the pass's values as `half`s, as
-    /// Metal's tile does.
-    YCBCR_LOAD_DRAWS_CODE = "rt-ycbcr-load-draws", ycbcr_load_draws;
-
-    /// The draws of such an image back into the texture's planes as a pass that stores it ends,
-    /// each channel's `half` converted to its 8-bit code by the device (rt's
-    /// `PrecisionNote::DeviceColorConversion`; `Metrics::ycbcr_store_draws`).
-    YCBCR_STORE_DRAWS_CODE = "rt-ycbcr-store-draws", ycbcr_store_draws;
-
-    /// The dispatches of whole threadgroups, direct and indirect, that ran a kernel's
-    /// partial-threadgroups variant: 0, as a kernel that observes its threadgroup partition runs
-    /// those on its plain module and its ragged grids alone on the variant
-    /// ([`PARTIAL_VARIANT_RAGGED_GRIDS_CODE`]).
-    PARTIAL_VARIANT_WHOLE_GRIDS_CODE = "rt-partial-variant-whole-grids",
-        partial_variant_whole_grids;
-
-    /// The dispatches of a grid that ends in partial threadgroups, `dispatchThreads` of a grid that
-    /// is not a whole number of threadgroups, that ran a kernel's partial-threadgroups variant. One
-    /// the variant cannot take, or whose threadgroup memory with the variant's 4-byte vote word
-    /// passes the device's `maxComputeSharedMemorySize`, is rt's refusal
-    /// (`Gap::PartialThreadgroups`) and counts in neither.
-    PARTIAL_VARIANT_RAGGED_GRIDS_CODE = "rt-partial-variant-ragged-grids",
-        partial_variant_ragged_grids;
-
-    /// The dispatches whose kernel writes, at one of its texture slots, a view through the storage
-    /// usage its texture's image took for that view's format alone: a texture made for shader
-    /// writes whose own format the device does not store, or that rt holds through a view of
-    /// another format (an 8-bit sRGB format, `A8Unorm`, an RGBX format), is made with
-    /// `VK_IMAGE_CREATE_EXTENDED_USAGE_BIT` where the device's image format query takes it, and
-    /// written through its format's storage alias. Where the query does not take it, such a
-    /// dispatch is rt's refusal (`Gap::StorageElement`). No resource ID reaches the alias's views:
-    /// after an encoder's declared write of such a texture, a draw or dispatch that may write a
-    /// texture beyond its slots is refused too (case `SlotAlias`).
-    EXTENDED_VIEW_DISPATCHES_CODE = "rt-extended-view-dispatches", extended_view_dispatches;
-
-    /// The submissions that acquired planes of a Direct3D 11 surface from
-    /// `VK_QUEUE_FAMILY_EXTERNAL` in a command buffer of rt's own ahead of everything, and released
-    /// them to it in another after everything, so that Direct3D 11 owns the planes' memory between
-    /// rt's submissions (`super::d3d11_surface`; `Metrics::d3d11_plane_submissions`): a group sent
-    /// as one submission once, one sent member by member once for each call that uses a plane. Off
-    /// Windows no such surface is made, and it stays 0.
-    D3D11_PLANE_SUBMISSIONS_CODE = "rt-d3d11-plane-submissions", d3d11_plane_submissions;
-
-    /// Those of [`D3D11_PLANE_SUBMISSIONS_CODE`]'s calls that were a part of a group rt sent member
-    /// by member, each acquiring and releasing that part's Direct3D 11 planes itself: 0 where no
-    /// group that used a plane went member by member.
-    D3D11_PLANE_PARTS_CODE = "rt-d3d11-plane-parts", d3d11_plane_parts;
-
-    /// The GPU waits for the other API's release point of an exported surface
-    /// (`Surface::wait_for_release`), one for each surface whose pending point a submission part
-    /// takes as it hands the surface's memory over (`Metrics::surface_release_waits`, on Linux).
-    /// The library gives no release point, so this and [`SURFACE_RELEASE_MERGES_CODE`] stay 0.
-    SURFACE_RELEASE_WAITS_CODE = "rt-surface-release-waits", surface_release_waits;
-
-    /// The release points given while another was pending on the same surface, merged with it into
-    /// one sync file.
-    SURFACE_RELEASE_MERGES_CODE = "rt-surface-release-merges", surface_release_merges;
-
-    /// The dispatches and draws whose push carried a storage texture's level count or the first of
-    /// its level elements: those of a function that writes or reads a `write` or `read_write`
-    /// texture at a level other than the constant 0, or asks it its level count. A texture of more
-    /// than one level takes its run of level elements, the single-level storage views of its
-    /// levels, at most 15, at its first such bind, and holds it until it is released and its work
-    /// retired; one that finds every one of the 4,096 runs held is rt's refusal
-    /// (`Limit::LevelElements`), which records nothing.
-    LEVEL_FIELD_COMMANDS_CODE = "rt-level-field-commands", level_field_commands;
-
-    /// The heap textures' images moved out of `VK_IMAGE_LAYOUT_UNDEFINED`, whole, before the next
-    /// command that writes them, a dispatch's, a pass's, a draw's, a blit's or a host write's,
-    /// after another resource of their heap may have written their bytes (Vulkan's memory aliasing;
-    /// `Metrics::heap_moves`). A heap buffer's use that may write it marks every heap texture over
-    /// its bytes so, and a read before the texture's next write takes no move.
-    HEAP_MOVES_CODE = "rt-heap-moves", heap_moves;
-
-    /// The image barriers that move an image out of its home layout for a pass, a blit, a copy or a
-    /// staging write, back home after it, or between two layouts of such a use, never one from the
-    /// undefined or preinitialized layout, nor to or from the attachment feedback or present
-    /// layout. Metal has no layouts. The home is the general layout on a device whose floor answers
-    /// `unified_layouts` (`VK_KHR_unified_image_layouts`; the capabilities line [`open`] logs),
-    /// where a use takes the image at home and this stays 0.
-    HOME_MOVES_CODE = "rt-home-moves", home_moves;
-
-    /// The draws that read an attachment of their own pass, by a fragment function's colour read or
-    /// a texture argument over it, in place through the attachment feedback loop, with the image in
-    /// the feedback layout. rt takes the loop where the device has
-    /// `VK_EXT_attachment_feedback_loop_layout`, `VK_EXT_attachment_feedback_loop_dynamic_state`
-    /// and `VK_KHR_dynamic_rendering_local_read` with their features (the capabilities line's
-    /// `feedback_loop`).
-    ATTACHMENT_LOOP_READS_CODE = "rt-attachment-loop-reads", attachment_loop_reads;
-
-    /// The draws that read a colour attachment of their own pass, by `[[color(n)]]` or a texture
-    /// argument read only at the fragment's own pixel, in place on a device without the attachment
-    /// feedback loop, through the input attachment the pass renders it as, with nothing copied.
-    ATTACHMENT_IN_PLACE_READS_CODE = "rt-attachment-in-place-reads", attachment_in_place_reads;
-
-    /// The by-region barriers recorded inside a pass's rendering before a draw that reads a colour
-    /// attachment at its fragments' own pixels, after earlier draws of the pass that Metal orders
-    /// before it, which Metal does not record: through the loop in a pass of one layer and one
-    /// sample, or in place through the input attachment on a device without the loop. Where that
-    /// device has `VK_EXT_rasterization_order_attachment_access` its pipelines order such reads,
-    /// and only the pass's first read of a colour it cleared waits on a barrier.
-    IN_PASS_BARRIERS_CODE = "rt-in-pass-barriers", in_pass_barriers;
-
-    /// The declarations (`useResource:usage:`) of a read of a texture made without the `ShaderRead`
-    /// usage, whose sampled element is null: a function that reads such a texture through an
-    /// argument buffer or a resource ID reads zeros with nothing refused, where Metal without its
-    /// validation reads the texels.
-    UNREAD_TEXTURE_DECLARATIONS_CODE = "rt-unread-texture-declarations",
-        unread_texture_declarations;
-
-    /// The sparse binds of imported dma-bufs into their buffers: one for each import over several
-    /// dma-bufs, and on a device that can make an import again at its address one for each import
-    /// of one dma-buf whose bytes are a multiple of rt's granule. The next submission waits for
-    /// each.
-    SPARSE_BINDS_CODE = "rt-sparse-binds", sparse_binds;
-
-    /// The copies into an image's shadow that a draw reading an attachment of its own pass takes
-    /// first, copies Metal does not make: on a device without the attachment feedback loop every
-    /// such read but the in-place ones ([`ATTACHMENT_IN_PLACE_READS_CODE`]), and on every device
-    /// one of a surface plane, or of a texture in place over a buffer whose linear image took no
-    /// feedback usage.
-    ATTACHMENT_READ_COPIES_CODE = "rt-attachment-read-copies", attachment_read_copies;
-
-    /// The bytes of those copies. They split two ways, each summing to them: by read, at the
-    /// fragment's own pixel or of the whole texture, and by moment, the pass's first copy into a
-    /// shadow, one after a barrier or one beyond what it held.
-    ATTACHMENT_READ_COPY_BYTES_CODE = "rt-attachment-read-copy-bytes", attachment_read_copy_bytes;
-
-    /// Those bytes copied for reads at the fragment's own pixel.
-    ATTACHMENT_READ_COPY_OWN_PIXEL_CODE = "rt-attachment-read-copy-bytes-own-pixel",
-        attachment_read_copy_bytes_own_pixel;
-
-    /// Those bytes copied for reads of the whole texture.
-    ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE = "rt-attachment-read-copy-bytes-whole-texture",
-        attachment_read_copy_bytes_whole_texture;
-
-    /// Those bytes a pass's first copy into a shadow took.
-    ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE = "rt-attachment-read-copy-bytes-first-in-pass",
-        attachment_read_copy_bytes_first_in_pass;
-
-    /// Those bytes copied of what a memory barrier left out of date in what a shadow holds, where
-    /// the draws before it rendered, or, where the barrier left the shadow holding nothing after a
-    /// draw that may have written the image other than as its attachment, of all a draw reads after
-    /// it.
-    ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE = "rt-attachment-read-copy-bytes-after-barrier",
-        attachment_read_copy_bytes_after_barrier;
-
-    /// Those bytes copied of what a shadow did not hold yet.
-    ATTACHMENT_READ_COPY_BEYOND_HELD_CODE = "rt-attachment-read-copy-bytes-beyond-held",
-        attachment_read_copy_bytes_beyond_held;
-
-    /// The draws beyond a draw's own that a pipeline state whose fragment function writes
-    /// `[[stencil]]` takes on a device without `VK_EXT_shader_stencil_export`: one for each stencil
-    /// bit its depth-stencil state can replace, and one for the depth where the state writes it
-    /// under a compare other than `Always` and `Never`. Metal makes no such draws; they store its
-    /// values but where fragments of one draw meet at a sample (rt's static note
-    /// `PrecisionNote::StencilOutputOverlap`), and a draw they would not answer as Metal does is
-    /// rt's refusal (`Gap::Draw` of `StencilOutput`).
-    STENCIL_BIT_DRAWS_CODE = "rt-stencil-bit-draws", stencil_bit_draws;
-
-    /// The executions of an indirect command buffer's commands that render encoders recorded and rt
-    /// answered `Ok`, an empty range's included. Metal counts neither these nor their commands.
-    INDIRECT_EXECUTIONS_CODE = "rt-indirect-executions", indirect_executions;
-
-    /// The commands those executions' ranges named, a range in a buffer counted at the indirect
-    /// command buffer's size.
-    INDIRECT_EXECUTION_COMMANDS_CODE = "rt-indirect-execution-commands",
-        indirect_execution_commands;
-
-    /// The draws and dispatches that may need to test the texture buffers their functions reach
-    /// through argument buffers for one held as words only because their encoder had declared a
-    /// heap (`useHeap:`), in which one may be made before they run. rt records each with both of
-    /// its function's pipelines, the plain one and the twin that tests each texture buffer it
-    /// reads, which costs GPU time, and its submission leaves the one that is needed; one whose
-    /// counts lie in a buffer runs the twin.
-    HEAP_WORD_RUNS_CODE = "rt-heap-word-runs", heap_word_runs;
-
-    /// Those of them that ran the twin.
-    TESTED_WORD_RUNS_CODE = "rt-tested-word-runs", tested_word_runs;
+    "rt-over-copy-bytes-shared" over_copy_bytes_shared;
+    "rt-over-copy-bytes-private" over_copy_bytes_private;
+    // The copies whose kind `note_over_copy_kinds` cannot log; `unkept_kind_counts` has their
+    // causes.
+    "rt-over-copies-unkept-kind" over_copies_unkept_kind, degrades;
+    "rt-over-copy-batches" over_copy_batches;
+    "rt-managed-copy-bytes" managed_bytes_captured;
+    "rt-bytes-copied" bytes_copied;
+    "rt-textures-copied-over-made" textures_copied_over_made;
+    "rt-held-for-room" held_for_room, degrades;
+    "rt-cache-writes-dropped" cache_writes_dropped, degrades;
+    "rt-cache-bytes-written" cache_bytes_written;
+    "rt-translations" translations;
+    "rt-translations-loaded" translations_loaded;
+    "rt-translation-ns" translation_nanos;
+    "rt-cache-lookup-ns" cache_lookup_nanos;
+    "rt-pipelines-created" pipelines_created;
+    "rt-pipeline-creation-ns" pipeline_creation_nanos;
+    "rt-pipeline-cache-hits" pipeline_cache_hits;
+    "rt-pipeline-cache-misses" pipeline_cache_misses;
+    // 0, as the libraries' are, where rt's floor answers no `pipeline_libraries`: AMD's drivers
+    // among them, which rt's driver-bug table lists.
+    "rt-pipelines-linked" pipelines_linked;
+    "rt-libraries-made" libraries_made;
+    "rt-render-content-makes" render_content_makes;
+    "rt-render-content-make-ns" render_content_make_nanos;
+    "rt-front-libraries-made" front_libraries_made;
+    "rt-front-libraries-found" front_libraries_found;
+    "rt-front-library-ns" front_library_nanos;
+    "rt-back-libraries-made" back_libraries_made;
+    "rt-back-libraries-found" back_libraries_found;
+    "rt-back-library-ns" back_library_nanos;
+    "rt-pipeline-link-ns" pipeline_link_nanos;
+    "rt-render-translation-ns" render_translation_nanos;
+    "rt-fragment-lowerings" fragment_lowerings;
+    "rt-fragment-lowering-ns" fragment_lowering_nanos;
+    "rt-render-records-read" render_records_read;
+    "rt-render-records-stale" render_records_stale, degrades;
+    "rt-render-makes-past-kernel-bound" render_makes_past_kernel_bound, degrades;
+    // Of these and of the unfinished pipelines' below, reims-vgpu's slow answers count those that
+    // met a guest answer of a frame or more (`super::overlap`).
+    "rt-first-use-variant-waits" first_use_variant_waits;
+    "rt-first-use-variant-wait-ns" first_use_variant_wait_nanos;
+    // rt's finishes that failed (`Metrics::failed_finishes`) are not here: the device counts each
+    // as the create's late failure, reims-vgpu's `pipeline-finish-failed`, with the raises and
+    // deaths of one that rt never sees (`super::pipeline`, "Its main pipeline").
+    "rt-finished-pipelines" finished_pipelines;
+    "rt-finished-pipeline-ns" finished_pipeline_nanos;
+    // The guest's states' alone: the display finishes its own pipelines before it keeps them.
+    "rt-first-use-unfinished-waits" first_use_unfinished_waits;
+    "rt-first-use-unfinished-wait-ns" first_use_unfinished_wait_nanos;
+    "rt-commit-to-scheduled-ns" commit_to_scheduled_nanos;
+    "rt-submissions-during-frees" submissions_during_frees;
+    "rt-submit-call-ns-during-frees" submit_call_nanos_during_frees;
+    "rt-tiled-fills" tiled_fills;
+    "rt-tiled-fill-bytes" tiled_fill_bytes;
+    "rt-over-copies-captured" over_copies_captured;
+    "rt-over-copies-draw-rows" over_copies_draw_rows;
+    "rt-rows-contents" rows_contents;
+    "rt-rows-content-ns" rows_content_nanos;
+    "rt-rows-contents-unrun" rows_contents_unrun;
+    "rt-rows-dispatches" rows_dispatches;
+    "rt-imports-held" imports_held;
+    "rt-import-settles" import_settles;
+    // These five stay 0 where the Shared memory type is host-coherent, as on every GPU this
+    // project's tests and boots run on.
+    "rt-shared-flushes" shared_flushes;
+    "rt-shared-flushed-bytes" shared_flushed_bytes;
+    "rt-shared-invalidates" shared_invalidates;
+    "rt-shared-invalidated-bytes" shared_invalidated_bytes;
+    "rt-shared-coherence-failures" shared_coherence_failures, degrades;
+    // `super::buffer`'s `RestoreFence`.
+    "rt-restoring-makes" restoring_makes;
+    "rt-restoring-make-drain-ns" restoring_make_drain_nanos;
+    "rt-restoring-make-wait-ns" restoring_make_wait_nanos;
+    "rt-restoring-make-wait-submissions" restoring_make_wait_submissions;
+    "rt-restoring-makes-shared" restoring_makes_shared;
+    "rt-restoring-make-shared-wait-ns" restoring_make_shared_wait_nanos;
+    "rt-allocation-retries" allocation_retries, degrades;
+    "rt-allocation-retries-made" allocation_retries_made;
+    "rt-private-remade-after-frees" private_remade_after_frees;
+    "rt-submit-barriers" submit_barriers;
+    "rt-managed-over-releases" managed_over_releases;
+    "rt-managed-over-release-copies" managed_over_release_copies;
+    "rt-exported-blocks-addressed" exported_blocks_addressed;
+    "rt-pipeline-caches-replaced" pipeline_caches_replaced, degrades;
+    "rt-pipeline-cache-writes-skipped" pipeline_cache_writes_skipped, degrades;
+    "rt-pipeline-cache-looks-skipped" pipeline_cache_looks_skipped;
+    "rt-creations-before-seed" creations_before_seed, degrades;
+    "rt-emulated-simdgroup-dispatches" emulated_simdgroup_dispatches, degrades;
+    "rt-kernel-makes-dropped" kernel_makes_dropped;
+    "rt-resolves" resolves;
+    "rt-resolve-copies" resolve_copies, degrades;
+    "rt-resolve-copy-bytes" resolve_copy_bytes;
+    "rt-plane-copies-in" plane_copies_in, degrades;
+    "rt-plane-copy-in-bytes" plane_copy_in_bytes;
+    "rt-plane-copies-out" plane_copies_out, degrades;
+    "rt-plane-copy-out-bytes" plane_copy_out_bytes;
+    "rt-ycbcr-load-draws" ycbcr_load_draws;
+    "rt-ycbcr-store-draws" ycbcr_store_draws;
+    "rt-partial-variant-whole-grids" partial_variant_whole_grids;
+    "rt-partial-variant-ragged-grids" partial_variant_ragged_grids;
+    "rt-extended-view-dispatches" extended_view_dispatches;
+    // Windows' alone (`super::d3d11_surface`).
+    "rt-d3d11-plane-submissions" d3d11_plane_submissions;
+    "rt-d3d11-plane-parts" d3d11_plane_parts;
+    // The library gives rt no release point, so this and the merges stay 0.
+    "rt-surface-release-waits" surface_release_waits;
+    "rt-surface-release-merges" surface_release_merges;
+    "rt-level-field-commands" level_field_commands;
+    "rt-heap-moves" heap_moves;
+    "rt-home-moves" home_moves;
+    "rt-attachment-loop-reads" attachment_loop_reads;
+    "rt-attachment-in-place-reads" attachment_in_place_reads;
+    "rt-in-pass-barriers" in_pass_barriers;
+    "rt-unread-texture-declarations" unread_texture_declarations, degrades;
+    "rt-sparse-binds" sparse_binds;
+    "rt-attachment-read-copies" attachment_read_copies, degrades;
+    // Split two ways, each summing to this: by read (at the fragment's own pixel, of the whole
+    // texture), and by moment (first in the pass, after a barrier, beyond what a shadow held).
+    "rt-attachment-read-copy-bytes" attachment_read_copy_bytes;
+    "rt-attachment-read-copy-bytes-own-pixel" attachment_read_copy_bytes_own_pixel;
+    "rt-attachment-read-copy-bytes-whole-texture" attachment_read_copy_bytes_whole_texture;
+    "rt-attachment-read-copy-bytes-first-in-pass" attachment_read_copy_bytes_first_in_pass;
+    "rt-attachment-read-copy-bytes-after-barrier" attachment_read_copy_bytes_after_barrier;
+    "rt-attachment-read-copy-bytes-beyond-held" attachment_read_copy_bytes_beyond_held;
+    "rt-stencil-bit-draws" stencil_bit_draws, degrades;
+    "rt-indirect-executions" indirect_executions;
+    "rt-indirect-execution-commands" indirect_execution_commands;
+    "rt-heap-word-runs" heap_word_runs;
+    "rt-tested-word-runs" tested_word_runs;
 }
 
 counts! {
     /// rt's maxima since the device was made, on the counts line at their highest over the
     /// process's devices ([`note_highest_metrics`]).
     highest_metrics(rt::Metrics):
-
-    /// The heaviest stage's weight among the render pipelines
-    /// [`RENDER_MAKES_PAST_KERNEL_BOUND_CODE`] counts.
-    RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE = "rt-render-weight-past-kernel-bound-most",
-        render_weight_past_kernel_bound_max;
-
-    /// The longest of [`FIRST_USE_WAITS_CODE`]'s waits, in nanoseconds.
-    FIRST_USE_WAIT_MAX_NS_CODE = "rt-first-use-variant-wait-max-ns",
-        first_use_variant_wait_max_nanos;
-
-    /// The longest of [`UNFINISHED_WAITS_CODE`]'s waits, in nanoseconds.
-    UNFINISHED_WAIT_MAX_NS_CODE = "rt-first-use-unfinished-wait-max-ns",
-        first_use_unfinished_wait_max_nanos;
-
-    /// The longest a command buffer stayed committed and not yet scheduled, in nanoseconds, to its
-    /// scheduling, or, for one still waiting, to the submit thread's last look.
-    UNSUBMITTED_NS_MOST_CODE = "rt-unsubmitted-ns-most", longest_unsubmitted_nanos;
-
-    /// The longest of [`RENDER_CONTENT_MAKES_CODE`]'s makes, in nanoseconds.
-    RENDER_CONTENT_MAKE_MAX_NS_CODE = "rt-render-content-make-max-ns",
-        render_content_make_max_nanos;
-
-    /// The longest front's make, in nanoseconds.
-    FRONT_LIBRARY_MAX_NS_CODE = "rt-front-library-max-ns", front_library_max_nanos;
-
-    /// The longest back's make, in nanoseconds.
-    BACK_LIBRARY_MAX_NS_CODE = "rt-back-library-max-ns", back_library_max_nanos;
-
-    /// The longest link of a front and a back, in nanoseconds.
-    PIPELINE_LINK_MAX_NS_CODE = "rt-pipeline-link-max-ns", pipeline_link_max_nanos;
-
-    /// The longest of [`ROWS_CONTENTS_CODE`]'s contents, in nanoseconds.
-    ROWS_CONTENT_NS_MOST_CODE = "rt-rows-content-ns-most", rows_content_max_nanos;
-
-    /// The longest of the driver's `vkCreate*Pipelines` calls, in nanoseconds, a graphics pipeline
-    /// library's and a link's among them.
-    PIPELINE_CREATION_MAX_NS_CODE = "rt-pipeline-creation-max-ns", pipeline_creation_max_nanos;
-
-    /// The longest of [`CACHE_LOOKUP_NS_CODE`]'s looks, in nanoseconds.
-    CACHE_LOOKUP_MAX_NS_CODE = "rt-cache-lookup-max-ns", cache_lookup_max_nanos;
-
-    /// The most imports held at once.
-    IMPORTS_HELD_MOST_CODE = "rt-imports-held-most", imports_held_max;
-
-    /// The most bytes held imports held at once.
-    IMPORTS_HELD_BYTES_MOST_CODE = "rt-imports-held-bytes-most", imports_held_bytes_max;
+    "rt-render-weight-past-kernel-bound-most" render_weight_past_kernel_bound_max;
+    "rt-first-use-variant-wait-max-ns" first_use_variant_wait_max_nanos;
+    "rt-first-use-unfinished-wait-max-ns" first_use_unfinished_wait_max_nanos;
+    "rt-unsubmitted-ns-most" longest_unsubmitted_nanos;
+    "rt-render-content-make-max-ns" render_content_make_max_nanos;
+    "rt-front-library-max-ns" front_library_max_nanos;
+    "rt-back-library-max-ns" back_library_max_nanos;
+    "rt-pipeline-link-max-ns" pipeline_link_max_nanos;
+    "rt-rows-content-ns-most" rows_content_max_nanos;
+    "rt-pipeline-creation-max-ns" pipeline_creation_max_nanos;
+    "rt-cache-lookup-max-ns" cache_lookup_max_nanos;
+    "rt-imports-held-most" imports_held_max;
+    "rt-imports-held-bytes-most" imports_held_bytes_max;
 }
 
 counts! {
     /// rt's gauges, on the counts line at the most a look saw ([`note_gauges`]).
     highest_gauges(rt::Gauges):
-
-    /// The most bytes of preprocess regions that executions of indirect command buffers held.
-    PREPROCESS_USED_MOST_CODE = "rt-preprocess-used-bytes-most", preprocess_used_bytes;
-
-    /// The most bytes of preprocess regions kept idle for the next executions.
-    PREPROCESS_IDLE_MOST_CODE = "rt-preprocess-idle-bytes-most", preprocess_idle_bytes;
-
-    /// The most bytes of texture blocks held, each whole.
-    TEXTURE_BLOCK_HELD_MOST_CODE = "rt-texture-block-held-bytes-most", texture_block_held_bytes;
-
-    /// The most bytes of Private blocks taken and not given back.
-    PRIVATE_TAKE_MOST_CODE = "rt-private-take-bytes-most", private_take_bytes;
-
-    /// The most bytes of data in the device's `VkPipelineCache`: rt's size of it at its seed and
-    /// when its reaper last looked, once creation was quiet, so a look the reaper skipped
-    /// ([`PIPELINE_CACHE_LOOKS_SKIPPED_CODE`]) leaves it at the size before.
-    PIPELINE_CACHE_MOST_CODE = "rt-pipeline-cache-bytes-most", pipeline_cache_bytes;
-
-    /// The most resolve images a device held.
-    RESOLVE_IMAGES_MOST_CODE = "rt-resolve-images-most", resolve_images;
-
-    /// The most bytes of the resolve images' memory.
-    RESOLVE_IMAGE_BYTES_MOST_CODE = "rt-resolve-image-bytes-most", resolve_image_bytes;
-
-    /// The most plane stand-ins a device held.
-    PLANE_STAND_INS_MOST_CODE = "rt-plane-stand-ins-most", plane_stand_ins;
-
-    /// The most bytes of the plane stand-ins' memory.
-    PLANE_STAND_IN_BYTES_MOST_CODE = "rt-plane-stand-in-bytes-most", plane_stand_in_bytes;
-
-    /// The most images of floats of `RGB8_444_2P` textures a device held.
-    YCBCR_FLOAT_IMAGES_MOST_CODE = "rt-ycbcr-float-images-most", ycbcr_float_images;
-
-    /// The most bytes of those images' memory.
-    YCBCR_FLOAT_IMAGE_BYTES_MOST_CODE = "rt-ycbcr-float-image-bytes-most", ycbcr_float_image_bytes;
-
-    /// The most compiled kernels alive, each the translation of one compute pipeline content with
-    /// its shader modules and their `VkPipeline`s: those a state holds and those only the device's
-    /// map of compiled contents holds.
-    KERNELS_MOST_CODE = "rt-kernels-most", kernels;
-
-    /// The most entries of the device's map of compiled contents, compute and render, at most
-    /// 1,024.
-    KERNEL_ENTRIES_MOST_CODE = "rt-kernel-entries-most", kernel_entries;
-
-    /// The most `VkPipeline`s of compiled kernels' modules, each of one workgroup size, threadgroup
-    /// memory lengths, imageblock size and tiles: the 8 a module made first, the 56 dispatched last
-    /// past them, and those that work not yet retired held.
-    KERNEL_VARIANTS_MOST_CODE = "rt-kernel-variants-most", kernel_variants;
-
-    /// The most variants of sampler states, each a state bound with LOD clamps of its own, at most
-    /// 4,000.
-    LOD_CLAMP_VARIANTS_MOST_CODE = "rt-lod-clamp-variants-most", lod_clamp_variants;
-
-    /// The most runs of level elements textures held, at most 4,096, each a texture's single-level
-    /// storage views ([`LEVEL_FIELD_COMMANDS_CODE`]).
-    LEVEL_ELEMENTS_MOST_CODE = "rt-level-elements-most", level_elements;
-
-    /// The most released textures over a Managed buffer's device copy whose images their buffers
-    /// kept for a copy back.
-    MANAGED_OVERS_RELEASED_MOST_CODE = "rt-managed-overs-released-most", managed_overs_released;
-
-    /// The most bytes of memory handed to rt's block-maker thread to free and not yet freed.
-    UNFREED_BYTES_MOST_CODE = "rt-unfreed-bytes-most", unfreed_bytes;
-
-    /// The most command buffers committed and not yet scheduled.
-    UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE = "rt-unsubmitted-command-buffers-most",
-        unsubmitted_command_buffers;
-
-    /// The most releases waiting behind a command buffer committed and not yet submitted that may
-    /// reach past what it keeps.
-    RELEASES_BEHIND_UNSUBMITTED_MOST_CODE = "rt-releases-behind-unsubmitted-most",
-        releases_behind_unsubmitted;
-
-    /// The most render pass objects a device without the attachment feedback loop kept.
-    RENDER_PASSES_MOST_CODE = "rt-render-passes-most", render_passes;
-
-    /// The most framebuffers a device without the attachment feedback loop held: those it keeps for
-    /// its recent passes' views, at most 64, and those of passes in flight it does not keep.
-    FRAMEBUFFERS_MOST_CODE = "rt-framebuffers-most", framebuffers;
-
-    /// The most bytes rt held in host memory against the guest's limit: the pool's Shared
-    /// allocations and the Private memory that spilled out of the Private memory type, which rt
-    /// refuses to take past the limit the device was opened with
-    /// (`DeviceOptions::host_memory_limit`).
-    HOST_BYTES_MOST_CODE = "rt-host-bytes-most", host_bytes;
-
-    /// The most textures rt held: each one's image and its views, until rt's reaper frees them.
-    TEXTURES_MOST_CODE = "rt-textures-most", textures;
-
-    /// The most textures over a buffer rt held in an image of their own: those whose copies between
-    /// the image and the buffer are the over-copies ([`OVER_COPIES_CODE`]); rt lays the other
-    /// textures over buffers in place.
-    TEXTURES_COPIED_OVER_MOST_CODE = "rt-textures-copied-over-most", textures_copied_over;
-
-    /// The most textures' own imports of a dma-buf rt held: each under a texture over a buffer in a
-    /// dma-buf's one import, in place as an explicit `DRM_FORMAT_MOD_LINEAR` image, at most half
-    /// the device's `maxMemoryAllocationCount`, past which such a texture is the counted copy under
-    /// the cause `allocations`.
-    OVER_IMPORTS_MOST_CODE = "rt-over-imports-most", over_imports;
-
-    /// The most graphics pipeline libraries rt held: each held by its render content
-    /// ([`PIPELINES_LINKED_CODE`]); 0 on a device without them.
-    LIBRARIES_MOST_CODE = "rt-libraries-most", libraries;
-
-    /// The most textures over a buffer that may be reached as rows of their buffer rt held: each a
-    /// texel-buffer view of its bytes, freed once the texture is gone and its work retired.
-    ROWS_VIEWS_MOST_CODE = "rt-rows-views-most", rows_views;
+    "rt-preprocess-used-bytes-most" preprocess_used_bytes;
+    "rt-preprocess-idle-bytes-most" preprocess_idle_bytes;
+    "rt-texture-block-held-bytes-most" texture_block_held_bytes;
+    "rt-private-take-bytes-most" private_take_bytes;
+    "rt-pipeline-cache-bytes-most" pipeline_cache_bytes;
+    "rt-resolve-images-most" resolve_images;
+    "rt-resolve-image-bytes-most" resolve_image_bytes;
+    "rt-plane-stand-ins-most" plane_stand_ins;
+    "rt-plane-stand-in-bytes-most" plane_stand_in_bytes;
+    "rt-ycbcr-float-images-most" ycbcr_float_images;
+    "rt-ycbcr-float-image-bytes-most" ycbcr_float_image_bytes;
+    "rt-kernels-most" kernels;
+    "rt-kernel-entries-most" kernel_entries;
+    "rt-kernel-variants-most" kernel_variants;
+    "rt-lod-clamp-variants-most" lod_clamp_variants;
+    "rt-level-elements-most" level_elements;
+    "rt-managed-overs-released-most" managed_overs_released;
+    "rt-unfreed-bytes-most" unfreed_bytes;
+    "rt-unsubmitted-command-buffers-most" unsubmitted_command_buffers;
+    "rt-releases-behind-unsubmitted-most" releases_behind_unsubmitted;
+    "rt-render-passes-most" render_passes;
+    "rt-framebuffers-most" framebuffers;
+    "rt-host-bytes-most" host_bytes;
+    "rt-textures-most" textures;
+    "rt-textures-copied-over-most" textures_copied_over;
+    "rt-over-imports-most" over_imports;
+    "rt-libraries-most" libraries;
+    "rt-rows-views-most" rows_views;
 }
 
-/// The codes of the images [`TEXTURES_COPIED_OVER_MADE_CODE`] counts, as each goes, by the copies
+/// The codes of the images `rt-textures-copied-over-made` counts, as each goes, by the copies
 /// made of it in its life, in and back: none or one, 2 to 10, and more than 10
 /// (`Metrics::textures_copied_over_gone_copied_at_most_once`, `_2_to_10`, `_over_10`). The three
 /// sum to that code's once every such image is gone.
@@ -1232,9 +694,9 @@ pub(super) fn private_peak() -> PrivatePeak {
 
 /// Counts the rise of each gauge or maximum of `now` over its highest in `highest` under its
 /// code, where it is higher, and keeps it as the highest.
-fn raise_to(highest: &mut Vec<u64>, now: Vec<(&'static str, u64)>) {
+fn raise_to(highest: &mut Vec<u64>, now: Vec<Figure>) {
     highest.resize(now.len(), 0);
-    for ((code, now), most) in now.into_iter().zip(highest.iter_mut()) {
+    for (Figure { code, now, .. }, most) in now.into_iter().zip(highest.iter_mut()) {
         if now > *most {
             crate::answer::count_measure_by(code, now - *most);
             *most = now;
@@ -1329,9 +791,9 @@ fn over_copy_kind_line(
 }
 
 /// The metrics of `m` the counts line carries, each with its code: the over-copy metrics
-/// ([`over_copy_counts`]) first, then the over-copies of a kind rt kept none of by their cause
-/// ([`unkept_kind_counts`]), and the rest.
-fn folded_counts(m: &rt::Metrics) -> Vec<(&'static str, u64)> {
+/// ([`over_copy_counts`]) first, whose copies count a degradation and whose bytes a measure, then
+/// the over-copies of a kind rt kept none of by their cause ([`unkept_kind_counts`]), and the rest.
+fn folded_counts(m: &rt::Metrics) -> Vec<Figure> {
     let why = &m.idle_frees_by_cause;
     let why = [
         why.passed_over,
@@ -1345,22 +807,21 @@ fn folded_counts(m: &rt::Metrics) -> Vec<(&'static str, u64)> {
         m.textures_copied_over_gone_copied_2_to_10,
         m.textures_copied_over_gone_copied_over_10,
     ];
-    let mut all = Vec::from(over_copy_counts(m));
-    all.extend(unkept_kind_counts(m));
+    let over = over_copy_counts(m).into_iter().map(|(code, now)| Figure {
+        code,
+        now,
+        degrades: !code.starts_with("rt-over-copy-bytes"),
+    });
+    let mut all: Vec<Figure> = over.collect();
+    all.extend(unkept_kind_counts(m).map(measure));
     all.extend(one_field_counts(m));
-    all.extend(
-        COMMIT_TO_SCHEDULED_CODES
-            .into_iter()
-            .zip(long_waits(&m.commit_to_scheduled)),
-    );
-    all.extend(
-        EVENT_HOLDS_CODES
-            .into_iter()
-            .zip(long_waits(&m.event_holds)),
-    );
-    all.extend(IDLE_FREES_BY_AGE_CODES.into_iter().zip(m.idle_frees_by_age));
-    all.extend(IDLE_FREES_BY_CAUSE_CODES.into_iter().zip(why));
-    all.extend(TEXTURES_COPIED_OVER_GONE_CODES.into_iter().zip(gone));
+    let (scheduled, held) = (long_waits(&m.commit_to_scheduled), long_waits(&m.event_holds));
+    let rows = (COMMIT_TO_SCHEDULED_CODES.into_iter().zip(scheduled))
+        .chain(EVENT_HOLDS_CODES.into_iter().zip(held))
+        .chain(IDLE_FREES_BY_AGE_CODES.into_iter().zip(m.idle_frees_by_age))
+        .chain(IDLE_FREES_BY_CAUSE_CODES.into_iter().zip(why))
+        .chain(TEXTURES_COPIED_OVER_GONE_CODES.into_iter().zip(gone));
+    all.extend(rows.map(measure));
     all
 }
 
@@ -1376,7 +837,7 @@ fn long_waits(buckets: &[u64; 23]) -> [u64; 9] {
     })
 }
 
-/// The over-copies of a kind rt kept none of ([`OVER_COPIES_UNKEPT_KIND_CODE`]) by their cause,
+/// The over-copies of a kind rt kept none of (`rt-over-copies-unkept-kind`) by their cause,
 /// each with its code: `rt-over-copies-unkept-kind-` and the cause as [`over_copy_counts`] names
 /// it, the count rt's field of it.
 fn unkept_kind_counts(m: &rt::Metrics) -> [(&'static str, u64); UNKEPT_KIND_METRICS] {
@@ -1405,17 +866,19 @@ fn unkept_kind_counts(m: &rt::Metrics) -> [(&'static str, u64); UNKEPT_KIND_METR
     )
 }
 
-/// The over-copy metrics of `m`, each with its code: the over-copies and
-/// their bytes, those over an imported block, then each cause's copies and their bytes, the code
-/// named for rt's field.
+/// The over-copy metrics of `m`, each with its code: rt's copies between a texture over a buffer
+/// and its image of its own, where the device's linear image cannot hold the texture in place, and
+/// their bytes; those over an imported block; then each cause's copies and their bytes, the code
+/// named for rt's field. rt gives each copy one cause, so the causes sum to the first two; one
+/// over an imported block is counted under its import's cause too.
 pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_COPY_METRICS] {
     macro_rules! by_cause {
         ($($cause:literal $copies:ident $bytes:ident),* $(,)?) => {
             [
-                (OVER_COPIES_CODE, m.over_copies),
-                (OVER_COPY_BYTES_CODE, m.over_copy_bytes),
-                (OVER_COPIES_IMPORTED_CODE, m.over_copies_imported),
-                (OVER_COPY_BYTES_IMPORTED_CODE, m.over_copy_bytes_imported),
+                ("rt-over-copies", m.over_copies),
+                ("rt-over-copy-bytes", m.over_copy_bytes),
+                ("rt-over-copies-imported", m.over_copies_imported),
+                ("rt-over-copy-bytes-imported", m.over_copy_bytes_imported),
                 $(
                     (concat!("rt-over-copies-", $cause), m.$copies),
                     (concat!("rt-over-copy-bytes-", $cause), m.$bytes),
@@ -1484,50 +947,17 @@ pub(super) fn variant_makes() -> Option<Vec<rt::VariantMake>> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.variant_makes(0))
 }
 
-/// The metrics of [`folded_counts`] that count a degradation, a way rt took instead of the one
-/// Metal takes or a failure it went on past, beside the over-copies ([`degrades`]); every other
-/// one is a measure of the work done.
-const DEGRADING: [&str; 17] = [
-    HELD_FOR_ROOM_CODE,
-    CACHE_WRITES_DROPPED_CODE,
-    RENDER_RECORDS_STALE_CODE,
-    RENDER_MAKES_PAST_KERNEL_BOUND_CODE,
-    PIPELINE_CACHES_REPLACED_CODE,
-    PIPELINE_CACHE_WRITES_SKIPPED_CODE,
-    CREATIONS_BEFORE_SEED_CODE,
-    EMULATED_SIMDGROUP_DISPATCHES_CODE,
-    RESOLVE_COPIES_CODE,
-    PLANE_COPIES_IN_CODE,
-    PLANE_COPIES_OUT_CODE,
-    UNREAD_TEXTURE_DECLARATIONS_CODE,
-    ATTACHMENT_READ_COPIES_CODE,
-    STENCIL_BIT_DRAWS_CODE,
-    SHARED_COHERENCE_FAILURES_CODE,
-    ALLOCATION_RETRIES_CODE,
-    OVER_COPIES_UNKEPT_KIND_CODE,
-];
-
-/// Whether the metric of the code `code`, one of [`folded_counts`]' at `at`, counts a degradation:
-/// an over-copy by its cause ([`over_copy_counts`], whose copies and bytes alternate), or one of
-/// [`DEGRADING`].
-fn degrades(at: usize, code: &str) -> bool {
-    match at {
-        0..OVER_COPY_METRICS => at.is_multiple_of(2),
-        _ => DEGRADING.contains(&code),
-    }
-}
-
 /// Counts the rise of each metric of `now` ([`folded_counts`]) over `folded` under its code, a
-/// degradation or a measure ([`degrades`]), and keeps `now` as folded.
-fn fold(folded: &mut Vec<u64>, now: Vec<(&'static str, u64)>) {
+/// degradation or a measure, and keeps `now` as folded.
+fn fold(folded: &mut Vec<u64>, now: Vec<Figure>) {
     folded.resize(now.len(), 0);
-    for (at, ((code, now), was)) in now.into_iter().zip(folded.iter_mut()).enumerate() {
-        let rise = now.saturating_sub(*was);
-        match degrades(at, code) {
-            true => crate::answer::count_kind_by(code, rise),
-            false => crate::answer::count_measure_by(code, rise),
+    for (figure, was) in now.into_iter().zip(folded.iter_mut()) {
+        let rise = figure.now.saturating_sub(*was);
+        match figure.degrades {
+            true => crate::answer::count_kind_by(figure.code, rise),
+            false => crate::answer::count_measure_by(figure.code, rise),
         }
-        *was = now;
+        *was = figure.now;
     }
 }
 
@@ -3581,9 +3011,9 @@ mod tests {
         let codes = [
             "rt-over-copies-pitch",
             "rt-over-copy-bytes-pitch",
-            HELD_FOR_ROOM_CODE,
-            TRANSLATION_NS_CODE,
-            LIBRARIES_MADE_CODE,
+            "rt-held-for-room",
+            "rt-translation-ns",
+            "rt-libraries-made",
         ];
         let before = counted(codes);
         let mut folded = Vec::new();
@@ -3602,7 +3032,7 @@ mod tests {
         m.translation_nanos = 4_250_000;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(rises(counted(codes), before), [3, 12_288, 5, 4_250_000, 0]);
-        let now: Vec<u64> = folded_counts(&m).into_iter().map(|(_, n)| n).collect();
+        let now: Vec<u64> = folded_counts(&m).iter().map(|f| f.now).collect();
         assert_eq!(folded, now);
     }
 
@@ -3613,10 +3043,10 @@ mod tests {
     #[test]
     fn a_maximum_and_a_gauge_count_at_their_highest() {
         let codes = [
-            IMPORTS_HELD_MOST_CODE,
-            IMPORTS_HELD_BYTES_MOST_CODE,
-            RESOLVE_IMAGES_MOST_CODE,
-            HOST_BYTES_MOST_CODE,
+            "rt-imports-held-most",
+            "rt-imports-held-bytes-most",
+            "rt-resolve-images-most",
+            "rt-host-bytes-most",
         ];
         let before = counted(codes);
         let (mut maxima, mut gauges) = (Vec::new(), Vec::new());
@@ -3639,13 +3069,13 @@ mod tests {
 
     /// No two of rt's figures on the counts line have one code: neither two metrics
     /// ([`folded_counts`]), nor two maxima ([`highest_metrics`]) or gauges ([`highest_gauges`]).
-    /// Each names rt. The over-copies' copies and bytes alternate, as [`degrades`] takes them, each
-    /// of [`DEGRADING`] is a metric past them, and the over-copies of a kind rt kept none of name
-    /// the causes the over-copies have.
+    /// Each names rt. The over-copies' copies, each a degradation, and their bytes, each a measure,
+    /// alternate, and the over-copies of a kind rt kept none of name the causes the over-copies
+    /// have.
     #[test]
     fn each_of_rt_s_figures_has_a_code_of_its_own() {
         let m = rt::Metrics::default();
-        let codes = |figures: Vec<(&'static str, u64)>| figures.into_iter().map(|(code, _)| code);
+        let codes = |figures: Vec<Figure>| figures.into_iter().map(|f| f.code);
         let folded: Vec<&str> = codes(folded_counts(&m)).collect();
         let mut all = folded.clone();
         all.extend(codes(highest_metrics(&m)));
@@ -3655,7 +3085,7 @@ mod tests {
         let twice: Vec<&&str> = all.iter().filter(|code| !seen.insert(**code)).collect();
         assert!(twice.is_empty(), "{twice:?}");
 
-        let (over, rest) = folded.split_at(OVER_COPY_METRICS);
+        let over = &folded[..OVER_COPY_METRICS];
         for pair in over.chunks(2) {
             assert!(
                 pair[0].starts_with("rt-over-copies"),
@@ -3664,7 +3094,9 @@ mod tests {
             let bytes = pair[0].replacen("rt-over-copies", "rt-over-copy-bytes", 1);
             assert_eq!(pair[1], bytes);
         }
-        assert!(DEGRADING.iter().all(|code| rest.contains(code)));
+        for (at, figure) in folded_counts(&m)[..OVER_COPY_METRICS].iter().enumerate() {
+            assert_eq!(figure.degrades, at.is_multiple_of(2), "{}", figure.code);
+        }
         for (code, _) in unkept_kind_counts(&m) {
             let cause = code.strip_prefix("rt-over-copies-unkept-kind-");
             let copies = cause.map(|cause| format!("rt-over-copies-{cause}"));
@@ -3691,7 +3123,7 @@ mod tests {
         m.textures_copied_over_gone_copied_2_to_10 = 22;
         m.textures_copied_over_gone_copied_over_10 = 23;
         let now = folded_counts(&m);
-        let of = |code: &str| (now.iter()).find(|(c, _)| *c == code).map(|&(_, n)| n);
+        let of = |code: &str| (now.iter()).find(|f| f.code == code).map(|f| f.now);
         assert_eq!(
             IDLE_FREES_BY_AGE_CODES.map(of),
             [1, 2, 3, 4, 5, 6].map(Some)
@@ -3712,7 +3144,7 @@ mod tests {
     #[test]
     fn the_waits_to_scheduling_and_the_event_holds_fold_by_their_long_buckets() {
         let mut codes = COMMIT_TO_SCHEDULED_CODES.to_vec();
-        codes.push(COMMIT_TO_SCHEDULED_NS_CODE);
+        codes.push("rt-commit-to-scheduled-ns");
         codes.extend(EVENT_HOLDS_CODES);
         let counts = || -> Vec<u64> {
             (codes.iter())
@@ -3737,7 +3169,7 @@ mod tests {
         m.event_holds[16] += 1;
         m.event_holds[17] = 1;
         fold(&mut folded, folded_counts(&m));
-        let all: Vec<u64> = folded_counts(&m).into_iter().map(|(_, n)| n).collect();
+        let all: Vec<u64> = folded_counts(&m).iter().map(|f| f.now).collect();
         assert_eq!(folded, all);
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose[..9], [52, 2, 1, 1, 0, 0, 0, 0, 1]);
@@ -3953,7 +3385,7 @@ mod tests {
 
         let platform = RtPlatform::new();
         let read = || metrics().map(|m| m.submissions);
-        let before = counted([OVER_COPIES_CODE]);
+        let before = counted(["rt-over-copies"]);
         let mut made: Vec<rt::Counters> = Vec::new();
         // Each command buffer fills a buffer, as rt submits nothing for one with no work, and
         // each commit is waited for before the next, so each is a submission of its own: the
@@ -4000,7 +3432,7 @@ mod tests {
         }
         fold_metrics();
         let copied: u64 = (made.iter()).map(|c| c.metrics().over_copies).sum();
-        let rose = rises(counted([OVER_COPIES_CODE]), before);
+        let rose = rises(counted(["rt-over-copies"]), before);
         assert_eq!(rose, [copied], "both devices' over-copies");
     }
 

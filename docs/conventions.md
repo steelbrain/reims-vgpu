@@ -184,7 +184,9 @@ where core may use `unsafe` and which lints it denies.
     process's first): a new measure is no degradation to look at,
     and a fallback, refusal or failure is never counted as a measure
     alone. What a code counts is said in the doc comment where it is
-    declared, which `git grep '"<code>"' crates` finds. A code whose last
+    declared, which `git grep '"<code>"' crates` finds; where that is a row
+    beside a field of metal2vulkan-runtime's (`rt_platform/device.rs`), in
+    the field's doc in the runtime's `counters.rs`. A code whose last
     part the library fills in as it counts
     (`destroys-at-rt-address-in-flight-<kind>`) is found by the part
     before it, and a precision note's in metal2vulkan's sources. A boot's

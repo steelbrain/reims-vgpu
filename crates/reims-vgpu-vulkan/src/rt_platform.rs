@@ -825,8 +825,8 @@ mod tests {
         assert_eq!(kept.kernels, before.kernels + 1);
         assert_eq!(kept.kernel_entries, before.kernel_entries + 1);
         device::fold_metrics();
-        assert!(counted(device::KERNELS_MOST_CODE) >= kept.kernels);
-        assert!(counted(device::KERNEL_ENTRIES_MOST_CODE) >= kept.kernel_entries);
+        assert!(counted("rt-kernels-most") >= kept.kernels);
+        assert!(counted("rt-kernel-entries-most") >= kept.kernel_entries);
 
         let (_queue, ended) = commit_work(&device);
         let clock = crate::os::OsClock::new();

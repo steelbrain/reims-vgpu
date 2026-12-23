@@ -304,7 +304,6 @@ mod tests {
         use crate::core::platform::resource::Library as _;
         use crate::core::raise::OnFault;
         use crate::rt_platform::RtPlatform;
-        use crate::rt_platform::device::{KERNEL_ENTRIES_MOST_CODE, KERNELS_MOST_CODE};
 
         /// `tests/shaders/compute_tgstatic.metal`'s kernel.
         const TGSTATIC: &[u8] =
@@ -323,8 +322,8 @@ mod tests {
         let kept = counters.gauges();
         assert!(kept.kernels > 0 && kept.kernel_entries > 0, "{kept:?}");
         let noted = || {
-            counted(KERNELS_MOST_CODE) >= kept.kernels
-                && counted(KERNEL_ENTRIES_MOST_CODE) >= kept.kernel_entries
+            counted("rt-kernels-most") >= kept.kernels
+                && counted("rt-kernel-entries-most") >= kept.kernel_entries
         };
         let clock = crate::os::OsClock::new();
         let start = clock.now_mono();
