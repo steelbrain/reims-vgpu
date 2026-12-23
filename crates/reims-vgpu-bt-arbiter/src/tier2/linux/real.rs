@@ -227,6 +227,9 @@ fn hold(args: &Args, given: &[String]) -> bool {
         say(format!("unblocking hci{index}: {:?}", block(index, false)));
     }
     let passed = run_role(args, given, index, before.service, start);
+    // The arbiter's own files: the records of the run's keys, and the socket.
+    let _ = fs::remove_dir_all(args.dir.join("state"));
+    let _ = fs::remove_file(args.dir.join("guests"));
     let back = put_back(index, &before);
     for line in sys::kernel_lines()
         .iter()
