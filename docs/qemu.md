@@ -2816,6 +2816,20 @@ finished with networking off, while such a VM got no card at all:
   showed Setup Assistant's welcome by 65 s after QEMU's start and its
   Language pane by 187 s.
 
+### arm64 guests: the serial number
+
+macOS reads its serial number, `IOPlatformSerialNumber`, from the machine's
+configuration block (`vmapple-cfg`), whose `serial` Ambrosia copies into the
+device tree. QEMU's own is `1234`, for every VM. reims-ctl makes each new
+arm64 VM one of its own, `REIMS` and ten random letters and digits, longer
+than any Mac's, and saves it as `serial` in the VM's `[vmapple]` settings; a
+start passes it as `-global vmapple-cfg.serial=`. A VM with none saved, as an
+earlier reims-ctl made it, keeps `1234` until `reims-ctl set NAME --serial`
+gives it another. A `-global vmapple-cfg.serial=` among the extra QEMU
+arguments goes before the saved one. The block has room for 31 characters.
+The ECID, which the VM's macOS is bound to, is another value, and a new
+serial number leaves it as it is.
+
 ### arm64 guests: the device on Ambrosia
 
 `firmware/ambrosia` is the device's driver module for Ambrosia

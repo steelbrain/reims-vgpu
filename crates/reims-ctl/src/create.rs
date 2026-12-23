@@ -881,6 +881,7 @@ fn make_vmapple(
     c.vmapple = Some(Vmapple {
         aux: VMAPPLE_AUX.into(),
         ecid: restored.ecid,
+        serial: Some(crate::vm::random_serial()),
     });
     progress(&format!(
         "restored macOS {} ({})",
@@ -4808,6 +4809,9 @@ esac
             saved.config.vmapple.as_ref().unwrap().ecid,
             0xc208_f7ea_febd_c581
         );
+        // Its serial number is its own, not QEMU's, which every VM without one shares.
+        let serial = saved.config.vmapple.as_ref().unwrap().serial.as_deref();
+        assert!(serial.unwrap().starts_with("REIMS"), "{serial:?}");
         assert_eq!(saved.config.graphics, Some(Graphics::ReimsVgpu));
         // It starts: on a Mac, whose start needs no /dev/kvm, the restore's files are what it
         // needs.

@@ -1086,6 +1086,57 @@ pub struct Vmapple {
     /// Saved as text, `0x` and 16 hex digits: TOML's integers stop at 2^63, below many ECIDs.
     #[serde(with = "ecid")]
     pub ecid: u64,
+    /// The serial number macOS reads (`IOPlatformSerialNumber`): a new VM's is a
+    /// [`random_serial`]. None, as an earlier reims-ctl left it, is QEMU's own,
+    /// [`QEMU_SERIAL`], which such a VM keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+}
+
+/// The serial number an arm64 VM has where none is given: `vmapple-cfg`'s default
+/// (hw/vmapple/cfg.c).
+pub const QEMU_SERIAL: &str = "1234";
+
+/// Refuses a serial number an arm64 VM can't be given: `vmapple-cfg` holds 31 bytes of it, and
+/// letters and digits alone reach macOS as they are.
+pub fn check_serial(serial: &str) -> Result<()> {
+    let ok = (1..=31).contains(&serial.len()) && serial.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !ok {
+        bail!(
+            "a serial number is 1 to 31 letters and digits, such as REIMS4K7PXW2M9Q, or new for a \
+             random one, not {serial:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A serial number of a VM's own: `REIMS` and 10 letters and digits from the OS's random source,
+/// without I, O, 0 and 1, which look alike. At 15 characters it is longer than a Mac's, which has
+/// 14 at most, so it is no real Mac's.
+pub fn random_serial() -> String {
+    const OF: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut b = [0u8; 10];
+    getrandom::fill(&mut b).expect("the OS's random source");
+    let own = b.iter().map(|x| char::from(OF[usize::from(x % 32)]));
+    "REIMS".chars().chain(own).collect()
+}
+
+/// The serial number QEMU's arguments `args` give an arm64 VM, by a `-global` in either of its
+/// forms, `vmapple-cfg.serial=X` and `driver=vmapple-cfg,property=serial,value=X`; the last where
+/// there are several, as QEMU takes it.
+fn serial_in(args: &[String]) -> Option<&str> {
+    args.windows(2)
+        .rev()
+        .filter(|w| matches!(w[0].as_str(), "-global" | "--global"))
+        .find_map(|w| {
+            if let Some(v) = w[1].strip_prefix("vmapple-cfg.serial=") {
+                return Some(v);
+            }
+            let of = |key| w[1].split(',').find_map(|o| o.strip_prefix(key));
+            (of("driver=") == Some("vmapple-cfg") && of("property=") == Some("serial"))
+                .then(|| of("value="))
+                .flatten()
+        })
 }
 
 /// An ECID in settings: written as `"0x…"`, and read from that, from decimal text, or from an
@@ -1245,6 +1296,42 @@ impl VmConfig {
             }
             _ => {}
         }
+        if let Some(s) = self.vmapple.as_ref().and_then(|v| v.serial.as_ref()) {
+            check_serial(s).with_context(|| self.name.clone())?;
+        }
+        Ok(())
+    }
+
+    /// The serial number the VM's extra QEMU arguments give an arm64 VM, which goes before
+    /// [`Vmapple::serial`].
+    pub fn serial_in_extra_args(&self) -> Option<&str> {
+        serial_in(&self.extra_args)
+    }
+
+    /// Gives an arm64 VM the serial number `serial`, or a random one for `new`. Refused where the
+    /// VM's extra QEMU arguments give one, which would go before it.
+    pub fn set_serial(&mut self, serial: &str) -> Result<()> {
+        let held = self.serial_in_extra_args().map(String::from);
+        let Some(v) = &mut self.vmapple else {
+            bail!(
+                "{}: an x86-64 VM's serial number is in its OpenCore image; only an arm64 VM's \
+                 can be set",
+                self.name
+            );
+        };
+        if let Some(held) = held {
+            bail!(
+                "{}: its extra QEMU arguments already give it the serial number {held}, which goes \
+                 before a saved one: take -global vmapple-cfg.serial out of them first",
+                self.name
+            );
+        }
+        v.serial = Some(if serial == "new" {
+            random_serial()
+        } else {
+            check_serial(serial)?;
+            serial.into()
+        });
         Ok(())
     }
 
@@ -2751,6 +2838,7 @@ pub(crate) mod tests {
         a.vmapple = Some(Vmapple {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
+            serial: None,
         });
         a.usb = many(5);
         assert_eq!(
@@ -3828,6 +3916,7 @@ pub(crate) mod tests {
         let a = Vmapple {
             aux: "aux.img".into(),
             ecid: 13_981_697_631_839_962_497,
+            serial: None,
         };
         let text = toml::to_string(&a).unwrap();
         assert_eq!(text, "aux = \"aux.img\"\necid = \"0xc208f7eafebdc581\"\n");
@@ -3841,5 +3930,55 @@ pub(crate) mod tests {
             toml::from_str("aux = \"aux.img\"\necid = 7075345111536996972").unwrap();
         assert_eq!(small.ecid, 7_075_345_111_536_996_972);
         assert!(toml::from_str::<Vmapple>("aux = \"a\"\necid = \"0xzz\"").is_err());
+    }
+
+    /// A random serial number is `REIMS` and ten letters and digits, another each time, longer
+    /// than a real Mac's; what `vmapple-cfg` can't hold, or is no letter or digit, is refused.
+    #[test]
+    fn a_vms_own_serial_number_is_no_macs_and_others_are_checked() {
+        let (a, b) = (random_serial(), random_serial());
+        assert_ne!(a, b);
+        for s in [&a, &b] {
+            assert!(s.len() == 15 && s.starts_with("REIMS"), "{s}");
+            assert!(!s[5..].contains(['I', 'O', '0', '1']), "{s}");
+            check_serial(s).unwrap();
+        }
+        for good in ["1234", "a", &"Z".repeat(31)] {
+            check_serial(good).unwrap();
+        }
+        for bad in ["", "A B", "A-1", "A,B", "Ä1", &"Z".repeat(32)] {
+            let e = check_serial(bad).unwrap_err().to_string();
+            assert!(e.contains("1 to 31 letters and digits"), "{bad}: {e}");
+        }
+    }
+
+    /// The serial number extra QEMU arguments give is found in both of `-global`'s forms, the last
+    /// of several, and in no other argument.
+    #[test]
+    fn a_serial_number_in_the_extra_arguments_is_found() {
+        let of = |args: &str| {
+            let args = split_args(args, "--extra-args").unwrap();
+            serial_in(&args).map(String::from)
+        };
+        let found = |s: &str| Some(s.to_string());
+        assert_eq!(of("-global vmapple-cfg.serial=AB1"), found("AB1"));
+        assert_eq!(of("-S --global vmapple-cfg.serial=AB1 -m 4G"), found("AB1"));
+        assert_eq!(
+            of("-global driver=vmapple-cfg,property=serial,value=AB2"),
+            found("AB2")
+        );
+        assert_eq!(
+            of("-global vmapple-cfg.serial=AB1 -global vmapple-cfg.serial=AB2"),
+            found("AB2")
+        );
+        for other in [
+            "",
+            "-global",
+            "-global vmapple-cfg.model=X",
+            "-global driver=vmapple-cfg,property=model,value=X",
+            "-device nvme,serial=X",
+        ] {
+            assert_eq!(of(other), None, "{other}");
+        }
     }
 }

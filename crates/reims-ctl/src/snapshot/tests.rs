@@ -955,6 +955,7 @@ fn arm64_vm(env: &Env) -> Vm {
     c.vmapple = Some(Vmapple {
         aux: "aux.img".into(),
         ecid: 0x1234,
+        serial: None,
     });
     raw_image(&dir.join("disk.img"), b'a');
     std::fs::write(dir.join("aux.img"), b"aux").unwrap();

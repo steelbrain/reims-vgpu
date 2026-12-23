@@ -1129,6 +1129,10 @@ pub struct SetArgs {
     /// The network card's MAC, such as 52:54:00:12:34:56
     #[arg(long)]
     pub mac: Option<String>,
+    /// An arm64 VM's serial number, 1 to 31 letters and digits, or new for a random one: macOS and
+    /// the apps in it then take the VM for another Mac
+    #[arg(long, value_name = "SERIAL|new")]
+    pub serial: Option<String>,
     /// Seconds stop waits for the guest to shut down before it powers the VM off; 0 for no
     /// limit: stop waits until the guest shuts down, and only stop --force powers it off
     #[arg(long)]
@@ -2217,6 +2221,16 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
         );
         add("cpu model", q.cpu_model.clone());
     }
+    if let Some(v) = &c.vmapple {
+        add(
+            "serial",
+            match (c.serial_in_extra_args(), &v.serial) {
+                (Some(s), _) => format!("{s}, from its extra args"),
+                (None, Some(s)) => s.clone(),
+                (None, None) => format!("{}, QEMU's own", vm::QEMU_SERIAL),
+            },
+        );
+    }
     add(
         "audio",
         match crate::qemu::silent(c.profile, host) {
@@ -2476,6 +2490,10 @@ fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]
     }
     if let Some(x) = &a.extra_args {
         c.extra_args = vm::split_args(x, "--extra-args")?;
+    }
+    // After the extra arguments, which may give one or no longer give one.
+    if let Some(s) = &a.serial {
+        c.set_serial(s)?;
     }
     for kv in &a.env {
         let (k, v) = kv
@@ -4576,6 +4594,59 @@ mod tests {
         assert_eq!(rate(), None);
         let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         assert!(!file.contains("refresh"), "{file}");
+    }
+
+    /// `set --serial` saves an arm64 VM's serial number, or a random one for `new`, which its
+    /// summary names; a VM with none saved keeps none through other changes. What is no serial
+    /// number is refused, and so is one while the VM's extra arguments give it, and an x86-64
+    /// VM's, saving nothing.
+    #[test]
+    fn set_gives_an_arm64_vm_a_serial_number() {
+        let env = Env::new("set-serial");
+        let dir = env.root.join("vms/t");
+        register(
+            "t",
+            &dir,
+            "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+             disk = \"disk.img\"\n[vmapple]\naux = \"aux.img\"\necid = \"0x1\"\n",
+        );
+        let host = Host::current();
+        let set_to = |args: &[&str]| {
+            let argv = ["reims-ctl", "set", "t"].iter().chain(args);
+            set(set_args(&argv.copied().collect::<Vec<_>>()), host)
+        };
+        let saved = || Vm::load(&dir).unwrap().config.vmapple.unwrap().serial;
+        let said = || {
+            let said = describe(&Vm::load(&dir).unwrap(), host, None);
+            said.into_iter().find(|(k, _)| k == "serial").unwrap().1
+        };
+        set_to(&["--cpus", "3"]).unwrap();
+        assert_eq!(saved(), None);
+        assert_eq!(said(), "1234, QEMU's own");
+        set_to(&["--serial", "MYMAC01"]).unwrap();
+        assert_eq!(saved().as_deref(), Some("MYMAC01"));
+        assert_eq!(said(), "MYMAC01");
+        for bad in ["", "A-1", "A B", &"Z".repeat(32)] {
+            let e = format!("{:#}", set_to(&["--serial", bad]).unwrap_err());
+            assert!(e.contains("1 to 31 letters and digits"), "{bad}: {e}");
+            assert_eq!(saved().as_deref(), Some("MYMAC01"), "{bad}");
+        }
+        set_to(&["--serial", "new"]).unwrap();
+        let new = saved().unwrap();
+        assert!(new.starts_with("REIMS"), "{new}");
+
+        set_to(&["--extra-args", "-global vmapple-cfg.serial=MINE1"]).unwrap();
+        assert_eq!(said(), "MINE1, from its extra args");
+        let e = format!("{:#}", set_to(&["--serial", "MYMAC02"]).unwrap_err());
+        assert!(e.contains("already give it the serial number MINE1"), "{e}");
+        assert_eq!(saved(), Some(new));
+        set_to(&["--extra-args", "", "--serial", "MYMAC02"]).unwrap();
+        assert_eq!(said(), "MYMAC02");
+
+        register("x", &env.root.join("vms/x"), &config(""));
+        let x86 = set_args(&["reims-ctl", "set", "x", "--serial", "MYMAC01"]);
+        let e = format!("{:#}", set(x86, host).unwrap_err());
+        assert!(e.contains("only an arm64 VM's can be set"), "{e}");
     }
 
     /// `set --extra-args` refuses a backslash outside single quotes, saving nothing, as the

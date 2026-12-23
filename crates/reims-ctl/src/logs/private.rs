@@ -20,6 +20,8 @@
 //!   `<serial>`, MLB -> `<mlb>`, UUID -> `<uuid>` (ASCII case-insensitive), and ROM in plain
 //!   hex form -> `<rom>` (ASCII case-insensitive), each whether or not the image has the others;
 //! - an arm64 VM's ECID, in hex and in decimal -> `<ecid>`;
+//! - an arm64 VM's serial number, its settings' own and one its extra QEMU arguments give, of at
+//!   least 8 bytes, as a USB device's -> `<serial>`;
 //! - values of `extra_env` variables whose name contains `TOKEN`, `PASSWORD` or `SECRET` (ASCII
 //!   case-insensitive) of at least 8 bytes, as a shorter one may be a word of the log -> `<hidden>`, and whatever a line that sets such a
 //!   variable, `export NAME=` or `NAME = "`, gives it: a start's one-off `--env`, an earlier
@@ -68,7 +70,8 @@ struct Sources {
     homes: Vec<String>,
     env_user: Option<String>,
     mac: Option<String>,
-    usb_serials: Vec<String>,
+    /// The USB devices' serial numbers, and an arm64 VM's own.
+    serials: Vec<String>,
     host_disks: Vec<PathBuf>,
     /// The OpenCore identity's values and their stand-ins.
     identity: Vec<(String, &'static str)>,
@@ -93,12 +96,15 @@ impl Private {
             crate::opencore::Config::read(&vm.path(&q.opencore), q.opencore_format).ok()
         });
         let cfg = &vm.config;
+        let usb = cfg.usb.iter().filter_map(|u| u.serial.clone());
+        let own = cfg.vmapple.as_ref().and_then(|v| v.serial.clone());
+        let given = cfg.serial_in_extra_args().map(String::from);
         let src = Sources {
             windows: cfg!(windows),
             homes,
             env_user: env_user(),
             mac: Some(cfg.network.mac.clone()),
-            usb_serials: cfg.usb.iter().filter_map(|u| u.serial.clone()).collect(),
+            serials: usb.chain(own).chain(given).collect(),
             host_disks: cfg.host_disks.iter().map(|d| d.path.clone()).collect(),
             identity: opencore.map(|c| identity(&c)).unwrap_or_default(),
             ecid: cfg.vmapple.as_ref().map(|v| v.ecid),
@@ -137,7 +143,7 @@ impl Private {
         if let Some(mac) = src.mac {
             p.push_plain(mac, "<mac>", true);
         }
-        for serial in src.usb_serials {
+        for serial in src.serials {
             if serial.len() >= 8 {
                 p.push_plain(serial, "<serial>", false);
             }
@@ -687,7 +693,7 @@ mod tests {
     fn mac_usb_and_opencore_identity_are_replaced() {
         let p = Private::from_sources(Sources {
             mac: Some("52:54:00:ab:cd:ef".into()),
-            usb_serials: vec!["00008110-001234567890001E".into()],
+            serials: vec!["00008110-001234567890001E".into()],
             identity: vec![
                 ("C02D40VEPN5T".into(), "<serial>"),
                 ("C02029100GU0000JA".into(), "<mlb>"),
@@ -719,7 +725,7 @@ mod tests {
     #[test]
     fn a_short_usb_serial_leaves_the_logs_numbers_alone() {
         let p = Private::from_sources(Sources {
-            usb_serials: vec!["1".into(), "".into(), "00008110-001234567890001E".into()],
+            serials: vec!["1".into(), "".into(), "00008110-001234567890001E".into()],
             ..Sources::default()
         });
         assert_eq!(
@@ -741,6 +747,27 @@ mod tests {
                 ("C02029100GU0000JA".into(), "<mlb>"),
                 ("4A2B8C1D-0E3F-4A5B-8C6D-7E8F9A0B1C2D".into(), "<uuid>"),
             ]
+        );
+    }
+
+    /// An arm64 VM's serial number goes from its settings and from QEMU's command line, its own
+    /// and the one its extra arguments give.
+    #[test]
+    fn an_arm64_vms_serial_number_is_replaced() {
+        let config = "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+                      disk = \"disk.img\"\n\
+                      extra_args = [\"-global\", \"vmapple-cfg.serial=MINE12345\"]\n\
+                      [vmapple]\naux = \"aux.img\"\necid = \"0x1\"\nserial = \"REIMS4K7PXW2M9Q\"\n";
+        let vm = Vm {
+            dir: "/vms/t".into(),
+            config: toml::from_str(config).unwrap(),
+        };
+        assert_eq!(
+            scrub_str(
+                &Private::for_vm(&vm),
+                "serial = \"REIMS4K7PXW2M9Q\" -global vmapple-cfg.serial=MINE12345"
+            ),
+            "serial = \"<serial>\" -global vmapple-cfg.serial=<serial>"
         );
     }
 

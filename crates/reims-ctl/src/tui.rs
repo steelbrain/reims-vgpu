@@ -2606,6 +2606,19 @@ impl App {
                  (K) pulls the plug.",
             ),
         ]);
+        if let Some(v) = &c.vmapple {
+            fields.push(
+                Field::text(
+                    "serial",
+                    "Serial number",
+                    v.serial.as_deref().unwrap_or_default(),
+                    "The serial number macOS reads: 1 to 31 letters and digits, or new for a \
+                     random one. With another, macOS and the apps in it take the VM for another \
+                     Mac.",
+                )
+                .placeholder(crate::vm::QEMU_SERIAL),
+            );
+        }
         if let Some(q) = &c.q35 {
             let options =
                 DiskController::ALL.map(|d| (d.id().to_string(), d.describe().to_string()));
@@ -3643,6 +3656,13 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
         .parse()
         .context("shutdown timeout: seconds")?;
     c.extra_args = crate::vm::split_args(&f.text("extra_args"), "extra QEMU args")?;
+    // Only one changed is set: a VM with none saved keeps none, and one its extra arguments give
+    // stays theirs.
+    let had = c.vmapple.as_ref().and_then(|v| v.serial.clone());
+    let serial = f.text("serial");
+    if f.is_shown("serial") && serial != had.unwrap_or_default() {
+        c.set_serial(&serial)?;
+    }
     c.extra_env.clear();
     for kv in crate::vm::split_args(&f.text("extra_env"), "extra environment")? {
         let (k, v) = kv
@@ -5994,6 +6014,7 @@ mod tests {
         c.vmapple = Some(crate::vm::Vmapple {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
+            serial: None,
         });
         c.audio.enabled = true;
         c.network.ssh_port = Some(2222);
@@ -6025,6 +6046,7 @@ mod tests {
                 "network",
                 "ssh_port",
                 "stop_timeout",
+                "serial",
                 "extra_args",
                 "extra_env",
             ];
@@ -6049,6 +6071,18 @@ mod tests {
         let mut saved = vm.clone();
         apply_edit(&mut saved, form(&app), None).unwrap();
         assert_eq!(saved.config.display.count, 2);
+        // The serial number, none of its own so far, is the one typed.
+        for _ in 0..form(&app).fields.len() {
+            if form(&app).focused_key() == "serial" {
+                break;
+            }
+            press(&mut app, [KeyCode::Down]);
+        }
+        press(&mut app, "MYMAC01".chars().map(KeyCode::Char));
+        let mut saved = vm.clone();
+        apply_edit(&mut saved, form(&app), None).unwrap();
+        let serial = saved.config.vmapple.unwrap().serial;
+        assert_eq!(serial.as_deref(), Some("MYMAC01"));
     }
 
     /// A VM's edit form shows reims-vgpu's displays, 1 to 4, and saves the one chosen; on

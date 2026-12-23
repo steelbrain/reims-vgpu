@@ -788,6 +788,12 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         machine.push_str(",memory-backend=ram");
     }
     push(&["-machine", &machine, "-m", &mem]);
+    // One the extra arguments give stands alone, and with none saved macOS reads QEMU's own.
+    if let Some(serial) = &v.serial
+        && c.serial_in_extra_args().is_none()
+    {
+        push(&["-global", &format!("vmapple-cfg.serial={serial}")]);
+    }
     if c.profile.memfd_ram(ctx.host) {
         push(&["-object", &memfd_backend(&mem, ctx)]);
     } else if c.profile.section_ram(ctx.host) {
@@ -1305,6 +1311,7 @@ pub(crate) mod tests {
         c.vmapple = Some(Vmapple {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
+            serial: None,
         });
         // The command lines below are a VM's without audio; arm64_with_audio_has_virtio_sound
         // adds it.
@@ -1440,6 +1447,24 @@ pub(crate) mod tests {
             true,
         );
         assert_eq!(unix_paths(&inv.args), want);
+    }
+
+    /// An arm64 VM's saved serial number reaches QEMU once, beside the machine. With none saved,
+    /// the command line has none, so macOS reads the "1234" it has read; and one the VM's extra
+    /// arguments give is the only one there.
+    #[test]
+    fn arm64_gives_its_serial_number_unless_the_extra_arguments_do() {
+        let mut vm = arm64_vm();
+        let serials = |vm: &Vm| {
+            let args = invocation(vm, &arm64_ctx(linux())).unwrap().args;
+            let given = args.windows(2).filter(|w| w[1].contains("serial="));
+            given.map(|w| w.join(" ")).collect::<Vec<_>>()
+        };
+        assert_eq!(serials(&vm), Vec::<String>::new());
+        vm.config.vmapple.as_mut().unwrap().serial = Some("REIMS4K7PXW2M9Q".into());
+        assert_eq!(serials(&vm), ["-global vmapple-cfg.serial=REIMS4K7PXW2M9Q"]);
+        vm.config.extra_args = vec!["-global".into(), "vmapple-cfg.serial=MINE1".into()];
+        assert_eq!(serials(&vm), ["-global vmapple-cfg.serial=MINE1"]);
     }
 
     /// An arm64 VM with audio on gets, under KVM, an x86-64 VM's two virtio sound devices on its
