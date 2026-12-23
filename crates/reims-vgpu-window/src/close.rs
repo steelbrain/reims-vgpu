@@ -139,8 +139,7 @@ pub(crate) const NOT_NOW: &str = "Not Now";
 pub(crate) const TURNING_OFF: &str = "The VM is still turning off";
 
 /// What happens then with no word from the person, and what ends the VM at once.
-pub(crate) const TURNING_OFF_DETAIL: &str =
-    "This computer has not finished what the VM waits for.\n\
+pub(crate) const TURNING_OFF_DETAIL: &str = "This computer has not finished what the VM waits for.\n\
      reims-ctl stop --force with the VM's name ends it at once.";
 
 /// How long after Turn Off the VM ends as a rule: a close later than that says that it has not

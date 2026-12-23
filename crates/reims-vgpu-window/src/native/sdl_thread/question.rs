@@ -793,7 +793,10 @@ mod tests {
         );
         for topic in [Topic::DiskFull, Topic::Failed, Topic::TurningOff] {
             let (width, height) = shape((640, 480), 1.0, topic).pixels();
-            assert!(width <= 640 && height <= 480, "{topic:?}: {width} x {height}");
+            assert!(
+                width <= 640 && height <= 480,
+                "{topic:?}: {width} x {height}"
+            );
         }
     }
 

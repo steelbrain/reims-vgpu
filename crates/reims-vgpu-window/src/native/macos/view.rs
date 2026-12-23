@@ -380,7 +380,11 @@ impl DisplayView {
             .try_borrow()
             .map_or("", |input| input.title_suffix());
         let window = &self.ivars().window;
-        let title = ns_text(&format!("{}{}{suffix}", window.title(), window.title_note()));
+        let title = ns_text(&format!(
+            "{}{}{suffix}",
+            window.title(),
+            window.title_note()
+        ));
         if let Some(window) = msg::get("window", || self.window()) {
             msg::get("setTitle:", || window.setTitle(&title));
         }

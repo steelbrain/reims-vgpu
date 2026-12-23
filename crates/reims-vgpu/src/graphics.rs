@@ -4653,7 +4653,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let ledger = ledger.clone();
                 let in_flight = decoder.in_flight_read(context);
                 let owed = open_wait::owed("pool give", (context, pool_offset), |(c, at)| {
-                    format!("context {c}'s give of pool memory {at:#x} waits for its command buffers")
+                    format!(
+                        "context {c}'s give of pool memory {at:#x} waits for its command buffers"
+                    )
                 });
                 let drain = decoder.drain_context(
                     context,
