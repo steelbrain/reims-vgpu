@@ -67,6 +67,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use metal2vulkan_runtime::host_time;
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{RawRwLock, RwLock};
+use reims_vgpu_graphics::open_wait;
 use reims_vgpu_graphics::ops::RgfxCommandBuffer;
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::snapshot::DisplaySnapshot;
@@ -850,11 +851,16 @@ fn start_counts_thread() {
     });
 }
 
-/// The counts' thread ([`start_counts_thread`]).
+/// The counts' thread ([`start_counts_thread`]). Between its looks it says in the log the answers
+/// the guest has waited for since long ([`open_wait::owed`]): it wakes for that at most once each 2 s,
+/// and only while such answers are owed.
 fn rewrite_counts() {
     let mut looks = 0;
     loop {
-        std::thread::sleep(reims_vgpu_vulkan::answer::COUNTS_REWRITE);
+        let next = open_wait::after(reims_vgpu_vulkan::answer::COUNTS_REWRITE);
+        while open_wait::sleep_owed(next) {
+            entry::run(open_wait::say_owed);
+        }
         entry::run(|| reims_vgpu_vulkan::answer::write_changed_counts(&mut looks));
     }
 }
@@ -4104,6 +4110,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn close_context(&self, context: u32, answer: CompleteAnswer) {
         // Its waits' ends and its frees, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(CloseMarks::asked());
+        let owed = open_wait::owed("close", (context, 0), |(c, _)| {
+            format!("context {c}'s close waits for its command buffers, or its objects' release")
+        });
         // After its no-copy buffers being made, so none lands in the table its close empties.
         self.pages_buffers.wait(pages_context(context));
         marks.pages();
@@ -4132,6 +4141,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 context,
                 true,
                 Box::new(move || {
+                    drop(owed);
                     let drained = host_time();
                     let mut shared = Freed::default();
                     if let Some((ledger, gone)) = gone {
@@ -4412,6 +4422,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn release_block(&self, release: &RgfxBlockRelease, answer: CompleteAnswer) {
         // Its waits' ends, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(ReleaseMarks::asked());
+        // Until only a display's show holds the block, which ends with the guest's next present.
+        let owed = open_wait::owed("release", (release.context, release.offset), |(c, at)| {
+            format!(
+                "context {c}'s release of block {at:#x} waits for the command buffers that may use \
+                 it, or for its surface's copy"
+            )
+        });
         let block = trail::Held::at(Some(release.context), Some(release.offset));
         let size = release.size;
         trail::record(trail::Kind::ReleaseAsked { size }, block);
@@ -4479,6 +4496,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let m = Arc::clone(&marks);
         let answer: DrainAnswer = Box::new(move || {
             m.unshared();
+            drop(owed);
             answer();
         });
         let answer = decoder.after_unshares(release.offset, answer);
@@ -4604,10 +4622,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let (context, pool_offset, length) = (give.context, give.pool_offset, give.length);
                 let ledger = ledger.clone();
                 let in_flight = decoder.in_flight_read(context);
+                let owed = open_wait::owed("pool give", (context, pool_offset), |(c, at)| {
+                    format!("context {c}'s give of pool memory {at:#x} waits for its command buffers")
+                });
                 let drain = decoder.drain_context(
                     context,
                     false,
                     Box::new(move || {
+                        drop(owed);
                         let drained = host_time();
                         ledger.free(&[carve]);
                         let split = Split::Give {

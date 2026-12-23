@@ -9,6 +9,12 @@
 //! wakes meanwhile anyway ([`OpenWait::due`]). A wait's start reads the clock once; what finds
 //! nothing to wait for reads none.
 //!
+//! **An answer owed** to the guest ([`owed`]) is such a wait too: it is given by whichever thread
+//! ends the work before it, and none sleeps for it. It is kept in a table while it is owed, which
+//! the process's counts' thread looks at ([`sleep_owed`], [`say_owed`]): told of a first answer, it
+//! wakes [`SAID_AFTER`] on, so however many come, it wakes for them once in that time at most, and
+//! not at all while none is owed.
+//!
 //! **The rate.** A site, the kind of wait, begins at most one line every [`SAID_EVERY`], however
 //! many waits of it stand. A wait held back so is not forgotten: it is looked at again as the
 //! site's next line may go, so of the waits that never end one of each site is always said, and
@@ -168,6 +174,107 @@ impl Drop for OpenWait {
     }
 }
 
+/// Whose answer is owed: a context, and an object of it.
+type Whose = (u32, u64);
+
+/// An answer owed in the table: its wait, whose it is, and its line's text.
+type Entry = std::sync::Arc<Mutex<(OpenWait, Whose, fn(Whose) -> String)>>;
+
+/// The answers owed ([`owed`]).
+struct Table {
+    next: u64,
+    owed: BTreeMap<u64, Entry>,
+    /// When the table is to be looked at, where any of it is.
+    look: Option<u64>,
+}
+
+static OWED: Mutex<Table> = Mutex::new(Table {
+    next: 0,
+    owed: BTreeMap::new(),
+    look: None,
+});
+
+/// The table is to be looked at sooner than it was.
+static SOONER: Condvar = Condvar::new();
+
+/// An answer owed to the guest ([`owed`]), until it drops.
+#[derive(Debug)]
+pub struct Owed(u64);
+
+/// The guest waits from now for an answer of the kind `site`, `whose`: said in the log where it is
+/// still owed [`SAID_AFTER`] on, as `what` names it, and again as it is given.
+pub fn owed(site: &'static str, whose: Whose, what: fn(Whose) -> String) -> Owed {
+    let mut open = OpenWait::new(site);
+    let look = now_ns().saturating_add(open.left().map_or(0, ns));
+    let mut table = OWED.lock();
+    let id = table.next;
+    table.next += 1;
+    (table.owed).insert(id, std::sync::Arc::new(Mutex::new((open, whose, what))));
+    let sooner = table.look.is_none_or(|at| look < at);
+    if sooner {
+        table.look = Some(look);
+    }
+    drop(table);
+    if sooner {
+        SOONER.notify_all();
+    }
+    Owed(id)
+}
+
+impl Drop for Owed {
+    /// The answer is given: its end is said, where it was, with the table's lock let go of.
+    fn drop(&mut self) {
+        let entry = OWED.lock().owed.remove(&self.0);
+        drop(entry);
+    }
+}
+
+/// `time` from now, for [`sleep_owed`].
+pub fn after(time: Duration) -> u64 {
+    now_ns().saturating_add(ns(time))
+}
+
+/// Sleeps until `until` ([`after`]), or until the answers owed are to be looked at ([`say_owed`]): whether they
+/// are.
+pub fn sleep_owed(until: u64) -> bool {
+    let mut table = OWED.lock();
+    loop {
+        let now = now_ns();
+        if table.look.is_some_and(|at| at <= now) {
+            return true;
+        }
+        if until <= now {
+            return false;
+        }
+        let next = table.look.map_or(until, |at| at.min(until));
+        let _ = SOONER.wait_for(&mut table, Duration::from_nanos(next - now));
+    }
+}
+
+/// Says each answer owed that is due, and sets when the table is looked at next. No lock an answer
+/// is given under is held over a line.
+pub fn say_owed() {
+    let entries: Vec<Entry> = {
+        let mut table = OWED.lock();
+        table.look = None;
+        table.owed.values().cloned().collect()
+    };
+    let mut next = None;
+    for entry in entries {
+        let mut entry = entry.lock();
+        let (open, whose, what) = &mut *entry;
+        if open.due() {
+            open.say(what(*whose));
+        }
+        if let Some(left) = open.left() {
+            let at = now_ns().saturating_add(ns(left));
+            next = Some(next.map_or(at, |n: u64| n.min(at)));
+        }
+    }
+    let mut table = OWED.lock();
+    table.look = table.look.into_iter().chain(next).min();
+}
+
 /// The lines written, each with its site.
 #[cfg(test)]
 static LINES: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
@@ -246,6 +353,31 @@ mod tests {
             all[1].ends_with("s: b waits for a flag, false now"),
             "{all:?}"
         );
+    }
+
+    /// An answer owed past [`SAID_AFTER`] is said by the thread that looks at the table, and said
+    /// again once it is given; one given before is not, and with none owed the thread wakes for
+    /// nothing
+    #[test]
+    fn an_answer_the_guest_waits_for_is_said() {
+        assert!(!sleep_owed(after(Duration::ZERO)));
+        let what = |(context, at)| format!("context {context}'s release of block {at:#x}");
+        let short = owed("answer", (4, 0x1000), what);
+        let long = owed("answer", (5, 0x2000), what);
+        drop(short);
+        let from = now_ns();
+        assert!(sleep_owed(after(Duration::from_secs(30))));
+        assert!(now_ns() - from < ns(Duration::from_secs(10)));
+        say_owed();
+        let open = lines("answer");
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(open[0].ends_with("context 5's release of block 0x2000"));
+        assert!(OWED.lock().look.is_none(), "said, it is looked at no more");
+        drop(long);
+        let all = lines("answer");
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[1].starts_with("a wait ended after "), "{all:?}");
+        assert!(!sleep_owed(after(Duration::ZERO)) && OWED.lock().owed.is_empty());
     }
 
     /// A wait looked at long past its time, as after the host slept, is not said for it, only
