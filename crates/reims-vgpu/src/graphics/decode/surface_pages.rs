@@ -1258,6 +1258,41 @@ impl Drop for ViewAddress {
     }
 }
 
+/// The pages of the guest's RAM some runs lie in, as ranges in order, apart from one another:
+/// what other runs are asked to share a page with ([`Self::meet`]).
+pub(crate) struct PagesOf(Vec<Range<u64>>);
+
+impl PagesOf {
+    /// The pages `runs`, each (address, length), lie in.
+    pub(crate) fn runs(runs: &[(u64, u64)]) -> PagesOf {
+        let mut pages: Vec<Range<u64>> = runs.iter().map(|&run| pages_in(run)).collect();
+        pages.sort_unstable_by_key(|r| r.start);
+        let mut apart: Vec<Range<u64>> = Vec::with_capacity(pages.len());
+        for r in pages {
+            match apart.last_mut() {
+                Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                _ => apart.push(r),
+            }
+        }
+        PagesOf(apart)
+    }
+
+    /// Whether a run of `runs` lies in one of the pages.
+    pub(crate) fn meet(&self, runs: &[(u64, u64)]) -> bool {
+        runs.iter().any(|&run| {
+            let r = pages_in(run);
+            let at = self.0.partition_point(|p| p.end <= r.start);
+            self.0.get(at).is_some_and(|p| p.start < r.end)
+        })
+    }
+}
+
+/// The pages the run of `length` bytes at `address` lies in.
+fn pages_in((address, length): (u64, u64)) -> Range<u64> {
+    let end = address.saturating_add(length);
+    address / GUEST_PAGE * GUEST_PAGE..end.div_ceil(GUEST_PAGE).saturating_mul(GUEST_PAGE)
+}
+
 /// What makes the view of a block named by its runs (the module doc): its runs, checked, the
 /// guest's RAM they are mapped through, and the platform's hold on it.
 pub(crate) struct Unmade<P: Platform> {
@@ -1281,6 +1316,11 @@ impl<P: Platform> Unmade<P> {
     /// The surface's bytes.
     pub(crate) fn length(&self) -> u64 {
         self.length
+    }
+
+    /// The runs of the guest's RAM that hold them, in order.
+    pub(crate) fn runs(&self) -> &[(u64, u64)] {
+        &self.key
     }
 
     /// The view, mapped now, and a Shared buffer over the whole of it on `device`, which holds
@@ -2923,6 +2963,20 @@ impl<P: Platform> SurfaceViews<P> {
     /// mapped while it lives: what an import of a run of it holds ([`Self::private_ram`]).
     pub(crate) fn lease(&self) -> Option<Lease> {
         self.memory.as_ref().map(|(_, lease)| Arc::clone(lease))
+    }
+
+    /// The contexts whose GPU work may write the guest's pages through a pages block's import, each
+    /// once: those of the live blocks that hold one, but the read-only blocks', whose buffers drop
+    /// the GPU's writes; where `over` is given, only of the blocks with a page in it.
+    pub(crate) fn importers(&self, over: Option<&PagesOf>) -> Vec<u32> {
+        let mut contexts: Vec<u32> = (self.private.values())
+            .filter(|p| matches!(&p.view, Some((_, Some(_)))) && !p.access.read_only())
+            .filter(|p| over.is_none_or(|pages| pages.meet(&p.runs)))
+            .map(|p| p.context)
+            .collect();
+        contexts.sort_unstable();
+        contexts.dedup();
+        contexts
     }
 
     /// Whether the block at `block` is a pages block whose view is not made yet: its first

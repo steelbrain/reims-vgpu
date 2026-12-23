@@ -175,6 +175,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) {
         let region = std::sync::Arc::clone(&self.shared.region);
         self.surface_caches.set_in_place(maker, memory, region);
+        let shared = std::sync::Arc::downgrade(&self.shared);
+        (self.surface_caches).set_written_over(std::sync::Arc::new(move |runs| {
+            (shared.upgrade()).is_some_and(|shared| shared.may_be_written(runs))
+        }));
     }
 
     /// Asks `refused` ahead of each import of a surface's pages for an image in place
@@ -7328,6 +7332,54 @@ mod tests {
         assert_eq!(imports(&r.p.call_log().since(mark)), 1, "at the move");
         assert_eq!(made.lock().len(), 1);
         assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
+    /// A make over pages a process holds a no-copy buffer over too, while a command buffer of
+    /// that process's is committed and not completed, is refused as `busy` before the pages are
+    /// imported, though the buffer names no surface: its shaders may write the pages through the
+    /// first import, whose writes the second would undo. The begin after its end moves the shape
+    /// in place. One over other pages, and one the process maps read-only, refuse nothing
+    /// (`shapes`, "The hold")
+    #[test]
+    fn a_make_over_pages_a_no_copy_buffer_s_work_may_write_imports_nothing() {
+        use reims_vgpu_graphics::wire::{RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY};
+        let over = BLOCK + 0x8000;
+        let read_only = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
+        // The surface's pages are 1 and 2.
+        for (first, pages, flags, refuses) in [
+            (2, 2, RGFX_SURFACE_PAGES_PRIVATE, true),
+            (0, 4, RGFX_SURFACE_PAGES_PRIVATE, true),
+            (3, 2, RGFX_SURFACE_PAGES_PRIVATE, false),
+            (2, 2, read_only, false),
+        ] {
+            let case = format!("{pages} pages from page {first}, flags {flags:#x}");
+            let mut r = shaped_staged();
+            r.dec.set_view_imports(Arc::new(|_, _, _, _, then| {
+                Some((0x1000_0000, then, crate::platform::fake_known_switch()))
+            }));
+            let made = in_place_of(&r, Some("host-memory"), |_, _| None);
+            let named = r.pages_flagged(over, 0, &[(first, pages)], pages * r.page, flags);
+            assert_eq!(named, RGFX_STATUS_OK, "{case}");
+            assert_ne!(r.dec.pages_address(&r.device, over), 0, "{case}: imported");
+            use_flagged(&mut r, 2, 0x101, &[]);
+            assert_eq!(r.p.world().committed().len(), 1, "{case}: in flight");
+
+            let mark = r.p.call_log().mark();
+            writable_at(&mut r, 25, 0);
+            let at_the_make = usize::from(!refuses);
+            assert_eq!(imports(&r.p.call_log().since(mark)), at_the_make, "{case}");
+            assert_eq!(made.lock().len(), at_the_make, "{case}");
+            let shapes = r.dec.caches().counts().shapes;
+            assert_eq!(shapes.hold_busy, u64::from(refuses), "{case}");
+
+            complete_staged(&r);
+            use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+            complete_staged(&r);
+            assert_eq!(imports(&r.p.call_log().since(mark)), 1, "{case}: once");
+            assert_eq!(made.lock().len(), 1, "{case}");
+            let shapes = r.dec.caches().counts().shapes;
+            assert_eq!(shapes.moved_in_place, u64::from(refuses), "{case}");
+        }
     }
 
     /// A refusal in place that depends on the buffer or its place (here `alignment`), and one

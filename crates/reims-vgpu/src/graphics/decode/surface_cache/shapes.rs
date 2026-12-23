@@ -316,6 +316,15 @@
 //!   the make was decided), which a download inside the span would copy into them, or the block was
 //!   named again over other pages since the make was decided, so the guest has the old ones back
 //!   and the word raised is another surface's ([`HOLD_BUSY`]).
+//!   It is `busy` too where a process has a no-copy buffer over memory of the surface's (a pages
+//!   block with a page of it, imported on its own) and a command buffer committed and not
+//!   completed, whatever that names, as its shaders may write the pages through that import
+//!   (`super::WrittenOver`): an import on Windows undoes the GPU's writes to the first byte of a
+//!   page through an earlier import of it as it does the CPU's (**measured** on an Intel GPU
+//!   there: 63 such bytes lost in 5,192 rounds, none in 5,288 without the second import), and so
+//!   do the make's own copies anywhere under the image. Nothing waits: the shape moves once the
+//!   process has no work out at a begin, and stays on the platform's own image while it always
+//!   has. A buffer such a process commits inside the span is not kept out.
 //!   Else the block is marked made until the span ends, and a begin that uses it (a use it
 //!   names, a block its work reaches, a present's fill) waits for that before it counts the use
 //!   or fills the cache, at most `HOLD_BEGIN_BOUND`, and a `SURFACE_PAGES` naming the block again

@@ -7079,10 +7079,16 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether a make in place over the block at `block`'s pages, which `pages` makes the import
     /// of, is refused as `busy` now ([`HoldFence`]'s `before`), counted: the block has other pages
-    /// than those, another make holds it, or its pages may not be copied out and back
-    /// ([`Self::hold_busy`]).
-    fn refuses_busy(&mut self, block: u64, pages: Option<&Arc<Unmade<P>>>) -> bool {
-        let busy = !self.same_pages(block, pages)
+    /// than those, another make holds it, its pages may not be copied out and back
+    /// ([`Self::hold_busy`]), or they are `written_over` ([`WrittenOver`]).
+    fn refuses_busy(
+        &mut self,
+        block: u64,
+        pages: Option<&Arc<Unmade<P>>>,
+        written_over: bool,
+    ) -> bool {
+        let busy = written_over
+            || !self.same_pages(block, pages)
             || self.making.contains_key(&block)
             || self.hold_busy(block);
         if busy {
@@ -10055,6 +10061,9 @@ pub(crate) struct Caches<P: Platform> {
     /// The region the cached blocks' headers lie in, whose hold words a make in place raises
     /// ([`Self::set_in_place`], [`HoldFence`]).
     hold_region: OnceLock<Arc<Region>>,
+    /// What tells that GPU work may be writing a surface's pages through another import of them
+    /// ([`Self::set_written_over`]).
+    written_over: OnceLock<WrittenOver>,
     /// What wakes the guest's locks waiting on a hold word ([`Self::set_hold_wake`]).
     hold_wake: OnceLock<HoldWake>,
     /// Whether the guest's driver took `SURFACE_HOLD`, as [`SurfaceCaches`]' own, read with no
@@ -10354,6 +10363,11 @@ pub(crate) type InPlaceRefusedAhead<P> = Arc<
 /// What wakes the guest's CPU locks waiting on the hold word of the block at the region offset
 /// given, once it is lowered ([`shapes`]' "The hold"; `reims_vgpu_graphics::HoldWaker`).
 pub(crate) type HoldWake = Arc<dyn Fn(u64) + Send + Sync>;
+
+/// Whether GPU work may be writing the pages the runs it is given lie in through an import of
+/// them that is not the surface's: a process's no-copy buffer over a surface's memory
+/// ([`shapes`]' "The hold").
+pub(crate) type WrittenOver = Arc<dyn Fn(&[(u64, u64)]) -> bool + Send + Sync>;
 
 /// What a texture that makes a new shape tells the shape's make in place over the pages
 /// ([`shapes`]' "In place"): the usage it declares, which the image takes, and its surface's CPU
@@ -10733,7 +10747,9 @@ impl<P: Platform> HoldFence<'_, P> {
 impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     /// The pages' bytes are about to be copied out: refused where the guest's driver did not
     /// take the hold or the block has no hold word (`no-lock-hold`), where the cache is in use or a
-    /// copy of its pages is in flight (`busy`; [`SurfaceCaches::hold_busy`]), where the block no
+    /// copy of its pages is in flight (`busy`; [`SurfaceCaches::hold_busy`]), where GPU work may be
+    /// writing them through another import (`busy` too; [`WrittenOver`], asked before the caches'
+    /// lock is taken, as it takes others), where the block no
     /// longer has the pages the make was decided over (`busy` too: named again since, over others,
     /// so the guest has the old ones back, and no hold of the new ones keeps a write to those from
     /// the copy back), or where, once the hold word was raised, a CPU lock had moved the surface's
@@ -10743,6 +10759,8 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     /// until [`Self::after`], and the word stays raised, so a read-write CPU lock waits.
     fn before(&mut self) -> Result<(), &'static str> {
         let entered = self.now.as_ref().map(|now| now());
+        let written_over = (self.pages.zip(self.caches.written_over.get()))
+            .is_some_and(|(pages, written)| written(pages.runs()));
         let mut st = self.caches.lock();
         let mut word = None;
         if let Some(cache) = st.by_block.get_mut(&self.block) {
@@ -10754,7 +10772,7 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
             return Err(NO_LOCK_HOLD);
         };
         self.word = Some(word);
-        if st.refuses_busy(self.block, self.pages) {
+        if st.refuses_busy(self.block, self.pages, written_over) {
             return Err("busy");
         }
         st.making.insert(self.block, Landing::new());
@@ -11275,6 +11293,7 @@ impl<P: Platform> Caches<P> {
             in_place_maker: OnceLock::new(),
             refused_ahead: OnceLock::new(),
             hold_region: OnceLock::new(),
+            written_over: OnceLock::new(),
             hold_wake: OnceLock::new(),
             hold_taken: AtomicBool::new(false),
             age_timer: OnceLock::new(),
@@ -11358,6 +11377,12 @@ impl<P: Platform> Caches<P> {
             st.counts.shapes.hold_no_word += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_NO_WORD);
         }
+    }
+
+    /// Refuses a make in place as `busy` from now on where `written` tells that GPU work may be
+    /// writing its pages through another import ([`HoldFence`]'s `before`); a second is ignored.
+    pub(crate) fn set_written_over(&self, written: WrittenOver) {
+        let _ = self.written_over.set(written);
     }
 
     /// Wakes the guest's locks waiting on a hold word through `wake` from now on, once a make

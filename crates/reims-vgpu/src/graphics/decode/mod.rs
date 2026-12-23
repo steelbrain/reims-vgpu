@@ -1481,6 +1481,40 @@ impl<P: Platform> Shared<P> {
             .get_or_init(|| self.platform.new_shared_event_listener())
     }
 
+    /// Whether GPU work may be writing the guest's pages `runs` lie in through a pages block's
+    /// import: a context that holds one with a page among them ([`SurfaceViews::importers`]) has a
+    /// command buffer committed and not completed on a queue of its own. What a buffer over the
+    /// block names in its shaders is not known, so any work of the context's counts. Each lock is
+    /// taken alone, and the runs are looked through only where such a context has work out.
+    ///
+    /// [`SurfaceViews::importers`]: surface_pages::SurfaceViews::importers
+    fn may_be_written(&self, runs: &[(u64, u64)]) -> bool {
+        let mut busy = self.surface_views.lock().importers(None);
+        busy.retain(|&context| self.has_work_out(context));
+        if busy.is_empty() {
+            return false;
+        }
+        let pages = surface_pages::PagesOf::runs(runs);
+        let over = self.surface_views.lock().importers(Some(&pages));
+        over.iter().any(|context| busy.contains(context))
+    }
+
+    /// Whether a live queue of context `context` has a command buffer committed and not completed
+    /// ([`tables::QueueCounts::out`]).
+    fn has_work_out(&self, context: u32) -> bool {
+        let queues = self.surface_order.lock().queues_of(context);
+        let state = self.contexts.lock().get(&context).cloned();
+        let Some(state) = state else {
+            return false;
+        };
+        queues.into_iter().any(|queue| {
+            let out = state.with_live(queue, |entry| {
+                (entry.queue.as_ref()).is_some_and(|q| q.out.load(Ordering::Acquire) > 0)
+            });
+            out == Some(true)
+        })
+    }
+
     /// What of the guest's work is in flight as context `context`'s release is answered
     /// ([`crate::trail::InFlight`]): the holds on every other context's current drain but its
     /// state's own (each command buffer begun since its last drain began, and its earlier drains,
