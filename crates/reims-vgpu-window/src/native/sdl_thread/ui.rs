@@ -2010,9 +2010,8 @@ mod tests {
             };
             assert!(!look().1);
             // Asks for the keyboard grab, whether or not the driver has the window hold the keyboard.
-            let holds = move || {
-                on_ui(move || shell::with_shell(id, |s| s.input.holds_keyboard()).unwrap())
-            };
+            let holds =
+                move || on_ui(move || shell::with_shell(id, |s| s.input.holds_keyboard()).unwrap());
             assert!(holds());
             // The window's own and the wait's, with no release chord, as nothing is held.
             let waits = format!("{} - the disk is full, the VM waits", title(0));

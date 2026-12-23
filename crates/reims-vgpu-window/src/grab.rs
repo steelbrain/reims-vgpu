@@ -331,7 +331,10 @@ mod tests {
                 assert_eq!(grab.holds_keyboard(host), !released);
                 grab.stands(true);
                 grab.focus_gained();
-                assert!(!grab.holds_keyboard(host), "{host:?}: gained while it stands");
+                assert!(
+                    !grab.holds_keyboard(host),
+                    "{host:?}: gained while it stands"
+                );
                 grab.stands(false);
                 assert!(grab.holds_keyboard(host));
             }
