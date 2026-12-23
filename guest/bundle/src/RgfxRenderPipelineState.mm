@@ -1024,93 +1024,38 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	return static_cast<uint32_t>([self uniqueIdentifier]);
 }
 
+// A member that takes nothing and answers `value` alone.
+#define RGFX_ANSWERS(type, name, value) \
+	-(type)name                         \
+	{                                   \
+		return value;                   \
+	}
+
 // No debug instrumentation or global constants for any stage, no binaries and no explicit
 // visibility group: the device instruments no shader.
 
-- (id)vertexDebugInstrumentationData
-{
-	return nil;
-}
-
-- (uint64_t)vertexGlobalConstantsBase
-{
-	return 0;
-}
-
-- (uint64_t)vertexGlobalConstantsSize
-{
-	return 0;
-}
-
-- (id)fragmentDebugInstrumentationData
-{
-	return nil;
-}
-
-- (uint64_t)fragmentGlobalConstantsBase
-{
-	return 0;
-}
-
-- (uint64_t)fragmentGlobalConstantsSize
-{
-	return 0;
-}
-
-- (id)tileDebugInstrumentationData
-{
-	return nil;
-}
-
-- (uint64_t)tileGlobalConstantsBase
-{
-	return 0;
-}
-
-- (uint64_t)tileGlobalConstantsSize
-{
-	return 0;
-}
-
-- (id)meshDebugInstrumentationData
-{
-	return nil;
-}
-
-- (uint64_t)meshGlobalConstantsBase
-{
-	return 0;
-}
-
-- (uint64_t)meshGlobalConstantsSize
-{
-	return 0;
-}
-
-- (id)objectDebugInstrumentationData
-{
-	return nil;
-}
-
-- (uint64_t)objectGlobalConstantsBase
-{
-	return 0;
-}
-
-- (uint64_t)objectGlobalConstantsSize
-{
-	return 0;
-}
+RGFX_ANSWERS(id, vertexDebugInstrumentationData, nil)
+RGFX_ANSWERS(uint64_t, vertexGlobalConstantsBase, 0)
+RGFX_ANSWERS(uint64_t, vertexGlobalConstantsSize, 0)
+RGFX_ANSWERS(id, fragmentDebugInstrumentationData, nil)
+RGFX_ANSWERS(uint64_t, fragmentGlobalConstantsBase, 0)
+RGFX_ANSWERS(uint64_t, fragmentGlobalConstantsSize, 0)
+RGFX_ANSWERS(id, tileDebugInstrumentationData, nil)
+RGFX_ANSWERS(uint64_t, tileGlobalConstantsBase, 0)
+RGFX_ANSWERS(uint64_t, tileGlobalConstantsSize, 0)
+RGFX_ANSWERS(id, meshDebugInstrumentationData, nil)
+RGFX_ANSWERS(uint64_t, meshGlobalConstantsBase, 0)
+RGFX_ANSWERS(uint64_t, meshGlobalConstantsSize, 0)
+RGFX_ANSWERS(id, objectDebugInstrumentationData, nil)
+RGFX_ANSWERS(uint64_t, objectGlobalConstantsBase, 0)
+RGFX_ANSWERS(uint64_t, objectGlobalConstantsSize, 0)
 
 - (NSDictionary *)pipelineBinaries
 {
 	return @{};
 }
 
-- (uint32_t)explicitVisibilityGroupID
-{
-	return 0;
-}
+RGFX_ANSWERS(uint32_t, explicitVisibilityGroupID, 0)
 
 // MTLShaderValidationDisabled, as shaderValidation answers.
 - (NSInteger)shaderValidationState
@@ -1214,90 +1159,28 @@ RGFX_STAGE_FUNCTION_TABLES(Object)
 // pipeline of it emulates, and each answers as one that does not, 0, nil and NO (the base
 // answers from emulation properties that only its setters make). The flag
 // setUsesMeshShaderEmulation: sets is one the base's usesMeshShaderEmulation does not read.
-- (BOOL)usesMeshShaderEmulation
-{
-	return NO;
-}
+RGFX_ANSWERS(BOOL, usesMeshShaderEmulation, NO)
 
 - (void)setUsesMeshShaderEmulation:(BOOL)uses
 {
 	(void)uses;
 }
 
-- (id)emulationMeshShaderPSO
-{
-	return nil;
-}
-
-- (id)emulationObjectShaderPSO
-{
-	return nil;
-}
-
-- (id)emulationMeshPrefixSum1PSO
-{
-	return nil;
-}
-
-- (id)emulationMeshPrefixSum2PSO
-{
-	return nil;
-}
-
-- (id)emulationMeshPrefixSum3PSO
-{
-	return nil;
-}
-
-- (id)emulationNoObjectPrefixSumPSO
-{
-	return nil;
-}
-
-- (id)emulationObjectPrefixSumPSO
-{
-	return nil;
-}
-
-- (NSUInteger)emulationMeshSize
-{
-	return 0;
-}
-
-- (NSUInteger)emulationMeshMaxVertexCount
-{
-	return 0;
-}
-
-- (NSUInteger)emulationMeshMaxPrimitiveCount
-{
-	return 0;
-}
-
-- (NSUInteger)emulationObjectShaderIntermediateBufferSlot
-{
-	return 0;
-}
-
-- (NSUInteger)emulationMeshShaderIntermediateBufferSlot
-{
-	return 0;
-}
-
-- (NSUInteger)emulationVertexShaderIntermediateBufferSlot
-{
-	return 0;
-}
-
-- (NSUInteger)emulationPrimitiveTopology
-{
-	return 0;
-}
-
-- (NSUInteger)emulationPayloadMemoryLength
-{
-	return 0;
-}
+RGFX_ANSWERS(id, emulationMeshShaderPSO, nil)
+RGFX_ANSWERS(id, emulationObjectShaderPSO, nil)
+RGFX_ANSWERS(id, emulationMeshPrefixSum1PSO, nil)
+RGFX_ANSWERS(id, emulationMeshPrefixSum2PSO, nil)
+RGFX_ANSWERS(id, emulationMeshPrefixSum3PSO, nil)
+RGFX_ANSWERS(id, emulationNoObjectPrefixSumPSO, nil)
+RGFX_ANSWERS(id, emulationObjectPrefixSumPSO, nil)
+RGFX_ANSWERS(NSUInteger, emulationMeshSize, 0)
+RGFX_ANSWERS(NSUInteger, emulationMeshMaxVertexCount, 0)
+RGFX_ANSWERS(NSUInteger, emulationMeshMaxPrimitiveCount, 0)
+RGFX_ANSWERS(NSUInteger, emulationObjectShaderIntermediateBufferSlot, 0)
+RGFX_ANSWERS(NSUInteger, emulationMeshShaderIntermediateBufferSlot, 0)
+RGFX_ANSWERS(NSUInteger, emulationVertexShaderIntermediateBufferSlot, 0)
+RGFX_ANSWERS(NSUInteger, emulationPrimitiveTopology, 0)
+RGFX_ANSWERS(NSUInteger, emulationPayloadMemoryLength, 0)
 
 // Setting up an emulation, which the device's pipelines never are.
 
