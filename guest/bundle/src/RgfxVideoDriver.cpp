@@ -206,9 +206,8 @@ const RgfxVideoCodecCaps *hevcEncoder()
 // kInteractiveH264, kProcessH264): 25, macOS 26, the release its final pass's layout was measured
 // on (26.7.3, 25G342; encodeInteractive). x86-64 macOS ends at 26, so on an x86-64 guest this is
 // macOS 26 alone. A release is keyed as the kexts key one (rgfxVtServesRelease in
-// guest/kext/src/RgfxVtRoutes.hpp, RgfxGpuTime.hpp): by its major, never by a build, and each
-// schedule checks the block's layout itself. x86-64 alone: an arm64 guest is never offered the
-// pair.
+// guest/kext/src/RgfxVtRoutes.hpp): by its major, never by a build, and each schedule checks the
+// block's layout itself. x86-64 alone: an arm64 guest is never offered the pair.
 #if defined(__x86_64__)
 constexpr int kInteractiveFirstDarwin = 25;
 

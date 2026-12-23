@@ -1,4 +1,4 @@
-// RgfxGpuTime.hpp: which releases charge GPU time, the charge's clamp and the utilization.
+// RgfxGpuTime.hpp: the charge's clamp and the utilization.
 #include "RgfxGpuTime.hpp"
 
 #include <cstdio>
@@ -16,11 +16,6 @@ static void check(bool ok, const char *what)
 
 int main()
 {
-	check(!rgfxGpuTimeRelease(24), "macOS 15 (Darwin 24) charges nothing");
-	check(!rgfxGpuTimeRelease(20), "macOS 11 (Darwin 20) charges nothing");
-	check(rgfxGpuTimeRelease(25), "macOS 26 (Darwin 25) charges");
-	check(rgfxGpuTimeRelease(26), "a later release charges");
-
 	{
 		// An idle process's first charge may start a window back; a modest one is charged whole.
 		uint64_t until = 0;

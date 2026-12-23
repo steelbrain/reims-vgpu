@@ -298,7 +298,7 @@ void checkBundle(thread_call_param_t accelerator, thread_call_param_t)
 	IOLockUnlock(bundle.lock);
 }
 
-// The device's GPU busy time and its statistics (RgfxGpuTime.hpp), on macOS 26 and later alone.
+// The device's GPU busy time and its statistics (RgfxGpuTime.hpp).
 // The busy time every client charged, added atomically (addGpuBusy); and the repeating tick that
 // publishes its share of each second as PerformanceStatistics, as Intel's and AMD's accelerators
 // publish theirs, so an idle device reads 0 again. Under lock: whether the tick runs and whether
@@ -375,12 +375,9 @@ void tickGpuStats(thread_call_param_t accelerator, thread_call_param_t)
 	IOLockUnlock(gpuStats.lock);
 }
 
-// Starts the tick on macOS 26 and later; nothing where the release charges no GPU time, or where
-// there is no memory for it (the statistics then stay unpublished).
+// Starts the tick; nothing where there is no memory for it (the statistics then stay unpublished).
 void startGpuStats(RgfxAccelerator *accelerator)
 {
-	if (!rgfxGpuTimeKernel())
-		return;
 	// The lock a stop left is taken again (it is never freed: stopGpuStats).
 	IOLock *lock = gpuStats.lock ? gpuStats.lock : IOLockAlloc();
 	thread_call_t call = thread_call_allocate(tickGpuStats, accelerator);
@@ -787,7 +784,7 @@ bool RgfxAccelerator::start(IOService *provider)
 		      "and %s are on disk\n",
 		      regionSize, fb ? "named" : "not yet started", bundle.paths.executable,
 		      bundle.paths.marker);
-	// The GPU statistics, on macOS 26 and later (RgfxGpuTime.hpp).
+	// The GPU statistics (RgfxGpuTime.hpp).
 	startGpuStats(this);
 	OSSafeReleaseNULL(fb);
 	return true;

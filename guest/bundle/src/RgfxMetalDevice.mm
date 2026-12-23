@@ -83,7 +83,7 @@ struct RgfxKextLink {
 	// (rgfxKextWaitCompletions); null until it is made.
 	RgfxSerializer *serializer = nullptr;
 	// Whether the kext takes the process's GPU time with the completion thread's wait
-	// (kRgfxKextFeatureGpuTime, which it offers on macOS 26 and later alone).
+	// (kRgfxKextFeatureGpuTime).
 	bool gpuTime = false;
 	// Whether the kext takes a queue's count with its create (kRgfxKextFeatureQueueCount).
 	bool queueCount = false;

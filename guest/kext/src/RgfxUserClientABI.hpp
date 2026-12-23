@@ -583,7 +583,7 @@ enum {
 	kRgfxKextFeatureAnsweredCreates = 1 << 22,
 	// WaitCompletions' (0x107) second scalar in: the GPU time, in nanoseconds, of the client's
 	// command buffers completed since its last call, which the kext charges to the process
-	// (RgfxGpuTime.hpp); set only on macOS 26 (Darwin 25) and later; the x86-64 and arm64e kexts.
+	// (RgfxGpuTime.hpp); the x86-64 and arm64e kexts.
 	kRgfxKextFeatureGpuTime = 1 << 23,
 	// QueueCreate's (0x103) eighth input, the queue's maxCommandBufferCount, which the bundle
 	// sends for each queue it makes; the x86-64 and arm64e kexts.

@@ -25,7 +25,6 @@
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
 #include <kern/task.h>
-#include <libkern/version.h>
 #include <sys/proc.h>
 
 #include "RgfxGpuTime.hpp"
@@ -36,11 +35,6 @@
 // by the collection's slide). The time goes to the registry (the client's AppUsage and the
 // accelerator's statistics), and to the calling thread through RgfxGate where RgfxGate found the
 // function (rgfxChargeThreadGpu).
-
-bool rgfxGpuTimeKernel()
-{
-	return rgfxGpuTimeRelease(version_major);
-}
 
 namespace {
 // The uptime, in nanoseconds.
@@ -512,8 +506,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		if (!owner->poolMemory())
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeaturePool |
 			                               kRgfxKextFeaturePoolAddresses);
-		if (!rgfxGpuTimeRelease(version_major))
-			kext &= ~static_cast<uint64_t>(kRgfxKextFeatureGpuTime);
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
 		const uint32_t taken = owner->featureExtTaken();
@@ -1239,7 +1231,7 @@ IOReturn RgfxAcceleratorUserClient::waitCompletionsMethod(IOExternalMethodArgume
 
 void RgfxAcceleratorUserClient::chargeGpu(uint64_t ns)
 {
-	if (ns == 0 || !rgfxGpuTimeRelease(version_major))
+	if (ns == 0)
 		return;
 	const uint64_t now = rgfxUptimeNs();
 	ns = rgfxGpuCharge(ns, now, &gpuChargedUntilNs);

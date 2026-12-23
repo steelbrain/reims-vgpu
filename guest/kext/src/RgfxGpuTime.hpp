@@ -1,6 +1,6 @@
 /*
  * RgfxGpuTime: the GPU time the kext charges each process and the utilization it publishes for
- * the accelerator, on macOS 26 (Tahoe, Darwin 25) and later alone.
+ * the accelerator, on every release.
  *
  * The bundle sums its command buffers' GPU time, which each completion carries from the host
  * (RgfxCbComplete's gpu_start_ns and gpu_end_ns), and hands it to the kext with its completion
@@ -9,8 +9,8 @@
  * (AppUsage) and the accelerator's busy share each second (PerformanceStatistics). It imports no
  * ml_gpu_stat_update, the kernel's charge of a thread's GPU counter (no KPI, and a weak kernel
  * import is none OpenCore can bind absent: docs/lessons.md); it asks RgfxGate to charge the
- * calling thread (kRgfxGpuStatFunction), which RgfxGate does on x86-64 where its look-up through
- * Graft found the function, and answers kIOReturnUnsupported elsewhere.
+ * calling thread (kRgfxGpuStatFunction), which RgfxGate does on x86-64 from macOS 26 (Darwin 25),
+ * where its look-up through Graft found the function, and answers kIOReturnUnsupported elsewhere.
  *
  * Our own C++, with no kernel header, so a host test compiles it (tests/gpu_time_test.cpp).
  */
@@ -19,26 +19,11 @@
 
 #include <stdint.h>
 
-/// The first Darwin major release the kext charges GPU time on: 25, macOS 26 (Tahoe). Every
-/// earlier one keeps the kext as it was: no feature bit, no charge, no statistics.
-constexpr int kRgfxGpuTimeFirstDarwin = 25;
-
-/// Whether Darwin major release `darwinMajor` (the kernel's version_major) charges GPU time.
-constexpr bool rgfxGpuTimeRelease(int darwinMajor)
-{
-	return darwinMajor >= kRgfxGpuTimeFirstDarwin;
-}
-
 /// The platform function the kext calls on RgfxGate's service (callPlatformFunction, on the
 /// charging process's thread) to charge GPU time to that thread through ml_gpu_stat_update,
 /// which RgfxGate looks up through Graft on macOS 26 and later (guest/rgfxgate/src/RgfxGate.cpp,
 /// which names it the same): param1 is the nanoseconds.
 constexpr const char *kRgfxGpuStatFunction = "rgfx-gpu-stat-update";
-
-/// Whether the running kernel charges GPU time: rgfxGpuTimeRelease of its version_major. Defined
-/// in the kext (RgfxAcceleratorUserClientContexts.cpp), whose one file includes
-/// <libkern/version.h>: its global `version` would shadow the `version` names elsewhere.
-bool rgfxGpuTimeKernel();
 
 /// How far past now a process's charges may reach: 5 ms, as a completion pass can carry a buffer
 /// that ran just before the time already charged ends.

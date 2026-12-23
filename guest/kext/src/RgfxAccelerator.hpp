@@ -97,8 +97,7 @@ enum {
 // unlock seed (rgfxSurfaceUnlockSeedExported), SubmitBatch's publish of a queue's ring,
 // OpenContext's doorbell page, on x86-64 CpuPats (RgfxPat.hpp), ZeroedBlocks (RgfxBlockZero.hpp),
 // Pool and PoolAddresses, which Features leaves out where the device has no pool (poolMemory),
-// PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime, which Features
-// leaves out before macOS 26 (rgfxGpuTimeRelease, RgfxGpuTime.hpp), QueueCount and
+// PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime, QueueCount and
 // SharedEventTokens. Each bit is set by the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
