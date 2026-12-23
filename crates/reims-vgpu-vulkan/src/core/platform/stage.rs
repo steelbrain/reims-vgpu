@@ -16,8 +16,11 @@
 //!   for [`END_KEPT`] alone, and the first refusal after that starts one fill again. A failed
 //!   fill's end tells of the host at that moment (no room for what runs it, no process) and not of
 //!   the stage, which compiles once the host can. A filled stage is refused again only where the
-//!   store let go of its compile since, as one of bounded size does of those used longest ago. A
-//!   cancelled fill keeps nothing: the next refusal starts its stage's fill again.
+//!   store let go of its compile since, as one of bounded size does of those used longest ago. One
+//!   refused by a call that began after its fill, within that time, is one whose compile the store
+//!   never answers (what fills it keys it otherwise, or the store holds no such entry): its end is
+//!   kept for the process's run, as another fill would do no more. A cancelled fill keeps nothing:
+//!   the next refusal starts its stage's fill again.
 //! - **Nothing waits but a hold.** [`StageFills::fill`] returns at once. A walk's dispatch waits
 //!   for its fill ([`Fill::wait`]); a make is made again at its fill's end ([`Fill::on_end`]); a
 //!   make ahead waits for nothing.
@@ -51,15 +54,16 @@ use super::os::clock::MonoTime;
 use crate::core::sync::{Condvar, Mutex};
 
 /// How long the end of a fill that failed, or filled its stage, is kept for its key
-/// ([`StageFills::fill`]): a stage whose fill fails each time, or whose compile the store does not
-/// hold after it, is filled once in this long at most, however often it is refused.
+/// ([`StageFills::fill`]): a stage whose fill fails each time is filled once in this long at most,
+/// however often it is refused.
 pub const END_KEPT: Duration = Duration::from_secs(60);
 
 /// How a stage's fill ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillEnd {
     /// The store has the stage's compile: a make of the stage finds it there. One refused
-    /// [`END_KEPT`] later, the store having let go of it, has the stage filled again.
+    /// [`END_KEPT`] later, the store having let go of it, has the stage filled again; one refused
+    /// right after the fill never has.
     Filled,
     /// The compile passed its memory or time cap, failed, or ended what ran it by a fault before
     /// its answer, and the platform recorded the breach: a make of the stage refuses.
@@ -213,12 +217,21 @@ impl Fill {
     }
 }
 
+/// How a key's last fill ended.
+struct Kept {
+    end: FillEnd,
+    at: MonoTime,
+    /// Kept for the process's run, where otherwise it is for [`END_KEPT`]: a breach, and a fill
+    /// after which the store still refuses its stage.
+    for_the_run: bool,
+}
+
 /// The fills' state.
 struct FillsState<K> {
     /// The fills running, by key.
     running: HashMap<K, Arc<Fill>>,
-    /// How each key's last fill ended, and when; no cancelled one.
-    ended: HashMap<K, (FillEnd, MonoTime)>,
+    /// How each key's last fill ended; no cancelled one.
+    ended: HashMap<K, Kept>,
     /// Closed: every fill asked for ends cancelled at once.
     closed: bool,
     /// The suspends not yet resumed: while there is one, every fill asked for ends cancelled at
@@ -283,7 +296,13 @@ impl<K: Eq + Hash> Shared<K> {
             if let Some((key, _)) = removed
                 && end != FillEnd::Cancelled
             {
-                state.ended.insert(key, (end, at));
+                let for_the_run = end == FillEnd::Breached;
+                let kept = Kept {
+                    end,
+                    at,
+                    for_the_run,
+                };
+                state.ended.insert(key, kept);
             }
         }
         // Its cancel is dropped: what ran the fill has ended.
@@ -324,7 +343,21 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
     /// ended with the end kept for its key (a breach's for good, another for [`END_KEPT`]), else a
     /// fill started now, for `site`. Returns at once.
     pub fn fill(&self, key: K, site: Site) -> Arc<Fill> {
-        let now = (self.shared.now)();
+        self.fill_since(key, site, None)
+    }
+
+    /// The time now by the fills' clock, which a call reads before it is made, for
+    /// [`Self::fill_since`].
+    pub fn now(&self) -> MonoTime {
+        (self.shared.now)()
+    }
+
+    /// [`Self::fill`] for a refusal of a call that began at `began`, where the caller says it. One
+    /// that began after the key's kept fill had filled the stage tells that the store does not
+    /// answer the compile it was given: the end is then kept for the process's run (the module
+    /// doc, "One end a key").
+    pub fn fill_since(&self, key: K, site: Site, began: Option<MonoTime>) -> Arc<Fill> {
+        let now = self.now();
         let fill = {
             let mut state = self.shared.state.lock();
             if state.closed || state.suspended > 0 {
@@ -333,10 +366,13 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
             if let Some(fill) = state.running.get(&key) {
                 return Arc::clone(fill);
             }
-            if let Some(&(end, at)) = state.ended.get(&key)
-                && (end == FillEnd::Breached || now.saturating_duration_since(at) < END_KEPT)
+            if let Some(kept) = state.ended.get_mut(&key)
+                && (kept.for_the_run || now.saturating_duration_since(kept.at) < END_KEPT)
             {
-                return Fill::ended_with(end);
+                if kept.end == FillEnd::Filled && began.is_some_and(|began| began >= kept.at) {
+                    kept.for_the_run = true;
+                }
+                return Fill::ended_with(kept.end);
             }
             let fill = Fill::running();
             state.running.insert(key.clone(), Arc::clone(&fill));
@@ -419,13 +455,14 @@ pub struct Refused<E> {
 /// A platform call that a stage's fill holds, a dispatch: `attempt`; where it refuses for a stage
 /// whose compile is not in the store (`stage_of` names the stage), the wait for that stage's fill
 /// ([`StageFills::fill`]), then, where the fill filled the store, `attempt` once more, whose
-/// answer stands. Otherwise the first refusal stands: after a breach, a failed or a cancelled
+/// answer stands: where that refuses for the stage too, the store never answers its compile, and
+/// the stage is not filled again ([`StageFills::fill_since`]). Otherwise the first refusal stands: after a breach, a failed or a cancelled
 /// fill, and at once for a stage whose fill's end is kept. A refusal says how the fill ended
 /// ([`Refused`]).
 pub fn held<K, T, E>(
     fills: &StageFills<K>,
     mut attempt: impl FnMut() -> Result<T, E>,
-    stage_of: impl FnOnce(&E) -> Option<K>,
+    stage_of: impl Fn(&E) -> Option<K>,
 ) -> Result<T, Refused<E>>
 where
     K: Eq + Hash + Clone + Send + 'static,
@@ -453,7 +490,15 @@ where
         fill: Some(end),
     };
     match end {
-        FillEnd::Filled => attempt().map_err(after_fill),
+        FillEnd::Filled => {
+            let again = fills.now();
+            attempt().map_err(|refused| {
+                if let Some(stage) = stage_of(&refused) {
+                    fills.fill_since(stage, Site::Dispatch, Some(again));
+                }
+                after_fill(refused)
+            })
+        }
         FillEnd::Breached | FillEnd::Failed | FillEnd::Cancelled => Err(after_fill(refused)),
     }
 }
@@ -732,6 +777,52 @@ mod tests {
         assert_eq!(again.end(), Some(FillEnd::Filled));
         assert_eq!(fills.fill(1, Site::Dispatch).end(), Some(FillEnd::Filled));
         assert_eq!(fake.starts(), 2);
+    }
+
+    /// A stage the store refuses right after its fill, as where the helper keys it otherwise than
+    /// this process, is not filled again in the run, however late it is asked for: neither one a
+    /// held call's second attempt was refused for, nor one a make that began after the fill was. A
+    /// make that began before its end tells nothing of the store.
+    #[test]
+    fn a_stage_refused_right_after_its_fill_is_not_filled_again() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        fake.pass(END_KEPT);
+        let before = fills.now();
+        fake.pass(Duration::from_secs(1));
+        let ending = {
+            let fake = fake.clone();
+            Holding::install(Rc::new(move |wait: &mut dyn FnMut()| {
+                fake.end(FillEnd::Filled);
+                wait();
+            }))
+        };
+        let refused = Refused {
+            error: 1,
+            fill: Some(FillEnd::Filled),
+        };
+        let call = || held(&fills, || Err::<(), _>(1), |&stage| Some(stage));
+        assert_eq!(call(), Err(refused.clone()));
+        for key in [2, 3] {
+            let _ = fills.fill(key, Site::Make);
+            fake.end(FillEnd::Filled);
+        }
+        let after = fills.now();
+        for (key, began) in [(2, after), (3, before)] {
+            let kept = fills.fill_since(key, Site::Make, Some(began));
+            assert_eq!(kept.end(), Some(FillEnd::Filled), "{key}");
+        }
+        assert_eq!(fake.starts(), 3);
+
+        for _ in 0..10 {
+            fake.pass(END_KEPT);
+            assert_eq!(call(), Err(refused.clone()));
+            let kept = fills.fill(2, Site::Make);
+            assert_eq!(kept.end(), Some(FillEnd::Filled));
+        }
+        assert_eq!(fake.starts(), 3, "filled once each");
+        assert_eq!(fills.fill(3, Site::Make).end(), None, "filled again");
+        drop(ending);
     }
 
     /// A cancel ends every running fill as cancelled at once, cancels what runs each, and keeps

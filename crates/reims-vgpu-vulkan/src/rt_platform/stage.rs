@@ -39,11 +39,12 @@
 //!   again: a stage refused while the host was short of memory compiles once it has room, with no
 //!   restart of the VM. A filled stage refused more than a minute after its fill, as rt's cache
 //!   directory keeps a bounded size and removes the entries used longest ago, asks a helper again
-//!   too, and its dispatch waits as the first did. After a breach, each later make or dispatch of
-//!   the stage, in this run and as long as rt keeps the breach, is rt's refusal at once
-//!   (`Gap::StageSize`, counted under `rt-refused-gap`), with no helper asked: a create fails, and
-//!   a dispatch encodes nothing and fails its command buffer with `Internal` (1), as the first did
-//!   (`super::compute`).
+//!   too, and its dispatch waits as the first did; one refused right after its fill, as where the
+//!   helper's device keys it otherwise than this one, is not filled again in this run. After a
+//!   breach, each later make or dispatch of the stage, in this run and as long as rt keeps the
+//!   breach, is rt's refusal at once (`Gap::StageSize`, counted under `rt-refused-gap`), with no
+//!   helper asked: a create fails, and a dispatch encodes nothing and fails its command buffer
+//!   with `Internal` (1), as the first did (`super::compute`).
 //! - A cancel of the fill kills the helper.
 //!
 //! Where there is no helper to run, no fill starts, and the stage's fill ends
@@ -158,7 +159,8 @@ pub(crate) fn counted<K>(code: &'static str, stage: Option<K>) -> Option<K> {
 }
 
 /// The request whose fill a dispatch's refusal `error` waits for ([`stage_of`]), counted under
-/// [`UNFILLED_AT_DISPATCH`] where there is one.
+/// [`UNFILLED_AT_DISPATCH`] where there is one: twice for a dispatch refused so again after its
+/// stage's fill filled the store.
 pub(crate) fn unfilled_at_dispatch(error: &rt::Error) -> Option<StageKey> {
     counted(UNFILLED_AT_DISPATCH, stage_of(error))
 }

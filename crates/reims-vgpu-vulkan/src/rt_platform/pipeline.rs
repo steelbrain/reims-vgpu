@@ -396,6 +396,7 @@ fn make(
 ) -> Result<RtObj<RtComputePipeline>, NsErrorText> {
     let mut taking = Taking::new(device);
     let started = trace::on().then(trace::now);
+    let began = device.stage_fills().now();
     let made =
         (device.rt()).new_compute_pipeline_state(descriptor, |samplers| taking.ids(samplers));
     if let Some(started) = started {
@@ -408,7 +409,8 @@ fn make(
         // make's caller makes at the fill's end (`stage::making`); counted apart from the make's
         // refusal (`super::stage`).
         if let Some(stage) = counted(UNFILLED_AT_MAKE, stage_of(error)) {
-            stage::refused_for(&device.stage_fills().fill(stage, Site::Make));
+            let fills = device.stage_fills();
+            stage::refused_for(&fills.fill_since(stage, Site::Make, Some(began)));
         }
     }
     let kernel = stage_function(&descriptor.kernel);
