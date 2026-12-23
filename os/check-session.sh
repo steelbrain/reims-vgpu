@@ -33,7 +33,8 @@ printf '%s\n' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" >> /etc/pac
 pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wmenu ly openssh sudo ttf-dejavu \
     grim wtype jq python sshpass > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
 
-useradd --create-home --shell /bin/bash check
+# Beside the installer's user, which is 1000.
+useradd --create-home --uid 2000 --shell /bin/bash check
 run=/run/check-session
 install -d -m 700 -o check -g check "$run"
 
@@ -82,6 +83,9 @@ in_front() {
         '$1 == id && $2 == "true" && $3 == "true" && $4 == w && $5 >= h - 60 { found = 1 }
          END { exit !found }'
 }
+# Keys, once sway and the window have taken the new keyboard: wtype makes one each time, and a
+# key at once after can be lost.
+keys() { as wtype -s 500 "$@"; }
 picture() {
     sleep 1
     as grim "$run/picture.png" && cp "$run/picture.png" "$out/$1.png"
@@ -120,30 +124,30 @@ pkill -u check -f '^sleep 1000$' || true
 wait "$vm" || true
 check "once it closes the terminal is in front" soon in_front foot
 
-as wtype q
+keys q
 check "q leaves reims-ctl" soon ctls 0
 sleep 1
-as wtype 'touch shell-works' -k Return
+keys 'touch shell-works' -k Return
 check "its terminal is then a shell" soon exists /home/check/shell-works
 picture 3-shell
 
-as wtype exit -k Return
+keys exit -k Return
 check "the shell's end closes the terminal" soon count 0
 picture 4-background
 
-as wtype -M logo -k Return -m logo
+keys -M logo -k Return -m logo
 check "Windows+Enter opens a terminal" soon in_front foot
 
 
-as wtype -M logo -k d -m logo
+keys -M logo -k d -m logo
 check "Windows+D opens the list of apps" soon pgrep -u check -x wmenu-run
 picture 5-apps
-as wtype -k Escape
+keys -k Escape
 
-as wtype -M logo -M shift -k q -m shift -m logo
+keys -M logo -M shift -k q -m shift -m logo
 check "Windows+Shift+Q closes the window" soon count 0
 
-as wtype -M logo -M shift -k e -m shift -m logo
+keys -M logo -M shift -k e -m shift -m logo
 check "Windows+Shift+E asks how to end the session" soon pgrep -u check -x swaynag
 picture 6-end
 
