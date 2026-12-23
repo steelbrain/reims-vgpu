@@ -1407,8 +1407,8 @@ uint32_t rvg_graphics_device_request_stop(RvgGraphicsDevice *device);
 // What the device's display shows now, read back into `dst`: the guest's scanout, or the
 // IOSurface its display pipe presents, through the display's colour, drawn as the device's
 // window draws it into a drawable of the display's mode, the size the guest is told (the
-// window's size in pixels, or 1920 x 1080 with no window); black where the guest shows nothing,
-// and while the guest's display sleeps (the panel off).
+// window's size in pixels, or with no window its headless mode, 1920 x 1080 where the config gives
+// none); black where the guest shows nothing, and while the guest's display sleeps (the panel off).
 // `*height` rows of `*width * 4` bytes each, BGRA8: B, G, R and A in memory, pixman's
 // x8r8g8b8 on a little-endian host. `width` and `height` (each NULL or writable) get the mode's
 // size whatever the result, so a call with a NULL `dst` asks the size. RVG_ERR_INVALID_ARGUMENT,

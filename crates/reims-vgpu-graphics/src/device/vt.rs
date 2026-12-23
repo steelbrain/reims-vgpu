@@ -301,10 +301,12 @@ impl Shared {
     /// Writes `event`, a `VT_MESSAGE` record of work begun at reset count `epoch`, into the
     /// VideoToolbox ring, then posts the `VT_RING` of the ring's count through it, waiting for
     /// nothing ([`Self::post_unwaiting`]), both with the ring held: the `VT_RING`s go out in the
-    /// order of their counts. True where it is written, or dropped for a reset since `epoch` or a
-    /// device not started; false, with nothing written, where the ring has no room for it or is
-    /// broken, for the caller to post it as a `VT_MESSAGE` event. The first of a spell of those
-    /// is told ([`RingDegradation::VtRingFull`]).
+    /// order of their counts, and the vector may be raised here with the ring held, which the
+    /// device's reset waits for ([`super::Host::raise_interrupt`]). True where it is written, or
+    /// dropped for a reset since `epoch` or a device not started; false, with nothing written,
+    /// where the ring has no room for it or is broken, for the caller to post it as a
+    /// `VT_MESSAGE` event. The first of a spell of those is told
+    /// ([`RingDegradation::VtRingFull`]).
     pub(crate) fn post_vt_ring(&self, event: &[u8], epoch: u64) -> bool {
         let mut ring = self.vt_ring.lock();
         if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
@@ -314,7 +316,7 @@ impl Shared {
             // The guest never arms the ring: its `VT_RING` raises the vector.
             Posted::Yes { .. } => {
                 self.vt_full.store(false, Ordering::Relaxed);
-                self.post_unwaiting(&vt_ring(ring.count()), epoch);
+                self.post_unwaiting(&vt_ring(ring.produced()), epoch);
                 return true;
             }
             Posted::NoRoom => "has no room".to_string(),

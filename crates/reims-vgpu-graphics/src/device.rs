@@ -544,7 +544,9 @@ pub trait Host: Send + Sync + 'static {
     /// of the device's waits for: a queue's claim on its messages, on its service thread and
     /// inside [`Device::mmio_write_taking`], and those the host holds while it posts or answers
     /// (`reims-vgpu`'s decoder, at a command buffer's `CB_SUBMITTED` posted as the buffer is
-    /// answered or taken).
+    /// answered or taken). One is held that the device's reset waits for, the VideoToolbox
+    /// ring's, around the raise for its `VT_RING` ([`VtLink`]): the raise resets no device, nor
+    /// waits for a thread that does.
     fn raise_interrupt(&self, vector: u32);
 
     /// Context `context` was closed (its process closed the device or died): the host drops every
@@ -3882,7 +3884,7 @@ fn run(then: Option<Then>) {
 }
 
 impl Drop for Device {
-    /// The device's end: both threads end without being waited for (the module doc).
+    /// The device's end: its threads end without being waited for (the module doc).
     fn drop(&mut self) {
         self.shared.end();
     }
@@ -7800,8 +7802,6 @@ fn page_runs(region: &Region, pages: &RgfxSurfacePages) -> Option<Vec<RgfxPageRu
     Some(runs)
 }
 
-/// A completion ring locked: waiting for it where `wait`, else only where no other thread holds
-/// it.
 /// Ring 0's thread `index` ([`lanes`], "Threads"): serves the lane `first`, then each lane it is
 /// given, until it has waited [`crate::keep::KEEP`] for one, or the device ends.
 fn serve_ring0(lanes: &Lanes, shared: &Weak<Shared>, index: usize, first: Key) {
@@ -8221,6 +8221,8 @@ fn lock_by<T>(lock: &Mutex<T>, by: Option<u64>) -> Option<MutexGuard<'_, T>> {
     }
 }
 
+/// A completion ring locked: waiting for it where `wait`, else only where no other thread holds
+/// it.
 fn lock_ring(ring: &Mutex<Producer>, wait: bool) -> Option<MutexGuard<'_, Producer>> {
     if wait {
         Some(ring.lock())

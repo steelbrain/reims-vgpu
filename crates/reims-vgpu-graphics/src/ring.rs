@@ -118,7 +118,8 @@ impl std::fmt::Display for Broken {
 impl RingAt {
     /// Writes the header of a ring nothing has passed through: both counts 0, `armed`,
     /// `producer_waiting` and the guest's clock offset and its bound 0, and `consumer_idle`
-    /// [`RGFX_CONSUMER_ASLEEP`] where `consumer_idle`, else 0.
+    /// [`RGFX_CONSUMER_ASLEEP`] where `consumer_idle`, else 0. A quiet ring's `raise_all`, the
+    /// guest's word, stays as it is: one left nonzero costs raises alone.
     pub(crate) fn initialize(&self, region: &Region, consumer_idle: bool) {
         region
             .atomic_u64(self.header + PRODUCER)
@@ -727,7 +728,7 @@ impl Producer {
         (self.quiet.as_ref()).map(|quiet| (quiet.begun.len(), quiet.wanted.len()))
     }
 
-    /// Returns the host's published byte count.
+    /// The host's count: the bytes it has published.
     pub(crate) fn produced(&self) -> u64 {
         self.count
     }
@@ -741,11 +742,6 @@ impl Producer {
     pub(crate) fn reset(&mut self, region: &Region) {
         self.count = 0;
         self.at.initialize(region, false);
-    }
-
-    /// The host's count: what it has published.
-    pub(crate) fn count(&self) -> u64 {
-        self.count
     }
 
     /// Whether [`Self::post`] of a message of `len` bytes would find room now, a pad to the
@@ -1447,7 +1443,7 @@ mod tests {
         };
         let arm = || region.atomic_u32(ARMED).store(1, Ordering::SeqCst);
         let take_all = |producer: &Producer| {
-            (region.atomic_u64(AT.header + CONSUMER)).store(producer.count(), Ordering::SeqCst)
+            (region.atomic_u64(AT.header + CONSUMER)).store(producer.produced(), Ordering::SeqCst)
         };
 
         arm();
@@ -1583,7 +1579,7 @@ mod tests {
             // The guest takes every record but the last, so an armed ring raises.
             let post = |producer: &mut Producer, message: &[u8]| {
                 let posted = producer.post(&region, message);
-                let last = producer.count() - message.len() as u64;
+                let last = producer.produced() - message.len() as u64;
                 consumer.store(last, Ordering::SeqCst);
                 posted
             };
@@ -1676,7 +1672,7 @@ mod tests {
                             continue;
                         };
                         let taken = consumer.load(Ordering::SeqCst);
-                        let broken = producer.count().wrapping_sub(AT.data_size + 8);
+                        let broken = producer.produced().wrapping_sub(AT.data_size + 8);
                         consumer.store(broken, Ordering::SeqCst);
                         let message = if rng.below(2) == 0 {
                             scheduled(seqno)
