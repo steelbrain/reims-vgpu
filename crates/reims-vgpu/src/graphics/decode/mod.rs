@@ -11054,9 +11054,10 @@ mod tests {
         // The guest's shared event, the queue's surface timeline, and its device caches' end
         // event and their read-back queue's, made with the queue.
         assert_eq!(log.calls_to("newSharedEvent").len(), 4);
-        // The guest's queue and the caches' read-back queue, made with it, each of its count.
+        // The guest's queue, and the caches' transfer, read-back and rounds' queues, made with it,
+        // each of its count.
         let counted = reims_vgpu_vulkan::core::testkit::impls::device::COUNTED_QUEUE;
-        assert_eq!(log.calls_to(counted).len(), 2);
+        assert_eq!(log.calls_to(counted).len(), 4);
         assert_eq!(log.calls_to("newCommandQueue").len(), 0);
         assert_eq!(log.calls_to("newLibraryWithData:error:").len(), 1);
         assert_eq!(log.calls_to("newSamplerStateWithDescriptor:").len(), 1);

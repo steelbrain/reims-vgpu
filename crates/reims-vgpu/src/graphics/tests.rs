@@ -4748,14 +4748,14 @@ fn a_close_during_a_walk_holds_up_nothing_on_ring_0() {
     ring.send(&device, sampler_command_buffer(obj(2, 1), 100, obj(2, 4)));
     assert!(gate.reached(), "the walk did not start");
     guest.send(&device, context_close(2));
-    // Another context's create after the close, answered with the walk still stopped.
+    // Another context's create after the close, answered with the walk still stopped. It is on
+    // that context's lane, which may be done with it before the closed one's is.
     assert_eq!(
         sampler_answered(&device, &mut guest, obj(3, 4)),
         RGFX_STATUS_OK
     );
-    assert_eq!(
-        device.decoder_object_count(),
-        1,
+    assert!(
+        eventually(|| device.decoder_object_count() == 1),
         "the close was not carried out: only context 3's sampler is left"
     );
     let held = platform.world().committed().len();

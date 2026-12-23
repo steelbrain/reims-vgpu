@@ -1318,7 +1318,7 @@ fn scissor(r: MtlScissorRect) -> rt::ScissorRect {
 
 /// The copies used by a command, apart from the buffers noted on a successful bind
 /// ([`CopiedSlots::bind`]), textures ([`Kept::used`]) and its pass's attachments
-/// ([`RenderPassDesc::note_copies`]). A draw can write the slots its pipeline
+/// (`RenderPassDesc::note_copies`). A draw can write the slots its pipeline
 /// names. Keep every bound slot writable for an execution of indirect commands.
 fn note_copies(buffers: &mut CopiedBuffers, used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
     if !super::copied::any() {

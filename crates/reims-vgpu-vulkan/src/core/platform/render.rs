@@ -642,7 +642,7 @@ pub enum RunCmd<'a, P: Platform> {
         offset: u64,
         index: u64,
     },
-    /// [`RenderCmd::SetVertexBufferOffset`].
+    /// [`RenderCmd::SetBufferOffset`] of the vertex stage.
     VertexBufferOffset { offset: u64, index: u64 },
     /// [`RenderCmd::SetFragmentBuffer`].
     FragmentBuffer {
@@ -650,14 +650,14 @@ pub enum RunCmd<'a, P: Platform> {
         offset: u64,
         index: u64,
     },
-    /// [`RenderCmd::SetFragmentBufferOffset`].
+    /// [`RenderCmd::SetBufferOffset`] of the fragment stage.
     FragmentBufferOffset { offset: u64, index: u64 },
     /// [`RenderCmd::SetFragmentTexture`].
     FragmentTexture {
         texture: Option<&'a P::Texture>,
         index: u64,
     },
-    /// [`RenderCmd::SetFragmentSamplerStates`] of one sampler, as the guest sends
+    /// [`RenderCmd::SetSamplerStates`] of the fragment stage and one sampler, as the guest sends
     /// `setFragmentSamplerState:atIndex:`.
     FragmentSampler {
         sampler: Option<&'a P::SamplerState>,

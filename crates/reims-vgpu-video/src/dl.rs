@@ -186,6 +186,21 @@ mod tests {
         assert!(error.is_some_and(|e| !e.reason.is_empty()));
     }
 
+    #[test]
+    fn a_missing_function_names_itself() {
+        // The C library, or kernel32, is in every process here, and has no libva function.
+        #[cfg(unix)]
+        let (file, name) = (c"libc.so.6", "libc.so.6");
+        #[cfg(windows)]
+        let (file, name) = (c"kernel32.dll", "kernel32.dll");
+        let library = Library::open(file, Search::System);
+        let error = library.and_then(|l| l.symbol(c"vaInitialize")).err();
+        assert_eq!(
+            error.as_ref().map(|e| (e.library, e.symbol)),
+            Some((name, Some("vaInitialize")))
+        );
+    }
+
     /// A file named as the library beside the program is not loaded: the
     /// search goes to the system directory alone, which has no such
     /// library, so the load ends as not found (`ERROR_MOD_NOT_FOUND`, 126)
