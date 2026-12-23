@@ -6,8 +6,8 @@
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
-use reims_vgpu_vulkan::core::platform::render::RenderCmd;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
+use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
+use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc, ResolveDesc};
 
