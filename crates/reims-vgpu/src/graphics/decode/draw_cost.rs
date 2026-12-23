@@ -892,7 +892,7 @@ impl<P: ApiPlatform> Bench<P> {
                 .unwrap()
                 .unwrap();
             let handle = ObjHandle::RenderPipeline(pipeline);
-            assert_eq!(decoder.insert(PIPELINE_ID + n, handle).unwrap(), Ok(()));
+            decoder.insert(PIPELINE_ID + n, handle).unwrap();
         }
         let small = device
             .new_render_pipeline_state_full(&FullRenderPipelineDesc {
@@ -911,7 +911,7 @@ impl<P: ApiPlatform> Bench<P> {
             .unwrap()
             .unwrap();
         let handle = ObjHandle::RenderPipeline(small);
-        assert_eq!(decoder.insert(SMALL_PIPELINE_ID, handle).unwrap(), Ok(()));
+        decoder.insert(SMALL_PIPELINE_ID, handle).unwrap();
         let sampled = platform.texture_descriptor(&TextureDesc {
             pixel_format: BGRA8,
             width: TEXTURE_SIDE,
@@ -922,7 +922,7 @@ impl<P: ApiPlatform> Bench<P> {
         for n in 0..TEXTURES {
             let texture = device.new_texture(OnFault::Die, &sampled).unwrap().unwrap();
             let handle = ObjHandle::Texture(texture);
-            assert_eq!(decoder.insert(TEXTURE_ID + n, handle).unwrap(), Ok(()));
+            decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
         let sampler = device
             .new_sampler_state(&SamplerDesc::default())
@@ -938,13 +938,13 @@ impl<P: ApiPlatform> Bench<P> {
                 .unwrap()
                 .unwrap();
             let handle = ObjHandle::Buffer(buffer);
-            assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+            decoder.insert(id, handle).unwrap();
         }
         for (id, handle) in [
             (TARGET_ID, ObjHandle::Texture(target)),
             (SAMPLER_ID, ObjHandle::Sampler(sampler)),
         ] {
-            assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+            decoder.insert(id, handle).unwrap();
         }
         Bench {
             shape,

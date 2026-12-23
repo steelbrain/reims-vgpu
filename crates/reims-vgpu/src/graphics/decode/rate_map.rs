@@ -580,7 +580,6 @@ mod tests {
             .unwrap()
             .unwrap();
         dec.insert(BUFFER, ObjHandle::Buffer(buffer))
-            .unwrap()
             .unwrap();
         let copy = |at, buffer| {
             dec.rate_map_answer(&query(

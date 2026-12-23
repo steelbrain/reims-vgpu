@@ -4556,7 +4556,7 @@ mod tests {
             (SAMPLER, ObjHandle::Sampler(sampler)),
         ];
         for (obj_id, handle) in handles {
-            assert_eq!(dec.insert(obj_id, handle).unwrap(), Ok(()));
+            dec.insert(obj_id, handle).unwrap();
         }
 
         // Decodes the `COMMAND_BUFFER` message of the queue's command buffer `cb_obj_id`, which

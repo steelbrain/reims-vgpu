@@ -5835,8 +5835,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                         device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
                     })?;
                     let nil = made.nil;
-                    Ok(made
-                        .heap
+                    Ok::<_, Raise>(
+                        made.heap
                         .map(|heap| {
                             let pin = desc.pinned_gpu_address;
                             let live = self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
@@ -10450,18 +10450,18 @@ mod tests {
         let b = a + RECENT as u64;
 
         // Found, then found again (from the cache).
-        assert_eq!(dec.insert(a, fence()).unwrap(), Ok(()));
+        dec.insert(a, fence()).unwrap();
         assert!(is_fence(dec.named(a)));
         assert!(is_fence(dec.named(a)));
         // Its own destroy: named no more.
         dec.remove(a);
         assert!(dec.named(a).is_none());
         // Made again under the same id: the new object.
-        assert_eq!(dec.insert(a, event()).unwrap(), Ok(()));
+        dec.insert(a, event()).unwrap();
         assert!(is_event(dec.named(a)));
         // Another id at the same slot, before and after its make, and the first again.
         assert!(dec.named(b).is_none());
-        assert_eq!(dec.insert(b, fence()).unwrap(), Ok(()));
+        dec.insert(b, fence()).unwrap();
         assert!(is_fence(dec.named(b)));
         assert!(is_event(dec.named(a)));
         assert!(is_fence(dec.named(b)));
@@ -14700,7 +14700,7 @@ lacks {part}"
         };
         let insert = |dec: &mut GraphicsDecoder<P>, obj_id: u64, handle: ObjHandle<P>| {
             dec.set_context(Some((obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32));
-            assert_eq!(dec.insert(obj_id, handle).unwrap(), Ok(()));
+            dec.insert(obj_id, handle).unwrap();
         };
         let over_block = |obj_id: u64, region_offset: u64| RgfxBufferOverHostMemory {
             header: RgfxMsgHeader::of(

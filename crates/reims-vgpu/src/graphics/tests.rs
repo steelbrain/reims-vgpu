@@ -16793,13 +16793,11 @@ fn on_vulkan_a_read_at_an_odd_width_gives_the_scanout_row_for_row() {
                 }
                 assert_eq!(answered(&device, &mut guest, keep()), RGFX_STATUS_OK);
             }
-            let mut dst = vec![7u8; width * height * 4];
-            assert_eq!(read.read(&mut dst), ((width as u32, height as u32), Ok(())));
             let frame = read.frame(0, false).unwrap().unwrap();
             assert!(!frame.in_host_memory());
-            assert!(frame.pixels() == dst, "{width} wide, {name}: the frame");
+            assert_eq!(frame.size(), (width as u32, height as u32));
             let expected = |x: usize, y: usize| want(odd_width_pixel(x, y));
-            if let Some(differ) = read_differs(&dst, (width, height), expected) {
+            if let Some(differ) = read_differs(frame.pixels(), (width, height), expected) {
                 wrong.push(format!(
                     "{width} wide, rows of {stride} bytes, {name}: {differ}"
                 ));
@@ -16924,16 +16922,14 @@ fn on_vulkan_a_presented_surface_at_an_odd_width_reads_row_for_row() {
             guest.send(&device, color_matrix(rows));
             let present = present_surface(id);
             assert_eq!(answered(&device, &mut guest, present), RGFX_STATUS_OK);
-            let mut dst = vec![7u8; width * height * 4];
-            assert_eq!(read.read(&mut dst), ((width as u32, height as u32), Ok(())));
             let frame = read.frame(0, false).unwrap().unwrap();
             assert!(!frame.in_host_memory());
-            assert!(frame.pixels() == dst, "{width} wide, {name}: the frame");
+            assert_eq!(frame.size(), (width as u32, height as u32));
             let want = |x: usize, y: usize| match odd_width_pixel(x, y) {
                 [b, g, r, _] if swapped => [r, g, b, 0xff],
                 p => p,
             };
-            if let Some(differ) = read_differs(&dst, (width, height), want) {
+            if let Some(differ) = read_differs(frame.pixels(), (width, height), want) {
                 wrong.push(format!(
                     "{width} wide, rows of {stride} bytes, usage {usage}, {name}: {differ}"
                 ));

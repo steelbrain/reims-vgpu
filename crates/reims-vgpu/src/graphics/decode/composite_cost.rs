@@ -367,7 +367,7 @@ impl<P: ApiPlatform> Bench<P> {
         for n in 0..TEXTURES {
             let texture = device.new_texture(OnFault::Die, &sampled).unwrap().unwrap();
             let handle = ObjHandle::Texture(texture);
-            assert_eq!(decoder.insert(TEXTURE_ID + n, handle).unwrap(), Ok(()));
+            decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
         let sampler = device
             .new_sampler_state(&SamplerDesc::default())
@@ -383,7 +383,7 @@ impl<P: ApiPlatform> Bench<P> {
             (SAMPLER_ID, ObjHandle::Sampler(sampler)),
             (CONSTANTS_ID, ObjHandle::Buffer(constants)),
         ] {
-            assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+            decoder.insert(id, handle).unwrap();
         }
         // Its frames are a process's, as a queue's ring hands them, in context 0, whose objects
         // the ids above are.

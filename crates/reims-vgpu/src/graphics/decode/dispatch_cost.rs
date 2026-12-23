@@ -376,7 +376,7 @@ impl<P: ApiPlatform> Bench<P> {
         for n in 0..2 {
             let texture = device.new_texture(o, &sampled).unwrap().unwrap();
             let handle = ObjHandle::Texture(texture);
-            assert_eq!(decoder.insert(TEXTURE_ID + n, handle).unwrap(), Ok(()));
+            decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
         let sampler = device
             .new_sampler_state(&SamplerDesc::default())
@@ -391,7 +391,7 @@ impl<P: ApiPlatform> Bench<P> {
             (SAMPLER_ID, ObjHandle::Sampler(sampler)),
             (OUTPUT_ID, ObjHandle::Buffer(output)),
         ] {
-            assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+            decoder.insert(id, handle).unwrap();
         }
         // Its messages are a process's, in context 0, whose objects the ids above are.
         decoder.set_context(Some(0));

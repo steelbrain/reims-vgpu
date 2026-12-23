@@ -831,7 +831,7 @@ fn a_display_s_screen_passes_on_the_rate_set_for_it() {
         fn power(&self, _on: bool) {}
     }
     let platform = Arc::new(FakePlatform::new());
-    let cursor = Arc::new(HostCursor::new(&platform, None, None, None));
+    let cursor = Arc::new(HostCursor::new(&platform, &GraphicsCallbacks::default(), 0));
     let slot = ScreenSlot::new(Arc::new(Set), cursor, None);
     assert_eq!(
         (slot.mode(), slot.rates(), slot.fixed_rate()),

@@ -205,7 +205,7 @@ fn made<P: ApiPlatform>(kind: Kind, n: u64) -> (GraphicsDecoder<P>, P::Device) {
             Kind::Event => ObjHandle::Event(device.new_event(o).unwrap().unwrap()),
             Kind::SharedEvent => ObjHandle::SharedEvent(device.new_shared_event().unwrap()),
         };
-        assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+        decoder.insert(id, handle).unwrap();
     }
     (decoder, device)
 }

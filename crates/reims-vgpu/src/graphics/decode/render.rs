@@ -1520,7 +1520,7 @@ mod tests {
             .new_indirect_command_buffer(&made_desc(1, 1), 4, 0)
             .unwrap()
             .unwrap();
-        dec.insert(ICB, ObjHandle::Icb(icb)).unwrap().unwrap();
+        dec.insert(ICB, ObjHandle::Icb(icb)).unwrap();
 
         (p, dec)
     }

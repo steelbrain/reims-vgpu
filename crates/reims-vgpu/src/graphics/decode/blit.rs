@@ -578,10 +578,7 @@ mod tests {
                 .new_indirect_command_buffer(&made_desc(1, 1), 16, 0)
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                dec.insert(id, ObjHandle::Icb(icb)).unwrap(),
-                Ok::<(), super::super::DecodeError>(())
-            );
+            dec.insert(id, ObjHandle::Icb(icb)).unwrap();
         }
 
         let queue = device.new_command_queue().unwrap();

@@ -6101,10 +6101,10 @@ mod tests {
                 resource_index: None,
             });
             let state = ObjHandle::RenderPipeline(state.unwrap().unwrap());
-            assert_eq!(dec.insert(PIPELINE, state).unwrap(), Ok(()));
+            dec.insert(PIPELINE, state).unwrap();
             let sampler = device.new_sampler_state(&SamplerDesc::default());
             let sampler = ObjHandle::Sampler(sampler.unwrap().unwrap());
-            assert_eq!(dec.insert(SAMPLER, sampler).unwrap(), Ok(()));
+            dec.insert(SAMPLER, sampler).unwrap();
             for (id, kind, cause) in [
                 (REFUSED[0], RGFX_CMD_BUFFER_CREATE, refused::Cause::Memory),
                 (REFUSED[1], RGFX_CMD_TEXTURE_CREATE, refused::Cause::Other),
@@ -12000,9 +12000,9 @@ mod tests {
         let read_at = (read.0.resource_index(), read.1.resource_index());
         let (read_texture, read_sampler) = read;
         let texture_in = dec.insert(obj(10), ObjHandle::Texture(read_texture));
-        assert_eq!(texture_in.unwrap(), Ok(()));
+        texture_in.unwrap();
         let sampler_in = dec.insert(obj(11), ObjHandle::Sampler(read_sampler));
-        assert_eq!(sampler_in.unwrap(), Ok(()));
+        sampler_in.unwrap();
         let mut ops = event_op(RGFX_OP_WAIT_EVENT, obj(3), 1);
         ops.extend(op(
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
@@ -12574,7 +12574,7 @@ mod tests {
             ..TextureDesc::default()
         });
         let target = device.new_texture(OnFault::Die, &target).unwrap().unwrap();
-        assert_eq!(dec.insert(4, ObjHandle::Texture(target)).unwrap(), Ok(()));
+        dec.insert(4, ObjHandle::Texture(target)).unwrap();
         let pipeline = device
             .new_render_pipeline_state(&RenderPipelineDesc {
                 label: None,
@@ -12585,10 +12585,7 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        assert_eq!(
-            dec.insert(5, ObjHandle::RenderPipeline(pipeline)).unwrap(),
-            Ok(())
-        );
+        dec.insert(5, ObjHandle::RenderPipeline(pipeline)).unwrap();
 
         let pass = RgfxRenderPassDesc {
             color_count: 1,
@@ -13155,7 +13152,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let id = map.id();
-        dec.insert(0x40, ObjHandle::RateMap(map)).unwrap().unwrap();
+        dec.insert(0x40, ObjHandle::RateMap(map)).unwrap();
         let with = |map_obj_id, visibility: bool| {
             let mut body = if visibility {
                 begin_render_with_visibility(2, 0, None)
@@ -16847,7 +16844,7 @@ mod tests {
             for id in [70, 71] {
                 let state = device.new_compute_pipeline_state_for_function(Some(&f));
                 let state = ObjHandle::ComputePipeline(state.unwrap().unwrap());
-                assert_eq!(dec.insert(id, state).unwrap(), Ok(()));
+                dec.insert(id, state).unwrap();
             }
             for id in [80, 81] {
                 let state = device.new_render_pipeline_state(&RenderPipelineDesc {
@@ -16858,7 +16855,7 @@ mod tests {
                     resource_index: None,
                 });
                 let state = ObjHandle::RenderPipeline(state.unwrap().unwrap());
-                assert_eq!(dec.insert(id, state).unwrap(), Ok(()));
+                dec.insert(id, state).unwrap();
             }
         };
         let compute = |pipeline_obj_id: u64| {
