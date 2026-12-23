@@ -4,7 +4,7 @@ use super::{
 };
 use crate::arbiter::{Arbiter, Config, End, PREEMPTED, Stack};
 use crate::hci;
-use crate::rig::Rig;
+use crate::rig::{Rig, about, answer_r, command, connection_complete, connection_request, create_connection, drain, event, naming, opcodes, status};
 use crate::virt::Caps;
 
 /// How long the host's create waits behind the guest's.
@@ -26,84 +26,6 @@ fn raw_with(config: Config) -> Arbiter {
 /// [`raw_with`] the default configuration.
 fn raw() -> Arbiter {
     raw_with(Config::default())
-}
-
-/// The H4 bytes of a command.
-fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
-    hci::Command {
-        opcode,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an event.
-fn event(code: u8, params: &[u8]) -> Vec<u8> {
-    hci::Event {
-        code,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of a Command Status for `opcode` with `status`, allowing one command.
-fn status(opcode: u16, status: u8) -> Vec<u8> {
-    hci::command_status(opcode, status)
-}
-
-/// Every packet waiting for `end`.
-fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
-}
-
-/// The opcode of an H4 command packet.
-fn opcode(packet: &[u8]) -> u16 {
-    assert_eq!(packet[0], hci::COMMAND, "a command: {packet:02x?}");
-    u16::from_le_bytes([packet[1], packet[2]])
-}
-
-/// The opcodes of the commands in `sent`, in order.
-fn opcodes(sent: &[Vec<u8>]) -> Vec<u16> {
-    let mut out = Vec::new();
-    for p in sent {
-        out.push(opcode(p));
-    }
-    out
-}
-
-/// R, scripted: answers each command waiting for it with success, by Command Status where a
-/// controller answers it so, and gives back the commands in order.
-fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
-    let mut sent = Vec::new();
-    while let Some(p) = a.next_packet(End::Real) {
-        let op = opcode(&p);
-        let [lo, hi] = op.to_le_bytes();
-        let answer = if hci::answered_by_status(op) {
-            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
-        } else {
-            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
-        };
-        a.input(End::Real, &answer);
-        sent.push(p);
-    }
-    sent
-}
-
-/// Create Connection's parameters toward `peer`.
-fn create_connection(peer: [u8; 6]) -> Vec<u8> {
-    let mut p = peer.to_vec();
-    p.extend_from_slice(&[0x18, 0xcc, 0x01, 0x00, 0x00, 0x00, 0x01]);
-    p
-}
-
-/// The H4 bytes of R's Connection Complete with `status` for an ACL link to `peer` on
-/// `handle`.
-fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![status];
-    p.extend_from_slice(&handle.to_le_bytes());
-    p.extend_from_slice(&peer);
-    p.extend_from_slice(&[0x01, 0x00]);
-    event(hci::CONNECTION_COMPLETE, &p)
 }
 
 /// [`raw`] where the guest's create made its link to `peer` on `handle`, every answer taken.
@@ -338,20 +260,6 @@ enum By {
     Owner,
 }
 
-/// The H4 bytes of R's event `code` naming `peer` first, then `rest`.
-fn about(code: u8, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
-    let mut p = peer.to_vec();
-    p.extend_from_slice(rest);
-    event(code, &p)
-}
-
-/// The H4 bytes of a command `opcode` naming `peer` first, then `rest`.
-fn naming(opcode: u16, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
-    let mut p = peer.to_vec();
-    p.extend_from_slice(rest);
-    command(opcode, &p)
-}
-
 /// The H4 bytes of R's event `code` with a status of success, then `peer`, then `rest`.
 fn with_status(code: u8, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
     let mut p = vec![0];
@@ -547,11 +455,6 @@ fn role_switch_sniff_and_mode_change_on_a_guest_link_go_to_the_guest() {
     }
     assert_eq!(drain(&mut a, End::Guest), vec![role, subrating, mode]);
     assert!(drain(&mut a, End::Host).is_empty());
-}
-
-/// The H4 bytes of R's Connection Request from `peer` for an ACL link.
-fn connection_request(peer: [u8; 6]) -> Vec<u8> {
-    about(hci::CONNECTION_REQUEST, peer, &[0x04, 0x04, 0x24, 0x01])
 }
 
 /// R's Connection Complete for a link no create made and no request offered, as the host's

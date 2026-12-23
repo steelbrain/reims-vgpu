@@ -5,7 +5,7 @@ use crate::arbiter::bredr_state::ASLEEP;
 use crate::arbiter::{Arbiter, Config, End, GUEST_GONE, HELD_LINK_ENDED, NO_IDENTITY, Stack};
 use crate::conn::DEFAULT_MASK;
 use crate::hci::{self, Command};
-use crate::rig::Rig;
+use crate::rig::{Rig, acl, answer_r, audio, command, connection_complete, create_connection, drain, entry, event, ext_create, opcodes, reset_done};
 use crate::virt::{Caps, Peer};
 
 /// The guest's identity: a static random address.
@@ -33,17 +33,6 @@ fn rig() -> Rig {
     rig
 }
 
-/// LE Extended Create Connection's parameters: one PHY, the rest the specification's typical.
-fn ext_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![policy, own, kind];
-    p.extend_from_slice(&peer);
-    p.push(0x01);
-    p.extend_from_slice(&[
-        0x60, 0, 0x60, 0, 0x18, 0, 0x28, 0, 0, 0, 0x48, 0, 0, 0, 0, 0,
-    ]);
-    p
-}
-
 /// LE Set Extended Scan Parameters' for a passive scan on LE 1M, filter policy 0.
 fn ext_scan() -> Vec<u8> {
     vec![0, 0, 0x01, 0, 0x60, 0, 0x30, 0]
@@ -55,13 +44,6 @@ fn set_params() -> Vec<u8> {
     p.extend_from_slice(&[0xa0, 0, 0, 0xa0, 0, 0, 0x07, 0, 0]);
     p.extend_from_slice(&[0; 6]);
     p.extend_from_slice(&[0, 0x7f, 1, 0, 1, 0, 0]);
-    p
-}
-
-/// An accept list command's parameters for public address `address`.
-fn entry(address: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![0x00];
-    p.extend_from_slice(&address);
     p
 }
 
@@ -211,93 +193,6 @@ fn raw_with(caps: Caps) -> Arbiter {
     rig.settle();
     assert!(rig.a.ready());
     rig.a
-}
-
-/// The H4 bytes of a command.
-fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
-    hci::Command {
-        opcode,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an event.
-fn event(code: u8, params: &[u8]) -> Vec<u8> {
-    hci::Event {
-        code,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an ACL packet on `handle` carrying `data`.
-fn acl(handle: u16, data: &[u8]) -> Vec<u8> {
-    let mut out = vec![hci::ACL];
-    out.extend_from_slice(&(handle | 0x2000).to_le_bytes());
-    out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
-    out.extend_from_slice(data);
-    out
-}
-
-/// Every packet waiting for `end`.
-fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
-}
-
-/// The opcode of an H4 command packet.
-fn opcode(packet: &[u8]) -> u16 {
-    assert_eq!(packet[0], hci::COMMAND, "a command: {packet:02x?}");
-    u16::from_le_bytes([packet[1], packet[2]])
-}
-
-/// The opcodes of the commands in `sent`, in order.
-fn opcodes(sent: &[Vec<u8>]) -> Vec<u16> {
-    let mut out = Vec::new();
-    for p in sent {
-        out.push(opcode(p));
-    }
-    out
-}
-
-/// R, scripted: answers each command waiting for it with success, by Command Status where a
-/// controller answers it so, and gives back the commands in order.
-fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
-    let mut sent = Vec::new();
-    while let Some(p) = a.next_packet(End::Real) {
-        let op = opcode(&p);
-        let [lo, hi] = op.to_le_bytes();
-        let answer = if hci::answered_by_status(op) {
-            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
-        } else {
-            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
-        };
-        a.input(End::Real, &answer);
-        sent.push(p);
-    }
-    sent
-}
-
-/// Create Connection's parameters toward `peer`.
-fn create_connection(peer: [u8; 6]) -> Vec<u8> {
-    let mut p = peer.to_vec();
-    p.extend_from_slice(&[0x18, 0xcc, 0x01, 0x00, 0x00, 0x00, 0x01]);
-    p
-}
-
-/// The H4 bytes of R's Connection Complete with `status` for an ACL link to `peer` on
-/// `handle`.
-fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![status];
-    p.extend_from_slice(&handle.to_le_bytes());
-    p.extend_from_slice(&peer);
-    p.extend_from_slice(&[0x01, 0x00]);
-    event(hci::CONNECTION_COMPLETE, &p)
-}
-
-/// The H4 bytes of the arbiter's answer to a stack's Reset.
-fn reset_done() -> Vec<u8> {
-    event(hci::COMMAND_COMPLETE, &[1, 0x03, 0x0c, 0])
 }
 
 /// The host's Reset ends its classic link with reason 0x15 and cancels the classic Create
@@ -630,14 +525,6 @@ fn call(handle: u16, peer: [u8; 6]) -> Vec<u8> {
     p.extend_from_slice(&peer);
     p.extend_from_slice(&[0x02, 0x0c, 0x06, 0x3c, 0x00, 0x3c, 0x00, 0x02]);
     event(hci::SYNC_CONNECTION_COMPLETE, &p)
-}
-
-/// The H4 bytes of a SCO packet on `handle`.
-fn audio(handle: u16) -> Vec<u8> {
-    let mut out = vec![hci::SCO];
-    out.extend_from_slice(&handle.to_le_bytes());
-    out.extend_from_slice(&[2, 0x55, 0xaa]);
-    out
 }
 
 /// [`raw`] over R with four SCO buffers, where the guest has a classic link to the headset on

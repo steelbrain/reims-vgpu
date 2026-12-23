@@ -3,7 +3,7 @@ use super::{HOLD_STEPS, KEPT_FIRST_KEYS};
 use crate::arbiter::{Config, PREEMPTED, SCRIPT_STEPS, Stack};
 use crate::hci;
 use crate::lists::MAX_LIST;
-use crate::rig::Rig;
+use crate::rig::{Rig, count, entry, ext_create, ext_scan, legacy_scan};
 use crate::virt::{Caps, Peer, rpa};
 
 /// The guest's identity: a static random address.
@@ -33,27 +33,6 @@ fn rig(caps: Caps) -> Rig {
     rig_with(Config::default(), caps)
 }
 
-/// LE Extended Create Connection's parameters: one PHY, the rest the specification's typical.
-fn ext_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![policy, own, kind];
-    p.extend_from_slice(&peer);
-    p.push(0x01);
-    p.extend_from_slice(&[
-        0x60, 0, 0x60, 0, 0x18, 0, 0x28, 0, 0, 0, 0x48, 0, 0, 0, 0, 0,
-    ]);
-    p
-}
-
-/// LE Set Extended Scan Parameters' for LE 1M.
-fn ext_scan(own: u8, policy: u8, active: bool) -> Vec<u8> {
-    vec![own, policy, 0x01, u8::from(active), 0x60, 0, 0x30, 0]
-}
-
-/// LE Set Scan Parameters'.
-fn legacy_scan(own: u8, policy: u8, active: bool) -> Vec<u8> {
-    vec![u8::from(active), 0x60, 0, 0x30, 0, own, policy]
-}
-
 /// LE Set Extended Advertising Parameters' for connectable set `handle` with `filter`.
 fn set_params(handle: u8, filter: u8) -> Vec<u8> {
     let mut p = vec![handle, 0x13, 0x00];
@@ -71,13 +50,6 @@ fn legacy_params(filter: u8) -> Vec<u8> {
     p
 }
 
-/// An accept list command's parameters for public address `address`.
-fn entry(address: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![0x00];
-    p.extend_from_slice(&address);
-    p
-}
-
 /// LE Add Device To Resolving List's parameters for public identity `address`, its peer IRK
 /// `irk` and no local IRK.
 fn resolving(address: [u8; 6], irk: [u8; 16]) -> Vec<u8> {
@@ -85,11 +57,6 @@ fn resolving(address: [u8; 6], irk: [u8; 16]) -> Vec<u8> {
     p.extend_from_slice(&irk);
     p.extend_from_slice(&[0; 16]);
     p
-}
-
-/// How many of `opcode` R took.
-fn count(commands: &[u16], opcode: u16) -> usize {
-    commands.iter().filter(|&&c| c == opcode).count()
 }
 
 /// The commands R took since the `from`th.

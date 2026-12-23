@@ -6,7 +6,7 @@ use crate::arbiter::classic;
 use crate::arbiter::{Arbiter, End, HOST_STATE, NO_GUEST_BUFFERS, Stack};
 use crate::claims::{GUEST_BREDR, GUEST_CLASSIC};
 use crate::hci;
-use crate::rig::Rig;
+use crate::rig::{Rig, answer_r, command, complete, drain, event};
 use crate::virt::Caps;
 
 /// Write Scan Enable and Read Scan Enable.
@@ -55,53 +55,6 @@ fn raw() -> Arbiter {
     rig.settle();
     assert!(rig.a.ready());
     rig.a
-}
-
-/// The H4 bytes of a command.
-fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
-    hci::Command {
-        opcode,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an event.
-fn event(code: u8, params: &[u8]) -> Vec<u8> {
-    hci::Event {
-        code,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of a Command Complete for `opcode` with `returns`, as a stack gets it.
-fn complete(opcode: u16, returns: &[u8]) -> Vec<u8> {
-    hci::command_complete(opcode, returns)
-}
-
-/// Every packet waiting for `end`.
-fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
-}
-
-/// R, scripted: answers each command waiting for it with success, by Command Status where a
-/// controller answers it so, and gives back the commands in order.
-fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
-    let mut sent = Vec::new();
-    while let Some(p) = a.next_packet(End::Real) {
-        assert_eq!(p[0], hci::COMMAND, "a command: {p:02x?}");
-        let [lo, hi] = [p[1], p[2]];
-        let op = u16::from_le_bytes([lo, hi]);
-        let answer = if hci::answered_by_status(op) {
-            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
-        } else {
-            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
-        };
-        a.input(End::Real, &answer);
-        sent.push(p);
-    }
-    sent
 }
 
 /// `stack` writes `params` with `opcode` and is answered with success at once.

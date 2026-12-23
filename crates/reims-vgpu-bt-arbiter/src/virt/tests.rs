@@ -1,24 +1,13 @@
 use super::{Caps, Frame, Peer, Virt, rpa};
 use crate::arbiter::Stack;
 use crate::hci::{self, Command};
-use crate::rig::{Rig, answers, returns};
+use crate::rig::{Rig, answers, ext_create, ext_scan, returns};
 
 const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
 const PHONE: [u8; 6] = [0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6];
 const BEACON: [u8; 6] = [0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6];
 const RANDOM: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0xc6];
 const IRK: [u8; 16] = [7; 16];
-
-/// LE Extended Create Connection's parameters: one PHY, the rest the specification's typical.
-fn ext_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![policy, own, kind];
-    p.extend_from_slice(&peer);
-    p.push(0x01);
-    p.extend_from_slice(&[
-        0x60, 0, 0x60, 0, 0x18, 0, 0x28, 0, 0, 0, 0x48, 0, 0, 0, 0, 0,
-    ]);
-    p
-}
 
 /// LE Create Connection's parameters.
 fn legacy_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
@@ -27,11 +16,6 @@ fn legacy_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
     p.push(own);
     p.extend_from_slice(&[0x18, 0, 0x28, 0, 0, 0, 0x48, 0, 0, 0, 0, 0]);
     p
-}
-
-/// LE Set Extended Scan Parameters' for one PHY.
-fn ext_scan_params(own: u8, policy: u8, active: bool) -> Vec<u8> {
-    vec![own, policy, 0x01, u8::from(active), 0x60, 0, 0x30, 0]
 }
 
 /// LE Set Extended Advertising Parameters' for set `handle` with `properties` and `own`.
@@ -147,7 +131,7 @@ fn virt_refuses_list_writes_while_in_use() {
     assert_eq!(direct(&mut r, 0x2011, &[0, 1, 2, 3, 4, 5, 6]), vec![0]);
     assert_eq!(direct(&mut r, 0x2011, &[0, 6, 5, 4, 3, 2, 1]), vec![0x07]);
     assert_eq!(
-        direct(&mut r, 0x2041, &ext_scan_params(0, 1, false)),
+        direct(&mut r, 0x2041, &ext_scan(0, 1, false)),
         vec![0]
     );
     assert_eq!(direct(&mut r, 0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
@@ -192,13 +176,13 @@ fn virt_never_mixes_legacy_and_extended() {
     assert_eq!(direct(&mut r, 0x203b, &[]), vec![0, 4]);
     assert_eq!(direct(&mut r, 0x200b, &legacy_scan), disallowed);
     assert_eq!(
-        direct(&mut r, 0x2041, &ext_scan_params(0, 0, false)),
+        direct(&mut r, 0x2041, &ext_scan(0, 0, false)),
         vec![0]
     );
     assert_eq!(direct(&mut r, hci::RESET, &[]), vec![0]);
     assert_eq!(direct(&mut r, 0x200b, &legacy_scan), vec![0]);
     assert_eq!(
-        direct(&mut r, 0x2041, &ext_scan_params(0, 0, false)),
+        direct(&mut r, 0x2041, &ext_scan(0, 0, false)),
         disallowed
     );
     assert_eq!(direct(&mut r, 0x203b, &[]), disallowed);
@@ -273,7 +257,7 @@ fn virt_reports_advertisers_once_when_filtering_duplicates() {
         .peers
         .push(Peer::beacon(1, BEACON, &[0x02, 0x01, 0x04]));
     rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
-    assert_eq!(rig.host(0x2041, &ext_scan_params(0, 0, true)), vec![0]);
+    assert_eq!(rig.host(0x2041, &ext_scan(0, 0, true)), vec![0]);
     assert_eq!(rig.host(0x2042, &[1, 1, 0, 0, 0, 0]), vec![0]);
     rig.tick();
     rig.tick();

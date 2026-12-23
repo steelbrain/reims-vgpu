@@ -2,7 +2,7 @@ use super::{CANCEL_REFUSED, INQUIRY_REFUSED, NAMES_MOST, guest_may};
 use crate::arbiter::{Arbiter, End};
 use crate::claims::GUEST_INQUIRY;
 use crate::hci;
-use crate::rig::Rig;
+use crate::rig::{Rig, answer_r, command, complete, connection_complete, create_connection, drain, event, status};
 use crate::virt::Caps;
 
 /// Inquiry, Inquiry Cancel, Periodic Inquiry Mode and Exit Periodic Inquiry Mode.
@@ -37,58 +37,6 @@ fn raw() -> Arbiter {
     rig.settle();
     assert!(rig.a.ready());
     rig.a
-}
-
-/// The H4 bytes of a command.
-fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
-    hci::Command {
-        opcode,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an event.
-fn event(code: u8, params: &[u8]) -> Vec<u8> {
-    hci::Event {
-        code,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of a Command Status for `opcode` with `status`, allowing one command.
-fn status(opcode: u16, status: u8) -> Vec<u8> {
-    hci::command_status(opcode, status)
-}
-
-/// The H4 bytes of a Command Complete for `opcode` with `returns`.
-fn complete(opcode: u16, returns: &[u8]) -> Vec<u8> {
-    hci::command_complete(opcode, returns)
-}
-
-/// Every packet waiting for `end`.
-fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
-}
-
-/// R, scripted: answers each command waiting for it with success, by Command Status where a
-/// controller answers it so, and gives back the commands in order.
-fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
-    let mut sent = Vec::new();
-    while let Some(p) = a.next_packet(End::Real) {
-        assert_eq!(p[0], hci::COMMAND, "a command: {p:02x?}");
-        let [lo, hi] = [p[1], p[2]];
-        let op = u16::from_le_bytes([lo, hi]);
-        let answer = if hci::answered_by_status(op) {
-            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
-        } else {
-            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
-        };
-        a.input(End::Real, &answer);
-        sent.push(p);
-    }
-    sent
 }
 
 /// Inquiry's parameters: `lap`, `length` units, at most `most` responses (0: no limit).
@@ -150,23 +98,6 @@ fn name_request(peer: [u8; 6]) -> Vec<u8> {
     let mut p = peer.to_vec();
     p.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
     p
-}
-
-/// Create Connection's parameters toward `peer`.
-fn create_connection(peer: [u8; 6]) -> Vec<u8> {
-    let mut p = peer.to_vec();
-    p.extend_from_slice(&[0x18, 0xcc, 0x01, 0x00, 0x00, 0x00, 0x01]);
-    p
-}
-
-/// The H4 bytes of R's Connection Complete with `status` for an ACL link to `peer` on
-/// `handle`.
-fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![status];
-    p.extend_from_slice(&handle.to_le_bytes());
-    p.extend_from_slice(&peer);
-    p.extend_from_slice(&[0x01, 0x00]);
-    event(hci::CONNECTION_COMPLETE, &p)
 }
 
 /// [`raw`] where the host's inquiry of `length` units went to R as it was and R took it.

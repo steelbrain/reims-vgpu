@@ -2,7 +2,7 @@ use super::{GUEST_AWAY, MAX_PROBES, NOWHERE, PAIRING_REFUSED, PROBE_MS, PROBES_F
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci;
 use crate::records::Records;
-use crate::rig::Rig;
+use crate::rig::{Rig, about, answer_r, claimed, command, connection_complete, connection_request, disconnected, drain, event, key_reply, key_request, naming, negative, replied, reset_done, status};
 use crate::virt::Caps;
 
 /// The guest's identity: a static random address.
@@ -46,126 +46,11 @@ fn raw() -> Arbiter {
     a
 }
 
-/// The H4 bytes of a command.
-fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
-    hci::Command {
-        opcode,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an event.
-fn event(code: u8, params: &[u8]) -> Vec<u8> {
-    hci::Event {
-        code,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of a Command Status for `opcode` with `status`, allowing one command.
-fn status(opcode: u16, status: u8) -> Vec<u8> {
-    hci::command_status(opcode, status)
-}
-
-/// Every packet waiting for `end`.
-fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
-}
-
-/// The opcode of an H4 command packet.
-fn opcode(packet: &[u8]) -> u16 {
-    assert_eq!(packet[0], hci::COMMAND, "a command: {packet:02x?}");
-    u16::from_le_bytes([packet[1], packet[2]])
-}
-
-/// R, scripted: answers each command waiting for it with success, by Command Status where a
-/// controller answers it so, and gives back the commands in order.
-fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
-    let mut sent = Vec::new();
-    while let Some(p) = a.next_packet(End::Real) {
-        let op = opcode(&p);
-        let [lo, hi] = op.to_le_bytes();
-        let answer = if hci::answered_by_status(op) {
-            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
-        } else {
-            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
-        };
-        a.input(End::Real, &answer);
-        sent.push(p);
-    }
-    sent
-}
-
-/// The H4 bytes of R's event `code` naming `peer` first, then `rest`.
-fn about(code: u8, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
-    let mut p = peer.to_vec();
-    p.extend_from_slice(rest);
-    event(code, &p)
-}
-
-/// The H4 bytes of a command `opcode` naming `peer` first, then `rest`.
-fn naming(opcode: u16, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
-    let mut p = peer.to_vec();
-    p.extend_from_slice(rest);
-    command(opcode, &p)
-}
-
-/// The H4 bytes of R's Connection Complete with `status` for an ACL link to `peer` on
-/// `handle`.
-fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![status];
-    p.extend_from_slice(&handle.to_le_bytes());
-    p.extend_from_slice(&peer);
-    p.extend_from_slice(&[0x01, 0x00]);
-    event(hci::CONNECTION_COMPLETE, &p)
-}
-
-/// The H4 bytes of R's Disconnection Complete of success for `handle`.
-fn disconnected(handle: u16) -> Vec<u8> {
-    let [lo, hi] = handle.to_le_bytes();
-    event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x13])
-}
-
-/// The H4 bytes of R's Connection Request from `peer` for an ACL link.
-fn connection_request(peer: [u8; 6]) -> Vec<u8> {
-    about(hci::CONNECTION_REQUEST, peer, &[0x04, 0x04, 0x24, 0x01])
-}
-
-/// The H4 bytes of R's Link Key Request for `peer`, which is also the probe H hears.
-fn key_request(peer: [u8; 6]) -> Vec<u8> {
-    about(hci::LINK_KEY_REQUEST, peer, &[])
-}
-
 /// The H4 bytes of R's Link Key Notification of `key` for `peer`.
 fn key_notification(peer: [u8; 6], key: [u8; 16]) -> Vec<u8> {
     let mut p = key.to_vec();
     p.push(0x04);
     about(hci::LINK_KEY_NOTIFICATION, peer, &p)
-}
-
-/// The H4 bytes of a Link Key Request Reply with `key` for `peer`.
-fn key_reply(peer: [u8; 6], key: [u8; 16]) -> Vec<u8> {
-    naming(0x040b, peer, &key)
-}
-
-/// The H4 bytes of a Link Key Request Negative Reply for `peer`.
-fn negative(peer: [u8; 6]) -> Vec<u8> {
-    naming(0x040c, peer, &[])
-}
-
-/// The H4 bytes of the Command Complete of success for `opcode` naming `peer`, as R answers a
-/// reply naming a peer.
-fn replied(opcode: u16, peer: [u8; 6]) -> Vec<u8> {
-    let mut returns = vec![hci::SUCCESS];
-    returns.extend_from_slice(&peer);
-    hci::command_complete(opcode, &returns)
-}
-
-/// The H4 bytes of the Reset's Command Complete.
-fn reset_done() -> Vec<u8> {
-    event(hci::COMMAND_COMPLETE, &[1, 0x03, 0x0c, 0])
 }
 
 /// The host resets, and hears its Reset's answer and the liveness probe.
@@ -184,14 +69,6 @@ fn under_mgmt() -> Arbiter {
     let heard = drain(&mut a, End::Host);
     assert_eq!(heard, vec![replied(0x040c, NOWHERE)]);
     a
-}
-
-/// The guest named `identity` holds `peer`'s key, H holding `host_key` at its claim.
-fn claimed(a: &mut Arbiter, identity: [u8; 6], peer: [u8; 6], host_key: Option<[u8; 16]>) {
-    let mut records = a.records().clone();
-    let key = host_key.map(|k| records.hash(&k));
-    records.guest_paired(identity, peer, key);
-    a.load_records(records);
 }
 
 /// The guest's create makes its link to `peer` on `handle`, every answer taken.

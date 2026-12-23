@@ -4,7 +4,7 @@ use crate::arbiter::{
     Config, End, NO_GUEST_BUFFERS, NO_GUEST_SET, NO_IDENTITY, PREEMPTED, PUBLIC_ADDRESS, Stack,
 };
 use crate::hci::{self, Event};
-use crate::rig::Rig;
+use crate::rig::{Rig, acl, count, ext_create, ext_scan};
 use crate::virt::{Caps, Frame, Peer};
 
 /// The guest's identity: a static random address.
@@ -36,22 +36,6 @@ fn rig(caps: Caps) -> Rig {
     rig
 }
 
-/// LE Extended Create Connection's parameters: one PHY, the rest the specification's typical.
-fn ext_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
-    let mut p = vec![policy, own, kind];
-    p.extend_from_slice(&peer);
-    p.push(0x01);
-    p.extend_from_slice(&[
-        0x60, 0, 0x60, 0, 0x18, 0, 0x28, 0, 0, 0, 0x48, 0, 0, 0, 0, 0,
-    ]);
-    p
-}
-
-/// LE Set Extended Scan Parameters' for one PHY.
-fn ext_scan_params(own: u8, policy: u8, active: bool) -> Vec<u8> {
-    vec![own, policy, 0x01, u8::from(active), 0x60, 0, 0x30, 0]
-}
-
 /// LE Set Extended Advertising Parameters' for set `handle` with `properties` and `own`.
 fn set_params(handle: u8, properties: u16, own: u8) -> Vec<u8> {
     let mut p = vec![handle];
@@ -68,11 +52,6 @@ fn legacy_params(own: u8) -> Vec<u8> {
     p.extend_from_slice(&[0; 6]);
     p.extend_from_slice(&[0x07, 0]);
     p
-}
-
-/// How many of `opcode` R took.
-fn count(commands: &[u16], opcode: u16) -> usize {
-    commands.iter().filter(|&&c| c == opcode).count()
 }
 
 /// R1: the host's create waits at most a second behind the guest's. Then the guest's is
@@ -158,7 +137,7 @@ fn a_create_still_waiting_is_cancelled_here() {
 fn the_guests_create_borrows_rs_random_address() {
     let mut rig = rig(Caps::default());
     assert_eq!(rig.host(0x2005, &HOST_RANDOM), vec![0]);
-    assert_eq!(rig.host(0x2041, &ext_scan_params(1, 0, true)), vec![0]);
+    assert_eq!(rig.host(0x2041, &ext_scan(1, 0, true)), vec![0]);
     assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
     assert!(rig.r.scanning());
     let toward_phone = ext_create(0, 0, 0, PHONE);
@@ -492,7 +471,7 @@ fn an_own_step_past_its_room_is_dropped() {
     let mut rig = Rig::with(config, Caps::default());
     rig.settle();
     assert_eq!(rig.host(0x2005, &HOST_RANDOM), vec![0]);
-    assert_eq!(rig.host(0x2041, &ext_scan_params(1, 0, false)), vec![0]);
+    assert_eq!(rig.host(0x2041, &ext_scan(1, 0, false)), vec![0]);
     assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
     let toward_phone = ext_create(0, 0, 0, PHONE);
     assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
@@ -533,15 +512,6 @@ fn creates_go_as_legacy_ones_where_rs_extended_create_fails() {
     assert_eq!((guest[0][0], guest[0][1]), (0x29, 0));
     assert_eq!(rig.a.count(EXT_CREATE_FAILED), 1);
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
-}
-
-/// The H4 bytes of an ACL packet on `handle` carrying `data`.
-fn acl(handle: u16, data: &[u8]) -> Vec<u8> {
-    let mut out = vec![hci::ACL];
-    out.extend_from_slice(&(handle | 0x2000).to_le_bytes());
-    out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
-    out.extend_from_slice(data);
-    out
 }
 
 /// The handles and counts of the Number Of Completed Packets events `stack` received, in order.

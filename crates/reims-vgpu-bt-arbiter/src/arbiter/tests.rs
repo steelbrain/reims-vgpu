@@ -5,7 +5,7 @@ use super::{
 use crate::bits;
 use crate::drv;
 use crate::hci;
-use crate::rig::Rig;
+use crate::rig::{Rig, acl, command, drain, event, opcode};
 use crate::scan::SEEN;
 use crate::virt::Caps;
 use reims_vgpu_wireless::bluetooth::h4;
@@ -31,38 +31,6 @@ fn arbiter() -> Arbiter {
     a
 }
 
-/// The H4 bytes of a command.
-fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
-    hci::Command {
-        opcode,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an event.
-fn event(code: u8, params: &[u8]) -> Vec<u8> {
-    hci::Event {
-        code,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an ACL packet on `handle` carrying `data`.
-fn acl(handle: u16, data: &[u8]) -> Vec<u8> {
-    let mut out = vec![hci::ACL];
-    out.extend_from_slice(&(handle | 0x2000).to_le_bytes());
-    out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
-    out.extend_from_slice(data);
-    out
-}
-
-/// Every packet waiting for `end`.
-fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
-}
-
 /// The H4 bytes of R's Connection Complete with `status` for a BR/EDR link of `link_type` on
 /// `handle`.
 fn connection_complete(status: u8, handle: u16, link_type: u8) -> Vec<u8> {
@@ -80,12 +48,6 @@ fn nocp(pairs: &[(u16, u16)]) -> Vec<u8> {
         p.extend_from_slice(&n.to_le_bytes());
     }
     event(hci::NUMBER_OF_COMPLETED_PACKETS, &p)
-}
-
-/// The opcode of an H4 command packet.
-fn opcode(packet: &[u8]) -> u16 {
-    assert_eq!(packet[0], hci::COMMAND, "a command: {packet:02x?}");
-    u16::from_le_bytes([packet[1], packet[2]])
 }
 
 /// R, scripted: answers every command waiting for it with a Command Complete of success that

@@ -4,7 +4,7 @@ use super::{
 use crate::arbiter::{Arbiter, End, Stack};
 use crate::drv::{self, SWITCH_ALTSETTING};
 use crate::hci;
-use crate::rig::Rig;
+use crate::rig::{Rig, answer_r, audio, command, drain, event, status};
 use crate::virt::Caps;
 
 /// A peer over BR/EDR.
@@ -33,24 +33,6 @@ fn btusb(alts: &'static [u8]) -> Arbiter {
     with("btusb", alts)
 }
 
-/// The H4 bytes of a command.
-fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
-    hci::Command {
-        opcode,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
-/// The H4 bytes of an event.
-fn event(code: u8, params: &[u8]) -> Vec<u8> {
-    hci::Event {
-        code,
-        params: params.to_vec(),
-    }
-    .h4()
-}
-
 /// R's Synchronous Connection Complete for an eSCO link to the headset on `handle`, with the
 /// air mode `air`.
 fn call(handle: u16, air: u8) -> Vec<u8> {
@@ -76,41 +58,9 @@ fn ended(handle: u16) -> Vec<u8> {
     event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x13])
 }
 
-/// The H4 bytes of a SCO packet on `handle`.
-fn audio(handle: u16) -> Vec<u8> {
-    let mut out = vec![hci::SCO];
-    out.extend_from_slice(&handle.to_le_bytes());
-    out.extend_from_slice(&[2, 0x55, 0xaa]);
-    out
-}
-
-/// Every packet waiting for `end`.
-fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
-}
-
 /// Switch Altsetting to `alt`, as R's driver is asked.
 fn switch(alt: u8) -> Vec<u8> {
     drv::command(SWITCH_ALTSETTING, &[alt])
-}
-
-/// R, scripted: answers each command waiting for it with success, by Command Status where a
-/// controller answers it so, and gives back the commands in order.
-fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
-    let mut sent = Vec::new();
-    while let Some(p) = a.next_packet(End::Real) {
-        assert_eq!(p[0], hci::COMMAND, "a command: {p:02x?}");
-        let [lo, hi] = [p[1], p[2]];
-        let op = u16::from_le_bytes([lo, hi]);
-        let answer = if hci::answered_by_status(op) {
-            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
-        } else {
-            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
-        };
-        a.input(End::Real, &answer);
-        sent.push(p);
-    }
-    sent
 }
 
 /// A call's link takes btusb's setting for it (2: one CVSD link, 16-bit samples), and its end
@@ -215,11 +165,6 @@ fn the_hosts_reset_ends_its_call_for_neither_stack() {
 
 /// Another peer over BR/EDR.
 const KEYBOARD: [u8; 6] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36];
-
-/// The H4 bytes of a Command Status for `opcode` with `status`, allowing one command.
-fn status(opcode: u16, status: u8) -> Vec<u8> {
-    hci::command_status(opcode, status)
-}
 
 /// R's Synchronous Connection Complete for an eSCO link to `peer` on `handle`, with the air
 /// mode `air`.
