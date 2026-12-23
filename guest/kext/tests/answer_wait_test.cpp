@@ -135,14 +135,22 @@ int main()
 	          rgfxWaiterKind(RGFX_CMD_PRIVATE_TAKE) == kRgfxWaitersDevice &&
 	          rgfxWaiterKind(RGFX_CMD_VT_MESSAGE) == kRgfxWaitersDevice,
 	      "a queue's create, a close, a pool's take and the video take the device's");
-	check(rgfxWaiterKind(RGFX_CMD_RENDER_PIPELINE_CREATE) == kRgfxWaitersCreate &&
-	          rgfxWaiterKind(RGFX_CMD_LIBRARY_CREATE) == kRgfxWaitersCreate &&
+	check(rgfxWaiterKind(RGFX_CMD_RENDER_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
+	          rgfxWaiterKind(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
+	          rgfxWaiterKind(RGFX_CMD_COMPUTE_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
+	          rgfxWaiterKind(RGFX_CMD_FUNCTION_HANDLE_CREATE) == kRgfxWaitersPipeline &&
+	          rgfxWaiterKind(RGFX_CMD_FUNCTION_TABLE_CREATE) == kRgfxWaitersPipeline,
+	      "the creates answered behind a compile take pipeline waiters");
+	check(rgfxWaiterKind(RGFX_CMD_LIBRARY_CREATE) == kRgfxWaitersCreate &&
 	          rgfxWaiterKind(RGFX_CMD_LIBRARY_FROM_REGION) == kRgfxWaitersCreate &&
+	          rgfxWaiterKind(RGFX_CMD_LIBRARY_LOOKUP) == kRgfxWaitersCreate &&
+	          rgfxWaiterKind(RGFX_CMD_SAMPLER_CREATE) == kRgfxWaitersCreate &&
+	          rgfxWaiterKind(RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN) == kRgfxWaitersCreate &&
 	          rgfxWaiterKind(RGFX_CMD_SHARED_EVENT_IMPORT) == kRgfxWaitersCreate,
-	      "a process's creates and shared events take create waiters");
-	check(kRgfxCreateWaiters == 32 && kRgfxSurfaceWaiters == 16 && kRgfxDeviceWaiters == 16 &&
-	          kRgfxLifecycleWaiters == 64,
-	      "32, 16 and 16 of 64");
+	      "a process's other creates, its queries and shared events take create waiters");
+	check(kRgfxPipelineWaiters == 32 && kRgfxCreateWaiters == 32 && kRgfxSurfaceWaiters == 16 &&
+	          kRgfxDeviceWaiters == 16 && kRgfxLifecycleWaiters == 96,
+	      "32, 32, 16 and 16 of 96");
 	{
 		bool seen[kRgfxLifecycleWaiters] = {};
 		for (uint32_t k = 0; k < kRgfxWaiterKinds; k++) {
@@ -157,8 +165,26 @@ int main()
 			check(s, "and every waiter is one kind's");
 	}
 	{
-		// Every create waiter taken, each create waiting for a compile: a surface's pages, a
-		// queue's create and a close still find theirs, and a 33rd create waits for one of its own.
+		// Every pipeline waiter taken, each create waiting for a compile, as a process's burst of
+		// asynchronous creates takes them: another process's sampler create and library lookup
+		// find a waiter, and a 33rd pipeline waits for one of its own.
+		bool taken[kRgfxLifecycleWaiters] = {};
+		auto isFree = [&taken](uint32_t i) { return !taken[i]; };
+		const RgfxWaiterKind pipeline = rgfxWaiterKind(RGFX_CMD_RENDER_PIPELINE_CREATE);
+		for (uint32_t n = 0; n < rgfxWaitersCount(pipeline); n++) {
+			const int32_t at = rgfxFreeWaiter(pipeline, isFree);
+			check(at >= 0, "each pipeline create takes a waiter");
+			taken[at] = true;
+		}
+		check(rgfxFreeWaiter(pipeline, isFree) < 0,
+		      "the 33rd pipeline create waits for one of the pipelines' waiters");
+		check(rgfxFreeWaiter(rgfxWaiterKind(RGFX_CMD_SAMPLER_CREATE), isFree) >= 0 &&
+		          rgfxFreeWaiter(rgfxWaiterKind(RGFX_CMD_LIBRARY_LOOKUP), isFree) >= 0,
+		      "a sampler's create and a library's lookup find theirs behind the compiles");
+	}
+	{
+		// Every create waiter taken: a surface's pages, a queue's create and a close still find
+		// theirs, and a 33rd create waits for one of its own.
 		bool taken[kRgfxLifecycleWaiters] = {};
 		auto isFree = [&taken](uint32_t i) { return !taken[i]; };
 		for (uint32_t n = 0; n < kRgfxCreateWaiters; n++) {
@@ -169,21 +195,23 @@ int main()
 		check(rgfxFreeWaiter(kRgfxWaitersCreate, isFree) < 0,
 		      "the 33rd create waits for one of the creates' waiters");
 		const int32_t surface = rgfxFreeWaiter(rgfxWaiterKind(RGFX_CMD_SURFACE_PAGES), isFree);
-		check(surface >= static_cast<int32_t>(kRgfxCreateWaiters),
+		check(surface >= static_cast<int32_t>(rgfxWaitersFirst(kRgfxWaitersSurface)),
 		      "WindowServer's surface pages find a waiter behind the creates");
 		taken[surface] = true;
 		check(rgfxFreeWaiter(rgfxWaiterKind(RGFX_CMD_QUEUE_CREATE), isFree) >= 0 &&
 		          rgfxFreeWaiter(rgfxWaiterKind(RGFX_CMD_CONTEXT_CLOSE), isFree) >= 0,
 		      "and its queue's create and a close find theirs");
-		// Every surface waiter taken too, each lock waiting for a copy behind the compile: the
+		// Every surface waiter taken too, each lock waiting for a copy behind a compile: the
 		// device's own asks still find theirs.
 		for (uint32_t n = 1; n < kRgfxSurfaceWaiters; n++)
 			taken[rgfxFreeWaiter(kRgfxWaitersSurface, isFree)] = true;
 		check(rgfxFreeWaiter(kRgfxWaitersSurface, isFree) < 0 &&
 		          rgfxFreeWaiter(kRgfxWaitersDevice, isFree) >= 0,
 		      "the device's asks are never the surfaces' either");
-		taken[0] = false;
-		check(rgfxFreeWaiter(kRgfxWaitersCreate, isFree) == 0, "a create's freed waiter is taken");
+		const uint32_t freed = rgfxWaitersFirst(kRgfxWaitersCreate);
+		taken[freed] = false;
+		check(rgfxFreeWaiter(kRgfxWaitersCreate, isFree) == static_cast<int32_t>(freed),
+		      "a create's freed waiter is taken");
 	}
 
 	std::printf("answer_wait_test: OK (%d checks)\n", checks);

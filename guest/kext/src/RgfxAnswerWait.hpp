@@ -21,13 +21,17 @@
 //    caller saying why: the display's commands, a context's close and an arm64 guest's video asks.
 //
 // The waiters are split by kind (rgfxWaiterKind), each kind taking only its own, so the asks
-// that wait with no deadline never take every waiter: the creates and queries a process submits,
-// and its shared events' names and imports, 32; a surface's pages and its cache's copy into them,
-// any process's, WindowServer's for its own surfaces and at its CPU locks among them, 16; and
-// the device's own asks of the host, a queue's create, a context's close, a pool's take and an
-// arm64 guest's video asks, 16. A thread finding its kind's waiters
-// taken waits for one in the ask's mode. The display's commands (ReimsGraphics::command) have 8
-// waiters of their own.
+// that wait with no deadline never take every waiter:
+//  - the pipelines' creates, and the function handle and table creates that wait for a pipeline,
+//    32: their answers wait for a compile;
+//  - the other creates and the queries a process submits, and its shared events' names and
+//    imports, 32: a burst of cold pipelines in one process never holds them up in another;
+//  - a surface's pages and its cache's copy into them, any process's, WindowServer's for its own
+//    surfaces and at its CPU locks among them, 16;
+//  - the device's own asks of the host, a queue's create, a context's close, a pool's take and
+//    an arm64 guest's video asks, 16.
+// A thread finding its kind's waiters taken waits for one in the ask's mode. The display's
+// commands (ReimsGraphics::command) have 8 waiters of their own.
 //
 // Header-only and free of the kernel's headers, so its native test (tests/answer_wait_test.cpp)
 // builds it as the kext does.
@@ -99,21 +103,29 @@ RgfxWaitEnd rgfxAwait(Done done, Up up, Sleep sleep)
 
 // The kinds of the kext's lifecycle waiters (above), and how many each has.
 enum RgfxWaiterKind : uint32_t {
-	kRgfxWaitersCreate = 0,
+	kRgfxWaitersPipeline = 0,
+	kRgfxWaitersCreate,
 	kRgfxWaitersSurface,
 	kRgfxWaitersDevice,
 	kRgfxWaiterKinds,
 };
+constexpr uint32_t kRgfxPipelineWaiters = 32;
 constexpr uint32_t kRgfxCreateWaiters = 32;
 constexpr uint32_t kRgfxSurfaceWaiters = 16;
 constexpr uint32_t kRgfxDeviceWaiters = 16;
 constexpr uint32_t kRgfxLifecycleWaiters =
-    kRgfxCreateWaiters + kRgfxSurfaceWaiters + kRgfxDeviceWaiters;
+    kRgfxPipelineWaiters + kRgfxCreateWaiters + kRgfxSurfaceWaiters + kRgfxDeviceWaiters;
 
 // The kind of waiter an ask of command `type` takes.
 constexpr RgfxWaiterKind rgfxWaiterKind(uint32_t type)
 {
 	switch (type) {
+	case RGFX_CMD_RENDER_PIPELINE_CREATE:
+	case RGFX_CMD_MESH_RENDER_PIPELINE_CREATE:
+	case RGFX_CMD_COMPUTE_PIPELINE_CREATE:
+	case RGFX_CMD_FUNCTION_HANDLE_CREATE:
+	case RGFX_CMD_FUNCTION_TABLE_CREATE:
+		return kRgfxWaitersPipeline;
 	case RGFX_CMD_SURFACE_PAGES:
 	case RGFX_CMD_SURFACE_DOWNLOAD:
 		return kRgfxWaitersSurface;
@@ -132,14 +144,16 @@ constexpr RgfxWaiterKind rgfxWaiterKind(uint32_t type)
 // kRgfxLifecycleWaiters.
 constexpr uint32_t rgfxWaitersFirst(RgfxWaiterKind kind)
 {
-	return kind == kRgfxWaitersCreate    ? 0
-	       : kind == kRgfxWaitersSurface ? kRgfxCreateWaiters
-	                                     : kRgfxCreateWaiters + kRgfxSurfaceWaiters;
+	return kind == kRgfxWaitersPipeline  ? 0
+	       : kind == kRgfxWaitersCreate  ? kRgfxPipelineWaiters
+	       : kind == kRgfxWaitersSurface ? kRgfxPipelineWaiters + kRgfxCreateWaiters
+	                                     : kRgfxLifecycleWaiters - kRgfxDeviceWaiters;
 }
 
 constexpr uint32_t rgfxWaitersCount(RgfxWaiterKind kind)
 {
-	return kind == kRgfxWaitersCreate    ? kRgfxCreateWaiters
+	return kind == kRgfxWaitersPipeline  ? kRgfxPipelineWaiters
+	       : kind == kRgfxWaitersCreate  ? kRgfxCreateWaiters
 	       : kind == kRgfxWaitersSurface ? kRgfxSurfaceWaiters
 	                                     : kRgfxDeviceWaiters;
 }

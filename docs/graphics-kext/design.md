@@ -3234,17 +3234,21 @@ pipe's (5 s, WindowServer's, a transaction not sent being sent again with its
 next frame), an arm64 guest's video sends (10 s), and a new block's wait for
 the region's room (100 ms, after which the process makes a copy).
 
-The kext's 64 lifecycle waiters are split by kind, each kind taking only its
+The kext's 96 lifecycle waiters are split by kind, each kind taking only its
 own, so asks that wait with no deadline never take the waiters WindowServer's
-asks need: 32 for the creates and queries the processes submit and their
-shared events' names and imports; 16 for the surfaces' `SURFACE_PAGES` and
+asks need: 32 for the pipelines' creates, and the function handle and table
+creates that wait for one, all answered behind a compile; 32 for the other
+creates and queries the processes submit and their shared events' names and
+imports, which a burst of cold pipelines in one process then never holds up
+in another; 16 for the surfaces' `SURFACE_PAGES` and
 `SURFACE_DOWNLOAD`, any process's, WindowServer's for its own surfaces and at
 its CPU locks among them; and 16 for the device's own asks, a queue's create,
 a context's close, a pool or Private take and an
 arm64 guest's video sends (`rgfxWaiterKind`). A thread that finds its kind's
 waiters taken waits for one in its ask's mode. The display's commands have 8
 waiters of their own. Tested by the kext's `answer_wait_test`, which takes
-every create waiter and finds the surface and device asks theirs.
+every pipeline waiter and finds a sampler create its own, and takes every
+create waiter and finds the surface and device asks theirs.
 
 **Rings.** A 256-byte header, then a byte ring whose size is a power of two
 (64 KiB minus the header for the control rings). Each header field sits in its
