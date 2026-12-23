@@ -15558,22 +15558,23 @@ mod tests {
             resolves,
         };
         assert_eq!(pass_cut_least(moved(0, 0)), PASS_CUT_LEAST);
-        assert_eq!(pass_cut_least(moved(50 << 20, 0)), ms(8));
-        assert_eq!(pass_cut_least(moved(50 << 20, 20 << 20)), ms(15));
+        assert_eq!(pass_cut_least(moved(50 << 20, 0)), PASS_CUT_LEAST);
+        assert_eq!(pass_cut_least(moved(500 << 20, 0)), ms(4));
+        assert_eq!(pass_cut_least(moved(500 << 20, 250 << 20)), ms(15));
         assert_eq!(walk_left(ms(3), 100, 150), Duration::from_micros(4_500));
         assert_eq!(walk_left(ms(3), 0, 150), Duration::ZERO);
-        // 50 MiB of attachments, at 1 ms for each 100 bytes of ops.
+        // 500 MiB of attachments, at 1 ms for each 100 bytes of ops.
         let due = |walked, left| {
             let mut looks = PassLooks::of(None);
             looks.cut_due(
                 ms(walked),
                 (ms(walked), 100 * walked as usize + left, left),
-                || moved(50 << 20, 0),
+                || moved(500 << 20, 0),
             )
         };
-        assert!(due(8, 800));
-        assert!(!due(7, 800), "too little walked");
-        assert!(!due(8, 700), "too little left");
+        assert!(due(4, 400));
+        assert!(!due(3, 400), "too little walked");
+        assert!(!due(4, 300), "too little left");
     }
 
     /// A command buffer whose walk faults after a part has its failure at its stand-in's

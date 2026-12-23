@@ -12,16 +12,17 @@
 //! next part.
 //!
 //! **Where a part is cut.** At an encoder's end that another encoder follows, by a cut as by a
-//! deal ("Two threads at once"), and by a cut inside a long render pass ("Inside a render pass"). Between encoders a stream holds only framing ops, which put no
-//! work on the GPU: an event's signal or wait, and what the walk reads at the take. The bundle
-//! puts the buffer's ask for its submission (`SUBMITTED`) last, after its last encoder, on every
-//! buffer of a queue that presents, WindowServer's among them. A cut at the last encoder's end so
-//! left a last part of those ops alone, with no GPU work and a submission of its own, which a
-//! paced walk waited to commit: 3,736 of the 31,222 parts of an Iris Xe desk walk, a third of
-//! those of its Safari video step, and 1,676 of the 55,784 of a Radeon 780M's walk with a window
-//! drag, every one a split buffer's last part (perfdiff's walks i-C1 and m-C1, m3-max-38812 and
-//! m3-max-38802, read from their traces). The ops after the last encoder go with it into the last
-//! part, as in a buffer committed whole, so what they signal still follows its work.
+//! deal ("Two threads at once"), and by a cut inside a long render pass ("Inside a render pass").
+//! Between encoders a stream holds only framing ops, which put no work on the GPU: an event's
+//! signal or wait, and what the walk reads at the take. The bundle puts the buffer's ask for its
+//! submission (`SUBMITTED`) last, after its last encoder, on every buffer of a queue that
+//! presents, WindowServer's among them. A cut at the last encoder's end so left a last part of
+//! those ops alone, with no GPU work and a submission of its own, which a paced walk waited to
+//! commit: 3,736 of the 31,222 parts of an Iris Xe desk walk, a third of those of its Safari video
+//! step, and 1,676 of the 55,784 of a Radeon 780M's walk with a window drag, every one a split
+//! buffer's last part (perfdiff's walks i-C1 and m-C1, m3-max-38812 and m3-max-38802, read from
+//! their traces). The ops after the last encoder go with it into the last part, as in a buffer
+//! committed whole, so what they signal still follows its work.
 //!
 //! **What it gains** (measured on the M3 Max under macOS 27.0.1, the Vulkan platform on
 //! MoltenVK, release, by `composite_cost`: a buffer of 60 render passes of 3 blended quads each,
@@ -311,18 +312,23 @@ pub(crate) const SPLIT_AFTER: Duration = Duration::from_micros(250);
 /// part and its make of the next are 1% of it.
 pub(crate) const PASS_CUT_LEAST: Duration = Duration::from_millis(1);
 
-/// How many times a cut's own cost ([`PASS_CUT_NS_A_MIB`]) that least is, at the least.
-const PASS_CUT_TIMES: u64 = 20;
+/// How many times a cut's own cost ([`PASS_CUT_NS_A_MIB`]) that least is, at the least. A cut
+/// gains what the GPU would have waited, up to the walk left, and where the GPU would not have
+/// waited it loses its cost: a quarter of the walk between two cuts at the most.
+const PASS_CUT_TIMES: u64 = 4;
 
 /// What a cut of a render pass costs the GPU, in nanoseconds a MiB of the pass's attachments,
-/// which the earlier part stores and the later one loads: 0.5 ms at the most for the 63 MiB of a
-/// 3840 x 2160 colour and depth attachment on a Radeon 780M, 0.06 ms on an RTX 5080 Laptop GPU
-/// (measured by metal2vulkan).
-const PASS_CUT_NS_A_MIB: u64 = 8_000;
+/// which the earlier part stores and the later one loads. The 63 MiB of a colour and a depth
+/// attachment of 2880 x 2880 took 0.02 to 0.03 ms on a Radeon 780M, 0.1 ms on an RX 550 and at
+/// most 0.02 ms on an RX 7900 XTX (measured by `draw_cost`'s `fish_cost`): the slowest's, rounded
+/// up. A small pass's cut costs up to 0.03 ms whatever its size, which [`PASS_CUT_LEAST`] covers.
+const PASS_CUT_NS_A_MIB: u64 = 2_000;
 
 /// What a resolve costs the GPU, in nanoseconds a MiB of the samples it reads and the texels it
-/// writes: 60 GB/s, what a Radeon 780M is taken to move (estimated, not measured).
-const PASS_RESOLVE_NS_A_MIB: u64 = 17_500;
+/// writes: 7,000 to 11,000 on a Radeon 780M and an RX 550, a tenth of that on an RX 7900 XTX
+/// (measured by `draw_cost`'s `fish_cost`, a colour and a depth attachment of four samples at
+/// 1024 x 1024 to 2880 x 2880).
+const PASS_RESOLVE_NS_A_MIB: u64 = 11_000;
 
 /// The least walked, and left to walk, for a cut inside a render pass that has the GPU move
 /// `moved` ("Inside a render pass"): [`PASS_CUT_LEAST`], or [`PASS_CUT_TIMES`] the cut's cost.
