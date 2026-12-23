@@ -126,7 +126,8 @@ use super::surface_pages::TEARDOWN;
 use super::tables::{Entry, GuestBytes};
 use super::worker::Worker;
 use super::{
-    DecodeError, Drain, GraphicsDecoder, ObjHandle, op_fault, read, read_at, refusing, texture_desc,
+    DecodeError, Drain, GraphicsDecoder, Handled, ObjHandle, message_of, op_fault, read, read_at,
+    refusing, texture_desc,
 };
 
 /// The degradation code of a `MANAGED_BUFFER_CREATE` at its CPU copy's address, where the guest
@@ -486,7 +487,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         m: &RgfxBufferOverHostMemory,
-    ) -> RaiseResult<Result<(), DecodeError>> {
+    ) -> Handled {
         let options = u64::from(m.options);
         let pin = (m.gpu_address != 0).then_some(m.gpu_address);
         let kind = super::unkept::Kind::managed(self.unified());
@@ -494,7 +495,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             .making(|| self.buffer_over_block(device, m.region_offset, m.length, options, pin))?;
         let buffer = match made {
             Ok(buffer) => buffer,
-            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
+            Err(cause) => return Err(DecodeError::refused_for(cause).into()),
         };
         let live = self.made_as(kind, pin, buffer.gpu_address());
         let bytes = GuestBytes {
@@ -503,7 +504,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             length: m.length,
         };
         self.store_managed_buffer(m.obj_id, buffer, Some((bytes.at, m.length)), bytes, live);
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// `MANAGED_BUFFER_CREATE`: a `Managed` buffer at the guest's address whose CPU copy is the
@@ -528,16 +529,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxManagedBufferCreate>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    ) -> Handled {
+        let m = message_of::<RgfxManagedBufferCreate>(message)?;
         let options = u64::from(m.options);
         if storage_mode(options) != STORAGE_MODE_MANAGED {
-            return Ok(Err(DecodeError::Refused));
+            return Err(DecodeError::Refused.into());
         }
         if m.length == 0 {
-            return Ok(Err(DecodeError::Malformed));
+            return Err(DecodeError::Malformed.into());
         }
         let zero_from = read_at::<RgfxManagedBufferZero>(message, RGFX_MANAGED_BUFFER_ZERO_OFFSET)
             .map(|zero| zero.zero_from)
@@ -546,14 +545,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             self.named(m.cpu_buffer_obj_id),
             self.bytes_of(m.cpu_buffer_obj_id),
         ) else {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         };
         if m.length > bytes.length {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         }
         let span = self.span_of(m.cpu_buffer_obj_id);
         if !self.copy_admitted("MANAGED_BUFFER_CREATE", span) {
-            return Ok(Err(DecodeError::Refused));
+            return Err(DecodeError::Refused.into());
         }
         let cpu = cpu.clone_ref();
         let pin = (m.gpu_address != 0).then_some(m.gpu_address);
@@ -568,7 +567,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         })?;
         let buffer = match made {
             Ok(buffer) => buffer,
-            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
+            Err(cause) => return Err(DecodeError::refused_for(cause).into()),
         };
         let made = buffer.gpu_address();
         // The at-copy create the platform made elsewhere: kept there, as the create without the
@@ -591,7 +590,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ..bytes
         };
         self.store_managed_buffer(m.obj_id, buffer, span, bytes, live);
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// A no-copy buffer of `options` over the first `length` bytes of the guest's `bytes`, at the
@@ -670,26 +669,24 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         message: &[u8],
         drain: Option<Arc<Drain>>,
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxBufferDidModifyRange>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    ) -> Handled {
+        let m = message_of::<RgfxBufferDidModifyRange>(message)?;
         // One whose create the host refused holds nothing to bring over ([`super::refused`]).
         if let Some(ObjHandle::Refused(r)) = self.named(m.obj_id) {
             r.used(m.obj_id);
-            return Ok(Ok(()));
+            return Ok(());
         }
         let (Some(ObjHandle::Buffer(buffer)), Some(copy)) =
             (self.named(m.obj_id), self.managed_copy(m.obj_id))
         else {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         };
         if copy.layout.is_some()
             || m.location
                 .checked_add(m.length)
                 .is_none_or(|end| end > copy.length)
         {
-            return Ok(Err(DecodeError::Malformed));
+            return Err(DecodeError::Malformed.into());
         }
         let buffer = buffer.clone_ref();
         self.after_submitted("BUFFER_DID_MODIFY_RANGE", m.obj_id, drain, move || {
@@ -697,7 +694,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             super::super::summary::managed::range_carried_out(m.length);
             Ok(())
         });
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// A command buffer's `UPLOADS_WRITTEN` records, `written`, as it begins: the platform's
@@ -821,39 +818,35 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxManagedTextureCreate>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    ) -> Handled {
+        let m = message_of::<RgfxManagedTextureCreate>(message)?;
         if picked_two_copies(&m) && !self.making_again {
-            return Ok(Err(DecodeError::Malformed));
+            return Err(DecodeError::Malformed.into());
         }
         // Read before the make, so a texture made as the device recovers counts as made before
         // it, and is filled again ([`Self::refill_managed`]).
         let made_at = device.recoveries();
         if !self.holds_resource_id(m.obj_id, m.resource_id) {
-            return Ok(Err(DecodeError::BadResourceId));
+            return Err(DecodeError::BadResourceId.into());
         }
         if !super::described::<P>(device, m.desc.pixel_format.into()) {
-            return Ok(Err(DecodeError::Refused));
+            return Err(DecodeError::Refused.into());
         }
-        let Some(layout) = LinearLayout::of(&m) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+        let layout = LinearLayout::of(&m).ok_or(DecodeError::Malformed)?;
         let (Some(ObjHandle::Buffer(cpu)), Some(bytes)) = (
             self.named(m.cpu_buffer_obj_id),
             self.bytes_of(m.cpu_buffer_obj_id),
         ) else {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         };
         if layout.size() > bytes.length {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         }
         // The texture lies over what the buffer lies over, so that block is not given out again
         // while the texture lives.
         let span = self.span_of(m.cpu_buffer_obj_id);
         if !self.copy_admitted("MANAGED_TEXTURE_CREATE", span) {
-            return Ok(Err(DecodeError::Refused));
+            return Err(DecodeError::Refused.into());
         }
         let cpu = cpu.clone_ref();
         let desc = texture_desc(&m.desc, m.resource_id);
@@ -912,7 +905,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let copy = (bytes, Some(cpu), layout, made_at);
                 self.store_managed_texture(m.obj_id, texture, span, copy)
             }
-            Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
+            Err(cause) => Err(DecodeError::refused_for(cause).into()),
         }
     }
 
@@ -925,7 +918,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         texture: P::Texture,
         span: Option<(u64, u64)>,
         (bytes, cpu, layout, made_at): (GuestBytes, Option<P::Buffer>, LinearLayout, u64),
-    ) -> RaiseResult<Result<(), DecodeError>> {
+    ) -> Handled {
         let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
         let counted = (cpu.as_ref()).and_then(|_| copy_counts::two_copies(layout.size()));
         entry.managed = Some(ManagedCopy {
@@ -938,7 +931,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             _counted: counted,
         });
         self.store(obj_id, entry);
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// `TEXTURE_REPLACE_REGION`: the platform's `replaceRegion:` from the CPU copy's bytes, in the
@@ -950,22 +943,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         message: &[u8],
         drain: Option<Arc<Drain>>,
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxTextureReplaceRegion>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    ) -> Handled {
+        let m = message_of::<RgfxTextureReplaceRegion>(message)?;
         // One whose create the host refused holds nothing to bring over ([`super::refused`]).
         if let Some(ObjHandle::Refused(r)) = self.named(m.obj_id) {
             r.used(m.obj_id);
-            return Ok(Ok(()));
+            return Ok(());
         }
         let (Some(ObjHandle::Texture(texture)), Some(copy)) =
             (self.named(m.obj_id), self.managed_copy(m.obj_id))
         else {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         };
         let Some(layout) = &copy.layout else {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         };
         let (level, slice) = (u64::from(m.level), u64::from(m.slice));
         let origin = m.origin.map(u64::from);
@@ -974,10 +965,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             layout.region(level, slice, origin, size),
             layout.level(level),
         ) else {
-            return Ok(Err(DecodeError::Malformed));
+            return Err(DecodeError::Malformed.into());
         };
         let Some(cpu) = &copy.cpu else {
-            return Ok(Ok(()));
+            return Ok(());
         };
         let three_d = texture.texture_type() == TEXTURE_TYPE_3D;
         let (texture, region) = (texture.clone_ref(), Arc::clone(&self.region));
@@ -1017,7 +1008,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 bytes_per_image,
             )
         });
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// After a recovery of the device ([`GpuDevice::recoveries`]), as the first command buffer of

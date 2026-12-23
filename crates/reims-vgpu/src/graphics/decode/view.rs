@@ -20,9 +20,8 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::types::{NsRange, Swizzle};
-use reims_vgpu_vulkan::core::raise::RaiseResult;
 
-use super::{DecodeError, Entry, GraphicsDecoder, ObjHandle, read};
+use super::{DecodeError, Entry, GraphicsDecoder, Handled, ObjHandle, message_of};
 
 impl<P: Platform> GraphicsDecoder<P> {
     /// `TEXTURE_VIEW`: the platform's view of the named texture (module doc). Malformed for flags
@@ -32,28 +31,26 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxTextureView>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    ) -> Handled {
+        let m = message_of::<RgfxTextureView>(message)?;
         let subrange = m.flags & RGFX_TEXTURE_VIEW_SUBRANGE != 0;
         let swizzled = m.flags & RGFX_TEXTURE_VIEW_SWIZZLE != 0;
         if m.flags & !(RGFX_TEXTURE_VIEW_SUBRANGE | RGFX_TEXTURE_VIEW_SWIZZLE) != 0
             || (swizzled && !subrange)
         {
-            return Ok(Err(DecodeError::Malformed));
+            return Err(DecodeError::Malformed.into());
         }
         if !self.holds_resource_id(m.obj_id, m.resource_id) {
-            return Ok(Err(DecodeError::BadResourceId));
+            return Err(DecodeError::BadResourceId.into());
         }
         if !super::described::<P>(device, m.pixel_format.into()) {
-            return Ok(Err(DecodeError::Refused));
+            return Err(DecodeError::Refused.into());
         }
         let levels = NsRange::new(m.level_start.into(), m.level_count.into());
         let slices = NsRange::new(m.slice_start.into(), m.slice_count.into());
         let (made, own_format) = {
             let Some(ObjHandle::Texture(parent)) = self.named(m.parent_obj_id) else {
-                return Ok(Err(DecodeError::BadReference));
+                return Err(DecodeError::BadReference.into());
             };
             let format = u64::from(m.pixel_format);
             let own_format = parent.pixel_format() == format;
@@ -109,9 +106,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 entry.over_cache = over_cache;
                 entry.unshaped = unshaped;
                 self.store(m.obj_id, entry);
-                Ok(Ok(()))
+                Ok(())
             }
-            None => Ok(Err(DecodeError::Refused)),
+            None => Err(DecodeError::Refused.into()),
         }
     }
 }

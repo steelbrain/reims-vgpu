@@ -51,7 +51,7 @@ use reims_vgpu_graphics::wire::RGFX_CONTEXT_OBJ_ID_SHIFT;
 
 use super::record::Record;
 use super::tables::Entry;
-use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
+use super::{DecodeError, GraphicsDecoder, Handled, ObjHandle, read};
 
 /// A library's content key ([`RgfxLibraryLookup`]).
 pub(crate) type LibraryKey = [u8; 32];
@@ -917,23 +917,23 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
+    ) -> Handled {
         let job = match self.prepare_library(message) {
             LibraryStart::Make(job) => job,
-            LibraryStart::Chunk => return Ok(Ok(())),
-            LibraryStart::Refused { error, .. } => return Ok(Err(error)),
+            LibraryStart::Chunk => return Ok(()),
+            LibraryStart::Refused { error, .. } => return Err(error.into()),
         };
         let made = match super::refusing(|| make_library::<P>(device, &job)) {
             Ok(made) => made,
             Err(raise) => {
                 self.finish_library(MadeLibrary::refused(job, raise.to_string()));
-                return Err(raise);
+                return Err(raise.into());
             }
         };
-        Ok(match self.finish_library(made) {
+        match self.finish_library(made) {
             RGFX_STATUS_OK => Ok(()),
-            _ => Err(DecodeError::Refused),
-        })
+            _ => Err(DecodeError::Refused.into()),
+        }
     }
 
     /// The library a pipeline create names: in the table, or being made, and the current

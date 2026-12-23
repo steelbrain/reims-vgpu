@@ -46,8 +46,8 @@ use zerocopy::FromBytes;
 
 use super::refused::Cause;
 use super::{
-    DecodeError, Entry, GraphicsDecoder, ObjHandle, op_fault, read, refused, refused_raise,
-    refusing,
+    DecodeError, Entry, GraphicsDecoder, Handled, ObjHandle, message_of, op_fault, read, refused,
+    refused_raise, refusing,
 };
 use crate::pool::MemoryClass;
 use reims_vgpu_vulkan::core::raise::refusals;
@@ -354,13 +354,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// An `ICB_WRITE`: each record carried out on the buffer, in order, each refused alone.
     /// Refused as a whole where it names no indirect command buffer of the sender's, and
     /// malformed where a record's framing is broken, after the records before it.
-    pub(super) fn icb_write(&self, message: &[u8]) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxIcbWrite>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
-        let Some((icb, dropped)) = self.icb_of(m.obj_id) else {
-            return Ok(Err(DecodeError::BadReference));
-        };
+    pub(super) fn icb_write(&self, message: &[u8]) -> Handled {
+        let m = message_of::<RgfxIcbWrite>(message)?;
+        let (icb, dropped) = self.icb_of(m.obj_id).ok_or(DecodeError::BadReference)?;
         let size = icb.size();
         let end = (m.header.size as usize).min(message.len());
         let mut at = size_of::<RgfxIcbWrite>();
@@ -408,7 +404,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 m.obj_id
             );
         }
-        Ok(framing)
+        Ok(framing?)
     }
 
     /// An `ICB_SLOTS`: each run's slots taken from the region and carried out on its buffer, each
@@ -417,10 +413,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// shape the host does not know is skipped alone, taking nothing; a field the platform
     /// refuses is skipped alone. One warning names how many were skipped. Malformed where the
     /// runs do not fit the message, after the runs before.
-    pub(super) fn icb_slots(&self, message: &[u8]) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxIcbSlots>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    pub(super) fn icb_slots(&self, message: &[u8]) -> Handled {
+        let m = message_of::<RgfxIcbSlots>(message)?;
         let end = (m.header.size as usize).min(message.len());
         let mut tally = Tally::default();
         let mut framing = Ok(());
@@ -445,7 +439,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 tally.tried
             );
         }
-        Ok(framing)
+        Ok(framing?)
     }
 
     /// An `ICB_SLOTS_IN_PAGES`: as [`Self::icb_slots`], each run's slots taken in place from the
@@ -453,14 +447,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// through its own cached mapping. A run whose block is no pages block of the sender's, or
     /// whose slots pass its pages, is skipped alone, taking nothing, as is one whose block's view
     /// the platform could not make.
-    pub(super) fn icb_slots_in_pages(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxIcbSlots>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    pub(super) fn icb_slots_in_pages(&self, device: &P::Device, message: &[u8]) -> Handled {
+        let m = message_of::<RgfxIcbSlots>(message)?;
         let end = (m.header.size as usize).min(message.len());
         let mut tally = Tally::default();
         let mut framing = Ok(());
@@ -485,7 +473,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 tally.tried
             );
         }
-        Ok(framing)
+        Ok(framing?)
     }
 
     /// The pipelines among those `pending` that the slots an `ICB_SLOTS` `message` names set

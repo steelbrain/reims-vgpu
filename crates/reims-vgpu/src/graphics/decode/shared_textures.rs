@@ -42,7 +42,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromZeros as _, IntoBytes as _};
 
 use super::view::own_swizzle;
-use super::{DecodeError, Entry, GraphicsDecoder, ObjHandle, read};
+use super::{DecodeError, Entry, GraphicsDecoder, Handled, ObjHandle, message_of, read};
 
 /// `MTLResourceStorageModePrivate`, in a texture's options.
 const STORAGE_PRIVATE: u32 = 2 << 4;
@@ -397,29 +397,25 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxSharedTextureCreate>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    ) -> Handled {
+        let m = message_of::<RgfxSharedTextureCreate>(message)?;
         if !self.holds_resource_id(m.obj_id, m.resource_id) {
-            return Ok(Err(DecodeError::BadResourceId));
+            return Err(DecodeError::BadResourceId.into());
         }
         if m.desc.options & STORAGE_MASK != STORAGE_PRIVATE
             || !super::described::<P>(device, m.desc.pixel_format.into())
         {
-            return Ok(Err(DecodeError::Refused));
+            return Err(DecodeError::Refused.into());
         }
         // Refused for what the platform says it was ([`DecodeError::refused_for`]).
         let storage = match self.shared_storage(device, &m.desc)? {
             Ok(storage) => storage,
-            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
+            Err(cause) => return Err(DecodeError::refused_for(cause).into()),
         };
-        let Some(view) = view_over::<P>(&storage, &m.desc, m.resource_id)? else {
-            return Ok(Err(DecodeError::Refused));
-        };
+        let view = view_over::<P>(&storage, &m.desc, m.resource_id)?.ok_or(DecodeError::Refused)?;
         self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
         self.shared.shared_textures.made(m.obj_id, storage, m.desc);
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// A storage of the shape `desc` names: a texture that holds no guest pick, as its swizzle is

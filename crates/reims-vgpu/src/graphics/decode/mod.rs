@@ -754,6 +754,30 @@ pub enum DecodeError {
     ContextClosed,
 }
 
+/// Why a message's handler stopped before its end.
+#[derive(Debug)]
+pub(crate) enum Stop {
+    /// The platform raised.
+    Raise(Raise),
+    /// The message is not carried out.
+    Decode(DecodeError),
+}
+
+impl From<Raise> for Stop {
+    fn from(raise: Raise) -> Stop {
+        Stop::Raise(raise)
+    }
+}
+
+impl From<DecodeError> for Stop {
+    fn from(error: DecodeError) -> Stop {
+        Stop::Decode(error)
+    }
+}
+
+/// What a message's handler answers, so that `?` ends it at a raise and at an error alike.
+pub(crate) type Handled = Result<(), Stop>;
+
 /// The code of a message a raise kept from being carried out, in the degradation counts
 /// (docs/conventions.md), counted as [`DecodeError::code`]'s are.
 pub const FAULTED: &str = "decode-faulted";
@@ -5287,15 +5311,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The sampler of a `SAMPLER_CREATE`, stored under its id.
-    fn make_sampler(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        match new_sampler::<P>(device, message)? {
-            Ok((obj_id, sampler)) => self.insert(obj_id, ObjHandle::Sampler(sampler)),
-            Err(e) => Ok(Err(e)),
-        }
+    fn make_sampler(&self, device: &P::Device, message: &[u8]) -> Handled {
+        let (obj_id, sampler) = new_sampler::<P>(device, message)??;
+        self.insert(obj_id, ObjHandle::Sampler(sampler))
     }
 
     /// A `HEAP_TEXTURE_SIZE_AND_ALIGN`'s answer: `device`'s size and alignment for a texture of
@@ -5406,11 +5424,18 @@ impl<P: Platform> GraphicsDecoder<P> {
         device: &P::Device,
         message: &[u8],
     ) -> RaiseResult<Result<(), DecodeError>> {
+        match self.handle(device, message) {
+            Ok(()) => Ok(Ok(())),
+            Err(Stop::Decode(error)) => Ok(Err(error)),
+            Err(Stop::Raise(raise)) => Err(raise),
+        }
+    }
+
+    /// [`Self::decode`]'s work, by the message's type.
+    fn handle(&mut self, device: &P::Device, message: &[u8]) -> Handled {
         // A new message: what the last named is let go of.
         self.end_message();
-        let Some(header) = read::<RgfxMsgHeader>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+        let header = message_of::<RgfxMsgHeader>(message)?;
         // The rt platform's boot diagnostics name an import by the message it was made under.
         reims_vgpu_vulkan::rt_platform::diag::message(header.r#type);
         if record::is_create(header.r#type) {
@@ -5418,9 +5443,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         match header.r#type {
             RGFX_CMD_OBJECT_DESTROY => {
-                let Some(m) = read::<RgfxObjectDestroy>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxObjectDestroy>(message)?;
                 // A missing id is not an error: the guest may destroy an object
                 // the host never made (a create that the platform refused). Each release is
                 // refused alone where the platform dies at it, so the destroy is carried out
@@ -5456,55 +5479,42 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // A shared texture's view: its hold of the storage goes ([`shared_textures`]).
                 self.shared.shared_textures.forget(m.obj_id);
                 self.remove(m.obj_id);
-                Ok(Ok(()))
+                Ok(())
             }
             RGFX_CMD_RESOURCE_ID_CHUNK | RGFX_CMD_RESOURCE_ID_SMALL_CHUNK => {
-                let Some(m) = read::<RgfxResourceIdChunk>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxResourceIdChunk>(message)?;
                 // The kext's grant: the context holds the chunk's small chunks until its
                 // close. A chunk past the pool is not one.
-                let Some(small) = small_chunks(header.r#type, m.chunk) else {
-                    return Ok(Err(DecodeError::BadResourceId));
-                };
+                let small =
+                    small_chunks(header.r#type, m.chunk).ok_or(DecodeError::BadResourceId)?;
                 self.shared.id_chunks.lock()[small].fill(Some(m.context));
-                Ok(Ok(()))
+                Ok(())
             }
             RGFX_CMD_EVENT_CREATE => {
-                let Some(m) = read::<RgfxObjectCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxObjectCreate>(message)?;
                 match device.new_event(OnFault::Return)? {
                     Some(event) => self.insert(m.obj_id, ObjHandle::Event(event)),
-                    None => Ok(Err(DecodeError::Refused)),
+                    None => Err(DecodeError::Refused.into()),
                 }
             }
             RGFX_CMD_FENCE_CREATE => {
-                let Some(m) = read::<RgfxObjectCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxObjectCreate>(message)?;
                 match device.new_fence()? {
                     Some(fence) => self.insert(m.obj_id, ObjHandle::Fence(fence)),
-                    None => Ok(Err(DecodeError::Refused)),
+                    None => Err(DecodeError::Refused.into()),
                 }
             }
             RGFX_CMD_SHARED_EVENT_CREATE => {
-                let Some(m) = read::<RgfxSharedEventCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxSharedEventCreate>(message)?;
                 // A new shared event's value is 0: one made at another starts there.
-                let Some(event) = device.new_shared_event() else {
-                    return Ok(Err(DecodeError::Refused));
-                };
+                let event = device.new_shared_event().ok_or(DecodeError::Refused)?;
                 if m.initial_value != 0 {
                     event.set_signaled_value(m.initial_value)?;
                 }
                 self.insert(m.obj_id, ObjHandle::SharedEvent(event))
             }
             RGFX_CMD_SHARED_EVENT_SET_VALUE => {
-                let Some(m) = read::<RgfxSharedEventSetValue>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxSharedEventSetValue>(message)?;
                 // `setSignaledValue:` from the guest's CPU; the platform's value only rises, as
                 // Metal's does.
                 let event = match self.named(m.obj_id) {
@@ -5513,21 +5523,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // the guest keeps its value ([`refused`]).
                     Some(ObjHandle::Refused(r)) => {
                         r.used(m.obj_id);
-                        return Ok(Ok(()));
+                        return Ok(());
                     }
-                    _ => return Ok(Err(DecodeError::BadReference)),
+                    _ => return Err(DecodeError::BadReference.into()),
                 };
                 event.set_signaled_value(m.value)?;
                 // The other processes that hold it learn of the value as the host carries the set
                 // out ([`shares`]).
                 self.shared.shares.set(m.obj_id, m.value);
-                Ok(Ok(()))
+                Ok(())
             }
             RGFX_CMD_QUEUE_CREATE => {
                 use reims_vgpu_graphics::wire::RGFX_QUEUE_CREATE_FLAGS_OFFSET;
-                let Some(m) = read::<RgfxQueueCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxQueueCreate>(message)?;
                 // The ring pair this message places (`submit_offset`, `complete_offset`, the data
                 // sizes and the vector) is the device's; here the queue handle is made so later
                 // command buffers can name it. A queue whose tail holds `RGFX_QUEUE_UNSHARED`
@@ -5536,9 +5544,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // queue's work to one GPU queue.
                 let tail = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
                     .unwrap_or_default();
-                let Some(count) = guest_queue_count(tail) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let count = guest_queue_count(tail).ok_or(DecodeError::Malformed)?;
                 let held = host_queue_count(count);
                 match device.new_command_queue_with_max_command_buffer_count(held) {
                     Some(queue) => {
@@ -5565,24 +5571,25 @@ impl<P: Platform> GraphicsDecoder<P> {
                         let lane = Lane::holding(m.obj_id, count, Arc::clone(&self.shared.lanes));
                         entry.queue = Some(QueueCounts::on(lane, order));
                         self.store(m.obj_id, entry);
-                        Ok(Ok(()))
+                        Ok(())
                     }
-                    None => Ok(Err(DecodeError::Refused)),
+                    None => Err(DecodeError::Refused.into()),
                 }
             }
             RGFX_CMD_LIBRARY_CREATE | RGFX_CMD_LIBRARY_FROM_REGION => {
                 self.decode_library(device, message)
             }
             RGFX_CMD_SAMPLER_CREATE => self.make_sampler(device, message),
-            RGFX_CMD_ICB_CREATE => Ok(self.new_icb(device, message, false)?.map(|_| ())),
+            RGFX_CMD_ICB_CREATE => {
+                self.new_icb(device, message, false)??;
+                Ok(())
+            }
             RGFX_CMD_ICB_WRITE => self.icb_write(message),
-            RGFX_CMD_FUNCTION_TABLE_SET => self.function_table_set(message),
+            RGFX_CMD_FUNCTION_TABLE_SET => Ok(self.function_table_set(message)??),
             RGFX_CMD_ICB_SLOTS => self.icb_slots(message),
             RGFX_CMD_ICB_SLOTS_IN_PAGES => self.icb_slots_in_pages(device, message),
             RGFX_CMD_DEPTH_STENCIL_CREATE => {
-                let Some(m) = read::<RgfxDepthStencilCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxDepthStencilCreate>(message)?;
                 let desc = DepthStencilDesc {
                     depth_compare_function: Some(m.depth_compare.into()),
                     depth_write_enabled: Some(m.depth_write_enabled != 0),
@@ -5591,13 +5598,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 };
                 match device.new_depth_stencil_state(&desc)? {
                     Some(state) => self.insert(m.obj_id, ObjHandle::DepthStencil(state)),
-                    None => Ok(Err(DecodeError::Refused)),
+                    None => Err(DecodeError::Refused.into()),
                 }
             }
             RGFX_CMD_BUFFER_CREATE => {
-                let Some(m) = read::<RgfxBufferCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxBufferCreate>(message)?;
                 // A device-placed (Private/Shared-on-UMA) buffer. The guest picks
                 // the GPU address and the host pins it; a 0 address lets the host
                 // choose. `options` carries the whole MTLResourceOptions.
@@ -5617,22 +5622,20 @@ impl<P: Platform> GraphicsDecoder<P> {
                     Ok(buffer) => {
                         let live = self.made_as(kind, pin, buffer.gpu_address());
                         self.store(m.obj_id, Entry::of(ObjHandle::Buffer(buffer)).counted(live));
-                        Ok(Ok(()))
+                        Ok(())
                     }
-                    Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
+                    Err(cause) => Err(DecodeError::refused_for(cause).into()),
                 }
             }
             RGFX_CMD_BUFFER_OVER_HOST_MEMORY => {
-                let Some(m) = read::<RgfxBufferOverHostMemory>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxBufferOverHostMemory>(message)?;
                 // A Shared buffer placed over the guest's own memory in the
                 // device's region, `length` bytes at `region_offset`: the same
                 // zero-copy import the scanout uses, so a blit reads and writes the
                 // guest's pages in place. A span in no block of the sender's
                 // (`in_own_block`) is a guest protocol error.
                 if !self.in_own_block(m.region_offset, m.length) {
-                    return Ok(Err(DecodeError::BadReference));
+                    return Err(DecodeError::BadReference.into());
                 }
                 // A `Managed` one's block is its CPU copy ([`managed`]).
                 if storage_mode(m.options.into()) == STORAGE_MODE_MANAGED {
@@ -5647,7 +5650,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 })?;
                 let buffer = match made {
                     Ok(buffer) => buffer,
-                    Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
+                    Err(cause) => return Err(DecodeError::refused_for(cause).into()),
                 };
                 let live = self.made_as(unkept::Kind::Region, pin, buffer.gpu_address());
                 // Its contents are its block's bytes.
@@ -5667,7 +5670,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     .escapes(escape)
                     .counted(live);
                 self.store(m.obj_id, entry);
-                Ok(Ok(()))
+                Ok(())
             }
             RGFX_CMD_BUFFER_OVER_SURFACE_PAGES => self.buffer_over_surface_pages(device, message),
             RGFX_CMD_BUFFER_OVER_PAGES => self.buffer_over_pages(device, message),
@@ -5687,17 +5690,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let drain = self.command_buffer_drain();
                 self.texture_did_modify_data(message, drain)
             }
-            RGFX_CMD_BUFFER_ESCAPED => Ok(self.buffer_escaped(message)),
+            RGFX_CMD_BUFFER_ESCAPED => Ok(self.buffer_escaped(message)?),
             RGFX_CMD_HEAP_CREATE => {
-                let Some(m) = read::<RgfxHeapCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxHeapCreate>(message)?;
                 // A Shared heap where the device's Mac makes none (an x86-64 guest's): refused
                 // unmade, as the x86 Macs' Metal ends the process at its descriptor, and the
                 // guest's bundle there before sending it (`guest/bundle/src/RgfxHeap.mm`).
                 if self.refuses_shared_heap(m.options.into()) {
                     shared_heap_refused(m.obj_id, m.size_bytes, m.heap_type, m.options);
-                    return Ok(Err(DecodeError::Refused));
+                    return Err(DecodeError::Refused.into());
                 }
                 // A device-placed heap at a guest-picked GPU address (0 lets the
                 // host choose). Heaps over host memory land with that region's decode.
@@ -5715,7 +5716,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     Some(heap) => {
                         let live = self.made_as(kind, pin, heap.gpu_address());
                         self.store(m.obj_id, Entry::of(ObjHandle::Heap(heap)).counted(live));
-                        Ok(Ok(()))
+                        Ok(())
                     }
                     None => {
                         heap_refused(
@@ -5725,25 +5726,22 @@ impl<P: Platform> GraphicsDecoder<P> {
                             m.options,
                             m.gpu_address,
                         );
-                        Ok(Err(DecodeError::refused_for(made.nil)))
+                        Err(DecodeError::refused_for(made.nil).into())
                     }
                 }
             }
             RGFX_CMD_HEAP_OVER_HOST_MEMORY => {
-                let Some(m) = read::<RgfxHeapOverHostMemory>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxHeapOverHostMemory>(message)?;
                 // A Shared heap over the guest's own memory in the device's region, in place:
                 // its memory is the `size_bytes` at `region_offset`, rounded up to Metal's 16 KiB
                 // page, so a resource the guest places in it lies in the guest's bytes at its
                 // offset, which the CPU and the GPU share, as Metal's heap does. A span in no
                 // block of the sender's is a guest protocol error. The heap's deallocator holds
                 // the region, so it stays mapped until the platform let go of its import of it.
-                let Some(length) = m.size_bytes.checked_next_multiple_of(HEAP_PAGE) else {
-                    return Ok(Err(DecodeError::BadReference));
-                };
+                let length = (m.size_bytes.checked_next_multiple_of(HEAP_PAGE))
+                    .ok_or(DecodeError::BadReference)?;
                 if !self.in_own_block(m.region_offset, length) {
-                    return Ok(Err(DecodeError::BadReference));
+                    return Err(DecodeError::BadReference.into());
                 }
                 // SAFETY: the block lies inside the region (checked above), which stays mapped
                 // until its last reference goes; the deallocator holds one until the platform
@@ -5774,7 +5772,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                             .over(Some((m.region_offset, length)))
                             .counted(live);
                         self.store(m.obj_id, entry);
-                        Ok(Ok(()))
+                        Ok(())
                     }
                     None => {
                         heap_refused(
@@ -5784,14 +5782,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                             m.options,
                             m.gpu_address,
                         );
-                        Ok(Err(DecodeError::refused_for(made.nil)))
+                        Err(DecodeError::refused_for(made.nil).into())
                     }
                 }
             }
             RGFX_CMD_HEAP_OVER_POOL => {
-                let Some(m) = read::<RgfxHeapOverHostMemory>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxHeapOverHostMemory>(message)?;
                 // A Shared heap over a block of the guest's Shared pool the sender's context
                 // holds, in place, as `HEAP_OVER_HOST_MEMORY` makes one over a region block: its
                 // memory is the `size_bytes` at pool offset `region_offset`, rounded up to Metal's
@@ -5801,17 +5797,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // pool's piece, so its block does not go back to the source, which may free it,
                 // until the platform let go of its import of it ([`PieceKeep`]).
                 let (Some(ledger), Some(context)) = (self.shared.pool.get(), self.context) else {
-                    return Ok(Err(DecodeError::BadReference));
+                    return Err(DecodeError::BadReference.into());
                 };
-                let Some(length) = m.size_bytes.checked_next_multiple_of(HEAP_PAGE) else {
-                    return Ok(Err(DecodeError::BadReference));
-                };
-                let Some(span) = POOL_SPANS
+                let length = (m.size_bytes.checked_next_multiple_of(HEAP_PAGE))
+                    .ok_or(DecodeError::BadReference)?;
+                let span = POOL_SPANS
                     .checked_add(m.region_offset)
                     .filter(|&at| at.checked_add(length).is_some())
-                else {
-                    return Ok(Err(DecodeError::BadReference));
-                };
+                    .ok_or(DecodeError::BadReference)?;
                 let desc = HeapDesc {
                     size: m.size_bytes,
                     heap_type: host_heap_type(m.heap_type),
@@ -5845,9 +5838,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                         .ok_or(nil))
                 });
                 match made {
-                    None => Ok(Err(DecodeError::BadReference)),
+                    None => Err(DecodeError::BadReference.into()),
                     Some(made) => match made? {
-                        Ok(()) => Ok(Ok(())),
+                        Ok(()) => Ok(()),
                         Err(nil) => {
                             heap_refused(
                                 m.obj_id,
@@ -5856,35 +5849,26 @@ impl<P: Platform> GraphicsDecoder<P> {
                                 m.options,
                                 m.gpu_address,
                             );
-                            Ok(Err(DecodeError::refused_for(nil)))
+                            Err(DecodeError::refused_for(nil).into())
                         }
                     },
                 }
             }
             RGFX_CMD_TEXTURE_CREATE => {
-                let Some(m) = read::<RgfxTextureCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                if !self.holds_resource_id(m.obj_id, m.resource_id) {
-                    return Ok(Err(DecodeError::BadResourceId));
-                }
-                if !described::<P>(device, m.desc.pixel_format.into()) {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                // The guest picks the resource id, pinned as the texture's
-                // resource index so its argument buffers name the same texture
-                // the host made. `texture_descriptor` forwards the raw pixel
-                // format, one the device describes (checked above, as Metal
-                // asserts at any other): the guest bundle only ever sends one it
-                // read from a real descriptor.
-                let desc = texture_desc(&m.desc, m.resource_id);
+                let m = message_of::<RgfxTextureCreate>(message)?;
+                // The guest picks the resource id, pinned as the texture's resource index so its
+                // argument buffers name the same texture the host made. `texture_descriptor`
+                // forwards the raw pixel format, one the device describes
+                // ([`Self::texture_asked`]): the guest bundle only ever sends one it read from a
+                // real descriptor.
+                let desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
                 let descriptor = self.platform.texture_descriptor(&desc);
                 let span = self.span_of(m.heap_obj_id);
                 let made = if m.heap_obj_id != 0 {
                     // Heap-placed at `heap_offset` in the named heap; a heap the
                     // host does not hold is a guest protocol error.
                     let Some(ObjHandle::Heap(heap)) = self.named(m.heap_obj_id) else {
-                        return Ok(Err(DecodeError::BadReference));
+                        return Err(DecodeError::BadReference.into());
                     };
                     // A heap's refusal of a texture's place is Metal's, of no memory: the heap's
                     // memory is made.
@@ -5904,24 +5888,20 @@ impl<P: Platform> GraphicsDecoder<P> {
                 };
                 match made {
                     Ok(texture) => self.insert_over(m.obj_id, ObjHandle::Texture(texture), span),
-                    Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
+                    Err(cause) => Err(DecodeError::refused_for(cause).into()),
                 }
             }
             RGFX_CMD_BUFFER_AT_OFFSET => {
-                let Some(m) = read::<RgfxBufferAtOffset>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxBufferAtOffset>(message)?;
                 // A buffer at an offset in an existing heap; a heap the host does
                 // not hold is a guest protocol error.
                 let made = {
                     let Some(ObjHandle::Heap(heap)) = self.named(m.heap_obj_id) else {
-                        return Ok(Err(DecodeError::BadReference));
+                        return Err(DecodeError::BadReference.into());
                     };
                     heap.new_buffer_of_length(m.length, m.options.into(), m.offset)?
                 };
-                let Some(buffer) = made else {
-                    return Ok(Err(DecodeError::Refused));
-                };
+                let buffer = made.ok_or(DecodeError::Refused)?;
                 // In a heap over the guest's memory, its contents are the heap's bytes at its
                 // offset: the pool's where the heap lies over a block of it, else the heap's block
                 // of the region. A heap of the GPU's own memory has neither.
@@ -5946,9 +5926,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // refuses a buffer past its heap's end before here, and the decoder does not
                     // lean on that to keep the sum from overflowing.
                     (None, Some((at, _))) => {
-                        let Some(at) = at.checked_add(m.offset) else {
-                            return Ok(Err(DecodeError::Refused));
-                        };
+                        let at = at.checked_add(m.offset).ok_or(DecodeError::Refused)?;
                         Some(GuestBytes {
                             ram: None,
                             at,
@@ -5961,33 +5939,22 @@ impl<P: Platform> GraphicsDecoder<P> {
                     .over(span)
                     .with_bytes(bytes);
                 self.store(m.obj_id, entry);
-                Ok(Ok(()))
+                Ok(())
             }
             RGFX_CMD_TEXTURE_FROM_BUFFER => {
-                let Some(m) = read::<RgfxTextureFromBuffer>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxTextureFromBuffer>(message)?;
                 // The form the platform makes it by, which the creator picks where the guest took
                 // `TEXTURE_CREATOR` (`creator`).
                 let levels = m.desc.mipmap_level_count;
-                let tiled = match creator::tiled(&m.header, message, levels) {
-                    Ok(tiled) => tiled,
-                    Err(error) => return Ok(Err(error)),
-                };
-                if !self.holds_resource_id(m.obj_id, m.resource_id) {
-                    return Ok(Err(DecodeError::BadResourceId));
-                }
-                if !described::<P>(device, m.desc.pixel_format.into()) {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                let desc = texture_desc(&m.desc, m.resource_id);
+                let tiled = creator::tiled(&m.header, message, levels)?;
+                let desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
                 let descriptor = self.platform.texture_descriptor(&desc);
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 // The texture reads the guest's named buffer; a buffer the host
                 // does not hold is a guest protocol error, not a refusal.
                 let made = {
                     let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
-                        return Ok(Err(DecodeError::BadReference));
+                        return Err(DecodeError::BadReference.into());
                     };
                     // A tiled texture, of any level count, is made by the platform's tiled form,
                     // a copy of the buffer's rows taken at its first use and again after each
@@ -6019,26 +5986,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                     made
                 };
                 let range = (m.offset, texture_bytes(&m.desc, m.bytes_per_row, None));
-                Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range))
+                Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range)?)
             }
             RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER => {
-                let Some(m) = read::<RgfxLinearTextureFromBuffer>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                if !self.holds_resource_id(m.obj_id, m.resource_id) {
-                    return Ok(Err(DecodeError::BadResourceId));
-                }
-                if !described::<P>(device, m.desc.pixel_format.into()) {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                let desc = texture_desc(&m.desc, m.resource_id);
+                let m = message_of::<RgfxLinearTextureFromBuffer>(message)?;
+                let desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
                 let descriptor = self.platform.texture_descriptor(&desc);
                 // As TEXTURE_FROM_BUFFER's, by the platform's linear form, which takes a 2D
                 // array and the bytes between its slices.
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 let made = {
                     let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
-                        return Ok(Err(DecodeError::BadReference));
+                        return Err(DecodeError::BadReference.into());
                     };
                     let made = buffer.new_linear_texture(
                         &descriptor,
@@ -6064,33 +6023,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                     m.offset,
                     texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image)),
                 );
-                Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range))
+                Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range)?)
             }
             RGFX_CMD_TEXTURE_FROM_IOSURFACE => {
-                let Some(m) = read::<RgfxTextureFromIOSurface>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let facts = match surface_facts(&m, message) {
-                    Ok(facts) => facts,
-                    Err(e) => return Ok(Err(e)),
-                };
-                let plane = match surface_plane(&m, facts.as_ref()) {
-                    Ok(plane) => plane,
-                    Err(e) => return Ok(Err(e)),
-                };
-                if !self.holds_resource_id(m.obj_id, m.resource_id) {
-                    return Ok(Err(DecodeError::BadResourceId));
-                }
-                if !described::<P>(device, m.desc.pixel_format.into()) {
-                    return Ok(Err(DecodeError::Refused));
-                }
+                let m = message_of::<RgfxTextureFromIOSurface>(message)?;
+                let facts = surface_facts(&m, message)?;
+                let plane = surface_plane(&m, facts.as_ref())?;
                 // Made by Metal's IOSurface creator over the buffer the guest keeps its copy
                 // of the surface in, which stands for the surface: the plane lies in it as
                 // TEXTURE_FROM_BUFFER places a texture, and plane 1 where the facts say. A
                 // buffer the host does not hold is a guest protocol error.
-                let mut desc = texture_desc(&m.desc, m.resource_id);
+                let mut desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
                 let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
-                    return Ok(Err(DecodeError::BadReference));
+                    return Err(DecodeError::BadReference.into());
                 };
                 let alpha =
                     surface_shapes::xr10_alpha(&m, &plane).filter(|a| a.end <= buffer.length());
@@ -6122,7 +6067,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         {
                             Some(at + m.writers_offset)
                         }
-                        _ => return Ok(Err(DecodeError::Malformed)),
+                        _ => return Err(DecodeError::Malformed.into()),
                     }
                 };
                 let info = device.pixel_format_info(u64::from(m.desc.pixel_format));
@@ -6156,7 +6101,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                                  and no wide home was made for it",
                                 m.obj_id, m.plane, m.iosurface_id
                             );
-                            return Ok(Err(DecodeError::Refused));
+                            return Err(DecodeError::Refused.into());
                         };
                         Some(home)
                     }
@@ -6192,7 +6137,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                             self.texture_over_cache(device, m.buffer_obj_id)?;
                         }
                         let Some(ObjHandle::Buffer(cache)) = self.named(m.buffer_obj_id) else {
-                            return Ok(Err(DecodeError::BadReference));
+                            return Err(DecodeError::BadReference.into());
                         };
                         let buffer = wide.as_ref().map_or(cache, |(home, _)| home);
                         let made = buffer.new_texture_over_surface_plane(
@@ -6276,15 +6221,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                         if m.plane == 0 {
                             (self.shared.surfaces.lock()).name(m.obj_id, m.iosurface_id, writers);
                         }
-                        Ok(Ok(()))
+                        Ok(())
                     }
-                    None => Ok(Err(DecodeError::Refused)),
+                    None => Err(DecodeError::Refused.into()),
                 }
             }
             RGFX_CMD_VIDEO_SESSION_CREATE => {
-                let Some(m) = read::<RgfxVideoSessionCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
+                let m = message_of::<RgfxVideoSessionCreate>(message)?;
                 let Some(session) =
                     (self.shared.video.get()).and_then(|video| video.session(m.codec, m.direction))
                 else {
@@ -6293,7 +6236,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         "video session {:#x} not made: the host has no codec {} in direction {}",
                         m.obj_id, m.codec, m.direction
                     );
-                    return Ok(Err(DecodeError::Refused));
+                    return Err(DecodeError::Refused.into());
                 };
                 if self.records() {
                     session.keep_for_save();
@@ -6307,11 +6250,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_CMD_COMMAND_BUFFER => {
                 let drain = self.command_buffer_drain();
                 if drain.is_none() && self.context_closed() {
-                    return Ok(Err(DecodeError::ContextClosed));
+                    return Err(DecodeError::ContextClosed.into());
                 }
-                self.decode_command_buffer(device, message, drain)
+                Ok(self.decode_command_buffer(device, message, drain)??)
             }
-            _ => Ok(Err(DecodeError::UnknownCommand)),
+            _ => Err(DecodeError::UnknownCommand.into()),
         }
     }
 
@@ -6385,33 +6328,48 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         message: &[u8],
         drain: Option<Arc<Drain>>,
-    ) -> RaiseResult<Result<(), DecodeError>> {
-        let Some(m) = read::<RgfxTextureDidModifyData>(message) else {
-            return Ok(Err(DecodeError::Malformed));
-        };
+    ) -> Handled {
+        let m = message_of::<RgfxTextureDidModifyData>(message)?;
         // Its cause and the texture's creator, where the guest took `TEXTURE_CREATOR`: the message
         // is carried out as it would be without them (`creator`).
-        if let Err(error) = creator::check_cause(&m.header, message) {
-            return Ok(Err(error));
-        }
+        creator::check_cause(&m.header, message)?;
         // One whose create the host refused holds no copy to take again ([`refused`]).
         if let Some(ObjHandle::Refused(r)) = self.named(m.obj_id) {
             r.used(m.obj_id);
-            return Ok(Ok(()));
+            return Ok(());
         }
         let Some(ObjHandle::Texture(texture)) = self.named(m.obj_id) else {
-            return Ok(Err(DecodeError::BadReference));
+            return Err(DecodeError::BadReference.into());
         };
         let texture = texture.clone_ref();
         self.after_submitted("TEXTURE_DID_MODIFY_DATA", m.obj_id, drain, move || {
             texture.did_modify_data();
             Ok(())
         });
-        Ok(Ok(()))
+        Ok(())
+    }
+
+    /// The descriptor values of the texture `obj_id` a create of `desc` asks at `resource_id`:
+    /// refused where its context holds no such id, or the device describes no such pixel format
+    /// (Metal asserts at any other).
+    fn texture_asked(
+        &self,
+        device: &P::Device,
+        obj_id: u64,
+        resource_id: u64,
+        desc: &RgfxTextureDescriptor,
+    ) -> Result<TextureDesc, DecodeError> {
+        if !self.holds_resource_id(obj_id, resource_id) {
+            return Err(DecodeError::BadResourceId);
+        }
+        if !described::<P>(device, desc.pixel_format.into()) {
+            return Err(DecodeError::Refused);
+        }
+        Ok(texture_desc(desc, resource_id))
     }
 
     /// Inserts a new object's handle under its guest-picked id.
-    fn insert(&self, obj_id: u64, handle: ObjHandle<P>) -> RaiseResult<Result<(), DecodeError>> {
+    fn insert(&self, obj_id: u64, handle: ObjHandle<P>) -> Handled {
         self.insert_over(obj_id, handle, None)
     }
 
@@ -6422,9 +6380,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         obj_id: u64,
         handle: ObjHandle<P>,
         span: Option<(u64, u64)>,
-    ) -> RaiseResult<Result<(), DecodeError>> {
+    ) -> Handled {
         self.store(obj_id, Entry::of(handle).over(span));
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// Stores under `obj_id` the texture `made`, which `desc` describes, over the `length` bytes
@@ -6852,7 +6810,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         &mut self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), DecodeError>> {
+    ) -> Handled {
         let job = match self.prepare_pipeline(message) {
             Ok(job) => job,
             Err(e) => {
@@ -6861,7 +6819,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 {
                     sink(PipelineReply::of(refused));
                 }
-                return Ok(Err(e));
+                return Err(e.into());
             }
         };
         let seqno = job.seqno;
@@ -6872,11 +6830,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         compiled.finish(seqno);
         self.finish_pipeline(compiled);
-        Ok(if refused {
-            Err(DecodeError::Refused)
-        } else {
-            Ok(())
-        })
+        if refused {
+            return Err(DecodeError::Refused.into());
+        }
+        Ok(())
     }
 
     /// The key of pipeline create `message` ([`pipeline_key::pipeline_key`]): of the libraries it
@@ -9153,6 +9110,11 @@ fn read<T: FromBytes>(message: &[u8]) -> Option<T> {
     T::read_from_prefix(message).ok().map(|(t, _)| t)
 }
 
+/// The message struct at the start of `message`; malformed where it is too short.
+fn message_of<T: FromBytes>(message: &[u8]) -> Result<T, DecodeError> {
+    read(message).ok_or(DecodeError::Malformed)
+}
+
 /// The count of command buffers made and not completed a guest's queue holds, its
 /// `maxCommandBufferCount`, from its `QUEUE_CREATE`'s `tail`: the one the tail carries
 /// (`RGFX_QUEUE_COUNT`), else Metal's `newCommandQueue`'s, 64, which the bundle holds a queue made
@@ -10418,7 +10380,7 @@ mod tests {
         };
 
         let mark = p.call_log().mark();
-        dec.make_sampler(&device, &whole(31)).unwrap().unwrap();
+        dec.make_sampler(&device, &whole(31)).unwrap();
         let posted = made(mark);
         assert_eq!(
             (posted.reduction_mode, posted.lod_bias),
@@ -10438,9 +10400,7 @@ mod tests {
         dec.end_message();
         let mark = p.call_log().mark();
         let plain = create(33, size_of::<RgfxSamplerCreate>());
-        dec.make_sampler(&device, plain.as_bytes())
-            .unwrap()
-            .unwrap();
+        dec.make_sampler(&device, plain.as_bytes()).unwrap();
         let bare = made(mark);
         assert_eq!((bare.reduction_mode, bare.lod_bias), (None, None));
     }

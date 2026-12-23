@@ -3377,7 +3377,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), super::DecodeError>> {
+    ) -> super::Handled {
         let clock = self.platform.clock();
         let start = clock.now_mono();
         let made = self.over_surface_pages(device, message);
@@ -3387,7 +3387,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
                 "BUFFER_OVER_SURFACE_PAGES of the block at {:#x} ({:#x} bytes): {} in {} us",
                 m.block_offset,
                 m.length,
-                if matches!(made, Ok(Ok(()))) { "made" } else { "not made" },
+                if matches!(made, Ok(())) { "made" } else { "not made" },
                 clock.now_mono().saturating_duration_since(start).as_micros()
             );
         }
@@ -3399,12 +3399,10 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), super::DecodeError>> {
-        let Some(m) = super::read::<RgfxBufferOverSurfacePages>(message) else {
-            return Ok(Err(super::DecodeError::Malformed));
-        };
+    ) -> super::Handled {
+        let m = super::message_of::<RgfxBufferOverSurfacePages>(message)?;
         if !self.in_own_block(m.block_offset, m.block_size) {
-            return Ok(Err(super::DecodeError::BadReference));
+            return Err(super::DecodeError::BadReference.into());
         }
         self.settle_surface(m.block_offset);
         let (names, view) = {
@@ -3434,10 +3432,10 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             (None, Some(view)) => {
                 match buffer_over(device, &view, 0, m.length, m.options.into(), None)? {
                     Some(buffer) => (buffer, None, false),
-                    None => return Ok(Err(super::DecodeError::Refused)),
+                    None => return Err(super::DecodeError::Refused.into()),
                 }
             }
-            (None, None) => return Ok(Err(super::DecodeError::Refused)),
+            (None, None) => return Err(super::DecodeError::Refused.into()),
         };
         let span = Some((m.block_offset, m.block_size));
         let entry = (super::tables::Entry::of(super::ObjHandle::Buffer(buffer)))
@@ -3445,7 +3443,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             .laid_out(laid_out)
             .over_cache(over_cache);
         self.store(m.obj_id, entry.over_view());
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// Whether the message `name`, which lays an object over the pages block at `block` (one of
@@ -3523,20 +3521,18 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         message: &[u8],
-    ) -> RaiseResult<Result<(), super::DecodeError>> {
-        let Some(m) = super::read::<RgfxBufferOverPages>(message) else {
-            return Ok(Err(super::DecodeError::Malformed));
-        };
+    ) -> super::Handled {
+        let m = super::message_of::<RgfxBufferOverPages>(message)?;
         if !self.in_own_block(m.block_offset, m.block_size) {
-            return Ok(Err(super::DecodeError::BadReference));
+            return Err(super::DecodeError::BadReference.into());
         }
         if self.past_max_buffer_length("BUFFER_OVER_PAGES", m.length) {
-            return Ok(Err(super::DecodeError::Refused));
+            return Err(super::DecodeError::Refused.into());
         }
         // Its block's `SURFACE_PAGES` is carried out on the surface worker.
         self.settle_surface(m.block_offset);
         if !self.read_only_pages_admit("BUFFER_OVER_PAGES", m.block_offset, Some(m.options)) {
-            return Ok(Err(super::DecodeError::Refused));
+            return Err(super::DecodeError::Refused.into());
         }
         let view = SurfaceViews::private_view(
             &self.shared.surface_views,
@@ -3549,7 +3545,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         let Some(view) = view.filter(|v| {
             m.length != 0 && (m.offset.checked_add(m.length)).is_some_and(|end| end <= v.length())
         }) else {
-            return Ok(Err(super::DecodeError::Refused));
+            return Err(super::DecodeError::Refused.into());
         };
         // At the guest's address, which its pointers to the buffer hold, as a
         // BUFFER_OVER_HOST_MEMORY's is. At the address the host gave the block's view
@@ -3575,9 +3571,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         };
         let options = m.options.into();
         let made = kind.making(|| buffer_over(device, &view, m.offset, m.length, options, pin))?;
-        let Some(buffer) = made else {
-            return Ok(Err(super::DecodeError::Refused));
-        };
+        let buffer = made.ok_or(super::DecodeError::Refused)?;
         let live = self.made_as(kind, pin, buffer.gpu_address());
         if at_view == Some(false) {
             views.lock().keep_at_view_address(m.block_offset, &buffer);
@@ -3620,7 +3614,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         if read_only {
             count_read_only_pages_buffer(m.length);
         }
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// A `PAGES_BUFFER_ADDRESS`' answer: [`RGFX_STATUS_OK`] and the GPU address of the buffer it
