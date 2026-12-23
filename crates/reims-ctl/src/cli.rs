@@ -321,6 +321,11 @@ pub enum Cmd {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// What a start runs beside a VM's QEMU, the process PID, to keep the computer from turning
+    /// off while macOS runs
+    #[cfg(target_os = "linux")]
+    #[command(name = "__shutdown-lock", hide = true)]
+    ShutdownLock { name: String, pid: i32 },
     #[command(name = "__record-install", hide = true)]
     RecordInstall {
         #[arg(long)]
@@ -1142,6 +1147,15 @@ pub struct SetArgs {
     pub env: Vec<String>,
 }
 
+/// Whether `cmd` is one of reims-ctl's own, which the installer and reims-ctl run, not the user.
+fn own(cmd: &Cmd) -> bool {
+    #[cfg(target_os = "linux")]
+    if matches!(cmd, Cmd::ShutdownLock { .. }) {
+        return true;
+    }
+    matches!(cmd, Cmd::VulkanProbe | Cmd::RecordInstall { .. })
+}
+
 pub fn main(cli: Cli) -> Result<i32> {
     let host = Host::current();
     // On Windows, the programs an update set aside go where nothing runs them now; not while the
@@ -1152,10 +1166,7 @@ pub fn main(cli: Cli) -> Result<i32> {
     // On Linux, the markers that keep the host's usbmuxd off the iOS devices of VMs that no
     // longer run go, as when a guest shut down, and the host's drivers take the USB devices a
     // QEMU that died left without one: reims-ctl's own commands leave both to the user's.
-    if !matches!(
-        cli.command,
-        Some(Cmd::VulkanProbe | Cmd::RecordInstall { .. })
-    ) {
+    if !cli.command.as_ref().is_some_and(own) {
         crate::usb::let_go(&[]);
     }
     let cmd = match cli.command {
@@ -1165,7 +1176,7 @@ pub fn main(cli: Cli) -> Result<i32> {
     // The first run after an update brings the VMs an older reims-ctl made up to date, telling
     // of it on stderr, so a command's output stays as it is; reims-ctl's own commands, which the
     // installer and reims-ctl run, leave it to the user's.
-    if !matches!(cmd, Cmd::VulkanProbe | Cmd::RecordInstall { .. }) {
+    if !own(&cmd) {
         crate::migrate::run(&mut |s| eprintln!("{s}"));
     }
     match cmd {
@@ -1358,6 +1369,10 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::Doctor => return doctor(host),
         Cmd::Tui => unreachable!(),
         Cmd::VulkanProbe => return Ok(gpu::probe_main()),
+        #[cfg(target_os = "linux")]
+        Cmd::ShutdownLock { name, pid } => {
+            crate::shutdown_lock::run(&Registry::load()?.open(&name)?, pid);
+        }
         Cmd::RecordInstall {
             repo,
             qemu,

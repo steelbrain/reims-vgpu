@@ -2264,15 +2264,24 @@ pub fn launched(inv: Invocation, name: &str, launch: &Launch, systemd_run: u32) 
     let Launch::Scope(unit) = launch else {
         return inv;
     };
-    let mut args = vec![
-        "--user".to_owned(),
-        "--scope".to_owned(),
-        "--quiet".to_owned(),
-        "--collect".to_owned(),
-        format!("--unit={unit}"),
-        format!("--description=reims-ctl: {name}'s QEMU"),
-        format!("--property=CPUWeight={SCOPE_CPU_WEIGHT}"),
-    ];
+    in_scope(
+        inv,
+        vec![
+            format!("--unit={unit}"),
+            format!("--description=reims-ctl: {name}'s QEMU"),
+            format!("--property=CPUWeight={SCOPE_CPU_WEIGHT}"),
+        ],
+        systemd_run,
+    )
+}
+
+/// `inv` in a systemd user scope of its own that `options` describe, its program and arguments
+/// reaching it as written ([`launched`]).
+pub fn in_scope(inv: Invocation, options: Vec<String>, systemd_run: u32) -> Invocation {
+    let mut args = ["--user", "--scope", "--quiet", "--collect"]
+        .map(str::to_owned)
+        .to_vec();
+    args.extend(options);
     if systemd_run >= EXPAND_ENVIRONMENT_FROM {
         args.push("--expand-environment=no".to_owned());
     }
@@ -2754,6 +2763,8 @@ fn run_qemu(
                         let _ = writeln!(log, "{line}");
                     }
                 }
+                #[cfg(target_os = "linux")]
+                crate::shutdown_lock::beside(vm, p, &launch, manager);
                 return Ok((p, note));
             }
             CameUp::NotStarted => bail!(

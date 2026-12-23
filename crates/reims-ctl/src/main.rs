@@ -36,6 +36,8 @@ mod reims_util;
 mod release;
 mod restore;
 mod runtime;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod shutdown_lock;
 mod snapshot;
 mod suspend;
 #[cfg(test)]
