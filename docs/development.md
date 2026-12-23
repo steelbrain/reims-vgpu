@@ -127,7 +127,7 @@ in progress; on `development` and `master` a new run waits for the one in progre
 | macOS, rustdoc | `cargo doc --all-features --document-private-items` with `-D warnings` |
 | macOS, guest tests | `make -C guest test` on the `xcode-27` image, with its Xcode 27.2 and Metal compiler |
 | Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature and with the tested features, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu` and `reims-vgpu-c` with the tested features |
-| Windows, make check-ctl | `make check-ctl` in CLANG64, with the `qemu-img` of a release of ours |
+| Windows, make check-ctl | `make check-ctl` in CLANG64, with the `qemu-img` of a release of ours, kept in GitHub's cache |
 
 The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the workflow selects with
 `NEXTEST_PROFILE=ci`: every test but those that make an rt device. The lavapipe job runs those with

@@ -674,6 +674,9 @@ jobs:
       CC_x86_64_pc_windows_gnullvm: clang
       CXX_x86_64_pc_windows_gnullvm: clang++
       AR_x86_64_pc_windows_gnullvm: llvm-ar
+      # The release whose qemu-img the tests run, and its archive's SHA-256.
+      QEMU_IMG_RELEASE: 2026-12-22.6f5b0c8
+      QEMU_IMG_SHA256: 97acb3bb49e17a51a483af4284364641e787863e3dfd049dc823bae6da77c2a3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -694,23 +697,46 @@ jobs:
         run: *fetch-ctl-crates
       # The tests' qemu-img, as in linux-ctl: a release's, which is what reims-ctl runs on Windows.
       # A start keeps other programs from writing a disk's file while qemu-img reads it, and
-      # upstream's, as MSYS2 builds it, opens no file held so.
+      # upstream's, as MSYS2 builds it, opens no file held so. The archive is 375 MB, so qemu-img
+      # and the DLLs it loads, 37 MB, are kept in GitHub's cache under the archive's SHA-256. A
+      # cache under that key is never written again: a change of what is kept needs another key.
+      - name: Restore a release's qemu-img
+        id: qemu-img
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/qemu-img
+          key: release-qemu-img-${{ env.QEMU_IMG_SHA256 }}
       - name: Get a release's qemu-img
+        if: steps.qemu-img.outputs.cache-hit != 'true'
         run: |
           . .github/retry.sh
           tmp=$(cygpath -u "$RUNNER_TEMP")
-          name=reims-vgpu-2026-12-22.6f5b0c8-windows-x86_64
+          name=reims-vgpu-$QEMU_IMG_RELEASE-windows-x86_64
           retry curl -fsSL -o "$tmp/release.zip" \
-            "https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-22.6f5b0c8/$name.zip"
-          echo "97acb3bb49e17a51a483af4284364641e787863e3dfd049dc823bae6da77c2a3 *$tmp/release.zip" | sha256sum -c -
-          mkdir "$tmp/release"
+            "https://github.com/steelbrain/reims-vgpu/releases/download/$QEMU_IMG_RELEASE/$name.zip"
+          echo "$QEMU_IMG_SHA256 *$tmp/release.zip" | sha256sum -c -
+          mkdir "$tmp/release" "$tmp/qemu-img"
           "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$tmp/release.zip")" -C "$(cygpath -w "$tmp/release")" "$name/qemu/bin"
-          rm "$tmp/release.zip"
-          "$tmp/release/$name/qemu/bin/qemu-img.exe" --version
-          echo "REIMS_CTL_TEST_QEMU_IMG=$(cygpath -w "$tmp/release/$name/qemu/bin/qemu-img.exe")" >> "$GITHUB_ENV"
+          bin=$tmp/release/$name/qemu/bin
+          cp "$bin/qemu-img.exe" "$tmp/qemu-img"
+          ldd "$bin/qemu-img.exe" | while read -r dll _; do
+            if [ -f "$bin/$dll" ]; then cp "$bin/$dll" "$tmp/qemu-img"; fi
+          done
+          rm -r "$tmp/release" "$tmp/release.zip"
+          # It loads with what was kept alone.
+          PATH=/usr/bin "$tmp/qemu-img/qemu-img.exe" --version
+      # Saved on a push alone, as QEMU's subprojects are.
+      - name: Save a release's qemu-img
+        if: steps.qemu-img.outputs.cache-hit != 'true' && github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/qemu-img
+          key: release-qemu-img-${{ env.QEMU_IMG_SHA256 }}
       # rustfmt, clippy (this host's, x86_64-pc-windows-gnullvm) and the tests, in each of
       # reims-ctl's two workspaces.
       - name: make check-ctl
+        env:
+          REIMS_CTL_TEST_QEMU_IMG: ${{ runner.temp }}\qemu-img\qemu-img.exe
         run: make check-ctl
       - name: Bound the cache
         if: ${{ !cancelled() }}
