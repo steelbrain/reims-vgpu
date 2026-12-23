@@ -17,8 +17,6 @@ use super::sequence::{SELECT, SequenceHeader};
 
 /// `NUM_REF_FRAMES`: the reference slots.
 pub const NUM_REF_FRAMES: usize = 8;
-/// `REFS_PER_FRAME`: the references a frame names, `LAST_FRAME` to `ALTREF_FRAME`.
-pub const REFS_PER_FRAME: usize = 7;
 /// `PRIMARY_REF_NONE`.
 pub const PRIMARY_REF_NONE: u8 = 7;
 /// `MAX_TILE_COLS` and `MAX_TILE_ROWS`.

@@ -64,14 +64,6 @@ impl Value {
         }
     }
 
-    /// An integer's value; `None` for any other value.
-    pub fn as_integer(&self) -> Option<i64> {
-        match self {
-            Self::Integer(i) => Some(*i),
-            _ => None,
-        }
-    }
-
     /// A boolean's value; `None` for any other value.
     pub fn as_boolean(&self) -> Option<bool> {
         match self {

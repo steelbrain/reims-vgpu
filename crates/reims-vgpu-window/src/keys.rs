@@ -70,18 +70,6 @@ pub const FLAG_OPTION: u64 = 1 << 19;
 /// `NSEventModifierFlagCommand` (`NX_COMMANDMASK`).
 pub const FLAG_COMMAND: u64 = 1 << 20;
 
-impl Modifiers {
-    /// The modifiers `modifier_flags` (`NSEvent.modifierFlags`) says are down.
-    pub fn from_flags(modifier_flags: u64) -> Modifiers {
-        Modifiers {
-            control: modifier_flags & FLAG_CONTROL != 0,
-            option: modifier_flags & FLAG_OPTION != 0,
-            command: modifier_flags & FLAG_COMMAND != 0,
-            shift: modifier_flags & FLAG_SHIFT != 0,
-        }
-    }
-}
-
 /// `kVK_CapsLock`.
 pub const KVK_CAPS_LOCK: u16 = 0x39;
 /// Keyboard Caps Lock.
@@ -549,20 +537,5 @@ mod tests {
         assert!(caps.follows(false));
         caps.left(true);
         assert!(!caps.follows(false), "nothing to see where none was sent");
-    }
-
-    /// `Modifiers::from_flags` reads the device-independent bits
-    #[test]
-    fn modifiers_from_flags() {
-        assert_eq!(
-            Modifiers::from_flags(FLAG_CONTROL | FLAG_OPTION | FLAG_COMMAND | 0x2009),
-            Modifiers {
-                control: true,
-                option: true,
-                command: true,
-                shift: false
-            }
-        );
-        assert_eq!(Modifiers::from_flags(0x3F), Modifiers::default());
     }
 }

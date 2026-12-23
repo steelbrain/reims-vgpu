@@ -489,14 +489,6 @@ impl SampleBuffer {
         }
         Ok(())
     }
-
-    /// The first sample's attachment `key`, where it has one.
-    pub fn sample_attachment(&self, key: &str) -> Option<&SerializedValue> {
-        match self.sample_attachments.as_deref()?.first()? {
-            SerializedValue::Dictionary(entries) => entry(entries, key),
-            _ => None,
-        }
-    }
 }
 
 impl SampleBuffer {
@@ -717,8 +709,11 @@ pub(crate) mod tests {
         );
         assert_eq!(format.sample_description_atom("avcC"), Some(&record[..]));
         assert_eq!(
-            sample.sample_attachment("NotSync"),
-            Some(&SerializedValue::PropertyList(Value::Boolean(true)))
+            sample.sample_attachments,
+            Some(vec![SerializedValue::Dictionary(vec![(
+                "NotSync".to_owned(),
+                SerializedValue::PropertyList(Value::Boolean(true))
+            )])])
         );
         Ok(())
     }
