@@ -598,6 +598,20 @@ writes macOS onto a new disk doesn't yet lay out a larger one the way macOS expe
 takes only what macOS has written to it, whatever size you pick. Intel Mac VMs don't have this
 limit: macOS's own installer formats their disks.
 
+## An Apple silicon VM can lose its picture when macOS updates itself
+
+macOS changes the inside of its display system between releases, and our display driver for Apple
+silicon guests shows a picture only on releases it knows: macOS 14 to 27.3. `reims-ctl create`
+refuses a newer one until reims-vgpu knows it, but Software Update inside the guest can still
+install one. If that release changed the display system again, the VM starts and its window stays
+black. Nothing on its disk is lost.
+
+Before you update macOS in the guest to a release that came out after your reims-vgpu, run
+`reims-ctl update`, then shut the VM down and take a snapshot with `reims-ctl snapshot take NAME`.
+If the window stays black after the update, restore the snapshot with
+`reims-ctl snapshot restore NAME SNAPSHOT`, or run `reims-ctl update` again once a newer reims-vgpu
+is out.
+
 ## On a Mac
 
 ### You need macOS 26 or later to run VMs

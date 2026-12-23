@@ -94,7 +94,8 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 const BAD_CERTIFICATE: &str = "Apple's CDN answered with a certificate that isn't valid";
 
 /// Downloads `e`'s IPSW into `dir`, or finds it there; its path. One Apple no longer signs is
-/// refused before any of it is fetched ([`signed`]).
+/// refused before any of it is fetched ([`signed`]), and so is one newer than the guest's display
+/// driver knows ([`releases::check_display`]).
 pub fn download(
     client: &Client,
     e: &Entry,
@@ -102,6 +103,7 @@ pub fn download(
     events: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
+    releases::check_display(&e.version)?;
     download_signed(
         client,
         &Arc::new(TssClient::new()),

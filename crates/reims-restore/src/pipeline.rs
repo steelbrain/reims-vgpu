@@ -145,6 +145,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         .with_context(|| format!("read {}'s BuildManifest.plist", r.ipsw.display()))?;
     let version = bm.product_version()?.to_owned();
     let build = bm.build_version()?.to_owned();
+    crate::releases::check_display(&version)?;
     let (install, erase) = match (
         bm.vma2_identity(VARIANT_INSTALL),
         bm.vma2_identity(VARIANT_ERASE),

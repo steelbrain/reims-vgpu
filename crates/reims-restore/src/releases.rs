@@ -11,7 +11,31 @@
 //! restore's tickets and layout were checked against. One the catalog still lists is offered once
 //! ([`crate::catalog::offered`]).
 
-use crate::catalog::Entry;
+use anyhow::{Result, ensure};
+
+use crate::catalog::{self, Entry};
+
+/// The newest macOS, its version's first two numbers, whose display the guest's display driver
+/// knows: the last row of guest/kext/src/RgfxLegacySwapLayout.hpp. macOS's display class changes
+/// between releases, and the driver shows nothing on one whose class it doesn't know, so a new
+/// release goes in here once its class is checked, with a row of its own there where it changed.
+const NEWEST_DISPLAY: [u32; 2] = [27, 3];
+
+/// Refuses macOS `version` where it is newer than the newest the guest's display driver knows:
+/// before a download, which would be for nothing, and before a restore.
+pub fn check_display(version: &str) -> Result<()> {
+    let [major, minor] = NEWEST_DISPLAY;
+    let mut asked = version.split('.').map(|n| n.parse().unwrap_or(0));
+    let asked = [asked.next().unwrap_or(0), asked.next().unwrap_or(0)];
+    ensure!(
+        asked <= NEWEST_DISPLAY,
+        "macOS {version} is newer than this version of reims-vgpu knows: its display driver has \
+         been checked up to macOS {major}.{minor}, and the VM's window could stay black. Update \
+         reims-vgpu, or install one of {}",
+        catalog::entry_names(&entries())
+    );
+    Ok(())
+}
 
 /// A release in the table.
 pub struct Release {
@@ -80,7 +104,6 @@ pub fn entries() -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog;
 
     /// Each entry is one a download takes and a guest runs: on Apple's CDN, under Apple's name
     /// for its version and build, with a whole SHA-1 and an IPSW's size, of macOS 14 or later,
@@ -108,6 +131,31 @@ mod tests {
             assert!(major >= 14, "{e}");
             assert!(!crate::pipeline::ALWAYS_FAILS.contains(&r.build), "{e}");
         }
+    }
+
+    /// A release newer than the display driver knows is refused, and the message names what can be
+    /// installed; every release it knows is taken, the table's among them. The newest one is the
+    /// last the driver lists.
+    #[test]
+    fn a_release_newer_than_the_display_driver_knows_is_refused() {
+        for r in RELEASES {
+            check_display(r.version).unwrap();
+        }
+        for known in ["14.0", "27", "27.0.1", "27.3", "27.3.9"] {
+            check_display(known).unwrap();
+        }
+        for newer in ["27.4", "27.10.1", "28", "28.0"] {
+            let e = check_display(newer).unwrap_err().to_string();
+            assert!(e.contains(&format!("macOS {newer} is newer")), "{e}");
+            assert!(e.contains("27.3.1 (26C91)"), "{e}");
+        }
+        let layouts = include_str!("../../../guest/kext/src/RgfxLegacySwapLayout.hpp");
+        let last = layouts
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("{\"")?.split('"').next())
+            .next_back()
+            .unwrap();
+        assert_eq!(last, NEWEST_DISPLAY.map(|n| n.to_string()).join("."));
     }
 
     /// README.md names the table's releases, for a user who reads it before the tool.
