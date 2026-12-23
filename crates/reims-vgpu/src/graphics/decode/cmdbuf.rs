@@ -15448,8 +15448,8 @@ mod tests {
         assert_eq!(commits(), ["parts", "parts", "parts", "other"]);
     }
 
-    /// [`splitting`], its clock moved on 1 ms at each look of a render pass at whether to cut it
-    /// ([`PASS_LOOK_OPS`]) and by nothing else.
+    /// [`splitting`], its clock moved on the least walked before a cut at each look of a render
+    /// pass at whether to cut it ([`PASS_LOOK_OPS`]) and by nothing else.
     fn cutting() -> Split {
         let split = splitting();
         let clock = Arc::clone(&split.p);
@@ -15473,9 +15473,9 @@ mod tests {
             .map_or(0, |(_, n)| n)
     }
 
-    /// A render pass of many draws is cut in parts as it is walked, each after 1 ms of walk, but
-    /// not where less than that is left, each cut counted ([`super::super::split`], "Inside a
-    /// render pass"). One encoder is made for it, sent the same commands in the same order as the
+    /// A render pass of many draws is cut in parts as it is walked, each after the least walked
+    /// before a cut, but not where less than that is left, each cut counted
+    /// ([`super::super::split`], "Inside a render pass"). One encoder is made for it, sent the same commands in the same order as the
     /// pass whole, and the buffer completes once, after its last part, with a failed part's error.
     #[test]
     fn a_long_pass_is_cut_in_parts_with_one_outcome() {
@@ -15575,17 +15575,17 @@ mod tests {
         };
         assert_eq!(pass_cut_least(moved(0, 0)), PASS_CUT_LEAST);
         assert_eq!(pass_cut_least(moved(50 << 20, 0)), PASS_CUT_LEAST);
-        assert_eq!(pass_cut_least(moved(500 << 20, 0)), ms(4));
-        assert_eq!(pass_cut_least(moved(500 << 20, 250 << 20)), ms(15));
+        assert_eq!(pass_cut_least(moved(2_000 << 20, 0)), ms(4));
+        assert_eq!(pass_cut_least(moved(2_000 << 20, 250 << 20)), ms(15));
         assert_eq!(walk_left(ms(3), 100, 150), Duration::from_micros(4_500));
         assert_eq!(walk_left(ms(3), 0, 150), Duration::ZERO);
-        // 500 MiB of attachments, at 1 ms for each 100 bytes of ops.
+        // 2,000 MiB of attachments, at 1 ms for each 100 bytes of ops.
         let due = |walked, left| {
             let mut looks = PassLooks::of(None);
             looks.cut_due(
                 ms(walked),
                 (ms(walked), 100 * walked as usize + left, left),
-                || moved(500 << 20, 0),
+                || moved(2_000 << 20, 0),
             )
         };
         assert!(due(4, 400));

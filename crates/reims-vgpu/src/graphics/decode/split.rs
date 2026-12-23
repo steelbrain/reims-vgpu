@@ -311,20 +311,24 @@ pub(crate) const SPLIT_AFTER: Duration = Duration::from_micros(250);
 
 /// The least a part is walked before the walk cuts it inside a render pass, and the least of the
 /// buffer left to walk then ("Inside a render pass"): on a Radeon 780M, the walk's commit of the
-/// part and its make of the next are 1% of it.
-pub(crate) const PASS_CUT_LEAST: Duration = Duration::from_millis(1);
+/// part and its make of the next are 2% of it. A cut of a small pass costs the GPU at most a tenth
+/// of it on an RTX 2080, an RX 550, an RX 7900 XTX and that 780M. On an M3 Max, whose GPU renders
+/// in tiles, it costs 0.2 to 0.6 ms, and a pass walked in 2 ms finished sooner all the same, cut
+/// in two, four or eight (measured by `draw_cost`'s `fish_cost`).
+pub(crate) const PASS_CUT_LEAST: Duration = Duration::from_micros(500);
 
 /// How many times a cut's own cost ([`PASS_CUT_NS_A_MIB`]) that least is, at the least. A cut
 /// gains what the GPU would have waited, up to the walk left, and where the GPU would not have
-/// waited it loses its cost: a quarter of the walk between two cuts at the most.
+/// waited it loses its cost.
 const PASS_CUT_TIMES: u64 = 4;
 
 /// What a cut of a render pass costs the GPU, in nanoseconds a MiB of the pass's attachments,
-/// which the earlier part stores and the later one loads. The 63 MiB of a colour and a depth
-/// attachment of 2880 x 2880 took 0.02 to 0.03 ms on a Radeon 780M, 0.1 ms on an RX 550 and at
-/// most 0.02 ms on an RX 7900 XTX (measured by `draw_cost`'s `fish_cost`): the slowest's, rounded
-/// up. A small pass's cut costs up to 0.03 ms whatever its size, which [`PASS_CUT_LEAST`] covers.
-const PASS_CUT_NS_A_MIB: u64 = 2_000;
+/// which the earlier part stores and the later one loads. The 253 MiB of a colour and a depth
+/// attachment of four samples at 2880 x 2880 took 0.01 to 0.02 ms on an RX 7900 XTX, 0.04 to
+/// 0.11 ms on an RX 550, and on an M3 Max no more than 16 MiB took there (measured by
+/// `draw_cost`'s `fish_cost`): the slowest's, rounded up. No Apple GPU of less memory bandwidth
+/// is measured.
+const PASS_CUT_NS_A_MIB: u64 = 500;
 
 /// What a resolve costs the GPU, in nanoseconds a MiB of the samples it reads and the texels it
 /// writes: 7,000 to 11,000 on a Radeon 780M and an RX 550, a tenth of that on an RX 7900 XTX
