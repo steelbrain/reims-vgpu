@@ -459,10 +459,11 @@ fn a_disk_replaced_while_it_is_compacted_stays_as_it_was_put() {
     };
     let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
     let disk = vm.disk();
-    // The other's copy, under way beside it, and its finished one, of the disk's length and times.
+    // The other's copy, under way beside it, and its finished one, of the disk's length and times:
+    // written, since a clone would share the disk's bytes, which then has none to give back.
     let others = vm.dir.join("disk.qcow2.7.compacting");
     let finished = vm.dir.join("finished");
-    std::fs::copy(&disk, &finished).unwrap();
+    std::fs::write(&finished, std::fs::read(&disk).unwrap()).unwrap();
     let at = std::fs::metadata(&disk).unwrap().modified().unwrap();
     let f = std::fs::File::options()
         .write(true)
