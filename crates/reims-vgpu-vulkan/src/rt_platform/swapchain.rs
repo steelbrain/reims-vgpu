@@ -2376,23 +2376,24 @@ mod tests {
         image.last = Some(running.clone());
         // Signalled in the end whatever the swapchain waits for, so that a wait fails the test.
         let (end, ended) = std::sync::mpsc::channel::<()>();
-        let signals = std::thread::spawn(move || {
-            let _ = ended.recv_timeout(std::time::Duration::from_secs(5));
-            event.restore_signaled_value(1);
-        });
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _ = ended.recv_timeout(std::time::Duration::from_secs(5));
+                event.restore_signaled_value(1);
+            });
 
-        let frame = take(&mut swapchain, (80, 40));
-        assert_ne!(running.status(), rt::CommandBufferStatus::Completed);
-        let made = clear_and_commit(&device, &swapchain, frame);
-        assert_eq!(swapchain.present(frame, &made), Present::Taken);
-        if !swapchain.wait_fences(1) {
-            swapchain.wait_idle("the test's");
-        }
-        swapchain.collect();
-        assert!(swapchain.presents.done(1));
-        assert_eq!(swapchain.retired.len(), 1, "its frame runs");
-        end.send(()).expect("the thread waits");
-        assert!(signals.join().is_ok());
+            let frame = take(&mut swapchain, (80, 40));
+            assert_ne!(running.status(), rt::CommandBufferStatus::Completed);
+            let made = clear_and_commit(&device, &swapchain, frame);
+            assert_eq!(swapchain.present(frame, &made), Present::Taken);
+            if !swapchain.wait_fences(1) {
+                swapchain.wait_idle("the test's");
+            }
+            swapchain.collect();
+            assert!(swapchain.presents.done(1));
+            assert_eq!(swapchain.retired.len(), 1, "its frame runs");
+            end.send(()).expect("the thread waits");
+        });
         assert!(running.wait_until_completed().is_ok());
         swapchain.collect();
         assert!(swapchain.retired.is_empty());

@@ -924,7 +924,7 @@ mod tests {
     fn a_fifo_window_waits_once_for_a_frame_that_does_not_show() {
         let (mut turn, clock) = (Turn::default(), std::cell::Cell::new(0));
         let asked = std::cell::RefCell::new(Vec::new());
-        let mut wait = |turn: &mut Turn, made, answer| {
+        let wait = |turn: &mut Turn, made, answer| {
             asked.borrow_mut().clear();
             let shows = |number, timeout: u64| {
                 asked.borrow_mut().push(number);
