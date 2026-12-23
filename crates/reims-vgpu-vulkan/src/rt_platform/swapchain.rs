@@ -747,7 +747,10 @@ impl RtSwapchain {
         }
         let left = self.waiting.get_or_insert_with(Waiting::begin).left();
         // SAFETY: the fence is live, and the image's acquire signals it.
-        let waited = unsafe { self.vk.wait_for_fences(&[self.fence], true, left.min(TAKE_NS)) };
+        let waited = unsafe {
+            self.vk
+                .wait_for_fences(&[self.fence], true, left.min(TAKE_NS))
+        };
         waited != Err(vk::Result::TIMEOUT) || left <= TAKE_NS
     }
 
@@ -2272,7 +2275,10 @@ mod tests {
             panic!("the image waited for");
         };
         assert!(swapchain.waiting.is_none());
-        assert!(swapchain.there_soon(&Early::at(index)), "nothing to wait for");
+        assert!(
+            swapchain.there_soon(&Early::at(index)),
+            "nothing to wait for"
+        );
         let made = clear_and_commit(&device, &swapchain, frame);
         assert_eq!(swapchain.present(frame, &made), Present::Taken);
 

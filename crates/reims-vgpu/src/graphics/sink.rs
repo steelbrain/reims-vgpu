@@ -3186,7 +3186,11 @@ mod tests {
         assert!(draw.still_shown(ahead, there).is_ok());
 
         let ahead = waited(None, 4, true).expect("the present's frame");
-        assert_eq!(encodes.get(), 2, "the frame before the present, and the present's");
+        assert_eq!(
+            encodes.get(),
+            2,
+            "the frame before the present, and the present's"
+        );
         assert_eq!(ahead.showed(), draw.showing());
         let (_, presents) = draw.still_shown(ahead, there).ok().expect("the same");
         assert_eq!(presents.latest().0, Some(2));
