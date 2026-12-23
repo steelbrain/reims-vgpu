@@ -3575,7 +3575,8 @@ pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamR
 /// host port where QEMU could not forward one of the VM's ([`forward_note`]), and, where QEMU
 /// could not lock the VM's disk and the start found a copy an earlier start's compaction left
 /// (`left_copy`, [`crate::compact::at_start`]), that compaction's qemu-img as what may hold it;
-/// and the update that brings a QEMU that runs, where a library it loads is gone
+/// where the library opened no GPU, that the VM can't run here and what may help; and the update
+/// that brings a QEMU that runs, where a library it loads is gone
 /// ([`library_gone`]), but for a suspended VM, which comes back on the QEMU it ran on.
 fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) -> String {
     let mut said = format!("QEMU exited:\n{log}");
@@ -3600,6 +3601,14 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
             "{}: its disk is locked, which a compaction an earlier start left running may hold: \
              this start found that compaction's unfinished copy beside the disk. Its qemu-img \
              lets go of the disk once it ends",
+            vm.name()
+        ));
+    }
+    if log.contains(NO_GPU_OPENED) {
+        said.push_str(&format!(
+            "\n{} can't run on this computer as it is: no GPU here has all that VMs need of its \
+             Vulkan driver. Install your GPU's own driver, or a newer one; reims-ctl doctor says \
+             whether it will do",
             vm.name()
         ));
     }
@@ -5107,6 +5116,25 @@ mod tests {
         assert!(every_driver_after(log, Some(own), &users).is_none());
         let other = "qemu-system-x86_64: -device reims-graphics-pci: no memory";
         assert!(every_driver_after(other, Some(own), &limited).is_none());
+    }
+
+    /// A start whose library opened no GPU says in plain words that the VM can't run here, after the
+    /// library's; another end does not.
+    #[test]
+    fn a_start_with_no_gpu_it_can_use_says_so() {
+        let env = crate::testenv::Env::new("no-gpu-opened");
+        let vm = &two_on_one_disk(&env)[0];
+        let log = "2026-12-23T08:00:00.1Z reims-vgpu: MTLCreateSystemDefaultDevice: \
+                   metal2vulkan-runtime refused it (Old card: Vulkan 1.1); refused \
+                   (rt-refused-no-device), the first of its kind";
+        let said = exited_message(vm, log, None, false);
+        assert!(
+            said.starts_with(&format!("QEMU exited:\n{log}\n"))
+                && said.contains(&format!("\n{} can't run on this computer as it is: ", vm.name())),
+            "{said}"
+        );
+        let other = exited_message(vm, "qemu-system-x86_64: no disk", None, false);
+        assert_eq!(other, "QEMU exited:\nqemu-system-x86_64: no disk");
     }
 
     /// A VM drawn on the CPU is told of, by the implementation's name, while it runs and until its

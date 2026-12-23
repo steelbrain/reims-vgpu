@@ -261,6 +261,9 @@ fn device_uuid(instance: &rt::Instance, physical: &rt::PhysicalDevice) -> [u8; 1
 /// opened with. Every outcome of the compile is in its reply. Its lines go to stderr: its warnings
 /// and errors, or what `REIMS_VGPU_LOG` names where it is set (`crate::core::logging`).
 ///
+/// Run by reims-ctl with `super::device::LIST_DEVICES` in place of a `deviceUUID`, it writes what
+/// each of the host's devices lacks (`super::device::device_lines`) and serves no fill.
+///
 /// A failure where it served no reply, as its line says, exits with the code of a helper that
 /// served none (`os::compile_helper::SERVED_NONE`); the library's fill then ends failed
 /// ([`fill_end`]).
@@ -277,13 +280,28 @@ pub fn helper_main() -> ExitCode {
             "the stage helper's core-file limit stays as it was: {e}"
         );
     }
-    match serve_helper(std::env::args_os().nth(1).as_deref()) {
+    let arg = std::env::args_os().nth(1);
+    let served = if arg.as_deref() == Some(OsStr::new(super::device::LIST_DEVICES)) {
+        list_devices()
+    } else {
+        serve_helper(arg.as_deref())
+    };
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             log::error!(target: super::TARGET, "the stage helper served no fill: {why}");
             ExitCode::from(SERVED_NONE)
         }
     }
+}
+
+/// [`helper_main`]'s work for reims-ctl: `super::device::device_lines` on its stdout, and an empty
+/// line, after which reims-ctl waits for nothing more.
+fn list_devices() -> Result<(), String> {
+    let lines = super::device::device_lines().map_err(|e| format!("rt's devices: {e}"))?;
+    let mut out = std::io::stdout().lock();
+    (writeln!(out, "{}\n", lines.join("\n")).and_then(|()| out.flush()))
+        .map_err(|e| format!("its stdout: {e}"))
 }
 
 /// [`helper_main`]'s work, for the device its argument `arg` names.

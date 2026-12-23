@@ -367,6 +367,104 @@ fn mark_shared(gpus: &mut [GpuInfo]) {
     }
 }
 
+/// The program of the library's beside QEMU, its argument that lists the host's Vulkan devices by the
+/// library's own check, and the line that ends a whole list. They are the library's names
+/// (reims-vgpu-vulkan's `rt_platform::device::device_lines`), whose tests hold these to them.
+const HELPER: &str = "reims-vgpu-compile";
+const LIST_DEVICES: &str = "devices";
+const LISTED: &str = "listed";
+
+/// How long the library's check may take: a driver that hangs costs no more of what asks it.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A Vulkan device of the host's as the library's check has it ([`checked`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub name: String,
+    /// Whether it is a CPU implementation, such as llvmpipe.
+    pub cpu: bool,
+    /// What it lacks of what the library asks of a device: nothing where a VM can run on it.
+    pub lacks: Vec<String>,
+}
+
+/// The host's Vulkan devices by the check the library makes as it opens one, asked of its program
+/// beside `qemu`, which makes no device. None off Linux and Windows, and where the program is not
+/// there, is of a build without the list, fails or takes longer than [`CHECK_WAIT`].
+pub fn checked(qemu: &Path) -> Option<Vec<Checked>> {
+    use std::process::{Command, Stdio};
+    if !cfg!(any(target_os = "linux", windows)) {
+        return None;
+    }
+    let program = qemu.with_file_name(format!("{HELPER}{}", std::env::consts::EXE_SUFFIX));
+    let child = Command::new(program)
+        .arg(LIST_DEVICES)
+        .envs(driver_option(Host::current(), in_environment))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    checked_in(&said_by(child, CHECK_WAIT)?)
+}
+
+/// The devices `said`, the library's program's list, names; None where it is not whole.
+fn checked_in(said: &str) -> Option<Vec<Checked>> {
+    let list = said.strip_suffix('\n')?.strip_suffix(LISTED)?;
+    if !list.is_empty() && !list.ends_with('\n') {
+        return None;
+    }
+    let device = |line: &str| {
+        let mut parts = line.split('\t').map(str::to_string);
+        Some(Checked {
+            cpu: parts.next()? == "cpu",
+            name: parts.next()?,
+            lacks: parts.collect(),
+        })
+    };
+    list.lines().map(device).collect()
+}
+
+/// Why no VM can run on a GPU of the host's as it is, where `devices` ([`checked`]) hold none that
+/// can, with the CPU implementation a VM runs on instead, if there is one.
+pub fn no_usable_gpu(devices: &[Checked]) -> Option<(String, Option<&str>)> {
+    let usable = |cpu| devices.iter().find(|d| d.cpu == cpu && d.lacks.is_empty());
+    if usable(false).is_some() {
+        return None;
+    }
+    let lacking: Vec<String> = (devices.iter().filter(|d| !d.cpu))
+        .map(|d| {
+            let more = match d.lacks.len().saturating_sub(MOST_NAMED) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            let named = d.lacks.iter().take(MOST_NAMED).cloned();
+            let named = named.collect::<Vec<_>>().join(", ");
+            format!("{} lacks what VMs need: {named}{more}", d.name)
+        })
+        .collect();
+    let why = if lacking.is_empty() {
+        "no GPU with a Vulkan driver was found. Install your GPU's own driver".to_string()
+    } else {
+        format!("{}. A newer driver may have it", lacking.join("; "))
+    };
+    Some((why, usable(true).map(|d| d.name.as_str())))
+}
+
+/// How many of the things a GPU lacks [`no_usable_gpu`] names.
+const MOST_NAMED: usize = 3;
+
+/// What a create says of `name` before its download, which can be 25 GB, where no GPU of `devices`
+/// ([`checked`]) can run it.
+pub fn no_gpu_note(name: &str, devices: &[Checked]) -> Option<String> {
+    Some(match no_usable_gpu(devices)? {
+        (why, None) => format!("{name} won't start on this computer as it is: {why}"),
+        (why, Some(cpu)) => format!(
+            "{name} will be very slow on this computer as it is, as it will be drawn on the CPU \
+             ({cpu}): {why}"
+        ),
+    })
+}
+
 /// How long a probe of one driver may take.
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -653,6 +751,59 @@ mod tests {
             pci: None,
             twin: false,
         }
+    }
+
+    /// The library's list says why no GPU can run a VM, and what a VM runs on instead: the words of
+    /// a create for a GPU that lacks something, one or many, for no GPU at all, and for a CPU
+    /// implementation beside either. A usable GPU gives none, whatever is beside it; and a list
+    /// cut short, one with a line of another form, and an older build's answer give no devices.
+    #[test]
+    fn a_host_whose_gpus_cannot_run_a_vm_is_told_why() {
+        let note = |said: &str| no_gpu_note("mac", &checked_in(said).unwrap());
+        let old = "gpu\tOld card\tVulkan 1.1.7, below 1.3\n";
+        assert_eq!(
+            note(&format!("{old}listed\n")).unwrap(),
+            "mac won't start on this computer as it is: Old card lacks what VMs need: Vulkan \
+             1.1.7, below 1.3. A newer driver may have it"
+        );
+        let many = note("gpu\tCard\ta\tb\tc\td\te\nlisted\n").unwrap();
+        assert!(many.contains("Card lacks what VMs need: a, b, c and 2 more. "), "{many}");
+        assert_eq!(
+            note("listed\n").unwrap(),
+            "mac won't start on this computer as it is: no GPU with a Vulkan driver was found. \
+             Install your GPU's own driver"
+        );
+        assert_eq!(
+            note(&format!("{old}cpu\tllvmpipe\nlisted\n")).unwrap(),
+            "mac will be very slow on this computer as it is, as it will be drawn on the CPU \
+             (llvmpipe): Old card lacks what VMs need: Vulkan 1.1.7, below 1.3. A newer driver may \
+             have it"
+        );
+        assert_eq!(note(&format!("{old}cpu\tllvmpipe\ngpu\tNew\nlisted\n")), None);
+        for not_whole in ["", old, "gpu\nlisted\n", "gpu\tCard listed\n"] {
+            assert_eq!(checked_in(not_whole), None, "{not_whole:?}");
+        }
+    }
+
+    /// The library's program is asked beside QEMU, by its name and argument; where it is not there,
+    /// fails or hangs, nothing is known, and what asked goes on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_library_s_check_is_asked_beside_qemu_and_may_be_absent() {
+        let env = crate::testenv::Env::new("gpu-checked");
+        let qemu = env.root.join("qemu-system-x86_64");
+        assert_eq!(checked(&qemu), None);
+        let answers = |script: &str| {
+            crate::testenv::program(&env.root.join(HELPER), script);
+            checked(&qemu)
+        };
+        let lists = "#!/bin/sh\n[ \"$1\" = devices ] && printf 'gpu\\tCard\\nlisted\\n\\n'\n";
+        let card = Checked { name: "Card".into(), cpu: false, lacks: Vec::new() };
+        assert_eq!(answers(lists), Some(vec![card]));
+        assert_eq!(answers("#!/bin/sh\nexit 3\n"), None);
+        let from = std::time::Instant::now();
+        assert_eq!(answers("#!/bin/sh\nexec sleep 60\n"), None);
+        assert!(from.elapsed() < CHECK_WAIT * 4, "it took {:?}", from.elapsed());
     }
 
     /// A probe's answer is taken as soon as it is written: its process, which then lets go of its

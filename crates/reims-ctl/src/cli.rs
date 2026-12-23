@@ -3071,11 +3071,12 @@ fn doctor_on(
             problem.unwrap_or_else(|| format!("Linux {}.{}", v.0, v.1)),
         );
     }
+    let checked = || gpu::checked(&install::qemu_binary_or_default(profile));
     match host.os {
         crate::host::Os::Linux if profile.accel(host) == "kvm" && profile != Profile::Q35X86_64 => {
             let (ok, detail) = kvm_check(host, &vms);
             line(ok, "/dev/kvm", detail);
-            let (ok, detail) = vulkan_line(&gpus(), NO_LINUX_GPU);
+            let (ok, detail) = vulkan_line(&gpus(), checked(), NO_LINUX_GPU);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3124,7 +3125,7 @@ fn doctor_on(
                     println!("     {}", offer_min_ttl_off(min_ttl));
                 }
             }
-            let (ok, detail) = vulkan_line(&gpus(), NO_LINUX_GPU);
+            let (ok, detail) = vulkan_line(&gpus(), checked(), NO_LINUX_GPU);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3183,18 +3184,30 @@ fn doctor_on(
     Ok(if bad == 0 { 0 } else { 1 })
 }
 
-/// doctor's vulkan line on Linux and Windows: `gpus`, and a failure where there are none, or where
-/// every one is a CPU implementation, with `none`, what to do about it.
-fn vulkan_line(gpus: &[gpu::GpuInfo], none: &str) -> (bool, String) {
+/// doctor's vulkan line on Linux and Windows: `gpus`, and a failure where there are none, which
+/// `none` says what to do about; where every one is a CPU implementation; and where `checked`, the
+/// library's own check of them ([`gpu::checked`]), if there is one, finds no GPU a VM can run on.
+fn vulkan_line(
+    gpus: &[gpu::GpuInfo],
+    checked: Option<Vec<gpu::Checked>>,
+    none: &str,
+) -> (bool, String) {
+    if gpus.is_empty() {
+        return (false, format!("no GPU found: {none}"));
+    }
     let labels: Vec<String> = gpus.iter().map(|g| g.label()).collect();
     let labels = labels.join("; ");
-    if gpus.is_empty() {
-        (false, format!("no GPU found: {none}"))
-    } else if gpus.iter().all(|g| g.kind == "cpu") {
-        let slow = "VMs are drawn on the CPU, which is very slow, as no GPU was found";
-        (false, format!("{labels}: {slow}: {none}"))
-    } else {
-        (true, labels)
+    let why = checked.and_then(|devices| gpu::no_usable_gpu(&devices).map(|(why, _)| why));
+    if gpus.iter().all(|g| g.kind == "cpu") {
+        let why = why.unwrap_or_else(|| format!("no GPU found: {none}"));
+        return (
+            false,
+            format!("{labels}: VMs are drawn on the CPU, which is very slow, as {why}"),
+        );
+    }
+    match why {
+        Some(why) => (false, format!("{labels}: no VM can run on a GPU here, as {why}")),
+        None => (true, labels),
     }
 }
 
@@ -3342,8 +3355,10 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
         },
     );
     let gpus = gpu::list();
+    let qemu = host.default_profile().map(install::qemu_binary_or_default);
     let (ok, detail) = vulkan_line(
         &gpus,
+        qemu.and_then(|qemu| gpu::checked(&qemu)),
         "install your GPU's own driver, whose Vulkan the VMs use",
     );
     line(ok, "vulkan", detail);
@@ -4698,8 +4713,9 @@ mod tests {
         );
     }
 
-    /// doctor's vulkan line fails where every device is a CPU implementation, by its kind, and not
-    /// where a GPU is beside one.
+    /// doctor's vulkan line fails where every device is a CPU implementation, by its kind, and where
+    /// the library's check finds no GPU a VM can run on, with what the GPU lacks; it is ok where
+    /// that check finds one, and where it is not known.
     #[test]
     fn doctor_fails_a_host_that_can_only_draw_on_the_cpu() {
         let listed = |name: &str, kind: &str| -> gpu::GpuInfo {
@@ -4709,17 +4725,31 @@ mod tests {
             }))
             .unwrap()
         };
+        let checked = |name: &str, cpu, lacks: &[&str]| gpu::Checked {
+            name: name.into(),
+            cpu,
+            lacks: lacks.iter().map(|l| l.to_string()).collect(),
+        };
+        let line = |gpus: &[gpu::GpuInfo], checked| vulkan_line(gpus, checked, "install it");
         let cpu = listed("llvmpipe", "cpu");
+        let (ok, said) = line(std::slice::from_ref(&cpu), None);
+        assert!(!ok);
         assert_eq!(
-            vulkan_line(std::slice::from_ref(&cpu), "install it"),
-            (
-                false,
-                "llvmpipe (cpu, a.json): VMs are drawn on the CPU, which is very slow, as no GPU \
-                 was found: install it"
-                    .into()
-            )
+            said,
+            "llvmpipe (cpu, a.json): VMs are drawn on the CPU, which is very slow, as no GPU \
+             found: install it"
         );
-        assert!(vulkan_line(&[listed("Card", "discrete"), cpu], "install it").0);
+        let both = [listed("Old card", "discrete"), cpu];
+        let old = checked("Old card", false, &["Vulkan 1.1.7, below 1.3"]);
+        let slow = checked("llvmpipe", true, &[]);
+        let (ok, said) = line(&both, Some(vec![old, slow.clone()]));
+        assert!(!ok);
+        assert!(
+            said.contains("no VM can run on a GPU here, as Old card lacks what VMs need: Vulkan 1.1.7"),
+            "{said}"
+        );
+        assert!(line(&both, Some(vec![checked("Old card", false, &[]), slow])).0);
+        assert!(line(&both, None).0);
     }
 
     /// Ctrl-C is a create's to take only while it makes the VM: the start after it, which can wait

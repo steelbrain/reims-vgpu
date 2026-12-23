@@ -2642,6 +2642,57 @@ fn below_floor_line(name: &str, driver: vk::DriverId, below: &rt::floor::BelowFl
     format!("{name}: {below}")
 }
 
+/// What reims-ctl reads of the host's Vulkan devices, as before a create's download, from the stage
+/// helper's program run with [`LIST_DEVICES`]: a line for each device the loader lists, in its order,
+/// `gpu` or `cpu` (a CPU implementation), then its name, then what it lacks of rt's floor, none where
+/// it is a candidate for the platform's device ([`open`]), all parted by tabs; then [`LISTED`]. No
+/// device is made.
+///
+/// # Errors
+/// rt's refusal to make its instance or to list the devices.
+pub fn device_lines() -> Result<Vec<String>, rt::Error> {
+    let instance = crate::os::rt_instance(&crate::os::rt_instance_extensions())?;
+    let (_, raw) = instance.raw();
+    let mut lines: Vec<String> = (instance.physical_devices()?.iter())
+        .map(|physical| {
+            // SAFETY: the instance listed the device and is alive.
+            let properties = unsafe { raw.get_physical_device_properties(physical.raw()) };
+            let name = (properties.device_name_as_c_str())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            device_line(properties.device_type, &name, physical.check().err().as_ref())
+        })
+        .collect();
+    lines.push(LISTED.to_owned());
+    Ok(lines)
+}
+
+/// The stage helper's argument that asks for [`device_lines`], where a `deviceUUID` in hex asks for
+/// a fill.
+pub(crate) const LIST_DEVICES: &str = "devices";
+
+/// The last of [`device_lines`], without which the list is not whole.
+const LISTED: &str = "listed";
+
+/// One of [`device_lines`]: a device of the type `kind` and the name `name`, `below` rt's floor or
+/// not.
+fn device_line(
+    kind: vk::PhysicalDeviceType,
+    name: &str,
+    below: Option<&rt::floor::BelowFloor>,
+) -> String {
+    let kind = match kind {
+        vk::PhysicalDeviceType::CPU => "cpu",
+        _ => "gpu",
+    };
+    let lacks = below.map(|below| below.missing.as_slice()).unwrap_or_default();
+    let parts = [kind.to_owned(), name.to_owned()].into_iter();
+    (parts.chain(lacks.iter().map(ToString::to_string)))
+        .map(|part| part.replace(['\t', '\n'], " "))
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
 /// Makes the process's rt device (the module's docs), on a host of pages of `page_size` bytes,
 /// holding at most `host_memory_limit` bytes of the host's memory for the guest at once (rt's
 /// `DeviceOptions::host_memory_limit`: its pool's Shared allocations and Private memory spilled out
@@ -4400,6 +4451,34 @@ mod tests {
             below_floor_line("gpu", vk::DriverId::MESA_LLVMPIPE, &lacking),
             format!("gpu: {lacking}")
         );
+    }
+
+    /// A device's line for reims-ctl has its kind by its type, its name and each thing it lacks, on
+    /// one line whatever its name holds; and reims-ctl has the program, argument and end it uses.
+    #[test]
+    fn a_device_s_line_names_what_it_lacks() {
+        let below = rt::floor::BelowFloor {
+            missing: vec![
+                rt::floor::Missing::Version(vk::make_api_version(0, 1, 1, 7)),
+                rt::floor::Missing::Extension(ash::ext::robustness2::NAME),
+            ],
+        };
+        assert_eq!(
+            device_line(vk::PhysicalDeviceType::DISCRETE_GPU, "Old\tcard", Some(&below)),
+            "gpu\tOld card\tVulkan 1.1.7, below 1.3\tVK_EXT_robustness2"
+        );
+        assert_eq!(
+            device_line(vk::PhysicalDeviceType::CPU, "llvmpipe", None),
+            "cpu\tllvmpipe"
+        );
+        let reims_ctl = include_str!("../../../reims-ctl/src/gpu.rs");
+        for read in [
+            format!("const HELPER: &str = \"{}\";", super::super::stage::HELPER),
+            format!("const LIST_DEVICES: &str = \"{LIST_DEVICES}\";"),
+            format!("const LISTED: &str = \"{LISTED}\";"),
+        ] {
+            assert!(reims_ctl.contains(&read), "reims-ctl has {read}");
+        }
     }
 
     /// The line of the alignments the guest is answered groups the formats by their linear

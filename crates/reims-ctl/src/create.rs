@@ -38,6 +38,7 @@
 //! refused.
 
 use crate::copy;
+use crate::gpu;
 use crate::host::{Host, Profile};
 use crate::install;
 use crate::ipsw;
@@ -365,6 +366,13 @@ pub fn create_with(
         bail!("{}", crate::host::UNSUPPORTED);
     }
     if let Some(n) = old_kernel_note(&spec.name, host, graphics, crate::runtime::host_kernel()) {
+        progress(&n);
+    }
+    // So is a host with no GPU a VM can run on.
+    if graphics == Graphics::ReimsVgpu
+        && let Some(devices) = gpu::checked(&install::qemu_binary_or_default(profile))
+        && let Some(n) = gpu::no_gpu_note(&spec.name, &devices)
+    {
         progress(&n);
     }
     // Before the download too; the VM is made all the same.
