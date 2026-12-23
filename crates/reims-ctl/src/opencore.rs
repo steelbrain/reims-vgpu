@@ -1098,7 +1098,7 @@ fn keep_old(vm: &mut Vm, a: &OldImage, old: &Path) -> Result<String> {
 /// Puts the file at `from` at `to` as well, through `to`'s `.part` file renamed over it, so `to`
 /// holds the file it held or the whole of `from`'s at any point: a hard link where the file system
 /// makes one, as it takes no room, or else a copy, as on FAT's.
-fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);

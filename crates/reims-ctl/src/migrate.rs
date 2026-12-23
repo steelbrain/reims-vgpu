@@ -581,7 +581,9 @@ fn image(vm: &mut Vm, why: Why, n: u32) -> Result<String> {
         .flatten()
         .filter(|b| !b.exists());
     if let Some(b) = &backup {
-        std::fs::copy(&old, b).with_context(|| format!("copy its image to {}", b.display()))?;
+        // Whole or not there: a short one a kill left would be taken for the backup after.
+        opencore::link_or_copy(&old, b)
+            .with_context(|| format!("copy its image to {}", b.display()))?;
     }
     let made = match opencore::renew(vm, None, &mut |_| {}) {
         Ok(s) => s,
@@ -825,6 +827,13 @@ mod tests {
         let dir = env.root.join("old26");
         let mut v = vm(&dir, "q35-x86_64", None, &ported);
         let old_bytes = std::fs::read(dir.join("opencore.img")).unwrap();
+        #[cfg(unix)]
+        let inode = |file: &str| {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(dir.join(file)).unwrap().ino()
+        };
+        #[cfg(unix)]
+        let old_inode = inode("opencore.img");
         let line = carry_out(&mut v, Plan::Image(Why::Default), 1).unwrap();
         assert!(
             line.starts_with("old26: on reims-vgpu's own GPU device, the default"),
@@ -853,6 +862,9 @@ mod tests {
             std::fs::read(dir.join("opencore.img.pre-migration-1")).unwrap(),
             old_bytes
         );
+        // The old image's own file, at no moment a part of it.
+        #[cfg(unix)]
+        assert_eq!(inode("opencore.img.pre-migration-1"), old_inode);
 
         // reims-util fails: the VM as it was.
         util(&env, &made, &args, true);
