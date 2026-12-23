@@ -9,39 +9,41 @@ const MIB: usize = 1 << 20;
 /// compaction, which takes a file at least twice what its disk needs.
 const TRIMMED: [usize; 3] = [1, 3, 6];
 
-/// A qcow2 disk of 8 MiB in `dir`, written whole and then zeroed at [`TRIMMED`] by a QEMU that keeps
-/// each freed cluster in its place, as a guest's TRIM leaves it on the drive reims-ctl writes.
+/// A qcow2 disk of 8 MiB in `dir`, written whole and then marked as zeros at [`TRIMMED`], each
+/// cluster keeping its place in the file, as a guest's TRIM leaves it on the drive reims-ctl writes
+/// (QEMU's `discard-no-unref`). The marks are set here, in the image's L2 table: a `qemu-img
+/// convert` that wrote zeros there left a cluster as data on some hosts.
 fn trimmed_disk(img: &Path, dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let (disk, src) = (dir.join("disk.qcow2"), dir.join("src"));
-    let run = |args: &[&dyn AsRef<OsStr>]| {
-        let args: Vec<&OsStr> = args.iter().map(|a| (*a).as_ref()).collect();
-        run_qemu_img(img, &args);
-    };
-    run(&[&"create", &"-q", &"-f", &"qcow2", &disk, &"8M"]);
-    let mut bytes: Vec<u8> = (0..8 * MIB).map(|i| (i % 251) as u8 + 1).collect();
+    let bytes: Vec<u8> = (0..8 * MIB).map(|i| (i % 251) as u8 + 1).collect();
     std::fs::write(&src, &bytes).unwrap();
-    run(&[
-        &"convert", &"-n", &"-f", &"raw", &"-O", &"qcow2", &src, &disk,
-    ]);
-    for m in TRIMMED {
-        bytes[m * MIB..(m + 1) * MIB].fill(0);
-    }
-    std::fs::write(&src, &bytes).unwrap();
-    let keeps = format!(
-        "driver=qcow2,discard=unmap,discard-no-unref=on,file.filename={}",
-        disk.display()
-    );
-    run(&[
-        &"convert",
-        &"-n",
-        &"-f",
-        &"raw",
-        &"--target-image-opts",
-        &src,
-        &keeps,
-    ]);
+    let args = ["convert", "-f", "raw", "-O", "qcow2"].map(OsStr::new);
+    let args: Vec<&OsStr> = (args.into_iter())
+        .chain([src.as_ref(), disk.as_ref()])
+        .collect();
+    run_qemu_img(img, &args);
     std::fs::remove_file(src).unwrap();
+    let mut file = std::fs::read(&disk).unwrap();
+    let word = |file: &[u8], at: usize| {
+        let b = file[at..at + 8].try_into().unwrap();
+        u64::from_be_bytes(b)
+    };
+    // QEMU's docs/interop/qcow2: 64 KiB clusters, the L1 table's offset at 40; bits 9 to 55 of an
+    // L1 entry are its L2 table's offset, and bit 0 of an L2 entry marks a cluster as zeros.
+    const CLUSTER: usize = 64 << 10;
+    assert_eq!(file[20..24], 16u32.to_be_bytes(), "the cluster bits");
+    let l1 = word(&file, 40) as usize;
+    let l2 = (word(&file, l1) & 0x00ff_ffff_ffff_fe00) as usize;
+    for m in TRIMMED {
+        for cluster in m * MIB / CLUSTER..(m + 1) * MIB / CLUSTER {
+            let at = l2 + 8 * cluster;
+            let entry = word(&file, at);
+            assert!(entry & 0x00ff_ffff_ffff_fe00 != 0, "cluster {cluster}");
+            file[at..at + 8].copy_from_slice(&(entry | 1).to_be_bytes());
+        }
+    }
+    std::fs::write(&disk, file).unwrap();
     disk
 }
 
