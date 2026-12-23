@@ -230,6 +230,15 @@ pub fn qemu_img(profile: Profile) -> Result<PathBuf> {
     Ok(img)
 }
 
+/// A QEMU's binary as what it answered is kept by: its path and its modification time, which an
+/// update, or a build over it, changes.
+type Binary = (PathBuf, Option<std::time::SystemTime>);
+
+fn binary(qemu: &Path) -> Binary {
+    let mtime = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
+    (qemu.to_path_buf(), mtime)
+}
+
 /// The audio backends `qemu` was built with (`-audiodev help`), cached per binary.
 pub fn audio_backends(qemu: &Path) -> Vec<String> {
     backends(qemu, "-audiodev")
@@ -241,13 +250,13 @@ pub fn display_backends(qemu: &Path) -> Vec<String> {
 }
 
 /// What `qemu <option> help` listed, by binary and option.
-type Lists = HashMap<(PathBuf, &'static str), Vec<String>>;
+type Lists = HashMap<(Binary, &'static str), Vec<String>>;
 
 /// What `qemu <option> help` lists, a name to a line.
 fn backends(qemu: &Path, option: &'static str) -> Vec<String> {
     static CACHE: OnceLock<Mutex<Lists>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let key = (qemu.to_path_buf(), option);
+    let key = (binary(qemu), option);
     if let Some(v) = cache.lock().unwrap().get(&key) {
         return v.clone();
     }
@@ -268,14 +277,14 @@ fn backends(qemu: &Path, option: &'static str) -> Vec<String> {
 }
 
 /// What `qemu -device NAME,help` answered, by binary and device.
-type Probes = HashMap<(PathBuf, &'static str), Option<bool>>;
+type Probes = HashMap<(Binary, &'static str), Option<bool>>;
 
 /// Whether `qemu` was built with the device `name` (`-device NAME,help` lists its properties,
 /// and fails for a device it does not have), cached per binary; None where it does not run.
 pub fn has_device(qemu: &Path, name: &'static str) -> Option<bool> {
     static CACHE: OnceLock<Mutex<Probes>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let key = (qemu.to_path_buf(), name);
+    let key = (binary(qemu), name);
     if let Some(v) = cache.lock().unwrap().get(&key) {
         return *v;
     }
@@ -311,22 +320,14 @@ pub fn object_has_property(qemu: &Path, typename: &'static str, name: &str) -> O
     help_lists(qemu, "-object", typename, name)
 }
 
-/// What `qemu OPTION TYPE,help` printed, by binary, its modification time, the option and the
-/// type; None where QEMU did not run or ended with an error.
-type HelpProbes = HashMap<
-    (
-        PathBuf,
-        Option<std::time::SystemTime>,
-        &'static str,
-        &'static str,
-    ),
-    Option<String>,
->;
+/// What `qemu OPTION TYPE,help` printed, by binary, the option and the type; None where QEMU did not
+/// run or ended with an error.
+type HelpProbes = HashMap<(Binary, &'static str, &'static str), Option<String>>;
 
 /// Whether `qemu OPTION TYPE,help` lists the property `name` ([`lists_property`]): the
-/// properties QEMU's `-device` and `-object` print for a type. QEMU runs once per binary, its
-/// modification time (an update replaces it), option and type in a process, which asks about
-/// several properties of one type and starts several VMs; None where it does not run.
+/// properties QEMU's `-device` and `-object` print for a type. QEMU runs once per binary, option and
+/// type in a process, which asks about several properties of one type and starts several VMs; None
+/// where it does not run.
 fn help_lists(
     qemu: &Path,
     option: &'static str,
@@ -335,8 +336,7 @@ fn help_lists(
 ) -> Option<bool> {
     static CACHE: OnceLock<Mutex<HelpProbes>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let mtime = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
-    let key = (qemu.to_path_buf(), mtime, option, typename);
+    let key = (binary(qemu), option, typename);
     let cached = cache.lock().unwrap().get(&key).cloned();
     let out = cached.unwrap_or_else(|| {
         let out = std::process::Command::new(qemu)
@@ -363,16 +363,8 @@ fn lists_property(out: &str, name: &str) -> bool {
     })
 }
 
-/// What `qemu -smbios OPTION... -version` answered, by binary, its modification time and the
-/// options.
-type SmbiosProbes = HashMap<
-    (
-        PathBuf,
-        Option<std::time::SystemTime>,
-        &'static [&'static str],
-    ),
-    bool,
->;
+/// What `qemu -smbios OPTION... -version` answered, by binary and the options.
+type SmbiosProbes = HashMap<(Binary, &'static [&'static str]), bool>;
 
 /// All the `-smbios` options a start asks about ([`smbios_takes`]), as one QEMU takes them.
 const SMBIOS: &[&str] = &[
@@ -410,13 +402,12 @@ fn smbios_takes(qemu: &Path, options: &'static [&'static str]) -> bool {
 /// Whether a run of `qemu` with `-smbios` for each of `options` ends well. A QEMU without one,
 /// upstream's or one built from an older tree (`REIMS_CTL_QEMU` names any), ends at its start on
 /// the option. QEMU takes its options in order, so it checks `-smbios` and exits with an error
-/// before `-version` prints and exits with 0. Cached per binary and options, by the binary's path
-/// and modification time; false where QEMU does not run.
+/// before `-version` prints and exits with 0. Cached per binary and options; false where QEMU does
+/// not run.
 fn smbios_answers(qemu: &Path, options: &'static [&'static str]) -> bool {
     static CACHE: OnceLock<Mutex<SmbiosProbes>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let mtime = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
-    let key = (qemu.to_path_buf(), mtime, options);
+    let key = (binary(qemu), options);
     if let Some(v) = cache.lock().unwrap().get(&key) {
         return *v;
     }
@@ -738,6 +729,29 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(answers, (true, false), "(memory_type, error_correction)");
+    }
+
+    /// What a QEMU was built with is asked again where another build took its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_qemu_built_anew_is_asked_again() {
+        let env = crate::testenv::Env::new("probe-again");
+        let at = env.root.join("qemu");
+        let builds = |sound: &str, at_secs: u64| {
+            let script = format!("#!/bin/sh\necho {sound}\n");
+            let qemu = crate::testenv::program(&at, &script);
+            // Two writes can fall in one tick of the file system's clock. Opened to read alone: a
+            // child another test forks would hold it, and no file open to write runs.
+            let f = std::fs::File::open(&qemu).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at_secs))
+                .unwrap();
+            drop(f);
+            qemu
+        };
+        let qemu = builds("alsa", 1_000_000_000);
+        assert_eq!(audio_backends(&qemu), ["alsa"]);
+        let qemu = builds("pipewire", 1_000_000_010);
+        assert_eq!(audio_backends(&qemu), ["pipewire"]);
     }
 
     /// A QEMU that takes every option, as the installer's does, is run once for all three answers.
