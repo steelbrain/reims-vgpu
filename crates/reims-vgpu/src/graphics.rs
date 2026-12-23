@@ -1501,6 +1501,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 pool,
                 pending: Pending::default(),
                 answers,
+                #[cfg(test)]
                 region: Arc::clone(&region),
                 icb_worker: Worker::new("reims-vgpu.icb-create"),
                 icbs: Arc::default(),
@@ -2986,7 +2987,8 @@ struct GraphicsControl<P: ApiPlatform> {
     /// (`answers`): learnt as each make finishes ([`Self::store_made`]), handed to the kext on
     /// `PIPELINE_ANSWERS` ([`Self::pipeline_answers`]).
     answers: PipelineAnswers,
-    /// The device's region, where an `ICB_SLOTS` names the slots whose pipelines it waits for.
+    /// The device's region (for the tests).
+    #[cfg(test)]
     region: Arc<Region>,
     /// The thread ring 0's `ICB_CREATE`s are made on, in the order their lanes hand them over, off
     /// the lanes: the platform's make of a large buffer can take seconds (measured: about 24 s
@@ -5339,21 +5341,23 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 }
             }
             RGFX_CMD_ICB_WRITE => self.pending.wait_for_icb_write(&self.pool, message),
-            RGFX_CMD_ICB_SLOTS => {
-                self.pending
-                    .wait_for_icb_slots(&self.pool, &self.region, message)
+            // The sender's decoder finds the buffers its runs name, and the blocks their slots lie
+            // in, as it would carry the message out.
+            RGFX_CMD_ICB_SLOTS | RGFX_CMD_ICB_SLOTS_IN_PAGES => {
+                self.pending.wait_for_named(&self.pool, |pending| {
+                    let _carried = self.reset_gate.read();
+                    if poster.stale() {
+                        return Vec::new();
+                    }
+                    let decoder = (self.decoders)
+                        .sender(Some(sender_context(poster, message)), Sinks::default());
+                    if r#type == RGFX_CMD_ICB_SLOTS {
+                        decoder.icb_slots_pipelines(message, pending)
+                    } else {
+                        decoder.icb_slots_in_pages_pipelines(&self.device, message, pending)
+                    }
+                })
             }
-            // Its slots lie in pages blocks, which the sender's decoder finds, as it would carry
-            // the message out.
-            RGFX_CMD_ICB_SLOTS_IN_PAGES => self.pending.wait_for_named(&self.pool, || {
-                let _carried = self.reset_gate.read();
-                if poster.stale() {
-                    return Vec::new();
-                }
-                (self.decoders)
-                    .sender(Some(sender_context(poster, message)), Sinks::default())
-                    .icb_slots_in_pages_pipelines(&self.device, message)
-            }),
             // The destroy of an indirect command buffer still being made (the kext destroys
             // behind a create whose submitting thread was aborted before the answer, or one made
             // for a context that had closed) waits for its create, so it and everything after it

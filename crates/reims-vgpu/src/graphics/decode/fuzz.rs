@@ -1848,7 +1848,9 @@ fn carry_out(
     if !ANSWERED.contains(&r#type) {
         if r#type == RGFX_CMD_ICB_SLOTS_IN_PAGES {
             let sender = dec.sender(Some(CONTEXT), Sinks::default());
-            let _ = sender.icb_slots_in_pages_pipelines(device, m);
+            // An id no slot sets, so every slot is read.
+            let pending = std::collections::HashSet::from([0]);
+            let _ = sender.icb_slots_in_pages_pipelines(device, m, pending);
         }
         return dec.decode(device, m);
     }

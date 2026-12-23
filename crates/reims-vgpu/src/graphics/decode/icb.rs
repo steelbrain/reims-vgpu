@@ -41,7 +41,7 @@ use reims_vgpu_vulkan::core::platform::icb::{
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::IcbDesc;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -56,6 +56,29 @@ use super::{
 };
 use crate::pool::MemoryClass;
 use reims_vgpu_vulkan::core::raise::refusals;
+
+/// A run of an `ICB_SLOTS_IN_PAGES` as the `ICB_SLOTS` run of its shape: its slots' offset in its
+/// block's pages stands for theirs in the region.
+fn in_region(run: &RgfxIcbSlotPagesRun) -> RgfxIcbSlotRun {
+    RgfxIcbSlotRun {
+        icb_obj_id: run.icb_obj_id,
+        region_offset: run.pages_offset,
+        first_command: run.first_command,
+        command_count: run.command_count,
+        slot_bytes: run.slot_bytes,
+        kind: run.kind,
+        bindings_a: run.bindings_a,
+        bindings_b: run.bindings_b,
+    }
+}
+
+/// The pipeline a slot of the mask and pipeline words `(mask, pipeline)` sets, nil left out: moved
+/// from `pending` to `named` where it is among those pending.
+fn note_pipeline((mask, pipeline): (u64, u64), pending: &mut HashSet<u64>, named: &mut Vec<u64>) {
+    if mask & RGFX_ICB_SLOT_PIPELINE != 0 && pipeline != 0 && pending.remove(&pipeline) {
+        named.push(pipeline);
+    }
+}
 
 /// The platform's descriptor of an `ICB_CREATE`: every field the guest's descriptor answered.
 pub(super) fn icb_desc(m: &RgfxIcbCreate) -> IcbDesc {
@@ -493,16 +516,59 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(framing)
     }
 
-    /// The pipelines the slots an `ICB_SLOTS_IN_PAGES` `message` names set (their pipeline bit
-    /// set), nil left out, read in place as they stand, as
-    /// [`crate::graphics::compile::icb_slots_pipelines`] reads an `ICB_SLOTS`'s: whom the message
+    /// The pipelines among those `pending` that the slots an `ICB_SLOTS` `message` names set
+    /// (their pipeline bit set), each once, read in place as they stand: whom the message waits
+    /// for. A pipeline the guest sets in a slot after this read, racing its own post, and that is
+    /// still being compiled as the decoder takes the slot, is refused alone there. A run
+    /// [`Self::slots_of`] refuses whole names none, so the read takes no longer than the
+    /// message's own work would: as many slots a run as its buffer holds commands. It ends early
+    /// once every pipeline pending is named.
+    pub(crate) fn icb_slots_pipelines(
+        &self,
+        message: &[u8],
+        mut pending: HashSet<u64>,
+    ) -> Vec<u64> {
+        let mut named = Vec::new();
+        let Some(m) = read::<RgfxIcbSlots>(message) else {
+            return named;
+        };
+        let end = (m.header.size as usize).min(message.len());
+        let mut at = size_of::<RgfxIcbSlots>();
+        for _ in 0..m.run_count {
+            let Some(run) = message.get(at..end).and_then(read::<RgfxIcbSlotRun>) else {
+                break;
+            };
+            at += size_of::<RgfxIcbSlotRun>();
+            let Some(len) =
+                (self.slots_len(&run)).filter(|&len| self.in_own_block(run.region_offset, len))
+            else {
+                continue;
+            };
+            for slot in (0..len).step_by(run.slot_bytes as usize) {
+                // The mask and the pipeline, the slot's first and third words.
+                let word = |k: u64| {
+                    let at = run.region_offset + slot + k * 8;
+                    self.region.load_u64(at).unwrap_or(0)
+                };
+                note_pipeline((word(0), word(2)), &mut pending, &mut named);
+                if pending.is_empty() {
+                    return named;
+                }
+            }
+        }
+        named
+    }
+
+    /// The pipelines among those `pending` that the slots an `ICB_SLOTS_IN_PAGES` `message` names
+    /// set, each once, as [`Self::icb_slots_pipelines`] reads an `ICB_SLOTS`'s: whom the message
     /// waits for. A run whose block is no pages block of the sender's, whose view the platform
-    /// could not make, whose slots pass its pages, or of a shape the decoder does not take, names
-    /// none.
+    /// could not make, or whose slots pass its pages names none, nor does one
+    /// [`Self::slots_of`] refuses whole.
     pub(crate) fn icb_slots_in_pages_pipelines(
         &self,
         device: &P::Device,
         message: &[u8],
+        mut pending: HashSet<u64>,
     ) -> Vec<u64> {
         let mut named = Vec::new();
         let Some(m) = read::<RgfxIcbSlots>(message) else {
@@ -515,20 +581,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                 break;
             };
             at += size_of::<RgfxIcbSlotPagesRun>();
-            let stride = u64::from(run.slot_bytes);
-            let (a, b) = (u32::from(run.bindings_a), u32::from(run.bindings_b));
-            let shaped = slot_bytes(run.kind, a, b)
-                .is_some_and(|least| stride >= least && stride.is_multiple_of(8));
+            let Some(len) = self.slots_len(&in_region(&run)) else {
+                continue;
+            };
             let Ok(Ok(pages)) = self.own_pages(device, run.block_offset, run.block_size) else {
                 continue;
             };
-            let Some(len) = (stride.checked_mul(u64::from(run.command_count)))
-                .filter(|&len| shaped && pages.holds(run.pages_offset, len))
-            else {
+            if !pages.holds(run.pages_offset, len) {
                 continue;
-            };
+            }
             let first = pages.at().wrapping_add(run.pages_offset);
-            for slot in (0..len).step_by(stride as usize) {
+            for slot in (0..len).step_by(run.slot_bytes as usize) {
                 // The mask and the pipeline, the slot's first and third words.
                 let word = |k: u64| {
                     // SAFETY: an 8-aligned word of a slot in the block's pages (checked above),
@@ -536,13 +599,28 @@ impl<P: Platform> GraphicsDecoder<P> {
                     unsafe { AtomicU64::from_ptr(first.wrapping_add(slot + k * 8).as_ptr()) }
                         .load(Ordering::Acquire)
                 };
-                let (mask, pipeline) = (word(0), word(2));
-                if mask & RGFX_ICB_SLOT_PIPELINE != 0 && pipeline != 0 {
-                    named.push(pipeline);
+                note_pipeline((word(0), word(2)), &mut pending, &mut named);
+                if pending.is_empty() {
+                    return named;
                 }
             }
         }
         named
+    }
+
+    /// The bytes of the slots of `run`'s commands, where [`Self::slots_of`] would read them: its
+    /// buffer is one the sender may name, its shape one the host knows, and its commands within
+    /// the buffer's size.
+    fn slots_len(&self, run: &RgfxIcbSlotRun) -> Option<u64> {
+        let (icb, _) = self.icb_of(run.icb_obj_id)?;
+        let (a, b) = (u32::from(run.bindings_a), u32::from(run.bindings_b));
+        let stride = u64::from(run.slot_bytes);
+        let (first, count) = (u64::from(run.first_command), u64::from(run.command_count));
+        let shaped = stride >= slot_bytes(run.kind, a, b)? && stride.is_multiple_of(8);
+        let within = first
+            .checked_add(count)
+            .is_some_and(|end| end <= icb.size());
+        (shaped && within).then(|| stride.checked_mul(count))?
     }
 
     /// One run of an `ICB_SLOTS_IN_PAGES`, as [`Self::slot_run`]: refused whole, taking nothing,
@@ -557,16 +635,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ok(pages) => pages,
             Err(why) => return Ok(Err(why)),
         };
-        let shape = RgfxIcbSlotRun {
-            icb_obj_id: run.icb_obj_id,
-            region_offset: run.pages_offset,
-            first_command: run.first_command,
-            command_count: run.command_count,
-            slot_bytes: run.slot_bytes,
-            kind: run.kind,
-            bindings_a: run.bindings_a,
-            bindings_b: run.bindings_b,
-        };
+        let shape = in_region(run);
         let (offset, stride) = (run.pages_offset, u64::from(run.slot_bytes));
         let first = pages.at().wrapping_add(offset);
         Ok(self.slots_of(
@@ -3611,8 +3680,8 @@ mod tests {
             run(COMPUTE_ICB_2, RGFX_ICB_SLOTS_COMPUTE, c, 0, 4),
         ]);
         assert_eq!(
-            crate::graphics::compile::icb_slots_pipelines(&region, &message),
-            vec![RENDER_PIPELINE, RENDER_PIPELINE, COMPUTE_PIPELINE]
+            dec.icb_slots_pipelines(&message, HashSet::from([RENDER_PIPELINE, COMPUTE_PIPELINE])),
+            vec![RENDER_PIPELINE, COMPUTE_PIPELINE]
         );
         let mark = p.call_log().mark();
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
@@ -3630,9 +3699,44 @@ mod tests {
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         assert_eq!(calls(&p, mark), vec![]);
         assert_eq!(
-            crate::graphics::compile::icb_slots_pipelines(&region, &message),
+            dec.icb_slots_pipelines(&message, HashSet::from([RENDER_PIPELINE, COMPUTE_PIPELINE])),
             Vec::<u64>::new()
         );
+    }
+
+    /// What an `ICB_SLOTS` waits for: of the pipelines its slots set, those pending, each once
+    /// however many slots and runs name it; and none of a run whose commands pass its buffer's
+    /// size or that names no buffer, which the decoder refuses whole
+    #[test]
+    fn a_slots_message_names_each_pending_pipeline_once() {
+        let (_p, dec, region) = slot_setup();
+        let slot = RgfxIcbRenderSlot {
+            mask: RGFX_ICB_SLOT_PIPELINE,
+            pipeline: RENDER_PIPELINE,
+            ..RgfxIcbRenderSlot::default()
+        };
+        // One slot more than the buffer's 8 commands, each setting the pipeline.
+        for n in 0..9 {
+            let bytes = render_slot(&slot, [RgfxIcbSlotBuffer::default(); 3]);
+            assert!(region.write(SLOTS + n * RENDER_STRIDE, &bytes));
+        }
+        let of = |icb, count| run(icb, RGFX_ICB_SLOTS_RENDER, SLOTS, 0, count);
+        let pending = || HashSet::from([RENDER_PIPELINE, COMPUTE_PIPELINE]);
+        let whole = slots(&[
+            of(RENDER_ICB_2, 8),
+            of(RENDER_ICB_2, 8),
+            of(RENDER_ICB_2, 8),
+        ]);
+        assert_eq!(
+            dec.icb_slots_pipelines(&whole, pending()),
+            [RENDER_PIPELINE]
+        );
+        let other = HashSet::from([COMPUTE_PIPELINE]);
+        assert!(dec.icb_slots_pipelines(&whole, other).is_empty());
+        for refused in [of(RENDER_ICB_2, 9), of(999, 1)] {
+            let named = dec.icb_slots_pipelines(&slots(&[refused]), pending());
+            assert!(named.is_empty(), "{named:?}");
+        }
     }
 
     /// A run is refused whole, taking nothing, where its span lies in another process's block,
@@ -4038,6 +4142,7 @@ mod tests {
         let (p, mut dec, region, ram, page) = pages_slot_setup(8);
         let device = p.device();
         let (render, compute) = slot_bytes_of_each_kind();
+        let pending = || HashSet::from([RENDER_PIPELINE, COMPUTE_PIPELINE]);
         // One run of two pages, and two runs out of order, the second render slot across them.
         let one = (PAGES_BLOCK, vec![(0, 2)]);
         let two = (PAGES_BLOCK + 0x4000, vec![(5, 1), (3, 2)]);
@@ -4080,8 +4185,8 @@ mod tests {
                 pages_run(COMPUTE_ICB_2, RGFX_ICB_SLOTS_COMPUTE, *block, c_at, 0, 1),
             ]);
             assert_eq!(
-                dec.icb_slots_in_pages_pipelines(&device, &message),
-                vec![RENDER_PIPELINE, RENDER_PIPELINE, COMPUTE_PIPELINE]
+                dec.icb_slots_in_pages_pipelines(&device, &message, pending()),
+                vec![RENDER_PIPELINE, COMPUTE_PIPELINE]
             );
             let mark = p.call_log().mark();
             assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
@@ -4100,7 +4205,7 @@ mod tests {
             assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
             assert_eq!(calls(&p, mark), vec![]);
             assert_eq!(
-                dec.icb_slots_in_pages_pipelines(&device, &message),
+                dec.icb_slots_in_pages_pipelines(&device, &message, pending()),
                 Vec::<u64>::new()
             );
         }
