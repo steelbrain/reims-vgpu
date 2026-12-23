@@ -655,14 +655,15 @@ commands again in the frames you capture.
 
 ## Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
-An Intel Mac guest has no Bluetooth, because the VM has no Bluetooth controller. macOS's Bluetooth
-service, bluetoothd, starts anyway. It looks for a controller for about 30 seconds, gives up and
-quits, and macOS starts it again right away. That repeats every 32 seconds for as long as the guest
-runs, and each round starts a process and writes about 1,600 lines to the guest's log, about 50 a
-second (seen on macOS 26.7.2). We don't know of a way to turn it off. The guest accepts
-`sudo launchctl disable system/com.apple.bluetoothd`, but once the guest restarts, macOS no longer
-lists the service as disabled and starts it again. Apple silicon guests don't have this problem:
-their bluetoothd starts once and stays running.
+An Intel Mac guest without your computer's Bluetooth
+([Give a VM your Wi-Fi and Bluetooth](../README.md#give-a-vm-your-wi-fi-and-bluetooth)) has no
+Bluetooth controller at all. macOS's Bluetooth service, bluetoothd, starts anyway. It looks for a
+controller for about 30 seconds, gives up and quits, and macOS starts it again right away. That
+repeats every 32 seconds for as long as the guest runs, and each round starts a process and writes
+about 1,600 lines to the guest's log, about 50 a second (seen on macOS 26.7.2). We don't know of a
+way to turn it off. The guest accepts `sudo launchctl disable system/com.apple.bluetoothd`, but once
+the guest restarts, macOS no longer lists the service as disabled and starts it again. Apple silicon
+guests don't have this problem: their bluetoothd starts once and stays running.
 
 ## The GPU has stopped
 
@@ -757,6 +758,8 @@ can't save a VM it says why, and the VM runs on as it was. These are the usual c
   app can ask for it, or give the memory to a shader. Quit that app and suspend again. If you don't
   know which one it is, quit your apps one by one, or shut the VM down.
 - **The VM has one of your disks:** a whole disk of the host's, or a USB disk. Take it back first.
+- **The VM has your Wi-Fi or Bluetooth.** Their connections can't be saved. Shut the VM down instead,
+  or turn wireless off with `reims-ctl set mac --wireless false`, start it again and suspend it then.
 - **The VM still has its installer.** Once macOS is installed, eject it with `reims-ctl eject`, then
   stop the VM and start it again: the installer goes at that start.
 

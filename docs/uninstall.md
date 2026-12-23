@@ -21,6 +21,9 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | the folder you cloned | the source, and what was built in it |
 | the folder you unpacked | a prebuilt archive's programs, with the QEMU they run. It has nothing in `~/.cargo/bin` |
 
+On Linux, if you let VMs share this computer's Bluetooth, run `reims-ctl bluetooth-sharing remove`
+before you delete `reims-ctl`: it takes out the system service that did it.
+
 On Linux, `scripts/install-ctl.sh --remove-usb-rule` removes the rule that let VMs use this
 computer's USB devices; run it before you delete the clone. With a prebuilt archive, if you wrote
 that rule yourself, delete it: `sudo rm /etc/udev/rules.d/70-reims-ctl-usb.rules`. If you gave a VM

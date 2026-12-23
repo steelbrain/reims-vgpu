@@ -266,6 +266,36 @@ update of reims-vgpu alone doesn't matter: the VM keeps the version it was suspe
 next boot. On Reims OS, `reims-ctl update` updates the graphics driver too, so it names the suspended
 VMs and asks before it goes on.
 
+### Give a VM your Wi-Fi and Bluetooth
+
+On a Linux host, an Intel Mac VM can use your computer's own Wi-Fi and Bluetooth, and your computer
+goes on using both:
+
+```sh
+reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
+```
+
+macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio. This goes
+through NetworkManager, so there's one connection for both: when the VM joins another network, your
+computer does too. The VM's wired network shows as unplugged while its Wi-Fi is on, and its SSH port
+and forwards work as before. Start the VM from your computer's own desktop: over SSH, the system
+doesn't let it change networks. If NetworkManager isn't running when the VM starts, the VM's Wi-Fi
+stays empty until you start the VM again.
+
+Bluetooth needs a small system service, which `reims-ctl` offers to install when you turn wireless
+on. It says first what it installs, and asks for your password once. Your computer keeps its
+Bluetooth devices, but they drop for a few seconds when a VM starts to share them, and again when the
+service ends, 5 minutes after the last VM stopped.
+
+```sh
+reims-ctl bluetooth-sharing           # whether the service is installed
+reims-ctl bluetooth-sharing install   # install it, renew it after an update, or start it again
+reims-ctl bluetooth-sharing remove    # take it out again
+```
+
+If your computer has only one of the two, the VM gets that one, and `reims-ctl show mac` says why it
+has no other. `reims-ctl set mac --wireless false` turns it off.
+
 ### The window takes your keyboard shortcuts
 
 Each of the guest's displays opens in a window the library owns (`crates/reims-vgpu-window`).
