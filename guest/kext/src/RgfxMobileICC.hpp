@@ -159,15 +159,15 @@ struct RgfxICCRelease {
 // The numbering of the release whose kernel's major version (version_major) is `kernelMajor`,
 // measured from its set_block calls at login; false for a release not measured, whose blocks the
 // display refuses. A location's bit is set only where a capture showed the stage on that release:
-// 14.6.1 (job m3-max-36326) sent Src2XYZ, XYZ2Blend, the tone map's 3, 6 and 7, Blend2XYZ at 11,
+// 14.6.1 (job 36326) sent Src2XYZ, XYZ2Blend, the tone map's 3, 6 and 7, Blend2XYZ at 11,
 // SystemGamma at 13, XYZ2Device at 14, UserGammaAdjustment at 15 and Blackpoint at 16, its stages
-// from Blend2XYZ on one lower than 27.0.1's, and no DstMid or DICOM; 15.6.1 (m3-max-36411) and
-// 26.6.2 (m3-max-36238) sent 27.0.1's numbers where they sent them: the tone map's 3, 6, 7 and 11
+// from Blend2XYZ on one lower than 27.0.1's, and no DstMid or DICOM; 15.6.1 (job 36411) and
+// 26.6.2 (job 36238) sent 27.0.1's numbers where they sent them: the tone map's 3, 6, 7 and 11
 // (11 a tone map stage 14.6.1 sends none at), Blend2XYZ 12, SystemGamma 14 and XYZ2Device 15; all
 // three sent the matrices at 0 to 5. The curve block is 0x248 bytes on 14.6.1, 0x258 on 15.6.1 and
 // 0x290 on 26.6.2 and 27, with the same fields where the display reads them. 27's locations are
 // those of 27.0.1's QuartzCore; 27.2.1's kernel is Darwin 27 too and sends the
-// same numbers (measured, m3-max-36378). 27.3's kernel is Darwin 27 as well, and takes 27.0.1's
+// same numbers (measured, job 36378). 27.3's kernel is Darwin 27 as well, and takes 27.0.1's
 // numbers here unmeasured: inferred from its IOMobileFramebufferUserClient, whose set_block lets
 // WindowServer set only the blocks of a list that holds 27.0.1's numbers, 0x33 for the matrix,
 // 0x34 for the curve and 0x6c, where 14.6.1 to 26.6.2 send 0x32, 0x33 and 0x6b (read from 26C62's

@@ -225,7 +225,7 @@ std::string rgfxVendorNameOf(const char *name);
 /// Apps' rules for a GPU's vendor read the name: a 3D modelling app's (read from its source)
 /// looks for "Intel", then "AMD", then "Apple" anywhere in it, and with none of them found takes
 /// the GPU as unknown. Under the host's own name, an RTX 3090 host's guest passed that app's
-/// minimum requirements and still listed only the CPU (walk m3-max-61607). The prefix gives every
+/// minimum requirements and still listed only the CPU (walk 61607). The prefix gives every
 /// GPU the vendor of the x86 Macs' discrete GPUs, AMD's. Why no vendor word stays in the name
 /// (WindowServer's compositor and Intel's video pixel processor) is in RgfxDeviceName.hpp.
 std::string rgfxMetalNameOf(const char *hostName);
@@ -247,8 +247,8 @@ std::string rgfxMetalVendorNameOf(const char *hostName);
 /// arm64 guest alike. A Mac answers by its own processors, so nothing of the host's (its cores,
 /// its compile threads, the blob's kRgfxSizeMaximumConcurrentCompilationTaskCount) reaches it.
 /// With `shouldMaximizeConcurrentCompilation` YES, both Macs measured answer their
-/// `hw.logicalcpu`: the M3 Max 16 (macOS 27.0.1, m3-max-64461), the 2019 MacBook Pro 12 on its AMD
-/// Radeon Pro 5300M and on its Intel UHD 630 (macOS 26.7.1, m3-max-64462). At NO, the one state
+/// `hw.logicalcpu`: the M3 Max 16 (macOS 27.0.1, job 64461), the 2019 MacBook Pro 12 on its AMD
+/// Radeon Pro 5300M and on its Intel UHD 630 (macOS 26.7.1, job 64462). At NO, the one state
 /// where the two differ, the M3 Max answers its 16 and the MacBook Pro's GPUs answer 2. Nothing
 /// documented promises a smaller count at NO, so the device answers the wider count at both. Apps
 /// size their compile threads by it: a 3D modelling app's renderer starts max(2, count - 1)

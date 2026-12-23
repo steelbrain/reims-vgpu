@@ -109,7 +109,7 @@ constexpr uint32_t kRgfxMouseReportsMax = 8;
 // IOHIDEventService::determineResolution reads that as 396 counts a unit (IOHIDEventService.cpp:1000,
 // IOHIDFamily-2238.100.59), which it publishes as HIDScrollResolution. Where there is one, macOS
 // marks the scroller's events continuous and precise, in points, as a touchpad's (measured on x86-64
-// 26.7.2 and 11.7.11, potluck jobs m3-max-75987 and m3-max-75994).
+// 26.7.2 and 11.7.11, potluck jobs 75987 and 75994).
 constexpr uint8_t kRgfxScrollerReportDescriptor[] = {
     0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, // the mouse's collections,
     0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, // its buttons,
@@ -133,12 +133,12 @@ constexpr uint32_t kRgfxScrollerResolution = 254 * 100 / 64;
 // device says and the one its curve makes of it, and both are the points here, as a trackpad's are.
 // With its acceleration off a count would scroll 10 points, and the scroller would have to say tenths
 // of them. Pages scroll as far, but Safari on macOS 26 moves by the first distance once the fingers
-// have lifted, and stood still (measured on 26.7.2, potluck job m3-max-109883).
+// have lifted, and stood still (measured on 26.7.2, potluck job 109883).
 //
 // The gain, 16.16, is macOS's: an event scrolls its distance times gain x 96 / resolution in points
 // (IOHIDFamily's IOHIDParametricAcceleration::multiplier and IOHIDScrollAccelerator::accelerate, the
 // same from 1633.100.36 to 2238.100.59). A ten-thousandth short of 1, since macOS takes any part of a
-// point for a whole one (an event of 1.3 points moved 2: 11.7.11, m3-max-108729).
+// point for a whole one (an event of 1.3 points moved 2: 11.7.11, job 108729).
 constexpr uint32_t kRgfxScrollerGain =
     static_cast<uint32_t>(uint64_t(kRgfxScrollerResolution) * 65536 * 9999 / 96 / 10000);
 
@@ -206,7 +206,7 @@ constexpr uint32_t rgfxScrollOptions(uint32_t phase, uint32_t momentum)
 // An app that knows gestures takes a sideways one for a way through its history. Safari and Chrome
 // have AppKit say how far such a swipe has come (trackSwipeEventWithOptions), and for a device of
 // ours that is one scroll event's distance, a thousandth of the way a point, and the events add up
-// to no more (measured on macOS 26.7.2, potluck job m3-max-110011; design.md, "Scrolling"). So a page
+// to no more (measured on macOS 26.7.2, potluck job 110011; design.md, "Scrolling"). So a page
 // would lift by a hair and spring back from every swipe slower than 60 points an event.
 class RgfxToldGesture
 {

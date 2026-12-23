@@ -8,7 +8,7 @@
 // a game hides it, though, WindowServer keeps writing where it is into the framebuffer's shared
 // cursor state (StdFBShmem_t's cursorLoc), and the tablet's positions move that place; while the
 // screen is recorded, it leaves that place where the recording hid the cursor. Measured on x86-64
-// macOS 26.7.2 (lane sharecur, potluck jobs m3-max-78716 and m3-max-78811): a game's hidden
+// macOS 26.7.2 (lane sharecur, potluck jobs 78716 and 78811): a game's hidden
 // cursor, disassociated from the mouse, associated, warped and on a captured display, moved under
 // the tablet; a system recording's stayed put while the tablet and the guest's mouse moved the
 // cursor. The host tells a game's hide by it.

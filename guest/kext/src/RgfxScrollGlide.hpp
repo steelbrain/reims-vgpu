@@ -92,7 +92,7 @@ constexpr int32_t kRgfxScrollSpeedDefault = 20480;
 
 // How fast a wheel turns on one axis, and how far its notches scroll for it: as far as macOS
 // scrolls them, measured on macOS 11.7.11 at each of the slider's eight speeds and at 8 to 300 ms
-// between notches (potluck job m3-max-108729). Each measured run of notches is met within 6%, and
+// between notches (potluck job 108729). Each measured run of notches is met within 6%, and
 // one of events of several notches each within 10%.
 class RgfxNotchPace
 {

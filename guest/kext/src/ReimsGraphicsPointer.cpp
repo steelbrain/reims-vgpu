@@ -9,11 +9,11 @@
  * drag of the button held, posted with kIOHIDSetCursorPosition at the display's point of the
  * global space, as IOHIDPostEvent posts one for a process, which WindowServer follows. Measured
  * on x86-64 macOS 11.7.11, 15.8.2 and 26.7.2 with two displays (lane ptrcross, potluck jobs
- * m3-max-34583 to 34585): that post puts the cursor at its point of display 1, and the tablet's
+ * 34583 to 34585): that post puts the cursor at its point of display 1, and the tablet's
  * next position lands on display 1; IOHIDSystem::extSetMouseLocation answers success and leaves
  * the cursor where it was; and a process's IOHIDSetMouseLocation and IOHIDPostEvent are refused
  * (kIOReturnNotPermitted), its CGEventPost dropped. Measured on arm64 macOS 14.6.1 and 27.0.1
- * too (lane a64ptr, potluck jobs m3-max-35287 and 35345): the post answers success in 15 to 23 us
+ * too (lane a64ptr, potluck jobs 35287 and 35345): the post answers success in 15 to 23 us
  * and puts the cursor at its point, on display 1 at two displays in each of three arrangements, a
  * drag's as a move's. IOHIDSystem lives in IOHIDFamily on those releases, the library each
  * Info.plist names.

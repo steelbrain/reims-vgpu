@@ -63,12 +63,12 @@
  *     whose field has both ("attrib_0", and the key for its type): metal2vulkan refused that
  *     kernel's compute pipeline ("UnknownKey" at its argument 0, "attrib_0"), and the renderer
  *     drew the draw's vertices in software (measured: macOS 27.0.1 arm64, a quad patch through a
- *     tessellation control and evaluation shader, m3-max-30129 and m3-max-30158). The draw's
+ *     tessellation control and evaluation shader, jobs 30129 and 30158). The draw's
  *     post-tessellation vertex function takes the control points' gl_Position as a field with the
  *     key air.position after its location, which `metal` writes in no field; it goes too, as
  *     everything between a field's location and its type name does: metal2vulkan refused the
  *     draw's render pipeline at it ("UnknownKey", key air.position at its argument 1,
- *     m3-max-30327);
+ *     job 30327);
  *   - a flat fragment input has no sampling key: `metal` writes [[flat]] as air.flat alone, and
  *     the generator writes air.center before it;
  *   - a buffer input has the air.address_space `metal` writes, its parameter's pointer's, and,
@@ -79,13 +79,13 @@
  *     names "uchar" (measured: macOS 26.7.1, gl_cases' block case). The device's reflection reads
  *     both: without them a pipeline had no reflection, and on the RTX 5080 host gl_cases'
  *     uniforms and block cases read black, as did its texture cases, whose fragments have such
- *     a buffer (m3-max-3831; with them, they pass, m3-max-3947). metal2vulkan refuses a size
+ *     a buffer (job 3831; with them, they pass, job 3947). metal2vulkan refuses a size
  *     other than the pointee's allocation size: the type name's size made it refuse the block
- *     case's pipelines, and the renderer drew that case in software (m3-max-3947).
+ *     case's pipelines, and the renderer drew that case in software (job 3947).
  * The kernel of a tessellated draw is one Metal compiles in no kernel: its patch control point
  * input names a control point function the generator declares and Metal's own devices define from
  * the compute pipeline's stage input descriptor, and Metal refuses a pipeline of the kernel as it
- * is (measured: macOS 27.0.1, the M3 Max, m3-max-30197), so the renderer drew the draw's vertex
+ * is (measured: macOS 27.0.1, the M3 Max, job 30197), so the renderer drew the draw's vertex
  * and control stages in software. The variant keeps its module's normalized text
  * (RgfxGLLowered::stageInText), and its pipeline is one of the kernel made a kernel without the
  * input under the pipeline's descriptor (RgfxGLSpecializeStageIn).
@@ -185,7 +185,7 @@ bool RgfxGLSpecializeStageInText(std::string &text, const RgfxGLStageIn &in, std
 ///     index[i] + origin.x for one stepping by indexed position in X (the index buffer of the
 ///     descriptor's type at its index), thread position in Y / step rate for one stepping by Y,
 ///     and 0 for a constant one (measured: macOS 27.0.1, the M3 Max's GL draws of first 4 and of
-///     base vertex 4, m3-max-30212). The attribute is read at the layout's buffer, element times
+///     base vertex 4, job 30212). The attribute is read at the layout's buffer, element times
 ///     the layout's stride plus the attribute's offset, in its MTLAttributeFormat as Metal's
 ///     [[stage_in]] fetch reads it (bit for bit on the M3 Max, every format: tests/gl_tests.mm's
 ///     stage input oracle), and converted to its field's type, components it lacks 0, 0, 0 and 1;
@@ -198,7 +198,7 @@ bool RgfxGLSpecializeStageInText(std::string &text, const RgfxGLStageIn &in, std
 ///     operands (air.max_work_group_size).
 /// Metal compiles no kernel with a patch control point input; it compiles this one, and reads the
 /// region's origin (air.stage_in_grid_origin) from the encoder's setStageInRegion: with no stage
-/// input descriptor (measured: macOS 27.0.1, the M3 Max, m3-max-30229).
+/// input descriptor (measured: macOS 27.0.1, the M3 Max, job 30229).
 bool RgfxGLSpecializeStageIn(const std::string &stageInText, const RgfxGLStageIn &in, RgfxGLLowered &out,
                              std::string &why);
 

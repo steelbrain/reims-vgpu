@@ -9,7 +9,7 @@
 // the pages a range faults in from its first page up land one page a run of guest RAM, which the
 // host maps a run at a time. **Measured** on the 26.7.2 kernel's code (`mov -0x40(%rbp),%rcx; mov
 // %rcx,(%rax)` for each page) and on its views: an app's no-copy buffer 0.91 runs a page (walk
-// m3-max-99017). macOS 11 to 14 have no such function and build the list head to tail, so their
+// 99017). macOS 11 to 14 have no such function and build the list head to tail, so their
 // lists come out ascending already (**measured** on their kernels' vm_page_grab_options).
 //
 // The route reverses the list the function returns, so it comes out in the order the function

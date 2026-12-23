@@ -184,7 +184,7 @@ const struct {
     // A kernel's stage input region (measured: a kernel of air.stage_in_grid_origin and
     // air.stage_in_grid_size, both uint2, its pipeline made with no stage input descriptor, on the
     // M3 Max under macOS 27.0.1 and the AMD Radeon Pro 5300M and the Intel UHD Graphics 630 under
-    // macOS 26.7.1: data type 34, m3-max-30339, m3-max-30340 and m3-max-30341).
+    // macOS 26.7.1: data type 34, jobs 30339, 30340 and 30341).
     {"air.stage_in_grid_origin", 15},
     {"air.stage_in_grid_size", 16},
     {"air.simdgroup_index_in_threadgroup", 0},
@@ -193,7 +193,7 @@ const struct {
     {"air.quadgroups_per_threadgroup", 0},
     {"air.dispatch_threads_per_threadgroup", 0},
     // A kernel's (measured: tools/pipeline_reflection_check's c_dispatch_groups on the AMD Radeon Pro
-    // 5300M under macOS 26.7.1, m3-max-37031; its thread_execution_width is threads_per_simdgroup).
+    // 5300M under macOS 26.7.1, job 37031; its thread_execution_width is threads_per_simdgroup).
     {"air.dispatch_simdgroups_per_threadgroup", 0},
     {"air.dispatch_quadgroups_per_threadgroup", 0},
     // Vertex amplification's, of uint (measured: r_amplification, as c_dispatch_groups).

@@ -86,7 +86,7 @@ public:
 	// dictionary (ReimsGraphicsMobile.cpp), which a lookup of the mouse's transport through its
 	// parents finds where the mouse names none: macOS 26.6.2's ReportIntervalServiceFilter took it
 	// for a string, and WindowServer died of the exception at each start, so no desktop came (lane
-	// a64ptr, potluck job m3-max-35949). The x86-64 kext's framebuffer has no "Transport", so its
+	// a64ptr, potluck job 35949). The x86-64 kext's framebuffer has no "Transport", so its
 	// mouse names none, as before.
 	OSString *newTransportString() const override;
 #endif
@@ -154,7 +154,7 @@ private:
 	// Stops what an app has moving of itself, as fingers that touch a trackpad and lift do. AppKit
 	// coasts on from a gesture that ended at speed, cancelled or not, 207 points from 1500 a second,
 	// and Safari on macOS 26 makes its own of a momentum's start and runs 217 points past the end of
-	// one cut short. Both stop at once for this (measured on 26.7.2, potluck job m3-max-110011).
+	// one cut short. Both stop at once for this (measured on 26.7.2, potluck job 110011).
 	void touch();
 	// Hands the scroller this much more, in 1/256 point, as whole points with `options`
 	// (rgfxScrollOptions).

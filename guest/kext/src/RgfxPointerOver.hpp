@@ -15,7 +15,7 @@
 // macOS 11.7.11, 15.8.2 and 26.7.2 with two 1920 x 1080 displays side by side at 1x: each
 // framebuffer's rectangle is the display's CGDisplayBounds, and IOHIDSystem's mouse-moved posted
 // at a point of display 1's rectangle puts the cursor there (lane ptrcross, potluck jobs
-// m3-max-34583 to 34585). A HiDPI display's is in design.md, "A drag across displays".
+// 34583 to 34585). A HiDPI display's is in design.md, "A drag across displays".
 //
 // The move is a mouse-moved where no button is held, and the drag of the button held where one is,
 // as IOHIDSystem's own moves are (the left button's before the right's, the right's before any

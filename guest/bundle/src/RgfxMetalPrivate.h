@@ -99,7 +99,7 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 // measured: macOS 27.0.1 Metal.framework, `v20@0:8c16` on the x86-64 slice and `v20@0:8B16` on
-// arm64, implemented only by _MTLDevice (m3-max-64488): MTLDevice's setter of
+// arm64, implemented only by _MTLDevice (job 64488): MTLDevice's setter of
 // shouldMaximizeConcurrentCompilation, which the device's own setter passes on to its base.
 @interface IOGPUMetalDevice (RgfxConcurrentCompilation)
 - (void)setShouldMaximizeConcurrentCompilation:(BOOL)maximize;

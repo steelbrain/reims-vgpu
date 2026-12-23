@@ -5,15 +5,15 @@
 // An arm64 guest's displays are IOMobileFramebuffers, which WindowServer tells nothing of where it
 // placed them, and it registers none of them with IOHIDSystem: measured on arm64 macOS 27.0.1 at
 // two displays in three arrangements, IOHIDSystem's screen count stayed 0 and its work bounds
-// 0,0 to 1920,1080 (lane a64ptr, potluck job m3-max-35345). What the kext does see is the cursor.
+// 0,0 to 1920,1080 (lane a64ptr, potluck job 35345). What the kext does see is the cursor.
 // A move it posts at a point of the global space (IOHIDSystem::extPostEvent, as the x86-64 kext's)
 // puts WindowServer's cursor at that point, and the swap that shows it there names the display and
 // the pixel (its MOVE_CURSOR): in the same job, posts at 2880,540, -960,540 and 960,1620 showed the
 // cursor on display 1 at 960,540, with display 1 right of, left of and below display 0. A point
 // past every display is held at the edge of the display the cursor is on (2880,540 with one
-// 1920-wide display showed the cursor at its right edge, on 14.6.1, job m3-max-35287; 5755,600
+// 1920-wide display showed the cursor at its right edge, on 14.6.1, job 35287; 5755,600
 // with the cursor on display 0 of two side by side held it at display 0's right edge, on 27.0.1,
-// job m3-max-35450).
+// job 35450).
 //
 // So each driven display's rectangle is held here, and each landing of a move the kext posted at
 // it checks it, by the placement the move was posted by (the rectangle held, or one beside
@@ -31,7 +31,7 @@
 //    point lay past the display, so the placement the move was posted by is not the display's
 //    there, and the rectangle keeps its own (measured on 27.0.1: a post beside display 1 for
 //    display 0, which the cursor was on, held the cursor at display 0's edge; taking that
-//    placement on the axis put display 0 past display 1, potluck job m3-max-35865); the
+//    placement on the axis put display 0 past display 1, potluck job 35865); the
 //    rectangle so moved is learned, and confirmed by a later landing that agrees;
 //  - two landings on a display, the second disagreeing with its size, each inside it at the size
 //    held and at the size they give, and 64 pixels apart or more, size it by the points between
@@ -53,21 +53,21 @@
 //    the tablet's move or the user's: the host passes the pointer's positions on to the tablet
 //    once its hold is over (kRgfxCrossingHoldNs at the least), and an arm64 guest under
 //    TCG shows a post's landing 18 to 153 ms after the POINTER_OVER (host log, 14.6.1 at two
-//    displays, potluck job m3-max-35541), so the tablet can move the cursor on the display it is
+//    displays, potluck job 35541), so the tablet can move the cursor on the display it is
 //    on before the post lands; taken for a landing there, it placed that display over the other;
 //  - on another display, the pixel the post's point is held at, where the point lies within a
 //    cursor's reach (kRgfxSpillReach) past that display's edge, is the cursor held
 //    there, or its image reaching over the edge from the display beside it, whose hot spot was
 //    shown at the edge's pixel too (measured on arm64 27.0.1: a post at 1915,650 of display 0,
 //    1920 wide, showed the cursor on display 1 at 0,650 before display 0's landing; job
-//    m3-max-35515): the crossing waits for the landing on the display aimed at as long as for
+//    35515): the crossing waits for the landing on the display aimed at as long as for
 //    any post's, and kRgfxSpillWaitNs after the image at the least, before it posts again, as
 //    under TCG that landing may come well after the image (measured on arm64 15.6.1, at two
 //    displays side by side in a 2x mode: a captured drag back onto display 0 posted at its right
 //    edge, 1007,64, showed the image at display 1's first pixel 7 ms after the post, and after
 //    a wait of kRgfxSpillWaitNs alone the crossing posted again beside display 1, where display
 //    0's landing, 139 ms after the first post, was taken for the second's, potluck job
-//    m3-max-36695; in job m3-max-36608 the host was then told display 0 right of display 1, by
+//    36695; in job 36608 the host was then told display 0 right of display 1, by
 //    its log, and sent its pointer back onto display 1);
 //  - a hot spot past the display's edge is the image over it alone.
 // A post that shows no move in kRgfxLandingWaitNs left the cursor where it was: at the pixel it
@@ -77,7 +77,7 @@
 // displays were rearranged), and the crossing posts again. Where no display shows the cursor where
 // that post's point lies or is held at, the post's landing may yet come (measured on 27.0.1: a
 // post 2 s after the displays were rearranged showed nothing in kRgfxLandingWaitNs, potluck job
-// m3-max-35865), at the very pixel each later post of the crossing aims at, where it cannot be
+// 35865), at the very pixel each later post of the crossing aims at, where it cannot be
 // told from theirs: the crossing still ends on its display's landing, and learns no place from
 // one after it.
 // Only a MOVE_CURSOR posted after the post shows what the post did: a display that showed the
@@ -87,7 +87,7 @@
 // at its deadline, the post not yet shown, display 1 still showed the cursor at the very pixel
 // that post's point was held at; taken for its outcome, the crossing posted beside display 1,
 // and the first post's late landing, taken for that one's, placed display 0 right of display 1,
-// potluck job m3-max-36173).
+// potluck job 36173).
 // A landing kRgfxCrossingHoldNs or more after the POINTER_OVER its post is for comes once the host
 // has passed its pointer's positions on to the tablet again, so the cursor it shows may be where
 // the tablet moved it after the post: it confirms the placement it was posted by where it agrees
@@ -96,7 +96,7 @@
 // side by side in a 2x mode: a captured drag back onto display 0 posted at its right edge, at
 // 1007,64, and the landing showed 130 ms after the post at pixel 1962,126, 26 points short in the
 // drag's direction; taken for the post's, it and the landing before it sized display 0 1005 by
-// 628 points, a later landing confirmed that, and the host was told it, potluck job m3-max-36292).
+// 628 points, a later landing confirmed that, and the host was told it, potluck job 36292).
 //
 // Header-only and free of the kernel's headers, so its native test (tests/display_places_test.cpp)
 // builds it as the kext does.
@@ -113,9 +113,9 @@
 // A crossing's posts: the first, and at most three more. The count is the crossing's one bound,
 // with no cutoff at the host's hold (kRgfxCrossingHoldNs at the least): an arm64 guest under
 // TCG shows even a first post's landing 18 to 153 ms after the POINTER_OVER (14.6.1 at two
-// displays, potluck job m3-max-35541), so a crossing cut off at the hold would end before its
+// displays, potluck job 35541), so a crossing cut off at the hold would end before its
 // landing showed that a display had moved. Under HVF a whole crossing ends inside the hold (27.0.1:
-// landings 5.8 to 35 ms after their post, job m3-max-35651).
+// landings 5.8 to 35 ms after their post, job 35651).
 constexpr uint32_t kRgfxCrossingPosts = 4;
 // How long a post waits for its landing: past it, the cursor is taken to have stayed where it was.
 constexpr uint64_t kRgfxLandingWaitNs = 250000000;
