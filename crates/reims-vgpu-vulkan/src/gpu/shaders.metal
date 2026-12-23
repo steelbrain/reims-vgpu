@@ -116,13 +116,14 @@ fragment float4 displayPipeLutFragment(PresentVertex in [[stage_in]],
 // ---- The host's video encoder's input ----
 
 // One plane of a frame that videoEncodeFill writes into a video encoder's input (reims-vgpu's
-// graphics/vaapi/fill.rs, `FillPlane`, 36 bytes): where the frame's plane lies in the source
+// graphics/vaapi/fill.rs, `FillPlane`, 40 bytes): where the frame's plane lies in the source
 // buffer as bound, its first byte and the bytes from one row to the next; the bytes of a row of the
 // frame's samples, its rows, and the bytes a row's margin repeats (a sample, or a Cb/Cr pair), or
 // 0 for a row with no margin, whose last word keeps the input's bytes past the row (a decode's
 // copy into its output's planes, graphics/vaapi/gpu_copy.rs); the input's words a row, its rows
-// and its words from one row to the next; and how the input lays its words out: 0 linear, 1 in
-// Intel's Y tiles.
+// and its words from one row to the next; how the input lays its words out: 0 linear, 1 in
+// Intel's Y tiles; and the bytes of a sample. videoEncodeFillTexture takes the same of a plane it
+// reads from its image, whose texels are of `unit` bytes, and reads neither place in a buffer.
 struct VideoFillPlane {
     uint first;
     uint source_pitch;
@@ -133,7 +134,15 @@ struct VideoFillPlane {
     uint coded_rows;
     uint pitch_words;
     uint tiling;
+    uint sample;
 };
+
+// Byte `x` of a row of the input is the byte this answers of the frame's row: past the row's
+// bytes, its last `unit` bytes repeated.
+static uint video_fill_from(constant VideoFillPlane &plane, uint x) {
+    uint last = plane.row_bytes - plane.unit;
+    return x < plane.row_bytes ? x : last + (x - plane.row_bytes) % plane.unit;
+}
 
 // Where word `x` of row `y` of a plane of the input lies, in words from the plane's first: rows
 // `pitch_words` apart where linear; in Intel's Y tiles, 4 KiB tiles of 128 bytes by 32 rows,
@@ -190,13 +199,9 @@ kernel void videoEncodeFill(device const uint *source [[buffer(0)]],
         atomic_fetch_or_explicit(to, word, memory_order_relaxed);
         return;
     } else {
-        uint last = plane.row_bytes - plane.unit;
         word = 0;
         for (uint i = 0; i < 4; i++) {
-            uint byte_x = x + i;
-            uint from = byte_x < plane.row_bytes ? byte_x
-                                                 : last + (byte_x - plane.row_bytes) % plane.unit;
-            word |= video_fill_byte(source, row + from) << (i * 8);
+            word |= video_fill_byte(source, row + video_fill_from(plane, x + i)) << (i * 8);
         }
     }
     input[video_fill_word_at(at.x, at.y, plane.pitch_words, plane.tiling)] = word;
@@ -248,23 +253,6 @@ kernel void videoEncodeFillY210(device const uint *luma [[buffer(0)]],
     input[video_fill_word_at(at.x, at.y, frame.pitch_words, frame.tiling)] = sample | (pair << 16);
 }
 
-// One plane of a frame that videoEncodeFillTexture writes into a video encoder's input from the
-// plane's image, an encode's source in its cache's surface (reims-vgpu's graphics/vaapi/fill.rs,
-// `FillTexture`, 32 bytes): the bytes of a row of the frame's samples and its rows; the bytes of
-// one of the image's texels, which a row's margin repeats (a sample, or a Cb/Cr pair), and of
-// one of its samples; the input's words a row, its rows and its words from one row to the next;
-// and how the input lays its words out: 0 linear, 1 in Intel's Y tiles.
-struct VideoFillTexture {
-    uint row_bytes;
-    uint rows;
-    uint unit;
-    uint sample;
-    uint coded_words;
-    uint coded_rows;
-    uint pitch_words;
-    uint tiling;
-};
-
 // Byte `x` of row `y` of a plane's image, read through its unsigned view: of texel `x / unit`,
 // its sample `(x % unit) / sample` (one or two to a texel), little-endian.
 static uint video_fill_texel_byte(texture2d<uint, access::read> image, uint x, uint y, uint unit,
@@ -276,22 +264,20 @@ static uint video_fill_texel_byte(texture2d<uint, access::read> image, uint x, u
 }
 
 // Word `at.x` of row `at.y` of a plane of the encoder's input, as videoEncodeFill writes it but
-// read from the plane's image: the frame's row there (its last for a row past them), and past
-// the row's bytes its last texel's repeated. 32-bit stores alone.
+// read from the plane's image, an encode's source in its cache's surface: the frame's row there
+// (its last for a row past them), and past the row's bytes its last texel's repeated. 32-bit stores
+// alone.
 kernel void videoEncodeFillTexture(texture2d<uint, access::read> image [[texture(0)]],
                                    device uint *input [[buffer(0)]],
-                                   constant VideoFillTexture &plane [[buffer(1)]],
+                                   constant VideoFillPlane &plane [[buffer(1)]],
                                    uint2 at [[thread_position_in_grid]]) {
     if (at.x >= plane.coded_words || at.y >= plane.coded_rows) {
         return;
     }
     uint y = min(at.y, plane.rows - 1);
-    uint last = plane.row_bytes - plane.unit;
     uint word = 0;
     for (uint i = 0; i < 4; i++) {
-        uint byte_x = at.x * 4 + i;
-        uint from = byte_x < plane.row_bytes ? byte_x
-                                             : last + (byte_x - plane.row_bytes) % plane.unit;
+        uint from = video_fill_from(plane, at.x * 4 + i);
         word |= video_fill_texel_byte(image, from, y, plane.unit, plane.sample) << (i * 8);
     }
     input[video_fill_word_at(at.x, at.y, plane.pitch_words, plane.tiling)] = word;

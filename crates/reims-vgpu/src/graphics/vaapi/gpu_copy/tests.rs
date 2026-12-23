@@ -96,6 +96,7 @@ fn a_pictures_crop_is_copied_from_its_scratch_into_core_videos_planes() {
             coded_rows: rows,
             pitch_words: 480,
             tiling: TILING_LINEAR,
+            sample: 1,
         },
     };
     let fills = plane_copies(scratch, (1920, 1080), core_video_1080p()).expect("the copies");
@@ -128,6 +129,7 @@ fn a_pictures_crop_is_copied_from_its_scratch_into_core_videos_planes() {
             coded_rows: rows,
             pitch_words: 344,
             tiling: TILING_LINEAR,
+            sample: 1,
         },
     };
     assert_eq!(
@@ -905,10 +907,10 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
                 pipeline: &pipeline,
                 arguments: &arguments,
                 destinations: [&output, &output],
-                sources: [&source, &source],
+                read: Read::Buffers([&source, &source]),
             };
             assert_eq!(
-                encode_planes::<RtPlatform>(&cb, &planes, &fills),
+                encode_planes::<RtPlatform>(&cb, &planes, &Pass::Planes(fills)),
                 None,
                 "{what}"
             );

@@ -101,7 +101,7 @@ use super::super::gather::{Unzeroed, zero_fill};
 use super::super::video_host::{BackendError, OutOfUse, OutputPlane};
 use super::super::video_pass::{Pipeline, Undone, ended, make_arguments};
 use super::super::vt::{GPU_COPIED, GPU_COPIED_KIB};
-use super::fill::{FillPlane, PlaneFill, Planes, Source, TILING_LINEAR, encode_planes};
+use super::fill::{FillPlane, Pass, PlaneFill, Planes, Read, Source, TILING_LINEAR, encode_planes};
 use super::{CacheBytes, GpuCopier, NAME, Place, dma_buf_scratch};
 
 /// The code of a picture the GPU copied from the scratch into its output's caches (the module
@@ -251,6 +251,7 @@ fn plane_copies(
                 coded_rows: narrow(rows, "rows")?,
                 pitch_words: narrow(output.bytes_per_row / 4, "a pitch's words")?,
                 tiling: TILING_LINEAR,
+                sample: narrow(scratch.sample, "a sample's bytes")?,
             },
         })
     };
@@ -746,9 +747,9 @@ impl<P: Platform> ScratchCopier<P> {
             pipeline,
             arguments,
             destinations,
-            sources: [source, source],
+            read: Read::Buffers([source, source]),
         };
-        if let Some(why) = encode_planes::<P>(&cb, &planes, fills) {
+        if let Some(why) = encode_planes::<P>(&cb, &planes, &Pass::Planes(*fills)) {
             return Ok(Some(why));
         }
         if let Err(raise) = cb.commit(OnFault::Return) {

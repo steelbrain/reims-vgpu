@@ -122,7 +122,10 @@ const BINDING_ALIGNMENT: u64 = 256;
 /// lies in its source buffer as bound, its rows and the bytes its margin repeats, or 0 for rows
 /// with no margin, whose last word keeps the input's bytes past each row (a decode's copy into its
 /// output's planes, `gpu_copy`), the input's words a row, its rows and its words from one row to
-/// the next, and how the input lays its words out ([`TILING_LINEAR`] or [`TILING_INTEL_Y`]).
+/// the next, how the input lays its words out ([`TILING_LINEAR`] or [`TILING_INTEL_Y`]), and the
+/// bytes of a sample. `videoEncodeFillTexture` takes the same of a plane read from its image,
+/// whose texels are of `unit` bytes, and reads neither place in a buffer; `videoEncodeFill` does
+/// not read `sample`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
 #[repr(C)]
 pub(super) struct FillPlane {
@@ -135,6 +138,7 @@ pub(super) struct FillPlane {
     pub(super) coded_rows: u32,
     pub(super) pitch_words: u32,
     pub(super) tiling: u32,
+    pub(super) sample: u32,
 }
 
 /// `videoEncodeFill` on the CPU (`shaders.metal`), the fake platform's stand-in for it
@@ -219,44 +223,6 @@ impl FillPlane {
     }
 }
 
-/// What `videoEncodeFillTexture` takes of a plane read from its image (`shaders.metal`'s
-/// `VideoFillTexture`, 32 bytes): its [`FillPlane`]'s rows, but for where they lie in a buffer,
-/// with the bytes of a sample of the image's texels, whose own bytes are the plane's `unit`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
-#[repr(C)]
-pub(super) struct FillTexture {
-    pub(super) row_bytes: u32,
-    pub(super) rows: u32,
-    pub(super) unit: u32,
-    pub(super) sample: u32,
-    pub(super) coded_words: u32,
-    pub(super) coded_rows: u32,
-    pub(super) pitch_words: u32,
-    pub(super) tiling: u32,
-}
-
-impl FillTexture {
-    /// `plane`'s, read from an image of texels of samples of `sample` bytes.
-    pub(super) fn of(plane: &FillPlane, sample: u32) -> Self {
-        Self {
-            row_bytes: plane.row_bytes,
-            rows: plane.rows,
-            unit: plane.unit,
-            sample,
-            coded_words: plane.coded_words,
-            coded_rows: plane.coded_rows,
-            pitch_words: plane.pitch_words,
-            tiling: plane.tiling,
-        }
-    }
-
-    /// The threadgroups of its dispatch: a thread a word of the input.
-    fn threadgroups(&self) -> MtlSize {
-        let across = u64::from(self.coded_words).div_ceil(GROUP_WIDTH);
-        MtlSize::new(across, u64::from(self.coded_rows), 1)
-    }
-}
-
 /// Where a source plane lies: its buffer's bytes, its first byte, the bytes from one of its rows
 /// to the next, the bytes of a row, the rows of its crop, and the rows it holds, those below the
 /// crop for a coded picture among them ([`OutputPlane::rows_held`]).
@@ -318,23 +284,18 @@ fn unsigned_view<P: Platform>(image: &P::Texture) -> Result<P::Texture, String> 
     }
 }
 
-/// Whether the images `images`, the luma plane's and the chroma's, hold a frame of `pass` of
-/// samples of `sample` bytes as its texture kernel reads them: each texel the bytes its margin
-/// repeats, a sample or a pair, and a Y210 repack's 16-bit luma samples and Cb/Cr pairs. `Err`
-/// says why not.
-fn images_hold<P: Platform>(
-    images: [&P::Texture; 2],
-    pass: &Pass,
-    sample: u64,
-) -> Result<(), String> {
+/// Whether the images `images`, the luma plane's and the chroma's, hold a frame of `pass` as its
+/// texture kernel reads them: each texel the bytes its margin repeats, a sample or a pair, and a
+/// Y210 repack's 16-bit luma samples and Cb/Cr pairs. `Err` says why not.
+fn images_hold<P: Platform>(images: [&P::Texture; 2], pass: &Pass) -> Result<(), String> {
     let texels = images.map(|image| plane_texel_bytes(image.pixel_format()));
     let wanted = match pass {
         Pass::Planes(fills) => fills.map(|fill| u64::from(fill.plane.unit)),
         Pass::Repack(_) => [2, 4],
     };
-    if texels != wanted.map(Some) || !matches!(sample, 1 | 2) {
+    if texels != wanted.map(Some) {
         return Err(format!(
-            "plane images of {texels:?} bytes a texel for {wanted:?} of samples of {sample}"
+            "plane images of {texels:?} bytes a texel for {wanted:?}"
         ));
     }
     Ok(())
@@ -450,6 +411,7 @@ fn plane_fills(
                 coded_rows: narrow(coded_rows, "coded rows")?,
                 pitch_words: narrow(pitch_words, "a pitch's words")?,
                 tiling,
+                sample: narrow(sample, "a sample's bytes")?,
             },
         })
     };
@@ -741,9 +703,8 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
         } else {
             plane_fills(sources, size, shape, layout).map(Pass::Planes)
         };
-        let sample = shape.format.bytes_per_sample();
         let pass = pass.and_then(|pass| match images {
-            Some(images) => images_hold::<P>(images, &pass, sample).map(|()| pass),
+            Some(images) => images_hold::<P>(images, &pass).map(|()| pass),
             None => Ok(pass),
         });
         let pass = match pass {
@@ -778,8 +739,7 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
         };
         let start = self.runtime.now();
         let read = match &views {
-            // `images_hold` saw a sample of 1 or 2 bytes.
-            Some([luma, chroma]) => Read::Images([luma, chroma], sample as u32),
+            Some([luma, chroma]) => Read::Images([luma, chroma]),
             None => Read::Buffers([&luma.buffer, &chroma.buffer]),
         };
         let written = self.write(&pipeline, &destination, read, &pass);
@@ -928,37 +888,13 @@ impl<P: Platform> DeviceFiller<P> {
             Ok(None) => return Ok(Some("no command buffer".to_owned())),
             Err(raise) => return Ok(Some(format!("its command buffer: {raise}"))),
         };
-        let refused = match read {
-            Read::Buffers(sources) => {
-                let planes = Planes {
-                    pipeline,
-                    arguments,
-                    destinations: [destination, destination],
-                    sources,
-                };
-                match pass {
-                    Pass::Planes(fills) => encode_planes::<P>(&cb, &planes, fills),
-                    Pass::Repack(repack) => encode_repack::<P>(&cb, &planes, repack),
-                }
-            }
-            Read::Images(images, sample) => {
-                let planes = ImagePlanes {
-                    pipeline,
-                    arguments,
-                    destination,
-                    images,
-                };
-                match pass {
-                    Pass::Planes(fills) => {
-                        let fills =
-                            fills.map(|fill| (fill.at, FillTexture::of(&fill.plane, sample)));
-                        encode_image_planes::<P>(&cb, &planes, &fills)
-                    }
-                    Pass::Repack(repack) => encode_image_repack::<P>(&cb, &planes, repack),
-                }
-            }
+        let planes = Planes {
+            pipeline,
+            arguments,
+            destinations: [destination, destination],
+            read,
         };
-        if let Some(why) = refused {
+        if let Some(why) = encode_planes::<P>(&cb, &planes, pass) {
             return Ok(Some(why));
         }
         if let Err(raise) = cb.commit(OnFault::Return) {
@@ -980,117 +916,74 @@ pub(super) enum Pass {
 }
 
 /// What a frame's pass reads, the luma plane's and the chroma's: their buffers, or unsigned views
-/// of their images with the bytes of a sample (module doc).
-enum Read<'a, P: Platform> {
+/// of their images (module doc).
+pub(super) enum Read<'a, P: Platform> {
     Buffers([&'a P::Buffer; 2]),
-    Images([&'a P::Texture; 2], u32),
+    Images([&'a P::Texture; 2]),
 }
 
-/// What a fill's dispatches from plane images bind: the texture kernel's pipeline, the buffer of
-/// its arguments, the encoder's input they write, and unsigned views of the luma plane's image
-/// and the chroma's they read.
-pub(super) struct ImagePlanes<'a, P: Platform> {
-    pub(super) pipeline: &'a P::ComputePipeline,
-    pub(super) arguments: &'a P::Buffer,
-    pub(super) destination: &'a P::Buffer,
-    pub(super) images: [&'a P::Texture; 2],
-}
-
-/// [`encode_planes`] from plane images: each of `fills`' arguments into `planes.arguments`, 256
-/// bytes apart, with its plane's bytes in the input, and one dispatch a plane, its image bound at
-/// texture 0. `Some` says why it could not, with nothing committed.
-pub(super) fn encode_image_planes<P: Platform>(
-    cb: &P::CommandBuffer,
-    planes: &ImagePlanes<'_, P>,
-    fills: &[(u64, FillTexture); 2],
-) -> Option<String> {
-    let bound = [0, 1].map(|n| [(planes.destination, fills[n].0)]);
-    let images = planes.images.map(|image| [Some(image)]);
-    let dispatches = [0, 1].map(|n| Dispatch {
-        what: "a plane's dispatch",
-        textures: &images[n],
-        buffers: &bound[n],
-        bytes: fills[n].1.as_bytes(),
-        groups: fills[n].1.threadgroups(),
-    });
-    encode::<P>(cb, planes.pipeline, planes.arguments, &dispatches).err()
-}
-
-/// [`encode_repack`] from plane images: `repack`'s arguments into `planes.arguments`, and one
-/// dispatch, the luma plane's image and the chroma's bound at textures 0 and 1, the input and the
-/// arguments at buffers 0 and 1. `Some` says why it could not, with nothing committed.
-pub(super) fn encode_image_repack<P: Platform>(
-    cb: &P::CommandBuffer,
-    planes: &ImagePlanes<'_, P>,
-    repack: &Repack,
-) -> Option<String> {
-    let dispatch = Dispatch {
-        what: "its dispatch",
-        textures: &planes.images.map(Some),
-        buffers: &[(planes.destination, 0)],
-        bytes: repack.args.as_bytes(),
-        groups: repack.args.threadgroups(),
-    };
-    encode::<P>(cb, planes.pipeline, planes.arguments, &[dispatch]).err()
-}
-
-/// Writes `repack`'s arguments into `planes.arguments` and encodes into `cb` the pass that
-/// repacks the frame into `planes.destinations[0]` (module doc): one dispatch, the luma plane's
-/// source and the chroma's bound with the input and the arguments. `Some` says why it could not,
-/// with nothing committed, as [`encode_planes`] says.
-pub(super) fn encode_repack<P: Platform>(
-    cb: &P::CommandBuffer,
-    planes: &Planes<'_, P>,
-    repack: &Repack,
-) -> Option<String> {
-    let [luma, chroma] = planes.sources;
-    let dispatch = Dispatch {
-        what: "its dispatch",
-        textures: &[],
-        buffers: &[
-            (luma, repack.bounds[0]),
-            (chroma, repack.bounds[1]),
-            (planes.destinations[0], 0),
-        ],
-        bytes: repack.args.as_bytes(),
-        groups: repack.args.threadgroups(),
-    };
-    encode::<P>(cb, planes.pipeline, planes.arguments, &[dispatch]).err()
-}
-
-/// What a fill's dispatches bind: the kernel's pipeline, the buffer of its arguments, the
-/// buffers they write, the luma plane's and the chroma's (an encoder's input for both, a decode's
-/// output's planes for a copy), and the luma plane's buffer and the chroma's they read.
+/// What a fill's dispatches bind: the pipeline of the pass's kernel for what it reads, the buffer
+/// of its arguments, the buffers they write, the luma plane's and the chroma's (an encoder's input
+/// for both, a decode's output's planes for a copy), and what they read.
 pub(super) struct Planes<'a, P: Platform> {
     pub(super) pipeline: &'a P::ComputePipeline,
     pub(super) arguments: &'a P::Buffer,
     pub(super) destinations: [&'a P::Buffer; 2],
-    pub(super) sources: [&'a P::Buffer; 2],
+    pub(super) read: Read<'a, P>,
 }
 
-/// Writes each of `fills`' arguments into `planes.arguments`, 256 bytes apart, and encodes into
-/// `cb` the pass that writes them (module doc): one dispatch a plane. `Some` says why it could
-/// not, with nothing committed: a command raised, or the platform refused it.
+/// Writes `pass`'s arguments into `planes.arguments`, a dispatch's 256 bytes after the last's, and
+/// encodes it into `cb` (module doc): one dispatch a plane, or a repack's one, which reads both
+/// planes and writes `planes.destinations[0]`. The kernel's images, or its source buffers at the
+/// bytes they are bound from, come first, then the buffer it writes and its arguments. `Some` says
+/// why it could not, with nothing committed: a command raised, or the platform refused it.
 pub(super) fn encode_planes<P: Platform>(
     cb: &P::CommandBuffer,
     planes: &Planes<'_, P>,
-    fills: &[PlaneFill; 2],
+    pass: &Pass,
 ) -> Option<String> {
-    let bound = [0, 1].map(|n| {
-        let fill = &fills[n];
-        [
-            (planes.sources[n], fill.bound),
-            (planes.destinations[n], fill.at),
-        ]
-    });
-    let dispatches = [0, 1].map(|n| Dispatch {
-        what: "a plane's dispatch",
-        textures: &[],
-        buffers: &bound[n],
-        bytes: fills[n].plane.as_bytes(),
-        groups: fills[n].plane.threadgroups(),
-    });
-    encode::<P>(cb, planes.pipeline, planes.arguments, &dispatches).err()
+    // The textures and buffers of a dispatch that reads the planes `from`, each from its byte
+    // where it is a buffer, into `to`.
+    let bind = |from: &[(usize, u64)], to| {
+        let (mut textures, mut buffers) = (Vec::new(), Vec::new());
+        for &(plane, bound) in from {
+            match &planes.read {
+                Read::Buffers(sources) => buffers.push((sources[plane], bound)),
+                Read::Images(images) => textures.push(Some(images[plane])),
+            }
+        }
+        buffers.push(to);
+        (textures, buffers)
+    };
+    let encode = |dispatches: &[Dispatch<'_, P>]| {
+        encode::<P>(cb, planes.pipeline, planes.arguments, dispatches).err()
+    };
+    match pass {
+        Pass::Planes(fills) => {
+            let bound = [0, 1].map(|n| {
+                let fill = &fills[n];
+                bind(&[(n, fill.bound)], (planes.destinations[n], fill.at))
+            });
+            encode(&[0, 1].map(|n| Dispatch {
+                what: "a plane's dispatch",
+                textures: &bound[n].0,
+                buffers: &bound[n].1,
+                bytes: fills[n].plane.as_bytes(),
+                groups: fills[n].plane.threadgroups(),
+            }))
+        }
+        Pass::Repack(repack) => {
+            let from = [(0, repack.bounds[0]), (1, repack.bounds[1])];
+            let (textures, buffers) = bind(&from, (planes.destinations[0], 0));
+            encode(&[Dispatch {
+                what: "its dispatch",
+                textures: &textures,
+                buffers: &buffers,
+                bytes: repack.args.as_bytes(),
+                groups: repack.args.threadgroups(),
+            }])
+        }
+    }
 }
 
 impl<P: Platform> Drop for DeviceFiller<P> {

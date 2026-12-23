@@ -85,6 +85,7 @@ fn a_frames_planes_fill_the_input_as_the_upload_does() {
             coded_rows,
             pitch_words,
             tiling,
+            sample: 1,
         },
     };
     let linear = (128, TILING_LINEAR);
@@ -116,9 +117,10 @@ fn a_frames_planes_fill_the_input_as_the_upload_does() {
             f.plane.row_bytes,
             f.plane.unit,
             f.plane.coded_words,
-            f.plane.pitch_words
+            f.plane.pitch_words,
+            f.plane.sample
         )),
-        [(660, 2, 168, 192), (660, 4, 168, 192)]
+        [(660, 2, 168, 192, 2), (660, 4, 168, 192, 2)]
     );
     assert_eq!(fills.map(|f| f.at), [0, 768 * 208]);
 }
@@ -240,7 +242,7 @@ fn a_frame_the_input_or_its_planes_cannot_hold_is_declined() {
     }
 }
 
-/// A plane's arguments are `shaders.metal`'s `VideoFillPlane`, nine 32-bit words in its order,
+/// A plane's arguments are `shaders.metal`'s `VideoFillPlane`, ten 32-bit words in its order,
 /// and its dispatch a threadgroup of 64 threads a 64 words of a row, a row of threadgroups each
 /// coded row.
 #[test]
@@ -255,12 +257,13 @@ fn a_planes_arguments_are_the_kernels_and_its_grid_covers_its_words() {
         coded_rows: 7,
         pitch_words: 8,
         tiling: 9,
+        sample: 10,
     };
     let bytes = plane.as_bytes();
     let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
         .map(|w| u32::from_le_bytes(*w))
         .collect();
-    assert_eq!(words, [1, 2, 3, 4, 5, 130, 7, 8, 9]);
+    assert_eq!(words, [1, 2, 3, 4, 5, 130, 7, 8, 9, 10]);
     assert_eq!(plane.threadgroups(), MtlSize::new(3, 7, 1));
 }
 
@@ -312,7 +315,7 @@ fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
         pipeline: &pipeline,
         arguments: &arguments,
         destinations: [&input, &input],
-        sources: [&source_buffer, &source_buffer],
+        read: Read::Buffers([&source_buffer, &source_buffer]),
     };
     let queue = device.new_command_queue().expect("the fake makes queues");
     let cb = || {
@@ -321,7 +324,7 @@ fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
             .expect("a command buffer")
     };
     platform.script().push(DISPATCH, Step::Nil);
-    let refused = encode_planes::<FakePlatform>(&cb(), &planes, &fills);
+    let refused = encode_planes::<FakePlatform>(&cb(), &planes, &Pass::Planes(fills));
     assert_eq!(
         refused.as_deref(),
         Some("a plane's dispatch: refused by the platform")
@@ -333,7 +336,10 @@ fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
     );
     assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
 
-    assert_eq!(encode_planes::<FakePlatform>(&cb(), &planes, &fills), None);
+    assert_eq!(
+        encode_planes::<FakePlatform>(&cb(), &planes, &Pass::Planes(fills)),
+        None
+    );
     assert_eq!(
         platform.call_log().count(DISPATCH),
         3,
@@ -432,10 +438,10 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
                 pipeline: &pipeline,
                 arguments: &arguments,
                 destinations: [&input, &input],
-                sources: [&source_buffer, &source_buffer],
+                read: Read::Buffers([&source_buffer, &source_buffer]),
             };
             assert_eq!(
-                encode_planes::<RtPlatform>(&cb, &planes, &fills),
+                encode_planes::<RtPlatform>(&cb, &planes, &Pass::Planes(fills)),
                 None,
                 "{what}"
             );
@@ -522,6 +528,7 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
                 coded_rows: rows,
                 pitch_words: pitch / 4,
                 tiling: TILING_LINEAR,
+                sample: 1,
             };
             let source_chroma = u64::from(source_pitch * rows).next_multiple_of(BINDING_ALIGNMENT);
             let source_length = source_chroma + u64::from(source_pitch * chroma_rows) + 64;
@@ -565,10 +572,10 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
                 pipeline: &pipeline,
                 arguments: &arguments,
                 destinations: [&output, &output],
-                sources: [&source, &source],
+                read: Read::Buffers([&source, &source]),
             };
             assert_eq!(
-                encode_planes::<RtPlatform>(&cb, &planes, &fills),
+                encode_planes::<RtPlatform>(&cb, &planes, &Pass::Planes(fills)),
                 None,
                 "{what}"
             );
@@ -796,10 +803,10 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
                 pipeline: &pipeline,
                 arguments: &arguments,
                 destinations: [&input, &input],
-                sources: [&source_buffer, &source_buffer],
+                read: Read::Buffers([&source_buffer, &source_buffer]),
             };
             assert_eq!(
-                encode_repack::<RtPlatform>(&cb, &planes, &repack),
+                encode_planes::<RtPlatform>(&cb, &planes, &Pass::Repack(repack)),
                 None,
                 "{what}"
             );
@@ -871,7 +878,7 @@ fn the_repacks_pass_binds_both_planes_and_a_refusal_declines_the_frame() {
         pipeline: &pipeline,
         arguments: &arguments,
         destinations: [&input, &input],
-        sources: [&source_buffer, &source_buffer],
+        read: Read::Buffers([&source_buffer, &source_buffer]),
     };
     let queue = device.new_command_queue().expect("the fake makes queues");
     let cb = || {
@@ -881,11 +888,14 @@ fn the_repacks_pass_binds_both_planes_and_a_refusal_declines_the_frame() {
     };
     platform.script().push(DISPATCH, Step::Nil);
     assert_eq!(
-        encode_repack::<FakePlatform>(&cb(), &planes, &repack).as_deref(),
+        encode_planes::<FakePlatform>(&cb(), &planes, &Pass::Repack(repack)).as_deref(),
         Some("its dispatch: refused by the platform")
     );
     assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
-    assert_eq!(encode_repack::<FakePlatform>(&cb(), &planes, &repack), None);
+    assert_eq!(
+        encode_planes::<FakePlatform>(&cb(), &planes, &Pass::Repack(repack)),
+        None
+    );
     assert_eq!(
         platform.call_log().count(DISPATCH),
         2,
@@ -1069,57 +1079,48 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
             if y210 {
                 let laid = repack_fill(sources, (width, height), shape, layout).expect(&what);
                 let from = repack_fill(from_images, (width, height), shape, layout).expect(&what);
-                images_hold::<RtPlatform>(
-                    images.each_ref().map(|i| i),
-                    &Pass::Repack(from),
-                    sample,
-                )
-                .expect(&what);
+                let (laid, from) = (Pass::Repack(laid), Pass::Repack(from));
+                images_hold::<RtPlatform>(images.each_ref(), &from).expect(&what);
                 let planes = Planes::<RtPlatform> {
                     pipeline: &repack,
                     arguments: &arguments,
                     destinations: [&by_buffers, &by_buffers],
-                    sources: [&source_buffer, &source_buffer],
+                    read: Read::Buffers([&source_buffer, &source_buffer]),
                 };
                 run(&what, &|cb| {
-                    assert_eq!(encode_repack::<RtPlatform>(cb, &planes, &laid), None)
+                    assert_eq!(encode_planes::<RtPlatform>(cb, &planes, &laid), None)
                 });
-                let planes = ImagePlanes::<RtPlatform> {
+                let planes = Planes::<RtPlatform> {
                     pipeline: &repack_texture,
                     arguments: &arguments,
-                    destination: &by_images,
-                    images: views,
+                    destinations: [&by_images, &by_images],
+                    read: Read::Images(views),
                 };
                 run(&what, &|cb| {
-                    assert_eq!(encode_image_repack::<RtPlatform>(cb, &planes, &from), None)
+                    assert_eq!(encode_planes::<RtPlatform>(cb, &planes, &from), None)
                 });
             } else {
                 let fills = plane_fills(sources, (width, height), shape, layout).expect(&what);
                 let from = plane_fills(from_images, (width, height), shape, layout).expect(&what);
-                images_hold::<RtPlatform>(
-                    images.each_ref().map(|i| i),
-                    &Pass::Planes(from),
-                    sample,
-                )
-                .expect(&what);
+                let (fills, from) = (Pass::Planes(fills), Pass::Planes(from));
+                images_hold::<RtPlatform>(images.each_ref(), &from).expect(&what);
                 let planes = Planes::<RtPlatform> {
                     pipeline: &fill,
                     arguments: &arguments,
                     destinations: [&by_buffers, &by_buffers],
-                    sources: [&source_buffer, &source_buffer],
+                    read: Read::Buffers([&source_buffer, &source_buffer]),
                 };
                 run(&what, &|cb| {
                     assert_eq!(encode_planes::<RtPlatform>(cb, &planes, &fills), None)
                 });
-                let planes = ImagePlanes::<RtPlatform> {
+                let planes = Planes::<RtPlatform> {
                     pipeline: &fill_texture,
                     arguments: &arguments,
-                    destination: &by_images,
-                    images: views,
+                    destinations: [&by_images, &by_images],
+                    read: Read::Images(views),
                 };
-                let from = from.map(|f| (f.at, FillTexture::of(&f.plane, sample as u32)));
                 run(&what, &|cb| {
-                    assert_eq!(encode_image_planes::<RtPlatform>(cb, &planes, &from), None)
+                    assert_eq!(encode_planes::<RtPlatform>(cb, &planes, &from), None)
                 });
             }
             let (want, written) = (bytes_of(&by_buffers), bytes_of(&by_images));
@@ -1161,13 +1162,7 @@ fn a_frame_whose_images_hold_other_texels_than_its_input_is_declined() {
     let fills = |shape: TargetShape, images: [&<FakePlatform as Platform>::Texture; 2]| {
         let sources = images.map(|i| Source::image::<FakePlatform>(i).unwrap());
         let fills = plane_fills(sources, (64, 48), shape, InputLayout::linear(shape));
-        fills.map(|fills| {
-            images_hold::<FakePlatform>(
-                images,
-                &Pass::Planes(fills),
-                shape.format.bytes_per_sample(),
-            )
-        })
+        fills.map(|fills| images_hold::<FakePlatform>(images, &Pass::Planes(fills)))
     };
     assert_eq!(fills(nv12, [&r8, &rg8]), Ok(Ok(())));
     assert_eq!(fills(p010, [&r16, &rg16]), Ok(Ok(())));
