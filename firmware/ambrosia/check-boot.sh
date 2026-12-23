@@ -60,24 +60,27 @@
 #              the end; and the host's log says the display shows an IOSurface the guest
 #              presented.
 #   metal-app  present_probe, an on-screen Metal app, ran full-screen for 10 s in the user's
-#              session, from a second after its window was first
-#              shown: it waits up to 60 s for that (-v 60), as under TCG the guest's post-login
-#              launches can hold a new window back for seconds (docs/lessons.md), and visible_s on
-#              its line is the wait. It passes on OK, frames presented, and at most a tenth dropped
-#              or unanswered; a line without one of those counts fails. Under TCG it passes on OK,
-#              frames presented and at most 3 unanswered; its drops and rates are printed but not
-#              judged, as the emulated CPU sets the rate WindowServer composites at, and pacing is
-#              judged under HVF and KVM only. Beside the probe's line, the host's count of display flips
-#              during the probe's call, WindowServer's own present rate, to read its drops against.
-#              A probe that falls short while Setup Assistant runs fails as unread, naming it: its
-#              full-screen window covers the probe's, whose frames are then never shown. A window
-#              not shown within the wait fails, saying so. On Linux the line also gives the host's
-#              pressure over the probe's call, as /proc/pressure and /proc/vmstat count it: the time
-#              a second that some task waited for a CPU, for memory and for IO, the time all did for
-#              memory, and the direct compactions and reclaims; a probe that falls short beside
-#              other work on the host shows it there. The probe is full-screen at the status level,
-#              which needs no right to be in front: WindowServer denied a probe started over SSH
-#              that right, and its titled window was never shown (docs/lessons.md).
+#              session, from a second after its window was first shown. The check waits first, up
+#              to 120 s, for the desktop: the Dock's log line "Posting com.apple.desktop.ready",
+#              or a desktop's picture that stands (screen); its verdict says which came and when.
+#              The probe waits up to 60 s for its window (-v 60), as under TCG the guest's
+#              post-login launches can hold a new window back for seconds (docs/lessons.md), and
+#              visible_s on its line is the wait. It passes on OK, frames presented, and at most a
+#              tenth dropped or unanswered; a line without one of those counts fails. Under TCG it
+#              passes on OK, frames presented and at most 3 unanswered; its drops and rates are
+#              printed but not judged, as the emulated CPU sets the rate WindowServer composites
+#              at, and pacing is judged under HVF and KVM only. Beside the probe's line, the
+#              host's count of display flips during the probe's call, WindowServer's own present
+#              rate, to read its drops against. A probe that falls short while Setup Assistant
+#              runs fails as unread, naming it: its full-screen window covers the probe's, whose
+#              frames are then never shown. A window not shown within the wait fails, saying so.
+#              On Linux the line also gives the host's pressure over the probe's call, as
+#              /proc/pressure and /proc/vmstat count it: the time a second that some task waited
+#              for a CPU, for memory and for IO, the time all did for memory, and the direct
+#              compactions and reclaims; a probe that falls short beside other work on the host
+#              shows it there. The probe is full-screen at the status level, which needs no right
+#              to be in front: WindowServer denied a probe started over SSH that right, and its
+#              titled window was never shown (docs/lessons.md).
 #   sole-holder
 #              the kernel answers anonymous memory as the bundle's sole holder's clause reads it,
 #              and the kext makes and refuses a sole holder's pages block as it says:
@@ -596,6 +599,109 @@ serial_read() {
   slog_last=${slog_new##*$'\n'}
 }
 
+# The screendump's colours: "DISTINCT SHARE", how many distinct colours it has and the share of
+# its pixels the commonest covers, read by the standard library alone (zlib for an 8-bit PNG, as
+# QEMU writes it, or a binary PPM); else "unread: WHY".
+screen_colours() {
+  python3 -I - "$1" << 'PY' 2>&1 | tail -1
+import collections, struct, sys, zlib
+path = sys.argv[1]
+try:
+    d = open(path, 'rb').read()
+    if d[:8] == b'\x89PNG\r\n\x1a\n':
+        i, idat, hdr = 8, [], None
+        while i + 8 <= len(d):
+            n, t = struct.unpack('>I4s', d[i:i + 8])
+            if t == b'IHDR':
+                hdr = struct.unpack('>IIBBBBB', d[i + 8:i + 21])
+            elif t == b'IDAT':
+                idat.append(d[i + 8:i + 8 + n])
+            elif t == b'IEND':
+                break
+            i += 12 + n
+        w, h, depth, ctype, _, _, interlace = hdr
+        if depth != 8 or interlace or ctype not in (0, 2, 4, 6):
+            raise ValueError(f'a PNG of depth {depth}, colour type {ctype}, interlace {interlace}')
+        bpp = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]
+        raw, stride, prev, px = zlib.decompress(b''.join(idat)), w * bpp, bytearray(w * bpp), []
+        for y in range(h):
+            at = y * (stride + 1)
+            f, line = raw[at], bytearray(raw[at + 1:at + 1 + stride])
+            for x in range(stride) if f else ():
+                a = line[x - bpp] if x >= bpp else 0
+                b = prev[x]
+                c = prev[x - bpp] if x >= bpp else 0
+                if f == 1:
+                    line[x] = (line[x] + a) & 255
+                elif f == 2:
+                    line[x] = (line[x] + b) & 255
+                elif f == 3:
+                    line[x] = (line[x] + ((a + b) >> 1)) & 255
+                elif f == 4:
+                    q = a + b - c
+                    pa, pb, pc = abs(q - a), abs(q - b), abs(q - c)
+                    line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+            px.extend(bytes(line[x:x + min(bpp, 3)]) for x in range(0, stride, bpp))
+            prev = line
+    else:
+        parts = d.split(maxsplit=4)
+        if len(parts) < 5 or parts[0] != b'P6' or parts[3] != b'255':
+            raise ValueError('neither an 8-bit PNG nor an 8-bit binary PPM')
+        w, h, body = int(parts[1]), int(parts[2]), parts[4]
+        px = [body[i:i + 3] for i in range(0, w * h * 3, 3)]
+    if not px:
+        raise ValueError('no pixels')
+    colours = collections.Counter(px)
+    print(f'{len(colours)} {colours.most_common(1)[0][1] / len(px):.4f}')
+except Exception as e:
+    print(f'unread: {e}')
+PY
+}
+# One screendump of the display, in screen.png, else screen.ppm.
+take_shot() {
+  rm -f "$out/screen.png" "$out/screen.ppm"
+  qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.png\", \"format\": \"png\"}}" > /dev/null 2>&1 ||
+    qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.ppm\"}}" > /dev/null 2>&1
+  shot=$out/screen.png
+  [[ -s $shot ]] || shot=$out/screen.ppm
+}
+# Whether screen_colours' answer is a desktop's (the header's screen).
+desktop_colours() {
+  local n top
+  read -r n top <<< "$1"
+  [[ $n =~ ^[0-9]+$ && $top =~ ^[0-9.]+$ ]] && awk -v t="$top" -v n="$n" 'BEGIN { exit !(t <= 0.5 && n >= 1024) }'
+}
+# Waits up to SECONDS for the guest's desktop: the Dock's log line "Posting com.apple.desktop.ready",
+# which it writes once it has drawn its icons, and before which it shows neither its bar nor the
+# wallpaper; else a desktop's picture (the header's screen) that stands 5 s, as not every release's
+# Dock is known to write the line. ready_say says which came and after how long, or that none did,
+# and ready is 1 where one did.
+#   desktop_ready SECONDS
+ready=0 ready_say=
+desktop_ready() {
+  local t0 line last=
+  t0=$(now)
+  while :; do
+    line=$(guest_log 30 'com.apple.desktop.ready' 'Dock.*Posting com\.apple\.desktop\.ready' | grep -m1 -v '^check-boot-read ')
+    if [[ -n $line ]]; then
+      ready=1 ready_say="the Dock said the desktop ready, seen $(since "$t0") s into the wait"
+      break
+    fi
+    take_shot
+    if [[ -n $last ]] && cmp -s "$out/screen.last" "$shot" && desktop_colours "$(screen_colours "$shot")"; then
+      ready=1 ready_say="no line of the Dock's that the desktop is ready, but its picture stands $(since "$t0") s into the wait"
+      break
+    fi
+    mv -f "$shot" "$out/screen.last" 2> /dev/null && last=1
+    if perl -e "exit !($(since "$t0") > $1)"; then
+      ready_say="neither the Dock's line that the desktop is ready nor its picture in $1 s"
+      break
+    fi
+    sleep 5
+  done
+  rm -f "$out/screen.last"
+}
+
 # The boot, up to the SSH limit: Ambrosia's stop line, QEMU's exit, or the guest's login.
 stop= ssh_s= in_kernel=
 while :; do
@@ -705,6 +811,10 @@ if [[ -n $ssh_s ]]; then
     ws_pid=${1//[^0-9]/}
   fi
 
+  # The desktop drawn, before an app covers it: a host with every pipeline to compile draws the
+  # Dock's icons, and so the desktop, half a minute after the login or later.
+  ((desk_ok)) && desktop_ready $((120 * slow))
+
   # The probes, copied over the shared connection.
   G 30 'mkdir -p ~/ambrosia-check' > /dev/null
   for t in bench present_probe sole_holder_probe; do
@@ -745,7 +855,7 @@ if [[ -n $ssh_s ]]; then
       grep '^present_probe:' | head -1)
     app_t1=$(now)
     flips=$(tail -n +"$((q0 + 1))" "$out/qemu.log" | grep -c -E 'the display shows IOSurface [1-9]') secs=$((SECONDS - probe_t0))
-    ws_say="WindowServer: $flips display flips in the probe's ${secs} s call ($(perl -e 'printf "%.1f", $ARGV[0] / ($ARGV[1] || 1)' "$flips" "$secs")/s)"
+    ws_say="WindowServer: $flips display flips in the probe's ${secs} s call ($(perl -e 'printf "%.1f", $ARGV[0] / ($ARGV[1] || 1)' "$flips" "$secs")/s); $ready_say before it"
     [[ -n $p0 ]] && ws_say="$ws_say; host over it: $(host_pressure_say "$p0" "$(host_pressure)" "$secs")"
     if probe_passes "$probe" "$tcg"; then
       verdict metal-app PASS "${probe#present_probe: }; $ws_say"
@@ -897,81 +1007,10 @@ else
     verdict "$n" FAIL "not run: no SSH login"
   done
 fi
-# The screendump's colours: "DISTINCT SHARE", how many distinct colours it has and the share of
-# its pixels the commonest covers, read by the standard library alone (zlib for an 8-bit PNG, as
-# QEMU writes it, or a binary PPM); else "unread: WHY".
-screen_colours() {
-  python3 -I - "$1" << 'PY' 2>&1 | tail -1
-import collections, struct, sys, zlib
-path = sys.argv[1]
-try:
-    d = open(path, 'rb').read()
-    if d[:8] == b'\x89PNG\r\n\x1a\n':
-        i, idat, hdr = 8, [], None
-        while i + 8 <= len(d):
-            n, t = struct.unpack('>I4s', d[i:i + 8])
-            if t == b'IHDR':
-                hdr = struct.unpack('>IIBBBBB', d[i + 8:i + 21])
-            elif t == b'IDAT':
-                idat.append(d[i + 8:i + 8 + n])
-            elif t == b'IEND':
-                break
-            i += 12 + n
-        w, h, depth, ctype, _, _, interlace = hdr
-        if depth != 8 or interlace or ctype not in (0, 2, 4, 6):
-            raise ValueError(f'a PNG of depth {depth}, colour type {ctype}, interlace {interlace}')
-        bpp = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]
-        raw, stride, prev, px = zlib.decompress(b''.join(idat)), w * bpp, bytearray(w * bpp), []
-        for y in range(h):
-            at = y * (stride + 1)
-            f, line = raw[at], bytearray(raw[at + 1:at + 1 + stride])
-            for x in range(stride) if f else ():
-                a = line[x - bpp] if x >= bpp else 0
-                b = prev[x]
-                c = prev[x - bpp] if x >= bpp else 0
-                if f == 1:
-                    line[x] = (line[x] + a) & 255
-                elif f == 2:
-                    line[x] = (line[x] + b) & 255
-                elif f == 3:
-                    line[x] = (line[x] + ((a + b) >> 1)) & 255
-                elif f == 4:
-                    q = a + b - c
-                    pa, pb, pc = abs(q - a), abs(q - b), abs(q - c)
-                    line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-            px.extend(bytes(line[x:x + min(bpp, 3)]) for x in range(0, stride, bpp))
-            prev = line
-    else:
-        parts = d.split(maxsplit=4)
-        if len(parts) < 5 or parts[0] != b'P6' or parts[3] != b'255':
-            raise ValueError('neither an 8-bit PNG nor an 8-bit binary PPM')
-        w, h, body = int(parts[1]), int(parts[2]), parts[4]
-        px = [body[i:i + 3] for i in range(0, w * h * 3, 3)]
-    if not px:
-        raise ValueError('no pixels')
-    colours = collections.Counter(px)
-    print(f'{len(colours)} {colours.most_common(1)[0][1] / len(px):.4f}')
-except Exception as e:
-    print(f'unread: {e}')
-PY
-}
-# One screendump of the display, in screen.png, else screen.ppm.
-take_shot() {
-  rm -f "$out/screen.png" "$out/screen.ppm"
-  qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.png\", \"format\": \"png\"}}" > /dev/null 2>&1 ||
-    qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.ppm\"}}" > /dev/null 2>&1
-  shot=$out/screen.png
-  [[ -s $shot ]] || shot=$out/screen.ppm
-}
-# Whether screen_colours' answer is a desktop's (the header's screen).
-desktop_colours() {
-  local n top
-  read -r n top <<< "$1"
-  [[ $n =~ ^[0-9]+$ && $top =~ ^[0-9.]+$ ]] && awk -v t="$top" -v n="$n" 'BEGIN { exit !(t <= 0.5 && n >= 1024) }'
-}
 # What the display shows at the end: the desktop, or the console's log and the kernel's progress.
 # After a login the picture is taken until a desktop's stands, two of them 5 s apart the same, for
 # still_wait s: a guest whose host has every pipeline to compile draws its desktop late.
+((ready)) || [[ -z $ssh_s ]] || desktop_ready $((120 * slow))
 still_wait=$((180 * slow)) still_say=
 take_shot
 sc=$(screen_colours "$shot")
@@ -1017,6 +1056,7 @@ else
     verdict screen FAIL "$(basename "$shot") ${sc:-unread}"
   else
     sc_say="$(basename "$shot"): $sc_n distinct colours, the commonest on $(awk -v t="$sc_top" 'BEGIN { printf "%.1f", t * 100 }')% of it$still_say"
+    ((ready)) || sc_say="$sc_say; $ready_say"
     if desktop_colours "$sc"; then
       verdict screen PASS "$sc_say"
     else

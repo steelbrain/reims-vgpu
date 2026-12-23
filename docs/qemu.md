@@ -3562,7 +3562,10 @@ lacks the patch.
   and the host's log showing an IOSurface the guest presented.
   `metal-app`: `present_probe` full-screen in the user's session, with
   at most a tenth of its frames lost, measured from a second after its window is first shown,
-  which it waits up to 60 s for (`-v 60`, the line's `visible_s`): under TCG
+  which it waits up to 60 s for (`-v 60`, the line's `visible_s`). The check
+  starts it once the desktop is drawn, by the Dock's log line `Posting
+  com.apple.desktop.ready` or a desktop's picture that stands, 120 s at most;
+  the verdict says which came and when. Under TCG
   the guest's post-login launches can hold a new window back for seconds
   ([lessons.md](lessons.md)), and a window not shown in that time fails,
   saying so. Under TCG it passes on frames presented with at most 3
