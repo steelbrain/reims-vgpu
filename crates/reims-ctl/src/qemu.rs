@@ -724,9 +724,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if c.audio.enabled {
         let sound = virtio_sound(vm, ctx, Some(("0x7", "0x8")));
         push(&sound.iter().map(String::as_str).collect::<Vec<_>>());
-        // At ICH9's own slot for it.
+        // At ICH9's own slot for it. OpenCore starts macOS once its chime has ended, so the codec
+        // takes the whole of it (2.5 s) at once, and it plays on as macOS starts.
         push(&["-device", "ich9-intel-hda,id=hda,addr=0x1b"]);
-        push(&["-device", "hda-output,bus=hda.0,audiodev=snd0"]);
+        push(&["-device", CHIME_CODEC]);
     }
     Ok(())
 }
@@ -948,6 +949,9 @@ fn audiodev(backend: &str) -> String {
     };
     format!("{},id=snd0{own}", opt(backend))
 }
+
+/// The codec OpenCore's boot chime plays on (`ahead-ms` is reims-vgpu's QEMU's).
+const CHIME_CODEC: &str = "hda-output,bus=hda.0,audiodev=snd0,ahead-ms=4000";
 
 /// The VM's audio backend and its two virtio sound devices (the module doc): one with an output
 /// stream alone and one with an input stream alone, which records from an audiodev of its own,
@@ -1759,7 +1763,7 @@ pub(crate) mod tests {
             "-device",
             "ich9-intel-hda,id=hda,addr=0x1b",
             "-device",
-            "hda-output,bus=hda.0,audiodev=snd0",
+            "hda-output,bus=hda.0,audiodev=snd0,ahead-ms=4000",
             "-display",
             "none",
             "-serial",
@@ -1899,7 +1903,10 @@ pub(crate) mod tests {
                 "virtio-sound-pci,id=audioin,audiodev=snd0,addr=0x8,streams=1,input-streams=1",
             ],
             &["-device", "ich9-intel-hda,id=hda,addr=0x1b"],
-            &["-device", "hda-output,bus=hda.0,audiodev=snd0"],
+            &[
+                "-device",
+                "hda-output,bus=hda.0,audiodev=snd0,ahead-ms=4000",
+            ],
             &["-display", "none"],
             &["-qmp", &qmp_arg()],
             &["-trace", "qemu_system_shutdown_request"],

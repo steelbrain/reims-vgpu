@@ -2873,6 +2873,15 @@ guest's `wav` capture starts with 2.5 s of it. `AppleUSBAudio`, which
 macOS does ship, drives a USB audio device on the xHCI controller above
 (`-device usb-audio,audiodev=snd0,bus=xhci.0`), output only.
 
+OpenCore hands over to macOS once its chime has ended (its
+`OcAudioExitBootServices` stops the playback with `Wait`, read from
+OpenCorePkg 1.0.8), so on a codec that plays at the sound's own rate each
+start waited for the chime's 2.5 s. The codec's `ahead-ms`, a property of
+reims-vgpu's QEMU, takes up to that much of the guest's sound ahead of what
+it plays, at 16 times the sound's rate, and plays the rest once the guest
+has stopped the stream. OpenCore still decides whether there is a chime and
+how loud it is, from the guest's `StartupMute` and `SystemAudioVolume`.
+
 A VM that names no backend gets one chosen at each start, from what answers
 on the host then, among the backends its QEMU was built with
 (`crates/reims-ctl/src/install.rs`, `default_audio_backend`): `pipewire`
