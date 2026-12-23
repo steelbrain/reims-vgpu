@@ -49,7 +49,9 @@ ReimsWlanInterface *ReimsWlanInterface::withController(ReimsWlan *controller, Rw
 		return nullptr;
 	ether_addr address;
 	memcpy(&address, device->address(), 6);
-	if (!made->init() || !made->IO80211SkywalkInterface::init(controller, &address)) {
+	made->linkLock = IOLockAlloc();
+	if (!made->linkLock || !made->init() ||
+	    !made->IO80211SkywalkInterface::init(controller, &address)) {
 		made->release();
 		return nullptr;
 	}
@@ -135,7 +137,7 @@ bool ReimsWlanInterface::makeSources()
 		self->onJoinFailed();
 	});
 	retryTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
-		static_cast<ReimsWlanInterface *>(owner)->service();
+		static_cast<ReimsWlanInterface *>(owner)->serviceSoon();
 	});
 	reportTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
 		static_cast<ReimsWlanInterface *>(owner)->report();
@@ -286,6 +288,8 @@ void ReimsWlanInterface::stop(IOService *provider)
 void ReimsWlanInterface::free()
 {
 	unpublish();
+	if (linkLock)
+		IOLockFree(linkLock);
 	super::free();
 }
 
@@ -677,9 +681,11 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 	             now.ssid_length != network.ssid_length ||
 	             memcmp(now.ssid, network.ssid, now.ssid_length) != 0))
 		withdraw();
+	IOLockLock(linkLock);
 	network = now;
-	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
 	memcpy(elements, record + sizeof(RwlLink), now.elements_length);
+	IOLockUnlock(linkLock);
+	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
 	linkUp = true; // service() tells macOS, once the data path is up
 	if (enabled && !told)
 		announce();
@@ -729,7 +735,9 @@ void ReimsWlanInterface::onQuality(const RwlQuality &now)
 	if (!linkUp)
 		return;
 	quality = now;
+	IOLockLock(linkLock);
 	network.signal = now.signal;
+	IOLockUnlock(linkLock);
 	if (!told)
 		return;
 	const uint64_t at = uptimeMs();

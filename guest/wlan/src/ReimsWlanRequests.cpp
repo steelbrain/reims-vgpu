@@ -95,16 +95,16 @@ IOReturn ReimsWlanInterface::getOP_MODE(apple80211_opmode_data *data)
 IOReturn ReimsWlanInterface::getCHANNEL(apple80211_channel_data *data)
 {
 	RWLN_TAKE(getCHANNEL);
-	return gated([this, data] {
-		if (!told)
-			return kNoChannel;
-		rwlnPut<uint32_t>(data, 0, 1);
-		rwlnPut<uint32_t>(data, 4, 1);
-		rwlnPut<uint32_t>(data, 8, network.channel);
-		rwlnPut<uint32_t>(data, 12, rwlnChannelFlags(network.band, network.channel, network.center,
-		                                             network.width));
-		return kIOReturnSuccess;
-	});
+	if (!told)
+		return kNoChannel;
+	IOLockLock(linkLock);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, 1);
+	rwlnPut<uint32_t>(data, 8, network.channel);
+	rwlnPut<uint32_t>(data, 12,
+	                  rwlnChannelFlags(network.band, network.channel, network.center, network.width));
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
 }
 
 IOReturn ReimsWlanInterface::getRATE(apple80211_rate_data *data)
@@ -173,21 +173,21 @@ IOReturn ReimsWlanInterface::getMCS_VHT(apple80211_mcs_vht_data *data)
 IOReturn ReimsWlanInterface::getWCL_BSS_INFO(apple80211_beacon_msg *data)
 {
 	RWLN_TAKE(getWCL_BSS_INFO);
-	return gated([this, data] {
-		if (!told)
-			return kIOReturnError;
-		rwlnPutBeacon(data, network, elements);
-		return kIOReturnSuccess;
-	});
+	if (!told)
+		return kIOReturnError;
+	IOLockLock(linkLock);
+	rwlnPutBeacon(data, network, elements);
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
 }
 
 IOReturn ReimsWlanInterface::getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *data)
 {
 	RWLN_TAKE(getWCL_EXTENDED_BSS_INFO);
-	return gated([this, data] {
-		rwlnPutExtended(data, told ? &network : nullptr, elements);
-		return kIOReturnSuccess;
-	});
+	IOLockLock(linkLock);
+	rwlnPutExtended(data, told ? &network : nullptr, elements);
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
 }
 
 IOReturn ReimsWlanInterface::getWCL_TRAFFIC_COUNTERS(apple80211_wcl_traffic_counters *data)

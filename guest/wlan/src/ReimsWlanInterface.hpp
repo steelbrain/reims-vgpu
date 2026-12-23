@@ -12,7 +12,8 @@
  * service() runs from a timer that is due at once, never from an interrupt source or a queue's
  * action. A timer's action holds the queue's gate on a thread of its own; the others run on the
  * queue's own thread, and from there setLinkState() panics in the family ("trying to send on
- * thread").
+ * thread"). The family may let go of the gate, or keep it and wait, while it is told something, so
+ * no other timer runs service(), and what it reads of the link is under a lock of its own.
  *
  * The link. The host's radio is the truth: a LINK event says whether the host is connected and to
  * what. The interface tells macOS once its data path is up, by the messages a finished join
@@ -23,6 +24,7 @@
 #pragma once
 
 #include <IOKit/IOInterruptEventSource.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOTimerEventSource.h>
 
 #include "RwlnDevice.hpp"
@@ -169,9 +171,10 @@ private:
 
 	// The host's link, and what macOS knows of it.
 	bool linkUp, told;
+	IOLock *linkLock; // of network and elements, for the family's reads; service() alone writes them
 	RwlNetwork network;
-	RwlQuality quality;
 	uint8_t elements[RWL_ELEMENTS_MAX];
+	RwlQuality quality;
 	int lastMeasure; // the link measure macOS was last given
 	uint64_t qualityAt;
 	uint32_t qualityCount;
