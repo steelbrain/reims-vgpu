@@ -91,3 +91,8 @@ ash = { version = "0.38", default-features = false, features = ["std", "loaded"]
 
 [profile.release]
 debug = "line-tables-only"
+
+# zstd's C sources take the profile's debug setting as all of a C compiler's debug information,
+# 10 MB of it, for functions no backtrace of ours needs lines in.
+[profile.release.package.zstd-sys]
+debug = false
