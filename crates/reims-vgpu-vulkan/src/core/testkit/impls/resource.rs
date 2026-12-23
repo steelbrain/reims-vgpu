@@ -142,6 +142,11 @@ impl Fk<kind::Texture> {
         self.texture(|m| m.texels.clone())
     }
 
+    /// The name of the thread an import gave it its texels on.
+    pub fn given_on(&self) -> Option<String> {
+        self.texture(|m| m.given_on.clone())
+    }
+
     /// Its contents' form: what it was made as.
     fn contents_form(&self) -> [u8; 64] {
         let d = self.view_desc();
@@ -551,6 +556,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 .filter(|given| given.len() == from.len())
                 .ok_or("not the piece's length")?;
             given.copy_from_slice(from);
+            m.given_on = std::thread::current().name().map(str::to_owned);
             Ok(())
         })
     }

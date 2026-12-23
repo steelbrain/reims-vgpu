@@ -1,13 +1,15 @@
 //! A VM suspended and resumed on the host's GPU, through metal2vulkan-runtime: the guest's memory
 //! comes back at its GPU addresses with what the CPU wrote there and what the GPU did. The first
 //! device goes before the next is made, as a QEMU ends before the one that resumes its VM starts;
-//! the guest's RAM stays, which a host saves itself.
+//! the guest's RAM stays, which a host saves itself. Each load runs on half the stack QEMU's has.
 
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
-use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
+use reims_vgpu_vulkan::core::platform::render::RenderCmd;
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
+use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, NsRange};
+use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc, ResolveDesc};
 
 use super::records::managed_buffer;
 use super::*;
@@ -19,13 +21,16 @@ const BOUND: Duration = Duration::from_secs(30);
 
 /// The objects: a Private buffer, a Shared one over an app's own pages, a Managed one over that
 /// one's bytes, a Private texture, a texture over the Managed buffer and, where a Managed buffer
-/// has two copies, another over the same bytes that the GPU never writes.
+/// has two copies, another over the same bytes that the GPU never writes; then a Private texture of
+/// four samples, and one of one sample that it is resolved into.
 const PRIVATE: u64 = 1 << RGFX_CONTEXT_OBJ_ID_SHIFT | 10;
 const SHARED: u64 = PRIVATE + 1;
 const MANAGED: u64 = PRIVATE + 2;
 const TEXTURE: u64 = PRIVATE + 3;
 const UNWRITTEN: u64 = PRIVATE + 4;
 const OVER: u64 = PRIVATE + 5;
+const MULTISAMPLE: u64 = PRIVATE + 6;
+const RESOLVED: u64 = PRIVATE + 7;
 
 /// The length of the Private and the Managed buffer, and of the texture's texels.
 const LENGTH: u64 = 0x1000;
@@ -33,6 +38,18 @@ const TEXELS: u64 = 64 * 64 * 4;
 
 /// The rows of the texture over the Managed buffer, 64 texels each: the buffer's whole length.
 const OVER_ROWS: u32 = 16;
+
+/// The stack a load runs on: half of a QEMU coroutine's, which `migrate-incoming` loads on.
+const LOAD_STACK: usize = 512 << 10;
+
+/// What the multisample texture is cleared to, and a texel of it resolved.
+const CLEAR: ClearColor = ClearColor {
+    red: 0.2,
+    green: 0.4,
+    blue: 0.6,
+    alpha: 1.0,
+};
+const CLEARED: [u8; 4] = [0x99, 0x66, 0x33, 0xff];
 
 /// The bytes of the region the guest wrote its blocks' runs in, by their offset.
 const RUNS: (u64, usize) = (SURFACE_BLOCK, SURFACE_BLOCK_SIZE as usize);
@@ -44,6 +61,15 @@ fn texture_over(resource_id: u64, storage: u32) -> Vec<u8> {
     let (mut create, _) = RgfxTextureFromBuffer::read_from_prefix(&message).unwrap();
     create.desc.height = OVER_ROWS;
     create.desc.options = storage << 4;
+    create.as_bytes().to_vec()
+}
+
+/// A `TEXTURE_CREATE` of [`MULTISAMPLE`], Private, at resource id `resource_id`.
+fn multisample_texture(resource_id: u64) -> Vec<u8> {
+    let message = texture_create(MULTISAMPLE, resource_id);
+    let (mut create, _) = RgfxTextureCreate::read_from_prefix(&message).unwrap();
+    (create.desc.texture_type, create.desc.sample_count) = (4, 4);
+    create.desc.options = 2 << 4;
     create.as_bytes().to_vec()
 }
 
@@ -124,6 +150,45 @@ impl Vm {
         assert_eq!(cb.error(), None);
     }
 
+    /// Runs a render pass of the one colour attachment `color`, with no draw, to its end.
+    fn pass(&self, color: AttachmentDesc<'_, RtPlatform, ClearColor>) {
+        let gpu = self.platform.metal_device(None).unwrap();
+        let queue = gpu.new_command_queue().unwrap();
+        let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
+        let pass = RenderPassDesc::of_color(color);
+        let pass = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let end = RenderCmd::EndEncoding;
+        pass.encode(OnFault::Die, end).unwrap().go_on();
+        cb.commit(OnFault::Die).unwrap();
+        cb.wait_until_completed(OnFault::Die).unwrap();
+        assert_eq!(cb.error(), None);
+    }
+
+    /// Clears the multisample texture to [`CLEAR`] on the GPU.
+    fn clear_samples(&self) {
+        self.pass(AttachmentDesc {
+            load_action: 2,
+            clear: CLEAR,
+            ..AttachmentDesc::color(&self.texture(MULTISAMPLE))
+        });
+    }
+
+    /// The texels the multisample texture resolves to, as the GPU reads them.
+    fn resolved(&self) -> Vec<u8> {
+        self.pass(AttachmentDesc {
+            load_action: 1,
+            store_action: 3,
+            resolve: Some(ResolveDesc {
+                texture: &self.texture(RESOLVED),
+                level: 0,
+                slice: 0,
+                depth_plane: 0,
+            }),
+            ..AttachmentDesc::color(&self.texture(MULTISAMPLE))
+        });
+        self.read(RESOLVED, TEXELS)
+    }
+
     /// The live buffer `obj_id`.
     fn buffer(&self, obj_id: u64) -> <RtPlatform as Platform>::Buffer {
         let decoder = self.device.control.decoder();
@@ -168,7 +233,7 @@ impl Vm {
         let out = gpu.new_buffer_of_length(OnFault::Die, length, 0);
         let out = out.unwrap().unwrap();
         let (buffer, texture);
-        self.blit(vec![if obj_id == TEXTURE || obj_id == OVER {
+        self.blit(vec![if [TEXTURE, OVER, RESOLVED].contains(&obj_id) {
             texture = self.texture(obj_id);
             BlitCmd::CopyTextureToBuffer {
                 source_texture: &texture,
@@ -201,7 +266,7 @@ impl Vm {
         [PRIVATE, SHARED, MANAGED].map(|obj_id| self.device.decoder_gpu_address(obj_id))
     }
 
-    /// The VM suspended, its device gone, and resumed on a new one.
+    /// The VM suspended, its device gone, and resumed on a new one, on a stack of [`LOAD_STACK`].
     fn resumed(self, ram: &costs::Ram) -> Vm {
         let bytes = saved(&self.device).unwrap_or_else(|refused| panic!("{}", refused.why()));
         println!("the save is {} bytes", bytes.len());
@@ -225,7 +290,13 @@ impl Vm {
             // writes it: the device waits for its load.
             unsafe { next.guest.write(at, &bytes) };
         }
-        loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
+        std::thread::scope(|scope| {
+            let load = std::thread::Builder::new().stack_size(LOAD_STACK);
+            let load = load.spawn_scoped(scope, || {
+                loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
+            });
+            load.unwrap().join().unwrap();
+        });
         next.pieces_added();
         next.guest.produced = produced;
         next.guest.consumed = consumed;
@@ -249,9 +320,10 @@ impl Vm {
 /// waits for a commit to carry it over. Of two GPU copies, the one the GPU wrote takes the bytes
 /// the resumed guest names and no other, and the one it never wrote takes the CPU's whole, as
 /// before the save. What the GPU wrote through the texture over the Managed buffer, which nothing
-/// had read, is in both after the load. Where the driver gives no import of the guest's pages back
-/// at its address, two Shared buffers over them, whose addresses nothing holds, come back at any,
-/// with the texture over one.
+/// had read, is in both after the load. A Private multisample texture comes back with its samples,
+/// where the device saves such a texture. Where the driver gives no import of the guest's pages
+/// back at its address, two Shared buffers over them, whose addresses nothing holds, come back at
+/// any, with the texture over one.
 /// Nothing is checked on a device that gives no address again, where no VM is suspended.
 #[test]
 fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
@@ -334,17 +406,25 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     }
     vm.send(texture_create(TEXTURE, 1));
     vm.send(texture_over(2, u32::from(!elsewhere)));
+    vm.send(multisample_texture(3));
+    vm.send(texture_create(RESOLVED, 4));
     if !at_copy {
         vm.send(managed_buffer(UNWRITTEN, SHARED, block + 0x4000));
     }
     vm.settled();
-    let objects = if at_copy { 5 } else { 6 };
+    let objects = if at_copy { 7 } else { 8 };
     assert_eq!(vm.device.decoder_object_count(), objects);
 
     vm.fill(PRIVATE, 0..LENGTH, 0x55);
     vm.fill(MANAGED, 0x800..LENGTH, 0x33);
     vm.fill(SHARED, page..2 * page, 0x22);
     vm.copy_rows(TEXTURE, 16, 8);
+    vm.clear_samples();
+    let samples = vm.texture(MULTISAMPLE).contents();
+    println!("the multisample texture is saved: {}", samples.is_ok());
+    if samples.is_err() {
+        vm.send(object_destroy(MULTISAMPLE));
+    }
     let one = cpu()[0x800] == 0x33;
     println!(
         "the Managed buffer is {}",
@@ -399,6 +479,10 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         assert_eq!(vm.read(SHARED, 2 * page), pages);
         assert_eq!(vm.read(PRIVATE, LENGTH), vec![0x55; LENGTH as usize]);
         assert!(vm.read(TEXTURE, TEXELS) == texels, "the texture's texels");
+        if samples.is_ok() {
+            let cleared = CLEARED.repeat(64 * 64);
+            assert!(vm.resolved() == cleared, "the texture's samples");
+        }
         vm.settled();
     }
     // The resumed guest's writes reach the GPU as before: a copy the GPU wrote takes the bytes

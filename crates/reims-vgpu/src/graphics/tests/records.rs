@@ -1029,6 +1029,32 @@ fn a_texture_comes_back_with_its_contents() {
     assert_eq!(held, of.map(|(id, held)| (Holds::Texture(id), held)));
 }
 
+/// A load gives a multisample texture its contents on the thread it makes the guest's objects on,
+/// with a driver's stack: the platform draws the samples, and its driver may compile that draw
+#[test]
+fn a_multisample_texture_s_contents_come_back_on_a_driver_s_stack() {
+    let mut vm = Machine::booted();
+    vm.send(resource_id_chunk(1, 7));
+    let texture = obj(1, 10);
+    let message = texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_CHUNK);
+    let (mut create, _) = RgfxTextureCreate::read_from_prefix(&message).unwrap();
+    (create.desc.texture_type, create.desc.sample_count) = (4, 4);
+    create.desc.options = 2 << 4;
+    vm.send(create.as_bytes().to_vec());
+    vm.settled(1);
+    let of = |vm: &Machine| {
+        let decoder = vm.device.control.decoder();
+        decoder.texture_made_again(texture).unwrap()
+    };
+    of(&vm).set_texels(vec![5; 300]);
+    let resumed = of(&vm.resumed());
+    assert_eq!(resumed.texels(), Some(vec![5; 300]));
+    assert_eq!(
+        resumed.given_on().as_deref(),
+        Some(crate::graphics::LOAD_THREAD)
+    );
+}
+
 /// A texture processes share is one storage after a load too, with its contents once: the holders'
 /// views lie over it, the process that made it gone among them, its name opens it, and it goes
 /// with its last holder and name

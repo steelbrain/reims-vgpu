@@ -8332,9 +8332,11 @@ fn opens_first(display: usize, connectable: bool) -> bool {
     display == 0 || !connectable
 }
 
-/// Runs `body`, a part of a load that makes the guest's objects or compiles its pipelines, on a
-/// thread with a driver's stack, as a part of the load's entry, which waits for it. The load runs on
-/// the host's thread: in QEMU a coroutine, whose stack is 1 MiB.
+/// Runs `body`, a part of a load, on a thread with a driver's stack, as a part of the load's entry,
+/// which waits for it: every part that may have the driver compile, the making of the guest's
+/// objects and the contents of its multisample textures. The load runs on the host's thread, in
+/// QEMU a coroutine, whose stack is 1 MiB. It reads the snapshot there, as the host is promised,
+/// and beside those reads it allocates, copies and waits.
 fn on_driver_stack<T: Send>(body: impl FnOnce() -> T + Send) -> Result<T, Refused> {
     let run = || entry::run_within(|_| body());
     reims_vgpu_vulkan::core::rt::on_driver_stack(LOAD_THREAD, run).map_err(|e| {

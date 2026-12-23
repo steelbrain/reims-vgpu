@@ -1041,7 +1041,8 @@ pub(crate) fn write_contents<P: Platform>(
 /// nothing hold nothing: `made` answers a texture by what it is. Once every object of the guest's
 /// is made and every block has its bytes, with none of the GPU's work under way: a texture's
 /// making may write over the bytes of a buffer that shares its heap's, and its contents are the
-/// last write of them.
+/// last write of them. The platform draws the samples of a multisample texture, and its driver may
+/// compile that draw at the first: that is done on a driver's stack ([`super::on_driver_stack`]).
 pub(crate) fn read_contents<P: Platform>(
     saved: &[(Holds, Option<ContentsInfo>)],
     made: impl Fn(Holds) -> Option<P::Texture>,
@@ -1067,7 +1068,12 @@ pub(crate) fn read_contents<P: Platform>(
             piece_bytes.resize(piece_bytes.len().max(length), 0);
             let bytes = &mut piece_bytes[..length];
             from.memory(bytes)?;
-            (texture.import_contents(info, piece, bytes)).map_err(refused)?;
+            let import = || texture.import_contents(info, piece, bytes);
+            let given = match texture.sample_count() {
+                0 | 1 => import(),
+                _ => super::on_driver_stack(import)?,
+            };
+            given.map_err(refused)?;
         }
     }
     Ok(())

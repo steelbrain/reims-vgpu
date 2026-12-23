@@ -324,6 +324,8 @@ pub struct TextureModel {
     pub lies: Option<TextureLies>,
     /// Its texels' bytes, as a test or an import gave them; `None` where it holds nothing.
     pub texels: Option<Vec<u8>>,
+    /// The name of the thread an import gave them on.
+    pub given_on: Option<String>,
     /// Its contents are refused, as the platform's runtime refuses those it has no way to take.
     pub contents_refused: bool,
     /// Common resource state.
