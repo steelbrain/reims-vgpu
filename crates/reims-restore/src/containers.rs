@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use reims_apfs::write::{self as apfs_write, VolumeDef, copy, fsbuild, sealed, volume};
+use reims_apfs::canon::SourceRun;
+use reims_apfs::write::{self as apfs_write, VolumeDef, fsbuild, sealed, volume};
 use uuid::Uuid;
 
 use crate::aea::KeyService;
@@ -61,7 +62,7 @@ impl Bytes {
 struct Runs {
     src: image::Source,
     block: u64,
-    runs: Vec<copy::SourceRun>,
+    runs: Vec<SourceRun>,
     at: usize,
     within: u64,
 }
@@ -158,7 +159,7 @@ fn system_volume<'a>(
             );
             let mut runs = s.runs;
             if len > s.size {
-                runs.push(copy::SourceRun {
+                runs.push(SourceRun {
                     len: len - s.size,
                     phys: None,
                 });

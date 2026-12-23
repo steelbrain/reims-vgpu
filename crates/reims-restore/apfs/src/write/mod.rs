@@ -5,7 +5,6 @@
 //! file-system records a volume holds. Higher layers — the volume's trees, the container's
 //! space manager and object map, and the whole disk — are added as the writer grows.
 
-pub mod copy;
 pub mod fsbuild;
 pub mod geometry;
 pub mod node;

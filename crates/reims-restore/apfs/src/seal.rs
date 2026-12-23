@@ -9,7 +9,6 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::fs;
 use crate::ondisk::{btree, obj};
 use crate::write::node::{Layout, NodeSpec};
 
@@ -266,6 +265,5 @@ pub fn verify(tree: &SealedTree) -> Result<u64, String> {
     if !root_seen {
         return Err("no root node".into());
     }
-    let _ = fs::key_header;
     Ok(checked)
 }

@@ -222,6 +222,13 @@ pub fn file_extent(key: &[u8], val: &[u8]) -> (u64, u64, u64, u8, u64) {
     )
 }
 
+/// A run of a source stream: `len` bytes from source block `phys`, or a hole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceRun {
+    pub len: u64,
+    pub phys: Option<u64>,
+}
+
 /// One data stream of a sealed volume: its identifier (an inode's private identifier, or an
 /// attribute stream's), the inode that owns it, the blocks it is given (its allocated size, as
 /// the seal records it), its size in bytes, and where its bytes are in the source volume.
@@ -232,7 +239,7 @@ pub struct SealedStream {
     pub blocks: u64,
     pub size: u64,
     /// The source's runs over the stream's `size` bytes, in order: `None` a hole.
-    pub runs: Vec<crate::write::copy::SourceRun>,
+    pub runs: Vec<SourceRun>,
 }
 
 /// An unsealed system volume made ready to seal: its canonical records in key order, the
@@ -307,8 +314,6 @@ pub fn sealed_set_on(
     workers: usize,
 ) -> crate::Result<SealedSet> {
     use std::collections::HashMap;
-
-    use crate::write::copy::SourceRun;
 
     let c = vol.container();
     let bs = u64::from(c.block_size());
