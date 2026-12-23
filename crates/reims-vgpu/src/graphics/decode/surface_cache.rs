@@ -541,8 +541,6 @@
 //!   reads the pages as they are then, not as the straight fill read them: where the CPU wrote
 //!   them since without a read-write lock, the buffer, and a copy out of all of it after a refill,
 //!   holds those later bytes beside the shapes' writes.
-//!   The straight fills, the shapes they filled, their bytes, copies and split rows, and the
-//!   refills, are on the caches' straight fills line.
 //!
 //! - **Straight downloads.** In the per-shape form a download or a release copies the cache's
 //!   dirty shapes straight into the pages, with no write-back into the buffer and no copy out of
@@ -657,7 +655,6 @@ type HashMap<K, V> = std::collections::HashMap<K, V, KeyBuild>;
 /// [`HashMap`]'s set.
 type HashSet<K> = std::collections::HashSet<K, KeyBuild>;
 
-pub(crate) use exported::planes_line;
 
 use shapes::{Held, ShapeCounts, ShapeKey, ShapeTable};
 
@@ -10069,6 +10066,7 @@ impl CacheMaker {
                 return Ok(NewCache::new(Some((cache, life())), counts));
             }
             counts.unexportable = true;
+            reims_vgpu_vulkan::answer::count_kind(VIDEO_CACHE_UNEXPORTABLE_CODE);
         }
         if self.dma_buf && two_planes {
             let made = video_made(SurfaceHandle::DmaBuf)?;
@@ -10078,6 +10076,7 @@ impl CacheMaker {
                 return Ok(NewCache::new(Some((cache, life())), counts));
             }
             counts.no_dma_buf = true;
+            reims_vgpu_vulkan::answer::count_kind(VIDEO_CACHE_NO_DMA_BUF_CODE);
         }
         // In the per-shape form no texture lies over the buffer, which holds its memory from its
         // first use alone ("Deferred memory").
@@ -10131,6 +10130,16 @@ pub(crate) fn video_cache_length(
     };
     length.saturating_add(pitch.unwrap_or(0))
 }
+
+/// The code of a shape the platform made no image for: its texture lies over the buffer.
+const SHAPE_IMAGE_REFUSED_CODE: &str = "surface-shape-image-refused";
+
+/// The code of a cache of two planes that the platform made not exportable for the host's video.
+const VIDEO_CACHE_UNEXPORTABLE_CODE: &str = "surface-video-cache-unexportable";
+
+/// The code of a cache of two planes that the platform made no dma-buf of for the host's video to
+/// decode into.
+const VIDEO_CACHE_NO_DMA_BUF_CODE: &str = "surface-video-cache-no-dma-buf";
 
 /// What a cache's make counts ([`CacheCounts`]'s `exportable`, `unexportable`, `dma_buf`,
 /// `no_dma_buf` and `aligned`), added as the cache is taken ([`NewCache::take`]).
@@ -11133,6 +11142,7 @@ impl<P: Platform> Caches<P> {
         }
         let Some(image) = maker(device, desc, false) else {
             self.lock().counts.shapes.images_refused += 1;
+            reims_vgpu_vulkan::answer::count_kind(SHAPE_IMAGE_REFUSED_CODE);
             return None;
         };
         let (shape, gone) = self.lock().add_shape(block, key, image, (true, None));

@@ -1,12 +1,10 @@
 //! Why the guest found a read-only pages block's pages not unchanging (`RGFX_SURFACE_PAGES_WHY_SHIFT`,
 //! the module doc, "Unchanging pages"): a diagnostic, which the host counts by and does nothing
-//! else with, the guest seeing nothing of it. The views count the read-only blocks that are not
-//! unchanging by it ([`WhyCounts`], logged with the views' summary), and the decoder each texture
-//! made over such a block ([`note_texture`], [`TEXTURES_CODE`]), the first of each pixel format,
-//! size and why logged with the bytes and page runs of the texture's range.
+//! else with, the guest seeing nothing of it. The decoder counts each texture made over such a block
+//! ([`note_texture`], [`TEXTURES_CODE`]), the first of each pixel format, size and why logged with
+//! the bytes and page runs of the texture's range.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 
 use reims_vgpu_graphics::wire::{
     RGFX_PAGES_WHY_NOT_A_FILE, RGFX_PAGES_WHY_OTHER, RGFX_PAGES_WHY_REFUSED,
@@ -17,11 +15,8 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::sync::Mutex;
 
-/// How many whys the flags' bits hold.
-pub(crate) const WHYS: usize = 16;
-
 /// The why `flags`, a `SURFACE_PAGES`' [`reims_vgpu_graphics::wire::RgfxSurfacePagesCache::flags`],
-/// carry: a value below [`WHYS`].
+/// carry: a value below 16.
 pub(crate) fn of_flags(flags: u32) -> u8 {
     // At most 15, which the mask's four bits hold.
     ((flags & RGFX_SURFACE_PAGES_WHY_MASK) >> RGFX_SURFACE_PAGES_WHY_SHIFT) as u8
@@ -41,50 +36,6 @@ pub(crate) fn name(why: u8) -> &'static str {
         RGFX_PAGES_WHY_REFUSED => "refused unchanging",
         _ => "of no name",
     }
-}
-
-/// The read-only pages blocks that are not unchanging that a guest made with one why, as their
-/// `SURFACE_PAGES` gave them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WhyCounts {
-    /// The blocks.
-    pub(crate) blocks: u64,
-    /// Their bytes.
-    pub(crate) bytes: u64,
-    /// Their page runs.
-    pub(crate) runs: u64,
-    /// The most page runs of one.
-    pub(crate) most_runs: u64,
-}
-
-impl WhyCounts {
-    /// Counts a block of `bytes` in `runs` page runs.
-    pub(crate) fn note(&mut self, bytes: u64, runs: u64) {
-        self.blocks += 1;
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.runs = self.runs.saturating_add(runs);
-        self.most_runs = self.most_runs.max(runs);
-    }
-}
-
-/// The line the views' summary logs of `whys`, by why; `None` where no block was counted.
-pub(crate) fn line(whys: &[WhyCounts; WHYS]) -> Option<String> {
-    let mut line = String::from("read-only pages blocks not unchanging, by the guest's why:");
-    let mut any = false;
-    for (why, c) in (0_u8..).zip(whys).filter(|(_, c)| c.blocks != 0) {
-        let _ = write!(
-            line,
-            "{} {why} ({}): {} blocks of {} KiB in {} page runs, at most {} runs a block",
-            if any { ";" } else { "" },
-            name(why),
-            c.blocks,
-            c.bytes.div_ceil(1024),
-            c.runs,
-            c.most_runs
-        );
-        any = true;
-    }
-    any.then_some(line)
 }
 
 /// The code of a texture made over a read-only pages block that is not unchanging, counted once
@@ -156,38 +107,9 @@ mod tests {
             5
         );
         assert_eq!(of_flags(u32::MAX), 15);
-        assert_eq!(usize::from(of_flags(u32::MAX)) + 1, WHYS);
         for why in 0..=RGFX_PAGES_WHY_REFUSED {
             assert_ne!(name(why as u8), "of no name", "why {why}");
         }
         assert_eq!(name(9), "of no name");
-    }
-
-    /// The summary's line counts each why's blocks, bytes and runs and the most runs of one, and
-    /// is none where no block was counted.
-    #[test]
-    fn the_line_counts_each_why() {
-        let mut whys = [WhyCounts::default(); WHYS];
-        assert_eq!(line(&whys), None);
-        whys[5].note(8192, 2);
-        whys[5].note(4096, 5);
-        whys[4].note(1000, 1);
-        assert_eq!(
-            whys[5],
-            WhyCounts {
-                blocks: 2,
-                bytes: 12288,
-                runs: 7,
-                most_runs: 5
-            }
-        );
-        assert_eq!(
-            line(&whys).as_deref(),
-            Some(
-                "read-only pages blocks not unchanging, by the guest's why: 4 (writable max \
-                 protection): 1 blocks of 1 KiB in 1 page runs, at most 1 runs a block; 5 \
-                 (shadowed): 2 blocks of 12 KiB in 7 page runs, at most 5 runs a block"
-            )
-        );
     }
 }

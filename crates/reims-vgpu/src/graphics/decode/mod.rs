@@ -933,8 +933,8 @@ fn surface_pages_answer_took(took: u64) {
     }
 }
 
-/// How long the logs of what the surface views did wait after the last: the first
-/// `SURFACE_PAGES` after it logs them ([`views_log_due`]). A summary at info comes at most once a
+/// How long the log of what the surfaces' device caches did waits after the last: the first
+/// `SURFACE_PAGES` after it logs it ([`views_log_due`]). A summary at info comes at most once a
 /// minute, however many `SURFACE_PAGES` a desktop's churn sends (docs/conventions.md). The kext
 /// logs its dormant blocks on the same interval.
 const VIEWS_LOGGED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
@@ -2950,24 +2950,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .compare_exchange(last, now.as_nanos(), Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
-            let c = views.lock().counts();
             let d = self.surface_caches.lock().counts();
-            log::info!(
-                target: "reims_vgpu::graphics",
-                "IOSurface pages in place: {} views made, {} taken from the cache, {} let go of \
-                 from it unheld for their mappings, {} unheld past their age, {} past its bytes; \
-                 {} imports of unheld views dropped, {} made again at a take; {} pages blocks' \
-                 views made, {} taken from the cache; {} \
-                 named by their runs; refused: {} for bad runs, {} not mapped, {} kept unviewed \
-                 by the platform",
-                c.made, c.reused, c.idle_returned, c.aged, c.past_bytes, c.imports_dropped,
-                c.imports_again, c.private, c.private_reused, c.by_runs, c.bad_runs, c.not_mapped,
-                c.unviewed
-            );
-            let whys = views.lock().read_only_whys();
-            if let Some(line) = surface_pages::whys::line(&whys) {
-                log::info!(target: "reims_vgpu::graphics", "{line}");
-            }
             if d.made != 0 {
                 log::info!(
                     target: "reims_vgpu::graphics",
@@ -3021,136 +3004,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     d.held_video >> 20, d.shape_bound_most >> 20, d.past_budget,
                     d.past_budget_bytes >> 20, d.paced,
                     d.paced_us / 1000, d.paced_most_us / 1000
-                );
-            }
-            let sh = d.shapes;
-            if sh != surface_cache::shapes::ShapeCounts::default() {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "IOSurface device caches' shapes: {} made of {} MiB, {} textures of a shape \
-                     held, {} made again after their drop ({} after their age); {} filled from \
-                     their buffers ({} MiB), in {} fills of the shapes alone ({} behind command \
-                     buffers); {} written back ({} MiB), {} copied straight into the pages ({} \
-                     MiB), {} kept dirty past the bound; {} took \
-                     another shape's write ({} MiB), {} texels in part, {} dropped at one; {} \
-                     encoders wrote two shapes of a plane; {} writes no shape's, {} taken as \
-                     their block's one storage shape's; {} owed a fill \
-                     after a video write; {} unreferenced dropped ({} MiB), {} of them unused \
-                     for {} s ({} MiB); {} binds written as their usage says, {} read as their \
-                     slots say; {} textures over the buffer instead ({} \
-                     images and {} views refused); {} shapes' writes copied into a buffer a \
-                     texture lies over, {} shapes that took a write made through one; {} caches \
-                     kept past the budget; {} blocks \
-                     refused uncached; {} made beside a shape of the other kind, {} copies \
-                     between the kinds ({} MiB); {} textures over a plain shape in another format \
-                     given the storage shape, {} over a plain shape asking PixelFormatView, {} \
-                     over a drawn plane in another format given the storage shape; {} blocks \
-                     with no view of their pages cached with them copied",
-                    sh.made, sh.made_bytes >> 20, sh.found, sh.again, sh.aged_again, sh.fills,
-                    sh.filled_bytes >> 20, sh.fills_made, sh.fills_deferred, sh.written_back,
-                    sh.written_back_bytes >> 20, sh.downloaded, sh.downloaded_bytes >> 20,
-                    sh.kept_dirty, sh.overlap_copies,
-                    sh.overlap_bytes >> 20, sh.straddled, sh.overlap_dropped, sh.unordered,
-                    sh.unseen, sh.unseen_taken, sh.video_owed, sh.dropped, sh.dropped_bytes >> 20, sh.aged,
-                    surface_cache::shapes::UNREFERENCED_FOR.as_secs(), sh.aged_bytes >> 20,
-                    sh.usage_writes, sh.slot_reads, sh.unshaped,
-                    sh.images_refused, sh.views_refused, sh.unshaped_out, sh.unshaped_in,
-                    sh.past_budget, sh.uncached_refused,
-                    sh.order_case, sh.order_copies, sh.order_bytes >> 20, sh.format_storage,
-                    sh.plain_format_views, sh.drawn_format_storage, sh.pages_copied
-                );
-            }
-            let promoted = sh.promotions + sh.promotions_owed + sh.promotions_refused;
-            if promoted + sh.promotions_unrecorded + sh.promoted_at_make > 0 {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "IOSurface device caches' shapes promoted: {} plain shapes into their storage \
-                     shapes ({} MiB copied), {} asked while their cache was in use, owed {} ms in \
-                     all and {} ms at the longest; {} begins waited for its users on the CPU ({} \
-                     us in all, {} us at the longest, {} past the wait), {} refused, {} not asked \
-                     while the process records; {} plain textures given a promoted extent's \
-                     storage shape at their make; {} plain images let go of once no texture made \
-                     over them before their promotion lived ({} MiB)",
-                    sh.promotions, sh.promotion_bytes >> 20, sh.promotions_owed,
-                    sh.promotion_owed_ns / 1_000_000, sh.promotion_owed_most_ns / 1_000_000,
-                    sh.promotion_waits, sh.promotion_wait_ns / 1_000,
-                    sh.promotion_wait_most_ns / 1_000, sh.promotion_waits_over,
-                    sh.promotions_refused, sh.promotions_unrecorded, sh.promoted_at_make,
-                    sh.promoted_let_go, sh.promoted_let_go_bytes >> 20
-                );
-            }
-            if let Some(line) = surface_cache::planes_line(&sh) {
-                log::info!(target: "reims_vgpu::graphics", "{line}");
-            }
-            if sh.placed + sh.unplaced_busy + sh.unplaced_unfilled + sh.unplaced_zeros > 0 {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "IOSurface device caches' shapes placed: {} images in blocks of their own \
-                     ({} MiB), filled at their make; {} made with the platform's own image as \
-                     their cache was in use, {} as their fill left them owing, {} as their \
-                     cache held zeros",
-                    sh.placed, sh.placed_bytes >> 20, sh.unplaced_busy, sh.unplaced_unfilled,
-                    sh.unplaced_zeros
-                );
-            }
-            if sh.in_place + sh.in_place_refused + sh.widened_unshaped > 0 {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "IOSurface device caches' shapes in place over their pages: {} made ({} MiB), \
-                     {} refused (rt-shape-in-place-refused-*), {} moved there after their make \
-                     ({} MiB), {} moves refused (rt-shape-moved-in-place-refused-*), {} moves \
-                     raced by a change of their cache, tried again, {} makes and moves refused \
-                     before an import as their descriptor was before \
-                     (rt-shape-in-place-known-refusals), the makes \
-                     {} us in all and {} us at the longest; {} writes the pages took with no \
-                     copy, {} kept dirty as their buffer held bytes the pages lacked; {} moved \
-                     to an image of their kind's usage for a texture theirs did not take, {} \
-                     such textures over the buffer instead",
-                    sh.in_place, sh.in_place_bytes >> 20, sh.in_place_refused, sh.moved_in_place,
-                    sh.moved_in_place_bytes >> 20, sh.moved_in_place_refused, sh.moved_in_place_raced,
-                    sh.in_place_known, sh.in_place_make_ns / 1_000, sh.in_place_make_most_ns / 1_000,
-                    sh.in_place_writes, sh.in_place_dirty, sh.moved_widened, sh.widened_unshaped
-                );
-            }
-            // The hold, where the guest's driver took it: every cached block's word, and none
-            // with no room for one (`shapes`' "The hold").
-            if self.surface_caches.hold_taken() {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "IOSurface holds: {} cached blocks named with a hold word, {} with no room \
-                     for one (rt-shape-hold-no-word, their makes that copy the pages out and \
-                     back declined no-lock-hold); {} spans, {} us at the longest, and {} \
-                     imports of pages, {} us at the longest, {} of both waited on by a CPU \
-                     lock; {} refused unsettled, {} busy",
-                    sh.hold_words, sh.hold_no_word, sh.hold_spans, sh.hold_span_most_ns / 1_000,
-                    sh.hold_imports, sh.hold_import_most_ns / 1_000, sh.hold_waited,
-                    sh.hold_unsettled, sh.hold_busy
-                );
-            }
-            if sh.zero_taken + sh.zero_cleared + sh.video_zeroed > 0 {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "IOSurface device caches' shapes on zeros: {} took their fill as made ({} \
-                     MiB), their cache's buffer holding no memory and their image the \
-                     platform's cleared one; {} cleared to zeros instead of filled from a \
-                     buffer that held none ({} MiB); {} caches for the host's video zeroed \
-                     for it at their memory's make",
-                    sh.zero_taken, sh.zero_taken_bytes >> 20, sh.zero_cleared,
-                    sh.zero_cleared_bytes >> 20, sh.video_zeroed
-                );
-            }
-            if d.straight + d.buffer_refills + d.lacking_named > 0 {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "IOSurface device caches' straight fills: {} fills of a cache whose buffer \
-                     held no memory went straight from the pages into its shapes, none through \
-                     the buffer ({} shapes, {} MiB, in {} copies, {} rows split at a piece's \
-                     end); {} buffers took the pages after one, before a copy through them ({} \
-                     MiB), {} of them for a texture over the buffer or a video op; {} commands \
-                     named a buffer that lacked them, dropped",
-                    d.straight, sh.straight_fills, sh.straight_bytes >> 20, sh.straight_copies,
-                    sh.straight_split_rows, d.buffer_refills, d.buffer_refilled_bytes >> 20,
-                    d.buffer_refills_named, d.lacking_named
                 );
             }
         }

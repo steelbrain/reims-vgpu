@@ -514,37 +514,6 @@ pub(super) fn decodes_into<P: Platform>(surface: &CacheSurface<P>, decoded: bool
     decoded && surface.is_made()
 }
 
-/// The log's line of the video caches' planes and the fills a video write owed, from the shapes'
-/// counts `sh`, and the plane shapes' fills taken as met where any were ([`take_plane_fills`]);
-/// `None` where nothing of either was counted.
-pub(crate) fn planes_line(sh: &ShapeCounts) -> Option<String> {
-    let asked = sh.surfaces + sh.surfaces_refused;
-    let any = asked + sh.planes_landed + sh.video_fills > 0;
-    any.then(|| {
-        let taken = match sh.plane_fills_taken {
-            0 => String::new(),
-            n => format!("; {n} plane shapes' fills taken as met by a decode over zeros"),
-        };
-        format!(
-            "IOSurface device caches' video planes: {} surfaces made ({} plane shapes), {} the \
-             platform made none of, {} caches holding one at once at most; {} \
-             video command buffers landed in them; of the fills, {} owed by a video write ({} \
-             MiB); plane shapes filled {} times; {} video ops waited on the CPU for a cache's \
-             fill not done, the longest {} us{taken}",
-            sh.surfaces,
-            sh.planes_made,
-            sh.surfaces_refused,
-            sh.surfaces_live_most,
-            sh.planes_landed,
-            sh.video_fills,
-            sh.video_filled_bytes >> 20,
-            sh.plane_fills,
-            sh.video_fill_waits,
-            sh.video_fill_wait_max_us
-        )
-    })
-}
-
 /// A decode took the first fill of the cache whose surface is `surface` and shapes `shapes` as
 /// met, the buffer holding its make's zeros ([`super::SurfaceCaches::take_decoded`]): where the
 /// cache has its surface, the fills its plane shapes owe are taken as met too, as the picture

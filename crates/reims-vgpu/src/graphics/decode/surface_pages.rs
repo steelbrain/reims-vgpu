@@ -339,7 +339,7 @@
 //! are. Such a view is cached apart again: a block takes only a cached view whose import was asked
 //! as its own would be, so a view read once serves no block whose pages may change. A read-only
 //! block not marked unchanging may carry why not (`RGFX_SURFACE_PAGES_WHY_SHIFT`), a diagnostic:
-//! the views count such blocks by it, and the decoder the textures made over them ([`whys`]).
+//! the decoder counts the textures made over such blocks by it ([`whys`]).
 //!
 //! **Surfaces with no views** (`ApiPlatform::SURFACE_VIEWS`). A platform may keep no view of an
 //! IOSurface's pages (metal2vulkan-runtime, whose surfaces are device images that the device
@@ -933,7 +933,7 @@ pub(crate) enum PagesRefusal {
     Unviewed,
 }
 
-/// What the views did, for the log ([`SurfaceViews::counts`]).
+/// What the views did ([`SurfaceViews::counts`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ViewCounts {
     /// Views made.
@@ -1359,8 +1359,6 @@ pub(crate) struct SurfaceViews<P: Platform> {
     #[cfg(test)]
     imports_walked: u64,
     counts: ViewCounts,
-    /// The read-only pages blocks that are not unchanging made, by their guest's why ([`whys`]).
-    read_only_whys: [whys::WhyCounts; whys::WHYS],
     /// The device's resets so far: a `SURFACE_PAGES` begun before the last makes no view
     /// ([`Settle`]). Raised under the views' lock ([`Self::reset`]), and read without it on ring 0
     /// at a `SURFACE_PAGES`' begin (`GraphicsDecoder::begin_surface_pages`), which shares it.
@@ -1450,7 +1448,6 @@ impl<P: Platform> SurfaceViews<P> {
             #[cfg(test)]
             imports_walked: 0,
             counts: ViewCounts::default(),
-            read_only_whys: [whys::WhyCounts::default(); whys::WHYS],
             resets,
             view_addresses: Arc::new(Mutex::new(HostAddresses::imports())),
             known_imports: None,
@@ -1614,6 +1611,7 @@ impl<P: Platform> SurfaceViews<P> {
     }
 
     /// What the views did so far.
+    #[cfg(test)]
     pub(crate) fn counts(&self) -> ViewCounts {
         self.counts
     }
@@ -1628,12 +1626,6 @@ impl<P: Platform> SurfaceViews<P> {
             count(self.private.len()),
             count(self.cache.len()),
         )
-    }
-
-    /// The read-only pages blocks that are not unchanging made so far, by their guest's why
-    /// ([`whys`]).
-    pub(crate) fn read_only_whys(&self) -> [whys::WhyCounts; whys::WHYS] {
-        self.read_only_whys
     }
 
     /// The `len` bytes at `at` in the view of the pages block at `block`, where it is read-only and
@@ -1821,10 +1813,9 @@ impl<P: Platform> SurfaceViews<P> {
     /// checked and in guest RAM, for the block `pages` names, in place of any view it had, of
     /// pages its process maps as `access` (`RGFX_SURFACE_PAGES_READ_ONLY`,
     /// `RGFX_SURFACE_PAGES_UNCHANGING`), and for a read-only block that is not unchanging, `why`
-    /// not ([`whys`]), by which it is counted; its view is made at its first `BUFFER_OVER_PAGES`
-    /// ([`Self::private_view`]). What the block
-    /// had goes once the lock is let go, on this thread. `None` where the device was reset since
-    /// `settle` began it.
+    /// not ([`whys`]); its view is made at its first `BUFFER_OVER_PAGES` ([`Self::private_view`]).
+    /// What the block had goes once the lock is let go, on this thread. `None` where the device
+    /// was reset since `settle` began it.
     pub(crate) fn private_pages(
         views: &ViewsLock<P>,
         platform: &P,
@@ -1858,11 +1849,6 @@ impl<P: Platform> SurfaceViews<P> {
                     PagesAccess::ReadOnly => why,
                     PagesAccess::Writable | PagesAccess::Unchanging { .. } => 0,
                 };
-                if access == PagesAccess::ReadOnly
-                    && let Some(counts) = v.read_only_whys.get_mut(usize::from(why))
-                {
-                    counts.note(pages.length, runs.len().to_u64());
-                }
                 v.private.insert(
                     pages.block_offset,
                     Private {
@@ -6652,13 +6638,12 @@ pub(super) mod tests {
         assert_eq!(counts(), (buffers + 2, kib + 5));
     }
 
-    /// A read-only pages block that is not unchanging is counted by the why its `SURFACE_PAGES`
-    /// carries in bits 8 to 11, with its bytes and page runs ([`whys`]); a writable block, an
-    /// unchanging one and their whys are not. A texture made over a buffer over such a block is
-    /// counted too, and its line says the 4 KiB pages and page runs of its range
-    /// ([`SurfaceViews::read_only_range`]), and one over a writable block is not
+    /// A texture made over a buffer over a read-only pages block that is not unchanging is counted,
+    /// and its line says the 4 KiB pages and page runs of its range and the why the block's
+    /// `SURFACE_PAGES` carries in bits 8 to 11 ([`SurfaceViews::read_only_range`]); one over a
+    /// writable block is not
     #[test]
-    fn a_read_only_pages_block_is_counted_by_the_guests_why_and_its_textures_once() {
+    fn a_texture_over_a_read_only_pages_block_is_counted_once_with_the_guests_why() {
         let mut r = rig(16);
         let page = r.page;
         r.dec.hold_resource_ids(0, 1);
@@ -6666,8 +6651,6 @@ pub(super) mod tests {
         let why = |n: u32| n << RGFX_SURFACE_PAGES_WHY_SHIFT;
         let shadowed = read_only | why(RGFX_PAGES_WHY_SHADOWED);
         let (writable, unchanging) = (BLOCK + 0x8000, BLOCK + 0xc000);
-        let counts = |r: &Rig| r.dec.shared.surface_views.lock().read_only_whys();
-        let before = counts(&r);
         // Two runs, apart.
         assert_eq!(
             r.pages_flagged(BLOCK, 0, &[(0, 2), (4, 2)], 4 * page, shadowed),
@@ -6683,22 +6666,6 @@ pub(super) mod tests {
             r.pages_flagged(unchanging, 0, &[(12, 2)], 2 * page, flags),
             RGFX_STATUS_OK
         );
-        let after = counts(&r);
-        let shadowed_why = RGFX_PAGES_WHY_SHADOWED as usize;
-        assert_eq!(
-            after[shadowed_why],
-            whys::WhyCounts {
-                blocks: before[shadowed_why].blocks + 1,
-                bytes: before[shadowed_why].bytes + 4 * page,
-                runs: before[shadowed_why].runs + 2,
-                most_runs: before[shadowed_why].most_runs.max(2),
-            }
-        );
-        for (i, (now, was)) in after.iter().zip(&before).enumerate() {
-            if i != shadowed_why {
-                assert_eq!(now, was, "why {i}");
-            }
-        }
         // A range in the first run, and one over both, by 4 KiB pages.
         let views = &r.dec.shared.surface_views;
         let range = views.lock().read_only_range(BLOCK, 0x10, 0x100);
