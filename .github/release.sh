@@ -363,6 +363,8 @@ third_party() { # PLATFORM ARCHIVE-ROOT
         path=$(awk -v l="$lib" '$1 == l { print $NF; exit }' <<<"$cache")
         echo "  - $lib [$(deb_of "$path")]"
       done <<<"$needed"
+      echo "- To find the package of a library NAME above: on Fedora, \`sudo dnf install 'NAME()(64bit)'\`"
+      echo "  installs it; on Arch Linux, \`pacman -F NAME\` names it, after \`sudo pacman -Fy\`."
       # The floor, not the newest glibc symbol the programs name: they were linked against Debian
       # 13's releases of the libraries above, which a system older than Debian 13 may not have,
       # whatever glibc it has. check fails where a program needs a glibc newer than the floor.
