@@ -1561,11 +1561,9 @@ a touchpad's gesture phases ("Scrolling").
 
 ## Not provided
 
-- SDL3's window on macOS. It opened in place of AppKit's only where a person
-  set `REIMS_VGPU_WINDOW_IMPL=sdl` by hand, which nothing of ours set and no
-  user's page named; it was never walked, was not exact while a drag resized a
-  window that keeps a shape, and had every Mac install build SDL3 with CMake.
-  Every window on a Mac is AppKit's.
+- SDL3's window on macOS. It was never walked, was not exact while a drag
+  resized a window that keeps a shape, and had every Mac install build SDL3
+  with CMake. Every window on a Mac is AppKit's.
 - Horizontal scrolling with QEMU's `usb-tablet`, which has no horizontal
   wheel: the firmware's, a guest without our kext's, and a VM with no window
   of ours.

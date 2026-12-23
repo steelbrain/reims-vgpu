@@ -32,11 +32,6 @@ pub const HOST_DROP_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_URL";
 /// The host-drop post's bearer token's variable.
 pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN";
 
-/// What chose SDL's window over AppKit's on macOS, which has AppKit's alone now: read only to log
-/// that it does nothing.
-#[cfg(target_os = "macos")]
-const IMPL_VAR: &str = "REIMS_VGPU_WINDOW_IMPL";
-
 /// What the variables say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -150,13 +145,6 @@ pub fn settings() -> &'static Settings {
             log::warn!(
                 target: "reims_vgpu_window",
                 "{HOST_DROP_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drop stays off"
-            );
-        }
-        #[cfg(target_os = "macos")]
-        if var(IMPL_VAR).is_some() {
-            log::warn!(
-                target: "reims_vgpu_window",
-                "{IMPL_VAR} is gone and does nothing: a Mac's windows are AppKit's"
             );
         }
         Settings {
