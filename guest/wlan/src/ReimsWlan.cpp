@@ -16,6 +16,8 @@ namespace {
 
 const char kName[] = "ReimsWlan";
 const char kOwner[] = "ai.aneesiqbal.ReimsWlan";
+// On the device, the macOS the kext did not start on.
+const char kRefused[] = "ReimsWlanUnknownKernel";
 // What an adapter answers for a request it does not take: ENOTSUP's own value.
 constexpr int kProhibited = 0x3a;
 
@@ -99,6 +101,8 @@ IOService *ReimsWlan::probe(IOService *provider, SInt32 *score)
 {
 	// Before the family's own probe, which would be called by a slot this macOS may not have there.
 	if (!rwlnKernelKnown(version)) {
+		// In the registry too, where Graft's own refusals are.
+		provider->setProperty(kRefused, version);
 		IOLog("ReimsWlan: no Wi-Fi on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
 		      version);
 		return nullptr;

@@ -572,7 +572,8 @@ messages an adapter's firmware causes.
   macOS 26 alone (`MinKernel` 25.0.0 in guest/prebuilt/set.toml), and starts on the builds
   `src/RwlnBuild.hpp` lists. On another one, Graft refuses it by name where a class has another size
   or slot count, and the kext refuses by itself where they are the same, as neither can tell that
-  the unanswered requests of a class are in the same order. The guest then has its wired card.
+  the unanswered requests of a class are in the same order: the kernel's version is then on the
+  device in the registry, as `ReimsWlanUnknownKernel`. The guest then has its wired card.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.
