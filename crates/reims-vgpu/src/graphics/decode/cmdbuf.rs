@@ -2539,7 +2539,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 };
                 (room + 1).min(most)
             })
-            .and_then(|most| deal(ops, self.deal_min_bytes(), self.deal_chunk_bytes(), most));
+            .and_then(|most| {
+                let chunks = [self.deal_chunk_bytes(), self.deal_later_bytes(&rate)];
+                deal(ops, self.deal_min_bytes(), chunks, most)
+            });
         let walked = match cuts {
             Some(cuts) => self.walk_dealt(
                 ops,
@@ -3776,6 +3779,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             None => hand.wait(),
         }
         let s = &deal.stats;
+        // Every chunk walked in its deal: what its queue's next buffer is cut by.
+        if let Some(split) = split.as_ref().filter(|_| deal.next == n) {
+            split.rate.dealt(ops.len(), s.walk_here + s.walk_helper);
+        }
         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         let bytes = |theirs: bool| -> u64 {
             let dealt = chunks.iter().zip(&helper).filter(|(_, h)| **h == theirs);
@@ -5062,12 +5069,15 @@ pub(super) const DEAL_MIN_BYTES: usize = 16 * 1024;
 /// costs a buffer is cut for come by the encoder (its pass ends, [`super::split`]).
 pub(super) const DEAL_MIN_ENCODERS: usize = 8;
 
-/// The op bytes of a chunk dealt to a thread, at least ([`deal`]): each chunk is a part, which
-/// the GPU runs while the walk goes on, and the last one's GPU work is left at the walk's end.
-/// WindowServer's frame in Launchpad's open view holds about 125 KiB of ops (m3-max-31226),
-/// walked in 14.8 ms on one thread (m3-max-31216; an RTX 3090 host, every driver listed,
-/// measured): so about 31 chunks of about 0.5 ms of walk each, near the 36 parts its walk on one
-/// thread cut of it (m3-max-30753, [`super::split::SPLIT_AFTER`]).
+/// The op bytes of the first chunk dealt to a thread, at least ([`deal`]): each chunk is a part,
+/// which the GPU runs while the walk goes on, so a short first one starts it soon: 0.08 to 0.23 ms
+/// of walk, WindowServer's composites on a Radeon 780M, an Iris Xe and an RTX 5080 Laptop GPU
+/// (measured). It is also the least of each later chunk, which on a Mac is as long as a thread
+/// walks in [`SPLIT_AFTER`] ([`GraphicsDecoder::deal_later_bytes`]). On an M3 Max a composite of 60
+/// passes in 9 parts, each of 4 KiB, ended 0.5 to 0.6 ms later than in 3 at 3840 x 2400, of about
+/// 7.6 ms, and 0.9 to 1.2 ms later at 1920 x 1200, of about 5.3 ms (`composite_cost`, measured).
+///
+/// [`SPLIT_AFTER`]: super::split::SPLIT_AFTER
 pub(super) const DEAL_CHUNK_BYTES: usize = 4 * 1024;
 
 /// The most chunks a command buffer is dealt in where work its queue committed before is not yet
@@ -5080,26 +5090,33 @@ const DEALT_BEHIND_WORK: usize = 2;
 
 /// Where a command buffer's op stream `ops` is cut into chunks dealt to two threads at once
 /// ([`super::split`], "Two threads at once"): at the end of each encoder that another encoder
-/// follows ([`encoder_follows`]), that ends `chunk_bytes` of ops after the last cut or more (a
-/// `most`th of the stream, where that is more), into `most` chunks at most; where it holds
-/// [`DEAL_MIN_ENCODERS`] encoders and `min_bytes` of ops at least, every one of them a render or
-/// blit encoder, its `QUEUE_BARRIER`s among its ops, or an op the walk reads before it starts
-/// (`SURFACE_USE`, `SUBMITTED`, `SURFACE_ORDER`, `COMMIT_ORDER`, `GUEST_TIMES`), and none of them a
-/// pass of a rasterization rate map, an indirect command buffer's execution, reset, copy or
-/// optimization, or a residency of resources (`useResource:`, which may name an indirect command
-/// buffer), as no frame measured gained by dealing them; and no synchronize of a resource or a
-/// texture, which copies what the walk saw written before it, in every chunk before its own
+/// follows ([`encoder_follows`]), that ends `first` bytes of ops after the stream's start or more,
+/// and then `later` bytes after the last cut or more, or half of what the first chunk leaves where
+/// that is less, so each thread has a chunk of it (never under `first`, nor under a `most`th of the
+/// stream), into `most` chunks at most; where it holds [`DEAL_MIN_ENCODERS`] encoders and
+/// `min_bytes` of ops at least, every one of them a render or blit encoder, its `QUEUE_BARRIER`s
+/// among its ops, or an op the walk reads before it starts (`SURFACE_USE`, `SUBMITTED`,
+/// `SURFACE_ORDER`, `COMMIT_ORDER`, `GUEST_TIMES`), and none of them a pass of a rasterization rate
+/// map, an indirect command buffer's execution, reset, copy or optimization, or a residency of
+/// resources (`useResource:`, which may name an indirect command buffer), as no frame measured
+/// gained by dealing them; and no synchronize of a resource or a texture, which copies what the
+/// walk saw written before it, in every chunk before its own
 /// ([`GraphicsDecoder::synchronize_surface`]). So no event's signal or wait, compute or video
 /// encoder, rate map, indirect command buffer or synchronize lies in any chunk, every chunk holds
 /// an encoder, and the platform cuts the buffer at each chunk's end
 /// ([`CommandBuffer::commit_part`]). `None` otherwise, and for a stream that does not parse, which
 /// the walk then faults at. Reads each op's header, and a render pass's flags; a stream shorter
 /// than `min_bytes` is not read.
-fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option<Vec<usize>> {
+fn deal(
+    ops: &[u8],
+    min_bytes: usize,
+    [first, later]: [usize; 2],
+    most: usize,
+) -> Option<Vec<usize>> {
     if ops.len() < min_bytes || most < 2 {
         return None;
     }
-    let each = chunk_bytes.max(ops.len() / most);
+    let mut each = first.max(ops.len() / most);
     let (mut at, mut encoders, mut from) = (0, 0, 0);
     // Where the last encoder seen begins: a cut after it has no encoder after it.
     let mut last_begin = 0;
@@ -5122,6 +5139,9 @@ fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option
             RGFX_OP_ENCODER_END => {
                 let end = at + len;
                 if end < ops.len() && end - from >= each && cuts.len() + 1 < most {
+                    if cuts.is_empty() {
+                        each = each.max(later.min((ops.len() - end) / 2));
+                    }
                     cuts.push(end);
                     from = end;
                 }
@@ -15720,12 +15740,12 @@ mod tests {
         let at = |passes: &[usize]| Some(passes.iter().map(|n| n * pass).collect::<Vec<_>>());
         let asked = [passes(8), op(RGFX_OP_SUBMITTED, &[])].concat();
         assert_eq!(
-            deal(&asked, 0, 0, 64),
+            deal(&asked, 0, [0; 2], 64),
             at(&[1, 2, 3, 4, 5, 6, 7]),
             "no cut after the last encoder"
         );
         assert_eq!(
-            deal(&asked, 0, 0, 2),
+            deal(&asked, 0, [0; 2], 2),
             at(&[5]),
             "2 chunks, cut at the first encoder's end past half the stream"
         );
@@ -15737,7 +15757,7 @@ mod tests {
         );
         let last_long = [passes(7), long, op(RGFX_OP_SUBMITTED, &[])].concat();
         assert_eq!(
-            deal(&last_long, 0, 0, 2),
+            deal(&last_long, 0, [0; 2], 2),
             None,
             "2 chunks at most, the first encoder's end past half the stream the last's"
         );
@@ -16332,7 +16352,7 @@ mod tests {
     #[test]
     fn deal_cuts_only_streams_of_render_and_blit_encoders() {
         let deal = |ops: &[u8], min_bytes, chunk_bytes, most| {
-            let cuts = deal(ops, min_bytes, chunk_bytes, most);
+            let cuts = deal(ops, min_bytes, [chunk_bytes; 2], most);
             assert!(cuts.is_none() || take(ops, |_| true).may_deal());
             cuts
         };
@@ -16359,6 +16379,17 @@ mod tests {
         assert_eq!(deal(&eight, 0, 0, 2), at(&[4]), "2 chunks at most");
         assert_eq!(deal(&eight, 0, 0, 1), None, "no room for a second chunk");
         assert_eq!(deal(&eight, 0, 8 * pass, 64), None, "one chunk");
+        let later = |n: usize, passes_each: usize, most| {
+            super::deal(&passes(n), 0, [pass, passes_each * pass], most)
+        };
+        assert_eq!(
+            later(13, 4, 64),
+            at(&[1, 5, 9]),
+            "each chunk after the first longer"
+        );
+        assert_eq!(later(9, 100, 64), at(&[1, 5]), "a chunk of it a thread");
+        assert_eq!(later(9, 0, 64), at(&[1, 2, 3, 4, 5, 6, 7, 8]), "no shorter");
+        assert_eq!(later(9, 100, 2), at(&[5]), "2 chunks at most");
         assert_eq!(
             deal(&eight, eight.len() + 1, 0, 64),
             None,
@@ -16601,6 +16632,58 @@ mod tests {
         assert_eq!(answered(&posted), answered_whole);
     }
 
+    /// A buffer dealt to two threads notes how long its ops took to walk, on its queue, and the
+    /// queue's next one is cut by it: after its first chunk, into chunks a thread walks in
+    /// [`SPLIT_AFTER`] on a Mac, no shorter than the first's least and no longer than half of what is left.
+    /// Elsewhere every chunk is as short as the first. One walked on one thread notes nothing.
+    ///
+    /// [`SPLIT_AFTER`]: crate::graphics::decode::split::SPLIT_AFTER
+    #[test]
+    fn a_dealt_buffer_is_cut_by_the_last_ones_walk() {
+        use crate::graphics::decode::split::SPLIT_AFTER;
+        let Split {
+            p, mut dec, posted, ..
+        } = splitting();
+        let device = p.device();
+        let ops = passes(9 * DEAL_CHUNK_BYTES.div_ceil(render_ops().len()));
+        let short = numbered(8);
+        dec.set_helper_first(true);
+        let rate = Arc::clone(&dec.queue_counts(1).unwrap().rate);
+        let mut dealt = |object: u64, ops: &[u8]| {
+            let mark = p.call_log().mark();
+            assert_eq!(
+                dec.decode(&device, &command_buffer_message(object, object, ops))
+                    .unwrap(),
+                Ok(())
+            );
+            let sels = p.call_log().sels_since(mark);
+            p.world().complete_all(CompleteOn::Caller);
+            answered(&posted);
+            sels.iter().filter(|s| **s == "part").count() + 1
+        };
+        dealt(375, &short);
+        assert_eq!(rate.dealt_in(SPLIT_AFTER), None, "walked on one thread");
+
+        assert_eq!(dealt(376, &ops), 9, "none dealt before it");
+        assert!(rate.dealt_in(SPLIT_AFTER).is_some(), "its walk noted");
+
+        rate.dealt(3 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
+        let on_mac = |parts| if cfg!(target_os = "macos") { parts } else { 9 };
+        assert_eq!(
+            dealt(377, &ops),
+            on_mac(4),
+            "chunks of 1, 3, 3 and 2 on a Mac"
+        );
+        rate.dealt(100 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
+        assert_eq!(
+            dealt(378, &ops),
+            on_mac(3),
+            "a longer chunk for each thread"
+        );
+        rate.dealt(1, SPLIT_AFTER);
+        assert_eq!(dealt(379, &ops), 9, "no chunk shorter than the first");
+    }
+
     /// [`deal`] answers a stream under the least bytes from its length alone, so it reads none of
     /// it: `None` whatever it holds, the ops of a stream it deals at its own length as much as
     /// bytes no walk parses. At the least bytes it reads the stream, and its answer follows what
@@ -16611,7 +16694,7 @@ mod tests {
         let least = dealt.len();
         let unparsed = vec![0xff; least];
         let deal_at =
-            |ops: &[u8], min_bytes| deal(ops, min_bytes, DEAL_CHUNK_BYTES, TAKE_IN_FLIGHT_MAX);
+            |ops: &[u8], min_bytes| deal(ops, min_bytes, [DEAL_CHUNK_BYTES; 2], TAKE_IN_FLIGHT_MAX);
         assert!(deal_at(&dealt, least).is_some(), "read: it deals");
         assert_eq!(deal_at(&unparsed, least), None, "read: it does not parse");
         for (ops, what) in [
@@ -16639,14 +16722,19 @@ mod tests {
                 black_box(deal(
                     black_box(ops),
                     DEAL_MIN_BYTES,
-                    DEAL_CHUNK_BYTES,
+                    [DEAL_CHUNK_BYTES; 2],
                     TAKE_IN_FLIGHT_MAX,
                 ));
             }
             start.elapsed().as_nanos() as f64 / f64::from(runs)
         };
         assert!(short.len() < DEAL_MIN_BYTES && long.len() >= DEAL_MIN_BYTES);
-        let cuts = deal(&long, DEAL_MIN_BYTES, DEAL_CHUNK_BYTES, TAKE_IN_FLIGHT_MAX);
+        let cuts = deal(
+            &long,
+            DEAL_MIN_BYTES,
+            [DEAL_CHUNK_BYTES; 2],
+            TAKE_IN_FLIGHT_MAX,
+        );
         assert!(cuts.is_some());
         let (short_ns, long_ns) = (each(&short, 1_000_000), each(&long, 1_000));
         let ops = op_bodies(&long).count();
@@ -17107,7 +17195,7 @@ mod tests {
             (393, with(&[(0, &blit[..])]), 0, "blit"),
         ];
         for (cb, ops, first, group) in cases {
-            assert!(deal(&ops, 0, 0, 64).is_some());
+            assert!(deal(&ops, 0, [0; 2], 64).is_some());
             let mark = p.call_log().mark();
             let message = command_buffer_message(cb, cb - 300, &ops);
             let fault = refusing(|| dec.decode(&device, &message)).unwrap_err();

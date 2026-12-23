@@ -4617,6 +4617,22 @@ impl<P: Platform> GraphicsDecoder<P> {
         cmdbuf::DEAL_CHUNK_BYTES
     }
 
+    /// The least op bytes of each chunk dealt to a thread after a buffer's first:
+    /// [`Self::deal_chunk_bytes`], and on a Mac what a thread walks in [`split::SPLIT_AFTER`], at
+    /// the rate `rate` of its queue's last dealt buffer, where that is more and the tests set no
+    /// chunk's ([`split`], "The chunks on a Mac").
+    pub(crate) fn deal_later_bytes(&self, rate: &split::QueueRate) -> usize {
+        let least = self.deal_chunk_bytes();
+        if !cfg!(target_os = "macos") {
+            return least;
+        }
+        #[cfg(test)]
+        if self.shared.deal_chunk_bytes.lock().is_some() {
+            return least;
+        }
+        (rate.dealt_in(split::SPLIT_AFTER)).map_or(least, |bytes| bytes.max(least))
+    }
+
     /// Has the walks cut and deal their buffers as though nothing their queue committed were
     /// incomplete (for the tests of the cuts themselves, which complete no part as they walk).
     #[cfg(test)]

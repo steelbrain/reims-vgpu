@@ -249,19 +249,19 @@
 //! [`DEAL_MIN_ENCODERS`](super::cmdbuf::DEAL_MIN_ENCODERS) at least, all of them render and
 //! blit encoders that hold no event, rate map, indirect command buffer, residency of resources
 //! or synchronize (`cmdbuf.rs`'s `deal`), is cut at encoder ends into chunks of
-//! [`DEAL_CHUNK_BYTES`](super::cmdbuf::DEAL_CHUNK_BYTES) of ops or more (into two chunks, at the
-//! first encoder's end past half its ops, where its walk starts behind work its queue committed
-//! and not yet complete: "How many parts"), dealt to the lane's
-//! thread and a helper thread ([`super::helpers`]), handed over at once as the walk starts: the
-//! first chunk to the lane's thread, then the longest first, each to the thread dealt fewer bytes
-//! so far (`cmdbuf.rs`'s `helper_chunks`), so the longest starts at once on the thread that is
-//! free (chunks of one length go in turn, the odd ones to the helper), and each thread walks its
-//! chunks in their order. Each chunk goes into a command buffer of its own on the
-//! buffer's queue, which the platform makes before any chunk is walked (`CommandBuffer::part`),
-//! each while the queue holds room, as a cut's make does, so no make waits on the queue's room
-//! while parts of the buffer wait uncommitted (where the room runs out first, the buffer is
-//! walked as a whole is); the first chunk goes into the buffer's own;
-//! the helper walks its chunks on a handle whose view of the context's table is a twin of the
+//! [`DEAL_CHUNK_BYTES`](super::cmdbuf::DEAL_CHUNK_BYTES) of ops or more, the ones after the first
+//! longer on a Mac ("The chunks on a Mac"), or into two chunks, at the first encoder's end past
+//! half its ops, where its walk starts behind work its queue committed and not yet complete ("How
+//! many parts"). They are dealt to the lane's thread and a helper thread ([`super::helpers`]),
+//! handed over at once as the walk starts: the first chunk to the lane's thread, then the longest
+//! first, each to the thread dealt fewer bytes so far (`cmdbuf.rs`'s `helper_chunks`), so the
+//! longest starts at once on the thread that is free (chunks of one length go in turn, the odd ones
+//! to the helper), and each thread walks its chunks in their order. Each chunk goes into a command
+//! buffer of its own on the buffer's queue, which the platform makes before any chunk is walked
+//! (`CommandBuffer::part`), each while the queue holds room, as a cut's make does, so no make waits
+//! on the queue's room while parts of the buffer wait uncommitted (where the room runs out first,
+//! the buffer is walked as a whole is); the first chunk goes into the buffer's own; the helper
+//! walks its chunks on a handle whose view of the context's table is a twin of the
 //! buffer's (`View::twin`), so it names what the buffer names. After each of its own chunks the
 //! lane's thread commits every chunk walked, in their order, each but the last as a part
 //! (`CommandBuffer::commit_part`), waiting for the helper only for the chunk it is to commit
@@ -287,6 +287,18 @@
 //! thread or the other: what a walk does once a buffer (its names found, its uses of laid-out
 //! device caches told at the commit, in the chunks' order) is done once. A `cbpar` trace event
 //! gives each buffer's chunks and their walks, and a `cbdeal` event each chunk's.
+//!
+//! **The chunks on a Mac.** There a part costs the frame more than elsewhere: the runtime is on
+//! Vulkan over Metal, and the two timestamps of a committed command buffer took it 0.09 ms on an
+//! M3 Max (metal2vulkan's measure). So the chunks after a buffer's first, which stays short for
+//! the GPU to start soon, are as long as a thread walks in [`SPLIT_AFTER`], by the walk of its
+//! queue's last dealt buffer ([`QueueRate::dealt_in`]; before one, as short as the first), and no
+//! longer than half of what the first leaves, so each thread has one. On other hosts every chunk
+//! is as short as the first. The lane's thread commits a chunk of the helper's only after its own
+//! beside it, so the GPU gets the work after the first chunk later, the longer they are: an
+//! RX 7900 XTX, which ran a composite of 60 passes in 1.5 to 1.8 times what it took to walk, was
+//! idle by then, and ended it 0.1 to 0.2 ms later with the longer chunks; a Radeon 780M ended it
+//! as soon with either (`composite_cost`, measured).
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -476,22 +488,45 @@ impl Progress {
 }
 
 /// A queue's last rate of GPU time to walk time, as a walk in parts of one of its buffers
-/// measured it ([`Estimate::Rate`]), its `f64`'s bits; 0 before the first.
+/// measured it ([`Estimate::Rate`]), and the walk time of the ops of its last buffer dealt to two
+/// threads ("Two threads at once").
 #[derive(Default)]
-pub(crate) struct QueueRate(AtomicU64);
+pub(crate) struct QueueRate {
+    /// GPU time to walk time, its `f64`'s bits; 0 before the first.
+    gpu: AtomicU64,
+    /// The nanoseconds a thread walked a MiB of ops in; 0 before the first.
+    walk: AtomicU64,
+}
 
 impl QueueRate {
     /// The last rate measured, where one was.
     pub(crate) fn get(&self) -> Option<f64> {
-        let bits = self.0.load(Ordering::Relaxed);
+        let bits = self.gpu.load(Ordering::Relaxed);
         (bits != 0).then(|| f64::from_bits(bits))
     }
 
     /// Notes `rate`, a walk's measure.
     pub(crate) fn set(&self, rate: f64) {
         if rate.is_finite() && rate > 0.0 {
-            self.0.store(rate.to_bits(), Ordering::Relaxed);
+            self.gpu.store(rate.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Notes that the chunks of a buffer dealt to two threads, `bytes` of ops, were walked in
+    /// `walk`, both threads' walks summed.
+    pub(crate) fn dealt(&self, bytes: usize, walk: Duration) {
+        if let Some(ns) = (walk.as_nanos() << 20).checked_div(bytes as u128) {
+            let ns = u64::try_from(ns).unwrap_or(u64::MAX);
+            self.walk.store(ns, Ordering::Relaxed);
+        }
+    }
+
+    /// The bytes of ops a thread walks in `span`, at the rate of the queue's last dealt buffer;
+    /// none before one was walked.
+    pub(crate) fn dealt_in(&self, span: Duration) -> Option<usize> {
+        let ns = u128::from(self.walk.load(Ordering::Relaxed));
+        let bytes = (span.as_nanos() << 20).checked_div(ns)?;
+        Some(usize::try_from(bytes).unwrap_or(usize::MAX))
     }
 }
 
