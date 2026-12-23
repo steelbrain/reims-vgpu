@@ -133,14 +133,15 @@ if ($skipHostChecks) {
 # symlink-install-tree.py calls os.symlink() for every installed file, and Windows lets a
 # standard user make symbolic links only with Developer Mode on. A test link says whether this
 # process may make one (New-Item's own check refuses non-elevated shells even with Developer
-# Mode on, so the probe is mklink in a scratch folder).
+# Mode on, so the probe is mklink in a scratch folder). Windows' cmd is named by its path: with
+# MSYS2's usr\bin first on the PATH, as in its shells, cmd is a shell script of MSYS2's.
 function Test-CanSymlink {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("reims-install-link-" + [Guid]::NewGuid().ToString("N"))
     try {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
         Set-Content -LiteralPath (Join-Path $dir "target") -Value "probe" -ErrorAction Stop
         Push-Location -LiteralPath $dir
-        try { & cmd /c "mklink link target >nul 2>&1" } finally { Pop-Location }
+        try { & "$env:SystemRoot\System32\cmd.exe" /c "mklink link target >nul 2>&1" } finally { Pop-Location }
         return ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath (Join-Path $dir "link"))
     } catch {
         return $false
