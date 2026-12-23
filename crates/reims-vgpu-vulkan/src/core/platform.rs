@@ -91,8 +91,6 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// `MTLSharedEventListener *` (the graphics lane's notifications run on one,
     /// [`event::SharedEvent::notify_listener`]).
     type SharedEventListener: Handle;
-    /// `MTLSharedTextureHandle *`.
-    type SharedTextureHandle: Handle;
     /// `id<MTLLibrary>`.
     type Library: resource::Library<Self>;
     /// `id<MTLFunction>`.

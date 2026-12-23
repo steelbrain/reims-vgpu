@@ -49,8 +49,6 @@ impl<K: 'static> Handle for Unmade<K> {
 /// The kinds of object [`Unmade`] stands for, one type each, so each associated type of the
 /// platform is a type of its own.
 pub mod kinds {
-    /// `MTLSharedTextureHandle *`.
-    pub enum SharedTextureHandle {}
     /// `id<MTLDynamicLibrary>`.
     pub enum DynamicLibrary {}
     /// `id<MTLRasterizationRateMap>`.

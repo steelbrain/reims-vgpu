@@ -85,9 +85,6 @@ pub enum Unbuilt {
     /// which says where those stay unbuilt too, and why the XR10 format's sRGB twin does). Each
     /// answers nil.
     IosurfaceTexture,
-    /// Shared textures and their handles (`newSharedTextureWithDescriptor:`), which rt has none
-    /// of. Each answers nil.
-    SharedTexture,
     /// What of heaps is not built yet (`super::heap`): a sparse heap, whose ranges rt maps no
     /// tiles of. Each answers nil.
     Heap,
@@ -135,7 +132,6 @@ impl Unbuilt {
     pub const ALL: [Unbuilt; 14] = [
         Unbuilt::Buffer,
         Unbuilt::IosurfaceTexture,
-        Unbuilt::SharedTexture,
         Unbuilt::Heap,
         Unbuilt::RenderCommand,
         Unbuilt::ComputeCommand,
@@ -154,7 +150,6 @@ impl Unbuilt {
         match self {
             Unbuilt::Buffer => "rt-unbuilt-buffer",
             Unbuilt::IosurfaceTexture => "rt-unbuilt-iosurface-texture",
-            Unbuilt::SharedTexture => "rt-unbuilt-shared-texture",
             Unbuilt::Heap => "rt-unbuilt-heap",
             Unbuilt::RenderCommand => "rt-unbuilt-render-command",
             Unbuilt::ComputeCommand => "rt-unbuilt-compute-command",
@@ -174,7 +169,6 @@ impl Unbuilt {
         match self {
             Unbuilt::Buffer => "a buffer of bytes the device copies",
             Unbuilt::IosurfaceTexture => "a texture over an IOSurface's plane",
-            Unbuilt::SharedTexture => "a shared texture",
             Unbuilt::Heap => "a sparse heap",
             Unbuilt::RenderCommand => "a tile dispatch, resolve or GL setting",
             Unbuilt::ComputeCommand => "an indirect dispatchThreads",

@@ -3223,48 +3223,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         )
     }
 
-    /// Unbuilt: nil ([`Unbuilt::SharedTexture`]).
-    fn new_shared_texture(
-        &self,
-        descriptor: &<RtPlatform as Platform>::TextureDescriptor,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-        recorded!(
-            ("newSharedTextureWithDescriptor:", self, descriptor),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-                let _ = descriptor;
-                refuse(Unbuilt::SharedTexture, "newSharedTextureWithDescriptor:");
-                Ok(None)
-            }
-        )
-    }
-
-    /// Unbuilt: nil ([`Unbuilt::SharedTexture`]).
-    fn open_shared_texture(
-        &self,
-        handle: Option<&<RtPlatform as Platform>::SharedTextureHandle>,
-        resource_index: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-        recorded!(
-            (
-                "newSharedTextureWithHandle:withResourceIndex:",
-                self,
-                handle,
-                resource_index
-            ),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-                if let Some(handle) = handle {
-                    handle.unreachable()
-                }
-                let _ = resource_index;
-                refuse(
-                    Unbuilt::SharedTexture,
-                    "newSharedTextureWithHandle:withResourceIndex:",
-                );
-                Ok(None)
-            }
-        )
-    }
-
     /// rt's texture of the descriptor ([`super::texture::make_or_cause`]); a texture buffer rt's
     /// over a buffer of the platform's own that the texture holds
     /// ([`super::texture::make_texture_buffer`]). Nil where rt refuses it, counted, never a

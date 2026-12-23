@@ -502,7 +502,7 @@ fn over(
     offset: u64,
     bytes_per_row: u64,
 ) -> Fk<kind::Texture> {
-    let texture = new_texture(w, desc, Some(parent), false);
+    let texture = new_texture(w, desc, Some(parent));
     let lies = TextureLies::OverBuffer {
         offset,
         bytes_per_row,
@@ -582,21 +582,8 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         self.texture(|m| m.desc.height)
     }
 
-    fn is_shareable(&self) -> bool {
-        self.texture(|m| m.shareable)
-    }
-
     fn mipmap_level_count(&self) -> u64 {
         self.texture(|m| m.desc.mipmap_level_count)
-    }
-
-    fn new_shared_texture_handle(
-        &self,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::SharedTextureHandle>> {
-        let target = self.erase();
-        self.make(Policy::Caught, "newSharedTextureHandle", vec![], |w| {
-            Some(w.new_obj::<kind::SharedTextureHandle>(Model::Target(target)))
-        })
     }
 
     fn new_texture_view(
@@ -612,7 +599,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
             Policy::Caught,
             "newTextureViewWithPixelFormat:",
             vec![Arg::U64(pixel_format)],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| Some(new_texture(w, desc, Some(parent))),
         )
     }
 
@@ -630,7 +617,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
             Policy::Caught,
             "newTextureViewWithPixelFormat:resourceIndex:",
             vec![Arg::U64(pixel_format), Arg::U64(resource_index)],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| Some(new_texture(w, desc, Some(parent))),
         )
     }
 
@@ -659,7 +646,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&level_range),
                 Arg::val(&slice_range),
             ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
         )
     }
 
@@ -691,7 +678,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&slice_range),
                 Arg::val(&swizzle),
             ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
         )
     }
 
@@ -725,7 +712,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&swizzle),
                 Arg::U64(resource_index),
             ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
         )
     }
 
@@ -756,7 +743,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&slices),
                 Arg::U64(resource_index),
             ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
         )
     }
 
@@ -933,7 +920,7 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
             vec![Arg::obj(descriptor), Arg::U64(offset)],
             |w| {
                 (!misplaced).then(|| {
-                    let texture = new_texture(w, desc, Some(parent), false);
+                    let texture = new_texture(w, desc, Some(parent));
                     let lies = TextureLies::InHeap { offset };
                     texture.with_model_mut(|m: &mut TextureModel| m.lies = Some(lies));
                     texture

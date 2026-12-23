@@ -408,7 +408,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 Policy::On(on),
                 EXPORTED_SURFACE_PLANE,
                 args.iter().copied().map(Arg::U64).collect(),
-                |w| Some(new_texture(w, texture, None, false)),
+                |w| Some(new_texture(w, texture, None)),
             )?;
             let Some(made) = made else {
                 return Ok(None);
@@ -580,48 +580,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         }))
     }
 
-    fn new_shared_texture(
-        &self,
-        descriptor: &<FakePlatform as Platform>::TextureDescriptor,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
-        let desc = descriptor.desc();
-        self.make(
-            Policy::Caught,
-            "newSharedTextureWithDescriptor:",
-            vec![Arg::obj(descriptor)],
-            |w| Some(new_texture(w, desc, None, true)),
-        )
-    }
-
-    fn open_shared_texture(
-        &self,
-        handle: Option<&<FakePlatform as Platform>::SharedTextureHandle>,
-        resource_index: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
-        let target = handle.and_then(|h| match &h.state().model {
-            Model::Target(t) => Some(t.clone_ref()),
-            _ => None,
-        });
-        self.make(
-            Policy::Caught,
-            "newSharedTextureWithHandle:withResourceIndex:",
-            vec![Arg::opt(handle), Arg::U64(resource_index)],
-            |w| {
-                let t = target?;
-                let mut desc = t
-                    .cast::<kind::Texture>()
-                    .and_then(|tx| match &tx.state().model {
-                        Model::Texture(m) => Some(m.desc),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                desc.resource_index = Some(resource_index);
-                desc.force_resource_index = true;
-                Some(new_texture(w, desc, Some(t), true))
-            },
-        )
-    }
-
     fn new_texture(
         &self,
         on: OnFault,
@@ -641,7 +599,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             Policy::On(on),
             "newTextureWithDescriptor:",
             vec![Arg::obj(descriptor)],
-            |w| Some(new_texture(w, desc, None, false)),
+            |w| Some(new_texture(w, desc, None)),
         )
     }
 

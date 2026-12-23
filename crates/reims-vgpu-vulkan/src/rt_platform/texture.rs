@@ -1716,23 +1716,8 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         u64::from(self.rt().descriptor().height)
     }
 
-    /// No: the platform makes no shareable texture yet ([`Unbuilt::SharedTexture`]).
-    fn is_shareable(&self) -> bool {
-        false
-    }
-
     fn mipmap_level_count(&self) -> u64 {
         u64::from(self.rt().descriptor().mipmap_level_count)
-    }
-
-    /// Unbuilt: nil ([`Unbuilt::SharedTexture`]), as Metal answers for a texture not shareable.
-    fn new_shared_texture_handle(
-        &self,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::SharedTextureHandle>> {
-        recorded!(("newSharedTextureHandle", self), || -> RaiseResult<Option<<RtPlatform as Platform>::SharedTextureHandle>> {
-                refuse(Unbuilt::SharedTexture, "newSharedTextureHandle");
-                Ok(None)
-            })
     }
 
     fn new_texture_view(&self, pixel_format: u64) -> RaiseResult<Option<RtObj<RtTexture>>> {

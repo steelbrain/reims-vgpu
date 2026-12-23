@@ -304,7 +304,6 @@ pub fn new_texture(
     w: &Arc<World>,
     desc: TexDesc,
     parent: Option<AnyHandle>,
-    shareable: bool,
 ) -> Fk<kind::Texture> {
     let forced = if desc.force_resource_index {
         desc.resource_index
@@ -315,7 +314,6 @@ pub fn new_texture(
         desc,
         parent: parent.map(|parent| retargeted(w, parent)),
         onto: None,
-        shareable,
         lies: None,
         texels: None,
         given_on: None,

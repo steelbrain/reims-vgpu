@@ -186,7 +186,6 @@ impl Platform for FakePlatform {
     type Event = Fk<kind::Event>;
     type SharedEvent = Fk<kind::SharedEvent>;
     type SharedEventListener = Fk<kind::SharedEventListener>;
-    type SharedTextureHandle = Fk<kind::SharedTextureHandle>;
     type Library = Fk<kind::Library>;
     type Function = Fk<kind::Function>;
     type ComputePipeline = Fk<kind::ComputePipeline>;

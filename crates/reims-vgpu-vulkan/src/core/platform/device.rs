@@ -335,18 +335,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// sel: newSharedEvent — No path reaches it under a handler: a raise inside it dies at the
     /// send.
     fn new_shared_event(&self) -> Option<P::SharedEvent>;
-    /// sel: newSharedTextureWithDescriptor:
-    fn new_shared_texture(
-        &self,
-        descriptor: &P::TextureDescriptor,
-    ) -> RaiseResult<Option<P::Texture>>;
-    /// sel: newSharedTextureWithHandle:withResourceIndex: SPI
-    /// The index is the guest's placement word, unverified.
-    fn open_shared_texture(
-        &self,
-        handle: Option<&P::SharedTextureHandle>,
-        resource_index: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
     /// sel: newTextureWithDescriptor:
     /// Reached both under a handler and with none: `on` says which this call is.
     fn new_texture(

@@ -99,7 +99,6 @@ pub mod kind {
         Event => "MTLEvent",
         SharedEvent => "MTLSharedEvent",
         SharedEventListener => "MTLSharedEventListener",
-        SharedTextureHandle => "MTLSharedTextureHandle",
         Library => "MTLLibrary",
         Function => "MTLFunction",
         ComputePipeline => "MTLComputePipelineState",
@@ -304,8 +303,6 @@ pub struct TextureModel {
     /// a view made of it since is a view of that one, or of the texture a retarget of that one
     /// names in turn; and it is retargeted no more.
     pub onto: Option<ObjId>,
-    /// Made shareable (`newSharedTexture…`).
-    pub shareable: bool,
     /// Where its memory lies that other resources may share, a texture placed in a heap's or in
     /// place over a buffer's; `None` for any other texture, a view among them.
     pub lies: Option<TextureLies>,
@@ -556,8 +553,6 @@ pub enum Model {
         /// The bytes it was made from.
         bytes: Arc<[u8]>,
     },
-    /// A handle object's target (shared event handle, shared texture handle).
-    Target(AnyHandle),
     /// A device's capabilities.
     Device(DeviceModel),
     /// A texture descriptor.

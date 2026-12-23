@@ -410,12 +410,8 @@ pub trait Texture<P: Platform>: GpuResource<P> {
     fn gpu_resource_id(&self) -> u64;
     /// sel: height
     fn height(&self) -> u64;
-    /// sel: isShareable
-    fn is_shareable(&self) -> bool;
     /// sel: mipmapLevelCount
     fn mipmap_level_count(&self) -> u64;
-    /// sel: newSharedTextureHandle
-    fn new_shared_texture_handle(&self) -> RaiseResult<Option<P::SharedTextureHandle>>;
     /// sel: newTextureViewWithPixelFormat:
     fn new_texture_view(&self, pixel_format: u64) -> RaiseResult<Option<P::Texture>>;
     /// sel: newTextureViewWithPixelFormat:resourceIndex: SPI

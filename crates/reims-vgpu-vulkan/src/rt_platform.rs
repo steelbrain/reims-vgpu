@@ -487,7 +487,6 @@ impl Platform for RtPlatform {
     type Event = RtObj<metal2vulkan_runtime::Event>;
     type SharedEvent = RtObj<metal2vulkan_runtime::SharedEvent>;
     type SharedEventListener = RtObj<Listener>;
-    type SharedTextureHandle = Unmade<kinds::SharedTextureHandle>;
     type Library = RtObj<RtLibrary>;
     type Function = RtObj<RtFunction>;
     type ComputePipeline = RtObj<RtComputePipeline>;
