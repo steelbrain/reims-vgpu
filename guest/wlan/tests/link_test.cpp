@@ -171,7 +171,20 @@ void macos_leaves_by_itself_at_a_login_and_a_wake()
 	d.now += RwlnLink::kSettleMs;
 	leaves();
 	check(d.leaves == 6 && !d.link.told, "one long after is not");
-	check(d.link.spared == kMany + 4, "each one spared is counted");
+
+	comes(false);
+	d.link.slept();
+	d.now += 3600000;
+	leaves();
+	check(d.leaves == 6 && d.link.told, "one before the word of a wake is macOS's own");
+	d.link.woke(d.now);
+	d.now += 3000;
+	leaves();
+	check(d.leaves == 6 && d.link.told, "and so is another 3 s after the wake");
+	d.now += RwlnLink::kSettleMs;
+	leaves();
+	check(d.leaves == 7 && !d.link.told, "a sleep that is over spares no more");
+	check(d.link.spared == kMany + 6, "each one spared is counted");
 }
 
 } // namespace
