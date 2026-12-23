@@ -19,11 +19,17 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | `reims-ctl`, `reims-util` and, from older versions, `reims-restore` in `~/.cargo/bin` | the programs |
 | `~/.local/share/applications/reims-vgpu.desktop` | the app entry, on Linux |
 | the folder you cloned | the source, and what was built in it |
+| the folder you unpacked | a prebuilt archive's programs, with the QEMU they run. It has nothing in `~/.cargo/bin` |
 
 On Linux, `scripts/install-ctl.sh --remove-usb-rule` removes the rule that let VMs use this
-computer's USB devices; run it before you delete the clone. If you gave a VM one of this computer's
+computer's USB devices; run it before you delete the clone. With a prebuilt archive, if you wrote that rule yourself, delete
+it: `sudo rm /etc/udev/rules.d/70-reims-ctl-usb.rules`. If you gave a VM one of this computer's
 disks and added the rule `reims-ctl` showed you for it, delete that rule too, or the disk stays
 yours to write: `sudo rm /etc/udev/rules.d/71-reims-ctl-disk-*.rules`. Delete
 `/etc/tmpfiles.d/reims-ctl-min-ttl.conf` if you added it. On Windows, `~` is your user folder. The
 packages the install added, Rust and the Windows Hypervisor Platform stay, as other programs may
 use them.
+
+On Reims OS, `reims-ctl` and its QEMU are part of the system, in `/opt/reims-vgpu`, and the system's
+own terminal opens `reims-ctl`. To get your disk space back, delete your VMs and installers. To be
+rid of the rest, install another system in place of Reims OS.
