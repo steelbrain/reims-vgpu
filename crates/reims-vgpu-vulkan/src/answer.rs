@@ -307,7 +307,8 @@ macro_rules! first_time {
     }};
 }
 
-/// Counts one more of the degradation of a code ([`crate::answer::count_kind`]), and logs the line that follows, at the level named, the first time the process reaches the place:
+/// Counts one more of the degradation of a code ([`crate::answer::count_kind`]), and logs the line
+/// that follows, at the level named, the first time the process reaches the place:
 /// `counted!(warn, CODE, target: TARGET, "…")`.
 #[macro_export]
 macro_rules! counted {
