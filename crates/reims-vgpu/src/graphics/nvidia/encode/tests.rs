@@ -1336,7 +1336,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     codec: u32,
     profile: u32,
 ) {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use reims_vgpu_graphics::ops::video::RGFX_VIDEO_ENCODE_FAILED;
     use reims_vgpu_video::video_delay::{self, Point, Schedule};
@@ -1415,12 +1415,12 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
                 _ => None,
             },
         };
-        let start = Instant::now();
+        let start = StdRuntime.now();
         let value = session
             .encode(&encode)
             .expect("an encode the session takes");
         assert!(event.wait_until_signaled_value(value, 10_000), "frame {n}");
-        let took = start.elapsed();
+        let took = StdRuntime.elapsed_since(start);
         // SAFETY: the Shared buffers hold their bytes, which the session wrote before its signal
         // and writes no more until the next encode.
         let (result_bytes, au) = unsafe {

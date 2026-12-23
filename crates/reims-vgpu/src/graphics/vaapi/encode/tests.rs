@@ -1909,8 +1909,9 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_late_frame_starts_the_session_again_once_the_gpu_is_done() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
+    use reims_vgpu_video::core::runtime::Runtime as _;
     use reims_vgpu_video::video_delay::{self, Point, Schedule};
 
     let display = display();
@@ -1961,9 +1962,9 @@ fn a_late_frame_starts_the_session_again_once_the_gpu_is_done() {
                 height: s.height,
             };
             let mut out = vec![0u8; 1 << 20];
-            let start = Instant::now();
+            let start = StdRuntime.now();
             let encoded = frame.finish_from_host(&source, &mut out);
-            let took = start.elapsed();
+            let took = StdRuntime.elapsed_since(start);
             let what = format!(
                 "codec {} profile {bit:#x} frame {index}, in {took:?}: {encoded:?}",
                 entry.codec
