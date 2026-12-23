@@ -500,10 +500,11 @@ bool textureType(const std::string &name, NSUInteger &type, NSUInteger &dataType
 	        dataType == MTLDataTypeULong);
 }
 
-// The binding type of a function table or an acceleration structure the AIR names `kind`, and an
-// argument buffer member's data type of one; false for another kind (measured: k_tables, f_tables
-// and k_ab_tables, both x86 Macs; the AMD Radeon Pro 5300M makes no render pipeline of a fragment
-// function of either).
+// The binding type of a function table, an acceleration structure, an indirect command buffer or a
+// pipeline state the AIR names `kind`, and an argument buffer member's data type of one; false for
+// another kind (measured: k_tables, f_tables and k_ab_tables, both x86 Macs; the AMD Radeon Pro
+// 5300M makes no render pipeline of a fragment function of either; k_ab_render_commands and
+// k_ab_compute_commands, the M3 Max, whose binding types have no name in Metal's headers).
 bool tableType(const std::string &kind, NSUInteger *binding = nullptr, NSUInteger *dataType = nullptr)
 {
 	static const struct {
@@ -518,6 +519,9 @@ bool tableType(const std::string &kind, NSUInteger *binding = nullptr, NSUIntege
 	     MTLDataTypePrimitiveAccelerationStructure},
 	    {"air.instance_acceleration_structure", MTLBindingTypeInstanceAccelerationStructure,
 	     MTLDataTypeInstanceAccelerationStructure},
+	    {"air.render_pipeline_state", static_cast<MTLBindingType>(19), MTLDataTypeRenderPipeline},
+	    {"air.compute_pipeline_state", static_cast<MTLBindingType>(20), MTLDataTypeComputePipeline},
+	    {"air.command_buffer", static_cast<MTLBindingType>(21), MTLDataTypeIndirectCommandBuffer},
 	};
 	for (const auto &t : kTables) {
 		if (kind == t.kind) {
@@ -731,8 +735,8 @@ struct Maker {
 	// An argument buffer's member, as Metal answers each kind (measured: k_argument_buffer,
 	// k_nested, k_nested_more and k_ab_tables, both x86 Macs):
 	// - a texture, a buffer, a sampler, a constant, a pointer to an argument buffer of its own, a
-	//   function table or an acceleration structure: its binding its details, of the binding's data
-	//   type and type object (a texture's an object of its own);
+	//   function table, an acceleration structure, a command buffer or a pipeline state: its binding
+	//   its details, of the binding's data type and type object (a texture's an object of its own);
 	// - a metal::array of textures or samplers (one node of a count): an array of the element's data
 	//   type, of stride 0 and index stride 1, the binding its member's details;
 	// - a C array of any of those (a member of an array length): an argument buffer's array, the

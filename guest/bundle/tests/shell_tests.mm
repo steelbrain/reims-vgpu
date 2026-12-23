@@ -8980,6 +8980,23 @@ void test_pipeline_reflection_from_air()
 		if (members.count == 3)
 			CHECK([members[0] dataType] == MTLDataTypePointer && [members[0] pointerType].alignment == 0 &&
 			      [members[1] pointerType].alignment == 4 && [members[1] pointerType].dataSize == 0);
+		// Its command buffer and pipeline states, each a plain binding of its own type
+		// (c_ab_render_commands, c_ab_compute_commands).
+		for (NSString *kernel in @[ @"k_ab_render_commands", @"k_ab_compute_commands" ]) {
+			id commands = [ask(RgfxComputePipelineReflectionOf([appleLib newFunctionWithName:kernel], nil, both),
+			                   @"bindings") firstObject];
+			NSArray *held = [ask(commands, @"bufferStructType") members];
+			CHECK(held.count == 3);
+			if (held.count != 3)
+				continue;
+			const bool render = [kernel isEqualToString:@"k_ab_render_commands"];
+			CHECK([held[0] dataType] == MTLDataTypeIndirectCommandBuffer &&
+			      [held[1] dataType] == (render ? MTLDataTypeRenderPipeline : MTLDataTypeComputePipeline) &&
+			      [held[2] dataType] == MTLDataTypePointer);
+			CHECK(number(ask(held[0], @"indirectArgumentType"), @"type") == 21 &&
+			      number(ask(held[1], @"indirectArgumentType"), @"type") == (render ? 19u : 20u) &&
+			      number(ask(held[1], @"indirectArgumentType"), @"index") == 1);
+		}
 		// An array of buffers, which only the system's own kernels declare (c_void_system): a binding
 		// for each of its buffers, at the indices from its first.
 		{
