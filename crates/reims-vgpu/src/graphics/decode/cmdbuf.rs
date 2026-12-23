@@ -1309,47 +1309,28 @@ fn hold(counts: &QueueCounts, waits: bool) -> (bool, Option<Arc<Held>>) {
 
 /// The event ops of the op stream `ops`, in stream order: whether each signals (else it waits),
 /// and its body. The scan stops at an op it cannot step past, as the walk does.
-fn event_ops(mut ops: &[u8]) -> Vec<(bool, RgfxOpEvent)> {
-    let mut out = Vec::new();
-    while let Some(h) = read::<RgfxOpHeader>(ops) {
-        let len = h.len as usize;
-        if len < RGFX_OP_BODY_OFFSET as usize || !len.is_multiple_of(8) || len > ops.len() {
-            break;
-        }
-        if matches!(h.tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT)
-            && let Ok((op, _)) =
-                RgfxOpEvent::read_from_prefix(&ops[RGFX_OP_BODY_OFFSET as usize..len])
-        {
-            out.push((h.tag == RGFX_OP_SIGNAL_EVENT, op));
-        }
-        ops = &ops[len..];
-    }
-    out
+fn event_ops(ops: &[u8]) -> Vec<(bool, RgfxOpEvent)> {
+    (op_bodies(ops))
+        .filter(|(tag, _)| matches!(*tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT))
+        .filter_map(|(tag, body)| Some((tag == RGFX_OP_SIGNAL_EVENT, read(body)?)))
+        .collect()
 }
 
 /// Whether the op stream `ops`, what follows a signal in a buffer's, holds work the buffer runs
 /// after the signal: an encoder, or a wait for an event, which its end comes after. The scan stops
 /// at the first such op, which for a signal between encoders is the next one, or at an op it
 /// cannot step past, as the walk does.
-fn work_after(mut ops: &[u8]) -> bool {
-    while let Some(h) = read::<RgfxOpHeader>(ops) {
-        let len = h.len as usize;
-        if len < RGFX_OP_BODY_OFFSET as usize || !len.is_multiple_of(8) || len > ops.len() {
-            return false;
-        }
-        if matches!(
-            h.tag,
+fn work_after(ops: &[u8]) -> bool {
+    op_bodies(ops).any(|(tag, _)| {
+        matches!(
+            tag,
             RGFX_OP_ENCODER_BEGIN_RENDER
                 | RGFX_OP_ENCODER_BEGIN_COMPUTE
                 | RGFX_OP_ENCODER_BEGIN_BLIT
                 | RGFX_OP_ENCODER_BEGIN_VIDEO
                 | RGFX_OP_WAIT_EVENT
-        ) {
-            return true;
-        }
-        ops = &ops[len..];
-    }
-    false
+        )
+    })
 }
 
 /// What the host reads of a command buffer's op stream as it takes the buffer, before its walk:
@@ -1428,25 +1409,14 @@ fn ends_in_ask(ops: &[u8]) -> bool {
 
 /// What the host takes of the op stream `ops` ([`Take`]). The scan stops at an op it cannot step
 /// past, as the walk does. `reached` sees the waits until the first one still outstanding.
-fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
+fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
     let mut out = Take::default();
-    while let Some(h) = read::<RgfxOpHeader>(ops) {
-        let len = h.len as usize;
-        if len < RGFX_OP_BODY_OFFSET as usize || !len.is_multiple_of(8) || len > ops.len() {
-            break;
-        }
-        match h.tag {
-            RGFX_OP_SURFACE_USE => {
-                if let Ok((op, _)) =
-                    RgfxOpSurfaceUse::read_from_prefix(&ops[RGFX_OP_BODY_OFFSET as usize..len])
-                {
-                    out.uses.push(op);
-                }
-            }
+    for (tag, body) in op_bodies(ops) {
+        match tag {
+            RGFX_OP_SURFACE_USE => out.uses.extend(read::<RgfxOpSurfaceUse>(body)),
             RGFX_OP_WAIT_EVENT => {
                 out.waits = true;
                 if !out.pending_wait {
-                    let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
                     out.pending_wait = !read::<RgfxOpEvent>(body).is_some_and(&reached);
                 }
             }
@@ -1454,19 +1424,12 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
             RGFX_OP_SUBMITTED => out.asks = true,
             RGFX_OP_SCHEDULED_WANTED => out.wanted = true,
             RGFX_OP_SURFACE_ORDER if out.order.is_none() => {
-                let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
-                let (waits, _) = body.as_chunks::<{ size_of::<RgfxSurfaceOrderWait>() }>();
-                let waits = (waits.iter())
-                    .filter_map(|w| RgfxSurfaceOrderWait::read_from_bytes(w).ok())
-                    .collect();
-                out.order = Some(waits);
+                out.order = Some(Glance::order_waits(body).collect());
             }
             RGFX_OP_COMMIT_ORDER if out.commit_after.is_empty() => {
-                let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
                 out.commit_after = Glance::order_waits(body).collect();
             }
             RGFX_OP_UPLOADS_WRITTEN if out.written.is_empty() => {
-                let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
                 let (written, _) = body.as_chunks::<{ size_of::<RgfxUploadWritten>() }>();
                 out.written = (written.iter())
                     .filter_map(|w| RgfxUploadWritten::read_from_bytes(w).ok())
@@ -1480,7 +1443,7 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
             RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => {
                 out.work = true;
                 out.passes += 1;
-                out.renders += usize::from(h.tag == RGFX_OP_ENCODER_BEGIN_RENDER);
+                out.renders += usize::from(tag == RGFX_OP_ENCODER_BEGIN_RENDER);
             }
             RGFX_OP_COMPUTE_ENCODE_START_IF
             | RGFX_OP_COMPUTE_ENCODE_START_WHILE
@@ -1496,7 +1459,6 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
                     out.work = true;
                 }
                 RGFX_OP_GROUP_VIDEO => {
-                    let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
                     out.decodes.extend(video::decode_textures(tag, body));
                     out.encodes.extend(video::encode_textures(tag, body));
                     out.video_ops += 1;
@@ -1504,7 +1466,6 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
                 _ => {}
             },
         }
-        ops = &ops[len..];
     }
     out
 }
@@ -1518,14 +1479,9 @@ fn names_order(ops: &[u8]) -> bool {
 /// at an op it cannot step past, as the walk does.
 pub(super) fn op_bodies(mut ops: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
-        let h = read::<RgfxOpHeader>(ops)?;
-        let len = h.len as usize;
-        if len < RGFX_OP_BODY_OFFSET as usize || !len.is_multiple_of(8) || len > ops.len() {
-            return None;
-        }
-        let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
+        let (tag, body, len) = next_op(ops)?;
         ops = &ops[len..];
-        Some((h.tag, body))
+        Some((tag, body))
     })
 }
 
@@ -2037,28 +1993,6 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// it waits for no buffer of its queue; true where it has no turn.
     pub(crate) fn turn_is_next(&self) -> bool {
         self.turn.borrow().as_ref().is_none_or(Turn::is_next)
-    }
-
-    /// Whether the command buffer, begun, would be committed at once, waiting for nothing
-    /// ([`Self::wait_to_commit`]): its turn is next, and no buffer of its context answered before
-    /// its begin, no range message of its context before it, and no buffer its `COMMIT_ORDER`
-    /// names is still to be committed. Waits for nothing: a lock found busy answers false.
-    pub(crate) fn commits_at_once(&self) -> bool {
-        let named = (self.commit_after.borrow().iter())
-            .all(|(marks, seqno)| marks.commit.reached(*seqno, Until::Committed));
-        if !self.turn_is_next() || !named {
-            return false;
-        }
-        let sequencer = &self.shared.sequencer;
-        let tickets = (self.mark.get())
-            .is_none_or(|mark| sequencer.reached(self.context, mark) == Some(true));
-        let ranges = match (self.context, self.ranges.get()) {
-            (Some(context), Some(Some(asked))) => {
-                sequencer.ranges_done(context, asked) == Some(true)
-            }
-            _ => true,
-        };
-        tickets && ranges
     }
 
     /// How many idle threads of queue `queue`'s lane a job woke as it came, how many a begin woke
@@ -3597,8 +3531,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Whether the command buffer could be committed now, waiting for nothing: its turn is next,
     /// every ticket before its begin is given back, its context's range messages before it are
     /// carried out, and the buffers its `COMMIT_ORDER` names are committed
-    /// ([`Self::wait_to_commit`]).
-    fn may_commit_now(&self) -> bool {
+    /// ([`Self::wait_to_commit`]). Waits for nothing: a lock found busy answers false.
+    pub(crate) fn may_commit_now(&self) -> bool {
         if !self.turn_is_next() {
             return false;
         }
@@ -3859,19 +3793,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.split_here(cb, split, rest)?;
                 return self.walk_range(rest, cb, events, split);
             }
-            let walked = Walked {
-                cb: None,
-                outcome,
-                written: std::mem::take(&mut *self.laid_written.borrow_mut()),
-                shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
-                named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
-                over: std::mem::take(&mut *self.over_caches.borrow_mut()),
-                failure: self.failed.take(),
-                told: self.told.take(),
-                firsts: self.firsts.take(),
-                began: began.saturating_duration_since(deal.handed),
-                walk,
-            };
+            let began = began.saturating_duration_since(deal.handed);
+            let walked = self.walked(None, outcome, began, walk);
             if !walked.walked() {
                 return self.first_fault(k, walked, deal);
             }
@@ -3895,6 +3818,30 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.commit_dealt(n - 1, true, deal, cb, split)
     }
 
+    /// A chunk just walked into `cb` ([`Walked`]), with `outcome`, taking what its walk noted: its
+    /// walk started `began` after the hand-over and took `walk`.
+    fn walked(
+        &self,
+        cb: Option<(P::CommandBuffer, Option<InFlight>)>,
+        outcome: RaiseResult<Result<(), DecodeError>>,
+        began: Duration,
+        walk: Duration,
+    ) -> Walked<P> {
+        Walked {
+            cb,
+            outcome,
+            written: std::mem::take(&mut *self.laid_written.borrow_mut()),
+            shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
+            named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
+            over: std::mem::take(&mut *self.over_caches.borrow_mut()),
+            failure: self.failed.take(),
+            told: self.told.take(),
+            firsts: self.firsts.take(),
+            began,
+            walk,
+        }
+    }
+
     /// A helper's walk of its chunks of a buffer dealt to two threads ([`Self::walk_dealt`]), on
     /// the twin of the walk's handle: each of `chunks` (its index among the buffer's, its ops in
     /// `bytes`, and its command buffer) walked, and published to its slot. It stops at a chunk it
@@ -3914,19 +3861,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             let began = clock.now_mono();
             let mut events = EventOps::default();
             let outcome = self.walk_range(&bytes[range], &mut cb, &mut events, &mut None);
-            let walked = Walked {
-                cb: Some((cb, Some(place))),
-                outcome,
-                written: std::mem::take(&mut *self.laid_written.borrow_mut()),
-                shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
-                named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
-                over: std::mem::take(&mut *self.over_caches.borrow_mut()),
-                failure: self.failed.take(),
-                told: self.told.take(),
-                firsts: self.firsts.take(),
-                began: began.saturating_duration_since(handed),
-                walk: clock.now_mono().saturating_duration_since(began),
-            };
+            let walk = clock.now_mono().saturating_duration_since(began);
+            let began = began.saturating_duration_since(handed);
+            let walked = self.walked(Some((cb, Some(place))), outcome, began, walk);
             let went_on = walked.walked();
             slots.fill(at, walked);
             if !went_on {

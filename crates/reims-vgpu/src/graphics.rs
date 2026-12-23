@@ -5746,7 +5746,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// this one's turn before its walk anyway.
     ///
     /// So is a short buffer, its message of [`INLINE_WALK_MAX`] bytes at most, whose commit would
-    /// wait for nothing ([`GraphicsDecoder::commits_at_once`]): its turn is next, and no buffer of
+    /// wait for nothing ([`GraphicsDecoder::may_commit_now`]): its turn is next, and no buffer of
     /// its process it is committed after is still to be committed. Its walk takes about what the
     /// lane thread's wake would, and its commit then follows at once, where on the lane each
     /// buffer of a drain (a guest's buffers committed back to back and waited for) paid a wake
@@ -5796,7 +5796,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Ok(Ok(b)) if b.ordered() => decoder.turn_is_next(),
             Ok(Ok(_)) => {
                 (message.len() <= self.inline_walk_max.load(Ordering::Relaxed) || walk.alone)
-                    && decoder.commits_at_once()
+                    && decoder.may_commit_now()
             }
             _ => false,
         };

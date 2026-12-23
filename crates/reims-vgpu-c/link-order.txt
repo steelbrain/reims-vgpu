@@ -844,7 +844,6 @@ reims_vgpu::entry::run::<(), <reims_vgpu::graphics::GraphicsControl<reims_vgpu_v
 <reims_vgpu::graphics::GraphicsControl<reims_vgpu_vulkan::rt_platform::RtPlatform>>::carry_out
 <reims_vgpu::graphics::decode::GraphicsDecoder<reims_vgpu_vulkan::rt_platform::RtPlatform>>::may_commit_now
 <reims_vgpu::graphics::decode::lane::Turn>::is_next
-<reims_vgpu::graphics::decode::GraphicsDecoder<reims_vgpu_vulkan::rt_platform::RtPlatform>>::commits_at_once
 <reims_vgpu::graphics::decode::sequencer::Sequencer>::reached
 <parking_lot::raw_mutex::RawMutex>::lock_slow
 std::thread::functions::yield_now
