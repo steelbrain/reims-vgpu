@@ -271,8 +271,8 @@ calls it.
   the texture and rate map values a made descriptor starts from). Each type's doc states the order
   its setters are sent in, which the Vulkan platform (`rt_platform`) and the fake follow. The
   storage properties that alias one another (`resourceOptions`, `storageMode`, `hazardTrackingMode`)
-  are an ordered `OptionSet` list, applied in the order they were recorded. - **A descriptor the
-  library keeps** is a Metal object (`platform/descriptor.rs`, D5): the texture
+  are an ordered `OptionSet` list, applied in the order they were recorded.
+- **A descriptor the library keeps** is a Metal object (`platform/descriptor.rs`, D5): the texture
   descriptor, and the rate map descriptor and its layers.
 - **An ICB command's arguments** are values (`DrawArgs`, `DispatchThreadsArgs`, …) read whole from
   Metal's private argument objects.
