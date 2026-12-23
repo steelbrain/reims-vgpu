@@ -1,7 +1,7 @@
 //! The rt platform's buffers whose memory another API imports: IOSurface device caches that the
-//! host's video writes its pictures into on its own GPU work ([`exportable`]), through CUDA's
-//! import of an opaque fd (`GpuDevice::new_exportable_buffer_of_length`, NVDEC's) or VA-API's of
-//! a dma-buf (`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`).
+//! host's video writes its pictures into on its own GPU work ([`exportable`],
+//! `GpuDevice::new_exportable_buffer_of_length`), through CUDA's import of an opaque fd (NVDEC's)
+//! or VA-API's of a dma-buf.
 //!
 //! **One block a buffer.** Each is a buffer of its own exported block (rt's
 //! `Device::new_exported_block`): one dedicated allocation of Private memory, exported as the
@@ -40,7 +40,7 @@
 //! waits for nothing, so that a texture over a buffer in the block in an image of its own takes
 //! the block's bytes again before its next use.
 //!
-//! **Deferred exports** ([`deferred`], `GpuDevice::new_deferred_exportable_buffer_of_length`). A
+//! **Deferred exports** ([`deferred`], `GpuDevice::new_exportable_buffer_of_length`). A
 //! deferred buffer (`super::buffer`, "Deferred memory") may name the export its memory takes:
 //! its first use then makes the memory as [`exportable`] makes a buffer's, a buffer of its own
 //! exported block, on the thread of that use, and an export of the memory
@@ -298,7 +298,7 @@ mod tests {
     use super::*;
     use crate::core::platform::Handle as _;
     use crate::core::platform::device::GpuDevice as _;
-    use crate::core::platform::resource::{Buffer as _, GpuResource as _};
+    use crate::core::platform::resource::{Buffer as _, GpuResource as _, SurfaceHandle};
     use crate::core::raise::OnFault;
     use crate::rt_platform::RtPlatform;
 
@@ -428,7 +428,7 @@ mod tests {
         let refusals = counted(EXPORT_REFUSED_CODE);
         let addressed = || device.rt().counters().metrics().exported_blocks_addressed;
         let before = addressed();
-        let made = device.new_exportable_buffer_of_length(on, length, 0x20, Some(32));
+        let made = device.new_exportable_buffer_of_length(on, length, 0x20, Some(32), SurfaceHandle::Opaque, false);
         let Some(buffer) = made.expect("never a raise") else {
             assert_eq!(counted(EXPORT_REFUSED_CODE), refusals + 1);
             println!("the device exports no opaque handle: refused, counted");
@@ -468,7 +468,7 @@ mod tests {
             "an export of another kind waits for nothing"
         );
         assert_eq!(buffer.external_write_done(), Ok(()));
-        let unaligned = device.new_exportable_buffer_of_length(on, 4096, 0x20, None);
+        let unaligned = device.new_exportable_buffer_of_length(on, 4096, 0x20, None, SurfaceHandle::Opaque, false);
         let unaligned = unaligned
             .expect("never a raise")
             .expect("an exportable buffer");
@@ -483,7 +483,7 @@ mod tests {
         assert!(plain.external_write_done().is_err());
         assert_eq!(plain.fault_address(), Some(plain.gpu_address()));
         assert_eq!(plain.exported_block(), None);
-        let shared = device.new_exportable_buffer_of_length(on, 4096, 0, None);
+        let shared = device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::Opaque, false);
         assert!(shared.expect("never a raise").is_none());
         assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
         assert_ne!(buffer.id(), unaligned.id());
@@ -507,7 +507,7 @@ mod tests {
         let addressed = || device.rt().counters().metrics().exported_blocks_addressed;
         let before = addressed();
         let made =
-            device.new_dma_buf_buffer_of_length_padding_unobserved(on, length, 0x20, Some(32));
+            device.new_exportable_buffer_of_length(on, length, 0x20, Some(32), SurfaceHandle::DmaBuf, false);
         let Some(buffer) = made.expect("never a raise") else {
             assert_eq!(counted(EXPORT_REFUSED_CODE), refusals + 1);
             println!("the device exports no dma-buf: refused, counted");
@@ -535,12 +535,12 @@ mod tests {
         assert!(buffer.export_memory().is_err());
         assert_eq!(buffer.external_write_done(), Ok(()));
         let unaligned =
-            device.new_dma_buf_buffer_of_length_padding_unobserved(on, 4096, 0x20, None);
+            device.new_exportable_buffer_of_length(on, 4096, 0x20, None, SurfaceHandle::DmaBuf, false);
         let unaligned = unaligned.expect("never a raise").expect("a dma-buf buffer");
         assert_eq!(unaligned.export_dma_buf().expect("an export").offset, 0);
         assert_eq!(unaligned.fault_address(), None);
         assert_eq!(addressed() - before, 1, "no address of its block out");
-        let shared = device.new_dma_buf_buffer_of_length_padding_unobserved(on, 4096, 0, None);
+        let shared = device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::DmaBuf, false);
         assert!(shared.expect("never a raise").is_none());
         assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
     }
@@ -556,7 +556,7 @@ mod tests {
     /// other storage make the eager make's buffer, or none, as it does.
     #[test]
     fn deferred_exportable_buffers_on_vulkan() {
-        use crate::core::platform::resource::{MemoryFor, SurfaceHandle};
+        use crate::core::platform::resource::MemoryFor;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -572,7 +572,7 @@ mod tests {
             };
             let refusals = counted(EXPORT_REFUSED_CODE);
             let made =
-                device.new_deferred_exportable_buffer_of_length(on, length, 0x20, Some(32), handle);
+                device.new_exportable_buffer_of_length(on, length, 0x20, Some(32), handle, true);
             let buffer = (made.expect("never a raise")).expect("a deferred buffer");
             assert_eq!((buffer.length(), buffer.storage_mode()), (length, 2));
             assert_eq!(buffer.resource_options(), 0x220);
@@ -619,20 +619,15 @@ mod tests {
             assert_eq!(buffer.external_write_done(), Ok(()));
 
             let used =
-                device.new_deferred_exportable_buffer_of_length(on, 4096, 0x20, None, handle);
+                device.new_exportable_buffer_of_length(on, 4096, 0x20, None, handle, true);
             let used = (used.expect("never a raise")).expect("a deferred buffer");
             assert!(used.make_memory(MemoryFor::Command));
             assert!(used.memory_made());
             let exported = export(&used, handle).expect("an export of memory made by a use");
             assert!(exported.dedicated && exported.offset == 0);
 
-            let shared = device.new_deferred_exportable_buffer_of_length(on, 4096, 0, None, handle);
-            let eager = match handle {
-                SurfaceHandle::Opaque => device.new_exportable_buffer_of_length(on, 4096, 0, None),
-                SurfaceHandle::DmaBuf => {
-                    device.new_dma_buf_buffer_of_length_padding_unobserved(on, 4096, 0, None)
-                }
-            };
+            let shared = device.new_exportable_buffer_of_length(on, 4096, 0, None, handle, true);
+            let eager = device.new_exportable_buffer_of_length(on, 4096, 0, None, handle, false);
             assert_eq!(
                 (shared.expect("never a raise").is_none()),
                 (eager.expect("never a raise").is_none()),

@@ -1512,7 +1512,7 @@ impl World {
     }
 
     /// Has the devices' later dma-buf buffers
-    /// (`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`) hold memory whatever their
+    /// (`GpuDevice::new_exportable_buffer_of_length`) hold memory whatever their
     /// storage, on Linux a memfd's shared mapping of their own, which their export
     /// (`Buffer::export_dma_buf`) hands out, so that a write through the export lands in the
     /// bytes the device's work reads (a stand-in's, [`World::stand_in`]); or, off, as at first,

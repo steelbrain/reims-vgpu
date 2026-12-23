@@ -110,7 +110,7 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     }
     /// No Metal counterpart: the buffer's memory as a new dma-buf of its allocation, with what an
     /// import names ([`ExportedMemory`], its `fd` a dma-buf), where the buffer was made so
-    /// ([`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`](super::device::GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved)).
+    /// ([`GpuDevice::new_exportable_buffer_of_length`](super::device::GpuDevice::new_exportable_buffer_of_length)).
     /// `Err` says why not: the default, and a buffer made as any other.
     fn export_dma_buf(&self) -> Result<ExportedMemory, String> {
         Err("the platform exports no buffer's memory as a dma-buf".to_owned())

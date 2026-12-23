@@ -5,7 +5,7 @@
 //! CPU, as before (`super::VaGuestDecoder`).
 //!
 //! - **The scratch** is a buffer of the decoder's in a dma-buf block of its own
-//!   (`new_dma_buf_buffer_of_length_padding_unobserved`), made at its first 4:4:4 picture and made
+//!   (`new_exportable_buffer_of_length`), made at its first 4:4:4 picture and made
 //!   again, as large as both, for a larger one: a picture's pixels from its first byte, four bytes
 //!   each, in rows of the even width's bytes rounded up to 256 (`TARGET_ALIGNMENT`), so that a
 //!   driver that writes an import's rows of whole alignments alone, from the dma-buf's first byte

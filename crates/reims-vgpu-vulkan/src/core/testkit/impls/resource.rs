@@ -310,12 +310,12 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         self.buffer(|m| m.gpu_wrote)
     }
 
-    /// A dma-buf buffer's memory ([`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`]
+    /// A dma-buf buffer's memory ([`GpuDevice::new_exportable_buffer_of_length`]
     /// on Linux): a new descriptor of the memfd its bytes are a shared mapping of, the whole of
     /// them its allocation, so that a write through a mapping of it lands in the bytes the
     /// device's work reads. `Err` for any other buffer, as the platform's default.
     ///
-    /// [`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`]: crate::core::platform::device::GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved
+    /// [`GpuDevice::new_exportable_buffer_of_length`]: crate::core::platform::device::GpuDevice::new_exportable_buffer_of_length
     #[cfg(target_os = "linux")]
     fn export_dma_buf(&self) -> Result<ExportedMemory, String> {
         let (mem, length) = match &self.state().model {

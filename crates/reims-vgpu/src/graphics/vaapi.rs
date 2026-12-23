@@ -179,7 +179,9 @@ use reims_vgpu_vulkan::core::platform::Platform;
 #[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 #[cfg(unix)]
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedMemory, SurfaceMemory};
+use reims_vgpu_vulkan::core::platform::resource::{
+    Buffer as _, ExportedMemory, SurfaceHandle, SurfaceMemory,
+};
 #[cfg(unix)]
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -1219,12 +1221,11 @@ impl<P: Platform> CacheTargets<P> {
             );
             None
         };
-        let made = device.new_dma_buf_buffer_of_length_padding_unobserved(
+        let made = device.new_exportable_buffer_of_length(
             OnFault::Return,
             PROBE_BYTES,
             STORAGE_PRIVATE,
-            None,
-        );
+            None, SurfaceHandle::DmaBuf, false);
         let probe = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return declined("the platform makes no cache of a dma-buf"),
@@ -1442,12 +1443,11 @@ fn dma_buf_scratch<P: Platform>(
     length: u64,
     zero: impl FnOnce(&P::Buffer) -> Result<(), Unzeroed>,
 ) -> Result<Result<(P::Buffer, CacheBytes<P>, MemoryLife), String>, String> {
-    let made = device.new_dma_buf_buffer_of_length_padding_unobserved(
+    let made = device.new_exportable_buffer_of_length(
         OnFault::Return,
         length,
         STORAGE_PRIVATE,
-        Some(0),
-    );
+        Some(0), SurfaceHandle::DmaBuf, false);
     let buffer = match made {
         Ok(Some(buffer)) => buffer,
         Ok(None) => return Err("the device makes no scratch of a dma-buf".to_owned()),

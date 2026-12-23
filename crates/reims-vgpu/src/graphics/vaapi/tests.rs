@@ -924,7 +924,7 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
 
 /// A picture the driver decoded into a surface of its own, written by its video processing into a
 /// buffer the platform made as a dma-buf device cache
-/// (`new_dma_buf_buffer_of_length_padding_unobserved`), through the cache's memory as the arm
+/// (`new_exportable_buffer_of_length`), through the cache's memory as the arm
 /// hands it ([`CacheBytes`], [`in_place_layout`]), as a picture lands in its output's cache where
 /// the driver's check refused to decode it there, is the CPU's copy of the same picture, read back
 /// by a blit once the platform was told what the driver wrote (`Buffer::external_write_done`):
@@ -986,12 +986,11 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
             let held = height.next_multiple_of(16);
             let (luma_at, chroma_at) = (0, (pitch * held).next_multiple_of(PAGE));
             let len = (chroma_at + pitch * held / 2).next_multiple_of(PAGE);
-            let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
+            let cache = (device.new_exportable_buffer_of_length(
                 OnFault::Return,
                 len,
                 STORAGE_PRIVATE,
-                Some(luma_at),
-            ))
+                Some(luma_at), SurfaceHandle::DmaBuf, false))
             .expect("no raise")
             .expect("a dma-buf cache");
             blit_and_wait(
@@ -1195,12 +1194,11 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
                 },
             ];
             let len = video_cache_length(surface, &planes, None);
-            let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
+            let cache = (device.new_exportable_buffer_of_length(
                 OnFault::Return,
                 len,
                 STORAGE_PRIVATE,
-                Some(0),
-            ))
+                Some(0), SurfaceHandle::DmaBuf, false))
             .expect("no raise")
             .expect("a dma-buf cache");
             blit_and_wait(

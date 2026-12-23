@@ -642,19 +642,18 @@ mod tests {
     fn a_dma_buf_buffers_export_writes_the_bytes_its_dispatch_reads() {
         use std::os::unix::fs::FileExt as _;
 
-        use crate::core::platform::resource::Buffer as _;
+        use crate::core::platform::resource::{Buffer as _, SurfaceHandle};
 
         const PRIVATE: u64 = 2 << 4;
         let p = FakePlatform::new();
         p.world().stand_in("double", double);
         p.world().give_dma_buf_memory(true);
         let d = p.device();
-        let source = (d.new_dma_buf_buffer_of_length_padding_unobserved(
+        let source = (d.new_exportable_buffer_of_length(
             OnFault::Return,
             64,
             PRIVATE,
-            Some(0),
-        ))
+            Some(0), SurfaceHandle::DmaBuf, false))
         .expect("no raise")
         .expect("a buffer");
         assert!(source.contents().is_null(), "a private buffer's contents");
@@ -689,12 +688,11 @@ mod tests {
             "another buffer exports none"
         );
         p.world().give_dma_buf_memory(false);
-        let made = (d.new_dma_buf_buffer_of_length_padding_unobserved(
+        let made = (d.new_exportable_buffer_of_length(
             OnFault::Return,
             64,
             PRIVATE,
-            Some(0),
-        ))
+            Some(0), SurfaceHandle::DmaBuf, false))
         .expect("no raise")
         .expect("a buffer");
         assert!(

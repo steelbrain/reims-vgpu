@@ -414,12 +414,7 @@ mod tests {
         handle: SurfaceHandle,
     ) -> Option<RtObj<crate::rt_platform::RtBuffer>> {
         let on = OnFault::Return;
-        let made = match handle {
-            SurfaceHandle::Opaque => device.new_exportable_buffer_of_length(on, 4096, 0x20, None),
-            SurfaceHandle::DmaBuf => {
-                device.new_dma_buf_buffer_of_length_padding_unobserved(on, 4096, 0x20, None)
-            }
-        };
+        let made = device.new_exportable_buffer_of_length(on, 4096, 0x20, None, handle, false);
         made.expect("never a raise")
     }
 

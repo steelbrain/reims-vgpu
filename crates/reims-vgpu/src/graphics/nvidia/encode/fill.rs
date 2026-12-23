@@ -53,7 +53,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
@@ -320,8 +320,7 @@ impl<P: Platform> Filler<P> {
             OnFault::Return,
             length,
             STORAGE_PRIVATE,
-            None,
-        );
+            None, SurfaceHandle::Opaque, false);
         let buffer = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return Err("the device makes no exportable buffer".to_owned()),

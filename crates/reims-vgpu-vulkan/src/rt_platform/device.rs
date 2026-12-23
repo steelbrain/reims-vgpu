@@ -3489,80 +3489,19 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded_answer
     }
 
-    /// A buffer of zeros of its own exported block, whose memory CUDA imports as an opaque handle
-    /// (`super::export`); `None` where rt makes none, counted, and the caller makes the buffer as
-    /// any other.
+    /// A buffer of zeros of its own exported block (`super::export`), whose memory CUDA imports as
+    /// an opaque handle or VA-API as a dma-buf, its byte `aligned_byte`, where given, on a multiple
+    /// of 256 bytes of the memory; where `deferred`, the block is made at the buffer's first use
+    /// (`super::export`, "Deferred exports"), and a recording holds the buffer as the eager make's.
+    /// `None` where rt makes none, counted, and the caller makes the buffer as any other.
     fn new_exportable_buffer_of_length(
         &self,
         on: OnFault,
         length: u64,
         options: u64,
         aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "m2v.newExportableBufferOfLength",
-            self,
-            length,
-            options,
-            aligned_byte
-        );
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-                let _ = on;
-                let sel = "newBufferWithLength:options: (exportable)";
-                let handle = super::export::opaque_handle();
-                let made =
-                    super::export::exportable(self, sel, handle, length, options, aligned_byte);
-                Ok(made)
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
-    /// A buffer of zeros of its own exported block, whose memory VA-API imports as a dma-buf
-    /// (`super::export`), its byte `aligned_byte`, where given, on a multiple of 256 bytes of the
-    /// memory; `None` where rt makes none, counted, and the caller makes the buffer as any other.
-    /// The bytes between a texture's rows are no matter: rt makes no texture over a buffer.
-    fn new_dma_buf_buffer_of_length_padding_unobserved(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "m2v.newDmaBufBufferOfLengthPaddingUnobserved",
-            self,
-            length,
-            options,
-            aligned_byte
-        );
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-                let _ = on;
-                let sel = "newBufferWithLength:options: (dma-buf)";
-                let handle = rt::ExportHandle::DmaBuf;
-                let made =
-                    super::export::exportable(self, sel, handle, length, options, aligned_byte);
-                Ok(made)
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
-    /// The make for `handle` (`new_exportable_buffer_of_length`'s,
-    /// `new_dma_buf_buffer_of_length_padding_unobserved`'s), its exported block made at the
-    /// buffer's first use (`super::export`, "Deferred exports"). A recording holds it as the
-    /// make for `handle` it stands for, a buffer of zeros.
-    fn new_deferred_exportable_buffer_of_length(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
         handle: crate::core::platform::resource::SurfaceHandle,
+        deferred: bool,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
         use crate::core::platform::resource::SurfaceHandle;
         let (recorded_name, sel, handle) = match handle {
@@ -3582,9 +3521,11 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
                 let _ = on;
-                let made =
-                    super::export::deferred(self, sel, handle, length, options, aligned_byte);
-                Ok(made)
+                let make = match deferred {
+                    true => super::export::deferred,
+                    false => super::export::exportable,
+                };
+                Ok(make(self, sel, handle, length, options, aligned_byte))
             },
         );
         crate::recorder::rec_done!(recorded_call, recorded_answer);

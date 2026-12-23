@@ -130,7 +130,7 @@ use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stre
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedMemory};
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedMemory, SurfaceHandle};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
@@ -486,7 +486,7 @@ fn imports_caches<P: Platform>(
     };
     let start = runtime.now();
     let made =
-        device.new_exportable_buffer_of_length(OnFault::Return, PROBE_BYTES, STORAGE_PRIVATE, None);
+        device.new_exportable_buffer_of_length(OnFault::Return, PROBE_BYTES, STORAGE_PRIVATE, None, SurfaceHandle::Opaque, false);
     let make = runtime.elapsed_since(start);
     let buffer = match made {
         Ok(Some(buffer)) => buffer,
@@ -1305,8 +1305,7 @@ impl<P: Platform> Gathers<P> {
             OnFault::Return,
             length,
             STORAGE_PRIVATE,
-            None,
-        );
+            None, SurfaceHandle::Opaque, false);
         let buffer = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return Err("the device makes no exportable scratch".to_owned()),

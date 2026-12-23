@@ -138,103 +138,39 @@ pub trait GpuDevice<P: Platform>: Handle {
         self.new_buffer_of_length(on, length, options)
     }
     /// No Metal counterpart: a buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
-    /// in an allocation of its own whose memory another API imports
-    /// ([`Buffer::export_memory`](super::resource::Buffer::export_memory)): the host's video
-    /// writes its pictures into the IOSurface device caches so, on its own GPU work. `Ok(None)`
-    /// where the platform makes none (the default, and a device that exports no buffer's memory),
-    /// and the caller makes the buffer as any other. Where `aligned_byte` is given, that byte of
-    /// the buffer lies on a multiple of 256 bytes of its memory, as
-    /// [`new_buffer_of_length_padding_unobserved`](GpuDevice::new_buffer_of_length_padding_unobserved)'s
-    /// does, its export's offset
-    /// ([`ExportedMemory::offset`](super::resource::ExportedMemory::offset)) the buffer's first
-    /// byte as for any. Reached both under a handler and with none: `on` says
-    /// which this call is.
+    /// in an allocation of its own whose memory another API imports through `handle`
+    /// ([`Buffer::export_memory`](super::resource::Buffer::export_memory) for an opaque one,
+    /// [`Buffer::export_dma_buf`](super::resource::Buffer::export_dma_buf) for a dma-buf): the
+    /// host's video writes its pictures into the IOSurface device caches so, on its own GPU work.
+    /// `Ok(None)` where the platform makes none (the default, and a device that exports no
+    /// buffer's memory so), and the caller makes the buffer as any other. Where `aligned_byte` is
+    /// given, that byte of the buffer lies on a multiple of 256 bytes of its memory, its export's
+    /// offset ([`ExportedMemory::offset`](super::resource::ExportedMemory::offset)) the buffer's
+    /// first byte as for any.
+    ///
+    /// Where `deferred`, the platform may make the memory only at the buffer's first use, as a
+    /// deferred buffer's
+    /// ([`new_deferred_buffer_of_length`](GpuDevice::new_deferred_buffer_of_length)): the graphics
+    /// lane's device caches for the host's video in the per-shape form, whose pictures land in a
+    /// surface of their own as a rule, so that a cache whose buffer no decode and no copy reaches
+    /// holds no memory of it (`decode::surface_cache`, "Deferred memory"). Its memory is zeros as
+    /// the platform makes it, ahead of the platform's next work; another API's write ahead of
+    /// that work is the caller's to order after zeros of its own. An export of it makes it where
+    /// it is not made. Where the platform refuses the export as it makes the memory, the memory is
+    /// made as a deferred buffer's, counted, and the buffer exports nothing. Until then its length
+    /// and options are its own, its contents NULL and its GPU address 0. Reached both under a
+    /// handler and with none: `on` says which this call is.
     fn new_exportable_buffer_of_length(
         &self,
         on: OnFault,
         length: u64,
         options: u64,
         aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<P::Buffer>> {
-        let _ = (on, length, options, aligned_byte);
-        Ok(None)
-    }
-    /// No Metal counterpart: a buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
-    /// that declares the bytes between the rows (and slices) of a texture over it unobserved: a
-    /// texture whose rows lie with bytes of the buffer between them may hold those bytes in its
-    /// memory, and change them, and so lies over the buffer's memory where the platform would
-    /// otherwise make it a copy of its own. The graphics lane makes a device cache so where the
-    /// kext gave its surface's layout, as its copies into the pages take the surface's texels
-    /// alone (`decode::surface_cache`). Where `aligned_byte` is given, that byte of the
-    /// buffer lies on a multiple of 256 bytes of its memory, so that a texture whose texels start
-    /// there, or a multiple of 256 bytes past it, lies in its memory as one over its first byte
-    /// does: for a cache whose surface's planes start off such a multiple, as CoreVideo's start
-    /// 32 bytes into their surface. Its length and the answers of its own are
-    /// `new_buffer_of_length`'s. The default, for a platform with neither declaration, makes the
-    /// buffer as `new_buffer_of_length` does. Reached both under a handler and with none: `on`
-    /// says which this call is.
-    fn new_buffer_of_length_padding_unobserved(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<P::Buffer>> {
-        let _ = aligned_byte;
-        self.new_buffer_of_length(on, length, options)
-    }
-    /// No Metal counterpart: a buffer as
-    /// [`new_buffer_of_length_padding_unobserved`](GpuDevice::new_buffer_of_length_padding_unobserved)'s,
-    /// whose memory the platform also exports as a dma-buf
-    /// ([`Buffer::export_dma_buf`](super::resource::Buffer::export_dma_buf)): the host's video
-    /// decodes its pictures into the IOSurface device caches so, its hardware writing the cache's
-    /// memory. `Ok(None)` where the platform makes none (the default, and a device that exports no
-    /// dma-buf of a buffer's memory), and the caller makes the buffer as before. Reached both under
-    /// a handler and with none: `on` says which this call is.
-    fn new_dma_buf_buffer_of_length_padding_unobserved(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<P::Buffer>> {
-        let _ = (on, length, options, aligned_byte);
-        Ok(None)
-    }
-    /// No Metal counterpart: a buffer as
-    /// [`new_exportable_buffer_of_length`](GpuDevice::new_exportable_buffer_of_length)'s, for
-    /// `handle` [`SurfaceHandle::DmaBuf`](super::resource::SurfaceHandle::DmaBuf) as
-    /// [`new_dma_buf_buffer_of_length_padding_unobserved`](GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved)'s,
-    /// whose memory the platform may make only at its first use, as a deferred buffer's
-    /// ([`new_deferred_buffer_of_length`](GpuDevice::new_deferred_buffer_of_length)): the graphics
-    /// lane's device caches for the host's video in the per-shape form, whose pictures land in a
-    /// surface of their own as a rule, so that a cache whose buffer no decode and no copy reaches
-    /// holds no memory of it (`decode::surface_cache`, "Deferred memory"). Its memory is zeros as
-    /// the platform makes it, ahead of the platform's next work; another API's write ahead of
-    /// that work is the caller's to order after zeros of its own. An export of it
-    /// ([`Buffer::export_memory`](super::resource::Buffer::export_memory),
-    /// [`Buffer::export_dma_buf`](super::resource::Buffer::export_dma_buf)) makes it where it is
-    /// not made. Where the platform refuses the export as it makes the memory, the memory is made
-    /// as a deferred buffer's, counted, and the buffer exports nothing. Until then its length and
-    /// options are its own, its contents NULL and its GPU address 0. `Ok(None)` where the platform
-    /// makes none, and the caller makes the buffer as any other. The default makes the buffer as
-    /// the make for `handle` does, its memory at once. Reached both under a handler and with
-    /// none: `on` says which this call is.
-    fn new_deferred_exportable_buffer_of_length(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
         handle: super::resource::SurfaceHandle,
+        deferred: bool,
     ) -> RaiseResult<Option<P::Buffer>> {
-        match handle {
-            super::resource::SurfaceHandle::Opaque => {
-                self.new_exportable_buffer_of_length(on, length, options, aligned_byte)
-            }
-            super::resource::SurfaceHandle::DmaBuf => self
-                .new_dma_buf_buffer_of_length_padding_unobserved(on, length, options, aligned_byte),
-        }
+        let _ = (on, length, options, aligned_byte, handle, deferred);
+        Ok(None)
     }
     /// No Metal counterpart: a surface of `desc`'s planes, each a texture of the platform's,
     /// whose memory another API imports through `desc.handle`
@@ -312,19 +248,17 @@ pub trait GpuDevice<P: Platform>: Handle {
         max_command_buffer_count: u32,
     ) -> Option<P::CommandQueue>;
     /// No Metal counterpart: how many times the platform recovered the device's GPU so far, its
-    /// lost device made again behind the same device object (a new
-    /// `VkDevice` on Vulkan). The textures, pipelines and pooled buffers made
-    /// before a recovery do not carry the host's own work on: the host makes those it keeps for
-    /// its own draws (a display's ramps, tables and pipelines) again once this changes. A
-    /// `Private` buffer's contents are lost (it reads zero), but a `Private` one made for
-    /// another API's import (`Self::new_exportable_buffer_of_length`,
-    /// `Self::new_dma_buf_buffer_of_length_padding_unobserved`) is carried over its own memory,
-    /// which that API's imports reach still, and keeps what the memory holds; one the runtime
-    /// cannot carry so (an opaque descriptor's dedicated allocation) is refused where used. 0,
-    /// never changing, on a platform whose device is not recovered (the default): on the Vulkan
-    /// platform today, as metal2vulkan's runtime makes its `VkDevice` once and has no way to make
-    /// it again behind the same objects after its loss. The callers' work once this changes is for
-    /// a runtime that has.
+    /// lost device made again behind the same device object (a new `VkDevice` on Vulkan). The
+    /// textures, pipelines and pooled buffers made before a recovery do not carry the host's own
+    /// work on: the host makes those it keeps for its own draws (a display's ramps, tables and
+    /// pipelines) again once this changes. A `Private` buffer's contents are lost (it reads zero),
+    /// but a `Private` one made for another API's import (`Self::new_exportable_buffer_of_length`)
+    /// is carried over its own memory, which that API's imports reach still, and keeps what the
+    /// memory holds; one the runtime cannot carry so (an opaque descriptor's dedicated allocation)
+    /// is refused where used. 0, never changing, on a platform whose device is not recovered (the
+    /// default): on the Vulkan platform today, as metal2vulkan's runtime makes its `VkDevice` once
+    /// and has no way to make it again behind the same objects after its loss. The callers' work
+    /// once this changes is for a runtime that has.
     fn recoveries(&self) -> u64 {
         0
     }

@@ -1,6 +1,7 @@
 use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_vulkan::core::platform::ObjId;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
 use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
@@ -985,12 +986,11 @@ fn copy_as_the_cpu(
     let held = height.next_multiple_of(16);
     let chroma_at = luma_at + pitch * held;
     let len = (chroma_at + pitch * (held / 2)).next_multiple_of(PAGE);
-    let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
+    let cache = (device.new_exportable_buffer_of_length(
         OnFault::Return,
         len,
         STORAGE_PRIVATE,
-        Some(luma_at),
-    ))
+        Some(luma_at), SurfaceHandle::DmaBuf, false))
     .expect("no raise")
     .expect("a dma-buf cache");
     blit_and_wait(

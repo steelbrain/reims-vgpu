@@ -5088,11 +5088,13 @@ mod tests {
     /// A page-long buffer of each make of `device`'s by which the host makes buffers of its own
     /// (an IOSurface device cache, a cache in the per-shape form, a staged copy's piece, a
     /// cache for the host's video), Private where the make takes a storage mode, by the make's
-    /// name: those the device makes. The first four make one on every device.
+    /// name: those the device makes. The first three make one on every device.
     fn host_buffers<P: crate::core::platform::Platform>(
         device: &P::Device,
     ) -> Vec<(&'static str, P::Buffer)> {
         use crate::core::platform::device::GpuDevice as _;
+        #[cfg(unix)]
+        use crate::core::platform::resource::SurfaceHandle;
         use crate::core::raise::OnFault;
         let (on, len) = (OnFault::Return, crate::os::PAGE);
         let private = STORAGE_PRIVATE;
@@ -5109,42 +5111,30 @@ mod tests {
                 "new_deferred_buffer_of_length",
                 device.new_deferred_buffer_of_length(on, len, private),
             ),
-            (
-                "new_buffer_of_length_padding_unobserved",
-                device.new_buffer_of_length_padding_unobserved(on, len, private, None),
-            ),
         ];
+        #[cfg(unix)]
+        let exportable = |handle, deferred| {
+            device.new_exportable_buffer_of_length(on, len, private, None, handle, deferred)
+        };
         #[cfg(unix)]
         let made: Vec<_> = made
             .into_iter()
             .chain([
                 (
-                    "new_exportable_buffer_of_length",
-                    device.new_exportable_buffer_of_length(on, len, private, None),
+                    "new_exportable_buffer_of_length (opaque fd)",
+                    exportable(SurfaceHandle::Opaque, false),
                 ),
                 (
-                    "new_dma_buf_buffer_of_length_padding_unobserved",
-                    device.new_dma_buf_buffer_of_length_padding_unobserved(on, len, private, None),
+                    "new_exportable_buffer_of_length (dma-buf)",
+                    exportable(SurfaceHandle::DmaBuf, false),
                 ),
                 (
-                    "new_deferred_exportable_buffer_of_length (opaque fd)",
-                    device.new_deferred_exportable_buffer_of_length(
-                        on,
-                        len,
-                        private,
-                        None,
-                        crate::core::platform::resource::SurfaceHandle::Opaque,
-                    ),
+                    "new_exportable_buffer_of_length (opaque fd, deferred)",
+                    exportable(SurfaceHandle::Opaque, true),
                 ),
                 (
-                    "new_deferred_exportable_buffer_of_length (dma-buf)",
-                    device.new_deferred_exportable_buffer_of_length(
-                        on,
-                        len,
-                        private,
-                        None,
-                        crate::core::platform::resource::SurfaceHandle::DmaBuf,
-                    ),
+                    "new_exportable_buffer_of_length (dma-buf, deferred)",
+                    exportable(SurfaceHandle::DmaBuf, true),
                 ),
             ])
             .collect();
@@ -5160,14 +5150,14 @@ mod tests {
     }
 
     /// Each of `buffers` ([`host_buffers`]) has its stream id and its make in `calls`, the first
-    /// four makes' among them, and the stream in `streams` counts no object it could not name.
+    /// three makes' among them, and the stream in `streams` counts no object it could not name.
     fn assert_host_buffers_named<B: RecObj>(
         streams: &std::path::Path,
         calls: &[Call],
         buffers: &[(&'static str, B)],
     ) {
         let names: Vec<&str> = buffers.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names.get(..4), Some(&HOST_BUFFER_MAKES[..]), "{names:?}");
+        assert_eq!(names.get(..3), Some(&HOST_BUFFER_MAKES[..]), "{names:?}");
         for (name, buffer) in buffers {
             let id = id_at(buffer.rec_ptr());
             let id = id.unwrap_or_else(|| panic!("{name}'s buffer has no stream id"));
@@ -5181,11 +5171,10 @@ mod tests {
     }
 
     /// The makes of [`host_buffers`] that make a buffer on every device.
-    const HOST_BUFFER_MAKES: [&str; 4] = [
+    const HOST_BUFFER_MAKES: [&str; 3] = [
         "new_buffer_of_length",
         "new_scratch_buffer_of_length",
         "new_deferred_buffer_of_length",
-        "new_buffer_of_length_padding_unobserved",
     ];
 
     /// On rt, a buffer whose memory is made at its first use (`new_deferred_buffer_of_length`, an

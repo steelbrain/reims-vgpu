@@ -54,26 +54,19 @@ pub const COUNTED_QUEUE: &str = "newCommandQueueWithMaxCommandBufferCount:";
 /// no selector of Metal's names it.
 pub const UNSHARED_QUEUE_WITH_COUNT: &str = "newCommandQueueWithMaxCommandBufferCount: (unshared)";
 
-/// The name the fake logs and scripts [`GpuDevice::new_buffer_of_length_padding_unobserved`]
-/// under: no selector of Metal's names it.
-pub const PADDING_UNOBSERVED_BUFFER: &str = "newBufferWithLength:options: (padding unobserved)";
+/// The name the fake logs and scripts `GpuDevice::new_exportable_buffer_of_length` under for
+/// `SurfaceHandle::DmaBuf`: no selector of Metal's names it.
+pub const DMA_BUF_BUFFER: &str = "newBufferWithLength:options: (dma-buf)";
 
-/// The name the fake logs and scripts `GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`
-/// under: no selector of Metal's names it.
-pub const DMA_BUF_BUFFER: &str = "newBufferWithLength:options: (dma-buf, padding unobserved)";
-
-/// The name the fake logs and scripts `GpuDevice::new_exportable_buffer_of_length` under: no
-/// selector of Metal's names it.
+/// The name the fake logs and scripts `GpuDevice::new_exportable_buffer_of_length` under for
+/// `SurfaceHandle::Opaque`: no selector of Metal's names it.
 pub const EXPORTABLE_BUFFER: &str = "newBufferWithLength:options: (exportable)";
 
-/// The name the fake logs and scripts `GpuDevice::new_deferred_exportable_buffer_of_length` under
-/// for `SurfaceHandle::Opaque`: no selector of Metal's names it.
+/// [`EXPORTABLE_BUFFER`]'s name for a deferred one.
 pub const DEFERRED_EXPORTABLE_BUFFER: &str = "newBufferWithLength:options: (deferred, exportable)";
 
-/// The name the fake logs and scripts `GpuDevice::new_deferred_exportable_buffer_of_length` under
-/// for `SurfaceHandle::DmaBuf`: no selector of Metal's names it.
-pub const DEFERRED_DMA_BUF_BUFFER: &str =
-    "newBufferWithLength:options: (deferred, dma-buf, padding unobserved)";
+/// [`DMA_BUF_BUFFER`]'s name for a deferred one.
+pub const DEFERRED_DMA_BUF_BUFFER: &str = "newBufferWithLength:options: (deferred, dma-buf)";
 
 /// The name the fake logs and scripts each plane's texture of `GpuDevice::new_exported_surface`
 /// under, where its world makes such surfaces ([`World::give_exported_surfaces`]), with the
@@ -294,28 +287,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         )
     }
 
-    /// Logged and scripted under [`PADDING_UNOBSERVED_BUFFER`], as no selector of Metal's names
-    /// it, with the aligned byte after the length and options (0 for none); its buffer is
-    /// `newBufferWithLength:options:`'s, its memory starting where the fake's starts.
-    fn new_buffer_of_length_padding_unobserved(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
-        self.make(
-            Policy::On(on),
-            PADDING_UNOBSERVED_BUFFER,
-            vec![
-                Arg::U64(length),
-                Arg::U64(options),
-                Arg::U64(aligned_byte.unwrap_or(0)),
-            ],
-            |w| new_buffer(w, length, options, Backing::Fresh, None),
-        )
-    }
-
     /// Logged and scripted under [`DEFERRED_BUFFER`], as no selector of Metal's names it; its
     /// buffer is `newBufferWithLength:options:`'s, its memory not made until
     /// [`Buffer::make_memory`](crate::core::platform::resource::Buffer::make_memory) makes it
@@ -365,72 +336,32 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         )
     }
 
-    /// Logged and scripted under [`EXPORTABLE_BUFFER`], as no selector of Metal's names it, with
-    /// the aligned byte after the length and options (0 for none); its buffer is
-    /// `newBufferWithLength:options:`'s, which exports nothing.
+    /// Logged and scripted under [`EXPORTABLE_BUFFER`] or [`DMA_BUF_BUFFER`], by `handle`, and where
+    /// `deferred` under [`DEFERRED_EXPORTABLE_BUFFER`] or [`DEFERRED_DMA_BUF_BUFFER`], as no
+    /// selector of Metal's names them, with the aligned byte after the length and options (0 for
+    /// none). Where the world gives dma-buf buffers memory (`World::give_dma_buf_memory`), on
+    /// Linux, an eager dma-buf buffer's bytes are a memfd's shared mapping whatever its storage
+    /// ([`dma_buf_backing`]), which its export hands out again ([`Buffer::export_dma_buf`]); any
+    /// other is `newBufferWithLength:options:`'s, which exports nothing, a deferred one's memory
+    /// not made until
+    /// [`Buffer::make_memory`](crate::core::platform::resource::Buffer::make_memory) makes it.
+    ///
+    /// [`Buffer::export_dma_buf`]: crate::core::platform::resource::Buffer::export_dma_buf
     fn new_exportable_buffer_of_length(
         &self,
         on: OnFault,
         length: u64,
         options: u64,
         aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
-        self.make(
-            Policy::On(on),
-            EXPORTABLE_BUFFER,
-            vec![
-                Arg::U64(length),
-                Arg::U64(options),
-                Arg::U64(aligned_byte.unwrap_or(0)),
-            ],
-            |w| new_buffer(w, length, options, Backing::Fresh, None),
-        )
-    }
-
-    /// Logged and scripted under [`DMA_BUF_BUFFER`], as no selector of Metal's names it, with the
-    /// aligned byte after the length and options (0 for none). Where the world gives dma-buf
-    /// buffers memory (`World::give_dma_buf_memory`), on Linux, its bytes are a memfd's shared
-    /// mapping whatever its storage ([`dma_buf_backing`]), which its export hands out again
-    /// ([`Buffer::export_dma_buf`]); else its buffer is `newBufferWithLength:options:`'s, which
-    /// exports nothing.
-    ///
-    /// [`Buffer::export_dma_buf`]: crate::core::platform::resource::Buffer::export_dma_buf
-    fn new_dma_buf_buffer_of_length_padding_unobserved(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
-        self.make(
-            Policy::On(on),
-            DMA_BUF_BUFFER,
-            vec![
-                Arg::U64(length),
-                Arg::U64(options),
-                Arg::U64(aligned_byte.unwrap_or(0)),
-            ],
-            |w| new_buffer(w, length, options, dma_buf_backing(w, length), None),
-        )
-    }
-
-    /// Logged and scripted under [`DEFERRED_EXPORTABLE_BUFFER`] (`SurfaceHandle::Opaque`) or
-    /// [`DEFERRED_DMA_BUF_BUFFER`] (`SurfaceHandle::DmaBuf`), as no selector of Metal's names it,
-    /// with the aligned byte after the length and options (0 for none); its buffer is
-    /// [`DEFERRED_BUFFER`]'s, its memory not made until
-    /// [`Buffer::make_memory`](crate::core::platform::resource::Buffer::make_memory) makes it,
-    /// which exports nothing.
-    fn new_deferred_exportable_buffer_of_length(
-        &self,
-        on: OnFault,
-        length: u64,
-        options: u64,
-        aligned_byte: Option<u64>,
         handle: crate::core::platform::resource::SurfaceHandle,
+        deferred: bool,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
-        let sel = match handle {
-            crate::core::platform::resource::SurfaceHandle::Opaque => DEFERRED_EXPORTABLE_BUFFER,
-            crate::core::platform::resource::SurfaceHandle::DmaBuf => DEFERRED_DMA_BUF_BUFFER,
+        use crate::core::platform::resource::SurfaceHandle;
+        let sel = match (handle, deferred) {
+            (SurfaceHandle::Opaque, false) => EXPORTABLE_BUFFER,
+            (SurfaceHandle::DmaBuf, false) => DMA_BUF_BUFFER,
+            (SurfaceHandle::Opaque, true) => DEFERRED_EXPORTABLE_BUFFER,
+            (SurfaceHandle::DmaBuf, true) => DEFERRED_DMA_BUF_BUFFER,
         };
         self.make(
             Policy::On(on),
@@ -441,8 +372,14 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 Arg::U64(aligned_byte.unwrap_or(0)),
             ],
             |w| {
-                let b = new_buffer(w, length, options, Backing::Fresh, None)?;
-                if let Model::Buffer(m) = &mut b.state().model {
+                let backing = match sel {
+                    DMA_BUF_BUFFER => dma_buf_backing(w, length),
+                    _ => Backing::Fresh,
+                };
+                let b = new_buffer(w, length, options, backing, None)?;
+                if let Model::Buffer(m) = &mut b.state().model
+                    && deferred
+                {
                     m.deferred = Some(false);
                 }
                 Some(b)

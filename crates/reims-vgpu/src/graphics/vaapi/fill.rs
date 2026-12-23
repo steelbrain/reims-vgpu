@@ -5,7 +5,7 @@
 //! (`nvidia::encode::fill`).
 //!
 //! - **The input** is a buffer in a dma-buf block of its own
-//!   (`new_dma_buf_buffer_of_length_padding_unobserved`), made on a session's first frame, its
+//!   (`new_exportable_buffer_of_length`), made on a session's first frame, its
 //!   memory exported once and imported on the encoder's display as a surface of the encoder's
 //!   input shape, its format and coded size (`VideoEncoder::import_input`), laid out as the
 //!   encoder says (`VideoEncoder::input_layout`, asked once a shape): as the driver lays out its
@@ -86,7 +86,7 @@ use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::MtlSize;
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
@@ -854,12 +854,11 @@ impl<P: Platform> DeviceFiller<P> {
         let made = self
             .pipeline
             .device
-            .new_dma_buf_buffer_of_length_padding_unobserved(
+            .new_exportable_buffer_of_length(
                 OnFault::Return,
                 length,
                 STORAGE_PRIVATE,
-                Some(0),
-            );
+                Some(0), SurfaceHandle::DmaBuf, false);
         let buffer = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return Err("the device makes no buffer of a dma-buf".to_owned()),

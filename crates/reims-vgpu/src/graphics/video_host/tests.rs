@@ -10,6 +10,7 @@ use reims_vgpu_video::core::device_memory::GuestTarget;
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::device_wait::Unfinished;
 use reims_vgpu_video::core::runtime::{Counted, StdRuntime};
+use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
@@ -852,8 +853,8 @@ impl reims_vgpu_vulkan::core::platform::resource::SurfaceMemory for Acquires {
         Ok(())
     }
 
-    fn handle(&self) -> reims_vgpu_vulkan::core::platform::resource::SurfaceHandle {
-        reims_vgpu_vulkan::core::platform::resource::SurfaceHandle::DmaBuf
+    fn handle(&self) -> SurfaceHandle {
+        SurfaceHandle::DmaBuf
     }
 
     fn in_place(&self) -> bool {
@@ -1194,12 +1195,11 @@ fn a_landing_whose_gpu_copy_lost_its_wait_is_signalled_once_the_copy_ends() {
     let s = session(&p, answers, &log);
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     // A device cache with memory, which the copy's stand-in writes: a dma-buf buffer's.
-    let cache = (p.device().new_dma_buf_buffer_of_length_padding_unobserved(
+    let cache = (p.device().new_exportable_buffer_of_length(
         OnFault::Return,
         16384,
         PRIVATE,
-        Some(0),
-    ))
+        Some(0), SurfaceHandle::DmaBuf, false))
     .expect("no raise")
     .expect("a cache");
     // The scratch's zero fill is waited for as any, and the copy's wait is lost.

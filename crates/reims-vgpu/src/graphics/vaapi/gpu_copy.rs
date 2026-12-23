@@ -17,7 +17,7 @@
 //!   as a VideoToolbox picture the GPU copied (`vt::GPU_COPIED`, with its KiB,
 //!   `vt::GPU_COPIED_KIB`), and the decoder logs why the driver declined it once a reason.
 //! - **The scratch** is a buffer of the session's in a dma-buf block of its own
-//!   (`new_dma_buf_buffer_of_length_padding_unobserved`), the platform's, made at the session's
+//!   (`new_exportable_buffer_of_length`), the platform's, made at the session's
 //!   first picture and made again for a picture of another size: the picture's luma plane from
 //!   its first byte and its chroma plane right after the luma's rows, the crop's and the coded
 //!   rows below it that the output's luma plane holds as far as the decoded picture has them, at
