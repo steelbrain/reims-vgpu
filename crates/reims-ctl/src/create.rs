@@ -2024,6 +2024,7 @@ fn installer_media_until(
         );
     }
     let part = dir.join(format!("{INSTALLER_COPY}.part"));
+    let _awake = crate::awake::hold();
     let converted = convert_dmg(src, &part, progress, cancel);
     if let Err(e) = converted {
         let _ = std::fs::remove_file(&part);

@@ -628,6 +628,7 @@ fn keep_raw_with(
                 size(free)
             );
         }
+        let _awake = crate::awake::hold();
         for ((from, to, why), bytes) in refused.iter().zip(&bytes) {
             check_cancel(cancel)?;
             let name = file_name(from);

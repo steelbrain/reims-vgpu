@@ -1,7 +1,7 @@
 //! Keeps the computer from going to sleep for want of use while reims-ctl works by itself: a
-//! create, with its download, its restore and its disk's copy, a compaction, and an update. People
-//! start these and leave, and a computer nobody uses goes to sleep after its set minutes with the
-//! work half done.
+//! create, with its download, its restore and its disk's copy, a compaction, a snapshot's full
+//! copy, an installer's conversion, and an update. People start these and leave, and a computer
+//! nobody uses goes to sleep after its set minutes with the work half done.
 //!
 //! [`hold`] keeps it awake until what it returns drops, or this process ends, however it ends. The
 //! screen may go dark, and a closed lid and the person's own Sleep do what they always do. It is an
