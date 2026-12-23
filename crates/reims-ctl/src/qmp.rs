@@ -24,6 +24,13 @@ pub struct Qmp {
     timeout: Duration,
 }
 
+/// Whether `e`, a client's error, says that QEMU took nothing from it: it did not answer
+/// ([`Unanswered`]), or its socket takes no connection.
+pub fn untaken(e: &anyhow::Error) -> bool {
+    let refused = |e: &std::io::Error| e.kind() == ErrorKind::ConnectionRefused;
+    e.is::<Unanswered>() || e.chain().any(|c| c.downcast_ref().is_some_and(refused))
+}
+
 /// QEMU did not answer on its socket within a client's timeout: another client holds it (the
 /// module's doc), or QEMU itself stands still.
 #[derive(Debug)]

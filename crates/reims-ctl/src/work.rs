@@ -76,9 +76,19 @@ impl Waited {
         self.look_at(Instant::now())
     }
 
+    /// [`Self::look`] where up to `most` of the time since the last look was spent on what the wait
+    /// itself does, which counts too.
+    pub fn look_over(&mut self, most: Duration) -> Duration {
+        self.count(Instant::now(), most)
+    }
+
     fn look_at(&mut self, now: Instant) -> Duration {
+        self.count(now, Waited::STEP)
+    }
+
+    fn count(&mut self, now: Instant, most: Duration) -> Duration {
         let since = now.saturating_duration_since(self.looked);
-        self.awake += since.min(Waited::STEP);
+        self.awake += since.min(most);
         self.looked = now;
         self.awake
     }

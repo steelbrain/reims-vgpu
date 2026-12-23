@@ -3533,6 +3533,10 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// anything up. A stop with no `timeout` sends no request: it waits for the guest, its save
 /// prompts among it, as long as that takes.
 ///
+/// Where QEMU takes none of them ([`qmp::untaken`]), as while another program's client holds its
+/// socket, the guest runs on unasked: a stop with a `timeout` asks again each [`ASK_AGAIN`], for up
+/// to twice the `timeout`, and the guest has the whole `timeout` from the first that is taken.
+///
 /// An arm64 VM in its first boot ([`crate::first_boot::left`]) gets neither: the stop powers the
 /// VM off at once, saying that its next start finishes what that boot did, and with no
 /// `timeout`, which powers nothing off, ends at once with an error saying the same. A stop there
@@ -3654,13 +3658,17 @@ fn stop_qemu(
             .map(|k| json!({ "type": "qcode", "data": k }))
             .collect();
         let keys = json!({ "keys": chord, "hold-time": 200 });
-        let asked = match qmp::run(&sock, "send-key", Some(keys)) {
+        let send_keys = || qmp::run(&sock, "send-key", Some(keys.clone()));
+        // Whether QEMU took nothing of what was asked ([`qmp::untaken`]), and may yet.
+        let mut busy = false;
+        let mut asked = match send_keys() {
             Ok(_) => {
-                progress("asked the guest to shut down (Control-Option-Command-Power)");
+                progress(KEYS_SENT);
                 true
             }
             Err(e) => {
                 progress(&keys_unsent(&e));
+                busy = qmp::untaken(&e);
                 false
             }
         };
@@ -3672,9 +3680,17 @@ fn stop_qemu(
         let request_at = request_at(timeout);
         let mut requested = false;
         let mut looked = Instant::now();
+        let mut unreached = crate::work::Waited::new();
+        let mut tried = Instant::now();
         loop {
-            let spent = waited.look();
-            if timeout.is_some_and(|t| spent >= t) {
+            // The timeout is the guest's, from when it was asked. While nothing asked it, QEMU has
+            // twice as long to take something: as long as another program's client holds its socket
+            // it takes nothing, and the guest, which runs on, would be cut off.
+            let (mut spent, asking) = (waited.look(), unreached.look_over(ASKS_WAIT));
+            if busy {
+                spent = asking;
+            }
+            if timeout.is_some_and(|t| spent >= if busy { t * 2 } else { t }) {
                 break;
             }
             if !alive(p) {
@@ -3687,18 +3703,39 @@ fn stop_qemu(
                 }
                 looked = Instant::now();
             }
+            if busy && button && tried.elapsed() >= ASK_AGAIN {
+                tried = Instant::now();
+                (button, requested) = (false, false);
+                if send_keys().is_ok() {
+                    progress(KEYS_SENT);
+                    (asked, unasked, busy) = (true, false, false);
+                    waited = crate::work::Waited::new();
+                    spent = Duration::ZERO;
+                }
+            }
             if !button && (!asked || spent >= button_at) {
                 button = true;
                 match qmp::run(&sock, "system_powerdown", None) {
-                    Ok(_) => progress("still running: pressed its power button"),
+                    Ok(_) => {
+                        progress("still running: pressed its power button");
+                        if busy {
+                            (unasked, busy) = (false, false);
+                            waited = crate::work::Waited::new();
+                            spent = Duration::ZERO;
+                        }
+                    }
                     Err(e) if !asked && timeout.is_none() => bail!(
                         "{e:#}: neither the keys nor the power button reach {}, which runs on; \
                          a forced stop powers it off",
                         vm.name()
                     ),
                     Err(e) => {
-                        progress(&button_unsent(&e, asked));
+                        // Told once, not at each try.
+                        if !unasked {
+                            progress(&button_unsent(&e, asked));
+                        }
                         unasked = !asked;
+                        busy = unasked && qmp::untaken(&e);
                     }
                 }
             }
@@ -3711,7 +3748,10 @@ fn stop_qemu(
                 // the stop goes on as it did before the request.
                 if request_stop(&sock).is_ok() {
                     progress(REQUESTED);
-                    unasked = false;
+                    if busy {
+                        waited = crate::work::Waited::new();
+                    }
+                    (unasked, busy) = (false, false);
                 }
             }
             std::thread::sleep(Duration::from_millis(300));
@@ -3768,6 +3808,16 @@ fn unreachable(vm: &Vm) -> String {
 /// The display device's property whose set to true asks the guest to shut down (QEMU's
 /// reims-graphics-pci `x-stop-request`, the library's `rvg_graphics_device_request_stop`).
 const STOP_REQUEST_PROPERTY: &str = "x-stop-request";
+
+/// What a stop says once QEMU took the keys that ask the guest to shut down.
+const KEYS_SENT: &str = "asked the guest to shut down (Control-Option-Command-Power)";
+
+/// How long a stop none of whose requests QEMU took waits before it asks again.
+const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
+
+/// The longest one turn of a stop takes that asks for all it can and is not answered: the keys, the
+/// button and the drivers' request, 10 s each ([`qmp::run`]), and its look at the VM's state.
+const ASKS_WAIT: Duration = Duration::from_secs(35);
 
 /// What a stop says once the guest's drivers took its request to shut down.
 pub const REQUESTED: &str = "asked it to shut down through reims-vgpu's drivers too";
@@ -3861,7 +3911,7 @@ pub const UNANSWERED: &str = "QEMU does not answer: ending it";
 /// not answer took no `quit`: it is told, and an end QEMU takes as one follows at once.
 fn power_off(vm: &Vm, p: i32, progress: &mut impl FnMut(&str)) -> Result<()> {
     let quit = qmp::run(&vm.qmp_socket(), "quit", None);
-    let unanswered = quit.as_ref().is_err_and(|e| e.is::<qmp::Unanswered>());
+    let unanswered = quit.as_ref().is_err_and(qmp::untaken);
     let quit = quit.is_ok();
     if unanswered {
         progress(UNANSWERED);
@@ -7848,6 +7898,41 @@ mod tests {
         stop(&f.vm, false, None, |s| steps.push(s.to_string())).unwrap();
         fails.join().unwrap();
         assert_eq!(steps[steps.len() - 2..], [FAILED, "powered off"]);
+    }
+
+    /// A stop none of whose requests QEMU took, as while another program's client holds its socket,
+    /// asks again until one is taken, and gives the guest its whole timeout from then: it powers off
+    /// no guest that nobody asked and that shuts down once asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_asks_again_until_qemu_takes_it_and_then_waits_its_timeout() {
+        let f = FakeQemu::new("stop-again", "running", false);
+        let sock = f.vm.qmp_socket();
+        let away = sock.with_extension("away");
+        std::fs::rename(&sock, &away).unwrap();
+        // A socket that takes no connection: nobody listens there any more.
+        drop(crate::os::UnixListener::bind(&sock).unwrap());
+        let timeout = Duration::from_secs(4);
+        let qemu = f.qemu.clone();
+        let guest = std::thread::spawn(move || {
+            // Past the timeout, QEMU takes connections again.
+            std::thread::sleep(timeout * 3 / 2);
+            std::fs::rename(&away, &sock).unwrap();
+            // The guest shuts down past twice the timeout, and within it of being asked.
+            std::thread::sleep(timeout * 5 / 8);
+            let mut qemu = qemu.lock().unwrap().take().expect("no quit was sent");
+            let _ = qemu.kill();
+            let _ = qemu.wait();
+        });
+        let mut steps = Vec::new();
+        stop(&f.vm, false, Some(timeout), |s| steps.push(s.to_string())).unwrap();
+        guest.join().unwrap();
+        assert_eq!(steps.last().unwrap(), "shut down", "{steps:?}");
+        assert_eq!(steps.iter().filter(|s| *s == KEYS_SENT).count(), 1);
+        // Said once, however often it asked.
+        let unsent = |s: &&String| s.contains("did not reach");
+        assert_eq!(steps.iter().filter(unsent).count(), 2, "{steps:?}");
+        assert!(!f.commands().contains(&"quit".to_string()));
     }
 
     /// A stop says of each request to shut down that did not reach the guest what QMP answered,
