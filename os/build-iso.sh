@@ -25,6 +25,8 @@
 #   3b. where the repositories' cachyos-calamares, the installer, needs an older kpmcore than
 #      theirs (Arch Linux moves to a new one before CachyOS builds the installer against it), puts
 #      that one, which os/kpmcore-pins names, in a repository of the build's own, ahead of them;
+#      then checks that the repositories have every package of the installer's first step,
+#      CachyOS's pacstrap, as cachyos-calamares names them;
 #   3c. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries them in
 #      the live system at /usr/share/reimsos/repo, with the closure of their dependencies from
 #      the repositories below, in a repository the live system's pacman.conf names as
@@ -151,7 +153,8 @@ fit=$work/kpmcore-fit
 mkdir -p "$fit/packages" "$fit/calamares"
 pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Swdd --noconfirm \
     --cachedir "$fit/packages" cachyos-calamares kpmcore > /dev/null
-bsdtar -xf "$fit"/packages/cachyos-calamares-*.pkg.tar.zst -C "$fit/calamares" usr/bin usr/lib
+bsdtar -xf "$fit"/packages/cachyos-calamares-*.pkg.tar.zst -C "$fit/calamares" \
+    usr/bin usr/lib etc/calamares/modules/pacstrap.conf
 needed=$({ find "$fit/calamares" -type f -exec readelf -d {} + 2> /dev/null || true; } |
     sed -n 's/.*(NEEDED).*\[\(libkpmcore\.so\.[0-9]*\)\].*/\1/p' | sort -u)
 [[ $needed =~ ^libkpmcore\.so\.[0-9]+$ ]] ||
@@ -172,6 +175,26 @@ else
     sed -i "0,/^\[cachyos\]/s||[kpmcore-fit]\nSigLevel = Never\nServer = file://$older\n\n[cachyos]|" \
         "$work/profile/pacman.conf"
 fi
+
+# Every package of the installer's first step, CachyOS's pacstrap, is in the repositories too: that
+# step comes after the disk is erased. The names are its configuration's basePackages, and those
+# its code adds for the kernels, the boot loader, the file system and the processor: every one a
+# user of Reims OS's installer can get, so all but the handhelds' (deckify) and bcachefs's, which
+# the installer offers nobody. With -w, pacman takes no two of them for a conflict: no user gets
+# two boot loaders.
+strap=$fit/calamares/usr/lib/calamares/modules/pacstrap/main.py
+strap_conf=$fit/calamares/etc/calamares/modules/pacstrap.conf
+mapfile -t base < <(sed -n '/^basePackages:/,/^[^ ]/s/^  - \([a-z0-9][a-z0-9@._+-]*\)$/\1/p' "$strap_conf")
+mapfile -t added < <(tr '\n' ' ' < "$strap" |
+    grep -oE 'base_packages(\.append\(| \+= *\[)[^])]*' | grep -oE '"[a-z0-9@._+-]+"' | tr -d '"' |
+    grep -vE 'deckify|bcachefs' | sort -u)
+((${#base[@]} > 0)) || die "found no package in cachyos-calamares' pacstrap.conf"
+printf '%s\n' "${added[@]}" | grep -xF linux-cachyos > /dev/null ||
+    die "found no kernel among the packages cachyos-calamares' pacstrap adds: ${added[*]:-none}"
+pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Swp --print-format '%n' \
+    "${base[@]}" "${added[@]}" > /dev/null ||
+    die "the repositories lack a package of the installer's first step (pacman's error above)"
+echo "build-iso: the repositories have the $((${#base[@]} + ${#added[@]})) packages the installer's first step names"
 
 # Reims OS's own packages, for the installer, where --repo gives them, with every package they
 # depend on: the repository inside the live system's image, which its pacman.conf names. The
