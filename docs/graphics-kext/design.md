@@ -5417,7 +5417,8 @@ until any of its deferred posts is answered (`TakeAnswers` with
 `kRgfxTakeAnyAnswer`), whichever thread then takes the answer
 (`guest/bundle/src/RgfxPipelineAwaits.hpp`). Where the kext has no slot for an
 await and the process has none open, or where the device stops or the context
-closes, the handler is called at once. On the host an await's answer lies with
+closes, the handler is called at once. So it is where the kext refuses the wait,
+which the bundle logs once a process. On the host an await's answer lies with
 the pending pipeline, and the thread that stores the pipeline posts it
 (`crates/reims-vgpu/src/graphics/compile.rs`, "An await"). It does not move
 the pipeline's compile ahead of others: the replies that synchronous creates

@@ -932,17 +932,20 @@ IOReturn RgfxAcceleratorUserClient::takeAnswersMethod(IOExternalMethodArguments 
 	const bool open = hasContext;
 	const UInt32 ctx = context;
 	IOLockUnlock(listLock);
-	if (!open)
-		return kIOReturnBadArgument;
 	UInt32 length = 0, count = 0;
-	if (a->scalarInput[0] == kRgfxTakeAnyAnswer) {
+	switch (rgfxTakeAskOf(open, a->scalarInput[0], a->structureOutput != nullptr)) {
+	case kRgfxTakeClosed:
+		return kIOReturnNotOpen;
+	case kRgfxTakeRefused:
+		return kIOReturnBadArgument;
+	case kRgfxTakeWaitsForAny:
 		a->scalarOutput[0] = 0;
 		a->structureOutputSize = 0;
 		return owner->takeDeferred(ctx, kRgfxTakeAnyAnswer, kAnswerWait, nullptr, 0, &length,
 		                           &count);
+	case kRgfxTakeAnswers:
+		break;
 	}
-	if (!a->structureOutput)
-		return kIOReturnBadArgument;
 	owner->takeDeferred(ctx, a->scalarInput[0], kAnswerWait,
 	                    static_cast<UInt8 *>(a->structureOutput), a->structureOutputSize, &length,
 	                    &count);

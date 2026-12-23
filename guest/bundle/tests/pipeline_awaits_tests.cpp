@@ -2,8 +2,8 @@
  * pipeline_awaits_tests: the calls an asynchronous pipeline create's handler waits for
  * (RgfxPipelineAwaits.hpp), against a kext of the test's own: each runs once and after its answer,
  * whichever thread takes the answer; hundreds at once keep one thread waiting and no more of the
- * kext's slots than they may; and each still runs where the kext has no slot, the device stops or
- * the context's slots are dropped.
+ * kext's slots than they may; and each still runs where the kext has no slot or refuses the wait, the
+ * device stops or the context's slots are dropped.
  * Part of the serialiser check (serializer_tests.cpp calls rgfxPipelineAwaitsTests). No Metal.
  */
 
@@ -37,6 +37,8 @@ struct Kext {
 	size_t mostHeld = 0;
 	int sleepers = 0, mostSleepers = 0, waits = 0;
 	bool stopped = false;
+	// Does not take the wait for any answer.
+	bool refuses = false;
 	// Answers each post, and has another thread take the answer, before the post returns.
 	bool early = false;
 	RgfxPipelineAwaits awaits;
@@ -72,6 +74,8 @@ struct Kext {
 		Kext *k = static_cast<Kext *>(context);
 		std::unique_lock<std::mutex> hold(k->lock);
 		k->waits++;
+		if (k->refuses)
+			return RgfxAwaitWait::kRefused;
 		k->mostSleepers = std::max(k->mostSleepers, ++k->sleepers);
 		k->changed.wait(hold, [k] { return k->stopped || !k->ready.empty() || k->waiting.empty(); });
 		k->sleepers--;
@@ -310,6 +314,31 @@ void test_the_device_s_stop_and_the_context_s_close_run_every_call()
 	CHECK(ran == 1);
 }
 
+// A kext that refuses the wait is told from one whose context closed: the calls run all the same, and
+// the refusal is counted.
+void test_a_refused_wait_runs_every_call_and_is_counted()
+{
+	CHECK(rgfxAwaitWaitOf(kIOReturnSuccess) == RgfxAwaitWait::kAnswered);
+	CHECK(rgfxAwaitWaitOf(kIOReturnNotFound) == RgfxAwaitWait::kNone);
+	CHECK(rgfxAwaitWaitOf(kIOReturnNotOpen) == RgfxAwaitWait::kEnded);
+	CHECK(rgfxAwaitWaitOf(kIOReturnNotReady) == RgfxAwaitWait::kEnded);
+	CHECK(rgfxAwaitWaitOf(kIOReturnBadArgument) == RgfxAwaitWait::kRefused);
+	CHECK(rgfxAwaitWaitOf(kIOReturnUnsupported) == RgfxAwaitWait::kRefused);
+	Kext k;
+	k.refuses = true;
+	std::atomic<int> ran{0};
+	for (int i = 0; i < 40; i++)
+		k.awaits.await(i, [&] { ran++; }, k.spawn());
+	CHECK(soon([&] { return k.awaits.pending() == 0; }));
+	k.join();
+	CHECK(ran == 40 && k.awaits.refusals() != 0);
+	Kext stopped;
+	stopped.awaits.await(7, [&] { ran++; }, stopped.spawn());
+	stopped.stop();
+	stopped.join();
+	CHECK(ran == 41 && stopped.awaits.refusals() == 0);
+}
+
 } // namespace
 
 void rgfxPipelineAwaitsTests()
@@ -321,4 +350,5 @@ void rgfxPipelineAwaitsTests()
 	test_an_answer_another_thread_takes();
 	test_no_slot_runs_the_call_or_waits_for_one();
 	test_the_device_s_stop_and_the_context_s_close_run_every_call();
+	test_a_refused_wait_runs_every_call_and_is_counted();
 }

@@ -192,6 +192,29 @@ inline bool rgfxSubmitDestroysBehind(uint32_t type, bool posted, bool unanswered
 	return posted && rgfxSubmitMakes(type) && (unanswered || closedSince);
 }
 
+// What a client's kRgfxAccelMethodTakeAnswers call asks for.
+enum RgfxTakeAsk : uint32_t {
+	// The client's context is closed: kIOReturnNotOpen.
+	kRgfxTakeClosed = 0,
+	// The answers the kext keeps, with no struct out to take them: kIOReturnBadArgument.
+	kRgfxTakeRefused,
+	// To wait for any answer (kRgfxTakeAnyAnswer), which takes none and so has no struct out.
+	kRgfxTakeWaitsForAny,
+	// The answers, after waiting for one.
+	kRgfxTakeAnswers,
+};
+
+// What the call asks for whose scalar in is `waitFor`, with a struct out where `structOut`. The
+// ask for any answer comes before the struct out is looked at: refused there, it would have the
+// bundle call each asynchronous create's handler at once, as on a host without PIPELINE_AWAIT.
+inline RgfxTakeAsk rgfxTakeAskOf(bool open, uint64_t waitFor, bool structOut)
+{
+	return !open                             ? kRgfxTakeClosed
+	       : waitFor == kRgfxTakeAnyAnswer ? kRgfxTakeWaitsForAny
+	       : structOut                       ? kRgfxTakeAnswers
+	                                         : kRgfxTakeRefused;
+}
+
 // The kext's word the Features call answers (`kext`) with kRgfxKextFeaturePipelineAwait where the
 // device offers PIPELINE_AWAIT in FEATURES_EXT (`featuresExt`): on a host built before it, the
 // bundle asks nothing and calls an asynchronous create's handler once the create returns.

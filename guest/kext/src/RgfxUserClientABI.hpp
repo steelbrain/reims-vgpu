@@ -115,7 +115,8 @@ enum {
 	// With kRgfxTakeAnyAnswer in place of the seqno (kRgfxKextFeaturePipelineAwait), waits for
 	// any of them and takes none, its count 0: success once the device has answered one that is
 	// not taken, kIOReturnNotFound where none is answered and none waits, kIOReturnAborted where
-	// the thread is aborted, and another error where the device stopped or the context closed.
+	// the thread is aborted, kIOReturnNotReady where the device stopped and kIOReturnNotOpen where
+	// the context is closed. It has no struct out, and is refused for none.
 	kRgfxAccelMethodTakeAnswers = 7,
 	// Lets go of one ask of the shared block at the region offset scalarInput[0]; the block goes
 	// once no process holds it, through its BLOCK_RELEASE.

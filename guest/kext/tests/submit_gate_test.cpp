@@ -5,6 +5,13 @@
 #include "check.hpp"
 
 #include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#ifndef RGFX_KEXT_SRC
+#error "RGFX_KEXT_SRC, the kext's src directory, comes from the Makefile"
+#endif
 
 int main()
 {
@@ -164,6 +171,45 @@ int main()
 		check(rgfxSubmitDeferredReply(type) == reply, "a create's reflection, an await's COMPLETE");
 		check(rgfxSubmitOnlyDeferred(type) == (type == RGFX_CMD_PIPELINE_AWAIT),
 		      "an await alone is never waited for in the submit");
+	}
+	// The wait for any answer has no struct out, and reaches the wait without one; the answers'
+	// own ask needs one, and a closed context is told from a refusal.
+	for (bool structOut : {false, true}) {
+		check(rgfxTakeAskOf(true, kRgfxTakeAnyAnswer, structOut) == kRgfxTakeWaitsForAny,
+		      "the ask for any answer waits, with a struct out or none");
+		for (uint64_t waitFor : {uint64_t{0}, uint64_t{41}, uint64_t{kRgfxTakeAnyAnswer}})
+			check(rgfxTakeAskOf(false, waitFor, structOut) == kRgfxTakeClosed,
+			      "a closed context's ask is told so");
+	}
+	check(rgfxTakeAskOf(true, 0, true) == kRgfxTakeAnswers &&
+	          rgfxTakeAskOf(true, 41, true) == kRgfxTakeAnswers,
+	      "the kept answers go to a struct out");
+	check(rgfxTakeAskOf(true, 0, false) == kRgfxTakeRefused &&
+	          rgfxTakeAskOf(true, 41, false) == kRgfxTakeRefused,
+	      "and to nothing else");
+	// The kext's method decides by it alone: a test of the struct out of its own, as the method had
+	// before there was an ask for any answer, would refuse that ask.
+	{
+		std::ifstream in(std::string(RGFX_KEXT_SRC) + "/RgfxAcceleratorUserClientContexts.cpp");
+		std::stringstream text;
+		text << in.rdbuf();
+		const std::string source = text.str();
+		const size_t at = source.find("IOReturn RgfxAcceleratorUserClient::takeAnswersMethod(");
+		check(at != std::string::npos, "the kext has the method");
+		const std::string method = source.substr(at, source.find("\n}\n", at) - at);
+		const size_t ask = method.find(
+		    "switch (rgfxTakeAskOf(open, a->scalarInput[0], a->structureOutput != nullptr)) {");
+		check(ask != std::string::npos, "it asks rgfxTakeAskOf");
+		const std::string before = method.substr(0, ask);
+		check(before.find("structureOutput") == std::string::npos &&
+		          before.find("!open") == std::string::npos,
+		      "and looks at neither the struct out nor the context before");
+		const size_t any = method.find("case kRgfxTakeWaitsForAny:", ask);
+		const size_t next = method.find("case ", any + 1);
+		check(any != std::string::npos &&
+		          method.substr(any, next - any).find(
+		              "return owner->takeDeferred(ctx, kRgfxTakeAnyAnswer,") != std::string::npos,
+		      "the ask for any answer reaches the wait");
 	}
 	// The kext's word: the await only where the device offers it.
 	check(rgfxAwaitKextWord(kRgfxKextFeaturePagesBlock, RGFX_FEATURE_EXT_PIPELINE_AWAIT) ==

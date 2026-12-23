@@ -18,8 +18,9 @@
  *
  * EVERY AWAIT ENDS. Its `then` runs once: at its answer, or at once where the kext takes no await
  * (the slots are all held by others, or the device stopped), or where the wait ends because the
- * device stopped or the kext dropped the process's context. The handler is then called as it is on a
- * host without the await.
+ * device stopped, the kext dropped the process's context or refused the wait. The handler is then
+ * called as it is on a host without the await. A refusal is a fault of ours, counted apart
+ * (`refusals`) and logged, since nothing else shows that the handlers come early.
  *
  * THREADING. Any thread may ask, and any may bring an answer (`answered`), before the thread that
  * posted its await has its seqno back. No lock is held across the route's calls or a `then`.
@@ -32,6 +33,8 @@
 
 #ifndef RGFX_PIPELINE_AWAITS_HPP_
 #define RGFX_PIPELINE_AWAITS_HPP_
+
+#include <IOKit/IOReturn.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -61,7 +64,27 @@ enum class RgfxAwaitWait {
 	kNone,
 	/// The device stopped, or the context is closed: no answer comes any more.
 	kEnded,
+	/// The kext does not take the call, though its feature word offers it. The handlers are then
+	/// called as without the await, before their pipelines are compiled.
+	kRefused,
 };
+
+/// How a wait for any answer ended whose call to the kext returned `r`; an aborted one
+/// (kIOReturnAborted) is asked again and is none of these.
+inline RgfxAwaitWait rgfxAwaitWaitOf(IOReturn r)
+{
+	switch (r) {
+	case kIOReturnSuccess:
+		return RgfxAwaitWait::kAnswered;
+	case kIOReturnNotFound:
+		return RgfxAwaitWait::kNone;
+	case kIOReturnBadArgument:
+	case kIOReturnUnsupported:
+		return RgfxAwaitWait::kRefused;
+	default:
+		return RgfxAwaitWait::kEnded;
+	}
+}
 
 /// The process's way to the kext, each called with `context`.
 struct RgfxAwaitRoute {
@@ -131,6 +154,13 @@ public:
 	{
 		std::lock_guard<std::mutex> hold(m_lock);
 		return m_open.size() + m_kept.size() + m_posting;
+	}
+
+	/// The waits the kext refused.
+	uint64_t refusals()
+	{
+		std::lock_guard<std::mutex> hold(m_lock);
+		return m_refusals;
 	}
 
 private:
@@ -205,16 +235,19 @@ private:
 			// Open since before the wait, and neither kept by the kext nor handed on by any take:
 			// no answer of theirs comes.
 			if (end != RgfxAwaitWait::kAnswered)
-				drop(open, end == RgfxAwaitWait::kEnded);
+				drop(open, end);
 		}
 	}
 
-	// Ends the awaits at `seqnos` that are still open, and with `all` those kept back too.
-	void drop(const std::vector<uint64_t> &seqnos, bool all)
+	// Ends the awaits at `seqnos` that are still open after a wait that ended at `end`, and those
+	// kept back too where no later wait would have an answer either.
+	void drop(const std::vector<uint64_t> &seqnos, RgfxAwaitWait end)
 	{
+		const bool all = end != RgfxAwaitWait::kNone;
 		std::vector<Run> ended;
 		{
 			std::lock_guard<std::mutex> hold(m_lock);
+			m_refusals += end == RgfxAwaitWait::kRefused;
 			for (uint64_t seqno : seqnos) {
 				const auto it = m_open.find(seqno);
 				if (it == m_open.end())
@@ -241,6 +274,7 @@ private:
 	std::unordered_set<uint64_t> m_early;
 	// The posts under way.
 	size_t m_posting = 0;
+	uint64_t m_refusals = 0;
 	// Whether a thread waits, or is about to.
 	bool m_watched = false;
 };

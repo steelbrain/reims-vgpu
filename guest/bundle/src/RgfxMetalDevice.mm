@@ -260,9 +260,13 @@ RgfxAwaitWait rgfxKextWaitAnyAnswer(void *context)
 		    rgfxKextConn(context), kRgfxAccelMethodTakeAnswers, &any, 1, &count, &outCount);
 		if (kr == kIOReturnAborted)
 			continue; // a signal broke the sleep
-		return kr == KERN_SUCCESS         ? RgfxAwaitWait::kAnswered
-		       : kr == kIOReturnNotFound ? RgfxAwaitWait::kNone
-		                                 : RgfxAwaitWait::kEnded;
+		const RgfxAwaitWait end = rgfxAwaitWaitOf(kr);
+		static char refused;
+		if (end == RgfxAwaitWait::kRefused && rgfxLogFirst(&refused))
+			rgfxLogLine(@"RGFX: the kext refused the wait for a pipeline's compile (0x%x): "
+			            @"asynchronous creates call their handlers before it ends",
+			            kr);
+		return end;
 	}
 }
 
