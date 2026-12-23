@@ -2566,12 +2566,8 @@ impl App {
                 "audio",
                 "Audio",
                 c.audio.enabled,
-                if crate::qemu::silent(c.profile, self.host).is_some() {
-                    "Nothing on this host: an arm64 VM has sound only on an arm64 Linux host."
-                } else {
-                    "Two virtio sound devices on the host's sound, a speaker and a microphone, \
-                     and the HDA controller OpenCore's boot chime plays on."
-                },
+                "Two virtio sound devices on the host's sound, a speaker and a microphone, and \
+                 the HDA controller OpenCore's boot chime plays on.",
             ),
             Field::toggle(
                 "logs",
@@ -5600,26 +5596,6 @@ mod tests {
         let mut vm = Registry::load().unwrap().open("t").unwrap();
         opencore::renew(&mut vm, None, &mut |_| {}).unwrap();
         assert!(draw_lacks(&mut terminal, &mut app, true).0);
-    }
-
-    /// The edit form's Audio promises an arm64 VM no speaker where its host gives it none.
-    #[test]
-    fn the_edit_form_says_where_audio_does_nothing() {
-        let help = |arch| {
-            let mut row = vm_row("t");
-            row.vm.as_mut().unwrap().config.profile = Profile::VmappleArm64;
-            let mut app = test_app(vec![row]);
-            app.host = Host {
-                os: Os::Linux,
-                arch,
-            };
-            app.open_edit();
-            let audio = form(&app).fields.iter().find(|f| f.key == "audio");
-            audio.unwrap().help.clone()
-        };
-        let none = "Nothing on this host: an arm64 VM has sound only on an arm64 Linux host.";
-        assert_eq!(help(Arch::X86_64), none);
-        assert!(help(Arch::Aarch64).starts_with("Two virtio sound devices"));
     }
 
     /// The edit form's extra QEMU args and extra environment refuse a backslash typed outside
