@@ -1852,8 +1852,8 @@
 
 // `GUEST_BUNDLE`, WO: what the guest's accelerator found of its Metal bundle as WindowServer
 // opened the display, once a boot, so the host can tell its user why a desktop runs without
-// Metal: in bits 0 to 7 an `RGFX_GUEST_BUNDLE_*` (ours, another version's, none, or RgfxGate's
-// install still under way), in bits 8 to 15 the wire version another version's bundle's marker
+// Metal: in bits 0 to 7 an `RGFX_GUEST_BUNDLE_*` (ours, another version's, none, RgfxGate's
+// install still under way, or one RgfxGate did not put there), in bits 8 to 15 the wire version another version's bundle's marker
 // names (0 where it names none the kext knows), in bits 16 to 23 RgfxGate's install pass, an
 // `RGFX_GATE_*`, and in bits 24 to 31 the error its failed write gave (`errno`, 0 for none). It
 // reads 0. A host that does not know it ignores the write, as at any offset it does not know, and
@@ -2071,6 +2071,11 @@
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: RgfxGate's install pass had not ended, so the
 // accelerator stays unregistered for the boot.
 #define RGFX_GUEST_BUNDLE_GATE_BUSY 4
+
+// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: a bundle with the marker of the kext's version
+// is on disk, but RgfxGate's install pass did not end with its own in place, so macOS would refuse
+// to load it and the accelerator stays unregistered for the boot.
+#define RGFX_GUEST_BUNDLE_NOT_ADMITTED 5
 
 // Where a [`RGFX_REG_GUEST_BUNDLE`] value's other version starts: bits 8 to 15.
 #define RGFX_GUEST_BUNDLE_VERSION_SHIFT 8

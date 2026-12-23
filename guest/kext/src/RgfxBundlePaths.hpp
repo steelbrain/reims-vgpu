@@ -4,7 +4,7 @@
  * the bundle's package carries for the wire's version it speaks
  * (guest/bundle/Makefile, `package`), both under /Library/GPUBundles/NAME.bundle,
  * NAME the accelerator's MetalPluginName; and when what it finds there counts,
- * given RgfxGate's install pass.
+ * given how RgfxGate's install pass ended.
  *
  * The bundle maps the region and speaks the messages, so it must be of the
  * kext's wire version (design.md, "The wire's version"). The kext registers the
@@ -53,7 +53,8 @@ inline bool rgfxBundlePaths(const char *name, unsigned version, RgfxBundlePaths 
 
 // RgfxGate's install pass, as its property gives it.
 enum RgfxGatePass : unsigned {
-	// No property: no RgfxGate, or one older than the property.
+	// No property: RgfxGate has not started, Graft or a hook of it was refused, or it is older than
+	// the property.
 	kRgfxGateAbsent,
 	// The pass is under way.
 	kRgfxGateInstalling,
@@ -92,16 +93,28 @@ inline uint32_t rgfxGuestBundleValue(uint32_t found, unsigned version, RgfxGateP
 	       gate << RGFX_GUEST_BUNDLE_GATE_SHIFT | error << RGFX_GUEST_BUNDLE_ERRNO_SHIFT;
 }
 
-// Whether the accelerator registers for what a check finds: its own bundle on disk (`ours`, the
-// executable with this kext's marker), no install pass of RgfxGate's under way, and the
-// framebuffer started (`framebuffer`). A pass under way may be about to rewrite the bundle under
-// the marker an older pass left (an update that keeps the wire version), so a bundle found then
-// does not count. Every message of a process's context reaches the device through the
-// framebuffer's rings, so an accelerator registered before the framebuffer has started would hand
-// Metal a GPU that cannot answer: its contexts' messages and their closes would all be refused.
-inline bool rgfxBundleRegisters(RgfxGatePass gate, bool ours, bool framebuffer)
+// Whether RgfxGate's pass ended with its own bundle in place: `pass`, and the number it published,
+// `result`, where it published one (`told`). RgfxGate's hooks admit the executable of its own
+// bundle alone, by its code directory's hash. An older build's of the same wire version has the
+// kext's marker too, and stays where a pass fails (a full disk); macOS refuses to load it, and each
+// WindowServer aborts under a registered accelerator without a bundle. With no pass at all, Graft
+// or a hook of RgfxGate's was refused, and nothing is admitted.
+inline bool rgfxGateAdmits(RgfxGatePass pass, bool told, uint32_t result)
 {
-	return gate != kRgfxGateInstalling && ours && framebuffer;
+	const uint32_t gate = result & 0xff;
+	return pass == kRgfxGateDone && told &&
+	       (gate == RGFX_GATE_PRESENT || gate == RGFX_GATE_INSTALLED || gate == RGFX_GATE_TAGGED);
+}
+
+// Whether the accelerator registers for what a check finds: a bundle with this kext's marker on
+// disk (`ours`), which RgfxGate's pass left as its own (`admitted`, rgfxGateAdmits), and the
+// framebuffer started (`framebuffer`). Every message of a process's context reaches the device
+// through the framebuffer's rings, so an accelerator registered before the framebuffer has started
+// would hand Metal a GPU that cannot answer: its contexts' messages and their closes would all be
+// refused.
+inline bool rgfxBundleRegisters(bool admitted, bool ours, bool framebuffer)
+{
+	return admitted && ours && framebuffer;
 }
 
 // The IOResources property arm64's RgfxGate publishes while it watches the Data volumes a boot that

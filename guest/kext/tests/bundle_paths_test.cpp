@@ -42,18 +42,26 @@ int main()
 	std::string fits(80, 'f');
 	CHECK(rgfxBundlePaths(fits.c_str(), 4294967295u, &paths));
 	CHECK(std::strstr(paths.marker, "wire-version-4294967295") != nullptr);
-	// What counts on disk, given RgfxGate's pass: the bundle, once no pass is under way.
-	CHECK(rgfxBundleRegisters(kRgfxGateAbsent, true, true));
-	CHECK(rgfxBundleRegisters(kRgfxGateDone, true, true));
-	CHECK(!rgfxBundleRegisters(kRgfxGateInstalling, true, true));
-	CHECK(!rgfxBundleRegisters(kRgfxGateAbsent, false, true));
-	CHECK(!rgfxBundleRegisters(kRgfxGateDone, false, true));
-	CHECK(!rgfxBundleRegisters(kRgfxGateInstalling, false, true));
-	// No framebuffer started: no registration, whatever the disk holds.
-	CHECK(!rgfxBundleRegisters(kRgfxGateAbsent, true, false));
-	CHECK(!rgfxBundleRegisters(kRgfxGateDone, true, false));
-	CHECK(!rgfxBundleRegisters(kRgfxGateInstalling, true, false));
-	CHECK(!rgfxBundleRegisters(kRgfxGateDone, false, false));
+	// Whose bundle macOS loads: RgfxGate's own, once its pass has ended with it in place.
+	CHECK(rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_PRESENT));
+	CHECK(rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_INSTALLED));
+	CHECK(rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_TAGGED));
+	// An update at a full disk: the older build's bundle stays, its marker the kext's, and
+	// RgfxGate's hooks do not admit it.
+	CHECK(!rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_FAILED | 28u << 8));
+	CHECK(!rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_NO_DATA_VOLUME));
+	CHECK(!rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_SKIPPED));
+	CHECK(!rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_REFUSED));
+	CHECK(!rgfxGateAdmits(kRgfxGateDone, true, RGFX_GATE_NONE));
+	// No result, a pass under way beside an earlier pass's result, and no RgfxGate.
+	CHECK(!rgfxGateAdmits(kRgfxGateDone, false, 0));
+	CHECK(!rgfxGateAdmits(kRgfxGateInstalling, true, RGFX_GATE_PRESENT));
+	CHECK(!rgfxGateAdmits(kRgfxGateAbsent, false, 0));
+	// What registers: an admitted bundle with the kext's marker, the framebuffer started.
+	CHECK(rgfxBundleRegisters(true, true, true));
+	CHECK(!rgfxBundleRegisters(false, true, true));
+	CHECK(!rgfxBundleRegisters(true, false, true));
+	CHECK(!rgfxBundleRegisters(true, true, false));
 	CHECK(!std::strcmp(kRgfxGateInstallDoneKey, "RgfxGateInstallDone"));
 	// A read of MetalPluginName waits only while RgfxGate's watch runs and its last pass ended
 	// under another root than the reader's: the full system's root, just after FileVault's unlock
@@ -78,6 +86,11 @@ int main()
 	                           RGFX_GATE_FAILED | 28u << 8) ==
 	      (RGFX_GUEST_BUNDLE_OTHER_VERSION | 2u << RGFX_GUEST_BUNDLE_VERSION_SHIFT |
 	       RGFX_GATE_FAILED << RGFX_GUEST_BUNDLE_GATE_SHIFT | 28u << RGFX_GUEST_BUNDLE_ERRNO_SHIFT));
+	// The same with the kext's own marker: an older build's of its wire version.
+	CHECK(rgfxGuestBundleValue(RGFX_GUEST_BUNDLE_NOT_ADMITTED, 0, kRgfxGateDone, true,
+	                           RGFX_GATE_FAILED | 28u << 8) ==
+	      (RGFX_GUEST_BUNDLE_NOT_ADMITTED | RGFX_GATE_FAILED << RGFX_GUEST_BUNDLE_GATE_SHIFT |
+	       28u << RGFX_GUEST_BUNDLE_ERRNO_SHIFT));
 	// The Data volume late: RgfxGate gave up, and an errno only goes with a failed write.
 	CHECK(rgfxGuestBundleValue(RGFX_GUEST_BUNDLE_OTHER_VERSION, 2, kRgfxGateDone, true,
 	                           RGFX_GATE_NO_DATA_VOLUME | 5u << 8) ==

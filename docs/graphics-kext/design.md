@@ -1939,8 +1939,8 @@ composites in software. Kexts of the host's version over an older bundle on
 disk register no accelerator for it; RgfxGate replaces the bundle on that
 boot, before the accelerator registers ("RgfxGate's install pass comes
 first", below), so the boot comes up accelerated, and where its pass fails
-WindowServer composites in software. The guest never runs a bundle of another
-version.
+WindowServer composites in software, whether or not the old bundle is of the
+same wire version. The guest never runs a bundle of another build.
 
 **The guest's bundle, told to the host.** Each of those ends shows on the
 host, once a boot, so the host can tell its user why the desktop runs without
@@ -1959,18 +1959,20 @@ Metal:
 - `GUEST_BUNDLE` (0x054, WO) is the accelerator's word on its bundle, written
   once a boot as WindowServer's first connection settles the registration
   (`RgfxAccelerator::settleBundle`): in bits 0 to 7 what it found,
-  `RGFX_GUEST_BUNDLE_OURS` (registered), `_OTHER_VERSION`, `_ABSENT` or
-  `_GATE_BUSY` (RgfxGate's pass had not ended); in bits 8 to 15 the version
-  another bundle's marker names (`wire-version-1` to `-15`), 0 where none; in
-  bits 16 to 23 RgfxGate's pass, an `RGFX_GATE_*`, from the number RgfxGate
-  publishes on IOResources as `RgfxGateInstallResult` once its pass has ended
-  (`RGFX_GATE_UNTOLD` where it published `RgfxGateInstallDone` and no result,
-  as an RgfxGate built before it does); in bits 24 to 31 the `errno` of
-  RgfxGate's failed write or rename, 0 for none. The host says so once a
-  boot where the bundle is not ours, but in the installer and Recovery,
-  where RgfxGate installs nothing (`RGFX_GATE_SKIPPED`); and where a later
-  boot of the same run finds its own again (`Host::guest_bundle`; the lines
-  are [api.md](../api.md), "The guest drivers' lines").
+  `RGFX_GUEST_BUNDLE_OURS` (registered), `_OTHER_VERSION`, `_ABSENT`,
+  `_GATE_BUSY` (RgfxGate's pass had not ended) or `_NOT_ADMITTED` (a bundle of
+  the kext's wire version that RgfxGate's pass did not leave as its own); in
+  bits 8 to 15 the version another bundle's marker names (`wire-version-1` to
+  `-15`), 0 where none; in bits 16 to 23 RgfxGate's pass, an `RGFX_GATE_*`,
+  from the number RgfxGate publishes on IOResources as `RgfxGateInstallResult`
+  once its pass has ended (`RGFX_GATE_UNTOLD` where it published
+  `RgfxGateInstallDone` and no result, as an RgfxGate built before it does);
+  in bits 24 to 31 the `errno` of RgfxGate's failed write or rename, 0 for
+  none. The host says so once a boot where the bundle is not ours, but in the
+  installer and Recovery, where RgfxGate installs nothing
+  (`RGFX_GATE_SKIPPED`); and where a later boot of the same run finds its own
+  again (`Host::guest_bundle`; the lines are [api.md](../api.md), "The guest
+  drivers' lines").
 
 `GUEST_BUNDLE` leaves the version where it is. No register of an earlier
 version sat at 0x054, a guest acts on nothing of it, and every host so far
@@ -8160,9 +8162,19 @@ registers only once its bundle is on disk:
   on every path (the installer and Recovery, a data volume that never mounts,
   a failed write). The check looks again while it is false. The settling
   connection waits up to 5 s for it, and leaves the accelerator unregistered
-  for the boot where the pass is still under way. Without RgfxGate there is no
-  property, and the check counts what it finds.
-- **A pass that leaves another build's bundle in place** does so for one of
+  for the boot where the pass is still under way.
+- **Only RgfxGate's own bundle counts.** RgfxGate's hooks admit the executable
+  it carries alone, by its code directory's hash. An older build's of the same
+  wire version has the kext's marker and is refused, so registering for it
+  would leave WindowServer aborting at every boot, and nobody could log in to
+  free the space the pass lacked. So the accelerator registers only where the
+  pass's result (next) is `RGFX_GATE_INSTALLED`, `_TAGGED` or `_PRESENT`
+  (`rgfxGateAdmits`). Where there is no result, as where Graft or a hook of
+  RgfxGate's was refused, nothing is admitted and it stays unregistered too.
+  Not covered: an arm64 guest with FileVault, whose accelerator the
+  BaseSystem's pass registered before the full system's pass fails.
+- **A pass that leaves another build's bundle in place** leaves the desktop
+  drawn in software for the boot, which the host is told. It does so for one of
   three reasons, each of which it publishes as its result
   (`RgfxGateInstallResult`, "The guest's bundle, told to the host"): the Data
   volume had not mounted about 60 s after the pass's thread started

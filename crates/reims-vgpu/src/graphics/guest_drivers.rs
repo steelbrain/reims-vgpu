@@ -5,7 +5,7 @@
 //! reads it from QEMU's log):
 //! - [`LEFT`], where the guest's graphics driver left the device at its read of `VERSION`
 //!   (`Host::guest_driver_left`): its kexts are of another wire version;
-//! - [`BUNDLE`], where the guest's accelerator found a Metal bundle of another version, or none,
+//! - [`BUNDLE`], where the guest's accelerator found a Metal bundle of another build, or none,
 //!   as WindowServer opened the display (`Host::guest_bundle`), with RgfxGate's install pass;
 //! - [`BUNDLE_USED`], where it found its own bundle on a later boot of the same run, after a
 //!   [`BUNDLE`] line: the guest's restart let RgfxGate replace the bundle.
@@ -19,14 +19,15 @@ use reims_vgpu_graphics::wire::{
     RGFX_GATE_FAILED, RGFX_GATE_INSTALLED, RGFX_GATE_NO_DATA_VOLUME, RGFX_GATE_NONE,
     RGFX_GATE_PRESENT, RGFX_GATE_REFUSED, RGFX_GATE_RUNNING, RGFX_GATE_SKIPPED, RGFX_GATE_TAGGED,
     RGFX_GATE_UNTOLD, RGFX_GUEST_BUNDLE_ABSENT, RGFX_GUEST_BUNDLE_GATE_BUSY,
-    RGFX_GUEST_BUNDLE_OTHER_VERSION, RGFX_GUEST_BUNDLE_OURS, RGFX_VERSION,
+    RGFX_GUEST_BUNDLE_NOT_ADMITTED, RGFX_GUEST_BUNDLE_OTHER_VERSION, RGFX_GUEST_BUNDLE_OURS,
+    RGFX_VERSION,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How the line starts where the guest's graphics driver left the device at `VERSION`.
 pub(crate) const LEFT: &str = "reims-vgpu: guest drivers left: ";
 
-/// How the line starts where the guest's accelerator found no Metal bundle of its version.
+/// How the line starts where the guest's accelerator found no Metal bundle of its build.
 pub(crate) const BUNDLE: &str = "reims-vgpu: guest bundle not used: ";
 
 /// How the line starts where the guest's accelerator found its own bundle after a [`BUNDLE`] line.
@@ -93,6 +94,10 @@ fn bundle_line(bundle: GuestBundle) -> Option<String> {
         RGFX_GUEST_BUNDLE_GATE_BUSY => {
             "RgfxGate's install of the guest's Metal bundle had not ended as WindowServer opened \
              the display"
+                .to_string()
+        }
+        RGFX_GUEST_BUNDLE_NOT_ADMITTED => {
+            "RgfxGate did not put its own Metal bundle in place, and macOS loads no other"
                 .to_string()
         }
         other => format!("the guest's accelerator found its Metal bundle unusable ({other})"),
@@ -177,7 +182,8 @@ mod tests {
     }
 
     /// A bundle of the host's version gets no line; another version's names both versions and
-    /// RgfxGate's pass, its failure's errno by name; none, or a pass under way, say so.
+    /// RgfxGate's pass, its failure's errno by name; one RgfxGate did not put there, none, or a
+    /// pass under way, say so.
     #[test]
     fn a_bundle_of_another_version_names_both_and_rgfxgate() {
         assert_eq!(
@@ -218,6 +224,14 @@ mod tests {
         assert!(
             late.contains("gave up waiting for the Data volume"),
             "{late}"
+        );
+        // An older build's of the same wire version, which an update left at a full disk.
+        let kept =
+            bundle_line(bundle(RGFX_GUEST_BUNDLE_NOT_ADMITTED, 0, RGFX_GATE_FAILED, 28)).unwrap();
+        assert!(
+            kept.contains("macOS loads no other, so macOS draws its desktop in software")
+                && kept.contains("error 28, ENOSPC, no space left"),
+            "{kept}"
         );
         let none = bundle_line(bundle(RGFX_GUEST_BUNDLE_ABSENT, 0, RGFX_GATE_NONE, 0)).unwrap();
         assert!(

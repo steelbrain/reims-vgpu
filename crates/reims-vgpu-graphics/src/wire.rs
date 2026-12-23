@@ -912,6 +912,10 @@ pub const RGFX_GUEST_BUNDLE_ABSENT: u32 = 3;
 /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: RgfxGate's install pass had not ended, so the
 /// accelerator stays unregistered for the boot.
 pub const RGFX_GUEST_BUNDLE_GATE_BUSY: u32 = 4;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: a bundle with the marker of the kext's version
+/// is on disk, but RgfxGate's install pass did not end with its own in place, so macOS would refuse
+/// to load it and the accelerator stays unregistered for the boot.
+pub const RGFX_GUEST_BUNDLE_NOT_ADMITTED: u32 = 5;
 /// Where a [`RGFX_REG_GUEST_BUNDLE`] value's other version starts: bits 8 to 15.
 pub const RGFX_GUEST_BUNDLE_VERSION_SHIFT: u32 = 8;
 /// Where a [`RGFX_REG_GUEST_BUNDLE`] value's `RGFX_GATE_*` starts: bits 16 to 23.

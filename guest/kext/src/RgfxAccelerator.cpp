@@ -86,13 +86,14 @@ struct KeptOps {
 // would have its messages and its close refused. The check repeats until both hold; with the
 // bundle found and no framebuffer started it says so once.
 //
-// Where RgfxGate installs the bundle, nothing on disk counts while its install pass is under way
-// (rgfxBundleRegisters): an update that keeps the wire version finds the old bundle and its
-// marker before the pass drops the marker and rewrites the files. The pass publishes itself on
-// IOResources (kRgfxGateInstallDoneKey), and the check looks again until it has ended. The
-// settling connection waits up to kGatePassWaitMs for a pass under way; one still under way then
-// leaves the accelerator unregistered for the boot. Without RgfxGate there is no property, and
-// the check registers for what it finds.
+// Nothing on disk counts before RgfxGate's install pass has ended with its own bundle in place
+// (rgfxGateAdmits): RgfxGate's hooks admit that executable alone, so macOS refuses to load an older
+// build's of the same wire version, which an update leaves where the pass fails (a full disk), and
+// any at all where Graft or a hook was refused. WindowServer would abort for it as it does for
+// none. The pass publishes itself and its result on IOResources (kRgfxGateInstallDoneKey,
+// kRgfxGateInstallResultKey), and the check looks again until it has ended. The settling
+// connection waits up to kGatePassWaitMs for a pass under way; one still under way then, one that
+// failed, and no RgfxGate leave the accelerator unregistered for the boot.
 //
 // On arm64 every boot starts in the paired recoveryOS's BaseSystem, and one that stays there
 // (FileVault's unlock, Recovery) registers the accelerator for the bundle RgfxGate's pass puts
@@ -212,6 +213,16 @@ bool gateResult(uint32_t *result)
 	return number != nullptr;
 }
 
+// Whether RgfxGate's pass, `pass` as gatePass read it, ended with its own bundle in place
+// (rgfxGateAdmits). A pass publishes its result before it publishes itself ended, so a pass read
+// as ended has its result there.
+bool gateAdmits(RgfxGatePass pass)
+{
+	uint32_t result = 0;
+	const bool told = gateResult(&result);
+	return rgfxGateAdmits(pass, told, result);
+}
+
 // The wire version of the marker another version's bundle carries, 1 to kRgfxOtherMarkerMax,
 // `name` the accelerator's MetalPluginName; 0 where it carries none of theirs.
 unsigned otherMarker(const char *name)
@@ -273,10 +284,10 @@ void checkBundle(thread_call_param_t accelerator, thread_call_param_t)
 	bundle.running = true;
 	IOLockUnlock(bundle.lock);
 	// The pass first: once it has ended, the disk holds what it left.
-	const RgfxGatePass gate = gatePass();
-	const bool ours = gate != kRgfxGateInstalling && bundleOnDisk() == kBundleOurs;
+	const bool admitted = gateAdmits(gatePass());
+	const bool ours = admitted && bundleOnDisk() == kBundleOurs;
 	const bool framebuffer = static_cast<RgfxAccelerator *>(accelerator)->framebufferStarted();
-	bool found = rgfxBundleRegisters(gate, ours, framebuffer);
+	bool found = rgfxBundleRegisters(admitted, ours, framebuffer);
 	if (ours && !framebuffer && !bundle.toldFramebuffer) {
 		bundle.toldFramebuffer = true;
 		IOLog("RgfxAccelerator: the bundle is at %s, and the framebuffer has not started: not "
@@ -462,13 +473,14 @@ void RgfxAccelerator::settleBundle()
 		BundleFound found = gate == kRgfxGateInstalling ? kBundleAbsent : bundleOnDisk();
 		// The framebuffer that calls this is registered, its start under way or done: its
 		// connection is the server's first.
-		if (rgfxBundleRegisters(gate, found == kBundleOurs, true)) {
+		if (rgfxBundleRegisters(gateAdmits(gate), found == kBundleOurs, true)) {
 			if (leaveWatching(kBundleRegistering))
 				registerAccelerator(this, " as WindowServer opens the display");
 		} else if (leaveWatching(kBundleSettled)) {
-			told = gate == kRgfxGateInstalling          ? RGFX_GUEST_BUNDLE_GATE_BUSY
-			       : found == kBundleOtherVersion       ? RGFX_GUEST_BUNDLE_OTHER_VERSION
-			                                            : RGFX_GUEST_BUNDLE_ABSENT;
+			told = gate == kRgfxGateInstalling    ? RGFX_GUEST_BUNDLE_GATE_BUSY
+			       : found == kBundleOtherVersion ? RGFX_GUEST_BUNDLE_OTHER_VERSION
+			       : found == kBundleOurs         ? RGFX_GUEST_BUNDLE_NOT_ADMITTED
+			                                      : RGFX_GUEST_BUNDLE_ABSENT;
 			OSString *name = OSDynamicCast(OSString, getProperty("MetalPluginName"));
 			if (told == RGFX_GUEST_BUNDLE_OTHER_VERSION && name)
 				version = otherMarker(name->getCStringNoCopy());
@@ -480,6 +492,11 @@ void RgfxAccelerator::settleBundle()
 				      "WindowServer opens the display: not registered this boot. The bundle, the "
 				      "kext and the host must come from one build.\n",
 				      bundle.paths.executable, RGFX_VERSION, bundle.paths.marker);
+			else if (found == kBundleOurs)
+				IOLog("RgfxAccelerator: RgfxGate's install pass did not leave its own bundle at %s "
+				      "as WindowServer opens the display, and macOS refuses any other: not "
+				      "registered this boot\n",
+				      bundle.paths.executable);
 			else
 				IOLog("RgfxAccelerator: no bundle at %s as WindowServer opens the display: not "
 				      "registered this boot\n",
