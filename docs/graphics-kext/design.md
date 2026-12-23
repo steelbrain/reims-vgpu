@@ -9312,12 +9312,21 @@ guest, for window-backed and layer-backed `NSOpenGLView`s alike:
   composites the window from them (screen dumps show the frames). It opens
   no user client of the accelerator for the window.
 
+An app can give its drawable a size of its own (`kCGLCPSurfaceBackingSize`), as
+a game that draws at a lower resolution than its window's does. Its set surface
+then has `fixedSource` and that size, and the kext makes both colour buffers of
+it. Measured on a macOS 26.7.2 guest: the app draws as it asked, and WindowServer
+shows the picture unscaled in the window's top left corner, where a refusal left
+the window blank. What tells WindowServer to scale it is not known. A front
+buffer of the window's size does not: macOS's renderer takes both buffers to be
+of the drawable's size, and an app whose size is the larger died on it.
+
 The rules are IOGPU's, on macOS 26.7.1:
 the mode and shape checks, the request bits a drawable's mode gives,
 the eleven buffer slots and their formats, and when buffers are made again.
 Not served, each answering `kIOReturnUnsupported`:
 - surface modes of IOGPU's shared buffers (0x700000);
-- a drawable's scaled sources and shared events;
+- a drawable's shared events;
 - every surface method but `SetIDMode` and `SetShape`.
 
 - **Boot-gated — base class / kernel family (notes UNKNOWN #1).** The scaffold

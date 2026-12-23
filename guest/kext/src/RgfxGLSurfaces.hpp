@@ -42,11 +42,15 @@
 //     level than 0, or of a colour depth other than the surface's, is refused. Several drawables
 //     may share a surface; the surface makes what any of them asks for;
 //   - a lookup's index names a slot (rgfxGLSlotOfIndex), and answers the slot's IOSurface as a
-//     port name in the drawable's task.
-// Not served, each answering kIOReturnUnsupported: the drawable's scaled sources (a set surface
-// of fixedSource) and shared events (selector 4), and every surface method but SetIDMode and
-// SetShape (locks, scale, flush, surface_control, which WindowServer's own surfaces of a GL
-// window would use).
+//     port name in the drawable's task;
+//   - a set surface of fixedSource gives the drawable a size of its own (an app's
+//     kCGLCPSurfaceBackingSize), scaledWidth x scaledHeight: both colour buffers are of that size,
+//     as the renderer makes its textures over them of it. Measured on a macOS 26.7.2 guest: the
+//     window server then shows the picture unscaled in the window's top left corner, where the app
+//     asked for it to fill the window. What tells it to scale is not known.
+// Not served, each answering kIOReturnUnsupported: shared events (selector 4), and every surface
+// method but SetIDMode and SetShape (locks, scale, flush, surface_control, which WindowServer's own
+// surfaces of a GL window would use).
 //
 // Our own code.
 #ifndef RGFX_GL_SURFACES_HPP_
@@ -122,6 +126,9 @@ struct RgfxGLSurface {
 	bool shaped = false;
 	uint16_t width = 0;
 	uint16_t height = 0;
+	// The size its drawable draws at where that is not the shape's (rgfxGLSetSource), or 0.
+	uint16_t sourceWidth = 0;
+	uint16_t sourceHeight = 0;
 	// The slots its drawables ask for, the colour slots kept since the last reset, and the slots
 	// made at the last reshape with the mode and size they were made for.
 	uint32_t requested = 0;
@@ -187,6 +194,31 @@ inline int32_t rgfxGLSetShape(RgfxGLSurface &s, uint32_t options, uint32_t frame
 	return kRgfxGLSuccess;
 }
 
+// A set surface's source: of a fixed one (fixedSource), the drawable draws at a size of its own,
+// `width` x `height`, whatever the shape's, and the surface's buffers are of that size; else at the
+// shape's.
+inline int32_t rgfxGLSetSource(RgfxGLSurface &s, uint32_t fixedSource, uint32_t width,
+                               uint32_t height)
+{
+	if (fixedSource && (!width || !height || width > kRgfxGLMaxSurfaceSize ||
+	                    height > kRgfxGLMaxSurfaceSize))
+		return kRgfxGLBadArgument;
+	s.sourceWidth = fixedSource ? static_cast<uint16_t>(width) : 0;
+	s.sourceHeight = fixedSource ? static_cast<uint16_t>(height) : 0;
+	return kRgfxGLSuccess;
+}
+
+// The size of a surface's buffers: its drawable's source, else its shape.
+inline uint16_t rgfxGLBufferWidth(const RgfxGLSurface &s)
+{
+	return s.sourceWidth ? s.sourceWidth : s.width;
+}
+
+inline uint16_t rgfxGLBufferHeight(const RgfxGLSurface &s)
+{
+	return s.sourceHeight ? s.sourceHeight : s.height;
+}
+
 // The request bits start again from the drawables' (IOGPU's reset_req_bits): `drawableRequests`,
 // the OR of the attached drawables' request bits.
 inline void rgfxGLResetRequests(RgfxGLSurface &s, uint32_t drawableRequests)
@@ -222,17 +254,18 @@ inline uint32_t rgfxGLReshape(RgfxGLSurface &s)
 {
 	if (!s.shaped)
 		return 0;
+	const uint16_t width = rgfxGLBufferWidth(s), height = rgfxGLBufferHeight(s);
 	const uint64_t diff = s.mode ^ s.madeMode;
 	uint32_t remake = s.requested & ~s.made;
 	if (diff & 0x7f000f)
 		remake |= 3;
-	if (s.width != s.madeWidth || s.height != s.madeHeight || (diff & 0x7f0000))
+	if (width != s.madeWidth || height != s.madeHeight || (diff & 0x7f0000))
 		remake |= s.requested;
 	remake &= s.requested;
 	s.madeMode = s.mode;
 	s.made = s.requested;
-	s.madeWidth = s.width;
-	s.madeHeight = s.height;
+	s.madeWidth = width;
+	s.madeHeight = height;
 	return remake;
 }
 

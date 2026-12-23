@@ -306,7 +306,7 @@ void RgfxGLSurfaceUserClient::releaseSlotsLocked(uint32_t mask)
 void RgfxGLSurfaceUserClient::makeSlotLocked(uint32_t slot)
 {
 	RgfxGLBuffer b;
-	if (!rgfxGLBufferOf(slot, state.mode, state.width, state.height, b))
+	if (!rgfxGLBufferOf(slot, state.mode, rgfxGLBufferWidth(state), rgfxGLBufferHeight(state), b))
 		return;
 	IOService *root = rootLocked();
 	OSDictionary *d = root ? OSDictionary::withCapacity(4) : nullptr;
@@ -508,6 +508,8 @@ IOReturn RgfxGLDrawableUserClient::setSurface(const RgfxGLSetSurface &in)
 		if (!found || in.face || in.level ||
 		    (found != surface && found->drawableCount == RgfxGLSurfaceUserClient::kMaxDrawables))
 			r = kIOReturnBadArgument;
+		else
+			r = rgfxGLSetSource(found->state, in.fixedSource, in.scaledWidth, in.scaledHeight);
 	}
 	RgfxGLSurfaceUserClient *held = nullptr;
 	if (r == kIOReturnSuccess) {
@@ -558,17 +560,14 @@ IOReturn RgfxGLDrawableUserClient::setSurfaceGetConfig(const RgfxGLSetSurface &i
 	IOReturn r = setSurface(in);
 	if (r != kIOReturnSuccess)
 		return r;
-	if (in.fixedSource) {
-		static char site;
-		logRefusal(&site, "a drawable's scaled source", kIOReturnUnsupported, in.scaleOptions);
-		return kIOReturnUnsupported;
-	}
 	IOLockLock(lock);
 	if (surface) {
-		// The drawable's size is the surface's: no scaled source, and level 0.
+		// The drawable's size is its source's, at level 0.
 		out.mode = surface->state.mode;
-		out.width = out.surfaceWidth = surface->state.width;
-		out.height = out.surfaceHeight = surface->state.height;
+		out.width = rgfxGLBufferWidth(surface->state);
+		out.height = rgfxGLBufferHeight(surface->state);
+		out.surfaceWidth = surface->state.width;
+		out.surfaceHeight = surface->state.height;
 	} else {
 		r = kIOReturnError;
 	}

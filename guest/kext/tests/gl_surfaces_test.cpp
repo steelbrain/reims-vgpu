@@ -126,6 +126,33 @@ void measuredWindow()
 	check(slots.existing == 3, "the colour buffers outlive the drawable");
 }
 
+// A drawable with a size of its own (a set surface of fixedSource): the buffers are of that size,
+// whatever the shape's, and of the shape's again once it has none
+void fixedSourceRules()
+{
+	RgfxGLSurface s;
+	uint8_t r[12];
+	region(r, 256, 256);
+	check(rgfxGLSetIDMode(s, 7, 0x4024, 0) == kRgfxGLSuccess, "the window's id");
+	check(rgfxGLSetShape(s, 2, 0, r, 12) == kRgfxGLSuccess, "the window's shape");
+	check(rgfxGLSetSource(s, 1, 0, 96) == kRgfxGLBadArgument, "a source of no width");
+	check(rgfxGLSetSource(s, 1, 128, kRgfxGLMaxSurfaceSize + 1) == kRgfxGLBadArgument,
+	      "a source past the largest surface");
+	check(rgfxGLSetSource(s, 0, 128, 96) == kRgfxGLSuccess && rgfxGLBufferWidth(s) == 256,
+	      "no fixed source: the shape's size");
+	check(rgfxGLSetSource(s, 1, 128, 96) == kRgfxGLSuccess, "a source of 128 x 96");
+	s.requested = 3;
+	check(rgfxGLReshape(s) == 3 && s.madeWidth == 128 && s.madeHeight == 96,
+	      "buffers of the source's size");
+	check(rgfxGLBufferWidth(s) == 128 && rgfxGLBufferHeight(s) == 96, "the drawable's size");
+	region(r, 320, 200);
+	check(rgfxGLSetShape(s, 2, 0, r, 12) == kRgfxGLSuccess && rgfxGLReshape(s) == 0,
+	      "a resized window keeps them");
+	check(rgfxGLSetSource(s, 0, 0, 0) == kRgfxGLSuccess && rgfxGLReshape(s) == 3 &&
+	          s.madeWidth == 320 && s.madeHeight == 200,
+	      "without a source, buffers of the shape's size");
+}
+
 void setIDModeRules()
 {
 	RgfxGLSurface s;
@@ -271,6 +298,7 @@ void sizesAndAnswers()
 int main()
 {
 	measuredWindow();
+	fixedSourceRules();
 	setIDModeRules();
 	setShapeRules();
 	buffers();
