@@ -1533,7 +1533,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let mut windows = Vec::with_capacity(count);
             let mut prepared = Vec::with_capacity(count);
             let mut slots = Vec::with_capacity(count);
-            let mut screens: Vec<Box<dyn Screen>> = Vec::with_capacity(count);
+            let mut screens: Vec<Arc<dyn Screen>> = Vec::with_capacity(count);
             let mut reads = Vec::with_capacity(count);
             let mut first_shown = None;
             for (display, window_config) in window_configs.into_iter().enumerate() {
@@ -1593,7 +1593,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         })
                     }
                 };
-                let slot = Arc::new(ScreenSlot::new(screen));
+                let import = sink::KnownScanout::new(&platform, &region).map(|known| {
+                    Box::new(move |scanout: &Scanout| known.import(scanout)) as ImportScanout
+                });
+                let cursor = Arc::clone(&cursors[display]);
+                let slot = Arc::new(ScreenSlot::new(screen, cursor, import));
                 let room = match config.connected_displays {
                     Some(_) => ScanoutRoom::connected(id),
                     None => ScanoutRoom::split(id, displays),
@@ -1609,14 +1613,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 if window_config.is_some() {
                     first_shown.get_or_insert(Arc::clone(&shown));
                 }
-                let known = sink::KnownScanout::new(&platform, &region);
-                screens.push(Box::new(SharedScreen {
-                    screen: Arc::clone(&slot) as Arc<dyn Screen>,
-                    cursor: Arc::clone(&cursors[display]),
-                    import: known.map(|known| -> ImportScanout {
-                        Box::new(move |scanout: &Scanout| known.import(scanout))
-                    }),
-                }));
+                screens.push(Arc::clone(&slot) as Arc<dyn Screen>);
                 prepared.push(window_config);
                 slots.push(DisplaySlot { slot, shown });
             }
@@ -8149,87 +8146,22 @@ impl Screen for HeadlessScreen {
     }
 }
 
-/// The device's [`Screen`]: each call goes to the screen it holds, which the host's reads of
-/// the display share, and the cursor's to the host as well ([`HostCursor`]).
-struct SharedScreen {
-    /// The window's screen, or the headless one.
-    screen: Arc<dyn Screen>,
+/// What imports a scanout's pages ([`sink::KnownScanout::import`]).
+type ImportScanout = Box<dyn Fn(&Scanout) + Send + Sync>;
+
+/// A display's screen, which the host's reads of the display share, and which a plug or an unplug
+/// of the display swaps ([`GraphicsDevice::set_display_connected`]): its window's while the window
+/// is open, else the headless one. The cursor's calls go to the host as well ([`HostCursor`]),
+/// before the screen's lock is taken, as a scanout's import does. Each call goes to the screen it
+/// holds now, under its lock, and a swap tells the new screen what the guest last told the display
+/// under the same lock, so nothing the guest tells the display between the two is lost.
+struct ScreenSlot {
+    state: Mutex<SlotState>,
     /// The cursor as the host is told it.
     cursor: Arc<HostCursor>,
     /// What imports a scanout's pages before the guest is told it shows, where the platform's
     /// imports may write them ([`sink::KnownScanout`]).
     import: Option<ImportScanout>,
-}
-
-/// What imports a scanout's pages ([`sink::KnownScanout::import`]).
-type ImportScanout = Box<dyn Fn(&Scanout) + Send + Sync>;
-
-impl Screen for SharedScreen {
-    fn mode(&self) -> Mode {
-        self.screen.mode()
-    }
-
-    fn watch(&self, wake: ScreenWake) {
-        self.screen.watch(wake);
-    }
-
-    fn rates(&self) -> Vec<u32> {
-        self.screen.rates()
-    }
-
-    fn fixed_rate(&self) -> Option<u32> {
-        self.screen.fixed_rate()
-    }
-
-    fn shape_step(&self) -> Option<(u32, u32)> {
-        self.screen.shape_step()
-    }
-
-    fn settled(&self) -> bool {
-        self.screen.settled()
-    }
-
-    fn scanout(&self, scanout: Option<Scanout>) {
-        let (offset, span) = scanout.map(|s| (s.offset, s.span())).unzip();
-        let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
-        trail::record(trail::Kind::Scanout { span }, at);
-        if let (Some(import), Some(scanout)) = (&self.import, &scanout) {
-            import(scanout);
-        }
-        self.screen.scanout(scanout);
-    }
-
-    fn shows_scanout(&self) -> bool {
-        self.screen.shows_scanout()
-    }
-
-    fn present(&self) {
-        self.screen.present();
-    }
-
-    fn cursor_image(&self, image: Option<CursorImage>) {
-        self.cursor.image(image.as_ref());
-        self.screen.cursor_image(image);
-    }
-
-    fn cursor_moved(&self, x: i32, y: i32, visible: bool) {
-        self.cursor.moved(x, y, visible);
-        self.screen.cursor_moved(x, y, visible);
-    }
-
-    fn power(&self, on: bool) {
-        self.cursor.power(on);
-        self.screen.power(on);
-    }
-}
-
-/// A display's screen, which a plug or an unplug of the display swaps
-/// ([`GraphicsDevice::set_display_connected`]): its window's while the window is open, else the
-/// headless one. Each call goes to the screen it holds now, under its lock, and a swap tells the
-/// new screen what the guest last told the display under the same lock, so nothing the guest
-/// tells the display between the two is lost.
-struct ScreenSlot {
-    state: Mutex<SlotState>,
     /// The device's wake of the display's refresh thread ([`Screen::watch`]), which each screen
     /// it holds is given, and which a swap wakes: the new screen offers other modes.
     wake: OnceLock<ScreenWake>,
@@ -8248,8 +8180,13 @@ struct SlotState {
 }
 
 impl ScreenSlot {
-    /// The slot holding `screen`, told nothing yet.
-    fn new(screen: Arc<dyn Screen>) -> ScreenSlot {
+    /// The slot holding `screen`, told nothing yet, whose cursor the host is told by `cursor` and
+    /// whose scanouts `import` imports.
+    fn new(
+        screen: Arc<dyn Screen>,
+        cursor: Arc<HostCursor>,
+        import: Option<ImportScanout>,
+    ) -> ScreenSlot {
         ScreenSlot {
             state: Mutex::new(SlotState {
                 screen,
@@ -8257,6 +8194,8 @@ impl ScreenSlot {
                 moved: None,
                 on: None,
             }),
+            cursor,
+            import,
             wake: OnceLock::new(),
         }
     }
@@ -8322,6 +8261,12 @@ impl Screen for ScreenSlot {
     }
 
     fn scanout(&self, scanout: Option<Scanout>) {
+        let (offset, span) = scanout.map(|s| (s.offset, s.span())).unzip();
+        let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
+        trail::record(trail::Kind::Scanout { span }, at);
+        if let (Some(import), Some(scanout)) = (&self.import, &scanout) {
+            import(scanout);
+        }
         self.state.lock().screen.scanout(scanout);
     }
 
@@ -8334,18 +8279,21 @@ impl Screen for ScreenSlot {
     }
 
     fn cursor_image(&self, image: Option<CursorImage>) {
+        self.cursor.image(image.as_ref());
         let mut state = self.state.lock();
         state.image.clone_from(&image);
         state.screen.cursor_image(image);
     }
 
     fn cursor_moved(&self, x: i32, y: i32, visible: bool) {
+        self.cursor.moved(x, y, visible);
         let mut state = self.state.lock();
         state.moved = Some((x, y, visible));
         state.screen.cursor_moved(x, y, visible);
     }
 
     fn power(&self, on: bool) {
+        self.cursor.power(on);
         let mut state = self.state.lock();
         state.on = Some(on);
         state.screen.power(on);

@@ -824,7 +824,7 @@ fn a_titled_window_s_display_offers_the_rate_of_the_screen_it_is_on() {
 }
 
 /// The screen the device is given for a display, its window's or the headless one behind the
-/// host's cursor ([`SharedScreen`]), passes on its mode, its rates and the refresh rate set for
+/// host's cursor ([`ScreenSlot`]), passes on its mode, its rates and the refresh rate set for
 /// it ([`Screen::fixed_rate`]), which the device's list of modes is made from
 #[test]
 fn a_display_s_screen_passes_on_the_rate_set_for_it() {
@@ -851,13 +851,10 @@ fn a_display_s_screen_passes_on_the_rate_set_for_it() {
         fn power(&self, _on: bool) {}
     }
     let platform = Arc::new(FakePlatform::new());
-    let shared = SharedScreen {
-        screen: Arc::new(Set),
-        cursor: Arc::new(HostCursor::new(&platform, None, None, None)),
-        import: None,
-    };
+    let cursor = Arc::new(HostCursor::new(&platform, None, None, None));
+    let slot = ScreenSlot::new(Arc::new(Set), cursor, None);
     assert_eq!(
-        (shared.mode(), shared.rates(), shared.fixed_rate()),
+        (slot.mode(), slot.rates(), slot.fixed_rate()),
         (Set.mode(), Set.rates(), Some(60_000))
     );
 }

@@ -378,9 +378,9 @@ impl Rig {
         let fixed = Arc::new(Mutex::new(None));
         let shows = Arc::new(AtomicBool::new(true));
         let settled = Arc::new(AtomicBool::new(true));
-        let boxed = (screens.iter().enumerate())
+        let shown = (screens.iter().enumerate())
             .map(|(i, (mode, told))| {
-                let screen: Box<dyn Screen> = Box::new(TestScreen {
+                let screen: Arc<dyn Screen> = Arc::new(TestScreen {
                     mode: Arc::clone(mode),
                     rates: if i == 0 {
                         Arc::clone(&rates)
@@ -408,7 +408,7 @@ impl Rig {
                 screen
             })
             .collect();
-        let device = Device::with_lanes(region, host, boxed, connected, lanes).unwrap();
+        let device = Device::with_lanes(region, host, shown, connected, lanes).unwrap();
         for (i, paced) in paced.iter().enumerate() {
             let waits = || device.shared.displays[i].waiting.load(Ordering::SeqCst);
             assert!(

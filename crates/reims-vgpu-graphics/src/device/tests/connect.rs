@@ -155,9 +155,9 @@ fn the_scanouts_open_with_the_take_and_keep_their_pages_across_a_reset() {
 /// count, two displays or more, and a region of `REGION_SIZE` bytes with the scanouts' tail
 #[test]
 fn a_connected_state_needs_display_0_plugged_in_and_the_tail() {
-    let screens = |n: usize| -> Vec<Box<dyn Screen>> {
+    let screens = |n: usize| -> Vec<Arc<dyn Screen>> {
         (0..n)
-            .map(|_| Box::new(crate::display::FixedScreen(MODE)) as Box<dyn Screen>)
+            .map(|_| Arc::new(crate::display::FixedScreen(MODE)) as Arc<dyn Screen>)
             .collect()
     };
     struct Quiet;

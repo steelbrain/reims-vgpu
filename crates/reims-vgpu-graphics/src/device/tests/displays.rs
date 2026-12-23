@@ -167,9 +167,9 @@ fn multi_display_is_offered_only_by_a_device_of_two_displays_or_more() {
 #[test]
 fn a_device_has_one_to_four_displays() {
     let region = || Arc::new(Region::new(REGION_SIZE as usize).unwrap());
-    let screens = |n: usize| -> Vec<Box<dyn Screen>> {
+    let screens = |n: usize| -> Vec<Arc<dyn Screen>> {
         (0..n)
-            .map(|_| Box::new(crate::display::FixedScreen(MODE)) as Box<dyn Screen>)
+            .map(|_| Arc::new(crate::display::FixedScreen(MODE)) as Arc<dyn Screen>)
             .collect()
     };
     struct Quiet;

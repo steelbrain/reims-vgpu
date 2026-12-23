@@ -45,7 +45,7 @@ reims_vgpu::graphics::decode::cmdbuf::next_op
 reims_vgpu::graphics::decode::cmdbuf::each_named::<<reims_vgpu::graphics::decode::GraphicsDecoder<reims_vgpu_vulkan::rt_platform::RtPlatform>>::find_named::{closure#1}>
 <reims_vgpu_vulkan::core::raise::refusals::Depth as core::ops::drop::Drop>::drop
 <reims_vgpu::graphics::decode::ClosedContexts>::resets
-<reims_vgpu::graphics::SharedScreen as reims_vgpu_graphics::display::Screen>::present
+<reims_vgpu::graphics::ScreenSlot as reims_vgpu_graphics::display::Screen>::present
 <reims_vgpu::graphics::WindowScreen as reims_vgpu_graphics::display::Screen>::present
 <reims_vgpu::graphics::WindowScreen>::open::<reims_vgpu_vulkan::rt_platform::RtPlatform>::{closure#1}
 <metal2vulkan_runtime::render_encoder::RenderCommandEncoder>::set_fragment_texture
@@ -136,7 +136,7 @@ core::ptr::drop_glue::<metal2vulkan_air::ir::inst::Inst>
 <reims_vgpu_graphics::device::Shared>::post_pointer
 std::thread::functions::sleep
 <reims_vgpu_graphics::device::Shared>::refresh_thread
-<reims_vgpu::graphics::SharedScreen as reims_vgpu_graphics::display::Screen>::mode
+<reims_vgpu::graphics::ScreenSlot as reims_vgpu_graphics::display::Screen>::mode
 <reims_vgpu::graphics::WindowScreen as reims_vgpu_graphics::display::Screen>::mode
 <reims_vgpu_window::handle::Window>::offered
 <reims_vgpu_graphics::device::Shared>::post_motion
@@ -987,7 +987,7 @@ metal2vulkan_air::canon::rewrite::scoped::<core::option::Option<metal2vulkan_air
 reims_vgpu_vulkan::rt_platform::copied::merge_back
 reims_vgpu::graphics::download_answers
 <reims_vgpu::graphics::HostCursor>::tell_shown
-<reims_vgpu::graphics::SharedScreen as reims_vgpu_graphics::display::Screen>::cursor_moved
+<reims_vgpu::graphics::ScreenSlot as reims_vgpu_graphics::display::Screen>::cursor_moved
 <reims_vgpu::graphics::WindowScreen as reims_vgpu_graphics::display::Screen>::cursor_moved
 <reims_vgpu_window::handle::Window>::cursor_at
 reims_vgpu_graphics::control::answer

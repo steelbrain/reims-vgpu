@@ -2429,7 +2429,7 @@ enum Took {
 /// One of the device's displays: what shows it, and what the guest set of it.
 pub(crate) struct Display {
     /// What shows it.
-    pub(crate) screen: Box<dyn Screen>,
+    pub(crate) screen: Arc<dyn Screen>,
     /// What the guest set of it, and what the device told it.
     pub(crate) state: Mutex<DisplayState>,
     /// The screen's rate, in thousandths of a hertz, that the display's set rate
@@ -2616,27 +2616,17 @@ fn hz(mhz: u32) -> String {
 }
 
 impl Device {
-    /// A device of one display over `region` (BAR 2: [`REGION_SIZE`] bytes, of which what shows
-    /// the display may hold a reference to read the scanout from), `host` and `screen`, with its
-    /// threads started; `None` where the region is smaller than the rings and a page of
-    /// allocations, or the host refuses a pipe or a thread.
-    pub fn new(
-        region: Arc<Region>,
-        host: Box<dyn Host>,
-        screen: Box<dyn Screen>,
-    ) -> Option<Device> {
-        Device::with_screens(region, host, vec![screen])
-    }
-
-    /// [`Self::new`], for a device of `screens.len()` displays, display `i` shown by `screens[i]`
-    /// (docs/graphics-kext/design.md, "Multiple displays"): `None` also where there are none or
-    /// more than [`RGFX_DISPLAYS_MAX`]. A device of two or more offers
-    /// [`RGFX_FEATURE_MULTI_DISPLAY`]; one of one is what a device was before displays had
-    /// rooms of their own.
+    /// A device over `region` (BAR 2: [`REGION_SIZE`] bytes, of which what shows a display may hold
+    /// a reference to read the scanout from) and `host`, of `screens.len()` displays, display `i`
+    /// shown by `screens[i]` (docs/graphics-kext/design.md, "Multiple displays"), with its threads
+    /// started. `None` where there are no screens or more than [`RGFX_DISPLAYS_MAX`], where the
+    /// region is smaller than the rings and a page of allocations, or where the host refuses a pipe
+    /// or a thread. A device of two or more offers [`RGFX_FEATURE_MULTI_DISPLAY`]; one of one is
+    /// what a device was before displays had rooms of their own.
     pub fn with_screens(
         region: Arc<Region>,
         host: Box<dyn Host>,
-        screens: Vec<Box<dyn Screen>>,
+        screens: Vec<Arc<dyn Screen>>,
     ) -> Option<Device> {
         Device::with_lanes(region, host, screens, None, Lanes::default())
     }
@@ -2651,7 +2641,7 @@ impl Device {
     pub fn with_connected_screens(
         region: Arc<Region>,
         host: Box<dyn Host>,
-        screens: Vec<Box<dyn Screen>>,
+        screens: Vec<Arc<dyn Screen>>,
         connected: u32,
     ) -> Option<Device> {
         Device::with_lanes(region, host, screens, Some(connected), Lanes::default())
@@ -2662,7 +2652,7 @@ impl Device {
     fn with_lanes(
         region: Arc<Region>,
         host: Box<dyn Host>,
-        screens: Vec<Box<dyn Screen>>,
+        screens: Vec<Arc<dyn Screen>>,
         connected: Option<u32>,
         lanes: Lanes,
     ) -> Option<Device> {
