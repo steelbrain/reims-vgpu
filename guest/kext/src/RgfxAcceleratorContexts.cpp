@@ -628,7 +628,6 @@ void queueFilterHook(OSObject *target)
 }
 
 bool reapDormant(bool aging = false);
-void nameAgedClients(RgfxAccelerator *accel);
 void noteDormant();
 void noteReserve();
 void noteInPlace();
@@ -657,21 +656,6 @@ UInt64 dormantAge = 0;
 thread_call_t ageTimer = nullptr;
 UInt64 ageArmedAt = 0;
 UInt64 agePace = 0;
-// A diagnostic, under contextLock: the dormant blocks let go for their age with clients of their
-// surfaces left, kAgedNamed a kDormantLogMs at most, each surface retained (the release worker's
-// sample of them, ageDormant), whose processes the worker names (nameAgedClients).
-struct AgedClient {
-	OSObject *surface;
-	uint32_t surfaceId;
-	UInt64 bytes;
-	bool deferred;
-	bool written;
-};
-constexpr UInt32 kAgedNamed = 8;
-AgedClient agedClients[kAgedNamed] = {};
-UInt32 agedClientCount = 0;
-UInt32 agedNamedCount = 0;
-UInt64 agedNamedAt = 0;
 bool releaseHooked = false;
 
 // The closes in flight (RgfxCloseTable.hpp), under releaseLock: their answers come through the
@@ -896,8 +880,6 @@ void releaseFreedBlocks(thread_call_param_t accelerator, thread_call_param_t)
 	reapDormant(true);
 	IOLockUnlock(contextLock);
 	releaseLetGo();
-	// Before any release is posted, so the sample's own retains of surfaces are gone by then.
-	nameAgedClients(accel);
 	noteDormant();
 	// The answers come through the framebuffer's work loop: name this worker's hook there
 	// before the first release is posted.
@@ -2320,30 +2302,11 @@ void armAge(UInt64 now)
 
 // The dormant entry `i` goes for its age. One whose release copies its cache into its pages
 // (`written`: the GPU wrote it since its last copy, a deferred one's pages named first for it) is
-// the one such in flight (agePace) until its answer. Where clients of its surface are left, the
-// release worker's sample of them takes it. Under contextLock, on the release worker; whether a
-// release is to be posted.
-bool ageDormant(UInt32 i, bool written, UInt64 now)
+// the one such in flight (agePace) until its answer. Under contextLock, on the release worker;
+// whether a release is to be posted.
+bool ageDormant(UInt32 i, bool written)
 {
-	RgfxSurfaceEntry &e = surfaceTable.entries[i];
-	const UInt64 offset = e.offset;
-	uint64_t window = 0;
-	nanoseconds_to_absolutetime(static_cast<uint64_t>(kDormantLogMs) * 1000000ull, &window);
-	if (now - agedNamedAt >= window) {
-		agedNamedAt = now;
-		agedNamedCount = 0;
-	}
-	// IOSurface's client count loads a field and takes no lock (rgfxSurfaceLocksFresh); the
-	// surface is retained, the sample's own, only where clients are left, so the retain changes
-	// no release's flags (rgfxSurfaceCacheReleaseFlags), and it is released before any release
-	// is posted.
-	OSObject *surface = static_cast<OSObject *>(e.surface);
-	if (surface && e.surfaceId && agedNamedCount < kAgedNamed && agedClientCount < kAgedNamed &&
-	    rgfxIOSurfaceClientCount(surface) > 0) {
-		surface->retain();
-		agedClients[agedClientCount++] = {surface, e.surfaceId, e.length, e.deferred, written};
-		agedNamedCount++;
-	}
+	const UInt64 offset = surfaceTable.entries[i].offset;
 	const bool release = letGoDormant(i, kRgfxDormantAged, written);
 	if (release && written) {
 		agePace = offset;
@@ -2370,69 +2333,10 @@ bool reapDormant(bool aging)
 		if (why < kRgfxDormantCauses)
 			release |= letGoDormant(i, static_cast<RgfxDormantCause>(why), written);
 		else if (aging && rgfxSurfaceAged(e, now, dormantAge) && !(written && agePace))
-			release |= ageDormant(i, written, now);
+			release |= ageDormant(i, written);
 	}
 	armAge(now);
 	return release;
-}
-
-// A diagnostic: logs, for each dormant block let go for its age with clients of its surface left
-// that the release worker sampled (ageDormant), which processes with a context of the accelerator
-// open find its surface by its ID, and releases the sample's retain of it. A process with no
-// context open is not looked in, so it may name fewer processes than the surface has clients. Out
-// of every lock, on the release worker.
-void nameAgedClients(RgfxAccelerator *accel)
-{
-	AgedClient aged[kAgedNamed];
-	lockContexts();
-	const UInt32 n = agedClientCount;
-	for (UInt32 i = 0; i < n; i++)
-		aged[i] = agedClients[i];
-	agedClientCount = 0;
-	IOLockUnlock(contextLock);
-	if (!n)
-		return;
-	// The accelerator's clients, gathered (retained) first, so none goes while they are walked.
-	OSArray *clients = OSArray::withCapacity(16);
-	OSIterator *it = clients ? accel->getClientIterator() : nullptr;
-	if (it) {
-		do {
-			it->reset();
-			clients->flushCollection();
-			while (OSObject *o = it->getNextObject())
-				if (OSDynamicCast(RgfxAcceleratorUserClient, o))
-					clients->setObject(o);
-		} while (!it->isValid());
-		it->release();
-	}
-	const unsigned count = clients ? clients->getCount() : 0;
-	for (UInt32 i = 0; i < n; i++) {
-		char names[384] = "";
-		UInt32 looked = 0, found = 0;
-		for (unsigned c = 0; c < count; c++) {
-			auto *client = static_cast<RgfxAcceleratorUserClient *>(clients->getObject(c));
-			bool asked = false;
-			OSObject *surface = client->lookupSurfaceOfProcess(aged[i].surfaceId, &asked);
-			looked += asked;
-			if (surface == aged[i].surface) {
-				const OSString *who =
-				    OSDynamicCast(OSString, client->getProperty(kIOUserClientCreatorKey));
-				if (found++)
-					strlcat(names, "; ", sizeof(names));
-				strlcat(names, who ? who->getCStringNoCopy() : "?", sizeof(names));
-			}
-			OSSafeReleaseNULL(surface);
-		}
-		IOLog("RgfxAccelerator: a dormant block let go for its age: IOSurface %u, %llu KiB, %s%s, "
-		      "%d clients, %d retains (this line's own among them); its ID finds it in %u of the "
-		      "%u contexts open: %s\n",
-		      aged[i].surfaceId, aged[i].bytes >> 10, aged[i].deferred ? "deferred" : "wired",
-		      aged[i].written ? ", the GPU's writes copied" : "",
-		      rgfxIOSurfaceClientCount(aged[i].surface), aged[i].surface->getRetainCount(), found,
-		      looked, found ? names : "none");
-		aged[i].surface->release();
-	}
-	OSSafeReleaseNULL(clients);
 }
 
 // Logs what the releases took (ReleaseStats), where more were answered and kReleaseLogMs passed

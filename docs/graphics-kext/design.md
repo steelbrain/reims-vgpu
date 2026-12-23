@@ -836,9 +836,7 @@ It was built in stages, which the sections are named after:
         pages (a Dock icon showed another app's icon, the bytes its pages
         held before the GPU drew it, while the host dropped such a cache
         uncopied). The kext logs the dormant
-        blocks' count and the let-gos by cause, and, for eight a minute at
-        most of those let go for their age with clients of the surface left,
-        which processes with a context open find the surface by its ID. Op 6, which IOSurface calls
+        blocks' count and the let-gos by cause. Op 6, which IOSurface calls
         as a surface turns nonvolatile again, is answered as the AMD's driver
         does (a byte set to 0xff), so IOSurface answers the old state
         volatile, after volatile and after empty alike, the contents kept,
