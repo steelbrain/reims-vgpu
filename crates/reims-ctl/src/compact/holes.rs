@@ -12,7 +12,8 @@
 //!
 //! **The disk reads the same at every moment**, a crash or a power cut in the middle included: what
 //! is freed are clusters the image reads as zeros by its own tables, never from the file, and the
-//! tables are not written and are on the drive before it. What such a crash leaves unfreed stays, as before, the compaction's.
+//! tables are not written, and are on the drive before the first range is freed. What such a crash
+//! leaves unfreed stays, as before, the compaction's.
 //!
 //! It holds for a disk the compaction could take too: the VM's own file, with no backing file, not
 //! encrypted, with no external data file, not marked corrupt. One with snapshots is left alone,

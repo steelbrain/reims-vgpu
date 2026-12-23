@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 
 const MIB: usize = 1 << 20;
 
-/// A qcow2 disk of 8 MiB in `dir` whose second half was written and then zeroed by a QEMU that keeps
-/// each freed cluster in its place, as a guest's TRIM leaves it on the drive reims-ctl writes.
+/// The first byte of the guest's [`trimmed_disk`] TRIMmed, which it is from there on: 3 MiB of 8, too
+/// little for the compaction, which takes a file at least twice what its disk needs.
+const KEPT: usize = 5 * MIB;
+
+/// A qcow2 disk of 8 MiB in `dir`, written whole and then zeroed from [`KEPT`] on by a QEMU that
+/// keeps each freed cluster in its place, as a guest's TRIM leaves it on the drive reims-ctl writes.
 fn trimmed_disk(img: &Path, dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let (disk, src) = (dir.join("disk.qcow2"), dir.join("src"));
@@ -20,7 +24,7 @@ fn trimmed_disk(img: &Path, dir: &Path) -> PathBuf {
     run(&[
         &"convert", &"-n", &"-f", &"raw", &"-O", &"qcow2", &src, &disk,
     ]);
-    bytes[4 * MIB..].fill(0);
+    bytes[KEPT..].fill(0);
     std::fs::write(&src, &bytes).unwrap();
     let keeps = format!(
         "driver=qcow2,discard=unmap,discard-no-unref=on,file.filename={}",
@@ -106,9 +110,9 @@ fn the_ranges_freed_are_never_read() {
     let disk = trimmed_disk(&img, &env.root.join("t"));
     let ranges = unread(&mapped(&img, &disk));
     let bytes: u64 = ranges.iter().map(|(a, b)| b - a).sum();
-    assert_eq!(bytes, 4 * MIB as u64, "{ranges:?}");
+    assert_eq!(bytes, 3 * MIB as u64, "{ranges:?}");
     let read = guest_bytes(&img, &disk);
-    assert!(read[4 * MIB..].iter().all(|&b| b == 0) && read[..4 * MIB].iter().all(|&b| b != 0));
+    assert!(read[KEPT..].iter().all(|&b| b == 0) && read[..KEPT].iter().all(|&b| b != 0));
     let mut file = std::fs::read(&disk).unwrap();
     for &(a, b) in &ranges {
         file[a as usize..b as usize].fill(0xEE);
@@ -150,10 +154,16 @@ fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
         config: crate::vm::tests::x86_64_config(),
     };
     let disk = vm.disk();
-    let plain = |to: &Path| std::fs::write(to, std::fs::read(&made).unwrap()).unwrap();
+    // A file of its own each time: one written over could stay sparse.
+    let plain = |to: &Path| {
+        let _ = std::fs::remove_file(to);
+        std::fs::write(to, std::fs::read(&made).unwrap()).unwrap();
+    };
     let start = |vm: &crate::vm::Vm| {
         let mut said = Vec::new();
-        free(vm, &img, &vm.disk(), &mut |s| said.push(s.to_string()));
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let compacted = super::super::compact(vm, &mut |s| said.push(s.to_string()), &cancel);
+        assert!(!compacted.unwrap(), "{said:?}");
         said
     };
 
@@ -164,7 +174,7 @@ fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
     let said = start(&vm);
     let after = bytes_on_disk(&disk).unwrap();
     assert!(
-        before - after >= 4 * MIB as u64,
+        before - after >= 3 * MIB as u64,
         "{before} to {after}: {said:?}"
     );
     assert!(said.len() == 1 && said[0].contains("gave back"), "{said:?}");
