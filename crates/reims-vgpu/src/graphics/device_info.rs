@@ -27,18 +27,17 @@ use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use crate::GuestArch;
 
-/// `MTLGPUFamilyMetal3`.
-const MTL_GPU_FAMILY_METAL3: i64 = 5001;
 /// `MTLGPUFamilyMetal4`.
 const MTL_GPU_FAMILY_METAL4: i64 = 5002;
 
 /// Whether the device makes mesh render pipelines and draws them (`RGFX_FEATURE_MESH_PIPELINES`):
-/// where the platform answers `supportsFamily:` of Metal3, whose rows of Apple's Metal Feature Set
-/// Tables hold mesh shading, yes. Every Mac GPU that answers Metal3 makes them, the x86 Macs' AMD
-/// and Intel GPUs too (measured: `guest/bundle/tools/oracle/oracle_mesh` on the AMD Radeon Pro
-/// 5300M and the Intel UHD Graphics 630, macOS 26.7.1, and the M3 Max, macOS 27.0.1).
+/// where the platform answers `supportsMeshShaders` yes. Metal3's answer does not say it: every Mac
+/// GPU that answers Metal3 makes them, the x86 Macs' AMD and Intel GPUs too (measured:
+/// `guest/bundle/tools/oracle/oracle_mesh` on the AMD Radeon Pro 5300M and the Intel UHD Graphics
+/// 630, macOS 26.7.1, and the M3 Max, macOS 27.0.1), and a host's GPU without Vulkan's mesh stages
+/// answers Metal3 and makes none.
 pub(crate) fn makes_mesh_pipelines(identity: &IdentityCaps) -> bool {
-    identity.families[at(MTL_GPU_FAMILY_METAL3)] == Some(true)
+    identity.flags.supports_mesh_shaders == Some(true)
 }
 
 /// Whether the device makes the guest's rasterization rate maps on its platform
@@ -755,7 +754,8 @@ pub fn device_info(
     ]
     .map(u8::from);
     let g = &identity.flags;
-    // In the host `IdentityFlags` field order; the bundle reads them in this order.
+    // In the host `IdentityFlags` field order; the bundle reads them in this order. The one after
+    // them, `supports_mesh_shaders`, is the feature word's (`makes_mesh_pipelines`).
     let identity_flags: [Option<bool>; RGFX_DEVICE_INFO_IDENTITY_FLAGS] = [
         g.is_low_power,
         g.is_headless,
@@ -808,6 +808,9 @@ mod tests {
     use zerocopy::IntoBytes;
 
     use super::*;
+
+    /// `MTLGPUFamilyMetal3`.
+    const MTL_GPU_FAMILY_METAL3: i64 = 5001;
 
     /// The answer the blob gives of `family`, as the bundle looks it up: `None` where it lists
     /// no such family.
@@ -906,16 +909,18 @@ mod tests {
         assert!(!makes_rate_maps(&identity));
     }
 
-    /// The device makes mesh pipelines where the platform answers Metal3 (the fake, as an M3
-    /// Max), and not where it answers no, or has no answer
+    /// The device makes mesh pipelines where the platform answers `supportsMeshShaders` yes (the
+    /// fake, as an M3 Max), and not where it answers no, or has no answer, though it answers
+    /// Metal3 yes
     #[test]
-    fn mesh_pipelines_follow_metal3() {
+    fn mesh_pipelines_follow_the_platform_s_mesh_shaders() {
         let p = Arc::new(FakePlatform::new());
         let mut identity = p.device().identity_caps();
         assert!(makes_mesh_pipelines(&identity));
-        identity.families[at(MTL_GPU_FAMILY_METAL3)] = Some(false);
+        assert_eq!(identity.families[at(MTL_GPU_FAMILY_METAL3)], Some(true));
+        identity.flags.supports_mesh_shaders = Some(false);
         assert!(!makes_mesh_pipelines(&identity));
-        identity.families[at(MTL_GPU_FAMILY_METAL3)] = None;
+        identity.flags.supports_mesh_shaders = None;
         assert!(!makes_mesh_pipelines(&identity));
     }
 

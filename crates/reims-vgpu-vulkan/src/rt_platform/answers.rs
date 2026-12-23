@@ -33,6 +33,11 @@
 //!   (`super::function_table`), and `supportsFunctionPointersFromRender` no, as the AMD Radeon Pro
 //!   5300M and the Intel UHD 630 answer: rt binds a vertex and a fragment function's tables, which
 //!   no command of the guest's carries;
+//! - `supportsMeshShaders` is whether rt makes mesh render pipeline states: where its device
+//!   creation enabled `VK_EXT_mesh_shader`, which takes the extension with its task and mesh
+//!   stages and multi-draw indirect. Metal3 and the families that hold mesh shading stay yes on a
+//!   device without it, where an app that asks the family alone is answered the `NSError` of each
+//!   mesh pipeline (docs/accuracy-ledger.md);
 //! - `areRasterOrderGroupsSupported` is rt's: yes where its device creation enabled the fragment
 //!   shader interlock (`VK_EXT_fragment_shader_interlock`'s `fragmentShaderPixelInterlock`), in
 //!   which its translator orders a fragment function's raster order groups, and no elsewhere,
@@ -223,6 +228,9 @@ pub struct Facts {
     pub function_pointers: bool,
     /// rt's `maxThreadgroupMemoryLength` (its `Device::max_threadgroup_memory_length`).
     pub max_threadgroup_memory_length: u32,
+    /// Whether rt makes mesh render pipeline states (`super::render_pipeline`'s
+    /// `makes_mesh_states`).
+    pub mesh_shaders: bool,
     /// rt's `programmableSamplePositionsSupported` (its
     /// `Device::programmable_sample_positions_supported`).
     pub programmable_sample_positions: bool,
@@ -446,6 +454,7 @@ pub fn identity(
             supports_function_pointers: Some(facts.function_pointers),
             supports_function_pointers_from_render: Some(false),
             supports_raytracing_from_render: Some(false),
+            supports_mesh_shaders: Some(facts.mesh_shaders),
             ..IdentityFlags::default()
         },
     }
@@ -493,6 +502,7 @@ pub(crate) mod tests {
             max_threadgroup_memory_length: 32768,
             programmable_sample_positions: true,
             raster_order_groups: true,
+            mesh_shaders: true,
         }
     }
 
@@ -780,6 +790,22 @@ pub(crate) mod tests {
             let id = identity(&facts, &caps(&facts), |_| None, |_| None);
             assert_eq!(id.flags.supports_function_pointers, Some(answer));
             assert_eq!(id.flags.supports_function_pointers_from_render, Some(false));
+        }
+    }
+
+    /// `supportsMeshShaders` is whether rt makes mesh states on the device, whatever the device
+    /// answers for Metal3, which it answers yes on both.
+    #[test]
+    fn mesh_shaders_are_rt_s_answer() {
+        for answer in [true, false] {
+            let facts = Facts {
+                mesh_shaders: answer,
+                ..roomy()
+            };
+            let id = identity(&facts, &caps(&facts), |_| None, |_| None);
+            assert_eq!(id.flags.supports_mesh_shaders, Some(answer));
+            let metal3 = SDK_FAMILIES.iter().position(|&family| family == 5001);
+            assert_eq!(metal3.and_then(|i| id.families[i]), Some(true));
         }
     }
 

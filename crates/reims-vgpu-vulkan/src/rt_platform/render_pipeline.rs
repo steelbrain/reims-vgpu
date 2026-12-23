@@ -28,8 +28,8 @@
 //!   object, mesh and fragment functions with those their stages link. A maximum, a payload length
 //!   or a required threadgroup size of 0 is Metal's own, none in rt's. rt makes the state where
 //!   device creation enabled `VK_EXT_mesh_shader` with its task and mesh stages
-//!   ([`makes_mesh_states`]), and elsewhere refuses every one (`rt-refused-translation`,
-//!   `Unsupported` of `MeshShading`), as a device whose `supportsMeshShaders` is NO. An object or
+//!   ([`makes_mesh_states`], which the device's `supportsMeshShaders` answers), and elsewhere
+//!   refuses every one (`rt-refused-translation`, `Unsupported` of `MeshShading`). An object or
 //!   mesh function with a threadgroup memory argument is rt's gap (`rt-refused-gap`).
 //! - **Its samplers' indices** are taken as a compute state's are, the vertex function's samplers
 //!   first, then the fragment function's; a mesh state's, the object function's, the mesh
@@ -1351,7 +1351,10 @@ mod tests {
         };
         let translation = RtRefusal::Translation.code();
 
-        if !makes_mesh_states(device.rt()) {
+        let makes = makes_mesh_states(device.rt());
+        let answer = device.identity_caps().flags.supports_mesh_shaders;
+        assert_eq!(answer, Some(makes));
+        if !makes {
             println!("mesh states: the device has no mesh extension: each is refused");
             for desc in [colored(&plain, None), colored(&cells, Some(&object))] {
                 let before = counted(translation);

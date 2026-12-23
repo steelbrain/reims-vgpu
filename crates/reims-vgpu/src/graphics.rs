@@ -1146,8 +1146,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // (`SHARED_EVENT_NAMES`), and tells the guest its window's screen's scale
             // (`DISPLAY_SCALE`). Every host carries out `barrierAfterQueueStages:beforeStages:`
             // where the guest writes it, on the encoder it stands in (`QUEUE_BARRIER`), so a
-            // queue need not order its encoders with fences of its own. A host whose GPU answers
-            // Metal3 makes mesh render pipelines
+            // queue need not order its encoders with fences of its own. A host whose GPU has mesh
+            // shaders makes mesh render pipelines
             // and draws them (`MESH_PIPELINES`). A host whose device makes compute pipelines of
             // OpenCL mode links an OpenCL kernel's function the bundle names so (`OPENCL_MODE`). A
             // host whose device takes the private render state Apple's OpenGL renderer sets makes

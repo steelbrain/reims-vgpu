@@ -3271,6 +3271,7 @@ fn facts(
         max_threadgroup_memory_length: device.max_threadgroup_memory_length(),
         programmable_sample_positions: device.programmable_sample_positions_supported(),
         raster_order_groups: floor.features.interlock.fragment_shader_pixel_interlock == vk::TRUE,
+        mesh_shaders: render_pipeline::makes_mesh_states(device),
     }
 }
 

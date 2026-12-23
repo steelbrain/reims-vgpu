@@ -1427,9 +1427,10 @@ Probe: `oracle_mesh DEVICE`, 11-05, each step in a child process of its own, wit
 M3 answers all five yes. All three answer the SPI's `supportsMeshShaders` YES. The x86 Macs answer
 `supportsMeshShadersInICB` NO and `requiresMeshShaderEmulation` YES, and the M3 answers YES and NO.
 Ours answers the Apple families no and Metal3 and Mac2 as the host's platform does (`device_info.rs`).
-It offers `MESH_PIPELINES` where the platform answers Metal3, and then answers `supportsMeshShaders`
-YES. It leaves `supportsMeshShadersInICB` and `requiresMeshShaderEmulation` to the IOGPU base's NO
-*(class 2)*.
+It offers `MESH_PIPELINES` where the host's GPU has mesh shaders, and then answers
+`supportsMeshShaders` YES; elsewhere it answers NO, Metal3 still yes, and each mesh pipeline's create
+an `NSError` (docs/accuracy-ledger.md). It leaves `supportsMeshShadersInICB` and
+`requiresMeshShaderEmulation` to the IOGPU base's NO *(class 2)*.
 
 **What a made pipeline answers.** The descriptor is oracle_mesh's, with and without an object
 function:

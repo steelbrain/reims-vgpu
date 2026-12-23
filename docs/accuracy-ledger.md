@@ -140,7 +140,10 @@ one it does not filter, or one held through a conversion), or a shape rt makes n
 its later levels not made, where both x86 Macs make every level, counted `rt-tiled-levels-gap`
 (`rt_platform/buffer.rs`, "Tiled textures").
 Mesh render pipelines are rt's, where the device has `VK_EXT_mesh_shader` with its task and mesh
-stages; a device without them refuses each (`rt-refused-translation`, the creator's `NSError`).
+stages. On a device without them the guest's `supportsMeshShaders` answers NO and each create an
+`NSError`, though `supportsFamily:` still answers yes for Metal3, and on an arm64 guest for the Apple
+families that hold mesh shading: an app that asks the family alone meets the `NSError`. A Mac that
+answers Metal3 makes the pipelines.
 On one with them, a mesh or object threadgroup is held to the Vulkan stage's limit, below Metal's
 1024 threads on some: the state's `maxTotalThreadsPerObjectThreadgroup` and
 `maxTotalThreadsPerMeshThreadgroup` answer it, and a draw past it draws nothing

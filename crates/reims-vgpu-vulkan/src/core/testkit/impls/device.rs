@@ -1409,6 +1409,7 @@ pub fn fake_identity_caps() -> IdentityCaps {
             supports_raytracing_from_render: Some(true),
             supports_primitive_motion_blur: Some(true),
             supports_placement_sparse: Some(true),
+            supports_mesh_shaders: Some(true),
         },
     }
 }

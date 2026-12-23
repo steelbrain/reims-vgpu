@@ -2822,10 +2822,11 @@ only where no negotiation can carry it.
   made answer carries the state's object and mesh limits after its 80 bytes
   (`RgfxMeshPipelineReflection`, 104 bytes in all), and command buffers carry
   the object and mesh stages' bindings and the mesh draws (render ops
-  0x1051-0x105e). A host offers it where its GPU answers Metal3, and the kext
-  takes it. No mesh pipeline supports indirect command buffers: the bundle
-  ends the process at one that asks, as the x86 Macs' Metal does
-  (dgpu-oracle.md, Q22), so no indirect command carries a mesh draw.
+  0x1051-0x105e). A host offers it where its GPU has mesh shaders
+  (`VK_EXT_mesh_shader` with its task and mesh stages), and the kext takes it.
+  No mesh pipeline supports indirect command buffers: the bundle ends the
+  process at one that asks, as the x86 Macs' Metal does (dgpu-oracle.md, Q22),
+  so no indirect command carries a mesh draw.
 - Bit 26 is `SHARED_EVENT_NAMES`: ring 0 carries `SHARED_EVENT_NAME`,
   `SHARED_EVENT_IMPORT` and `SHARED_EVENT_UNNAME`, which the kext posts for the
   shared events one process hands another, and the host posts the values one

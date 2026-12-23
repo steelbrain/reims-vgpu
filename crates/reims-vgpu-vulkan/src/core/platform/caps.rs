@@ -268,6 +268,7 @@ caps_struct! {
     supports_raytracing_from_render,
     supports_primitive_motion_blur,
     supports_placement_sparse,
+    supports_mesh_shaders,
 }
 
 /// The device's answers a guest's own `MTLDevice` gives beyond [`DeviceCaps`]: `supportsFamily:`
