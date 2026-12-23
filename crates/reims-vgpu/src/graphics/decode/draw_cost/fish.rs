@@ -433,7 +433,6 @@ fn mesh_bytes(species: u64) -> Vec<Vec<u8>> {
 struct Fish<P: ApiPlatform> {
     shape: Shape,
     case: &'static Case,
-    chunks: Chunks,
     /// Whether the GPU shares the CPU's memory.
     unified: bool,
     device: P::Device,
@@ -441,7 +440,6 @@ struct Fish<P: ApiPlatform> {
     completed: mpsc::Receiver<(RgfxCbComplete, Instant)>,
     /// Where the CPU writes each upload chunk's bytes.
     bytes: Vec<*mut u8>,
-    _guest: Option<(Arc<CoreMemoryMap<P>>, Lease, Ram)>,
 }
 
 impl<P: ApiPlatform> Fish<P> {
@@ -469,20 +467,11 @@ impl<P: ApiPlatform> Fish<P> {
             ..RgfxQueueCreate::default()
         };
         assert_eq!(decoder.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
-        let guest = guest_pages(&platform, &mut decoder, shape);
-        let chunks = match decoder.surface_pages_available() {
-            true => Chunks::Pages,
-            false => Chunks::Heap,
-        };
-        make_chunks(&device, &mut decoder, shape, chunks);
+        make_chunks(&device, &mut decoder, shape, Chunks::Heap);
         let bytes = (0..shape.chunks())
-            .map(|n| match chunks {
-                Chunks::Pages => {
-                    let run = slab_runs(n / CHUNKS_A_SLAB)[(n % CHUNKS_A_SLAB) as usize];
-                    guest.2.at.wrapping_add((run.address - RAM) as usize)
-                }
-                _ => (region.base())
-                    .wrapping_add((RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * CHUNK) as usize),
+            .map(|n| {
+                let at = RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * CHUNK;
+                region.base().wrapping_add(at as usize)
             })
             .collect();
         for n in 0..shape.chunks() {
@@ -511,13 +500,11 @@ impl<P: ApiPlatform> Fish<P> {
         Fish {
             shape,
             case,
-            chunks,
             unified,
             device,
             decoder,
             completed,
             bytes,
-            _guest: Some(guest),
         }
     }
 
@@ -774,14 +761,13 @@ fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
     }
     println!(
         "{name}: {} in {frames} frames an arm, in turn, of {} indexed draws in one pass of {} x {}, \
-         {}, {} bytes of attachments, the chunks {:?}, unified memory {}",
+         {}, {} bytes of attachments, unified memory {}",
         bench.device.caps().name.as_deref().unwrap_or("?"),
         shape.draws,
         side(),
         height(),
         bench.case.name,
         bench.case.bytes() * side() * height(),
-        bench.chunks,
         bench.unified
     );
     for (arm, figures) in ARMS.iter().zip(&mut seen) {
