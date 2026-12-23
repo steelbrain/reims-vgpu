@@ -1052,9 +1052,8 @@ compute commands add 5 into an output.
   records on the host. Made resident for reading alone, the dispatch runs, reading zero there,
   as it does through a nil buffer at the same index. Skipping the command is no Mac's answer.
   It is handed to metal2vulkan, whose host replay is to run the command with the slot reading
-  zero; the lane's test of it,
-  `a_command_naming_a_released_buffer_reads_zero_in_a_buffer_resident_for_writing`, waits
-  ignored until it does.
+  zero. This was measured on a runtime since deleted (`1ef5403e51`), and its test went with it:
+  on metal2vulkan-runtime it is not measured.
 
 ## Q16: the order of IOSurface accesses across queues and processes, and its records
 
@@ -1273,8 +1272,7 @@ What our stack does:
 - *(class 3)* A BC1 to BC7 texture over a surface is made and posted, as both x86 Macs make it
   wherever its rows fit (`RgfxIOSurfaceTexture`). The Vulkan runtime makes it in their form since
   metal2vulkan's stack 34, row j of its blocks at the plane's row j, over a surface without planes
-  and over a plane at an offset and rows that are multiples of 16 bytes
-  (`bc_textures_over_a_surface_s_rows_are_made`). The bundle's own CPU access takes the same rows
+  and over a plane at an offset and rows that are multiples of 16 bytes. The bundle's own CPU access takes the same rows
   (`test_iosurface_block_compressed_textures_are_made`). Until then the bundle answered nil for
   every block-compressed texture over a surface, as the runtime made none.
 - *(outside the envelope, the host's limit)* Metal's buffer creator answers nil for a BC1 or BC7

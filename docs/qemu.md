@@ -319,8 +319,15 @@ is its transport:
   `POINTER_OVER` (docs/graphics-kext/design.md, "The pointer across
   displays"). With `displays=1` QEMU makes the same console, window,
   reads and callbacks as before.
-- Under `-display none` the library opens a window for each display, unless
-  `REIMS_VGPU_WINDOW` is `0`. Each opens at its size of the `resolution`
+- **Displays plugged in:** the `connected` property is a mask of the displays
+  plugged in, display i where bit i is set. Without it the count is fixed and
+  every display is plugged in. With it, displays 1 to 3 can be plugged in and
+  out while the VM runs, for a guest that takes `DISPLAY_CONNECT`, and the
+  device has **BAR 5**, 256 MiB, 32-bit and prefetchable, where they scan out
+  (docs/graphics-kext/design.md, "The scanouts' BAR"). `reims-ctl` gives every
+  x86-64 VM `displays=4` with the VM's own count plugged in.
+- Under `-display none` the library opens a window for each display plugged in,
+  unless `REIMS_VGPU_WINDOW` is `0`. Each opens at its size of the `resolution`
   property, `<width>x<height>` for every display or a comma-separated list
   of one size per display in the displays' order, each comma written `,,` on
   QEMU's command line (`resolution=2560x1440,,1920x1080`; another count of
@@ -596,20 +603,20 @@ upstream `5bf888673e0d`, read from v7.2's `drivers/dma-buf/udmabuf.c`).
 QEMU puts the guest's RAM, the memfd of `reims-ctl`'s VMs, on 2 MiB pages: it
 advises it `MADV_HUGEPAGE` (`ram_block_add`, `system/physmem.c`), as it does
 the device's RAM from the library's memory (the region, BAR 2, and each piece
-of the Shared pool), and collapses it into huge pages as it preallocates it:
-each of the prealloc's threads populates its band of the RAM, a share of its
-whole 2 MiB units, and then collapses that band
-(`qemu_prealloc_mem_collapse`, `util/oslib-posix.c`, which
-`backends/hostmem.c` calls). The backend logs one line saying how many of the
-RAM's bytes the collapse put on huge pages, in how long (the longest band's
-collapse), and its first failure, then the number of threads and how long
-their prealloc and collapse took. The share a host gets depends on its free
-memory as the VM starts, and the line says what it got.
+of the Shared pool), and collapses it into huge pages as it preallocates it.
+Each of the prealloc's threads takes a band of the RAM: it touches one page of
+each 2 MiB and collapses that, then fills what was refused with small pages
+and asks for it once more (`qemu_prealloc_mem_collapse`,
+`util/oslib-posix.c`). The backend logs one line: how many of the RAM's bytes
+are on huge pages, how long the longest band's collapse took, the number of
+threads, how long they took in all, and the first failure.
 
-Collapsing in bands takes no longer and no less than one pass after the
-prealloc did (740 to 780 ms to the first vCPU of an 8 GiB VM either way, on a
-Ryzen 7 8745H). Where free memory is fragmented either can fall short of the
-whole RAM ("Cannot allocate memory"), by about 3% at most in eight starts.
+The share depends on the host's free memory as the VM starts. **Measured** with
+8 GiB of guest RAM and the host's memory full of cached files, twenty starts:
+96.8 % of the RAM on huge pages at the median and 96.1 % in the worst start,
+filled in 782 ms at the median. Filling with small pages first and collapsing
+after gave 89.9 % and 78.5 %, in 1173 ms. A host with no free block of 2 MiB is
+not measured.
 
 Measured on an RTX 5080 Laptop host (macos-26, 16 GiB, a drag and a UFO test, 2026-10-27),
 with the RAM on huge pages from the THP settings at a fault: KVM mapped about
@@ -795,8 +802,9 @@ guest's RAM and the library's views are all memfd pages. Where the pointer
 import is refused, the runtime imports dma-bufs of the same pages, which the
 library makes with `/dev/udmabuf`, cut into chunks within udmabuf's limits as
 the host has them (`crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs`). The
-device node is the `kvm` group's on Ubuntu. A guest whose QEMU cannot open it
-dies at boot on an AMD GPU, at its first no-copy buffer.
+device node is the `kvm` group's on Ubuntu. Where QEMU cannot open it, an AMD
+GPU takes such pages as a copy (`rt-imports-copied`, above), and views past the
+mappings' budget are refused; a guest can then crash at higher resolutions.
 
 What the chunks must hold, **measured** with a 14 GiB macOS 26.6.1 guest at
 one 1920x1080 display on an RTX 3090 host, where every import is host
@@ -1005,8 +1013,11 @@ directory (qcow2 for a new disk), on QEMU's defaults (`cache=writeback`,
 `aio=threads`) but for a qcow2 image's L2 cache, which may grow to 32 MiB
 (`l2-cache-size=32M`: QEMU's own limit on Linux, and 8 MiB on Windows,
 which maps 64 GiB of a disk of 64 KiB clusters, half a new disk; QEMU
-keeps it to what the image's size needs). It is on NVMe for a VM
-reims-ctl makes. A VM whose settings name no controller, as those of a VM
+keeps it to what the image's size needs). While an installer is attached and
+the disk holds no macOS yet, the guest's flushes are dropped too
+(`cache.no-flush=on`), as an install would wait for each: a power cut or a host
+crash then can damage the disk, and the install starts over. The disk is on
+NVMe for a VM reims-ctl makes. A VM whose settings name no controller, as those of a VM
 made before NVMe was the default do, has it on AHCI until a start with no
 installer attached moves it to NVMe and names NVMe in the settings; settings
 that name another controller keep it ("x86-64 macOS guests: the disk on
@@ -1289,8 +1300,8 @@ path, and the binary imports no DLL of the library.
     the timer where CPUID offers it, waits for interrupts that never come.
     With `-tsc-deadline` in `vm.toml`'s `cpu_flags` the kernel took the
     local APIC's timer. From `c3704402` WHPX asks Hyper-V for the register
-    at its init (now of the vCPU of a partition of its own with the guest's
-    partition's processor, the table above) and, where it is refused,
+    at its init (of the vCPU of a partition of its own, with the guest's
+    partition's processor) and, where it is refused,
     offers no TSC deadline timer, so the CPU model's `tsc-deadline` is
     dropped with `check`'s warning
     (`host doesn't support requested feature: CPUID[eax=01h].ECX.tsc-deadline
@@ -1305,7 +1316,7 @@ path, and the binary imports no DLL of the library.
     the stack over QMP with `debug=0x100` in the boot-args. From `40257041`
     WHPX intercepts such a #GP by default on a host that is not Intel's
     (`intercept-msr-gp`): Hyper-V gets the SYSENTER MSRs' low 32 bits, and
-    QEMU answers MISC_ENABLE (the table above). The guest then reached
+    QEMU answers MISC_ENABLE. The guest then reached
     Recovery, installed 26 and
     reached Setup Assistant. A further MSR Hyper-V refuses shows as
     `WHPX: unknown msr 0x...` in the QEMU log.
@@ -1348,10 +1359,9 @@ reims-ctl and reims-util would build for MSVC, which links only with Visual
 Studio's `link.exe`. QEMU's `usb-redir` device connects a guest USB port
 to a chardev speaking the usbredir protocol. It is in the Windows build so
 that a program on the host speaking that protocol can give a VM a USB
-device of the host's, where reims-ctl passes none through (its USB
-passthrough is for VMs on Linux hosts, `crates/reims-ctl/src/usb.rs`).
-reims-ctl attaches nothing through it yet: no VM it starts has a
-`usb-redir` device. The build gets the parser from MSYS2's
+device. No VM reims-ctl starts has a `usb-redir` device: its own USB
+passthrough is for x86-64 VMs there and uses `usb-host` ("x86-64 macOS guests:
+USB passthrough on Windows hosts"). The build gets the parser from MSYS2's
 `mingw-w64-clang-x86_64-usbredir` package, and the install stops where the
 QEMU it staged lists no `usb-redir` device.
 
@@ -1660,7 +1670,8 @@ device shares no interrupt with EHCI: `reims-graphics-pci` raises only MSI-X
 the same load gave no freeze in 20 min (**measured**, macOS 26.6.1 guest,
 RTX 5080 Laptop GPU host).
 
-**Unknown**: guests before macOS 26 on `qemu-xhci`.
+macOS 11.7.11 takes its keyboard and tablet there too (below). The freeze was
+not looked for on guests before macOS 26.
 
 **Measured**: the controller's interrupters. A macOS 26.7.2 guest (8 vCPUs,
 KVM on a Ryzen 7 8745H host) had its keyboard and tablet on `qemu-xhci` as
@@ -3411,8 +3422,8 @@ started:
 - A VM stopped and started again with `reset-on-close=off`, which leaves the
   iPhone unreset as QEMU exits, is **unknown**: no run has stopped one.
 
-macOS hosts give no VM USB devices: reims-ctl lists the host's devices from
-Linux's sysfs alone.
+A macOS host gives no VM its USB devices, and a Windows host gives them to
+x86-64 VMs alone (`usb::available`).
 
 ### arm64 guests: the boot check of our configuration
 
