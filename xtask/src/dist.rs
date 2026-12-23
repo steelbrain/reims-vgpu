@@ -5,7 +5,9 @@
 //! - `lib/libreims_vgpu.a`, built from `reims-vgpu-c`, the crate of the C API. How each OS makes
 //!   every symbol of it but the C API's its own is that OS's module's: `macos`, `linux`,
 //!   `windows`.
-//! - `include/reims_vgpu.h`, the committed header.
+//! - `include/reims_vgpu.h`, the committed header, and beside it the wire of the reims-wlan device,
+//!   whose rings QEMU itself works: `reims_wlan_wire.h` and `reims_wlan_wire_sizes.h`, which QEMU's
+//!   device checks its layout against ([`WIRE_HEADERS`]).
 //! - `bin/reims-vgpu-compile` (`.exe` on Windows), the program the library starts beside its
 //!   host's executable to compile a kernel past rt's stage bound ([`HELPER`]). A host's install
 //!   puts it beside the host's executable.
@@ -50,6 +52,17 @@ pub const LIB: &str = "reims_vgpu";
 pub const PACKAGE: &str = "reims-vgpu";
 /// The header, under the name it is committed and installed with.
 pub const HEADER: &str = "reims_vgpu.h";
+/// The reims-wlan device's wire, as committed: each header's name and text.
+pub const WIRE_HEADERS: [(&str, &str); 2] = [
+    (
+        "reims_wlan_wire.h",
+        include_str!("../../crates/reims-vgpu-wireless/include/reims_wlan_wire.h"),
+    ),
+    (
+        "reims_wlan_wire_sizes.h",
+        include_str!("../../crates/reims-vgpu-wireless/include/reims_wlan_wire_sizes.h"),
+    ),
+];
 /// The stage helper's program (`reims_vgpu_vulkan::rt_platform::stage`), `reims-vgpu-vulkan`'s,
 /// in the tree's `bin` with the OS's executable suffix ([`helper_file`]).
 pub const HELPER: &str = "reims-vgpu-compile";
@@ -156,11 +169,14 @@ fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) ->
     let own = native::cargo_args();
     let libs = build_library(tools, library_args(o, &own))?;
     let built = native::build_dir(target_dir).join(o.profile.dir());
-    let [archive, pc, include, helper] = layout().map(|p| o.out.join(p));
+    let [archive, pc, include, wire, sizes, helper] = layout().map(|p| o.out.join(p));
     let work = target_dir.join(archive::LOCALIZED);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     native::localize(tools, o, &built.join("libreims_vgpu_c.a"), &work, &archive)?;
     install(header, &include, 0o644)?;
+    for (at, (_, text)) in [&wire, &sizes].into_iter().zip(WIRE_HEADERS) {
+        write(at, text)?;
+    }
     write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     tools.run(&cargo, &helper_args(o, &own))?;
@@ -188,12 +204,14 @@ pub fn pc_file(version: &str, libs_private: &[String]) -> String {
 }
 
 /// The files `dist` writes under its output directory, relative to it: the archive, the package,
-/// the header and the helper.
-pub fn layout() -> [String; 4] {
+/// the headers and the helper.
+pub fn layout() -> [String; 6] {
     [
         format!("lib/lib{LIB}.a"),
         format!("lib/pkgconfig/{PACKAGE}.pc"),
         format!("include/{HEADER}"),
+        format!("include/{}", WIRE_HEADERS[0].0),
+        format!("include/{}", WIRE_HEADERS[1].0),
         format!("bin/{}", helper_file()),
     ]
 }
@@ -604,10 +622,12 @@ mod tests {
     #[test]
     fn layout_matches_what_the_pc_file_names() {
         let pc = pc_file("0", &[]);
-        let [archive, pcpath, header, helper] = layout();
+        let [archive, pcpath, header, wire, sizes, helper] = layout();
         assert_eq!(archive, "lib/libreims_vgpu.a");
         assert_eq!(pcpath, "lib/pkgconfig/reims-vgpu.pc");
         assert_eq!(header, "include/reims_vgpu.h");
+        assert_eq!(wire, "include/reims_wlan_wire.h");
+        assert_eq!(sizes, "include/reims_wlan_wire_sizes.h");
         let suffix = if cfg!(windows) { ".exe" } else { "" };
         assert_eq!(helper, format!("bin/reims-vgpu-compile{suffix}"));
         assert!(
