@@ -63,6 +63,13 @@ inline uint32_t u32(NSUInteger v)
 	return static_cast<uint32_t>(v);
 }
 
+// The threadgroup memory lengths a compute command of `d` holds: the property's default, 31, on a
+// release before macOS 14, whose descriptor has no maxKernelThreadgroupMemoryBindCount.
+uint32_t kernelThreadgroupMemoryBindCount(MTLIndirectCommandBufferDescriptor *d)
+{
+	return u32(std::min<NSUInteger>(spi(d, "maxKernelThreadgroupMemoryBindCount", 31), UINT32_MAX));
+}
+
 } // namespace
 
 RgfxIcbCreate RgfxIcbCreateOf(MTLIndirectCommandBufferDescriptor *d, NSUInteger maxCount,
@@ -98,8 +105,8 @@ RgfxIcbCreate RgfxIcbCreateOf(MTLIndirectCommandBufferDescriptor *d, NSUInteger 
 	m.max_vertex_buffer_bind_count = u32(d.maxVertexBufferBindCount);
 	m.max_fragment_buffer_bind_count = u32(d.maxFragmentBufferBindCount);
 	m.max_kernel_buffer_bind_count = u32(d.maxKernelBufferBindCount);
+	m.max_kernel_threadgroup_memory_bind_count = kernelThreadgroupMemoryBindCount(d);
 	// The object and mesh bind counts reached the descriptor in macOS 14; spi answers 0 before it.
-	m.max_kernel_threadgroup_memory_bind_count = u32(spi(d, "maxKernelThreadgroupMemoryBindCount", 0));
 	m.max_object_buffer_bind_count = u32(spi(d, "maxObjectBufferBindCount", 0));
 	m.max_mesh_buffer_bind_count = u32(spi(d, "maxMeshBufferBindCount", 0));
 	m.max_object_threadgroup_memory_bind_count =
@@ -309,7 +316,7 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 	} else if ((_types & ~kComputeTypes) == 0) {
 		_slotKind = RGFX_ICB_SLOTS_COMPUTE;
 		_slotA = u32(std::min<NSUInteger>(d.maxKernelBufferBindCount, UINT32_MAX));
-		_slotB = u32(std::min<NSUInteger>(d.maxKernelThreadgroupMemoryBindCount, UINT32_MAX));
+		_slotB = kernelThreadgroupMemoryBindCount(d);
 	} else {
 		return;
 	}

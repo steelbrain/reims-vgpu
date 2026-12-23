@@ -139,6 +139,15 @@
 - (void)__waitUntilCompletedAsync:(void (^)(id<MTLCommandBuffer>))block;
 @end
 
+// MTLLinkedFunctions as macOS 11 has it, with no privateFunctions, which came in macOS 12.
+@interface RgfxLinkedFunctions11 : NSObject
+@property(nonatomic, copy) NSArray<id<MTLFunction>> *functions;
+@property(nonatomic, copy) NSArray<id<MTLFunction>> *binaryFunctions;
+@property(nonatomic, copy) NSDictionary<NSString *, NSArray<id<MTLFunction>> *> *groups;
+@end
+@implementation RgfxLinkedFunctions11
+@end
+
 // A drawable that records how it was presented: "now", "at T" or "after D", in order. It keeps
 // the present-scheduled handlers Metal's presentDrawable: adds (addPresentScheduledHandler:,
 // RgfxMetalPrivate.h) and calls them at reportPresentScheduled, as CAMetalDrawable does once its
@@ -10647,6 +10656,22 @@ void test_constants_carried_where_air_constants_do_not_read()
 	}
 	while (fx.ring.next(&h, &drain)) {
 	}
+}
+
+// The linked functions of a pipeline are read on macOS 11, whose MTLLinkedFunctions has no
+// privateFunctions: they have none, and nothing raises.
+void test_linked_functions_of_macos_11()
+{
+	MTLLinkedFunctions *linked = (MTLLinkedFunctions *)[RgfxLinkedFunctions11 new];
+	RgfxLinkedFunctionList list;
+	bool raised = false;
+	@try {
+		CHECK(RgfxCollectLinkedFunctions(linked, list) == nil && list.refs.empty());
+		CHECK(RgfxUnspecialisedLinkedError(linked, nil) == nil);
+	} @catch (NSException *) {
+		raised = true;
+	}
+	CHECK(!raised);
 }
 
 // A library made from bytes answers nil for its bitcode, as Metal's, and is written by its shadow
@@ -26592,6 +26617,7 @@ int main(int argc, char **argv)
 		test_pipeline_reflection_from_air();
 		test_function_reflection_of_predicated_arguments();
 		test_pipeline_reflection_before_macos13();
+		test_linked_functions_of_macos_11();
 		test_library_members_as_metal();
 		test_library_type_and_install_name();
 		test_command_graph();

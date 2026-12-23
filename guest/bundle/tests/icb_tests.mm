@@ -28,6 +28,24 @@
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing
 
 void rgfxIcbTests();
+
+// A descriptor as a release before macOS 14 has it: it answers all that `real` does but
+// maxKernelThreadgroupMemoryBindCount, which raises an unrecognized selector.
+@interface RgfxOldIcbDescriptor : NSObject
+@property(nonatomic, strong) MTLIndirectCommandBufferDescriptor *real;
+@end
+@implementation RgfxOldIcbDescriptor
+- (BOOL)respondsToSelector:(SEL)sel
+{
+	return sel != @selector(maxKernelThreadgroupMemoryBindCount) &&
+	       ([super respondsToSelector:sel] || [self.real respondsToSelector:sel]);
+}
+- (id)forwardingTargetForSelector:(SEL)sel
+{
+	return sel != @selector(maxKernelThreadgroupMemoryBindCount) ? self.real : nil;
+}
+@end
+
 bool ringEmpty(TestRing &ring);
 void drainRing(TestRing &ring);
 
@@ -1235,6 +1253,36 @@ void test_slots_in_pages_hold_the_encodes()
 	CHECK(sr.chunks.empty() && sr.live.empty());
 }
 
+// A compute buffer is made on macOS 11 to 13, whose descriptor has no
+// maxKernelThreadgroupMemoryBindCount: its commands hold the property's default count, 31, as the
+// create and the slots carry it, and a threadgroup memory length stays in its slot.
+void test_compute_buffer_of_an_older_release()
+{
+	Fixture fx;
+	SlotRegion sr(1 << 20);
+	@autoreleasepool {
+		RgfxOldIcbDescriptor *old = [RgfxOldIcbDescriptor new];
+		old.real = computeDescriptor();
+		MTLIndirectCommandBufferDescriptor *d = (MTLIndirectCommandBufferDescriptor *)old;
+		RgfxIndirectCommandBuffer *icb = nil;
+		bool raised = false;
+		@try {
+			icb = fx.makeSlots(d, 8, sr.region);
+		} @catch (NSException *) {
+			raised = true;
+		}
+		CHECK(!raised && icb != nil);
+		CHECK(fx.last.max_kernel_threadgroup_memory_bind_count == 31);
+		[[icb indirectComputeCommandAtIndex:0] setThreadgroupMemoryLength:32 atIndex:30];
+		fx.ser.flushIcbWrites();
+		std::vector<RgfxIcbSlotRun> runs = nextSlots(fx.ring);
+		CHECK(runs.size() == 1 && runs[0].bindings_a == 2 && runs[0].bindings_b == 31);
+		CHECK(ringEmpty(fx.ring));
+	}
+	drainRing(fx.ring);
+	CHECK(sr.live.empty());
+}
+
 // A buffer whose slots go in pages takes a block of the region where the kext gives no chunked
 // pages block, or the region has no chunked pages source; and a buffer made without slots in
 // pages takes a block of the region where the source is there.
@@ -1290,6 +1338,7 @@ void rgfxIcbTests()
 	test_a_reset_in_a_slot();
 	test_slots_turn_to_records();
 	test_which_buffers_take_slots();
+	test_compute_buffer_of_an_older_release();
 	test_slots_in_pages_hold_the_encodes();
 	test_slots_in_pages_fall_back_to_the_region();
 }

@@ -834,6 +834,12 @@ RgfxLinkedFunctionRef RgfxLinkedFunctionRefOf(RgfxFunction *function, uint32_t l
 	return r;
 }
 
+// `linked`'s private functions, nil on macOS 11, whose MTLLinkedFunctions has none.
+static NSArray<id<MTLFunction>> *privateFunctionsOf(MTLLinkedFunctions *linked)
+{
+	return [linked respondsToSelector:@selector(privateFunctions)] ? linked.privateFunctions : nil;
+}
+
 id<MTLFunction> RgfxCollectLinkedFunctions(MTLLinkedFunctions *linked, RgfxLinkedFunctionList &out)
 {
 	if (linked == nil)
@@ -857,7 +863,7 @@ id<MTLFunction> RgfxCollectLinkedFunctions(MTLLinkedFunctions *linked, RgfxLinke
 		if (id<MTLFunction> foreign = add(groups[name], RGFX_LINKED_GROUP, out.groups.back().c_str()))
 			return foreign;
 	}
-	return add(linked.privateFunctions, RGFX_LINKED_PRIVATE_FUNCTIONS, nullptr);
+	return add(privateFunctionsOf(linked), RGFX_LINKED_PRIVATE_FUNCTIONS, nullptr);
 }
 
 // A pipeline that links a function made with no values for the constants it declares, a
@@ -892,5 +898,5 @@ NSError *RgfxUnspecialisedLinkedError(MTLLinkedFunctions *linked, id<MTLDevice> 
 		if (NSError *refusal = first(groups[name]))
 			return refusal;
 	}
-	return first(linked.privateFunctions);
+	return first(privateFunctionsOf(linked));
 }
