@@ -2353,10 +2353,10 @@ every Mac: what one does beside another failure is not measured.
 The next command buffer on the same queue, and one on a new queue, ran after every shape on all
 three Macs.
 
-What our stack does: the rt platform builds no protection options. A command buffer with options
-other than 0 runs as one without them, every encoder running and every signal firing, counted
-`rt-unbuilt-protection` (accuracy-ledger.md;
-`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, "Protection options"): where encoders
+What our stack does: the guest's bundle keeps a command buffer's options and logs the first that
+ask for protection (`guest/bundle/src/RgfxCommandObjects.mm`, `setProtectionOptions:`), and no op
+carries them to the host. A command buffer with options other than 0 runs as one without them,
+every encoder running and every signal firing: where encoders
 are made under options 2 or 0x10 it completes, which no Mac answers *(class 4)*; options set
 after every encoder complete it, as the x86 Macs answer under both and the M3 Max under 2
 *(class 2)*. A store-out into
