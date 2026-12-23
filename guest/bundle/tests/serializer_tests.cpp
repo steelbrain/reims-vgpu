@@ -2145,22 +2145,22 @@ void test_mesh_ops()
 	RgfxBufferBinding b = {};
 	b.buffer_obj_id = 9;
 	b.offset = 16;
-	enc.renderSetObjectBuffers(2, &b, 1);
-	enc.renderSetMeshBuffers(3, &b, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_OBJECT_BUFFERS, 2, &b, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_MESH_BUFFERS, 3, &b, 1);
 	enc.renderSetObjectBufferOffset(32, 2);
 	enc.renderSetMeshBufferOffset(48, 3);
 	RgfxTextureBinding t = {};
 	t.texture_obj_id = 5;
-	enc.renderSetObjectTextures(1, &t, 1);
-	enc.renderSetMeshTextures(0, &t, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_OBJECT_TEXTURES, 1, &t, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_MESH_TEXTURES, 0, &t, 1);
 	RgfxSamplerBinding sb = {};
 	sb.sampler_obj_id = 6;
-	enc.renderSetObjectSamplerStates(0, &sb, 1);
-	enc.renderSetMeshSamplerStates(1, &sb, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES, 0, &sb, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES, 1, &sb, 1);
 	RgfxSamplerLodBinding lb = {};
 	lb.sampler_obj_id = 7;
-	enc.renderSetObjectSamplerStatesLodClamps(2, &lb, 1);
-	enc.renderSetMeshSamplerStatesLodClamps(3, &lb, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS, 2, &lb, 1);
+	enc.setBindings(RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS, 3, &lb, 1);
 	enc.renderSetObjectThreadgroupMemoryLength(256, 0);
 	const uint64_t grid[3] = {4, 2, 1};
 	const uint64_t object[3] = {32, 1, 1};
@@ -3508,7 +3508,7 @@ void test_command_buffer_encoder()
 	vbs[0].offset = 0;
 	vbs[1].buffer_obj_id = 3;
 	vbs[1].offset = 256;
-	enc.renderSetVertexBuffers(0, vbs, 2);
+	enc.setBindings(RGFX_OP_RENDER_SET_VERTEX_BUFFERS, 0, vbs, 2);
 	enc.renderDrawPrimitives(3, 0, 3);
 	enc.endEncoder();
 
@@ -3522,7 +3522,7 @@ void test_command_buffer_encoder()
 	cbs[0].offset = 0;
 	cbs[1].buffer_obj_id = 3;
 	cbs[1].offset = 512;
-	enc.computeSetBuffers(0, cbs, 2);
+	enc.setBindings(RGFX_OP_COMPUTE_SET_BUFFERS, 0, cbs, 2);
 	enc.endEncoder();
 
 	// Blit encoder: a copy and a fence wait.

@@ -1171,148 +1171,84 @@ void RgfxEncoder::renderSetTessellationFactorBuffer(RgfxObjId buffer, uint64_t o
 	appendOp(RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetVertexBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-                                         uint32_t count)
+// The one array op of a stage's bindings: `op`'s head, then the bindings. Inlined into each kind's
+// own below, whose record's size is then a constant.
+template <typename Binding>
+__attribute__((always_inline)) inline void RgfxEncoder::appendBindings(uint16_t op,
+                                                                       uint64_t location,
+                                                                       const Binding *bindings,
+                                                                       uint32_t count)
 {
 	RgfxOpSetVertexBuffers h = {};
-	h.range_location = range_location;
+	h.range_location = location;
 	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_VERTEX_BUFFERS, &h, sizeof(h), bindings, count,
-	              sizeof(RgfxBufferBinding));
+	appendArrayOp(op, &h, sizeof(h), bindings, count, sizeof(Binding));
 }
 
-void RgfxEncoder::renderSetFragmentBuffers(uint64_t range_location,
-                                           const RgfxBufferBinding *bindings, uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxBufferBinding *bindings, uint32_t count)
 {
-	RgfxOpSetFragmentBuffers h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS, &h, sizeof(h), bindings, count,
-	              sizeof(RgfxBufferBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetTileBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-                                       uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxBufferStrideBinding *bindings, uint32_t count)
 {
-	RgfxOpSetTileBuffers h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_TILE_BUFFERS, &h, sizeof(h), bindings, count,
-	              sizeof(RgfxBufferBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetVertexBuffersAttributeStrides(uint64_t range_location,
-                                                         const RgfxBufferStrideBinding *bindings,
-                                                         uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxTextureBinding *bindings, uint32_t count)
 {
-	RgfxOpSetVertexBuffersAttributeStrides h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES, &h, sizeof(h), bindings,
-	              count, sizeof(RgfxBufferStrideBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetVertexTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-                                          uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxSamplerBinding *bindings, uint32_t count)
 {
-	RgfxOpSetVertexTextures h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_VERTEX_TEXTURES, &h, sizeof(h), textures, count,
-	              sizeof(RgfxTextureBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetFragmentTextures(uint64_t range_location,
-                                            const RgfxTextureBinding *textures, uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxSamplerLodBinding *bindings, uint32_t count)
 {
-	RgfxOpSetFragmentTextures h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES, &h, sizeof(h), textures, count,
-	              sizeof(RgfxTextureBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetTileTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-                                        uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxComputeBufferBinding *bindings, uint32_t count)
 {
-	RgfxOpSetTileTextures h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_TILE_TEXTURES, &h, sizeof(h), textures, count,
-	              sizeof(RgfxTextureBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetVertexSamplerStates(uint64_t range_location,
-                                               const RgfxSamplerBinding *samplers, uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxComputeBufferStrideBinding *bindings, uint32_t count)
 {
-	RgfxOpSetVertexSamplerStates h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxSamplerBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetFragmentSamplerStates(uint64_t range_location,
-                                                 const RgfxSamplerBinding *samplers, uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxComputeTextureBinding *bindings, uint32_t count)
 {
-	RgfxOpSetFragmentSamplerStates h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxSamplerBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetTileSamplerStates(uint64_t range_location,
-                                             const RgfxSamplerBinding *samplers, uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxComputeSamplerBinding *bindings, uint32_t count)
 {
-	RgfxOpSetTileSamplerStates h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxSamplerBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetVertexSamplerStatesLodClamps(uint64_t range_location,
-                                                        const RgfxSamplerLodBinding *samplers,
-                                                        uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxComputeSamplerLodBinding *bindings, uint32_t count)
 {
-	RgfxOpSetVertexSamplerStatesLodClamps h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS, &h, sizeof(h), samplers,
-	              count, sizeof(RgfxSamplerLodBinding));
+	appendBindings(op, location, bindings, count);
 }
 
-void RgfxEncoder::renderSetFragmentSamplerStatesLodClamps(uint64_t range_location,
-                                                          const RgfxSamplerLodBinding *samplers,
-                                                          uint32_t count)
+void RgfxEncoder::setBindings(uint16_t op, uint64_t location,
+                              const RgfxComputeVisibleFunctionTableBinding *bindings, uint32_t count)
 {
-	RgfxOpSetFragmentSamplerStatesLodClamps h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS, &h, sizeof(h), samplers,
-	              count, sizeof(RgfxSamplerLodBinding));
-}
-
-void RgfxEncoder::renderSetTileSamplerStatesLodClamps(uint64_t range_location,
-                                                      const RgfxSamplerLodBinding *samplers,
-                                                      uint32_t count)
-{
-	RgfxOpSetTileSamplerStatesLodClamps h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxSamplerLodBinding));
-}
-
-void RgfxEncoder::renderSetObjectBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-                                         uint32_t count)
-{
-	RgfxOpSetObjectBuffers h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_OBJECT_BUFFERS, &h, sizeof(h), bindings, count,
-	              sizeof(RgfxBufferBinding));
+	appendBindings(op, location, bindings, count);
 }
 
 void RgfxEncoder::renderSetObjectBufferOffset(uint64_t offset, uint64_t index)
@@ -1323,84 +1259,12 @@ void RgfxEncoder::renderSetObjectBufferOffset(uint64_t offset, uint64_t index)
 	appendOp(RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET, &b, sizeof(b));
 }
 
-void RgfxEncoder::renderSetObjectTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-                                          uint32_t count)
-{
-	RgfxOpSetObjectTextures h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_OBJECT_TEXTURES, &h, sizeof(h), textures, count,
-	              sizeof(RgfxTextureBinding));
-}
-
-void RgfxEncoder::renderSetObjectSamplerStates(uint64_t range_location,
-                                               const RgfxSamplerBinding *samplers, uint32_t count)
-{
-	RgfxOpSetObjectSamplerStates h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxSamplerBinding));
-}
-
-void RgfxEncoder::renderSetObjectSamplerStatesLodClamps(uint64_t range_location,
-                                                        const RgfxSamplerLodBinding *samplers,
-                                                      uint32_t count)
-{
-	RgfxOpSetObjectSamplerStatesLodClamps h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS, &h, sizeof(h), samplers,
-	              count, sizeof(RgfxSamplerLodBinding));
-}
-
-void RgfxEncoder::renderSetMeshBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-                                       uint32_t count)
-{
-	RgfxOpSetMeshBuffers h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_MESH_BUFFERS, &h, sizeof(h), bindings, count,
-	              sizeof(RgfxBufferBinding));
-}
-
 void RgfxEncoder::renderSetMeshBufferOffset(uint64_t offset, uint64_t index)
 {
 	RgfxOpSetMeshBufferOffset b = {};
 	b.offset = offset;
 	b.index = index;
 	appendOp(RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetMeshTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-                                        uint32_t count)
-{
-	RgfxOpSetMeshTextures h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_MESH_TEXTURES, &h, sizeof(h), textures, count,
-	              sizeof(RgfxTextureBinding));
-}
-
-void RgfxEncoder::renderSetMeshSamplerStates(uint64_t range_location,
-                                             const RgfxSamplerBinding *samplers, uint32_t count)
-{
-	RgfxOpSetMeshSamplerStates h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxSamplerBinding));
-}
-
-void RgfxEncoder::renderSetMeshSamplerStatesLodClamps(uint64_t range_location,
-                                                      const RgfxSamplerLodBinding *samplers,
-                                                      uint32_t count)
-{
-	RgfxOpSetMeshSamplerStatesLodClamps h = {};
-	h.range_location = range_location;
-	h.range_length = count;
-	appendArrayOp(RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS, &h, sizeof(h), samplers,
-	              count, sizeof(RgfxSamplerLodBinding));
 }
 
 void RgfxEncoder::renderSetObjectThreadgroupMemoryLength(uint64_t length, uint64_t index)
@@ -1543,27 +1407,6 @@ void RgfxEncoder::computeSetBufferOffsetAttributeStride(uint64_t offset, uint64_
 	appendOp(RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE, &b, sizeof(b));
 }
 
-void RgfxEncoder::computeSetBuffers(uint64_t location,
-                                    const RgfxComputeBufferBinding *bindings,
-                                    uint32_t count)
-{
-	RgfxComputeOpSetBuffers h = {};
-	h.location = location;
-	h.length = count;
-	appendArrayOp(RGFX_OP_COMPUTE_SET_BUFFERS, &h, sizeof(h), bindings, count,
-	              sizeof(RgfxComputeBufferBinding));
-}
-
-void RgfxEncoder::computeSetBuffersAttributeStrides(
-    uint64_t location, const RgfxComputeBufferStrideBinding *bindings, uint32_t count)
-{
-	RgfxComputeOpSetBuffersAttributeStrides h = {};
-	h.location = location;
-	h.length = count;
-	appendArrayOp(RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES, &h, sizeof(h), bindings, count,
-	              sizeof(RgfxComputeBufferStrideBinding));
-}
-
 void RgfxEncoder::computeSetTexture(RgfxObjId texture, uint64_t index)
 {
 	RgfxComputeOpSetTexture b = {};
@@ -1572,54 +1415,12 @@ void RgfxEncoder::computeSetTexture(RgfxObjId texture, uint64_t index)
 	appendOp(RGFX_OP_COMPUTE_SET_TEXTURE, &b, sizeof(b));
 }
 
-void RgfxEncoder::computeSetTextures(uint64_t location,
-                                     const RgfxComputeTextureBinding *textures,
-                                     uint32_t count)
-{
-	RgfxComputeOpSetTextures h = {};
-	h.location = location;
-	h.length = count;
-	appendArrayOp(RGFX_OP_COMPUTE_SET_TEXTURES, &h, sizeof(h), textures, count,
-	              sizeof(RgfxComputeTextureBinding));
-}
-
-void RgfxEncoder::computeSetSamplerStates(uint64_t location,
-                                          const RgfxComputeSamplerBinding *samplers,
-                                          uint32_t count)
-{
-	RgfxComputeOpSetSamplerStates h = {};
-	h.location = location;
-	h.length = count;
-	appendArrayOp(RGFX_OP_COMPUTE_SET_SAMPLER_STATES, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxComputeSamplerBinding));
-}
-
 void RgfxEncoder::computeSetVisibleFunctionTable(RgfxObjId table, uint64_t index)
 {
 	RgfxComputeOpSetVisibleFunctionTable b = {};
 	b.table_obj_id = table;
 	b.index = index;
 	appendOp(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE, &b, sizeof(b));
-}
-
-void RgfxEncoder::computeSetVisibleFunctionTables(
-    uint64_t location, const RgfxComputeVisibleFunctionTableBinding *tables, uint32_t count)
-{
-	RgfxComputeOpSetVisibleFunctionTables h = {};
-	h.location = location;
-	h.length = count;
-	appendArrayOp(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES, &h, sizeof(h), tables, count,
-	              sizeof(RgfxComputeVisibleFunctionTableBinding));
-}
-
-void RgfxEncoder::computeSetSamplerStatesLodClamps(
-    uint64_t location, const RgfxComputeSamplerLodBinding *samplers, uint32_t count)
-{
-	RgfxComputeOpSetSamplerStatesLodClamps h = {};
-	h.location = location;
-	h.length = count;
-	appendArrayOp(RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS, &h, sizeof(h), samplers, count,
-	              sizeof(RgfxComputeSamplerLodBinding));
 }
 
 void RgfxEncoder::computeSetThreadgroupMemoryLength(uint64_t length, uint64_t index)

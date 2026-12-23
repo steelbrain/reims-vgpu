@@ -9,10 +9,9 @@
  * encoder is one of our RgfxResource wrappers; `rgfxId` reads its host handle (0 for
  * nil), as the convention requires.
  *
- * SINGLE vs ARRAY ops. Where RgfxEncoder has only the array form of a binding op
- * (e.g. renderSetVertexBuffers but no single vertex-buffer op), the single Metal
- * selector (setVertexBuffer:offset:atIndex:) forwards a one-element array at the given
- * index, exactly as the host reads it.
+ * SINGLE vs ARRAY ops. Where the wire has only the array form of a binding op (a stage's samplers,
+ * for one), the single Metal selector (setVertexSamplerState:atIndex:) forwards a one-element array
+ * at the given index, exactly as the host reads it.
  *
  * INLINE BYTES. The set*Bytes:length:atIndex: setters have no op of their own: the bytes go
  * to an upload chunk of the command buffer's in the device region (RgfxUploads.h), bound as a
@@ -387,6 +386,121 @@ uint64_t rgfxUses(RgfxEncoder *enc, __unsafe_unretained id obj, MTLResourceUsage
 	rgfxNoteShadowUse(enc, obj, writes);
 	rgfxIOSurfaceNoteUse(enc, obj);
 	return rgfxNamed(enc, obj);
+}
+
+// A stage's bindings, for `op`, the stage's array op of the kind (RgfxEncoder::setBindings), each
+// noted and named as the encoder binds it. `Binding` is the record of the op's group. A texture is
+// recorded in `surfaces`, the stage's textures over IOSurfaces, where the stage keeps them. The
+// caller holds each object for the call (objc_externally_retained at the encoders).
+
+template <typename Binding = RgfxBufferBinding>
+__attribute__((always_inline)) inline void rgfxSetBuffer(RgfxEncoder *enc, uint16_t op,
+                                                         __unsafe_unretained id buffer,
+                                                         NSUInteger offset, NSUInteger index)
+{
+	Binding e = {};
+	e.buffer_obj_id = rgfxBinds(enc, buffer);
+	e.offset = offset;
+	enc->setBindings(op, index, &e, 1);
+}
+
+template <typename Binding = RgfxBufferBinding>
+void rgfxSetBuffers(RgfxEncoder *enc, uint16_t op, const id<MTLBuffer> *buffers,
+                    const NSUInteger *offsets, NSRange range)
+{
+	std::vector<Binding> b(range.length);
+	for (NSUInteger i = 0; i < range.length; i++) {
+		b[i].buffer_obj_id = rgfxBinds(enc, buffers[i]);
+		b[i].offset = offsets[i];
+	}
+	enc->setBindings(op, range.location, b.data(), static_cast<uint32_t>(range.length));
+}
+
+template <typename Binding = RgfxBufferStrideBinding>
+void rgfxSetStridedBuffers(RgfxEncoder *enc, uint16_t op, const id<MTLBuffer> *buffers,
+                           const NSUInteger *offsets, const NSUInteger *strides, NSRange range)
+{
+	std::vector<Binding> b(range.length);
+	for (NSUInteger i = 0; i < range.length; i++) {
+		b[i].buffer_obj_id = rgfxBinds(enc, buffers[i]);
+		b[i].offset = offsets[i];
+		b[i].stride = strides[i];
+	}
+	enc->setBindings(op, range.location, b.data(), static_cast<uint32_t>(range.length));
+}
+
+__attribute__((always_inline)) inline void rgfxSetTexture(RgfxEncoder *enc, uint16_t op,
+                                                          RgfxSurfaceBindings *surfaces,
+                                                          __unsafe_unretained id<MTLTexture> texture,
+                                                          NSUInteger index)
+{
+	bool overSurface = false;
+	RgfxTextureBinding e = {};
+	e.texture_obj_id = rgfxBinds(enc, texture, &overSurface);
+	if (surfaces != nullptr)
+		surfaces->bind(index, texture, overSurface);
+	enc->setBindings(op, index, &e, 1);
+}
+
+template <typename Binding = RgfxTextureBinding>
+void rgfxSetTextures(RgfxEncoder *enc, uint16_t op, RgfxSurfaceBindings *surfaces,
+                     const id<MTLTexture> *textures, NSRange range)
+{
+	std::vector<Binding> t(range.length);
+	for (NSUInteger i = 0; i < range.length; i++) {
+		bool overSurface = false;
+		t[i].texture_obj_id = rgfxBinds(enc, textures[i], &overSurface);
+		if (surfaces != nullptr)
+			surfaces->bind(range.location + i, textures[i], overSurface);
+	}
+	enc->setBindings(op, range.location, t.data(), static_cast<uint32_t>(range.length));
+}
+
+template <typename Binding = RgfxSamplerBinding>
+__attribute__((always_inline)) inline void rgfxSetSampler(RgfxEncoder *enc, uint16_t op,
+                                                          __unsafe_unretained id sampler,
+                                                          NSUInteger index)
+{
+	Binding e = {};
+	e.sampler_obj_id = rgfxNamed(enc, sampler);
+	enc->setBindings(op, index, &e, 1);
+}
+
+template <typename Binding = RgfxSamplerBinding>
+void rgfxSetSamplers(RgfxEncoder *enc, uint16_t op, const id<MTLSamplerState> *samplers,
+                     NSRange range)
+{
+	std::vector<Binding> s(range.length);
+	for (NSUInteger i = 0; i < range.length; i++)
+		s[i].sampler_obj_id = rgfxNamed(enc, samplers[i]);
+	enc->setBindings(op, range.location, s.data(), static_cast<uint32_t>(range.length));
+}
+
+template <typename Binding = RgfxSamplerLodBinding>
+__attribute__((always_inline)) inline void rgfxSetClampedSampler(RgfxEncoder *enc, uint16_t op,
+                                                                 __unsafe_unretained id sampler,
+                                                                 float lodMinClamp,
+                                                                 float lodMaxClamp,
+                                                                 NSUInteger index)
+{
+	Binding e = {};
+	e.sampler_obj_id = rgfxNamed(enc, sampler);
+	std::memcpy(&e.lod_min_clamp_bits, &lodMinClamp, 4);
+	std::memcpy(&e.lod_max_clamp_bits, &lodMaxClamp, 4);
+	enc->setBindings(op, index, &e, 1);
+}
+
+template <typename Binding = RgfxSamplerLodBinding>
+void rgfxSetClampedSamplers(RgfxEncoder *enc, uint16_t op, const id<MTLSamplerState> *samplers,
+                            const float *lodMinClamps, const float *lodMaxClamps, NSRange range)
+{
+	std::vector<Binding> s(range.length);
+	for (NSUInteger i = 0; i < range.length; i++) {
+		s[i].sampler_obj_id = rgfxNamed(enc, samplers[i]);
+		std::memcpy(&s[i].lod_min_clamp_bits, &lodMinClamps[i], 4);
+		std::memcpy(&s[i].lod_max_clamp_bits, &lodMaxClamps[i], 4);
+	}
+	enc->setBindings(op, range.location, s.data(), static_cast<uint32_t>(range.length));
 }
 
 /// `resource`, used with `usage`, resident in `bindings` where the usage has no Write: a
@@ -4882,13 +4996,7 @@ RGFX_ENCODER_COMMON
                  offsets:(const NSUInteger *)offsets
                withRange:(NSRange)range
 {
-	std::vector<RgfxBufferBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-	}
-	_enc->renderSetVertexBuffers(range.location, b.empty() ? nullptr : b.data(),
-	                             static_cast<uint32_t>(range.length));
+	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_VERTEX_BUFFERS, buffers, offsets, range);
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer
                  offset:(NSUInteger)offset
@@ -4899,21 +5007,15 @@ RGFX_ENCODER_COMMON
 	e.buffer_obj_id = rgfxBinds(_enc, buffer);
 	e.offset = offset;
 	e.stride = stride;
-	_enc->renderSetVertexBuffersAttributeStrides(index, &e, 1);
+	_enc->setBindings(RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES, index, &e, 1);
 }
 - (void)setVertexBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
                  offsets:(const NSUInteger *)offsets
         attributeStrides:(const NSUInteger *)strides
                withRange:(NSRange)range
 {
-	std::vector<RgfxBufferStrideBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-		b[i].stride = strides[i];
-	}
-	_enc->renderSetVertexBuffersAttributeStrides(range.location, b.empty() ? nullptr : b.data(),
-	                                             static_cast<uint32_t>(range.length));
+	rgfxSetStridedBuffers(_enc, RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES, buffers,
+	                      offsets, strides, range);
 }
 - (void)setVertexBufferOffset:(NSUInteger)offset
               attributeStride:(NSUInteger)stride
@@ -4923,63 +5025,36 @@ RGFX_ENCODER_COMMON
 }
 - (void)setVertexTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
-	bool overSurface = false;
-	RgfxTextureBinding e = {};
-	e.texture_obj_id = rgfxBinds(_enc, texture, &overSurface);
-	_vertexSurfaces.bind(index, texture, overSurface);
-	_enc->renderSetVertexTextures(index, &e, 1);
+	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_VERTEX_TEXTURES, &_vertexSurfaces, texture, index);
 }
 - (void)setVertexTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
 {
-	std::vector<RgfxTextureBinding> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		bool overSurface = false;
-		t[i].texture_obj_id = rgfxBinds(_enc, textures[i], &overSurface);
-		_vertexSurfaces.bind(range.location + i, textures[i], overSurface);
-	}
-	_enc->renderSetVertexTextures(range.location, t.empty() ? nullptr : t.data(),
-	                              static_cast<uint32_t>(range.length));
+	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_VERTEX_TEXTURES, &_vertexSurfaces, textures, range);
 }
 - (void)setVertexSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
 {
-	RgfxSamplerBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	_enc->renderSetVertexSamplerStates(index, &e, 1);
+	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES, sampler, index);
 }
 - (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
                      withRange:(NSRange)range
 {
-	std::vector<RgfxSamplerBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-	}
-	_enc->renderSetVertexSamplerStates(range.location, s.empty() ? nullptr : s.data(),
-	                                   static_cast<uint32_t>(range.length));
+	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES, samplers, range);
 }
 - (void)setVertexSamplerState:(id<MTLSamplerState>)sampler
                   lodMinClamp:(float)lodMinClamp
                   lodMaxClamp:(float)lodMaxClamp
                       atIndex:(NSUInteger)index
 {
-	RgfxSamplerLodBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	std::memcpy(&e.lod_min_clamp_bits, &lodMinClamp, 4);
-	std::memcpy(&e.lod_max_clamp_bits, &lodMaxClamp, 4);
-	_enc->renderSetVertexSamplerStatesLodClamps(index, &e, 1);
+	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS, sampler,
+	                      lodMinClamp, lodMaxClamp, index);
 }
 - (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
                   lodMinClamps:(const float *)lodMinClamps
                   lodMaxClamps:(const float *)lodMaxClamps
                      withRange:(NSRange)range
 {
-	std::vector<RgfxSamplerLodBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-		std::memcpy(&s[i].lod_min_clamp_bits, &lodMinClamps[i], 4);
-		std::memcpy(&s[i].lod_max_clamp_bits, &lodMaxClamps[i], 4);
-	}
-	_enc->renderSetVertexSamplerStatesLodClamps(range.location, s.empty() ? nullptr : s.data(),
-	                                            static_cast<uint32_t>(range.length));
+	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS, samplers,
+	                       lodMinClamps, lodMaxClamps, range);
 }
 
 // --- fragment bindings -------------------------------------------------------
@@ -4996,13 +5071,7 @@ RGFX_ENCODER_COMMON
                    offsets:(const NSUInteger *)offsets
                  withRange:(NSRange)range
 {
-	std::vector<RgfxBufferBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-	}
-	_enc->renderSetFragmentBuffers(range.location, b.empty() ? nullptr : b.data(),
-	                               static_cast<uint32_t>(range.length));
+	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS, buffers, offsets, range);
 }
 - (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
@@ -5013,65 +5082,40 @@ RGFX_ENCODER_COMMON
 }
 - (void)setFragmentTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
 {
-	std::vector<RgfxTextureBinding> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		bool overSurface = false;
-		t[i].texture_obj_id = rgfxBinds(_enc, textures[i], &overSurface);
-		_fragmentSurfaces.bind(range.location + i, textures[i], overSurface);
-	}
-	_enc->renderSetFragmentTextures(range.location, t.empty() ? nullptr : t.data(),
-	                                static_cast<uint32_t>(range.length));
+	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES, &_fragmentSurfaces, textures,
+	                range);
 }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
 {
-	RgfxSamplerBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	_enc->renderSetFragmentSamplerStates(index, &e, 1);
+	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, sampler, index);
 }
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
                        withRange:(NSRange)range
 {
-	std::vector<RgfxSamplerBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-	}
-	_enc->renderSetFragmentSamplerStates(range.location, s.empty() ? nullptr : s.data(),
-	                                     static_cast<uint32_t>(range.length));
+	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, samplers, range);
 }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler
                     lodMinClamp:(float)lodMinClamp
                     lodMaxClamp:(float)lodMaxClamp
                         atIndex:(NSUInteger)index
 {
-	RgfxSamplerLodBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	std::memcpy(&e.lod_min_clamp_bits, &lodMinClamp, 4);
-	std::memcpy(&e.lod_max_clamp_bits, &lodMaxClamp, 4);
-	_enc->renderSetFragmentSamplerStatesLodClamps(index, &e, 1);
+	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS, sampler,
+	                      lodMinClamp, lodMaxClamp, index);
 }
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
                     lodMinClamps:(const float *)lodMinClamps
                     lodMaxClamps:(const float *)lodMaxClamps
                        withRange:(NSRange)range
 {
-	std::vector<RgfxSamplerLodBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-		std::memcpy(&s[i].lod_min_clamp_bits, &lodMinClamps[i], 4);
-		std::memcpy(&s[i].lod_max_clamp_bits, &lodMaxClamps[i], 4);
-	}
-	_enc->renderSetFragmentSamplerStatesLodClamps(range.location, s.empty() ? nullptr : s.data(),
-	                                             static_cast<uint32_t>(range.length));
+	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS, samplers,
+	                       lodMinClamps, lodMaxClamps, range);
 }
 
 // --- tile bindings -----------------------------------------------------------
 
 - (void)setTileBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	RgfxBufferBinding e = {};
-	e.buffer_obj_id = rgfxBinds(_enc, buffer);
-	e.offset = offset;
-	_enc->renderSetTileBuffers(index, &e, 1);
+	rgfxSetBuffer(_enc, RGFX_OP_RENDER_SET_TILE_BUFFERS, buffer, offset, index);
 }
 - (void)setTileBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
@@ -5081,68 +5125,39 @@ RGFX_ENCODER_COMMON
                offsets:(const NSUInteger *)offsets
              withRange:(NSRange)range
 {
-	std::vector<RgfxBufferBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-	}
-	_enc->renderSetTileBuffers(range.location, b.empty() ? nullptr : b.data(),
-	                           static_cast<uint32_t>(range.length));
+	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_TILE_BUFFERS, buffers, offsets, range);
 }
 - (void)setTileTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
-	RgfxTextureBinding e = {};
-	e.texture_obj_id = rgfxBinds(_enc, texture);
-	_enc->renderSetTileTextures(index, &e, 1);
+	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_TILE_TEXTURES, nullptr, texture, index);
 }
 - (void)setTileTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
 {
-	std::vector<RgfxTextureBinding> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		t[i].texture_obj_id = rgfxBinds(_enc, textures[i]);
-	}
-	_enc->renderSetTileTextures(range.location, t.empty() ? nullptr : t.data(),
-	                            static_cast<uint32_t>(range.length));
+	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_TILE_TEXTURES, nullptr, textures, range);
 }
 - (void)setTileSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
 {
-	RgfxSamplerBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	_enc->renderSetTileSamplerStates(index, &e, 1);
+	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES, sampler, index);
 }
 - (void)setTileSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
 {
-	std::vector<RgfxSamplerBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-	}
-	_enc->renderSetTileSamplerStates(range.location, s.empty() ? nullptr : s.data(),
-	                                 static_cast<uint32_t>(range.length));
+	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES, samplers, range);
 }
 - (void)setTileSamplerState:(id<MTLSamplerState>)sampler
                 lodMinClamp:(float)lodMinClamp
                 lodMaxClamp:(float)lodMaxClamp
                     atIndex:(NSUInteger)index
 {
-	RgfxSamplerLodBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	std::memcpy(&e.lod_min_clamp_bits, &lodMinClamp, 4);
-	std::memcpy(&e.lod_max_clamp_bits, &lodMaxClamp, 4);
-	_enc->renderSetTileSamplerStatesLodClamps(index, &e, 1);
+	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS, sampler,
+	                      lodMinClamp, lodMaxClamp, index);
 }
 - (void)setTileSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
                 lodMinClamps:(const float *)lodMinClamps
                 lodMaxClamps:(const float *)lodMaxClamps
                    withRange:(NSRange)range
 {
-	std::vector<RgfxSamplerLodBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-		std::memcpy(&s[i].lod_min_clamp_bits, &lodMinClamps[i], 4);
-		std::memcpy(&s[i].lod_max_clamp_bits, &lodMaxClamps[i], 4);
-	}
-	_enc->renderSetTileSamplerStatesLodClamps(range.location, s.empty() ? nullptr : s.data(),
-	                                         static_cast<uint32_t>(range.length));
+	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS, samplers,
+	                       lodMinClamps, lodMaxClamps, range);
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length
                             offset:(NSUInteger)offset
@@ -5636,10 +5651,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	RgfxBufferBinding e = {};
-	e.buffer_obj_id = rgfxBinds(_enc, buffer);
-	e.offset = offset;
-	_enc->renderSetObjectBuffers(index, &e, 1);
+	rgfxSetBuffer(_enc, RGFX_OP_RENDER_SET_OBJECT_BUFFERS, buffer, offset, index);
 }
 - (void)setObjectBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
@@ -5658,13 +5670,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxBufferBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-	}
-	_enc->renderSetObjectBuffers(range.location, b.empty() ? nullptr : b.data(),
-	                             static_cast<uint32_t>(range.length));
+	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_OBJECT_BUFFERS, buffers, offsets, range);
 }
 - (void)setObjectBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
 {
@@ -5684,9 +5690,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	RgfxSamplerBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	_enc->renderSetObjectSamplerStates(index, &e, 1);
+	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES, sampler, index);
 }
 - (void)setObjectSamplerState:(nullable id<MTLSamplerState>)sampler
                   lodMinClamp:(float)lodMinClamp
@@ -5698,11 +5702,8 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	RgfxSamplerLodBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	std::memcpy(&e.lod_min_clamp_bits, &lodMinClamp, 4);
-	std::memcpy(&e.lod_max_clamp_bits, &lodMaxClamp, 4);
-	_enc->renderSetObjectSamplerStatesLodClamps(index, &e, 1);
+	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS, sampler,
+	                      lodMinClamp, lodMaxClamp, index);
 }
 - (void)setObjectSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers
                   lodMinClamps:(const float[__nonnull])lodMinClamps
@@ -5714,14 +5715,8 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxSamplerLodBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-		std::memcpy(&b[i].lod_min_clamp_bits, &lodMinClamps[i], 4);
-		std::memcpy(&b[i].lod_max_clamp_bits, &lodMaxClamps[i], 4);
-	}
-	_enc->renderSetObjectSamplerStatesLodClamps(range.location, b.empty() ? nullptr : b.data(),
-	                                            static_cast<uint32_t>(range.length));
+	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS, samplers,
+	                       lodMinClamps, lodMaxClamps, range);
 }
 - (void)setObjectSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers
                      withRange:(NSRange)range
@@ -5731,11 +5726,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxSamplerBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		b[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-	_enc->renderSetObjectSamplerStates(range.location, b.empty() ? nullptr : b.data(),
-	                                   static_cast<uint32_t>(range.length));
+	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES, samplers, range);
 }
 - (void)setObjectTexture:(nullable id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
@@ -5744,11 +5735,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	bool overSurface = false;
-	RgfxTextureBinding e = {};
-	e.texture_obj_id = rgfxBinds(_enc, texture, &overSurface);
-	_objectSurfaces.bind(index, texture, overSurface);
-	_enc->renderSetObjectTextures(index, &e, 1);
+	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_OBJECT_TEXTURES, &_objectSurfaces, texture, index);
 }
 - (void)setObjectTextures:(const id<MTLTexture> __nullable[__nonnull])textures withRange:(NSRange)range
 {
@@ -5757,14 +5744,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxTextureBinding> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		bool overSurface = false;
-		t[i].texture_obj_id = rgfxBinds(_enc, textures[i], &overSurface);
-		_objectSurfaces.bind(range.location + i, textures[i], overSurface);
-	}
-	_enc->renderSetObjectTextures(range.location, t.empty() ? nullptr : t.data(),
-	                              static_cast<uint32_t>(range.length));
+	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_OBJECT_TEXTURES, &_objectSurfaces, textures, range);
 }
 - (void)setMeshBuffer:(nullable id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
@@ -5773,10 +5753,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	RgfxBufferBinding e = {};
-	e.buffer_obj_id = rgfxBinds(_enc, buffer);
-	e.offset = offset;
-	_enc->renderSetMeshBuffers(index, &e, 1);
+	rgfxSetBuffer(_enc, RGFX_OP_RENDER_SET_MESH_BUFFERS, buffer, offset, index);
 }
 - (void)setMeshBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
@@ -5795,13 +5772,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxBufferBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-	}
-	_enc->renderSetMeshBuffers(range.location, b.empty() ? nullptr : b.data(),
-	                           static_cast<uint32_t>(range.length));
+	rgfxSetBuffers(_enc, RGFX_OP_RENDER_SET_MESH_BUFFERS, buffers, offsets, range);
 }
 - (void)setMeshBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
 {
@@ -5821,9 +5792,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	RgfxSamplerBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	_enc->renderSetMeshSamplerStates(index, &e, 1);
+	rgfxSetSampler(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES, sampler, index);
 }
 - (void)setMeshSamplerState:(nullable id<MTLSamplerState>)sampler
                   lodMinClamp:(float)lodMinClamp
@@ -5835,11 +5804,8 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	RgfxSamplerLodBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	std::memcpy(&e.lod_min_clamp_bits, &lodMinClamp, 4);
-	std::memcpy(&e.lod_max_clamp_bits, &lodMaxClamp, 4);
-	_enc->renderSetMeshSamplerStatesLodClamps(index, &e, 1);
+	rgfxSetClampedSampler(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS, sampler,
+	                      lodMinClamp, lodMaxClamp, index);
 }
 - (void)setMeshSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers
                   lodMinClamps:(const float[__nonnull])lodMinClamps
@@ -5851,14 +5817,8 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxSamplerLodBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-		std::memcpy(&b[i].lod_min_clamp_bits, &lodMinClamps[i], 4);
-		std::memcpy(&b[i].lod_max_clamp_bits, &lodMaxClamps[i], 4);
-	}
-	_enc->renderSetMeshSamplerStatesLodClamps(range.location, b.empty() ? nullptr : b.data(),
-	                                          static_cast<uint32_t>(range.length));
+	rgfxSetClampedSamplers(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS, samplers,
+	                       lodMinClamps, lodMaxClamps, range);
 }
 - (void)setMeshSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers
                      withRange:(NSRange)range
@@ -5868,11 +5828,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxSamplerBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		b[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-	_enc->renderSetMeshSamplerStates(range.location, b.empty() ? nullptr : b.data(),
-	                                 static_cast<uint32_t>(range.length));
+	rgfxSetSamplers(_enc, RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES, samplers, range);
 }
 - (void)setMeshTexture:(nullable id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
@@ -5881,11 +5837,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	bool overSurface = false;
-	RgfxTextureBinding e = {};
-	e.texture_obj_id = rgfxBinds(_enc, texture, &overSurface);
-	_meshSurfaces.bind(index, texture, overSurface);
-	_enc->renderSetMeshTextures(index, &e, 1);
+	rgfxSetTexture(_enc, RGFX_OP_RENDER_SET_MESH_TEXTURES, &_meshSurfaces, texture, index);
 }
 - (void)setMeshTextures:(const id<MTLTexture> __nullable[__nonnull])textures withRange:(NSRange)range
 {
@@ -5894,14 +5846,7 @@ RGFX_ENCODER_COMMON
 			RGFX_UNSUPPORTED(kNoMeshes);
 		return;
 	}
-	std::vector<RgfxTextureBinding> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		bool overSurface = false;
-		t[i].texture_obj_id = rgfxBinds(_enc, textures[i], &overSurface);
-		_meshSurfaces.bind(range.location + i, textures[i], overSurface);
-	}
-	_enc->renderSetMeshTextures(range.location, t.empty() ? nullptr : t.data(),
-	                            static_cast<uint32_t>(range.length));
+	rgfxSetTextures(_enc, RGFX_OP_RENDER_SET_MESH_TEXTURES, &_meshSurfaces, textures, range);
 }
 
 - (void)setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
@@ -6336,10 +6281,8 @@ RGFX_ENCODER_COMMON
 }
 - (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	RgfxComputeBufferBinding e = {};
-	e.buffer_obj_id = rgfxBinds(_enc, buffer);
-	e.offset = offset;
-	_enc->computeSetBuffers(index, &e, 1);
+	rgfxSetBuffer<RgfxComputeBufferBinding>(_enc, RGFX_OP_COMPUTE_SET_BUFFERS, buffer, offset,
+	                                        index);
 }
 - (void)setBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
@@ -6349,13 +6292,8 @@ RGFX_ENCODER_COMMON
            offsets:(const NSUInteger *)offsets
          withRange:(NSRange)range
 {
-	std::vector<RgfxComputeBufferBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-	}
-	_enc->computeSetBuffers(range.location, b.empty() ? nullptr : b.data(),
-	                        static_cast<uint32_t>(range.length));
+	rgfxSetBuffers<RgfxComputeBufferBinding>(_enc, RGFX_OP_COMPUTE_SET_BUFFERS, buffers, offsets,
+	                                         range);
 }
 - (void)setBuffer:(id<MTLBuffer>)buffer
           offset:(NSUInteger)offset
@@ -6366,21 +6304,16 @@ RGFX_ENCODER_COMMON
 	e.buffer_obj_id = rgfxBinds(_enc, buffer);
 	e.offset = offset;
 	e.stride = stride;
-	_enc->computeSetBuffersAttributeStrides(index, &e, 1);
+	_enc->setBindings(RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES, index, &e, 1);
 }
 - (void)setBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
            offsets:(const NSUInteger *)offsets
   attributeStrides:(const NSUInteger *)strides
          withRange:(NSRange)range
 {
-	std::vector<RgfxComputeBufferStrideBinding> b(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		b[i].buffer_obj_id = rgfxBinds(_enc, buffers[i]);
-		b[i].offset = offsets[i];
-		b[i].stride = strides[i];
-	}
-	_enc->computeSetBuffersAttributeStrides(range.location, b.empty() ? nullptr : b.data(),
-	                                        static_cast<uint32_t>(range.length));
+	rgfxSetStridedBuffers<RgfxComputeBufferStrideBinding>(_enc,
+	                                                      RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES,
+	                                                      buffers, offsets, strides, range);
 }
 - (void)setBufferOffset:(NSUInteger)offset
         attributeStride:(NSUInteger)stride
@@ -6397,54 +6330,37 @@ RGFX_ENCODER_COMMON
 }
 - (void)setTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
 {
-	std::vector<RgfxComputeTextureBinding> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		bool overSurface = false;
-		t[i].texture_obj_id = rgfxBinds(_enc, textures[i], &overSurface);
-		_surfaces.bind(range.location + i, textures[i], overSurface);
-	}
-	_enc->computeSetTextures(range.location, t.empty() ? nullptr : t.data(),
-	                         static_cast<uint32_t>(range.length));
+	rgfxSetTextures<RgfxComputeTextureBinding>(_enc, RGFX_OP_COMPUTE_SET_TEXTURES, &_surfaces,
+	                                           textures, range);
 }
 - (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
 {
-	RgfxComputeSamplerBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	_enc->computeSetSamplerStates(index, &e, 1);
+	rgfxSetSampler<RgfxComputeSamplerBinding>(_enc, RGFX_OP_COMPUTE_SET_SAMPLER_STATES, sampler,
+	                                          index);
 }
 - (void)setSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
 {
-	std::vector<RgfxComputeSamplerBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-	}
-	_enc->computeSetSamplerStates(range.location, s.empty() ? nullptr : s.data(),
-	                              static_cast<uint32_t>(range.length));
+	rgfxSetSamplers<RgfxComputeSamplerBinding>(_enc, RGFX_OP_COMPUTE_SET_SAMPLER_STATES, samplers,
+	                                           range);
 }
 - (void)setSamplerState:(id<MTLSamplerState>)sampler
             lodMinClamp:(float)lodMinClamp
             lodMaxClamp:(float)lodMaxClamp
                 atIndex:(NSUInteger)index
 {
-	RgfxComputeSamplerLodBinding e = {};
-	e.sampler_obj_id = rgfxNamed(_enc, sampler);
-	std::memcpy(&e.lod_min_clamp_bits, &lodMinClamp, 4);
-	std::memcpy(&e.lod_max_clamp_bits, &lodMaxClamp, 4);
-	_enc->computeSetSamplerStatesLodClamps(index, &e, 1);
+	rgfxSetClampedSampler<RgfxComputeSamplerLodBinding>(_enc,
+	                                                    RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS,
+	                                                    sampler, lodMinClamp, lodMaxClamp, index);
 }
 - (void)setSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers
             lodMinClamps:(const float *)lodMinClamps
             lodMaxClamps:(const float *)lodMaxClamps
                withRange:(NSRange)range
 {
-	std::vector<RgfxComputeSamplerLodBinding> s(range.length);
-	for (NSUInteger i = 0; i < range.length; i++) {
-		s[i].sampler_obj_id = rgfxNamed(_enc, samplers[i]);
-		std::memcpy(&s[i].lod_min_clamp_bits, &lodMinClamps[i], 4);
-		std::memcpy(&s[i].lod_max_clamp_bits, &lodMaxClamps[i], 4);
-	}
-	_enc->computeSetSamplerStatesLodClamps(range.location, s.empty() ? nullptr : s.data(),
-	                                       static_cast<uint32_t>(range.length));
+	rgfxSetClampedSamplers<RgfxComputeSamplerLodBinding>(_enc,
+	                                                     RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS,
+	                                                     samplers, lodMinClamps, lodMaxClamps,
+	                                                     range);
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
 {
@@ -6573,10 +6489,8 @@ RGFX_ENCODER_COMMON
 	__unsafe_unretained id<MTLBuffer> buffer = nil;
 	uint64_t offset = 0;
 	if (rgfxPutBytes(_uploads.get(), _uploadCursor, bytes, length, &buffer, &offset)) {
-		RgfxComputeBufferBinding e = {};
-		e.buffer_obj_id = rgfxBinds(_enc, buffer);
-		e.offset = offset;
-		_enc->computeSetBuffers(index, &e, 1);
+		rgfxSetBuffer<RgfxComputeBufferBinding>(_enc, RGFX_OP_COMPUTE_SET_BUFFERS, buffer, offset,
+		                                        index);
 	}
 }
 - (void)setBytes:(const void *)bytes
@@ -6631,8 +6545,8 @@ RGFX_ENCODER_COMMON
 	std::vector<RgfxComputeVisibleFunctionTableBinding> t(range.length);
 	for (NSUInteger i = 0; i < range.length; i++)
 		t[i].table_obj_id = rgfxNamed(_enc, visibleFunctionTables[i]);
-	_enc->computeSetVisibleFunctionTables(range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	_enc->setBindings(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES, range.location, t.data(),
+	                  static_cast<uint32_t>(range.length));
 }
 - (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)sampleBuffer
                  atSampleIndex:(NSUInteger)sampleIndex

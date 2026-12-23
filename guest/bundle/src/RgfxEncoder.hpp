@@ -359,53 +359,8 @@ public:
 	void renderSetDepthStencilState(RgfxObjId depth_stencil_state);
 	void renderSetTessellationFactorBuffer(RgfxObjId buffer, uint64_t offset,
 	                                       uint64_t instance_stride);
-	void renderSetVertexBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-	                            uint32_t count);
-	void renderSetFragmentBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-	                              uint32_t count);
-	void renderSetTileBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-	                          uint32_t count);
-	void renderSetVertexBuffersAttributeStrides(uint64_t range_location,
-	                                            const RgfxBufferStrideBinding *bindings,
-	                                            uint32_t count);
-	void renderSetVertexTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-	                             uint32_t count);
-	void renderSetFragmentTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-	                               uint32_t count);
-	void renderSetTileTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-	                           uint32_t count);
-	void renderSetVertexSamplerStates(uint64_t range_location, const RgfxSamplerBinding *samplers,
-	                                  uint32_t count);
-	void renderSetFragmentSamplerStates(uint64_t range_location, const RgfxSamplerBinding *samplers,
-	                                    uint32_t count);
-	void renderSetTileSamplerStates(uint64_t range_location, const RgfxSamplerBinding *samplers,
-	                                uint32_t count);
-	void renderSetVertexSamplerStatesLodClamps(uint64_t range_location,
-	                                           const RgfxSamplerLodBinding *samplers,
-	                                           uint32_t count);
-	void renderSetFragmentSamplerStatesLodClamps(uint64_t range_location,
-	                                             const RgfxSamplerLodBinding *samplers,
-	                                             uint32_t count);
-	void renderSetTileSamplerStatesLodClamps(uint64_t range_location,
-	                                         const RgfxSamplerLodBinding *samplers, uint32_t count);
-	void renderSetObjectBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-	                            uint32_t count);
 	void renderSetObjectBufferOffset(uint64_t offset, uint64_t index);
-	void renderSetObjectTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-	                             uint32_t count);
-	void renderSetObjectSamplerStates(uint64_t range_location, const RgfxSamplerBinding *samplers,
-	                                  uint32_t count);
-	void renderSetObjectSamplerStatesLodClamps(uint64_t range_location,
-	                                           const RgfxSamplerLodBinding *samplers, uint32_t count);
-	void renderSetMeshBuffers(uint64_t range_location, const RgfxBufferBinding *bindings,
-	                          uint32_t count);
 	void renderSetMeshBufferOffset(uint64_t offset, uint64_t index);
-	void renderSetMeshTextures(uint64_t range_location, const RgfxTextureBinding *textures,
-	                           uint32_t count);
-	void renderSetMeshSamplerStates(uint64_t range_location, const RgfxSamplerBinding *samplers,
-	                                uint32_t count);
-	void renderSetMeshSamplerStatesLodClamps(uint64_t range_location,
-	                                         const RgfxSamplerLodBinding *samplers, uint32_t count);
 	void renderSetObjectThreadgroupMemoryLength(uint64_t length, uint64_t index);
 	/// The mesh draws: each size is width, height and depth.
 	void renderDrawMeshThreadgroups(const uint64_t threadgroups_per_grid[3],
@@ -427,29 +382,41 @@ public:
 	void renderUseResourcesStages(const RgfxResourceBinding *resources, uint32_t count,
 	                              uint64_t usage, uint64_t stages);
 
+	// --- a stage's bindings ----------------------------------------------------
+
+	/// The array op of a stage's bindings of one kind, `count` of them from index `location`: `op`
+	/// is the stage's op for the kind, RGFX_OP_RENDER_SET_VERTEX_BUFFERS or
+	/// RGFX_OP_COMPUTE_SET_TEXTURES and the like, whose records `bindings` are.
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxBufferBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxBufferStrideBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxTextureBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxSamplerBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxSamplerLodBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxComputeBufferBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxComputeBufferStrideBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxComputeTextureBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxComputeSamplerBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxComputeSamplerLodBinding *bindings, uint32_t count);
+	void setBindings(uint16_t op, uint64_t location,
+	                 const RgfxComputeVisibleFunctionTableBinding *bindings, uint32_t count);
+
 	// --- compute ops (RGFX_OP_COMPUTE_*, group 2) ------------------------------
 
 	void computeSetComputePipelineState(RgfxObjId pipeline);
 	void computeSetBufferOffset(uint64_t offset, uint64_t index);
 	void computeSetBufferOffsetAttributeStride(uint64_t offset, uint64_t stride, uint64_t index);
-	void computeSetBuffers(uint64_t location, const RgfxComputeBufferBinding *bindings,
-	                       uint32_t count);
-	void computeSetBuffersAttributeStrides(
-	    uint64_t location, const RgfxComputeBufferStrideBinding *bindings,
-	    uint32_t count);
 	void computeSetTexture(RgfxObjId texture, uint64_t index);
-	void computeSetTextures(uint64_t location,
-	                        const RgfxComputeTextureBinding *textures, uint32_t count);
-	void computeSetSamplerStates(uint64_t location,
-	                             const RgfxComputeSamplerBinding *samplers,
-	                             uint32_t count);
-	void computeSetSamplerStatesLodClamps(
-	    uint64_t location, const RgfxComputeSamplerLodBinding *samplers,
-	    uint32_t count);
 	void computeSetVisibleFunctionTable(RgfxObjId table, uint64_t index);
-	void computeSetVisibleFunctionTables(uint64_t location,
-	                                     const RgfxComputeVisibleFunctionTableBinding *tables,
-	                                     uint32_t count);
 	void computeSetThreadgroupMemoryLength(uint64_t length, uint64_t index);
 	void computeSetStageInRegion(uint64_t origin_x, uint64_t origin_y, uint64_t origin_z,
 	                             uint64_t width, uint64_t height, uint64_t depth);
@@ -809,6 +776,8 @@ private:
 	// `stride` bytes at `elems`; len = 8 + head_n + count*stride. Inline, so a caller's
 	// constant sizes make its copies plain stores: a bind of one element (setBuffer:,
 	// setSamplerState:) is one of these.
+	template <typename Binding>
+	void appendBindings(uint16_t op, uint64_t location, const Binding *bindings, uint32_t count);
 	__attribute__((always_inline)) void appendArrayOp(uint16_t tag, const void *head,
 	                                                  size_t head_n, const void *elems,
 	                                                  uint32_t count, size_t stride)
