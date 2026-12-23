@@ -492,7 +492,7 @@ impl<P: ApiPlatform> Fish<P> {
         }
         let handles = objects(&*platform, &device, case);
         for (id, handle) in handles {
-            assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+            decoder.insert(id, handle).unwrap();
         }
         // Its frames are a process's, in context 0, whose objects the ids above are, so its walks
         // may commit them in parts ([`super::super::split`]).
