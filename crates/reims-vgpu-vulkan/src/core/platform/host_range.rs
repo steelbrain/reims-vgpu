@@ -1,8 +1,8 @@
-//! `HostRange`: host memory the platform may read or keep, for the four methods that take a
+//! `HostRange`: host memory the platform may read or keep, for the three methods that take a
 //! host pointer.
 //!
-//! `new_buffer_over_host_memory`, `replace_region`, `set_contents` and `fill_texture` are safe
-//! methods that take a `HostRange<'_>`. Its only constructor is `unsafe`: the caller proves the
+//! `new_buffer_over_host_memory`, `replace_region` and `set_contents` are safe methods that take a
+//! `HostRange<'_>`. Its only constructor is `unsafe`: the caller proves the
 //! range stays mapped for the call, or, handed to a creator over host memory, until the
 //! platform runs the deallocator given with it.
 

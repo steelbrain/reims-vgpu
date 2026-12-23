@@ -345,10 +345,6 @@
 // `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`.
 #define RGFX_OP_BLIT_COPY_TEXTURE_REGION 12293
 
-// Op `COPY_TEXTURE_REGION_OPTIONS` ([`RgfxBlitOpCopyTextureRegionOptions`]): the
-// `:options:` form of the above (SPI).
-#define RGFX_OP_BLIT_COPY_TEXTURE_REGION_OPTIONS 12294
-
 // Op `COPY_TEXTURE_SLICES` ([`RgfxBlitOpCopyTextureSlices`]):
 // `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`.
 #define RGFX_OP_BLIT_COPY_TEXTURE_SLICES 12295
@@ -360,26 +356,8 @@
 // Op `FILL_BUFFER` ([`RgfxBlitOpFillBuffer`]): `fillBuffer:range:value:`.
 #define RGFX_OP_BLIT_FILL_BUFFER 12297
 
-// Op `FILL_BUFFER_PATTERN4` ([`RgfxBlitOpFillBufferPattern4`]): `fillBuffer:range:pattern4:` (SPI).
-#define RGFX_OP_BLIT_FILL_BUFFER_PATTERN4 12298
-
-// Op `FILL_TEXTURE` ([`RgfxBlitOpFillTexture`]): `fillTexture:level:slice:region:bytes:length:` (SPI).
-#define RGFX_OP_BLIT_FILL_TEXTURE 12299
-
-// Op `FILL_TEXTURE_COLOR` ([`RgfxBlitOpFillTextureColor`]):
-// `fillTexture:level:slice:region:color:pixelFormat:` (SPI).
-#define RGFX_OP_BLIT_FILL_TEXTURE_COLOR 12300
-
 // Op `GENERATE_MIPMAPS` ([`RgfxBlitOpGenerateMipmaps`]): `generateMipmapsForTexture:`.
 #define RGFX_OP_BLIT_GENERATE_MIPMAPS 12301
-
-// Op `INVALIDATE_COMPRESSED_TEXTURE` ([`RgfxBlitOpInvalidateCompressedTexture`]):
-// `invalidateCompressedTexture:` (SPI).
-#define RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE 12302
-
-// Op `INVALIDATE_COMPRESSED_TEXTURE_SLICE` ([`RgfxBlitOpInvalidateCompressedTextureSlice`]):
-// `invalidateCompressedTexture:slice:level:` (SPI).
-#define RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE_SLICE 12303
 
 // Op `OPTIMIZE_FOR_CPU` ([`RgfxBlitOpOptimizeForCpu`]): `optimizeContentsForCPUAccess:`.
 #define RGFX_OP_BLIT_OPTIMIZE_FOR_CPU 12304
@@ -429,10 +407,6 @@
 
 // An `id<MTLIndirectCommandBuffer>` resource.
 #define RGFX_BLIT_RESOURCE_ICB 3
-
-// Where a `FILL_TEXTURE` op's fill bytes start in its body: right after the fixed
-// [`RgfxBlitOpFillTexture`] head.
-#define RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET 80
 
 // Op `SET_COMPUTE_PIPELINE_STATE` ([`RgfxComputeOpSetComputePipelineState`]):
 // `setComputePipelineState:`.
@@ -496,10 +470,6 @@
 // `dispatchThreads:threadsPerThreadgroup:`.
 #define RGFX_OP_COMPUTE_DISPATCH_THREADS 8207
 
-// Op `DISPATCH_THREADS_INDIRECT` ([`RgfxComputeOpDispatchThreadsIndirect`]):
-// `dispatchThreadsWithIndirectBuffer:indirectBufferOffset:`.
-#define RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT 8208
-
 // Op `USE_RESOURCES` ([`RgfxComputeOpUseResources`] then [`RgfxComputeResourceRef`] records):
 // `useResources:count:usage:`.
 #define RGFX_OP_COMPUTE_USE_RESOURCES 8209
@@ -528,24 +498,6 @@
 // Op `EXECUTE_COMMANDS_IN_BUFFER` ([`RgfxComputeOpExecuteCommandsInBuffer`]):
 // `executeCommandsInBuffer:withRange:`.
 #define RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER 8216
-
-// Op `ENCODE_START_IF` ([`RgfxComputeOpEncodeStartIf`]):
-// `encodeStartIf:offset:comparison:referenceValue:` (SPI).
-#define RGFX_OP_COMPUTE_ENCODE_START_IF 8217
-
-// Op `ENCODE_START_WHILE` ([`RgfxComputeOpEncodeStartWhile`]):
-// `encodeStartWhile:offset:comparison:referenceValue:` (SPI).
-#define RGFX_OP_COMPUTE_ENCODE_START_WHILE 8218
-
-// Op `ENCODE_START_ELSE`: `encodeStartElse` (SPI). No body.
-#define RGFX_OP_COMPUTE_ENCODE_START_ELSE 8219
-
-// Op `ENCODE_START_DO_WHILE`: `encodeStartDoWhile` (SPI). No body.
-#define RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE 8220
-
-// Op `COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH`:
-// `insertCompressedTextureReinterpretationFlush` (SPI). No body.
-#define RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH 8221
 
 // Op `SET_VISIBLE_FUNCTION_TABLE` ([`RgfxComputeOpSetVisibleFunctionTable`]):
 // `setVisibleFunctionTable:atBufferIndex:`, where the guest took
@@ -632,15 +584,6 @@
 // `dispatchThreadsPerTile:`.
 #define RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE 4114
 
-// Op `DISPATCH_THREADS_PER_TILE_IN_REGION` ([`RgfxOpDispatchThreadsPerTileInRegion`]):
-// `dispatchThreadsPerTile:inRegion:` (SPI).
-#define RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION 4115
-
-// Op `DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX`
-// ([`RgfxOpDispatchThreadsPerTileInRegionIndex`]):
-// `dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:` (SPI).
-#define RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX 4116
-
 // Op `EXECUTE_COMMANDS_IN_BUFFER` ([`RgfxOpExecuteCommandsInBuffer`]):
 // `executeCommandsInBuffer:withRange:`.
 #define RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER 4117
@@ -700,10 +643,6 @@
 // `setVisibilityResultMode:offset:`.
 #define RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE 4132
 
-// Op `SET_VERTEX_AMPLIFICATION_MODE` ([`RgfxOpSetVertexAmplificationMode`]):
-// `setVertexAmplificationMode:value:` (SPI).
-#define RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE 4133
-
 // Op `SET_VERTEX_BUFFER_OFFSET` ([`RgfxOpSetVertexBufferOffset`]):
 // `setVertexBufferOffset:atIndex:`.
 #define RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET 4134
@@ -725,15 +664,8 @@
 // `setThreadgroupMemoryLength:offset:atIndex:`.
 #define RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH 4138
 
-// Op `SET_ALPHA_TEST_REFERENCE_VALUE` ([`RgfxOpSetAlphaTestReferenceValue`]):
-// `setAlphaTestReferenceValue:` (SPI).
-#define RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE 4139
-
 // Op `SET_LINE_WIDTH` ([`RgfxOpSetLineWidth`]): `setLineWidth:` (SPI).
 #define RGFX_OP_RENDER_SET_LINE_WIDTH 4140
-
-// Op `SET_POINT_SIZE` ([`RgfxOpSetPointSize`]): `setPointSize:` (SPI).
-#define RGFX_OP_RENDER_SET_POINT_SIZE 4141
 
 // Op `SET_TESSELLATION_FACTOR_SCALE` ([`RgfxOpSetTessellationFactorScale`]):
 // `setTessellationFactorScale:`.
@@ -746,10 +678,6 @@
 // Op `SET_DEPTH_BIAS` ([`RgfxOpSetDepthBias`]): `setDepthBias:slopeScale:clamp:`.
 #define RGFX_OP_RENDER_SET_DEPTH_BIAS 4144
 
-// Op `SET_VIEWPORT_TRANSFORM_ENABLED` ([`RgfxOpSetViewportTransformEnabled`]):
-// `setViewportTransformEnabled:` (SPI).
-#define RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED 4145
-
 // Op `SET_PRIMITIVE_RESTART_ENABLED` ([`RgfxOpSetPrimitiveRestartEnabled`]):
 // `setPrimitiveRestartEnabled:index:` (SPI).
 #define RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED 4146
@@ -758,27 +686,8 @@
 // `setStencilFrontReferenceValue:backReferenceValue:`.
 #define RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE 4147
 
-// Op `SET_DEPTH_CLEARED` ([`RgfxOpSetDepthCleared`]): `setDepthCleared` (SPI, no body).
-#define RGFX_OP_RENDER_SET_DEPTH_CLEARED 4148
-
-// Op `SET_STENCIL_CLEARED` ([`RgfxOpSetStencilCleared`]): `setStencilCleared` (SPI, no
-// body).
-#define RGFX_OP_RENDER_SET_STENCIL_CLEARED 4149
-
 // Op `SET_DEPTH_STENCIL_STATE` ([`RgfxOpSetDepthStencilState`]): `setDepthStencilState:`.
 #define RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE 4150
-
-// Op `SET_COLOR_RESOLVE_TEXTURE` ([`RgfxOpSetColorResolveTexture`]):
-// `setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:` (SPI).
-#define RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE 4151
-
-// Op `SET_DEPTH_RESOLVE_TEXTURE` ([`RgfxOpSetDepthResolveTexture`]):
-// `setDepthResolveTexture:slice:depthPlane:level:yInvert:` (SPI).
-#define RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE 4152
-
-// Op `SET_STENCIL_RESOLVE_TEXTURE` ([`RgfxOpSetStencilResolveTexture`]):
-// `setStencilResolveTexture:slice:depthPlane:level:yInvert:` (SPI).
-#define RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE 4153
 
 // Op `SET_TESSELLATION_FACTOR_BUFFER` ([`RgfxOpSetTessellationFactorBuffer`]):
 // `setTessellationFactorBuffer:offset:instanceStride:`.
@@ -4309,43 +4218,6 @@ typedef struct {
   uint64_t destination_origin_z;
 } RgfxBlitOpCopyTextureRegion;
 
-// The `:options:` form of [`RgfxBlitOpCopyTextureRegion`] (SPI). Both textures must
-// name an object (nil faults the stream).
-typedef struct {
-  // The source texture (must not be nil).
-  uint64_t source_texture_obj_id;
-  // The destination texture (must not be nil).
-  uint64_t destination_texture_obj_id;
-  // `sourceSlice`.
-  uint64_t source_slice;
-  // `sourceLevel`.
-  uint64_t source_level;
-  // `sourceOrigin.x`.
-  uint64_t source_origin_x;
-  // `sourceOrigin.y`.
-  uint64_t source_origin_y;
-  // `sourceOrigin.z`.
-  uint64_t source_origin_z;
-  // `sourceSize.width`.
-  uint64_t source_size_width;
-  // `sourceSize.height`.
-  uint64_t source_size_height;
-  // `sourceSize.depth`.
-  uint64_t source_size_depth;
-  // `destinationSlice`.
-  uint64_t destination_slice;
-  // `destinationLevel`.
-  uint64_t destination_level;
-  // `destinationOrigin.x`.
-  uint64_t destination_origin_x;
-  // `destinationOrigin.y`.
-  uint64_t destination_origin_y;
-  // `destinationOrigin.z`.
-  uint64_t destination_origin_z;
-  // `MTLBlitOption` set.
-  uint64_t options;
-} RgfxBlitOpCopyTextureRegionOptions;
-
 // `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`.
 // Both textures must name an object (nil faults the stream).
 typedef struct {
@@ -4446,97 +4318,11 @@ typedef struct {
   uint8_t reserved_19[7];
 } RgfxBlitOpFillBuffer;
 
-// `fillBuffer:range:pattern4:` (SPI). The buffer must name an object (nil faults
-// the stream).
-typedef struct {
-  // The buffer (must not be nil).
-  uint64_t buffer_obj_id;
-  // `range.location`.
-  uint64_t range_location;
-  // `range.length`.
-  uint64_t range_length;
-  // The 4-byte pattern.
-  uint32_t pattern;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_1c;
-} RgfxBlitOpFillBufferPattern4;
-
-// The fixed head of a `fillTexture:level:slice:region:bytes:length:` op (SPI).
-// The `length` bytes of fill data follow it at [`RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET`].
-// The texture must name an object (nil faults the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-  // `level`.
-  uint64_t level;
-  // `slice`.
-  uint64_t slice;
-  // `region.origin.x`.
-  uint64_t region_origin_x;
-  // `region.origin.y`.
-  uint64_t region_origin_y;
-  // `region.origin.z`.
-  uint64_t region_origin_z;
-  // `region.size.width`.
-  uint64_t region_size_width;
-  // `region.size.height`.
-  uint64_t region_size_height;
-  // `region.size.depth`.
-  uint64_t region_size_depth;
-  // `length`: the bytes of fill data that follow this head.
-  uint64_t length;
-} RgfxBlitOpFillTexture;
-
-// `fillTexture:level:slice:region:color:pixelFormat:` (SPI). The texture must
-// name an object (nil faults the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-  // `level`.
-  uint64_t level;
-  // `slice`.
-  uint64_t slice;
-  // `region.origin.x`.
-  uint64_t region_origin_x;
-  // `region.origin.y`.
-  uint64_t region_origin_y;
-  // `region.origin.z`.
-  uint64_t region_origin_z;
-  // `region.size.width`.
-  uint64_t region_size_width;
-  // `region.size.height`.
-  uint64_t region_size_height;
-  // `region.size.depth`.
-  uint64_t region_size_depth;
-  // `MTLClearColor` as the bits of its four `f64` (red, green, blue, alpha).
-  uint64_t color_bits[4];
-  // `MTLPixelFormat`.
-  uint64_t pixel_format;
-} RgfxBlitOpFillTextureColor;
-
 // `generateMipmapsForTexture:`. The texture may be nil (`0`).
 typedef struct {
   // The texture, or 0 for nil.
   uint64_t texture_obj_id;
 } RgfxBlitOpGenerateMipmaps;
-
-// `invalidateCompressedTexture:` (SPI). The texture must name an object (nil
-// faults the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-} RgfxBlitOpInvalidateCompressedTexture;
-
-// `invalidateCompressedTexture:slice:level:` (SPI). The texture must name an
-// object (nil faults the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-  // `slice`.
-  uint64_t slice;
-  // `level`.
-  uint64_t level;
-} RgfxBlitOpInvalidateCompressedTextureSlice;
 
 // `optimizeContentsForCPUAccess:`. The texture must name an object (nil faults
 // the stream).
@@ -5036,45 +4822,6 @@ typedef struct {
   // `threadsPerThreadgroup.depth`.
   uint64_t threads_depth;
 } RgfxComputeOpDispatchThreads;
-
-// `dispatchThreadsWithIndirectBuffer:indirectBufferOffset:` (SPI). The indirect
-// buffer may be nil (`0`); the platform aborts on a nil buffer.
-typedef struct {
-  // The indirect buffer, or 0 for nil.
-  uint64_t indirect_buffer_obj_id;
-  // The offset into the indirect buffer.
-  uint64_t indirect_buffer_offset;
-} RgfxComputeOpDispatchThreadsIndirect;
-
-// `encodeStartIf:offset:comparison:referenceValue:` (SPI). The buffer may be
-// nil (`0`).
-typedef struct {
-  // The buffer, or 0 for nil.
-  uint64_t buffer_obj_id;
-  // The offset into the buffer.
-  uint64_t offset;
-  // The `MTLComparisonFunction`.
-  uint64_t comparison;
-  // The reference value.
-  uint32_t reference_value;
-  // Padding, 0.
-  uint32_t reserved_1c;
-} RgfxComputeOpEncodeStartIf;
-
-// `encodeStartWhile:offset:comparison:referenceValue:` (SPI). The buffer may be
-// nil (`0`).
-typedef struct {
-  // The buffer, or 0 for nil.
-  uint64_t buffer_obj_id;
-  // The offset into the buffer.
-  uint64_t offset;
-  // The `MTLComparisonFunction`.
-  uint64_t comparison;
-  // The reference value.
-  uint32_t reference_value;
-  // Padding, 0.
-  uint32_t reserved_1c;
-} RgfxComputeOpEncodeStartWhile;
 
 // `executeCommandsInBuffer:withRange:`. The indirect command buffer must name
 // an object.
@@ -6619,55 +6366,6 @@ typedef struct {
   uint64_t depth;
 } RgfxOpDispatchThreadsPerTile;
 
-// `dispatchThreadsPerTile:inRegion:` (SPI). The region is in pixels.
-typedef struct {
-  // `threadsPerTile.width`.
-  uint64_t width;
-  // `threadsPerTile.height`.
-  uint64_t height;
-  // `threadsPerTile.depth`.
-  uint64_t depth;
-  // `region.origin.x`.
-  uint64_t origin_x;
-  // `region.origin.y`.
-  uint64_t origin_y;
-  // `region.origin.z`.
-  uint64_t origin_z;
-  // `region.size.width`.
-  uint64_t region_width;
-  // `region.size.height`.
-  uint64_t region_height;
-  // `region.size.depth`.
-  uint64_t region_depth;
-} RgfxOpDispatchThreadsPerTileInRegion;
-
-// `dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:` (SPI). The index is
-// a `uint32_t`.
-typedef struct {
-  // `threadsPerTile.width`.
-  uint64_t width;
-  // `threadsPerTile.height`.
-  uint64_t height;
-  // `threadsPerTile.depth`.
-  uint64_t depth;
-  // `region.origin.x`.
-  uint64_t origin_x;
-  // `region.origin.y`.
-  uint64_t origin_y;
-  // `region.origin.z`.
-  uint64_t origin_z;
-  // `region.size.width`.
-  uint64_t region_width;
-  // `region.size.height`.
-  uint64_t region_height;
-  // `region.size.depth`.
-  uint64_t region_depth;
-  // `renderTargetArrayIndex`.
-  uint32_t render_target_array_index;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_4c;
-} RgfxOpDispatchThreadsPerTileInRegionIndex;
-
 // `drawIndexedPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:instanceCount:baseInstance:`.
 // The patch index buffer may be nil; the control-point index buffer must name an
 // object.
@@ -6971,14 +6669,6 @@ typedef struct {
   uint64_t before_stages;
 } RgfxOpQueueBarrier;
 
-// `setAlphaTestReferenceValue:` (SPI). The value travels as its `f32` bits.
-typedef struct {
-  // `referenceValue` as `f32` bits.
-  uint32_t reference_value_bits;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_04;
-} RgfxOpSetAlphaTestReferenceValue;
-
 // `setBlendColorRed:green:blue:alpha:`. Each channel travels as its `f32` bits.
 typedef struct {
   // `red` as `f32` bits.
@@ -6990,25 +6680,6 @@ typedef struct {
   // `alpha` as `f32` bits.
   uint32_t alpha_bits;
 } RgfxOpSetBlendColorRed;
-
-// `setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:` (SPI). The
-// texture may be nil (`0`).
-typedef struct {
-  // The resolve texture, or 0 for nil.
-  uint64_t texture_obj_id;
-  // The slice.
-  uint64_t slice;
-  // The depth plane.
-  uint64_t depth_plane;
-  // The mip level.
-  uint64_t level;
-  // The colour attachment index.
-  uint64_t index;
-  // `yInvert` (0 or 1).
-  uint32_t y_invert;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_2c;
-} RgfxOpSetColorResolveTexture;
 
 // `setColorStoreAction:atIndex:`.
 typedef struct {
@@ -7049,23 +6720,6 @@ typedef struct {
   // `MTLDepthClipMode`.
   uint64_t mode;
 } RgfxOpSetDepthClipModeSpi;
-
-// `setDepthResolveTexture:slice:depthPlane:level:yInvert:` (SPI). The texture may be
-// nil (`0`).
-typedef struct {
-  // The resolve texture, or 0 for nil.
-  uint64_t texture_obj_id;
-  // The slice.
-  uint64_t slice;
-  // The depth plane.
-  uint64_t depth_plane;
-  // The mip level.
-  uint64_t level;
-  // `yInvert` (0 or 1).
-  uint32_t y_invert;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_24;
-} RgfxOpSetDepthResolveTexture;
 
 // `setDepthStencilState:`. The state may be nil (`0`).
 typedef struct {
@@ -7257,14 +6911,6 @@ typedef struct {
   uint64_t index;
 } RgfxOpSetObjectThreadgroupMemoryLength;
 
-// `setPointSize:` (SPI). The size travels as its `f32` bits.
-typedef struct {
-  // `pointSize` as `f32` bits.
-  uint32_t point_size_bits;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_04;
-} RgfxOpSetPointSize;
-
 // `setPrimitiveRestartEnabled:index:` (SPI). `enabled` is a `BOOL` (0 or 1).
 typedef struct {
   // The restart index.
@@ -7313,23 +6959,6 @@ typedef struct {
   // The back reference value.
   uint32_t back_reference_value;
 } RgfxOpSetStencilFrontReferenceValue;
-
-// `setStencilResolveTexture:slice:depthPlane:level:yInvert:` (SPI). The texture may
-// be nil (`0`).
-typedef struct {
-  // The resolve texture, or 0 for nil.
-  uint64_t texture_obj_id;
-  // The slice.
-  uint64_t slice;
-  // The depth plane.
-  uint64_t depth_plane;
-  // The mip level.
-  uint64_t level;
-  // `yInvert` (0 or 1).
-  uint32_t y_invert;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_24;
-} RgfxOpSetStencilResolveTexture;
 
 // `setStencilStoreAction:`.
 typedef struct {
@@ -7428,14 +7057,6 @@ typedef struct {
   uint64_t count;
 } RgfxOpSetVertexAmplificationCount;
 
-// `setVertexAmplificationMode:value:` (SPI).
-typedef struct {
-  // The amplification mode.
-  uint64_t mode;
-  // The amplification value.
-  uint64_t value;
-} RgfxOpSetVertexAmplificationMode;
-
 // `setVertexBuffer:offset:atIndex:`. The buffer may be nil (`0`).
 typedef struct {
   // The buffer, or 0 for nil.
@@ -7524,14 +7145,6 @@ typedef struct {
   // `zfar` as `f64` bits.
   uint64_t zfar_bits;
 } RgfxOpSetViewport;
-
-// `setViewportTransformEnabled:` (SPI). `enabled` is a `BOOL` (0 or 1).
-typedef struct {
-  // `enabled` (0 or 1).
-  uint32_t enabled;
-  // Pads to a multiple of 8; 0.
-  uint32_t reserved_04;
-} RgfxOpSetViewportTransformEnabled;
 
 // `setViewports:count:`. `count` [`RgfxViewportElem`] records follow at
 // `size_of::<Self>()`.

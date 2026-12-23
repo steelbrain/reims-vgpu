@@ -14,8 +14,7 @@
 use std::ops::Range;
 
 use super::Encoded;
-use super::host_range::HostRange;
-use super::types::{ClearColor, MtlOrigin, MtlRegion, MtlSize, NsRange};
+use super::types::{MtlOrigin, MtlSize, NsRange};
 use super::{Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 
@@ -135,21 +134,6 @@ pub enum BlitCmd<'a, P: Platform> {
         destination_level: u64,
         destination_origin: MtlOrigin,
     },
-    /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:` (SPI)
-    /// nil: `source_texture`, `destination_texture` — never nil: both come from
-    /// `getTextureForReferenceNonNull:`, which throws on nil.
-    CopyTextureRegionOptions {
-        source_texture: &'a P::Texture,
-        source_slice: u64,
-        source_level: u64,
-        source_origin: MtlOrigin,
-        source_size: MtlSize,
-        destination_texture: &'a P::Texture,
-        destination_slice: u64,
-        destination_level: u64,
-        destination_origin: MtlOrigin,
-        options: u64,
-    },
     /// `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`
     /// nil: `source_texture`, `destination_texture` — never nil: both come from
     /// `getTextureForReferenceNonNull:`, which throws on nil.
@@ -174,14 +158,6 @@ pub enum BlitCmd<'a, P: Platform> {
     },
     /// `endEncoding`
     EndEncoding,
-    /// `fillBuffer:range:pattern4:` (SPI)
-    /// nil: `buffer` — never nil: it comes from `getBufferForReferenceNonNull:`, which
-    /// throws on nil.
-    FillBufferPattern4 {
-        buffer: &'a P::Buffer,
-        range: NsRange,
-        pattern: u32,
-    },
     /// `fillBuffer:range:value:`
     /// nil: `buffer` — never nil: it comes from `getBufferForReferenceNonNull:`, which
     /// throws on nil.
@@ -190,43 +166,8 @@ pub enum BlitCmd<'a, P: Platform> {
         range: NsRange,
         value: u8,
     },
-    /// `fillTexture:level:slice:region:bytes:length:` (SPI)
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil. `bytes` is the pointer and the length: a shared buffer's `contents +
-    /// offset`, after the caller checked `offset + length <= buffer.length` without overflow and
-    /// the buffer's storage mode; the buffer outlives the send.
-    FillTexture {
-        texture: &'a P::Texture,
-        level: u64,
-        slice: u64,
-        region: MtlRegion,
-        bytes: HostRange<'a>,
-    },
-    /// `fillTexture:level:slice:region:color:pixelFormat:` (SPI)
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
-    FillTextureColor {
-        texture: &'a P::Texture,
-        level: u64,
-        slice: u64,
-        region: MtlRegion,
-        color: ClearColor,
-        pixel_format: u64,
-    },
     /// `generateMipmapsForTexture:`
     GenerateMipmaps { texture: Option<&'a P::Texture> },
-    /// `invalidateCompressedTexture:` (SPI)
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
-    InvalidateCompressedTexture { texture: &'a P::Texture },
-    /// `invalidateCompressedTexture:slice:level:` (SPI)
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
-    InvalidateCompressedTextureSlice {
-        texture: &'a P::Texture,
-        slice: u64,
-        level: u64,
-    },
     /// `optimizeContentsForCPUAccess:`
     /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
     /// throws on nil.
@@ -309,9 +250,6 @@ impl<P: Platform> BlitCmd<'_, P> {
             Self::CopyTextureRegion { .. } => {
                 "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"
             }
-            Self::CopyTextureRegionOptions { .. } => {
-                "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:"
-            }
             Self::CopyTextureSlices { .. } => {
                 "copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:"
             }
@@ -319,15 +257,8 @@ impl<P: Platform> BlitCmd<'_, P> {
                 "copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:"
             }
             Self::EndEncoding => "endEncoding",
-            Self::FillBufferPattern4 { .. } => "fillBuffer:range:pattern4:",
             Self::FillBuffer { .. } => "fillBuffer:range:value:",
-            Self::FillTexture { .. } => "fillTexture:level:slice:region:bytes:length:",
-            Self::FillTextureColor { .. } => "fillTexture:level:slice:region:color:pixelFormat:",
             Self::GenerateMipmaps { .. } => "generateMipmapsForTexture:",
-            Self::InvalidateCompressedTexture { .. } => "invalidateCompressedTexture:",
-            Self::InvalidateCompressedTextureSlice { .. } => {
-                "invalidateCompressedTexture:slice:level:"
-            }
             Self::OptimizeForCpu { .. } => "optimizeContentsForCPUAccess:",
             Self::OptimizeForCpuSlice { .. } => "optimizeContentsForCPUAccess:slice:level:",
             Self::OptimizeForGpu { .. } => "optimizeContentsForGPUAccess:",

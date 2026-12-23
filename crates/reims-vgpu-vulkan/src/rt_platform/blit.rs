@@ -25,8 +25,7 @@
 //!   texture whose host writes reached the GPU (`replaceRegion`, `didModifyRange`) are the
 //!   bytes they hold.
 //! - **Nothing to record**: `optimizeContentsFor{CPU,GPU}Access:` (rt lays a texture out one way,
-//!   and Metal's optimize changes no texel), and `invalidateCompressedTexture:` (rt keeps no
-//!   lossless compression whose contents an invalidate would drop).
+//!   and Metal's optimize changes no texel).
 //! - **Indirect command buffers** (`super::icb`): a reset of a range of commands
 //!   (`resetCommandsInBuffer:withRange:`) is rt's, each command then drawing nothing, and so is a
 //!   copy of a range from one buffer to another
@@ -34,11 +33,9 @@
 //!   (`optimizeIndirectCommandBuffer:withRange:`) and a synchronize of one are rt's, which record
 //!   nothing. A range past the buffer's commands is rt's refusal of Metal's
 //!   (`Refusal::CommandRange`), counted (`rt-refused-metal`), and so is one past 32 bits.
-//! - **Unbuilt**: a fill of a texture with bytes ([`Unbuilt::FillTexture`]); a fill of a
-//!   texture with a colour, a fill of a buffer with a 4-byte pattern of more than one byte value,
-//!   a copy between textures with blit options, and a copy between a buffer and a texture with
-//!   blit options other than one plane's (`MTLBlitOptionRowLinearPVRTC`, as rt makes no PVRTC
-//!   texture, or more than one option) ([`Unbuilt::Blit`]). Each encodes nothing, counted.
+//! - **Unbuilt**: a copy between a buffer and a texture with blit options other than one plane's
+//!   (`MTLBlitOptionRowLinearPVRTC`, as rt makes no PVRTC texture, or more than one option)
+//!   ([`Unbuilt::Blit`]). It encodes nothing, counted.
 //! - **The guest's RAM** is copied by no blit: the device copies none
 //!   (`GpuDevice::copies_guest_ram`), so each copy of it answers false.
 //! - **Its names for a lost device's lines** (`super::fault`'s docs, "The command buffers in
@@ -132,11 +129,6 @@ impl RtBlitEncoder {
             BlitCmd::CopyTextureToBuffer { source_texture, .. } => (Some(source_texture), None),
             BlitCmd::CopyTextureToBufferOptions { source_texture, .. } => (source_texture, None),
             BlitCmd::CopyTextureRegion {
-                source_texture,
-                destination_texture,
-                ..
-            }
-            | BlitCmd::CopyTextureRegionOptions {
                 source_texture,
                 destination_texture,
                 ..
@@ -242,11 +234,6 @@ fn note_operands(operands: &mut Operands, cmd: &BlitCmd<'_, RtPlatform>) {
             destination_texture,
             ..
         }
-        | BlitCmd::CopyTextureRegionOptions {
-            source_texture,
-            destination_texture,
-            ..
-        }
         | BlitCmd::CopyTextureSlices {
             source_texture,
             destination_texture,
@@ -255,12 +242,7 @@ fn note_operands(operands: &mut Operands, cmd: &BlitCmd<'_, RtPlatform>) {
             reads.add_named(source_texture.named());
             writes.add_named(destination_texture.named());
         }
-        BlitCmd::FillBuffer { buffer, .. } | BlitCmd::FillBufferPattern4 { buffer, .. } => {
-            writes.add_named(buffer.named());
-        }
-        BlitCmd::FillTexture { texture, .. } | BlitCmd::FillTextureColor { texture, .. } => {
-            writes.add_named(texture.named());
-        }
+        BlitCmd::FillBuffer { buffer, .. } => writes.add_named(buffer.named()),
         BlitCmd::GenerateMipmaps {
             texture: Some(texture),
         } => writes.add_named(texture.named()),
@@ -881,18 +863,6 @@ fn encode(
             destination_slice,
             destination_level,
             destination_origin,
-        }
-        | BlitCmd::CopyTextureRegionOptions {
-            source_texture,
-            source_slice,
-            source_level,
-            source_origin,
-            source_size,
-            destination_texture,
-            destination_slice,
-            destination_level,
-            destination_origin,
-            options: 0,
         } => {
             let from = place(source_slice, source_level, source_origin)?;
             let to = place(destination_slice, destination_level, destination_origin)?;
@@ -905,7 +875,6 @@ fn encode(
                 (destination, to),
             )?;
         }
-        BlitCmd::CopyTextureRegionOptions { .. } => return Err(Stop::Unbuilt(Unbuilt::Blit)),
         BlitCmd::CopyTextureSlices {
             source_texture,
             source_slice,
@@ -947,19 +916,6 @@ fn encode(
         BlitCmd::ResetCommandsInBuffer { buffer, range } => {
             e.reset_commands_in_buffer(buffer.rt(), super::icb::commands(range)?)?;
         }
-        BlitCmd::FillBufferPattern4 {
-            buffer,
-            range,
-            pattern,
-        } => {
-            let [value, rest @ ..] = pattern.to_le_bytes();
-            if rest.iter().any(|&byte| byte != value) {
-                return Err(Stop::Unbuilt(Unbuilt::Blit));
-            }
-            let bytes = bytes(range)?;
-            e.fill_buffer(buffer.rt(), bytes.clone(), value)?;
-            used.buffer_ranges(buffer, true, std::iter::once(bytes));
-        }
         BlitCmd::FillBuffer {
             buffer,
             range,
@@ -969,14 +925,10 @@ fn encode(
             e.fill_buffer(buffer.rt(), bytes.clone(), value)?;
             used.buffer_ranges(buffer, true, std::iter::once(bytes));
         }
-        BlitCmd::FillTexture { .. } => return Err(Stop::Unbuilt(Unbuilt::FillTexture)),
-        BlitCmd::FillTextureColor { .. } => return Err(Stop::Unbuilt(Unbuilt::Blit)),
         BlitCmd::GenerateMipmaps { texture } => {
             e.generate_mipmaps(texture.ok_or(NIL)?.rt())?;
         }
-        BlitCmd::InvalidateCompressedTexture { .. }
-        | BlitCmd::InvalidateCompressedTextureSlice { .. }
-        | BlitCmd::OptimizeForCpu { .. }
+        BlitCmd::OptimizeForCpu { .. }
         | BlitCmd::OptimizeForCpuSlice { .. }
         | BlitCmd::OptimizeForGpu { .. }
         | BlitCmd::OptimizeForGpuSlice { .. } => {}
@@ -1112,9 +1064,8 @@ mod tests {
     use crate::core::num::{ToU64 as _, ToUsize as _};
     use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use crate::core::platform::device::GpuDevice as _;
-    use crate::core::platform::host_range::HostRange;
     use crate::core::platform::resource::Buffer as _;
-    use crate::core::platform::types::{ClearColor, CommandBufferStatus, MtlRegion};
+    use crate::core::platform::types::CommandBufferStatus;
     use crate::core::platform::values::TextureDesc;
     use crate::rt_platform::unbuilt::COPY_LEVEL_SIZES;
     use crate::rt_platform::{RtBuffer, RtQueue, RtTexture};
@@ -1574,10 +1525,9 @@ mod tests {
     /// a buffer to a texture and back, a region of it to another texture, through the plain and
     /// options forms; whole slices and levels of a 2D array, each level's whole extent; mipmaps;
     /// a Managed buffer filled on the GPU and synchronized, and a Managed texture's
-    /// synchronizes; optimizes and invalidates; fences between two encoders. Each encodes
-    /// nothing, counted: an unequal pattern, blit options, a texture fill with bytes or a
-    /// colour, a nil argument, a second encoder while one is open and a command after
-    /// `endEncoding`. No blit copies the guest's RAM.
+    /// synchronizes; optimizes; fences between two encoders. Each encodes nothing, counted: a
+    /// blit option of no plane, a nil argument, a second encoder while one is open and a command
+    /// after `endEncoding`. No blit copies the guest's RAM.
     #[test]
     fn blits_on_vulkan() {
         let platform = RtPlatform::new();
@@ -1594,7 +1544,7 @@ mod tests {
         };
         let done = CommandBufferStatus::COMPLETED;
         let metal = RtRefusal::Refused.code();
-        let (fill_texture, unbuilt) = (Unbuilt::FillTexture.code(), Unbuilt::Blit.code());
+        let unbuilt = Unbuilt::Blit.code();
 
         // Buffers.
         let (a, b) = (buffer(256, 0), buffer(256, 0));
@@ -1611,10 +1561,10 @@ mod tests {
                 destination_offset: 16,
                 size: 128,
             },
-            BlitCmd::FillBufferPattern4 {
+            BlitCmd::FillBuffer {
                 buffer: &a,
                 range: NsRange::new(0, 64),
-                pattern: 0x1111_1111,
+                value: 0x11,
             },
         ];
         assert_eq!(blit(&queue, cmds), done);
@@ -1758,57 +1708,25 @@ mod tests {
                 slice: 0,
                 level: 0,
             },
-            BlitCmd::InvalidateCompressedTexture { texture: &t },
         ];
         assert_eq!(blit(&queue, cmds), done);
         assert_eq!(read(&managed, 64), [0x77; 64]);
         assert_eq!(counted(metal), before);
 
         // What encodes nothing: the bytes stay as they were.
-        let before = [counted(metal), counted(fill_texture), counted(unbuilt)];
-        let whole = MtlRegion {
-            origin: MtlOrigin::default(),
-            size: MtlSize::new(4, 4, 1),
-        };
-        let zeros = [0; 64];
-        let red = ClearColor {
-            red: 1.0,
-            green: 0.0,
-            blue: 0.0,
-            alpha: 1.0,
-        };
+        let before = [counted(metal), counted(unbuilt)];
         let cmds = vec![
-            BlitCmd::FillBufferPattern4 {
-                buffer: &a,
-                range: NsRange::new(0, 256),
-                pattern: 0x0102_0304,
-            },
-            BlitCmd::CopyTextureRegionOptions {
-                source_texture: &t,
-                source_slice: 0,
-                source_level: 0,
-                source_origin: MtlOrigin::default(),
+            BlitCmd::CopyBufferToTextureOptions {
+                source_buffer: Some(&a),
+                source_offset: 0,
+                source_bytes_per_row: 16,
+                source_bytes_per_image: 64,
                 source_size: MtlSize::new(4, 4, 1),
-                destination_texture: &u,
+                destination_texture: Some(&t),
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
-                options: 1,
-            },
-            BlitCmd::FillTexture {
-                texture: &t,
-                level: 0,
-                slice: 0,
-                region: whole,
-                bytes: HostRange::of_slice(&zeros),
-            },
-            BlitCmd::FillTextureColor {
-                texture: &t,
-                level: 0,
-                slice: 0,
-                region: whole,
-                color: red,
-                pixel_format: 70,
+                options: 4,
             },
             BlitCmd::CopyBufferToTextureOptions {
                 source_buffer: None,
@@ -1828,8 +1746,8 @@ mod tests {
         assert_eq!(blit(&queue, cmds), done);
         assert_eq!((read(&a, 256), read(&b, 256)), (filled, copied));
         assert_eq!(read(&down, 64), texels);
-        let after = [counted(metal), counted(fill_texture), counted(unbuilt)];
-        assert_eq!(after, [before[0] + 2, before[1] + 1, before[2] + 3]);
+        let after = [counted(metal), counted(unbuilt)];
+        assert_eq!(after, [before[0] + 2, before[1] + 1]);
 
         // Fences between two encoders; a second encoder while one is open, a command after
         // `endEncoding` and the guest's RAM.

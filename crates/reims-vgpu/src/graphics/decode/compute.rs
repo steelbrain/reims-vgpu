@@ -17,11 +17,8 @@
 //! [`RGFX_OP_GROUP_COMPUTE`]: reims_vgpu_graphics::ops::RGFX_OP_GROUP_COMPUTE
 
 use reims_vgpu_graphics::ops::compute::{
-    RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH,
     RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT,
-    RGFX_OP_COMPUTE_DISPATCH_THREADS, RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT,
-    RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE, RGFX_OP_COMPUTE_ENCODE_START_ELSE,
-    RGFX_OP_COMPUTE_ENCODE_START_IF, RGFX_OP_COMPUTE_ENCODE_START_WHILE,
+    RGFX_OP_COMPUTE_DISPATCH_THREADS,
     RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT,
     RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES, RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE,
     RGFX_OP_COMPUTE_SET_BUFFER_OFFSET, RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE,
@@ -36,8 +33,7 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_RESOURCE_KIND_NONE, RgfxComputeBufferBinding, RgfxComputeBufferStrideBinding,
     RgfxComputeHeapBinding, RgfxComputeOpDispatchThreadgroups,
     RgfxComputeOpDispatchThreadgroupsIndirect, RgfxComputeOpDispatchThreads,
-    RgfxComputeOpDispatchThreadsIndirect, RgfxComputeOpEncodeStartIf,
-    RgfxComputeOpEncodeStartWhile, RgfxComputeOpExecuteCommandsInBuffer,
+    RgfxComputeOpExecuteCommandsInBuffer,
     RgfxComputeOpExecuteCommandsIndirect, RgfxComputeOpMemoryBarrierResources,
     RgfxComputeOpMemoryBarrierScope, RgfxComputeOpSetBufferOffset,
     RgfxComputeOpSetBufferOffsetAttributeStride, RgfxComputeOpSetBuffers,
@@ -83,7 +79,6 @@ pub(crate) fn dispatches(tag: u16) -> bool {
         RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS
             | RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT
             | RGFX_OP_COMPUTE_DISPATCH_THREADS
-            | RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT
             | RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT
             | RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER
     )
@@ -135,10 +130,6 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
             head::<RgfxComputeOpDispatchThreadgroupsIndirect>(payload)
                 .map(|m| each(found, [m.indirect_buffer_obj_id]))
         }
-        RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT => {
-            head::<RgfxComputeOpDispatchThreadsIndirect>(payload)
-                .map(|m| each(found, [m.indirect_buffer_obj_id]))
-        }
         RGFX_OP_COMPUTE_USE_RESOURCES => {
             run::<RgfxComputeOpUseResources>(payload).map(|r| each(found, resource_ids(&r)))
         }
@@ -169,12 +160,6 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
             head::<RgfxComputeOpExecuteCommandsInBuffer>(payload)
                 .map(|m| each(found, [m.indirect_command_buffer_obj_id]))
         }
-        RGFX_OP_COMPUTE_ENCODE_START_IF => {
-            head::<RgfxComputeOpEncodeStartIf>(payload).map(|m| each(found, [m.buffer_obj_id]))
-        }
-        RGFX_OP_COMPUTE_ENCODE_START_WHILE => {
-            head::<RgfxComputeOpEncodeStartWhile>(payload).map(|m| each(found, [m.buffer_obj_id]))
-        }
         // The ops that name no object.
         RGFX_OP_COMPUTE_SET_BUFFER_OFFSET
         | RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE
@@ -183,10 +168,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         | RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH
         | RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS
         | RGFX_OP_COMPUTE_DISPATCH_THREADS
-        | RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE
-        | RGFX_OP_COMPUTE_ENCODE_START_ELSE
-        | RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE
-        | RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH => Some(true),
+        | RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE => Some(true),
         _ => return None,
     };
     Some(more.unwrap_or(false))
@@ -454,14 +436,6 @@ pub(crate) fn decode_op<P: Platform>(
                 ),
             });
         }
-        RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT => {
-            let m: RgfxComputeOpDispatchThreadsIndirect = body(tag, payload)?;
-            let indirect_buffer = objs.get_buffer(m.indirect_buffer_obj_id)?;
-            send!(ComputeCmd::DispatchThreadsIndirect {
-                indirect_buffer,
-                indirect_buffer_offset: m.indirect_buffer_offset,
-            });
-        }
         RGFX_OP_COMPUTE_USE_RESOURCES => {
             let (m, recs) = body_and_tail::<RgfxComputeOpUseResources>(tag, payload)?;
             let mut resources = Listed::new(recs.len());
@@ -533,51 +507,6 @@ pub(crate) fn decode_op<P: Platform>(
                 indirect_command_buffer: icb,
                 execution_range: NsRange::new(m.location, m.length),
             });
-        }
-        RGFX_OP_COMPUTE_ENCODE_START_IF => {
-            let m: RgfxComputeOpEncodeStartIf = body(tag, payload)?;
-            // A refused buffer's start would leave its else and its end unpaired: the encoder's
-            // later ops are dropped ([`refused`]).
-            let buffer = match objs.get_buffer(m.buffer_obj_id) {
-                Err(raise) if refused::is_refused(&raise) => {
-                    marks.skip_rest();
-                    return Ok(true);
-                }
-                buffer => buffer?,
-            };
-            send!(ComputeCmd::EncodeStartIf {
-                buffer,
-                offset: m.offset,
-                comparison: m.comparison,
-                reference_value: m.reference_value,
-            });
-        }
-        RGFX_OP_COMPUTE_ENCODE_START_WHILE => {
-            let m: RgfxComputeOpEncodeStartWhile = body(tag, payload)?;
-            // A refused buffer's start would leave its else and its end unpaired: the encoder's
-            // later ops are dropped ([`refused`]).
-            let buffer = match objs.get_buffer(m.buffer_obj_id) {
-                Err(raise) if refused::is_refused(&raise) => {
-                    marks.skip_rest();
-                    return Ok(true);
-                }
-                buffer => buffer?,
-            };
-            send!(ComputeCmd::EncodeStartWhile {
-                buffer,
-                offset: m.offset,
-                comparison: m.comparison,
-                reference_value: m.reference_value,
-            });
-        }
-        RGFX_OP_COMPUTE_ENCODE_START_ELSE => {
-            send!(ComputeCmd::EncodeStartElse);
-        }
-        RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE => {
-            send!(ComputeCmd::EncodeStartDoWhile);
-        }
-        RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH => {
-            send!(ComputeCmd::CompressedTextureReinterpretationFlush);
         }
         _ => return Ok(false),
     }
@@ -739,7 +668,6 @@ mod tests {
             RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE,
             RgfxComputeOpMemoryBarrierScope { scope: 3 }.as_bytes(),
         );
-        drive(&dec, &enc, RGFX_OP_COMPUTE_ENCODE_START_ELSE, &[]);
 
         let sels: Vec<&str> = p.call_log().sels_since(mark);
         assert_eq!(
@@ -749,7 +677,6 @@ mod tests {
                 "dispatchThreadgroups:threadsPerThreadgroup:",
                 "setStageInRegion:",
                 "memoryBarrierWithScope:",
-                "encodeStartElse",
             ]
         );
 
@@ -1154,7 +1081,7 @@ mod tests {
             assert_eq!(decodes, read.is_some(), "compute op {tag:#06x}");
             decoded += usize::from(decodes);
         }
-        assert!(decoded >= 32, "the compute ops 0x2000 to 0x201f decode");
+        assert!(decoded >= 26, "the compute ops decode: {decoded}");
     }
 
     /// [`names`] reads each id an op names, in its order, nil and a nil resource kind left out;

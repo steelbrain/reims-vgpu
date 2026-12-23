@@ -36,14 +36,13 @@
 //! each shape and run: 100 µs cost the walk 5% more instructions and gained nothing, 500 µs left
 //! 0.2-0.4 ms on the table.
 //!
-//! A buffer of compute encoders alone is cut too, its unit of command predication going on in the
-//! next part (`rt_platform/command.rs` of the Vulkan platform, "Parts"). Measured the
-//! same way by `dispatch_cost`'s `fluid` shape, a buffer shaped like Geekbench 7's Fluid
-//! Simulation's, of 2,600 encoders of one dispatch each, 6 a run, five runs: from the first
-//! message's take to its completion, the median fell from 87.0 ms whole to 34.8 ms in parts, and
-//! the walk's CPU time a dispatch from 14.7 to 8.8 µs (164.2k to 110.6k instructions): the runtime
-//! measured (metal2vulkan c796a88d6a) does more work for an encoder the more encoders its command
-//! buffer holds before it, and a part holds fewer.
+//! A buffer of compute encoders alone is cut too (`rt_platform/command.rs` of the Vulkan platform,
+//! "Parts"). Measured the same way by `dispatch_cost`'s `fluid` shape, a buffer shaped like
+//! Geekbench 7's Fluid Simulation's, of 2,600 encoders of one dispatch each, 6 a run, five runs:
+//! from the first message's take to its completion, the median fell from 87.0 ms whole to 34.8 ms
+//! in parts, and the walk's CPU time a dispatch from 14.7 to 8.8 µs (164.2k to 110.6k
+//! instructions): the runtime measured (metal2vulkan c796a88d6a) does more work for an encoder the
+//! more encoders its command buffer holds before it, and a part holds fewer.
 //!
 //! **How many parts.** A part is cut each [`SPLIT_AFTER`] while nothing the buffer's queue
 //! committed, its earlier parts and buffers, is incomplete (`QueueCounts::out`, counted from each

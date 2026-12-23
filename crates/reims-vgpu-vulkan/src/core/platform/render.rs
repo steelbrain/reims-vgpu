@@ -15,7 +15,7 @@
 
 use super::blit::ResourceRef;
 use super::types::{
-    MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping,
+    MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping,
 };
 use super::{Encoded, Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -66,23 +66,6 @@ pub enum RenderCmd<'a, P: Platform> {
     },
     /// `dispatchThreadsPerTile:`
     DispatchThreadsPerTile { threads_per_tile: MtlSize },
-    /// `dispatchThreadsPerTile:inRegion:` (SPI)
-    /// Undeclared in every header: types from core's send, checked against the runtime
-    /// encodings. The region is in pixels: every tile it touches runs a full tile of threads
-    /// (measured on the M3 Max, macOS 26.6).
-    DispatchThreadsPerTileInRegion {
-        threads_per_tile: MtlSize,
-        region: MtlRegion,
-    },
-    /// `dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:` (SPI)
-    /// Undeclared in every header: types from core's send, checked against the runtime
-    /// encodings. The index is `unsigned int` (runtime `I`), and the command record's field is a
-    /// `uint32_t`, sent as it is (D41).
-    DispatchThreadsPerTileInRegionIndex {
-        threads_per_tile: MtlSize,
-        region: MtlRegion,
-        render_target_array_index: u32,
-    },
     /// A draw whose vertices and instances it gives itself: `drawPrimitives:vertexStart:vertexCount:`
     /// or `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:`, alone, with
     /// `instanceCount:`, or with `instanceCount:` and the bases ([`Draw::selector`]).
@@ -199,23 +182,12 @@ pub enum RenderCmd<'a, P: Platform> {
     },
     /// `memoryBarrierWithScope:afterStages:beforeStages:`
     MemoryBarrierWithScope { scope: u64, after: u64, before: u64 },
-    /// `setAlphaTestReferenceValue:` (SPI)
-    SetAlphaTestReferenceValue { reference_value: f32 },
     /// `setBlendColorRed:green:blue:alpha:`
     SetBlendColorRed {
         red: f32,
         green: f32,
         blue: f32,
         alpha: f32,
-    },
-    /// `setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:` (SPI)
-    SetColorResolveTexture {
-        texture: Option<&'a P::Texture>,
-        slice: u64,
-        depth_plane: u64,
-        level: u64,
-        y_invert: bool,
-        index: u64,
     },
     /// `setColorStoreAction:atIndex:`
     SetColorStoreAction {
@@ -235,18 +207,8 @@ pub enum RenderCmd<'a, P: Platform> {
         slope_scale: f32,
         clamp: f32,
     },
-    /// `setDepthCleared` (SPI)
-    SetDepthCleared,
     /// `setDepthClipModeSPI:` (SPI)
     SetDepthClipModeSpi { mode: u64 },
-    /// `setDepthResolveTexture:slice:depthPlane:level:yInvert:` (SPI)
-    SetDepthResolveTexture {
-        texture: Option<&'a P::Texture>,
-        slice: u64,
-        depth_plane: u64,
-        level: u64,
-        y_invert: bool,
-    },
     /// `setDepthStencilState:`
     SetDepthStencilState {
         depth_stencil_state: Option<&'a P::DepthStencilState>,
@@ -312,8 +274,6 @@ pub enum RenderCmd<'a, P: Platform> {
     SetLineWidth { line_width: f32 },
     /// `setObjectThreadgroupMemoryLength:atIndex:`
     SetObjectThreadgroupMemoryLength { length: u64, index: u64 },
-    /// `setPointSize:` (SPI)
-    SetPointSize { point_size: f32 },
     /// `setPrimitiveRestartEnabled:index:` (SPI)
     SetPrimitiveRestartEnabled { enabled: bool, index: u64 },
     /// `setProvokingVertexMode:` (SPI)
@@ -326,20 +286,10 @@ pub enum RenderCmd<'a, P: Platform> {
     SetScissorRect { rect: MtlScissorRect },
     /// `setScissorRects:count:`
     SetScissorRects { scissor_rects: &'a [MtlScissorRect] },
-    /// `setStencilCleared` (SPI)
-    SetStencilCleared,
     /// `setStencilFrontReferenceValue:backReferenceValue:`
     SetStencilFrontReferenceValue {
         front_reference_value: u32,
         back_reference_value: u32,
-    },
-    /// `setStencilResolveTexture:slice:depthPlane:level:yInvert:` (SPI)
-    SetStencilResolveTexture {
-        texture: Option<&'a P::Texture>,
-        slice: u64,
-        depth_plane: u64,
-        level: u64,
-        y_invert: bool,
     },
     /// `setStencilStoreAction:`
     SetStencilStoreAction { store_action: u64 },
@@ -365,8 +315,6 @@ pub enum RenderCmd<'a, P: Platform> {
     SetVertexAmplificationCount {
         view_mappings: &'a [VertexAmplificationViewMapping],
     },
-    /// `setVertexAmplificationMode:value:` (SPI)
-    SetVertexAmplificationMode { mode: u64, value: u64 },
     /// `setVertexBuffer:offset:atIndex:`
     SetVertexBuffer {
         buffer: Option<&'a P::Buffer>,
@@ -390,8 +338,6 @@ pub enum RenderCmd<'a, P: Platform> {
     },
     /// `setViewport:`
     SetViewport { viewport: MtlViewport },
-    /// `setViewportTransformEnabled:` (SPI)
-    SetViewportTransformEnabled { enabled: bool },
     /// `setViewports:count:`
     SetViewports { viewports: &'a [MtlViewport] },
     /// `setVisibilityResultMode:offset:`
@@ -448,10 +394,6 @@ impl<P: Platform> RenderCmd<'_, P> {
         match self {
             Self::BarrierAfterQueueStages { .. } => "barrierAfterQueueStages:beforeStages:",
             Self::DispatchThreadsPerTile { .. } => "dispatchThreadsPerTile:",
-            Self::DispatchThreadsPerTileInRegion { .. } => "dispatchThreadsPerTile:inRegion:",
-            Self::DispatchThreadsPerTileInRegionIndex { .. } => {
-                "dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:"
-            }
             Self::Draw(draw) => draw.selector(),
             Self::DrawIndexedPatchesIndirect { .. } => {
                 "drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:"
@@ -488,20 +430,12 @@ impl<P: Platform> RenderCmd<'_, P> {
             Self::MemoryBarrierWithScope { .. } => {
                 "memoryBarrierWithScope:afterStages:beforeStages:"
             }
-            Self::SetAlphaTestReferenceValue { .. } => "setAlphaTestReferenceValue:",
             Self::SetBlendColorRed { .. } => "setBlendColorRed:green:blue:alpha:",
-            Self::SetColorResolveTexture { .. } => {
-                "setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:"
-            }
             Self::SetColorStoreAction { .. } => "setColorStoreAction:atIndex:",
             Self::SetColorStoreActionOptions { .. } => "setColorStoreActionOptions:atIndex:",
             Self::SetCullMode { .. } => "setCullMode:",
             Self::SetDepthBias { .. } => "setDepthBias:slopeScale:clamp:",
-            Self::SetDepthCleared => "setDepthCleared",
             Self::SetDepthClipModeSpi { .. } => "setDepthClipModeSPI:",
-            Self::SetDepthResolveTexture { .. } => {
-                "setDepthResolveTexture:slice:depthPlane:level:yInvert:"
-            }
             Self::SetDepthStencilState { .. } => "setDepthStencilState:",
             Self::SetDepthStoreAction { .. } => "setDepthStoreAction:",
             Self::SetDepthStoreActionOptions { .. } => "setDepthStoreActionOptions:",
@@ -519,18 +453,13 @@ impl<P: Platform> RenderCmd<'_, P> {
             Self::SetObjectThreadgroupMemoryLength { .. } => {
                 "setObjectThreadgroupMemoryLength:atIndex:"
             }
-            Self::SetPointSize { .. } => "setPointSize:",
             Self::SetPrimitiveRestartEnabled { .. } => "setPrimitiveRestartEnabled:index:",
             Self::SetProvokingVertexMode { .. } => "setProvokingVertexMode:",
             Self::SetRenderPipelineState { .. } => "setRenderPipelineState:",
             Self::SetScissorRect { .. } => "setScissorRect:",
             Self::SetScissorRects { .. } => "setScissorRects:count:",
-            Self::SetStencilCleared => "setStencilCleared",
             Self::SetStencilFrontReferenceValue { .. } => {
                 "setStencilFrontReferenceValue:backReferenceValue:"
-            }
-            Self::SetStencilResolveTexture { .. } => {
-                "setStencilResolveTexture:slice:depthPlane:level:yInvert:"
             }
             Self::SetStencilStoreAction { .. } => "setStencilStoreAction:",
             Self::SetStencilStoreActionOptions { .. } => "setStencilStoreActionOptions:",
@@ -541,7 +470,6 @@ impl<P: Platform> RenderCmd<'_, P> {
             Self::SetThreadgroupMemoryLength { .. } => "setThreadgroupMemoryLength:offset:atIndex:",
             Self::SetTriangleFillMode { .. } => "setTriangleFillMode:",
             Self::SetVertexAmplificationCount { .. } => "setVertexAmplificationCount:viewMappings:",
-            Self::SetVertexAmplificationMode { .. } => "setVertexAmplificationMode:value:",
             Self::SetVertexBuffer { .. } => "setVertexBuffer:offset:atIndex:",
             Self::SetVertexBufferOffsetAttributeStride { .. } => {
                 "setVertexBufferOffset:attributeStride:atIndex:"
@@ -550,7 +478,6 @@ impl<P: Platform> RenderCmd<'_, P> {
                 "setVertexBuffers:offsets:attributeStrides:withRange:"
             }
             Self::SetViewport { .. } => "setViewport:",
-            Self::SetViewportTransformEnabled { .. } => "setViewportTransformEnabled:",
             Self::SetViewports { .. } => "setViewports:count:",
             Self::SetVisibilityResultMode { .. } => "setVisibilityResultMode:offset:",
             Self::UpdateFence { .. } => "updateFence:afterStages:",

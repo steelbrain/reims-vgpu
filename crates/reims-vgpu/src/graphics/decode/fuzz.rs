@@ -2063,12 +2063,11 @@ fn seeded_op(rng: &mut Rng, tag: u16) -> Vec<u8> {
 /// offsets in them, with strides, and offsets moved; textures 4 and 5 and the `Managed` one, the
 /// sampler, with LOD clamps, bound to each stage; viewports, scissor rects, vertex amplification,
 /// and each fixed-function state; draws of up to 64 vertices or indices, of up to 4 instances,
-/// given or read from buffer 2 or 3; patches, of a patch index buffer or none; mesh draws; tile
-/// dispatches; texture 5 to resolve into; a tessellation factor buffer; buffers, textures and the
-/// render indirect command buffer used, and the three heaps, of stages or not; a barrier between
-/// stages; the fence updated or waited for at stages; a range of the render indirect command
-/// buffer's commands carried out, given or read from buffer 2 or 3; visibility results counted
-/// at offsets in buffer 3; and the depth and stencil attachments cleared.
+/// given or read from buffer 2 or 3; patches, of a patch index buffer or none; mesh draws; a tile
+/// dispatch; a tessellation factor buffer; buffers, textures and the render indirect command buffer
+/// used, and the three heaps, of stages or not; a barrier between stages; the fence updated or
+/// waited for at stages; a range of the render indirect command buffer's commands carried out,
+/// given or read from buffer 2 or 3; and visibility results counted at offsets in buffer 3.
 fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
     use reims_vgpu_graphics::ops::render::*;
     let buffer = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 2 } else { 3 } };
@@ -2275,30 +2274,13 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE
-        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION
-        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX => {
-            let m = RgfxOpDispatchThreadsPerTileInRegionIndex {
-                width: 1 + rng.below(16),
-                height: 1 + rng.below(16),
-                depth: 1,
-                origin_x: rng.below(4),
-                origin_y: rng.below(4),
-                origin_z: 0,
-                region_width: 1 + rng.below(4),
-                region_height: 1 + rng.below(4),
-                region_depth: 1,
-                render_target_array_index: 0,
-                reserved_4c: 0,
-            };
-            // The plainer dispatches' bodies are this one's first words.
-            let words = match tag {
-                RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE => 3,
-                RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION => 9,
-                _ => 10,
-            };
-            m.as_bytes()[..8 * words].to_vec()
+        RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE => RgfxOpDispatchThreadsPerTile {
+            width: 1 + rng.below(16),
+            height: 1 + rng.below(16),
+            depth: 1,
         }
+        .as_bytes()
+        .to_vec(),
         RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER => {
             let range_location = rng.below(ICB_COMMANDS);
             RgfxOpExecuteCommandsInBuffer {
@@ -2360,12 +2342,6 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE => RgfxOpSetVertexAmplificationMode {
-            mode: rng.below(2),
-            value: rng.below(2),
-        }
-        .as_bytes()
-        .to_vec(),
         // The stages' bodies are alike.
         RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
@@ -2401,21 +2377,15 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             .as_bytes()
             .to_vec()
         }
-        // One float, as each of these ops' bodies is: up to 1, or up to 8.
-        RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE => RgfxOpSetLineWidth {
-            line_width_bits: float(rng, 1),
-            reserved_04: 0,
+        // One float, as both ops' bodies are.
+        RGFX_OP_RENDER_SET_LINE_WIDTH | RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE => {
+            RgfxOpSetLineWidth {
+                line_width_bits: float(rng, 8),
+                reserved_04: 0,
+            }
+            .as_bytes()
+            .to_vec()
         }
-        .as_bytes()
-        .to_vec(),
-        RGFX_OP_RENDER_SET_LINE_WIDTH
-        | RGFX_OP_RENDER_SET_POINT_SIZE
-        | RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE => RgfxOpSetLineWidth {
-            line_width_bits: float(rng, 8),
-            reserved_04: 0,
-        }
-        .as_bytes()
-        .to_vec(),
         RGFX_OP_RENDER_SET_BLEND_COLOR_RED => RgfxOpSetBlendColorRed {
             red_bits: float(rng, 1),
             green_bits: float(rng, 1),
@@ -2432,12 +2402,6 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED => RgfxOpSetViewportTransformEnabled {
-            enabled: rng.below(2) as u32,
-            reserved_04: 0,
-        }
-        .as_bytes()
-        .to_vec(),
         RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED => RgfxOpSetPrimitiveRestartEnabled {
             index: if rng.one_in(2) { 0xffff } else { 0xffff_ffff },
             enabled: rng.below(2) as u32,
@@ -2451,24 +2415,6 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        RGFX_OP_RENDER_SET_DEPTH_CLEARED | RGFX_OP_RENDER_SET_STENCIL_CLEARED => Vec::new(),
-        RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE => RgfxOpSetColorResolveTexture {
-            texture_obj_id: 5,
-            y_invert: rng.below(2) as u32,
-            ..RgfxOpSetColorResolveTexture::default()
-        }
-        .as_bytes()
-        .to_vec(),
-        // The two attachments' bodies are alike.
-        RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE | RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE => {
-            RgfxOpSetDepthResolveTexture {
-                texture_obj_id: 5,
-                y_invert: rng.below(2) as u32,
-                ..RgfxOpSetDepthResolveTexture::default()
-            }
-            .as_bytes()
-            .to_vec()
-        }
         RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER => RgfxOpSetTessellationFactorBuffer {
             buffer_obj_id: bound(rng),
             offset: offset(rng, 4 * 32),
@@ -2735,9 +2681,8 @@ fn seeded_video(rng: &mut Rng, tag: u16) -> Vec<u8> {
 /// imageblock size; dispatches of up to 8 by 8 by 8 threadgroups of up to 4 by 4 by 4 threads,
 /// given or read from buffer 2 or 3; buffers, textures and the compute indirect command buffer used
 /// or behind a barrier, and the three heaps used; a barrier of a scope; the fence updated or waited
-/// for; a range of the compute indirect command buffer's commands carried out, given or read from
-/// buffer 2 or 3; predication's starts, of a word of buffer 2 or 3 where they read one; and the
-/// compressed textures' flush.
+/// for; and a range of the compute indirect command buffer's commands carried out, given or read
+/// from buffer 2 or 3.
 fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
     use reims_vgpu_graphics::ops::compute::*;
     let buffer = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 2 } else { 3 } };
@@ -2926,13 +2871,6 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             .as_bytes()
             .to_vec()
         }
-        // `MTLDispatchThreadsIndirectArguments`: three words of grid, then three of threadgroup.
-        RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT => RgfxComputeOpDispatchThreadsIndirect {
-            indirect_buffer_obj_id: buffer(rng),
-            indirect_buffer_offset: offset(rng, 24),
-        }
-        .as_bytes()
-        .to_vec(),
         RGFX_OP_COMPUTE_USE_RESOURCES => {
             let count = 1 + rng.below(4);
             // `MTLResourceUsageRead`, `Write` or both.
@@ -2978,22 +2916,6 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             .as_bytes()
             .to_vec()
         }
-        // The two starts' bodies are alike: a 32-bit word of a buffer, compared with a value by
-        // an `MTLCompareFunction`.
-        RGFX_OP_COMPUTE_ENCODE_START_IF | RGFX_OP_COMPUTE_ENCODE_START_WHILE => {
-            RgfxComputeOpEncodeStartIf {
-                buffer_obj_id: buffer(rng),
-                offset: offset(rng, 4),
-                comparison: rng.below(8),
-                reference_value: rng.next() as u32,
-                reserved_1c: 0,
-            }
-            .as_bytes()
-            .to_vec()
-        }
-        RGFX_OP_COMPUTE_ENCODE_START_ELSE
-        | RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE
-        | RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH => Vec::new(),
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => RgfxComputeOpSetVisibleFunctionTable {
             table_obj_id: TABLE,
             index: index(rng),
@@ -3012,8 +2934,8 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
 /// The body of a well-formed blit op `tag` over `setup`'s objects ([`seeded_op`]): copies between
 /// buffers 2 and 3, between them and textures 4 and 5, and between the textures, within their bytes
 /// and texels; a copy, an optimization and a reset of a range of an indirect command buffer's
-/// commands; fills of a buffer's range and of a texture's region, with bytes or a colour; a
-/// texture's mipmaps, invalidations and optimizations, whole or of its one slice and level;
+/// commands; a fill of a buffer's range; a texture's mipmaps and its optimizations, whole or of its
+/// one slice and level;
 /// synchronizations of the `Managed` buffer and texture, of buffer 2, texture 4, the compute
 /// indirect command buffer or nil; and the fence updated or waited for.
 fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
@@ -3097,10 +3019,10 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
             }
             body
         }
-        RGFX_OP_BLIT_COPY_TEXTURE_REGION | RGFX_OP_BLIT_COPY_TEXTURE_REGION_OPTIONS => {
+        RGFX_OP_BLIT_COPY_TEXTURE_REGION => {
             let (x, y, w, h) = region(rng);
             let source_texture_obj_id = texture(rng);
-            let m = RgfxBlitOpCopyTextureRegionOptions {
+            RgfxBlitOpCopyTextureRegion {
                 source_texture_obj_id,
                 destination_texture_obj_id: 9 - source_texture_obj_id,
                 source_origin_x: x,
@@ -3110,13 +3032,10 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
                 source_size_depth: 1,
                 destination_origin_x: rng.below(TEXTURE_SIDE - w + 1),
                 destination_origin_y: rng.below(TEXTURE_SIDE - h + 1),
-                ..RgfxBlitOpCopyTextureRegionOptions::default()
-            };
-            let mut body = m.as_bytes().to_vec();
-            if tag == RGFX_OP_BLIT_COPY_TEXTURE_REGION {
-                body.truncate(size_of::<RgfxBlitOpCopyTextureRegion>());
+                ..RgfxBlitOpCopyTextureRegion::default()
             }
-            body
+            .as_bytes()
+            .to_vec()
         }
         RGFX_OP_BLIT_COPY_TEXTURE_SLICES => {
             let source_texture_obj_id = texture(rng);
@@ -3153,72 +3072,32 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
             .as_bytes()
             .to_vec()
         }
-        RGFX_OP_BLIT_FILL_BUFFER | RGFX_OP_BLIT_FILL_BUFFER_PATTERN4 => {
+        RGFX_OP_BLIT_FILL_BUFFER => {
             let range_length = 4 * (1 + rng.below(0x1000));
-            let m = RgfxBlitOpFillBufferPattern4 {
+            RgfxBlitOpFillBuffer {
                 buffer_obj_id: buffer(rng),
                 range_location: offset(rng, range_length),
                 range_length,
-                pattern: rng.next() as u32,
-                reserved_1c: 0,
-            };
-            let mut body = m.as_bytes().to_vec();
-            if tag == RGFX_OP_BLIT_FILL_BUFFER {
-                // FILL_BUFFER's one byte where PATTERN4's word lies, and its reserved bytes 0.
-                body[25..].fill(0);
-            }
-            body
-        }
-        RGFX_OP_BLIT_FILL_TEXTURE => {
-            let (x, y, w, h) = region(rng);
-            let mut body = RgfxBlitOpFillTexture {
-                texture_obj_id: texture(rng),
-                region_origin_x: x,
-                region_origin_y: y,
-                region_size_width: w,
-                region_size_height: h,
-                region_size_depth: 1,
-                // One BGRA8 texel's bytes.
-                length: 4,
-                ..RgfxBlitOpFillTexture::default()
-            }
-            .as_bytes()
-            .to_vec();
-            body.extend_from_slice(&(rng.next() as u32).to_le_bytes());
-            body
-        }
-        RGFX_OP_BLIT_FILL_TEXTURE_COLOR => {
-            let (x, y, w, h) = region(rng);
-            let channel = |rng: &mut Rng| (rng.below(256) as f64 / 255.0).to_bits();
-            RgfxBlitOpFillTextureColor {
-                texture_obj_id: texture(rng),
-                region_origin_x: x,
-                region_origin_y: y,
-                region_size_width: w,
-                region_size_height: h,
-                region_size_depth: 1,
-                color_bits: [channel(rng), channel(rng), channel(rng), channel(rng)],
-                pixel_format: 80, // BGRA8Unorm
-                ..RgfxBlitOpFillTextureColor::default()
+                value: rng.next() as u8,
+                reserved_19: [0; 7],
             }
             .as_bytes()
             .to_vec()
         }
         // A texture whole, as each of these ops' bodies starts.
         RGFX_OP_BLIT_GENERATE_MIPMAPS
-        | RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE
         | RGFX_OP_BLIT_OPTIMIZE_FOR_CPU
         | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU => texture(rng).to_le_bytes().to_vec(),
         // Its one slice and level, as these ops' bodies continue.
-        RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE_SLICE
-        | RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE
-        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => RgfxBlitOpOptimizeForGpuSlice {
-            texture_obj_id: texture(rng),
-            slice: 0,
-            level: 0,
+        RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => {
+            RgfxBlitOpOptimizeForGpuSlice {
+                texture_obj_id: texture(rng),
+                slice: 0,
+                level: 0,
+            }
+            .as_bytes()
+            .to_vec()
         }
-        .as_bytes()
-        .to_vec(),
         RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE => {
             let (resource_kind, resource_obj_id) = match rng.below(6) {
                 0 => (RGFX_BLIT_RESOURCE_NIL, 0),

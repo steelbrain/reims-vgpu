@@ -89,24 +89,13 @@ pub enum Unbuilt {
     /// What of heaps is not built yet (`super::heap`): a sparse heap, whose ranges rt maps no
     /// tiles of. Each answers nil.
     Heap,
-    /// Render commands rt has no form of: tile dispatches, resolve textures, the
-    /// private settings of other than Metal's default rt has none of, and a line width other than
-    /// 1, at which rt draws no line (`super::render`). Each encodes nothing.
+    /// Render commands rt has no form of: tile dispatches, the private settings of other than
+    /// Metal's default rt has none of, and a line width other than 1, at which rt draws no line
+    /// (`super::render`). Each encodes nothing.
     RenderCommand,
-    /// Compute commands rt has no form of: an indirect `dispatchThreads`
-    /// (`dispatchThreadsWithIndirectBuffer:indirectBufferOffset:`). It encodes nothing.
-    ComputeCommand,
-    /// Command predication (`encodeStart*`): rt has none. A start encodes nothing.
-    Predication,
-    /// `fillTexture:level:slice:region:bytes:length:`, which rt has no form of. It encodes
-    /// nothing.
-    FillTexture,
-    /// What of blits rt has no form of but [`Unbuilt::FillTexture`]: a fill of a texture's region
-    /// with a colour (`fillTexture:level:slice:region:color:pixelFormat:`), a fill of a buffer with
-    /// a 4-byte pattern of more than one byte value (`fillBuffer:range:pattern4:`), a copy between
-    /// textures with blit options, and a copy between a buffer and a texture with blit options
-    /// other than one plane of depth and stencil (`MTLBlitOption`: PVRTC rows, or more than one
-    /// option). Each encodes nothing.
+    /// A copy between a buffer and a texture with blit options other than one plane of depth and
+    /// stencil (`MTLBlitOption`: PVRTC rows, or more than one option), which rt has no form of. It
+    /// encodes nothing.
     Blit,
     /// A render pass's sample positions, which rt's pass has no field of, where they are other than
     /// Metal's default positions of their count (`super::descriptor`): the pass renders without
@@ -130,14 +119,11 @@ pub enum Unbuilt {
 
 impl Unbuilt {
     /// Every piece, once, in the order of their codes' places.
-    pub const ALL: [Unbuilt; 13] = [
+    pub const ALL: [Unbuilt; 10] = [
         Unbuilt::Buffer,
         Unbuilt::IosurfaceTexture,
         Unbuilt::Heap,
         Unbuilt::RenderCommand,
-        Unbuilt::ComputeCommand,
-        Unbuilt::Predication,
-        Unbuilt::FillTexture,
         Unbuilt::Blit,
         Unbuilt::RenderPass,
         Unbuilt::RateMap,
@@ -153,9 +139,6 @@ impl Unbuilt {
             Unbuilt::IosurfaceTexture => "rt-unbuilt-iosurface-texture",
             Unbuilt::Heap => "rt-unbuilt-heap",
             Unbuilt::RenderCommand => "rt-unbuilt-render-command",
-            Unbuilt::ComputeCommand => "rt-unbuilt-compute-command",
-            Unbuilt::Predication => "rt-unbuilt-predication",
-            Unbuilt::FillTexture => "rt-unbuilt-fill-texture",
             Unbuilt::Blit => "rt-unbuilt-blit",
             Unbuilt::RenderPass => "rt-unbuilt-render-pass",
             Unbuilt::RateMap => "rt-unbuilt-rate-map",
@@ -171,11 +154,8 @@ impl Unbuilt {
             Unbuilt::Buffer => "a buffer of bytes the device copies",
             Unbuilt::IosurfaceTexture => "a texture over an IOSurface's plane",
             Unbuilt::Heap => "a sparse heap",
-            Unbuilt::RenderCommand => "a tile dispatch, resolve or GL setting",
-            Unbuilt::ComputeCommand => "an indirect dispatchThreads",
-            Unbuilt::Predication => "command predication",
-            Unbuilt::FillTexture => "a fill of a texture with bytes",
-            Unbuilt::Blit => "a colour fill, a pattern fill or a copy with blit options",
+            Unbuilt::RenderCommand => "a tile dispatch or a private setting",
+            Unbuilt::Blit => "a copy with blit options",
             Unbuilt::RenderPass => "a render pass with sample positions of its own",
             Unbuilt::RateMap => "a rasterization rate map",
             Unbuilt::Icb => "an indirect command's barrier or stride, or a buffer's index",
@@ -1621,7 +1601,7 @@ mod tests {
             [
                 kind_line(sel, RtRefusal::Gap, &said(&wide)),
                 detail_line(sel, &wide, "Draw-LineWidth", Some(&"a draw")),
-                refusal_line(Unbuilt::ComputeCommand, sel, None),
+                refusal_line(Unbuilt::RenderCommand, sel, None),
             ]
         };
         let plain = lines();

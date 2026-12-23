@@ -15,11 +15,6 @@
 //! then that many fixed-size element records right after the head, as the render
 //! pass's colour attachments do. The element record's struct documents its stride;
 //! the head's `length` (an `NSRange`) or `count` is how many follow.
-//!
-//! **Empty-bodied ops.** `encodeStartElse`, `encodeStartDoWhile` and
-//! `insertCompressedTextureReinterpretationFlush` take no arguments, so their op
-//! carries no body (the header alone); they have a tag but no body struct.
-//!
 //! `endEncoding` has no op here: the command-buffer walk's `ENCODER_END` framing op
 //! ends the open compute encoder (`reims-vgpu`'s `graphics::decode::cmdbuf`).
 
@@ -73,9 +68,6 @@ pub const RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT: u16 = 0x200e;
 /// Op `DISPATCH_THREADS` ([`RgfxComputeOpDispatchThreads`]):
 /// `dispatchThreads:threadsPerThreadgroup:`.
 pub const RGFX_OP_COMPUTE_DISPATCH_THREADS: u16 = 0x200f;
-/// Op `DISPATCH_THREADS_INDIRECT` ([`RgfxComputeOpDispatchThreadsIndirect`]):
-/// `dispatchThreadsWithIndirectBuffer:indirectBufferOffset:`.
-pub const RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT: u16 = 0x2010;
 /// Op `USE_RESOURCES` ([`RgfxComputeOpUseResources`] then [`RgfxComputeResourceRef`] records):
 /// `useResources:count:usage:`.
 pub const RGFX_OP_COMPUTE_USE_RESOURCES: u16 = 0x2011;
@@ -97,19 +89,6 @@ pub const RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT: u16 = 0x2017;
 /// Op `EXECUTE_COMMANDS_IN_BUFFER` ([`RgfxComputeOpExecuteCommandsInBuffer`]):
 /// `executeCommandsInBuffer:withRange:`.
 pub const RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER: u16 = 0x2018;
-/// Op `ENCODE_START_IF` ([`RgfxComputeOpEncodeStartIf`]):
-/// `encodeStartIf:offset:comparison:referenceValue:` (SPI).
-pub const RGFX_OP_COMPUTE_ENCODE_START_IF: u16 = 0x2019;
-/// Op `ENCODE_START_WHILE` ([`RgfxComputeOpEncodeStartWhile`]):
-/// `encodeStartWhile:offset:comparison:referenceValue:` (SPI).
-pub const RGFX_OP_COMPUTE_ENCODE_START_WHILE: u16 = 0x201a;
-/// Op `ENCODE_START_ELSE`: `encodeStartElse` (SPI). No body.
-pub const RGFX_OP_COMPUTE_ENCODE_START_ELSE: u16 = 0x201b;
-/// Op `ENCODE_START_DO_WHILE`: `encodeStartDoWhile` (SPI). No body.
-pub const RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE: u16 = 0x201c;
-/// Op `COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH`:
-/// `insertCompressedTextureReinterpretationFlush` (SPI). No body.
-pub const RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH: u16 = 0x201d;
 /// Op `SET_VISIBLE_FUNCTION_TABLE` ([`RgfxComputeOpSetVisibleFunctionTable`]):
 /// `setVisibleFunctionTable:atBufferIndex:`, where the guest took
 /// [`RGFX_FEATURE_FUNCTION_POINTERS`](crate::wire::RGFX_FEATURE_FUNCTION_POINTERS).
@@ -423,19 +402,6 @@ pub struct RgfxComputeOpDispatchThreads {
     pub threads_depth: u64,
 }
 
-/// `dispatchThreadsWithIndirectBuffer:indirectBufferOffset:` (SPI). The indirect
-/// buffer may be nil (`0`); the platform aborts on a nil buffer.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpDispatchThreadsIndirect {
-    /// The indirect buffer, or 0 for nil.
-    pub indirect_buffer_obj_id: u64,
-    /// The offset into the indirect buffer.
-    pub indirect_buffer_offset: u64,
-}
-
 /// `useResources:count:usage:` head. `count` [`RgfxComputeResourceRef`] records
 /// follow.
 #[repr(C)]
@@ -555,44 +521,6 @@ pub struct RgfxComputeOpExecuteCommandsInBuffer {
     pub location: u64,
     /// The execution range's `length`.
     pub length: u64,
-}
-
-/// `encodeStartIf:offset:comparison:referenceValue:` (SPI). The buffer may be
-/// nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpEncodeStartIf {
-    /// The buffer, or 0 for nil.
-    pub buffer_obj_id: u64,
-    /// The offset into the buffer.
-    pub offset: u64,
-    /// The `MTLComparisonFunction`.
-    pub comparison: u64,
-    /// The reference value.
-    pub reference_value: u32,
-    /// Padding, 0.
-    pub reserved_1c: u32,
-}
-
-/// `encodeStartWhile:offset:comparison:referenceValue:` (SPI). The buffer may be
-/// nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpEncodeStartWhile {
-    /// The buffer, or 0 for nil.
-    pub buffer_obj_id: u64,
-    /// The offset into the buffer.
-    pub offset: u64,
-    /// The `MTLComparisonFunction`.
-    pub comparison: u64,
-    /// The reference value.
-    pub reference_value: u32,
-    /// Padding, 0.
-    pub reserved_1c: u32,
 }
 
 /// `setVisibleFunctionTable:atBufferIndex:`. The table may be nil (`0`), which unbinds the index.

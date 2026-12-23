@@ -88,22 +88,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             RenderCmd::DispatchThreadsPerTile { threads_per_tile } => {
         self.render_act(Policy::Caught, sel, vec![Arg::val(&threads_per_tile)])
     }
-            RenderCmd::DispatchThreadsPerTileInRegion { threads_per_tile, region } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::val(&threads_per_tile), Arg::val(&region)],
-        )
-    }
-            RenderCmd::DispatchThreadsPerTileInRegionIndex { threads_per_tile, region, render_target_array_index } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::val(&threads_per_tile),
-                Arg::val(&region),
-                Arg::U32(render_target_array_index),
-            ],
-        )
-    }
             RenderCmd::DrawIndexedPatchesIndirect { number_of_patch_control_points, patch_index_buffer, patch_index_buffer_offset, control_point_index_buffer, control_point_index_buffer_offset, indirect_buffer, indirect_buffer_offset } => {
         self.render_act(Policy::Caught, "drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:", vec![Arg::U64(number_of_patch_control_points), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(control_point_index_buffer), Arg::U64(control_point_index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
     }
@@ -187,12 +171,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::U64(scope), Arg::U64(after), Arg::U64(before)],
         )
     }
-            RenderCmd::SetAlphaTestReferenceValue { reference_value } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::F32(reference_value)],
-        )
-    }
             RenderCmd::SetBlendColorRed { red, green, blue, alpha } => {
         self.render_act(Policy::Caught,
             sel,
@@ -201,19 +179,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
                 Arg::F32(green),
                 Arg::F32(blue),
                 Arg::F32(alpha),
-            ],
-        )
-    }
-            RenderCmd::SetColorResolveTexture { texture, slice, depth_plane, level, y_invert, index } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::opt(texture),
-                Arg::U64(slice),
-                Arg::U64(depth_plane),
-                Arg::U64(level),
-                Arg::Bool(y_invert),
-                Arg::U64(index),
             ],
         )
     }
@@ -241,23 +206,8 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::F32(depth_bias), Arg::F32(slope_scale), Arg::F32(clamp)],
         )
     }
-            RenderCmd::SetDepthCleared => {
-        self.render_act(Policy::Caught, sel, vec![])
-    }
             RenderCmd::SetDepthClipModeSpi { mode } => {
         self.render_act(Policy::Caught, sel, vec![Arg::U64(mode)])
-    }
-            RenderCmd::SetDepthResolveTexture { texture, slice, depth_plane, level, y_invert } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::opt(texture),
-                Arg::U64(slice),
-                Arg::U64(depth_plane),
-                Arg::U64(level),
-                Arg::Bool(y_invert),
-            ],
-        )
     }
             RenderCmd::SetDepthStencilState { depth_stencil_state } => {
         self.render_act(Policy::Caught, sel, vec![Arg::opt(depth_stencil_state)])
@@ -328,9 +278,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             RenderCmd::SetLineWidth { line_width } => {
         self.render_act(Policy::Caught, sel, vec![Arg::F32(line_width)])
     }
-            RenderCmd::SetPointSize { point_size } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::F32(point_size)])
-    }
             RenderCmd::SetPrimitiveRestartEnabled { enabled, index } => {
         self.render_act(Policy::Caught,
             sel,
@@ -349,27 +296,12 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             RenderCmd::SetScissorRects { scissor_rects } => {
         self.render_act(Policy::Caught, sel, vec![Arg::val(scissor_rects)])
     }
-            RenderCmd::SetStencilCleared => {
-        self.render_act(Policy::Caught, sel, vec![])
-    }
             RenderCmd::SetStencilFrontReferenceValue { front_reference_value, back_reference_value } => {
         self.render_act(Policy::Caught,
             sel,
             vec![
                 Arg::U32(front_reference_value),
                 Arg::U32(back_reference_value),
-            ],
-        )
-    }
-            RenderCmd::SetStencilResolveTexture { texture, slice, depth_plane, level, y_invert } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::opt(texture),
-                Arg::U64(slice),
-                Arg::U64(depth_plane),
-                Arg::U64(level),
-                Arg::Bool(y_invert),
             ],
         )
     }
@@ -416,12 +348,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::val(view_mappings)],
         )
     }
-            RenderCmd::SetVertexAmplificationMode { mode, value } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::U64(mode), Arg::U64(value)],
-        )
-    }
             RenderCmd::SetVertexBuffer { buffer, offset, index } => {
         self.render_act(Policy::Fatal,
             sel,
@@ -447,9 +373,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     }
             RenderCmd::SetViewport { viewport } => {
         self.render_act(Policy::On(on), sel, vec![Arg::val(&viewport)])
-    }
-            RenderCmd::SetViewportTransformEnabled { enabled } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::Bool(enabled)])
     }
             RenderCmd::SetViewports { viewports } => {
         self.render_act(Policy::Caught, sel, vec![Arg::val(viewports)])

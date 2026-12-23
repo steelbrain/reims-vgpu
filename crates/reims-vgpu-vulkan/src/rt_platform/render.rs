@@ -101,9 +101,8 @@
 //!   which rt's pass keeps none of: `super::descriptor`); the tile function's buffers, textures and
 //!   samplers, and the tile and object threadgroup memory lengths (rt makes no state with a tile
 //!   function, or with an object function that takes threadgroup memory as an argument); and, each
-//!   at Metal's default, a resolve texture of
-//!   nil, a line width of 1, primitive restart enabled, the viewport transform enabled and one
-//!   vertex amplification view.
+//!   at Metal's default, a line width of 1, primitive restart enabled and one vertex amplification
+//!   view.
 //! - **The visibility result mode** is rt's: `Boolean` and `Counting` count the encoder's later
 //!   draws, to the next mode set, and rt's pass writes the count at the mode's offset of its
 //!   visibility result buffer as it ends; `Disabled`, at any offset, ends the count. Metal's
@@ -117,13 +116,9 @@
 //!   Metal on an Apple M3 Max does; Metal on a Radeon Pro 5300M and a UHD Graphics 630 writes it
 //!   in place of the word, as a `Reset` pass does (rt's docs, measured there;
 //!   docs/accuracy-ledger.md).
-//! - **The alpha test's reference** (`setAlphaTestReferenceValue:`) is rt's, which a state of
-//!   rt's private alpha test reads at its draws. No state of the platform's has that test
-//!   (`super::render_pipeline`'s private state has none), so no draw reads the reference.
 //! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: tile
-//!   dispatches, a resolve texture, and the private settings of other than Metal's default rt has
-//!   none of (a point size, the provoking vertex, primitive restart disabled, the viewport
-//!   transform disabled, vertex amplification, and an attachment marked cleared). So is a line
+//!   dispatches, and the private settings of other than Metal's default rt has none of (the
+//!   provoking vertex, primitive restart disabled and vertex amplification). So is a line
 //!   width other than 1, which is set nowhere, so the encoder's later lines draw 1 pixel wide: rt
 //!   keeps such a width but refuses each draw of lines under it (`Gap::Draw` of `LineWidth`),
 //!   which would draw them not at all.
@@ -646,31 +641,17 @@ impl RtRenderEncoder {
                 let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
                 e.draw_mesh_threadgroups_indirect(arguments, offset, object, mesh)?;
             }
-            RenderCmd::DispatchThreadsPerTile { .. }
-            | RenderCmd::DispatchThreadsPerTileInRegion { .. }
-            | RenderCmd::DispatchThreadsPerTileInRegionIndex { .. }
-            | RenderCmd::SetPointSize { .. }
-            | RenderCmd::SetProvokingVertexMode { .. }
-            | RenderCmd::SetVertexAmplificationMode { .. }
-            | RenderCmd::SetDepthCleared
-            | RenderCmd::SetStencilCleared => return Err(Stop::Unbuilt(Unbuilt::RenderCommand)),
-            RenderCmd::SetColorResolveTexture { texture, .. }
-            | RenderCmd::SetDepthResolveTexture { texture, .. }
-            | RenderCmd::SetStencilResolveTexture { texture, .. } => {
-                unbuilt_unless(texture.is_none())?;
+            RenderCmd::DispatchThreadsPerTile { .. } | RenderCmd::SetProvokingVertexMode { .. } => {
+                return Err(Stop::Unbuilt(Unbuilt::RenderCommand));
             }
             RenderCmd::SetVisibilityResultMode { mode, offset } => {
                 e.set_visibility_result_mode(visibility_mode(mode)?, offset)?;
-            }
-            RenderCmd::SetAlphaTestReferenceValue { reference_value } => {
-                e.set_alpha_test_reference_value(reference_value);
             }
             RenderCmd::SetLineWidth { line_width } => unbuilt_unless(line_width == 1.0)?,
             RenderCmd::SetTessellationFactorScale { scale } => {
                 e.set_tessellation_factor_scale(scale);
             }
             RenderCmd::SetPrimitiveRestartEnabled { enabled, .. } => unbuilt_unless(enabled)?,
-            RenderCmd::SetViewportTransformEnabled { enabled } => unbuilt_unless(enabled)?,
             RenderCmd::SetVertexAmplificationCount { view_mappings } => {
                 unbuilt_unless(view_mappings.len() <= 1)?;
             }
@@ -3580,9 +3561,6 @@ mod tests {
             // In a pass without a visibility result buffer: Metal's refusal.
             RenderCmd::SetVisibilityResultMode { mode: 1, offset: 0 },
             RenderCmd::SetLineWidth { line_width: 2.0 },
-            RenderCmd::SetAlphaTestReferenceValue {
-                reference_value: 0.5,
-            },
             RenderCmd::SetVisibilityResultMode { mode: 0, offset: 0 },
             RenderCmd::SetLineWidth { line_width: 1.0 },
             RenderCmd::SetPrimitiveRestartEnabled {

@@ -313,11 +313,8 @@ pub(crate) struct Marks {
     /// Whether `slots` holds any.
     held: Cell<bool>,
     /// Whether the encoder's draws and dispatches are dropped ([`Self::drops_draws`]), kept where
-    /// `slots` and `skipped` change.
+    /// `slots` changes.
     drops: Cell<bool>,
-    /// The encoder's later ops are all dropped: a predication's start named a refused buffer, so
-    /// its ends and what lies between them have nothing to pair with.
-    skipped: Cell<bool>,
 }
 
 /// A binding, in the op's own function: `$got`, the resolve of an object to bind at `$slot` of
@@ -395,23 +392,11 @@ impl Marks {
         let mut slots = self.slots.borrow_mut();
         slots.remove(&slot);
         self.held.set(!slots.is_empty());
-        let drops = self.skipped.get() || slots.iter().any(Slot::drops_draws);
-        self.drops.set(drops);
+        self.drops.set(slots.iter().any(Slot::drops_draws));
     }
 
-    /// The encoder's later ops are all dropped.
-    pub(crate) fn skip_rest(&self) {
-        self.skipped.set(true);
-        self.drops.set(true);
-    }
-
-    /// Whether the encoder's later ops are all dropped ([`Self::skip_rest`]).
-    pub(crate) fn skips(&self) -> bool {
-        self.skipped.get()
-    }
-
-    /// Whether an op that draws or dispatches is dropped: the encoder's later ops are, or a slot of
-    /// its own state holds a refused object ([`Slot::drops_draws`]).
+    /// Whether an op that draws or dispatches is dropped: a slot of the encoder's own state holds a
+    /// refused object ([`Slot::drops_draws`]).
     #[inline]
     pub(crate) fn drops_draws(&self) -> bool {
         self.drops.get()

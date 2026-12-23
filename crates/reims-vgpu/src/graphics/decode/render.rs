@@ -14,8 +14,8 @@
 //! This covers the whole `RenderCommand` set: the state setters, every draw,
 //! indexed draw, patch draw and indirect draw, the per-tile dispatches, the
 //! `useResource(s)`/`useHeap(s)` binds, the memory barrier, fence update and wait,
-//! `executeCommands`, the colour/depth/stencil store actions and resolve textures,
-//! tessellation, the viewport and scissor arrays, amplification and visibility. One
+//! `executeCommands`, the colour/depth/stencil store actions, tessellation, the
+//! viewport and scissor arrays, amplification and visibility. One
 //! command — `endEncoding` — has no op here: it is the framing `ENCODER_END`, which
 //! the command-buffer walk ([`super::cmdbuf`]) sends when it drops the encoder.
 //!
@@ -33,8 +33,7 @@ use reims_vgpu_vulkan::core::platform::render::{
     Draw, Instances, RenderCmd, RenderEncoder, RenderStage, Vertices,
 };
 use reims_vgpu_vulkan::core::platform::types::{
-    MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
-    VertexAmplificationViewMapping,
+    MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping,
 };
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 
@@ -293,8 +292,6 @@ pub(crate) fn draws(tag: u16) -> bool {
             | RGFX_OP_RENDER_DRAW_INDEXED_PATCHES
             | RGFX_OP_RENDER_DRAW_INDEXED_PATCHES_INDIRECT
             | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE
-            | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION
-            | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX
             | RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER
             | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT
             | RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS
@@ -410,15 +407,6 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         }
         RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE => head::<RgfxOpSetDepthStencilState>(payload)
             .map(|m| each(found, [m.depth_stencil_state_obj_id])),
-        RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE => {
-            head::<RgfxOpSetColorResolveTexture>(payload).map(|m| each(found, [m.texture_obj_id]))
-        }
-        RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE => {
-            head::<RgfxOpSetDepthResolveTexture>(payload).map(|m| each(found, [m.texture_obj_id]))
-        }
-        RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE => {
-            head::<RgfxOpSetStencilResolveTexture>(payload).map(|m| each(found, [m.texture_obj_id]))
-        }
         RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER => {
             head::<RgfxOpSetTessellationFactorBuffer>(payload)
                 .map(|m| each(found, [m.buffer_obj_id]))
@@ -470,8 +458,6 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         | RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES
         | RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE
         | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE
-        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION
-        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX
         | RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE
         | RGFX_OP_RENDER_SET_CULL_MODE
         | RGFX_OP_RENDER_SET_FRONT_FACING_WINDING
@@ -485,23 +471,17 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION
         | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS
         | RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE
-        | RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE
         | RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE
         | RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH
-        | RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE
         | RGFX_OP_RENDER_SET_LINE_WIDTH
-        | RGFX_OP_RENDER_SET_POINT_SIZE
         | RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE
         | RGFX_OP_RENDER_SET_BLEND_COLOR_RED
         | RGFX_OP_RENDER_SET_DEPTH_BIAS
-        | RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED
         | RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED
         | RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE
-        | RGFX_OP_RENDER_SET_DEPTH_CLEARED
-        | RGFX_OP_RENDER_SET_STENCIL_CLEARED
         | RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH
@@ -773,51 +753,6 @@ pub(crate) fn decode_op<P: Platform>(
                 },
             });
         }
-        RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION => {
-            let m: RgfxOpDispatchThreadsPerTileInRegion = body(tag, payload)?;
-            send!(RenderCmd::DispatchThreadsPerTileInRegion {
-                threads_per_tile: MtlSize {
-                    width: m.width,
-                    height: m.height,
-                    depth: m.depth,
-                },
-                region: MtlRegion {
-                    origin: MtlOrigin {
-                        x: m.origin_x,
-                        y: m.origin_y,
-                        z: m.origin_z,
-                    },
-                    size: MtlSize {
-                        width: m.region_width,
-                        height: m.region_height,
-                        depth: m.region_depth,
-                    },
-                },
-            });
-        }
-        RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX => {
-            let m: RgfxOpDispatchThreadsPerTileInRegionIndex = body(tag, payload)?;
-            send!(RenderCmd::DispatchThreadsPerTileInRegionIndex {
-                threads_per_tile: MtlSize {
-                    width: m.width,
-                    height: m.height,
-                    depth: m.depth,
-                },
-                region: MtlRegion {
-                    origin: MtlOrigin {
-                        x: m.origin_x,
-                        y: m.origin_y,
-                        z: m.origin_z,
-                    },
-                    size: MtlSize {
-                        width: m.region_width,
-                        height: m.region_height,
-                        depth: m.region_depth,
-                    },
-                },
-                render_target_array_index: m.render_target_array_index,
-            });
-        }
 
         // ---- Execute indirect command buffers ----
         RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER => {
@@ -949,13 +884,6 @@ pub(crate) fn decode_op<P: Platform>(
                 offset: visibility_offset(pass, m.mode, m.offset),
             });
         }
-        RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE => {
-            let m: RgfxOpSetVertexAmplificationMode = body(tag, payload)?;
-            send!(RenderCmd::SetVertexAmplificationMode {
-                mode: m.mode,
-                value: m.value,
-            });
-        }
         RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
         | RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET
@@ -1001,22 +929,10 @@ pub(crate) fn decode_op<P: Platform>(
         }
 
         // ---- Float setters (arguments as `f32` bits) ----
-        RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE => {
-            let m: RgfxOpSetAlphaTestReferenceValue = body(tag, payload)?;
-            send!(RenderCmd::SetAlphaTestReferenceValue {
-                reference_value: f32::from_bits(m.reference_value_bits),
-            });
-        }
         RGFX_OP_RENDER_SET_LINE_WIDTH => {
             let m: RgfxOpSetLineWidth = body(tag, payload)?;
             send!(RenderCmd::SetLineWidth {
                 line_width: f32::from_bits(m.line_width_bits),
-            });
-        }
-        RGFX_OP_RENDER_SET_POINT_SIZE => {
-            let m: RgfxOpSetPointSize = body(tag, payload)?;
-            send!(RenderCmd::SetPointSize {
-                point_size: f32::from_bits(m.point_size_bits),
             });
         }
         RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE => {
@@ -1043,13 +959,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
 
-        // ---- Boolean setters ----
-        RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED => {
-            let m: RgfxOpSetViewportTransformEnabled = body(tag, payload)?;
-            send!(RenderCmd::SetViewportTransformEnabled {
-                enabled: m.enabled != 0,
-            });
-        }
+        // ---- The primitive restart ----
         RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED => {
             let m: RgfxOpSetPrimitiveRestartEnabled = body(tag, payload)?;
             send!(RenderCmd::SetPrimitiveRestartEnabled {
@@ -1058,7 +968,7 @@ pub(crate) fn decode_op<P: Platform>(
             });
         }
 
-        // ---- Stencil reference and clear flags ----
+        // ---- The stencil reference ----
         RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE => {
             let m: RgfxOpSetStencilFrontReferenceValue = body(tag, payload)?;
             send!(RenderCmd::SetStencilFrontReferenceValue {
@@ -1066,14 +976,8 @@ pub(crate) fn decode_op<P: Platform>(
                 back_reference_value: m.back_reference_value,
             });
         }
-        RGFX_OP_RENDER_SET_DEPTH_CLEARED => {
-            send!(RenderCmd::SetDepthCleared);
-        }
-        RGFX_OP_RENDER_SET_STENCIL_CLEARED => {
-            send!(RenderCmd::SetStencilCleared);
-        }
 
-        // ---- Depth/stencil state and resolve textures ----
+        // ---- The depth/stencil state ----
         RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE => {
             let m: RgfxOpSetDepthStencilState = body(tag, payload)?;
             let state = refused::bind!(
@@ -1083,46 +987,6 @@ pub(crate) fn decode_op<P: Platform>(
             );
             send!(RenderCmd::SetDepthStencilState {
                 depth_stencil_state: state,
-            });
-        }
-        RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE => {
-            let m: RgfxOpSetColorResolveTexture = body(tag, payload)?;
-            let texture = objs.get_texture(m.texture_obj_id)?;
-            // The pass writes its resolve texture as it ends.
-            objs.texture_written(m.texture_obj_id);
-            send!(RenderCmd::SetColorResolveTexture {
-                texture,
-                slice: m.slice,
-                depth_plane: m.depth_plane,
-                level: m.level,
-                y_invert: m.y_invert != 0,
-                index: m.index,
-            });
-        }
-        RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE => {
-            let m: RgfxOpSetDepthResolveTexture = body(tag, payload)?;
-            let texture = objs.get_texture(m.texture_obj_id)?;
-            // The pass writes its resolve texture as it ends.
-            objs.texture_written(m.texture_obj_id);
-            send!(RenderCmd::SetDepthResolveTexture {
-                texture,
-                slice: m.slice,
-                depth_plane: m.depth_plane,
-                level: m.level,
-                y_invert: m.y_invert != 0,
-            });
-        }
-        RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE => {
-            let m: RgfxOpSetStencilResolveTexture = body(tag, payload)?;
-            let texture = objs.get_texture(m.texture_obj_id)?;
-            // The pass writes its resolve texture as it ends.
-            objs.texture_written(m.texture_obj_id);
-            send!(RenderCmd::SetStencilResolveTexture {
-                texture,
-                slice: m.slice,
-                depth_plane: m.depth_plane,
-                level: m.level,
-                y_invert: m.y_invert != 0,
             });
         }
         RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER => {
@@ -1713,42 +1577,6 @@ mod tests {
                 "dispatchThreadsPerTile:",
             ),
             (
-                RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION,
-                RgfxOpDispatchThreadsPerTileInRegion {
-                    width: 16,
-                    height: 16,
-                    depth: 1,
-                    origin_x: 0,
-                    origin_y: 0,
-                    origin_z: 0,
-                    region_width: 64,
-                    region_height: 64,
-                    region_depth: 1,
-                }
-                .as_bytes()
-                .to_vec(),
-                "dispatchThreadsPerTile:inRegion:",
-            ),
-            (
-                RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX,
-                RgfxOpDispatchThreadsPerTileInRegionIndex {
-                    width: 16,
-                    height: 16,
-                    depth: 1,
-                    origin_x: 0,
-                    origin_y: 0,
-                    origin_z: 0,
-                    region_width: 64,
-                    region_height: 64,
-                    region_depth: 1,
-                    render_target_array_index: 2,
-                    reserved_4c: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:",
-            ),
-            (
                 RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
                 RgfxOpExecuteCommandsInBuffer {
                     indirect_command_buffer_obj_id: ICB,
@@ -1892,13 +1720,6 @@ mod tests {
                 "setVisibilityResultMode:offset:",
             ),
             (
-                RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE,
-                RgfxOpSetVertexAmplificationMode { mode: 1, value: 2 }
-                    .as_bytes()
-                    .to_vec(),
-                "setVertexAmplificationMode:value:",
-            ),
-            (
                 RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
                 RgfxOpSetVertexBufferOffset {
                     offset: 32,
@@ -1951,16 +1772,6 @@ mod tests {
                 "setThreadgroupMemoryLength:offset:atIndex:",
             ),
             (
-                RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE,
-                RgfxOpSetAlphaTestReferenceValue {
-                    reference_value_bits: 0.5f32.to_bits(),
-                    reserved_04: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setAlphaTestReferenceValue:",
-            ),
-            (
                 RGFX_OP_RENDER_SET_LINE_WIDTH,
                 RgfxOpSetLineWidth {
                     line_width_bits: 2.0f32.to_bits(),
@@ -1969,16 +1780,6 @@ mod tests {
                 .as_bytes()
                 .to_vec(),
                 "setLineWidth:",
-            ),
-            (
-                RGFX_OP_RENDER_SET_POINT_SIZE,
-                RgfxOpSetPointSize {
-                    point_size_bits: 3.0f32.to_bits(),
-                    reserved_04: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setPointSize:",
             ),
             (
                 RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE,
@@ -2015,16 +1816,6 @@ mod tests {
                 "setDepthBias:slopeScale:clamp:",
             ),
             (
-                RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED,
-                RgfxOpSetViewportTransformEnabled {
-                    enabled: 1,
-                    reserved_04: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setViewportTransformEnabled:",
-            ),
-            (
                 RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED,
                 RgfxOpSetPrimitiveRestartEnabled {
                     index: 0xffff,
@@ -2046,16 +1837,6 @@ mod tests {
                 "setStencilFrontReferenceValue:backReferenceValue:",
             ),
             (
-                RGFX_OP_RENDER_SET_DEPTH_CLEARED,
-                Vec::new(),
-                "setDepthCleared",
-            ),
-            (
-                RGFX_OP_RENDER_SET_STENCIL_CLEARED,
-                Vec::new(),
-                "setStencilCleared",
-            ),
-            (
                 RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE,
                 RgfxOpSetDepthStencilState {
                     depth_stencil_state_obj_id: DEPTH_STENCIL,
@@ -2063,49 +1844,6 @@ mod tests {
                 .as_bytes()
                 .to_vec(),
                 "setDepthStencilState:",
-            ),
-            (
-                RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE,
-                RgfxOpSetColorResolveTexture {
-                    texture_obj_id: TEX_A,
-                    slice: 0,
-                    depth_plane: 0,
-                    level: 0,
-                    index: 0,
-                    y_invert: 1,
-                    reserved_2c: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:",
-            ),
-            (
-                RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE,
-                RgfxOpSetDepthResolveTexture {
-                    texture_obj_id: TEX_A,
-                    slice: 0,
-                    depth_plane: 0,
-                    level: 0,
-                    y_invert: 0,
-                    reserved_24: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setDepthResolveTexture:slice:depthPlane:level:yInvert:",
-            ),
-            (
-                RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE,
-                RgfxOpSetStencilResolveTexture {
-                    texture_obj_id: TEX_B,
-                    slice: 0,
-                    depth_plane: 0,
-                    level: 0,
-                    y_invert: 0,
-                    reserved_24: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setStencilResolveTexture:slice:depthPlane:level:yInvert:",
             ),
             (
                 RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER,
@@ -2899,7 +2637,7 @@ mod tests {
             assert_eq!(decodes, read.is_some(), "render op {tag:#06x}");
             decoded += usize::from(decodes);
         }
-        assert!(decoded >= 94, "the render ops decode: {decoded}");
+        assert!(decoded >= 83, "the render ops decode: {decoded}");
     }
 
     /// [`names`] reads each id a render op names, in its order, nil and a nil resource kind left

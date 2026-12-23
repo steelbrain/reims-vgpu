@@ -6,14 +6,11 @@
 //!
 //! A body struct is the op's bytes **after** its [`RgfxOpHeader`](super::RgfxOpHeader),
 //! not the whole op (see the [module doc](super)). Object references are `u64`
-//! `obj_id` (0 = nil). An `MTLSize`/`MTLOrigin`/`MTLRegion` travels as its `u64`
-//! fields, and floating-point arguments (an `MTLClearColor`) as the bits of their
-//! `f64`, so the schema stays all-integer and comparable, as the render ops and the
-//! sampler's LOD clamps do.
+//! `obj_id` (0 = nil). An `MTLSize`/`MTLOrigin` travels as its `u64` fields.
 //!
 //! The blit encoder is opened by the framing `ENCODER_BEGIN_BLIT` op (no body) and
 //! closed by `ENCODER_END` (`endEncoding`), so the `BlitCmd::EndEncoding` variant
-//! has no op here; every other `MTLBlitCommandEncoder` selector has one. The tags
+//! has no op here; every other `BlitCmd` the host sends for a guest has one. The tags
 //! stay in the `0x3xxx` range.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
@@ -36,9 +33,6 @@ pub const RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS: u16 = 0x3004;
 /// Op `COPY_TEXTURE_REGION` ([`RgfxBlitOpCopyTextureRegion`]):
 /// `copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`.
 pub const RGFX_OP_BLIT_COPY_TEXTURE_REGION: u16 = 0x3005;
-/// Op `COPY_TEXTURE_REGION_OPTIONS` ([`RgfxBlitOpCopyTextureRegionOptions`]): the
-/// `:options:` form of the above (SPI).
-pub const RGFX_OP_BLIT_COPY_TEXTURE_REGION_OPTIONS: u16 = 0x3006;
 /// Op `COPY_TEXTURE_SLICES` ([`RgfxBlitOpCopyTextureSlices`]):
 /// `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`.
 pub const RGFX_OP_BLIT_COPY_TEXTURE_SLICES: u16 = 0x3007;
@@ -47,21 +41,8 @@ pub const RGFX_OP_BLIT_COPY_TEXTURE_SLICES: u16 = 0x3007;
 pub const RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER: u16 = 0x3008;
 /// Op `FILL_BUFFER` ([`RgfxBlitOpFillBuffer`]): `fillBuffer:range:value:`.
 pub const RGFX_OP_BLIT_FILL_BUFFER: u16 = 0x3009;
-/// Op `FILL_BUFFER_PATTERN4` ([`RgfxBlitOpFillBufferPattern4`]): `fillBuffer:range:pattern4:` (SPI).
-pub const RGFX_OP_BLIT_FILL_BUFFER_PATTERN4: u16 = 0x300a;
-/// Op `FILL_TEXTURE` ([`RgfxBlitOpFillTexture`]): `fillTexture:level:slice:region:bytes:length:` (SPI).
-pub const RGFX_OP_BLIT_FILL_TEXTURE: u16 = 0x300b;
-/// Op `FILL_TEXTURE_COLOR` ([`RgfxBlitOpFillTextureColor`]):
-/// `fillTexture:level:slice:region:color:pixelFormat:` (SPI).
-pub const RGFX_OP_BLIT_FILL_TEXTURE_COLOR: u16 = 0x300c;
 /// Op `GENERATE_MIPMAPS` ([`RgfxBlitOpGenerateMipmaps`]): `generateMipmapsForTexture:`.
 pub const RGFX_OP_BLIT_GENERATE_MIPMAPS: u16 = 0x300d;
-/// Op `INVALIDATE_COMPRESSED_TEXTURE` ([`RgfxBlitOpInvalidateCompressedTexture`]):
-/// `invalidateCompressedTexture:` (SPI).
-pub const RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE: u16 = 0x300e;
-/// Op `INVALIDATE_COMPRESSED_TEXTURE_SLICE` ([`RgfxBlitOpInvalidateCompressedTextureSlice`]):
-/// `invalidateCompressedTexture:slice:level:` (SPI).
-pub const RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE_SLICE: u16 = 0x300f;
 /// Op `OPTIMIZE_FOR_CPU` ([`RgfxBlitOpOptimizeForCpu`]): `optimizeContentsForCPUAccess:`.
 pub const RGFX_OP_BLIT_OPTIMIZE_FOR_CPU: u16 = 0x3010;
 /// Op `OPTIMIZE_FOR_CPU_SLICE` ([`RgfxBlitOpOptimizeForCpuSlice`]):
@@ -301,47 +282,6 @@ pub struct RgfxBlitOpCopyTextureRegion {
     pub destination_origin_z: u64,
 }
 
-/// The `:options:` form of [`RgfxBlitOpCopyTextureRegion`] (SPI). Both textures must
-/// name an object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpCopyTextureRegionOptions {
-    /// The source texture (must not be nil).
-    pub source_texture_obj_id: u64,
-    /// The destination texture (must not be nil).
-    pub destination_texture_obj_id: u64,
-    /// `sourceSlice`.
-    pub source_slice: u64,
-    /// `sourceLevel`.
-    pub source_level: u64,
-    /// `sourceOrigin.x`.
-    pub source_origin_x: u64,
-    /// `sourceOrigin.y`.
-    pub source_origin_y: u64,
-    /// `sourceOrigin.z`.
-    pub source_origin_z: u64,
-    /// `sourceSize.width`.
-    pub source_size_width: u64,
-    /// `sourceSize.height`.
-    pub source_size_height: u64,
-    /// `sourceSize.depth`.
-    pub source_size_depth: u64,
-    /// `destinationSlice`.
-    pub destination_slice: u64,
-    /// `destinationLevel`.
-    pub destination_level: u64,
-    /// `destinationOrigin.x`.
-    pub destination_origin_x: u64,
-    /// `destinationOrigin.y`.
-    pub destination_origin_y: u64,
-    /// `destinationOrigin.z`.
-    pub destination_origin_z: u64,
-    /// `MTLBlitOption` set.
-    pub options: u64,
-}
-
 /// `copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:`.
 /// Both textures must name an object (nil faults the stream).
 #[repr(C)]
@@ -405,90 +345,6 @@ pub struct RgfxBlitOpFillBuffer {
     pub reserved_19: [u8; 7],
 }
 
-/// `fillBuffer:range:pattern4:` (SPI). The buffer must name an object (nil faults
-/// the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpFillBufferPattern4 {
-    /// The buffer (must not be nil).
-    pub buffer_obj_id: u64,
-    /// `range.location`.
-    pub range_location: u64,
-    /// `range.length`.
-    pub range_length: u64,
-    /// The 4-byte pattern.
-    pub pattern: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_1c: u32,
-}
-
-/// The fixed head of a `fillTexture:level:slice:region:bytes:length:` op (SPI).
-/// The `length` bytes of fill data follow it at [`RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET`].
-/// The texture must name an object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpFillTexture {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-    /// `level`.
-    pub level: u64,
-    /// `slice`.
-    pub slice: u64,
-    /// `region.origin.x`.
-    pub region_origin_x: u64,
-    /// `region.origin.y`.
-    pub region_origin_y: u64,
-    /// `region.origin.z`.
-    pub region_origin_z: u64,
-    /// `region.size.width`.
-    pub region_size_width: u64,
-    /// `region.size.height`.
-    pub region_size_height: u64,
-    /// `region.size.depth`.
-    pub region_size_depth: u64,
-    /// `length`: the bytes of fill data that follow this head.
-    pub length: u64,
-}
-
-/// Where a `FILL_TEXTURE` op's fill bytes start in its body: right after the fixed
-/// [`RgfxBlitOpFillTexture`] head.
-pub const RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET: u32 = 80;
-
-/// `fillTexture:level:slice:region:color:pixelFormat:` (SPI). The texture must
-/// name an object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpFillTextureColor {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-    /// `level`.
-    pub level: u64,
-    /// `slice`.
-    pub slice: u64,
-    /// `region.origin.x`.
-    pub region_origin_x: u64,
-    /// `region.origin.y`.
-    pub region_origin_y: u64,
-    /// `region.origin.z`.
-    pub region_origin_z: u64,
-    /// `region.size.width`.
-    pub region_size_width: u64,
-    /// `region.size.height`.
-    pub region_size_height: u64,
-    /// `region.size.depth`.
-    pub region_size_depth: u64,
-    /// `MTLClearColor` as the bits of its four `f64` (red, green, blue, alpha).
-    pub color_bits: [u64; 4],
-    /// `MTLPixelFormat`.
-    pub pixel_format: u64,
-}
-
 /// `generateMipmapsForTexture:`. The texture may be nil (`0`).
 #[repr(C)]
 #[derive(
@@ -497,32 +353,6 @@ pub struct RgfxBlitOpFillTextureColor {
 pub struct RgfxBlitOpGenerateMipmaps {
     /// The texture, or 0 for nil.
     pub texture_obj_id: u64,
-}
-
-/// `invalidateCompressedTexture:` (SPI). The texture must name an object (nil
-/// faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpInvalidateCompressedTexture {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-}
-
-/// `invalidateCompressedTexture:slice:level:` (SPI). The texture must name an
-/// object (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpInvalidateCompressedTextureSlice {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-    /// `slice`.
-    pub slice: u64,
-    /// `level`.
-    pub level: u64,
 }
 
 /// `optimizeContentsForCPUAccess:`. The texture must name an object (nil faults
@@ -657,9 +487,3 @@ pub struct RgfxBlitOpWaitForFence {
     /// The fence (must not be nil).
     pub fence_obj_id: u64,
 }
-
-// The blit ops' layout.
-const _: () = {
-    use core::mem::size_of;
-    assert!(RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET as usize == size_of::<RgfxBlitOpFillTexture>());
-};

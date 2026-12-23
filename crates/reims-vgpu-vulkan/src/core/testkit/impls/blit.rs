@@ -258,33 +258,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                     Arg::val(&destination_origin),
                 ],
             ),
-            BlitCmd::CopyTextureRegionOptions {
-                source_texture,
-                source_slice,
-                source_level,
-                source_origin,
-                source_size,
-                destination_texture,
-                destination_slice,
-                destination_level,
-                destination_origin,
-                options,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::obj(source_texture),
-                    Arg::U64(source_slice),
-                    Arg::U64(source_level),
-                    Arg::val(&source_origin),
-                    Arg::val(&source_size),
-                    Arg::obj(destination_texture),
-                    Arg::U64(destination_slice),
-                    Arg::U64(destination_level),
-                    Arg::val(&destination_origin),
-                    Arg::U64(options),
-                ],
-            ),
             BlitCmd::CopyTextureSlices {
                 source_texture,
                 source_slice,
@@ -329,15 +302,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 super::encoders::with_encoder(self, |m| m.ended = true);
                 encoded
             }
-            BlitCmd::FillBufferPattern4 {
-                buffer,
-                range,
-                pattern,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![Arg::obj(buffer), Arg::val(&range), Arg::U32(pattern)],
-            ),
             BlitCmd::FillBuffer {
                 buffer,
                 range,
@@ -347,58 +311,9 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 sel,
                 vec![Arg::obj(buffer), Arg::val(&range), Arg::U8(value)],
             ),
-            BlitCmd::FillTexture {
-                texture,
-                level,
-                slice,
-                region,
-                bytes,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::obj(texture),
-                    Arg::U64(level),
-                    Arg::U64(slice),
-                    Arg::val(&region),
-                    Arg::Ptr(bytes.ptr().addr()),
-                    Arg::U64(bytes.len()),
-                ],
-            ),
-            BlitCmd::FillTextureColor {
-                texture,
-                level,
-                slice,
-                region,
-                color,
-                pixel_format,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::obj(texture),
-                    Arg::U64(level),
-                    Arg::U64(slice),
-                    Arg::val(&region),
-                    Arg::val(&color),
-                    Arg::U64(pixel_format),
-                ],
-            ),
             BlitCmd::GenerateMipmaps { texture } => {
                 self.blit_act(Policy::Caught, sel, vec![Arg::opt(texture)])
             }
-            BlitCmd::InvalidateCompressedTexture { texture } => {
-                self.blit_act(Policy::Caught, sel, vec![Arg::obj(texture)])
-            }
-            BlitCmd::InvalidateCompressedTextureSlice {
-                texture,
-                slice,
-                level,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
-            ),
             BlitCmd::OptimizeForCpu { texture } => {
                 self.blit_act(Policy::Caught, sel, vec![Arg::obj(texture)])
             }
@@ -489,13 +404,10 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
                 && destination_offset < source_offset.saturating_add(size);
             past(source, source_offset) || past(destination, destination_offset) || meets
         }
-        BlitCmd::FillBuffer { buffer, range, .. }
-        | BlitCmd::FillBufferPattern4 { buffer, range, .. } => {
-            buffer.modelled_length().is_some_and(|len| {
-                range.length == 0
-                    || (range.location.checked_add(range.length)).is_none_or(|end| end > len)
-            })
-        }
+        BlitCmd::FillBuffer { buffer, range, .. } => buffer.modelled_length().is_some_and(|len| {
+            range.length == 0
+                || (range.location.checked_add(range.length)).is_none_or(|end| end > len)
+        }),
         BlitCmd::CopyBufferToTexture {
             source_buffer,
             source_offset,
@@ -584,18 +496,6 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
             destination_slice,
             destination_level,
             destination_origin,
-        }
-        | BlitCmd::CopyTextureRegionOptions {
-            source_texture,
-            source_slice,
-            source_level,
-            source_origin,
-            source_size,
-            destination_texture,
-            destination_slice,
-            destination_level,
-            destination_origin,
-            options: 0,
         } => {
             let size = [source_size.width, source_size.height, source_size.depth];
             let off = |t: &Fk<kind::Texture>, slice: u64, level: u64, origin: MtlOrigin| {

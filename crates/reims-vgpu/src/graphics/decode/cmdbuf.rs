@@ -4340,9 +4340,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     };
                     // A dispatch while a slot of the encoder's state holds a refused object is
                     // dropped ([`refused`]).
-                    let dropped =
-                        marks.skips() || (marks.drops_draws() && compute::dispatches(tag));
-                    if !dropped {
+                    if !(marks.drops_draws() && compute::dispatches(tag)) {
                         if compute::dispatches(tag) {
                             self.first_dispatch();
                         }
@@ -13344,17 +13342,18 @@ mod tests {
         assert_eq!(sent(mark).len(), 2);
     }
 
-    /// An unknown op in the stream faults the exec (a raise), after the encoder has
-    /// opened.
+    /// An unknown op in the stream faults the exec (a raise), after the encoder has opened: a
+    /// number never given, and one of an op that is gone (`setPointSize:`, 0x102d).
     #[test]
     fn an_unknown_op_faults() {
-        let (p, mut dec) = setup();
-        let device = p.device();
-        let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
-        // A render-group tag (0x1fff) the decoder does not implement.
-        ops.extend(op(0x1fff, &[0u8; 8]));
-        let message = command_buffer_message(101, 1, &ops);
-        assert!(dec.decode(&device, &message).is_err());
+        for tag in [0x1fff, 0x102d] {
+            let (p, mut dec) = setup();
+            let device = p.device();
+            let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
+            ops.extend(op(tag, &[0u8; 8]));
+            let message = command_buffer_message(101, 1, &ops);
+            assert!(dec.decode(&device, &message).is_err(), "{tag:#x}");
+        }
     }
 
     /// A buffer whose stream starts with the guest's times (`GUEST_TIMES`) is carried out as the

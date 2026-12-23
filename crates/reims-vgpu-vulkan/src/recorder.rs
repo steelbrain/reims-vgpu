@@ -3484,10 +3484,7 @@ fn blit_writes(call: &Call, named: &[u64]) -> Vec<(u64, Option<(u64, u64)>)> {
         _ => None,
     };
     let ranged = match (call.selector.as_str(), call.args.as_slice()) {
-        (
-            "fillBuffer:range:value:" | "fillBuffer:range:pattern4:",
-            [Value::Object(b), Value::Map(r), ..],
-        ) => {
+        ("fillBuffer:range:value:", [Value::Object(b), Value::Map(r), ..]) => {
             let field = |k: &str| r.iter().find(|(n, _)| n == k).and_then(|(_, v)| uint(v));
             (field("location").zip(field("length"))).map(|(at, len)| vec![(*b, range(at, len))])
         }

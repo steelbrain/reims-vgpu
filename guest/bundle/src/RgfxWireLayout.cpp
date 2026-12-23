@@ -40,5 +40,3 @@ static_assert(RGFX_COMMAND_BUFFER_OPS_OFFSET == sizeof(RgfxCommandBuffer),
               "command-buffer ops offset");
 static_assert(RGFX_RENDER_PASS_COLOR_OFFSET == sizeof(RgfxRenderPassDesc),
               "render pass colour offset");
-static_assert(RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET == sizeof(RgfxBlitOpFillTexture),
-              "blit fill texture bytes offset");

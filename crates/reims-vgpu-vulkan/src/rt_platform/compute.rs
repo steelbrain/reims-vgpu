@@ -34,8 +34,6 @@
 //!   the M3 Max, rt's `Refusal::ImageblockSize` docs), so the refusal is counted by its basis as
 //!   Metal's (`rt-refused-metal`), and the encoder's later dispatches run at the size set before
 //!   it. What Metal does with such a size without its validation layer is not measured.
-//! - **Nothing to record**: `insertCompressedTextureReinterpretationFlush` (rt keeps no lossless
-//!   compression).
 //! - **Each dispatch rt encodes is counted by its form**, with one relaxed add, for the counts
 //!   line, where rt counts none: direct (`dispatchThreads:threadsPerThreadgroup:` and
 //!   `dispatchThreadgroups:threadsPerThreadgroup:`, [`DISPATCHES_DIRECT_CODE`]) and indirect
@@ -44,8 +42,6 @@
 //!   once, however many threads or threadgroups it runs, as rt records it, after any wait for its
 //!   stage's fill; one that records nothing (a refusal, a skip, a form rt has not built) counts
 //!   none.
-//! - **Unbuilt**: an indirect `dispatchThreads` ([`Unbuilt::ComputeCommand`]), and command
-//!   predication (`encodeStart*`, [`Unbuilt::Predication`]): each encodes nothing, counted.
 //! - **No usage**: `useResources:count:usage:` of usage 0 declares nothing, and is no refusal: no
 //!   line, no count (a nil resource of a concurrent encoder's is still Metal's refusal, below).
 //!   Measured with `useResource:usage:` and the render encoder's `useResource:usage:stages:` on a
@@ -244,16 +240,7 @@ impl RtComputeEncoder {
                     .map_err(|refused| self.unmade(sel, refused))?;
                 DIRECT_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             }
-            ComputeCmd::DispatchThreadsIndirect { .. } => {
-                return Err(Stop::Unbuilt(Unbuilt::ComputeCommand));
-            }
-            ComputeCmd::EncodeStartDoWhile
-            | ComputeCmd::EncodeStartElse
-            | ComputeCmd::EncodeStartIf { .. }
-            | ComputeCmd::EncodeStartWhile { .. } => {
-                return Err(Stop::Unbuilt(Unbuilt::Predication));
-            }
-            ComputeCmd::EndEncoding | ComputeCmd::CompressedTextureReinterpretationFlush => {}
+            ComputeCmd::EndEncoding => {}
             // rt's, which records nothing: rt runs the encoder's commands after the queue's work
             // encoded before them, all stages after all stages (render.rs's arm says how).
             ComputeCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
@@ -417,7 +404,6 @@ fn dispatches(cmd: &ComputeCmd<'_, RtPlatform>) -> bool {
         ComputeCmd::DispatchThreadgroups { .. }
             | ComputeCmd::DispatchThreadgroupsIndirect { .. }
             | ComputeCmd::DispatchThreads { .. }
-            | ComputeCmd::DispatchThreadsIndirect { .. }
     )
 }
 
@@ -488,7 +474,7 @@ pub(super) fn declared<'r>(
 
 /// Notes the copies `cmd` uses in `used` ([`Used`]): those the buffers it sets, the heaps and
 /// resources it declares and its indirect buffers lie over, each in a use that can write it but
-/// an indirect or condition buffer's and a resource's declared for reading alone. Its textures are
+/// an indirect buffer's and a resource's declared for reading alone. Its textures are
 /// noted as they bind ([`Kept::used`]).
 fn note_copies(used: &Used, cmd: &ComputeCmd<'_, RtPlatform>) {
     if !super::copied::any() {
@@ -498,15 +484,7 @@ fn note_copies(used: &Used, cmd: &ComputeCmd<'_, RtPlatform>) {
         ComputeCmd::DispatchThreadgroupsIndirect {
             indirect_buffer: buffer,
             ..
-        }
-        | ComputeCmd::DispatchThreadsIndirect {
-            indirect_buffer: buffer,
-            ..
-        }
-        | ComputeCmd::EncodeStartIf { buffer, .. }
-        | ComputeCmd::EncodeStartWhile { buffer, .. } => {
-            buffer.iter().for_each(|b| used.buffer_read(b));
-        }
+        } => buffer.iter().for_each(|b| used.buffer_read(b)),
         ComputeCmd::ExecuteCommandsIndirect {
             indirect_range_buffer: buffer,
             ..
@@ -905,10 +883,8 @@ mod tests {
         }
         assert_eq!(device.numbering().held(), held);
 
-        // What rt has no form of, what Metal's validation stops, and what records nothing.
-        let (unbuilt, predication) = (Unbuilt::ComputeCommand.code(), Unbuilt::Predication.code());
-        let (before, unbuilt_before, predication_before) =
-            (counted(metal), counted(unbuilt), counted(predication));
+        // What rt has not built, what Metal's validation stops, and what records nothing.
+        let before = counted(metal);
         let ours = (RtRefusal::Ours.code(), counted(RtRefusal::Ours.code()));
         let gap = (RtRefusal::Gap.code(), counted(RtRefusal::Gap.code()));
         let indirect_region = "StageIn-IndirectRegion";
@@ -918,21 +894,10 @@ mod tests {
         let encoder = made.compute_encoder(on).expect("never a raise");
         let encoder = encoder.expect("a compute encoder");
         let cmds = [
-            ComputeCmd::DispatchThreadsIndirect {
-                indirect_buffer: Some(&input),
-                indirect_buffer_offset: 0,
-            },
             ComputeCmd::SetStageInRegionIndirect {
                 indirect_buffer: &input,
                 indirect_buffer_offset: 0,
             },
-            ComputeCmd::EncodeStartIf {
-                buffer: None,
-                offset: 0,
-                comparison: 0,
-                reference_value: 0,
-            },
-            ComputeCmd::EncodeStartElse,
             threads(4),
             ComputeCmd::SetComputePipelineState { state: Some(&add) },
             ComputeCmd::DispatchThreadgroupsIndirect {
@@ -967,7 +932,6 @@ mod tests {
                 width: 16,
                 height: 16,
             },
-            ComputeCmd::CompressedTextureReinterpretationFlush,
             ComputeCmd::SetVisibleFunctionTable {
                 function_table: None,
                 buffer_index: 0,
@@ -983,14 +947,14 @@ mod tests {
             .map(|cmd| encoder.encode(on, cmd).expect("never a raise"))
             .collect();
         // Each command answers whether rt recorded it: refused where it stopped, each stop
-        // counted below (the indirect dispatchThreads, the indirect stage-in region, the two
-        // predication starts, six of Metal's refusals and rt's own), recorded otherwise.
+        // counted below (the indirect stage-in region, six of Metal's refusals and rt's own),
+        // recorded otherwise.
         let refused = answers.iter().filter(|a| !a.recorded()).count();
-        assert_eq!(refused, 1 + 1 + 2 + 6 + 1, "{answers:?}");
+        assert_eq!(refused, 1 + 6 + 1, "{answers:?}");
         assert_eq!(
-            (answers[0], answers[5], answers[answers.len() - 1]),
+            (answers[0], answers[2], answers[answers.len() - 1]),
             (Encoded::REFUSED, Encoded::RECORDED, Encoded::RECORDED),
-            "the indirect dispatchThreads, a pipeline state, the stage-in region"
+            "the indirect stage-in region, a pipeline state, the stage-in region"
         );
         assert_eq!(
             encoder.encode(on, ComputeCmd::EndEncoding),
@@ -1004,12 +968,9 @@ mod tests {
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         assert_eq!(made.status(), done);
-        // The indirect dispatchThreads alone; the indirect stage-in region is rt's gap, by its
-        // kind.
-        assert_eq!(counted(unbuilt), unbuilt_before + 1);
+        // The indirect stage-in region is rt's gap, by its kind.
         assert_eq!(counted(gap.0), gap.1 + 1);
         assert_eq!(gaps_named(indirect_region), indirect_region_before + 1);
-        assert_eq!(counted(predication), predication_before + 2);
         // A dispatch with none set, a nil indirect buffer, a dispatch with nil set, lengths
         // apart, usage 8, an index past 32 bits, and a command after `endEncoding`; and rt's
         // refusal on a rule of its own of an empty slot's offset (`Refusal::NoBufferAtIndex`).

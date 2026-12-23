@@ -51,31 +51,6 @@ pub enum ComputeCmd<'a, P: Platform> {
         threads_per_grid: MtlSize,
         threads_per_threadgroup: MtlSize,
     },
-    /// `dispatchThreadsWithIndirectBuffer:indirectBufferOffset:` (SPI)
-    /// aborts: a nil indirect buffer (IOGPUResourceListAddResource:
-    /// compute_death_threads_indirect_nil)
-    DispatchThreadsIndirect {
-        indirect_buffer: Option<&'a P::Buffer>,
-        indirect_buffer_offset: u64,
-    },
-    /// `encodeStartDoWhile` (SPI)
-    EncodeStartDoWhile,
-    /// `encodeStartElse` (SPI)
-    EncodeStartElse,
-    /// `encodeStartIf:offset:comparison:referenceValue:` (SPI)
-    EncodeStartIf {
-        buffer: Option<&'a P::Buffer>,
-        offset: u64,
-        comparison: u64,
-        reference_value: u32,
-    },
-    /// `encodeStartWhile:offset:comparison:referenceValue:` (SPI)
-    EncodeStartWhile {
-        buffer: Option<&'a P::Buffer>,
-        offset: u64,
-        comparison: u64,
-        reference_value: u32,
-    },
     /// `endEncoding`
     EndEncoding,
     /// `executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:`
@@ -93,8 +68,6 @@ pub enum ComputeCmd<'a, P: Platform> {
         indirect_command_buffer: &'a P::Icb,
         execution_range: NsRange,
     },
-    /// `insertCompressedTextureReinterpretationFlush` (SPI)
-    CompressedTextureReinterpretationFlush,
     /// `memoryBarrierWithResources:count:`
     MemoryBarrierWithResources {
         resources: &'a [Option<ResourceRef<'a, P>>],
@@ -212,21 +185,11 @@ impl<P: Platform> ComputeCmd<'_, P> {
                 "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:"
             }
             Self::DispatchThreads { .. } => "dispatchThreads:threadsPerThreadgroup:",
-            Self::DispatchThreadsIndirect { .. } => {
-                "dispatchThreadsWithIndirectBuffer:indirectBufferOffset:"
-            }
-            Self::EncodeStartDoWhile => "encodeStartDoWhile",
-            Self::EncodeStartElse => "encodeStartElse",
-            Self::EncodeStartIf { .. } => "encodeStartIf:offset:comparison:referenceValue:",
-            Self::EncodeStartWhile { .. } => "encodeStartWhile:offset:comparison:referenceValue:",
             Self::EndEncoding => "endEncoding",
             Self::ExecuteCommandsIndirect { .. } => {
                 "executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:"
             }
             Self::ExecuteCommandsInBuffer { .. } => "executeCommandsInBuffer:withRange:",
-            Self::CompressedTextureReinterpretationFlush => {
-                "insertCompressedTextureReinterpretationFlush"
-            }
             Self::MemoryBarrierWithResources { .. } => "memoryBarrierWithResources:count:",
             Self::MemoryBarrierWithScope { .. } => "memoryBarrierWithScope:",
             Self::SetBufferOffset { .. } => "setBufferOffset:atIndex:",

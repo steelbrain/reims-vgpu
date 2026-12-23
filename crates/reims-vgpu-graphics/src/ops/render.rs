@@ -75,13 +75,6 @@ pub const RGFX_OP_RENDER_DRAW_INDEXED_PATCHES_INDIRECT: u16 = 0x1011;
 /// Op `DISPATCH_THREADS_PER_TILE` ([`RgfxOpDispatchThreadsPerTile`]):
 /// `dispatchThreadsPerTile:`.
 pub const RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE: u16 = 0x1012;
-/// Op `DISPATCH_THREADS_PER_TILE_IN_REGION` ([`RgfxOpDispatchThreadsPerTileInRegion`]):
-/// `dispatchThreadsPerTile:inRegion:` (SPI).
-pub const RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION: u16 = 0x1013;
-/// Op `DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX`
-/// ([`RgfxOpDispatchThreadsPerTileInRegionIndex`]):
-/// `dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:` (SPI).
-pub const RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX: u16 = 0x1014;
 /// Op `EXECUTE_COMMANDS_IN_BUFFER` ([`RgfxOpExecuteCommandsInBuffer`]):
 /// `executeCommandsInBuffer:withRange:`.
 pub const RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER: u16 = 0x1015;
@@ -125,9 +118,6 @@ pub const RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS: u16 = 0x1023;
 /// Op `SET_VISIBILITY_RESULT_MODE` ([`RgfxOpSetVisibilityResultMode`]):
 /// `setVisibilityResultMode:offset:`.
 pub const RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE: u16 = 0x1024;
-/// Op `SET_VERTEX_AMPLIFICATION_MODE` ([`RgfxOpSetVertexAmplificationMode`]):
-/// `setVertexAmplificationMode:value:` (SPI).
-pub const RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE: u16 = 0x1025;
 /// Op `SET_VERTEX_BUFFER_OFFSET` ([`RgfxOpSetVertexBufferOffset`]):
 /// `setVertexBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET: u16 = 0x1026;
@@ -144,13 +134,8 @@ pub const RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE: u16 = 0x1029
 /// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetThreadgroupMemoryLength`]):
 /// `setThreadgroupMemoryLength:offset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH: u16 = 0x102a;
-/// Op `SET_ALPHA_TEST_REFERENCE_VALUE` ([`RgfxOpSetAlphaTestReferenceValue`]):
-/// `setAlphaTestReferenceValue:` (SPI).
-pub const RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE: u16 = 0x102b;
 /// Op `SET_LINE_WIDTH` ([`RgfxOpSetLineWidth`]): `setLineWidth:` (SPI).
 pub const RGFX_OP_RENDER_SET_LINE_WIDTH: u16 = 0x102c;
-/// Op `SET_POINT_SIZE` ([`RgfxOpSetPointSize`]): `setPointSize:` (SPI).
-pub const RGFX_OP_RENDER_SET_POINT_SIZE: u16 = 0x102d;
 /// Op `SET_TESSELLATION_FACTOR_SCALE` ([`RgfxOpSetTessellationFactorScale`]):
 /// `setTessellationFactorScale:`.
 pub const RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE: u16 = 0x102e;
@@ -159,31 +144,14 @@ pub const RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE: u16 = 0x102e;
 pub const RGFX_OP_RENDER_SET_BLEND_COLOR_RED: u16 = 0x102f;
 /// Op `SET_DEPTH_BIAS` ([`RgfxOpSetDepthBias`]): `setDepthBias:slopeScale:clamp:`.
 pub const RGFX_OP_RENDER_SET_DEPTH_BIAS: u16 = 0x1030;
-/// Op `SET_VIEWPORT_TRANSFORM_ENABLED` ([`RgfxOpSetViewportTransformEnabled`]):
-/// `setViewportTransformEnabled:` (SPI).
-pub const RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED: u16 = 0x1031;
 /// Op `SET_PRIMITIVE_RESTART_ENABLED` ([`RgfxOpSetPrimitiveRestartEnabled`]):
 /// `setPrimitiveRestartEnabled:index:` (SPI).
 pub const RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED: u16 = 0x1032;
 /// Op `SET_STENCIL_FRONT_REFERENCE_VALUE` ([`RgfxOpSetStencilFrontReferenceValue`]):
 /// `setStencilFrontReferenceValue:backReferenceValue:`.
 pub const RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE: u16 = 0x1033;
-/// Op `SET_DEPTH_CLEARED` ([`RgfxOpSetDepthCleared`]): `setDepthCleared` (SPI, no body).
-pub const RGFX_OP_RENDER_SET_DEPTH_CLEARED: u16 = 0x1034;
-/// Op `SET_STENCIL_CLEARED` ([`RgfxOpSetStencilCleared`]): `setStencilCleared` (SPI, no
-/// body).
-pub const RGFX_OP_RENDER_SET_STENCIL_CLEARED: u16 = 0x1035;
 /// Op `SET_DEPTH_STENCIL_STATE` ([`RgfxOpSetDepthStencilState`]): `setDepthStencilState:`.
 pub const RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE: u16 = 0x1036;
-/// Op `SET_COLOR_RESOLVE_TEXTURE` ([`RgfxOpSetColorResolveTexture`]):
-/// `setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:` (SPI).
-pub const RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE: u16 = 0x1037;
-/// Op `SET_DEPTH_RESOLVE_TEXTURE` ([`RgfxOpSetDepthResolveTexture`]):
-/// `setDepthResolveTexture:slice:depthPlane:level:yInvert:` (SPI).
-pub const RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE: u16 = 0x1038;
-/// Op `SET_STENCIL_RESOLVE_TEXTURE` ([`RgfxOpSetStencilResolveTexture`]):
-/// `setStencilResolveTexture:slice:depthPlane:level:yInvert:` (SPI).
-pub const RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE: u16 = 0x1039;
 /// Op `SET_TESSELLATION_FACTOR_BUFFER` ([`RgfxOpSetTessellationFactorBuffer`]):
 /// `setTessellationFactorBuffer:offset:instanceStride:`.
 pub const RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER: u16 = 0x103a;
@@ -652,63 +620,6 @@ pub struct RgfxOpDispatchThreadsPerTile {
     pub depth: u64,
 }
 
-/// `dispatchThreadsPerTile:inRegion:` (SPI). The region is in pixels.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpDispatchThreadsPerTileInRegion {
-    /// `threadsPerTile.width`.
-    pub width: u64,
-    /// `threadsPerTile.height`.
-    pub height: u64,
-    /// `threadsPerTile.depth`.
-    pub depth: u64,
-    /// `region.origin.x`.
-    pub origin_x: u64,
-    /// `region.origin.y`.
-    pub origin_y: u64,
-    /// `region.origin.z`.
-    pub origin_z: u64,
-    /// `region.size.width`.
-    pub region_width: u64,
-    /// `region.size.height`.
-    pub region_height: u64,
-    /// `region.size.depth`.
-    pub region_depth: u64,
-}
-
-/// `dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:` (SPI). The index is
-/// a `uint32_t`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpDispatchThreadsPerTileInRegionIndex {
-    /// `threadsPerTile.width`.
-    pub width: u64,
-    /// `threadsPerTile.height`.
-    pub height: u64,
-    /// `threadsPerTile.depth`.
-    pub depth: u64,
-    /// `region.origin.x`.
-    pub origin_x: u64,
-    /// `region.origin.y`.
-    pub origin_y: u64,
-    /// `region.origin.z`.
-    pub origin_z: u64,
-    /// `region.size.width`.
-    pub region_width: u64,
-    /// `region.size.height`.
-    pub region_height: u64,
-    /// `region.size.depth`.
-    pub region_depth: u64,
-    /// `renderTargetArrayIndex`.
-    pub render_target_array_index: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_4c: u32,
-}
-
 /// `executeCommandsInBuffer:withRange:`. The indirect command buffer must name an
 /// object.
 #[repr(C)]
@@ -903,18 +814,6 @@ pub struct RgfxOpSetVisibilityResultMode {
     pub offset: u64,
 }
 
-/// `setVertexAmplificationMode:value:` (SPI).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetVertexAmplificationMode {
-    /// The amplification mode.
-    pub mode: u64,
-    /// The amplification value.
-    pub value: u64,
-}
-
 /// `setVertexBufferOffset:atIndex:`.
 #[repr(C)]
 #[derive(
@@ -979,18 +878,6 @@ pub struct RgfxOpSetThreadgroupMemoryLength {
     pub index: u64,
 }
 
-/// `setAlphaTestReferenceValue:` (SPI). The value travels as its `f32` bits.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetAlphaTestReferenceValue {
-    /// `referenceValue` as `f32` bits.
-    pub reference_value_bits: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_04: u32,
-}
-
 /// `setLineWidth:` (SPI). The width travels as its `f32` bits.
 #[repr(C)]
 #[derive(
@@ -999,18 +886,6 @@ pub struct RgfxOpSetAlphaTestReferenceValue {
 pub struct RgfxOpSetLineWidth {
     /// `lineWidth` as `f32` bits.
     pub line_width_bits: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_04: u32,
-}
-
-/// `setPointSize:` (SPI). The size travels as its `f32` bits.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetPointSize {
-    /// `pointSize` as `f32` bits.
-    pub point_size_bits: u32,
     /// Pads to a multiple of 8; 0.
     pub reserved_04: u32,
 }
@@ -1059,18 +934,6 @@ pub struct RgfxOpSetDepthBias {
     pub reserved_0c: u32,
 }
 
-/// `setViewportTransformEnabled:` (SPI). `enabled` is a `BOOL` (0 or 1).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetViewportTransformEnabled {
-    /// `enabled` (0 or 1).
-    pub enabled: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_04: u32,
-}
-
 /// `setPrimitiveRestartEnabled:index:` (SPI). `enabled` is a `BOOL` (0 or 1).
 #[repr(C)]
 #[derive(
@@ -1097,20 +960,6 @@ pub struct RgfxOpSetStencilFrontReferenceValue {
     pub back_reference_value: u32,
 }
 
-/// `setDepthCleared` (SPI, no arguments).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetDepthCleared {}
-
-/// `setStencilCleared` (SPI, no arguments).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetStencilCleared {}
-
 /// `setDepthStencilState:`. The state may be nil (`0`).
 #[repr(C)]
 #[derive(
@@ -1119,71 +968,6 @@ pub struct RgfxOpSetStencilCleared {}
 pub struct RgfxOpSetDepthStencilState {
     /// The depth/stencil state, or 0 for nil.
     pub depth_stencil_state_obj_id: u64,
-}
-
-/// `setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:` (SPI). The
-/// texture may be nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetColorResolveTexture {
-    /// The resolve texture, or 0 for nil.
-    pub texture_obj_id: u64,
-    /// The slice.
-    pub slice: u64,
-    /// The depth plane.
-    pub depth_plane: u64,
-    /// The mip level.
-    pub level: u64,
-    /// The colour attachment index.
-    pub index: u64,
-    /// `yInvert` (0 or 1).
-    pub y_invert: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_2c: u32,
-}
-
-/// `setDepthResolveTexture:slice:depthPlane:level:yInvert:` (SPI). The texture may be
-/// nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetDepthResolveTexture {
-    /// The resolve texture, or 0 for nil.
-    pub texture_obj_id: u64,
-    /// The slice.
-    pub slice: u64,
-    /// The depth plane.
-    pub depth_plane: u64,
-    /// The mip level.
-    pub level: u64,
-    /// `yInvert` (0 or 1).
-    pub y_invert: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_24: u32,
-}
-
-/// `setStencilResolveTexture:slice:depthPlane:level:yInvert:` (SPI). The texture may
-/// be nil (`0`).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetStencilResolveTexture {
-    /// The resolve texture, or 0 for nil.
-    pub texture_obj_id: u64,
-    /// The slice.
-    pub slice: u64,
-    /// The depth plane.
-    pub depth_plane: u64,
-    /// The mip level.
-    pub level: u64,
-    /// `yInvert` (0 or 1).
-    pub y_invert: u32,
-    /// Pads to a multiple of 8; 0.
-    pub reserved_24: u32,
 }
 
 /// `setTessellationFactorBuffer:offset:instanceStride:`. The buffer may be nil (`0`).
@@ -1790,10 +1574,3 @@ pub struct RgfxOpDrawMeshThreadgroupsIndirect {
     /// `threadsPerMeshThreadgroup`: width, height and depth.
     pub threads_per_mesh_threadgroup: [u64; 3],
 }
-
-// The two ops with no body, which the header and its table of sizes leave out.
-const _: () = {
-    use core::mem::size_of;
-    assert!(size_of::<RgfxOpSetDepthCleared>() == 0);
-    assert!(size_of::<RgfxOpSetStencilCleared>() == 0);
-};

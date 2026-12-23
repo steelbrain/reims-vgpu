@@ -194,46 +194,6 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                 ],
                 refused,
             ),
-            ComputeCmd::DispatchThreadsIndirect {
-                indirect_buffer,
-                indirect_buffer_offset,
-            } => self.compute_act(
-                Policy::Caught,
-                sel,
-                vec![Arg::opt(indirect_buffer), Arg::U64(indirect_buffer_offset)],
-            ),
-            ComputeCmd::EncodeStartDoWhile => self.compute_act(Policy::Caught, sel, vec![]),
-            ComputeCmd::EncodeStartElse => self.compute_act(Policy::Caught, sel, vec![]),
-            ComputeCmd::EncodeStartIf {
-                buffer,
-                offset,
-                comparison,
-                reference_value,
-            } => self.compute_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::opt(buffer),
-                    Arg::U64(offset),
-                    Arg::U64(comparison),
-                    Arg::U32(reference_value),
-                ],
-            ),
-            ComputeCmd::EncodeStartWhile {
-                buffer,
-                offset,
-                comparison,
-                reference_value,
-            } => self.compute_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::opt(buffer),
-                    Arg::U64(offset),
-                    Arg::U64(comparison),
-                    Arg::U32(reference_value),
-                ],
-            ),
             ComputeCmd::EndEncoding => self.compute_act(Policy::On(on), sel, vec![]),
             ComputeCmd::ExecuteCommandsIndirect {
                 indirect_commandbuffer,
@@ -259,9 +219,6 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                     Arg::val(&execution_range),
                 ],
             ),
-            ComputeCmd::CompressedTextureReinterpretationFlush => {
-                self.compute_act(Policy::Caught, sel, vec![])
-            }
             ComputeCmd::MemoryBarrierWithResources { resources } => {
                 self.compute_act(Policy::Caught, sel, vec![res_ids(resources)])
             }
