@@ -5042,11 +5042,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// ring's completion ring (through `poster`) for the decode, so a buffer's completion handler,
     /// running on a GPU thread, posts its `CB_COMPLETE` on its queue's ring, and a pipeline
     /// create's reflection lands on ring 0's, each raising its ring's MSI-X vector. A command
-    /// buffer the host could not carry out owes the guest a completion that no handler will post:
-    /// a stand-in on its queue posts an internal-error one (an out-of-memory one where the platform
-    /// had no memory for it) in the queue's order, with the values the buffer signalled its shared
-    /// events to ahead of it ([`GraphicsDecoder::stand_in_for_failed`]), else the host posts it
-    /// onto the queue's ring here, at once.
+    /// buffer that names another queue than its ring's is not carried out, and its failure is
+    /// posted here, at once.
     ///
     /// A pipeline or library create is made on the compile pool instead
     /// ([`Self::start_pipeline`], [`Self::start_library`]), and a command buffer that names a
@@ -5169,11 +5166,21 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 self.share_texture(poster, message);
                 return;
             }
-            RGFX_CMD_COMMAND_BUFFER => {
-                if !foreign_queue(poster, message) {
-                    self.begin_command_buffer(poster, bytes.into_owned(), claim);
-                    return;
+            RGFX_CMD_COMMAND_BUFFER if foreign_queue(poster, message) => {
+                // Of a queue the device's reset ended, nothing is owed.
+                let stale = {
+                    let _carried = self.reset_gate.read();
+                    poster.stale()
+                };
+                if !stale {
+                    let outcome = Ok(Err(DecodeError::BadReference));
+                    entry::run(|| self.report(poster, message, outcome, false));
                 }
+                return;
+            }
+            RGFX_CMD_COMMAND_BUFFER => {
+                self.begin_command_buffer(poster, bytes.into_owned(), claim);
+                return;
             }
             RGFX_CMD_ICB_WRITE => self.pending.wait_for_icb_write(&self.pool, message),
             // The sender's decoder finds the buffers its runs name, and the blocks their slots lie
@@ -5223,7 +5230,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         self.queue_sinks.write().remove(&obj_id);
                     }
                 }
-                let foreign = foreign_queue(poster, message);
                 // An ICB_WRITE's records and an ICB_SLOTS's slots run on the control ring, ahead
                 // of the process's later command buffers: how long they take is logged
                 // (diagnostics).
@@ -5232,11 +5238,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     RGFX_CMD_ICB_WRITE | RGFX_CMD_ICB_SLOTS | RGFX_CMD_ICB_SLOTS_IN_PAGES
                 )
                 .then(|| self.pool.now());
-                let outcome = if foreign {
-                    Ok(Err(DecodeError::BadReference))
-                } else {
-                    decoder.decode_refusing(&self.device, message)
-                };
+                let outcome = decoder.decode_refusing(&self.device, message);
                 if let Some(start) = icb_start {
                     log::debug!(
                         target: "reims_vgpu::graphics::icb",
@@ -5250,17 +5252,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         self.pool.now().saturating_duration_since(start).as_micros()
                     );
                 }
-                // A command buffer of the process's own queue that was not carried out is stood
-                // in for on that queue, which posts its failure in the queue's order, its shared
-                // event values ahead of it; else its failure is posted below, at once, after the
-                // video work its walk handed off, which writes or reads the guest's surfaces.
-                let may = r#type == RGFX_CMD_COMMAND_BUFFER && !foreign;
-                let stood_in = decoder.stand_in_or_wait(&self.device, message, &outcome, may);
-                (outcome, stood_in, answers)
+                (outcome, answers)
             };
-            let (outcome, stood_in, answers) = outcome;
+            let (outcome, answers) = outcome;
             let made = matches!(outcome, Ok(Ok(())));
-            self.report(poster, message, outcome, stood_in);
+            self.report(poster, message, outcome, false);
             if answers {
                 // Made, OK; not carried out (refused, malformed or faulted), REFUSED, which the
                 // guest's driver answers nil for, as Metal answers a texture it does not make.

@@ -1781,9 +1781,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// [`RGFX_CMD_COMMAND_BUFFER`](reims_vgpu_graphics::wire::RGFX_CMD_COMMAND_BUFFER)
     /// arm): opens a command buffer on the named queue, walks the op stream, and
     /// commits with a completion handler, which holds `drain` (its context's) until it has run.
-    /// The IOSurfaces whose device caches it uses (its `SURFACE_USE` ops) are filled first where
-    /// they hold an older generation, and it signals its queue's end event for their later copies
-    /// ([`super::surface_cache`]). A buffer that asks for its `CB_SUBMITTED` and waits for nothing
+    /// The tests' way: the device begins a buffer on its queue's service thread and walks it on
+    /// its lane (`GraphicsControl::begin_command_buffer`). The IOSurfaces whose device caches it
+    /// uses (its `SURFACE_USE` ops) are filled first where they hold an older generation, and it
+    /// signals its queue's end event for their later copies ([`super::surface_cache`]). A buffer that asks for its `CB_SUBMITTED` and waits for nothing
     /// but fills made at its begin gets it before them and the walk, and its `CB_SCHEDULED` there
     /// too where none begun before it on its queue owes its own ([`Begun::post_at_take`]); any
     /// other at its scheduling.
