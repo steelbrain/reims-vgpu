@@ -137,7 +137,8 @@ constexpr NSUInteger kMeshGridPropertiesDataType = 156;
 // constant buffer's alignment is its pointee's, but at least 4 (measured:
 // tools/pipeline_reflection_check Apple on the M3 Max under macOS 27.0.1: 16 for a struct of
 // float4x4 members, 8 for a half3 and for structs of 8, 4 for a float, a half and a char, where an
-// x86 Mac answers 32).
+// x86 Mac answers 32). A constant buffer of void takes the same rule: 4 is measured on an Apple GPU
+// (c_void), 32 is not measured on an x86 Mac.
 constexpr NSUInteger kConstantBufferAlignment = 32;
 constexpr NSUInteger kAppleConstantBufferMinAlignment = 4;
 constexpr NSUInteger kDescriptorBufferAlignment = 4;
