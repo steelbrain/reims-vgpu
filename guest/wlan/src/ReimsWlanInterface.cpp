@@ -105,14 +105,17 @@ bool ReimsWlanInterface::makeQueues()
 
 bool ReimsWlanInterface::makeSources()
 {
-	const auto serve = [](OSObject *owner, IOInterruptEventSource *source, int) {
-		auto *self = static_cast<ReimsWlanInterface *>(owner);
-		self->counters.interrupts += source == self->interrupt;
-		self->service();
-	};
-	interrupt = IOInterruptEventSource::interruptEventSource(this, serve, device->pci(),
-	                                                         device->interrupt());
-	kick = IOInterruptEventSource::interruptEventSource(this, serve);
+	interrupt = IOInterruptEventSource::interruptEventSource(
+	    this,
+	    [](OSObject *owner, IOInterruptEventSource *, int) {
+		    auto *self = static_cast<ReimsWlanInterface *>(owner);
+		    self->counters.interrupts++;
+		    self->serviceSoon();
+	    },
+	    device->pci(), device->interrupt());
+	passTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		static_cast<ReimsWlanInterface *>(owner)->service();
+	});
 	scanTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
 		auto *self = static_cast<ReimsWlanInterface *>(owner);
 		if (self->scanId == 0)
@@ -137,7 +140,7 @@ bool ReimsWlanInterface::makeSources()
 	reportTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
 		static_cast<ReimsWlanInterface *>(owner)->report();
 	});
-	IOEventSource *all[] = {interrupt, kick, scanTimer, joinTimer, retryTimer, reportTimer};
+	IOEventSource *all[] = {interrupt, passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
 	for (IOEventSource *source : all)
 		if (!source || queue->addEventSource(source) != kIOReturnSuccess)
 			return false;
@@ -220,7 +223,7 @@ bool ReimsWlanInterface::startDevice()
 		postAddress();
 	if (powered)
 		postPower();
-	kick->interruptOccurred(nullptr, nullptr, 0);
+	serviceSoon();
 	return true;
 }
 
@@ -240,7 +243,7 @@ void ReimsWlanInterface::unpublish()
 	});
 	if (interrupt)
 		interrupt->disable();
-	IOTimerEventSource *timers[] = {scanTimer, joinTimer, retryTimer, reportTimer};
+	IOTimerEventSource *timers[] = {passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
 	for (IOTimerEventSource *timer : timers)
 		if (timer)
 			timer->cancelTimeout();
@@ -252,7 +255,7 @@ void ReimsWlanInterface::unpublish()
 	for (IOSkywalkPacketQueue *each : queues)
 		if (each)
 			each->disable();
-	IOEventSource *sources[] = {interrupt, kick, scanTimer, joinTimer, retryTimer, reportTimer};
+	IOEventSource *sources[] = {interrupt, passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
 	for (IOEventSource *source : sources)
 		if (source && source->getWorkLoop())
 			queue->removeEventSource(source);
@@ -260,7 +263,7 @@ void ReimsWlanInterface::unpublish()
 		if (each && each->getWorkLoop())
 			queue->removeEventSource(each);
 	drop(interrupt);
-	drop(kick);
+	drop(passTimer);
 	drop(scanTimer);
 	drop(joinTimer);
 	drop(retryTimer);
@@ -338,7 +341,7 @@ IOReturn ReimsWlanInterface::enableDatapath()
 		enabled = true;
 		setRunningState(true);
 		// A link the host already has is told of now.
-		kick->interruptOccurred(nullptr, nullptr, 0);
+		serviceSoon();
 		reportSoon();
 		return kIOReturnSuccess;
 	});
@@ -405,7 +408,7 @@ uint32_t ReimsWlanInterface::submit(IOSkywalkPacket *const *packets, uint32_t co
 			again = true;
 	}
 	if (again)
-		kick->interruptOccurred(nullptr, nullptr, 0);
+		serviceSoon();
 	return n;
 }
 
@@ -506,6 +509,8 @@ bool ReimsWlanInterface::deliver(const uint8_t *frame, uint32_t length)
 
 // --- The device's side --------------------------------------------------------------------------
 
+void ReimsWlanInterface::serviceSoon() { passTimer->setTimeoutUS(0); }
+
 void ReimsWlanInterface::service()
 {
 	if (!published)
@@ -532,7 +537,7 @@ void ReimsWlanInterface::service()
 	// is the next pass's.
 	if (events || frames == Frames::More || device->event.waitForMore() ||
 	    (frames != Frames::Dry && device->receive.waitForMore()))
-		kick->interruptOccurred(nullptr, nullptr, 0);
+		serviceSoon();
 }
 
 void ReimsWlanInterface::deviceFailed(const char *what)

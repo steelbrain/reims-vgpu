@@ -5,9 +5,14 @@
  *
  * Everything runs on the controller's work queue: the device's interrupt, the packet queues'
  * actions and, through gated(), the family's requests, whichever thread they come on. service()
- * is the one place the device's side is worked off. Between passes nothing polls; the timers are
- * for a scan or a join the device leaves unanswered, for a packet pool that ran dry, and for the
- * counters in the registry.
+ * is the one place the device's side is worked off. Between passes nothing polls; the other timers
+ * are for a scan or a join the device leaves unanswered, for a packet pool that ran dry, and for
+ * the counters in the registry.
+ *
+ * service() runs from a timer that is due at once, never from an interrupt source or a queue's
+ * action. A timer's action holds the queue's gate on a thread of its own; the others run on the
+ * queue's own thread, and from there setLinkState() panics in the family ("trying to send on
+ * thread").
  *
  * The link. The host's radio is the truth: a LINK event says whether the host is connected and to
  * what. The interface tells macOS once its data path is up, by the messages a finished join
@@ -100,6 +105,7 @@ private:
 	enum class Frames { Done, More, Dry };
 	bool startDevice();
 	void service();
+	void serviceSoon();
 	bool takeEvents();
 	Frames takeFrames();
 	bool deliver(const uint8_t *frame, uint32_t length);
@@ -144,8 +150,8 @@ private:
 	IOSkywalkTxCompletionQueue *sentQueue;
 	IOSkywalkRxCompletionQueue *receivedQueue;
 	IOSkywalkRxSubmissionQueue *unusedQueue; // made, as the family's own adapters make it
-	IOInterruptEventSource *interrupt, *kick;
-	IOTimerEventSource *scanTimer, *joinTimer, *retryTimer, *reportTimer;
+	IOInterruptEventSource *interrupt;
+	IOTimerEventSource *passTimer, *scanTimer, *joinTimer, *retryTimer, *reportTimer;
 
 	// Packets copied to the device and not yet given back to macOS.
 	IOSkywalkPacket *sent[kTransmitDepth];
