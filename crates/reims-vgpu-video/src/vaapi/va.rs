@@ -76,7 +76,7 @@ pub use display::DecoderCache;
 pub use display::{Display, Error};
 pub use encoder::{
     EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,
-    QualityLevel, UploadMethod, VideoEncoder, encoder_support,
+    QualityLevel, VideoEncoder, encoder_support,
 };
 pub use frame::{Frame, FrameHold, GuestWrites, PlaneRows, ReadBack};
 pub use h264::{H264_MAX_MACROBLOCKS, H264Decoder, decoder_profiles as h264_decoder_profiles};

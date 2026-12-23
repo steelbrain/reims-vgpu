@@ -120,8 +120,8 @@ impl Drop for Lent {
 }
 
 /// How frames reach their surfaces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UploadMethod {
+#[derive(Clone, Copy)]
+enum UploadMethod {
     /// Mapping the surface itself (`vaDeriveImage`).
     Derive,
     /// Writing an image and copying it in (`vaPutImage`).
@@ -158,15 +158,6 @@ impl Uploader {
             method: None,
             image: None,
         }
-    }
-
-    pub(crate) fn method(&self) -> Option<UploadMethod> {
-        self.method
-    }
-
-    /// Uses `method` from now on.
-    pub(crate) fn force(&mut self, method: UploadMethod) {
-        self.method = Some(method);
     }
 
     /// Checks that the frame's planes hold the picture.

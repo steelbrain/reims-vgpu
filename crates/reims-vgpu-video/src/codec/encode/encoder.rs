@@ -759,8 +759,9 @@ impl<A: Accelerator> Encoder<A> {
         &self.accelerator
     }
 
-    /// The accelerator, to change how it works.
-    pub fn accelerator_mut(&mut self) -> &mut A {
+    /// The accelerator, for a test to change how it works.
+    #[cfg(test)]
+    pub(crate) fn accelerator_mut(&mut self) -> &mut A {
         &mut self.accelerator
     }
 

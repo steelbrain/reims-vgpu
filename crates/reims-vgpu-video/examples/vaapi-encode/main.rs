@@ -23,7 +23,7 @@
 //! AVG,PEAK,Q` (`--vbr 5000000,7500000`), `--keyint N`, `--keyint-ticks N`,
 //! `--no-reorder`, `--max-delay N`, `--force N,N,...`, `--level N`, `--colour
 //! P,T,M`, `--full-range`, `--sar H:V`, `--timescale N` (90000), `--quality
-//! N`, `--upload derive|put`, `--set-bitrate FRAME,AVG,PEAK` (a mid-stream
+//! N`, `--set-bitrate FRAME,AVG,PEAK` (a mid-stream
 //! change), `--cavlc`.
 //!
 //! Prints the encoder's choices, its speed, and the DRM engine counters of
@@ -58,7 +58,7 @@ mod linux {
         FrameType, InputFrame, Plane, Profile, RateControl, nal,
     };
     use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
-    use reims_vgpu_video::vaapi::{Display, UploadMethod, VideoEncoder};
+    use reims_vgpu_video::vaapi::{Display, VideoEncoder};
 
     use super::mp4;
 
@@ -99,7 +99,6 @@ mod linux {
         frames: Option<u64>,
         settings: EncoderSettings,
         force: Vec<u64>,
-        upload: Option<UploadMethod>,
         set_bitrate: Option<(u64, u32, u32)>,
     }
 
@@ -142,7 +141,6 @@ mod linux {
             frames: None,
             settings: settings.clone(),
             force: Vec::new(),
-            upload: None,
             set_bitrate: None,
         };
         for (flag, value) in options {
@@ -214,13 +212,6 @@ mod linux {
                 }
                 "--timescale" => settings.timescale = v.parse()?,
                 "--quality" => settings.quality_level = Some(v.parse()?),
-                "--upload" => {
-                    o.upload = Some(match v.as_str() {
-                        "derive" => UploadMethod::Derive,
-                        "put" => UploadMethod::PutImage,
-                        _ => return Err("--upload derive|put".into()),
-                    });
-                }
                 "--set-bitrate" => {
                     let r: Vec<u64> = numbers(&v)?;
                     let [frame, average, peak] = r[..] else {
@@ -331,9 +322,6 @@ mod linux {
         let settings = o.settings.clone();
         let codec = settings.profile.codec();
         let mut encoder = VideoEncoder::new(&display, settings.clone())?;
-        if let Some(method) = o.upload {
-            encoder.force_upload_method(method);
-        }
         std::fs::write(
             format!("{}.packed.record", o.prefix),
             &encoder.configuration()[..],
@@ -412,10 +400,9 @@ mod linux {
         samples.extend(all_coded(encoder.flush())?);
         let elapsed = StdRuntime.elapsed_since(started).as_secs_f64();
         eprintln!(
-            "encoded {frames} frames into {} samples in {elapsed:.3} s: {:.1} fps, upload {:?}",
+            "encoded {frames} frames into {} samples in {elapsed:.3} s: {:.1} fps",
             samples.len(),
             frames as f64 / elapsed.max(1e-9),
-            encoder.upload_method(),
         );
         let bytes: usize = samples.iter().map(|s| s.data.len()).sum();
         let seconds = frames as f64 * f64::from(settings.frame_rate.denominator)

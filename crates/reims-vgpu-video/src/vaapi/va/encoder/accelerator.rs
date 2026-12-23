@@ -49,7 +49,7 @@ use super::super::ffi::{self, encode as enc};
 use super::super::target::Target;
 use super::super::wait::{self, Work};
 use super::params;
-use super::surfaces::{Lent, Pool, UploadMethod, Uploader};
+use super::surfaces::{Lent, Pool, Uploader};
 use crate::codec::encode::encoder::{
     Accelerator, Headers, PackedKind, PictureParams, StreamParams,
 };
@@ -198,7 +198,6 @@ pub(crate) struct VaAccelerator {
     /// `VAConfigAttribEncQualityRange`: the quality levels the config lists, `1..=range`.
     quality_range: Option<u32>,
     session: Option<Session>,
-    forced_upload: Option<UploadMethod>,
     /// The picture the GPU did not finish by its deadline, once it has not
     /// (module docs), and whether it was since found done with it.
     stalled: Option<(String, Arc<AtomicBool>)>,
@@ -219,7 +218,6 @@ impl VaAccelerator {
             packed_headers,
             quality_range,
             session: None,
-            forced_upload: None,
             stalled: None,
         }
     }
@@ -274,17 +272,6 @@ impl VaAccelerator {
     /// The quality level the session asked of the driver and the one it took, once one was sent.
     pub(crate) fn quality_level(&self) -> Option<QualityLevel> {
         self.session.as_ref().and_then(|s| s.quality)
-    }
-
-    pub(crate) fn upload_method(&self) -> Option<UploadMethod> {
-        self.session.as_ref().and_then(|s| s.uploader.method())
-    }
-
-    pub(crate) fn force_upload_method(&mut self, method: UploadMethod) {
-        self.forced_upload = Some(method);
-        if let Some(session) = &mut self.session {
-            session.uploader.force(method);
-        }
     }
 }
 
@@ -388,15 +375,12 @@ impl Accelerator for VaAccelerator {
         let raw = usize::try_from(samples).unwrap_or(0) * format.bytes_per_sample();
         let coded_buffer_size = raw + (1 << 20);
         let coded_buffer = create_coded_buffer(&self.display, context.id, coded_buffer_size)?;
-        let mut uploader = Uploader::new(
+        let uploader = Uploader::new(
             &self.display,
             format,
             (settings.width, settings.height),
             (width, height),
         );
-        if let Some(method) = self.forced_upload {
-            uploader.force(method);
-        }
         self.session = Some(Session {
             display: self.display.clone_ref(),
             context: Some(context),

@@ -61,7 +61,6 @@ use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 
 pub use caps::{EncoderCapabilities, Feature, HevcBlockSizes, HevcFeatures};
-pub use surfaces::UploadMethod;
 
 use super::caps::{Entrypoint, Profile};
 use super::display::{Display, Error};
@@ -373,16 +372,6 @@ impl VideoEncoder {
     /// it takes (`accelerator`'s docs, "The quality level").
     pub fn quality_level(&self) -> Option<QualityLevel> {
         self.inner.accelerator().quality_level()
-    }
-
-    /// How frames reach the driver, once the first has.
-    pub fn upload_method(&self) -> Option<UploadMethod> {
-        self.inner.accelerator().upload_method()
-    }
-
-    /// Uploads frames by `method` from now on.
-    pub fn force_upload_method(&mut self, method: UploadMethod) {
-        self.inner.accelerator_mut().force_upload_method(method);
     }
 
     /// The shape of the encoder's input: its format, NV12, P010 or Y210 (of a P210 stream's), and
