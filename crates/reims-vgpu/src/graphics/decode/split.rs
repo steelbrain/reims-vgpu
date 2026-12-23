@@ -69,7 +69,10 @@
 //! native run, measured). On an Iris Xe,
 //! WindowServer's frames of an animating page took 8.96 parts a command buffer, 22,155 of
 //! 25,856 cuts behind incomplete work, 847 of its 2,394 dealt walks begun behind it (lane joins'
-//! ja-dev, measured). So a part behind work is cut only where its GPU time is long: where the GPU
+//! ja-dev, measured). On an M3 Max, over KosmicKrisp, a part more costs 50 to 75 µs of GPU time,
+//! and two or three parts beat nine: a frame of 60 passes took the GPU 0.34 to 0.47 ms longer in
+//! nine parts, and was done 0.5 to 1.4 ms later (`composite_cost`, measured). So a part behind
+//! work is cut only where its GPU time is long: where the GPU
 //! is far slower than the walk, a walk that cut nothing behind its first part went on into parts
 //! of several hundred milliseconds of GPU time. On the UHD Graphics 630 of a Mac mini 2018 host
 //! (Windows, macOS 26.7.2 guest), an ML burst's command buffer of 794 dispatches in 582 compute
