@@ -2581,6 +2581,10 @@ mod tests {
         assert_eq!(driver_threads(3), 2);
         assert_eq!(driver_threads(9), 8);
         assert_eq!(pool(9).driver_threads(), 8);
+        // The host's own pool runs its cores' driver threads, and the one thread more beside them.
+        let cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
+        let host = CompilePool::new(Box::new(|| MonoTime::from_nanos(since_start())));
+        assert_eq!(host.driver_threads(), compile_pool_threads(cores));
         assert_eq!(prepass_limit(1), 1);
         assert_eq!(prepass_limit(2), 1);
         assert_eq!(prepass_limit(4), 3);
