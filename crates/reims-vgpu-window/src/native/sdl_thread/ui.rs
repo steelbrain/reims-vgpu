@@ -694,7 +694,7 @@ fn list_screens() -> Vec<HostScreen> {
 }
 
 /// Screen `id` as SDL knows it now ([`screen_as`]), or `None` where SDL gives no current mode. It
-/// lists no rates but where a window fills it ([`listed_rates`]).
+/// lists no rates but where a window fills it ([`super::sdl::filled_screen`]).
 pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
     // SAFETY: SDL's video runs on this thread; the mode is SDL's, valid until the display
     // changes, and read at once.
