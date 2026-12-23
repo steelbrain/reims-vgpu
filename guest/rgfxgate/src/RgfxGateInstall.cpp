@@ -587,11 +587,6 @@ static bool stageTree(const char *root, vfs_context_t ctx) {
 // rules.
 static const char kPlaceDir[] =
     "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics";
-// The place earlier builds put the tree in, /System/Library/Caches' firmlinked
-// directory, which the browser engine's GPU-process profile does not read. A
-// full system's pass first moves a tree placed there back to the link's path
-// and removes the directory (leaveOldPlace), so the pass places it in kPlaceDir.
-static const char kOldPlaceDir[] = "/System/Library/Caches/ai.aneesiqbal.reims-graphics";
 
 // The tree's path in the place `dir`: the bundle's own name there.
 static void placePath(char *out, size_t cap, const char *dir) {
@@ -715,16 +710,6 @@ struct KernelPlace {
 		case kRgfxNotePlacedReadOnly:
 			graft_client_log(kClientID, "unplace: the placed tree is on a read-only volume; no install");
 			break;
-		case kRgfxNoteOldPlaceLeft:
-			graft_client_log(kClientID, "old place: %s removed", kOldPlaceDir);
-			break;
-		case kRgfxNoteOldPlaceStays:
-			graft_client_log(kClientID, "old place: the tree in %s did not move back; it stays, linked",
-			                 kOldPlaceDir);
-			break;
-		case kRgfxNoteOldPlaceNotGone:
-			graft_client_log(kClientID, "old place: %s could not be removed whole", kOldPlaceDir);
-			break;
 		}
 	}
 };
@@ -734,22 +719,6 @@ static void placeBundle(vfs_context_t ctx) {
 	placePath(placed, sizeof(placed), kPlaceDir);
 	KernelPlace fs = {ctx};
 	rgfx_place(fs, kPlaceDir, kBundlePath, placed);
-}
-
-// Leave the place an earlier build put the tree in (kOldPlaceDir), before the
-// pass reads the bundle: its tree back at the link's path and the directory
-// removed (rgfx_leave_old_place), on our install thread, whose writes there the
-// hooks admit (RgfxGateHooks.cpp).
-static void leaveOldPlace(vfs_context_t ctx) {
-	char placed[1024], oldPlaced[1024];
-	placePath(placed, sizeof(placed), kPlaceDir);
-	placePath(oldPlaced, sizeof(oldPlaced), kOldPlaceDir);
-	KernelPlace fs = {ctx};
-	gInstallThread = current_thread();
-	gInstalling = true;
-	rgfx_leave_old_place(fs, kBundlePath, placed, kOldPlaceDir, oldPlaced);
-	gInstalling = false;
-	gInstallThread = nullptr;
 }
 
 // The sibling staging directory's suffix: NAME.bundle.new beside NAME.bundle,
@@ -954,11 +923,6 @@ static void doInstall() {
 		}
 	}
 #endif
-
-	// A tree an earlier build placed elsewhere comes back to the bundle's path
-	// first, so what follows reads it there and places it anew.
-	if (!baseSystem)
-		leaveOldPlace(ctx);
 
 	bool needWrite = installNeeded(ctx);
 	bool tagged = bundleTagged(ctx);

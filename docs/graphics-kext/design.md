@@ -8180,22 +8180,11 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   on such a volume does not move back, so the install stages nothing. A pass
   that finds the link in place only tags it again; one that finds the link
   dangling, the place cleared, reads the bundle missing and installs it
-  afresh.
-
-  The upgrade from the old place,
-  `/System/Library/Caches/ai.aneesiqbal.reims-graphics`, which the browser
-  engine's GPU-process profile does not read: each pass on a full system
-  first leaves it. Where the place above holds no tree, the tree in the old
-  place moves back to the link's path (the link removed); the old directory
-  is then removed whole, a tree left there with it, so the pass goes on as
-  on a system never placed and places the tree above. A tree that cannot move
-  back stays in the old place, linked, with its directory; the signature pin
-  and the install writes take that directory too, so the tree still loads
-  and the next pass moves it. The steps' order is `guest/rgfxgate/src/rgfx_place.h`'s, which
-  `tests/place_test.cpp` runs over real directories. A base system keeps the
-  tree in `/Library/GPUBundles`. Placement admits reads only: on arm64 the
-  3D-preview service then reads and maps the bundle, and its profile still
-  refuses it the open of our user client.
+  afresh. The steps' order is `guest/rgfxgate/src/rgfx_place.h`'s, which
+  `guest/rgfxgate/tests/place_test.cpp` runs over real directories. A base
+  system keeps the tree in `/Library/GPUBundles`. Placement admits reads only:
+  on arm64 the 3D-preview service then reads and maps the bundle, and its
+  profile still refuses it the open of our user client.
 - **Device class.** The bundle's device subclasses Apple's private
   `IOGPUMetalDevice` and conforms to `<MTLDevice, MTLDeviceSPI>`; entry
   `-initWithAcceleratorPort:` (may return `nil` to decline). The base fills the
