@@ -42,7 +42,7 @@ use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, SourceFrame};
 use reims_vgpu_vulkan::core::platform::Platform;
 
 use super::super::super::decode::{
-    GuestEncoder, GuestSource, rate_past_first_frame, same_rate_mode,
+    GuestEncoder, GuestSource, rate_past_first_frame, running_takes, same_rate_mode,
 };
 use super::super::super::vt_encode::{
     buffer_planes, encoders_of, host_planes, quality_percent, source_planes,
@@ -273,8 +273,7 @@ impl<P: Platform> GuestEncoder<P> for NvGuestEncoder<P> {
     /// The bitrate and the frame rate go to the encoder from the next frame, and the key-frame
     /// interval to the placing of key frames; anything else NVENC is made with, a change of the
     /// rate control's mode among it, makes a new encoder before the first frame, and after it is
-    /// taken and left out: the running sequence keeps its own to its end, and its rate control
-    /// is `rate_past_first_frame`'s.
+    /// taken and left out: the running sequence keeps its own to its end (`running_takes`).
     fn reconfigure(&mut self, config: &EncoderConfig) -> Result<(), VideoError> {
         let mut config = config.clone();
         let running = self.config.settings.rate_control;
@@ -291,12 +290,10 @@ impl<P: Platform> GuestEncoder<P> for NvGuestEncoder<P> {
         } == *old
             && same_rate_mode(running, config.settings.rate_control);
         if !same_sequence && self.encoded {
-            let settings = config.settings;
-            config = self.config.clone();
-            config.settings.rate_control = settings.rate_control;
-            config.settings.frame_rate = settings.frame_rate;
-            config.settings.key_frame_interval = settings.key_frame_interval;
-            config.settings.key_frame_interval_duration = settings.key_frame_interval_duration;
+            config = EncoderConfig {
+                settings: running_takes(&self.config.settings, &config.settings),
+                ..self.config.clone()
+            };
             new = params_of(&config);
         }
         if !same_sequence && !self.encoded {

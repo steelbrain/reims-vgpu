@@ -78,7 +78,7 @@ use reims_vgpu_video::vaapi::{
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 
-use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame, same_rate_mode};
+use super::super::decode::{GuestEncoder, GuestSource, running_takes};
 use super::super::video_host::{
     BackendError, EncodeChecks, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncoder,
     Limits, MadeEncoder, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, encode_entry,
@@ -840,26 +840,15 @@ impl<P: Platform> GuestEncoder<P> for VaGuestEncoder<P> {
     /// The bitrate, the frame rate and the key-frame interval go to the encoder from the next
     /// frame; anything else, a change of the rate control's mode among it, makes a new encoder
     /// before the first frame, and after it is taken and left out: the running sequence keeps
-    /// its own to its end, and its rate control is `rate_past_first_frame`'s.
+    /// its own to its end (`running_takes`).
     fn reconfigure(&mut self, config: &EncoderConfig) -> Result<(), VideoError> {
-        let mut new = guest_settings(config, &self.ranges);
-        if self.encoded {
-            new.rate_control = rate_past_first_frame(self.settings.rate_control, new.rate_control);
-        }
-        let mut same_sequence = self.settings.clone();
-        same_sequence.rate_control = new.rate_control;
-        same_sequence.frame_rate = new.frame_rate;
-        same_sequence.key_frame_interval = new.key_frame_interval;
-        same_sequence.key_frame_interval_duration = new.key_frame_interval_duration;
-        if same_sequence != new || !same_rate_mode(self.settings.rate_control, new.rate_control) {
-            if self.encoded {
-                new = same_sequence;
-            } else {
-                self.encoder =
-                    VideoEncoder::new(&self.display, new.clone()).map_err(super::video_error)?;
-                self.settings = new;
-                return Ok(());
-            }
+        let asked = guest_settings(config, &self.ranges);
+        let new = running_takes(&self.settings, &asked);
+        if new != asked && !self.encoded {
+            self.encoder =
+                VideoEncoder::new(&self.display, asked.clone()).map_err(super::video_error)?;
+            self.settings = asked;
+            return Ok(());
         }
         if new.rate_control != self.settings.rate_control {
             (self.encoder.set_rate_control(new.rate_control)).map_err(super::video_error)?;

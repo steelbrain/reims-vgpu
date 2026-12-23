@@ -67,8 +67,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RgfxSurfaceFacts,
     RgfxVideoCodecCaps, RgfxVideoDecodeCaps, RgfxVideoEncodeCaps,
 };
-use reims_vgpu_video::codec::encode::Coded;
-use reims_vgpu_video::codec::encode::RateControl;
+use reims_vgpu_video::codec::encode::{Coded, EncoderSettings, RateControl};
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdentity};
 #[cfg(target_os = "linux")]
@@ -329,11 +328,22 @@ pub trait GuestEncoder<P: Platform>: Send {
     /// Encodes the frames it holds back, and returns each with its own result.
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError>;
     /// Takes `config` from the next frame on: after the first frame, of a change that makes a new
-    /// sequence only its bitrate, frame rate and key-frame interval, the running sequence keeping
-    /// the rest to its end, as Apple's hardware encoders do. A change of the rate control's mode
-    /// makes a new sequence, and past the first frame its rate control is
-    /// `rate_past_first_frame`'s.
+    /// sequence only what a running one takes (`running_takes`), as Apple's hardware encoders do. A
+    /// change of the rate control's mode makes a new sequence.
     fn reconfigure(&mut self, config: &EncoderConfig) -> Result<(), VideoError>;
+}
+
+/// The settings a guest encoder running at `running` codes at from the next frame, once its first
+/// frame is coded, where `asked` is asked for: its bitrate, as [`rate_past_first_frame`] says, its
+/// frame rate and its key-frame interval, the running sequence keeping the rest to its end.
+pub(crate) fn running_takes(running: &EncoderSettings, asked: &EncoderSettings) -> EncoderSettings {
+    EncoderSettings {
+        rate_control: rate_past_first_frame(running.rate_control, asked.rate_control),
+        frame_rate: asked.frame_rate,
+        key_frame_interval: asked.key_frame_interval,
+        key_frame_interval_duration: asked.key_frame_interval_duration,
+        ..running.clone()
+    }
 }
 
 /// The rate control a guest encoder running at `running` codes at from the next frame, once its
@@ -1770,6 +1780,7 @@ mod tests {
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RgfxBufferOverHostMemory, RgfxMsgHeader,
     };
+    use reims_vgpu_video::codec::encode::{FrameRate, Profile};
     use reims_vgpu_vulkan::core::num::ToUsize as _;
     use zerocopy::IntoBytes;
 
@@ -1878,6 +1889,38 @@ mod tests {
         assert_eq!(rate_past_first_frame(vbr(1_000), cqp(10)), vbr(1_000));
         assert!(same_rate_mode(vbr(1_000), vbr(2_000)));
         assert!(!same_rate_mode(vbr(1_000), cqp(10)));
+    }
+
+    /// Past its first frame a guest encoder takes the bitrate, the frame rate and the key-frame
+    /// interval it is asked for, and keeps the rest of its sequence's settings.
+    #[test]
+    fn a_running_encoder_takes_its_rates_and_key_frame_interval_alone() {
+        let average = |average_bits_per_second| RateControl::VariableBitRate {
+            average_bits_per_second,
+            peak_bits_per_second: average_bits_per_second * 2,
+        };
+        let mut running = EncoderSettings::new(Profile::H264High, 1280, 720);
+        running.rate_control = average(1_000_000);
+        let mut asked = EncoderSettings::new(Profile::H264Main, 1920, 1080);
+        asked.rate_control = average(2_000_000);
+        asked.frame_rate = FrameRate::new(24, 1);
+        asked.key_frame_interval = Some(48);
+        asked.key_frame_interval_duration = Some(2_000);
+        asked.max_frame_delay = Some(3);
+        let mut taken = running.clone();
+        taken.rate_control = asked.rate_control;
+        taken.frame_rate = asked.frame_rate;
+        taken.key_frame_interval = asked.key_frame_interval;
+        taken.key_frame_interval_duration = asked.key_frame_interval_duration;
+        assert_ne!(taken, running);
+        assert_eq!(running_takes(&running, &asked), taken);
+        asked.rate_control = RateControl::ConstantQp {
+            intra: 20,
+            predicted: 20,
+            bidirectional: 20,
+        };
+        taken.rate_control = running.rate_control;
+        assert_eq!(running_takes(&running, &asked), taken, "a change of mode");
     }
 
     /// The pages of a buffer over a region block, as a decode's plane takes them: the block's own

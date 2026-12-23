@@ -37,10 +37,9 @@
 //! - **The guest's surface is read before its call returns**: the copy into the pool buffer is
 //!   waited for, and VideoToolbox then holds that buffer alone until the frame is out.
 //! - **A change** before the first frame makes a new session of it. After the first frame the
-//!   running session takes the bitrate, the frame rate, the key-frame interval and
-//!   `MaxFrameDelayCount` from the next frame, its rate control `rate_past_first_frame`'s, and
-//!   the rest is taken and left out, the running sequence keeping it to its end, as the other
-//!   arms' encoders do.
+//!   running session takes what the other arms' encoders do (`running_takes`: the bitrate, the
+//!   frame rate and the key-frame interval) and `MaxFrameDelayCount` from the next frame, and
+//!   the rest is taken and left out, the running sequence keeping it to its end.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -54,7 +53,7 @@ use reims_vgpu_video::videotoolbox::{self as vt, Encoder, Output};
 use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
-use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame};
+use super::super::decode::{GuestEncoder, GuestSource, running_takes};
 use super::super::video_blit::Unblitted;
 use super::super::video_host::queue_in;
 use super::super::vt::surface_view;
@@ -295,9 +294,9 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
         coded
     }
 
-    /// Before the first frame a new session of `config`; after it the bitrate, the frame rate, the
-    /// key-frame interval and `MaxFrameDelayCount` from the next frame, its rate control `rate_past_first_frame`'s, and
-    /// the rest left out (module doc). A change the session refuses leaves it as it was.
+    /// Before the first frame a new session of `config`; after it what a running one takes
+    /// (`running_takes`) and `MaxFrameDelayCount` from the next frame, and the rest left out
+    /// (module doc). A change the session refuses leaves it as it was.
     fn reconfigure(&mut self, config: &EncoderConfig) -> Result<(), VideoError> {
         if !self.encoded {
             if *config != self.config {
@@ -310,15 +309,9 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
             }
             return Ok(());
         }
-        let running = &self.config.settings;
         let mut taken = self.config.clone();
-        let asked = &config.settings;
-        taken.settings.rate_control =
-            rate_past_first_frame(running.rate_control, asked.rate_control);
-        taken.settings.frame_rate = asked.frame_rate;
-        taken.settings.key_frame_interval = asked.key_frame_interval;
-        taken.settings.key_frame_interval_duration = asked.key_frame_interval_duration;
-        taken.settings.max_frame_delay = asked.max_frame_delay;
+        taken.settings = running_takes(&self.config.settings, &config.settings);
+        taken.settings.max_frame_delay = config.settings.max_frame_delay;
         if taken != self.config {
             self.encoder.retune(&taken).map_err(open_error)?;
             self.config = taken;
