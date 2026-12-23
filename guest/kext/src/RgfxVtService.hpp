@@ -27,7 +27,8 @@
  * Its notification port, type 0, is the queue's.
  *
  * A lent surface is held, retained and its memory wired, from the send until the host's `rels`
- * names its lend, whatever becomes of the client, and is let go of at the service's stop. The
+ * names its lend, whatever becomes of the client, and is let go of at the service's stop, or on a
+ * thread call after the `rels`, which may be taken on a thread inside IOSurface's own lock. The
  * host writes a decoded picture into its pages meanwhile. Apple's kext of the class binds only to
  * Apple's VM device (106b:1a03), which no VM of ours has, so the two never load together.
  *
@@ -42,6 +43,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOSharedDataQueue.h>
 #include <IOKit/IOUserClient.h>
+#include <kern/thread_call.h>
 
 #include "RgfxVtRoutes.hpp"
 
@@ -91,8 +93,9 @@ public:
 	// (RGFX_VT_SURFACE_RUN_TABLE). kIOReturnSuccess, or why not, with nothing held.
 	IOReturn lend(task_t task, uint32_t surfaceId, RgfxVtSurface *record, RgfxPageRun *runs,
 	              uint32_t max);
-	// Lets go of the lend `name`, where the service holds it.
-	void letGoLend(uint64_t name);
+	// Lets go of the lend `name`, or for 0, which names none, of one the host returned: whether the
+	// service held it. Releases the surface, so on a thread that holds no lock of IOSurface's.
+	bool letGoLend(uint64_t name);
 
 private:
 	// One lend the service holds.
@@ -102,7 +105,13 @@ private:
 		IOMemoryDescriptor *memory;
 		// The surface's run table, prepared, where its runs were more than its message holds.
 		IOBufferMemoryDescriptor *table;
+		// The host let go of it (`rels`): returnsCall is to.
+		bool returned;
 	};
+	// Marks the lends named returned: whether any lend held is, for returnsCall to let go of
+	// (letGoReturned).
+	bool returnLends(const uint64_t *names, uint32_t count);
+	static void letGoReturned(thread_call_param_t self, thread_call_param_t);
 	// The run table of `memory`'s `length` bytes from `base`: wired memory of the service's,
 	// prepared, of whole pages, that holds their runs (RgfxPageRun, in order), its own runs into
 	// `runs` (at most `max`) and *count. nullptr where it is not made or its runs are more.
@@ -131,6 +140,9 @@ private:
 	Lend *lends;
 	uint32_t lendCount;
 	uint64_t lastLend;
+	// Lets go of the lends the host returned, on a thread of its own: made in the start, waited
+	// for in stop and at the free.
+	thread_call_t returnsCall;
 };
 
 class AppleVideoToolboxParavirtualizationUserClient : public IOUserClient {
