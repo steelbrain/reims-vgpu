@@ -454,18 +454,17 @@ fn qemu_img(profile: Profile, op: &str, tag: &str, disk: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The internal snapshots of the qcow2 image at `disk`, by name; none where it reads as none.
-fn tags(disk: &Path) -> Vec<String> {
-    qcow2::Image::open(disk)
-        .map(|i| i.snapshots.into_iter().map(|s| s.name).collect())
-        .unwrap_or_default()
+/// The internal snapshots of the qcow2 image at `disk`, by name ([`qcow2::names`]): none where no
+/// qcow2 image is there, and an error, not none, where one is there and can't be read.
+fn tags(disk: &Path) -> Result<Vec<String>> {
+    qcow2::names(disk)
 }
 
 /// Deletes the internal snapshots reims-ctl kept in the qcow2 image at `disk`, a copy of another
 /// VM's disk made for a new VM: they are that VM's, whose records the copy has none of. How many
 /// it deleted.
 pub fn drop_carried(disk: &Path, profile: Profile) -> Result<usize> {
-    let mine: Vec<String> = tags(disk)
+    let mine: Vec<String> = tags(disk)?
         .into_iter()
         .filter(|t| t.starts_with(TAG))
         .collect();
@@ -480,7 +479,7 @@ pub fn drop_carried(disk: &Path, profile: Profile) -> Result<usize> {
 /// directory has, saying how many of those it removed; then, where it found either, frees the
 /// clusters the cut left in use ([`reclaim`]). It goes by the directories, not the records, so a
 /// snapshot whose record this build can't read keeps its internal snapshots; where it can't read
-/// the directories, it removes nothing. While a restore's [`Journal`] is there, its [`UNDO`]
+/// the directories, it removes nothing, nor inside a disk whose snapshots it can't read. While a restore's [`Journal`] is there, its [`UNDO`]
 /// stays.
 fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
     let mut cut = false;
@@ -509,7 +508,8 @@ fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
             continue;
         }
         let disk = vm.dir.join(rel);
-        let stray: Vec<String> = tags(&disk)
+        let Ok(inside) = tags(&disk) else { continue };
+        let stray: Vec<String> = inside
             .into_iter()
             .filter(|t| {
                 t.strip_prefix(TAG)
@@ -1182,7 +1182,7 @@ pub fn restore(
     let (settings, config) = settings_now(vm, &file, &text)?;
     config.check()?;
     for f in internal(vm, &s) {
-        if !tags(&f).contains(&tag(&s.id)) {
+        if !tags(&f)?.contains(&tag(&s.id)) {
             bail!(
                 "{} no longer holds the snapshot {name:?}: it was replaced or changed outside \
                  reims-ctl, so the snapshot can't be restored",
@@ -1340,7 +1340,7 @@ fn forward(
     let internal = internal(vm, s);
     for disk in &internal {
         check_cancel(cancel)?;
-        if tags(disk).iter().any(|t| t == UNDO) {
+        if tags(disk)?.iter().any(|t| t == UNDO) {
             qemu_img(c.profile, "-d", UNDO, disk)?;
         }
         qemu_img(c.profile, "-c", UNDO, disk)?;
@@ -1459,7 +1459,7 @@ fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
         let _ = std::fs::remove_file(beside(&vm.dir.join(rel), OLD));
     }
     for disk in internal(vm, s) {
-        if tags(&disk).iter().any(|t| t == UNDO) {
+        if tags(&disk)?.iter().any(|t| t == UNDO) {
             qemu_img(vm.config.profile, "-d", UNDO, &disk)?;
         }
     }
@@ -1505,14 +1505,19 @@ pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<Str
     let s = find(vm, name)?;
     let held = held(vm, &s);
     let root = vm.dir.join(DIR);
+    // Which disks hold it, read before anything goes: a disk that can't be read keeps the
+    // snapshot whole, to be deleted once it can.
+    let mut inside = Vec::new();
+    for f in internal(vm, &s) {
+        if tags(&f)?.contains(&tag(&s.id)) {
+            inside.push(f);
+        }
+    }
     let going = root.join(format!(".{}.deleting", s.id));
     std::fs::rename(root.join(&s.id), &going)
         .with_context(|| format!("move {}", root.join(&s.id).display()))?;
-    for disk in s.disks.iter().filter(|d| d.how == How::Internal) {
-        let f = vm.dir.join(&disk.path);
-        if tags(&f).contains(&tag(&s.id)) {
-            qemu_img(vm.config.profile, "-d", &tag(&s.id), &f)?;
-        }
+    for f in &inside {
+        qemu_img(vm.config.profile, "-d", &tag(&s.id), f)?;
     }
     std::fs::remove_dir_all(&going).with_context(|| format!("remove {}", going.display()))?;
     tidy(vm, &parts(vm), progress);

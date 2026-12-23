@@ -10,8 +10,10 @@
 //! and data clusters it reaches with a refcount of 1. A compressed cluster, which qemu-img
 //! writes only when asked to, is counted as held by none.
 //!
-//! The images read are those qemu-img makes: no external data file, no extended L2 entries, and
-//! refcounts of 8 to 64 bits; another is refused. An image over a backing file reads as any
+//! The names are read of an image of any layout ([`names`]): what a snapshot may be deleted or gone
+//! back to by is decided from them, and qemu-img does both on every image it snapshots. The space
+//! is counted only in the images qemu-img makes unless told otherwise: no external data file, no
+//! extended L2 entries, and refcounts of 8 to 64 bits; another is refused. An image over a backing file reads as any
 //! other: its snapshots' table, their L1 tables and every cluster they count are in its own file,
 //! and a cluster it never wrote, read from the backing file, is in no L2 entry, so held by none.
 
@@ -38,6 +40,56 @@ pub struct Entry {
     pub name: String,
     l1_offset: u64,
     l1_size: u32,
+}
+
+/// The names of the internal snapshots of the qcow2 image at `path`, however it lays its clusters
+/// out: only its header and its snapshot table are read, which every version and feature keeps
+/// alike. None where no file is there, or it is no qcow2 image; an error where it is one and its
+/// table can't be read.
+pub fn names(path: &Path) -> Result<Vec<String>> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        f => f.with_context(|| format!("open {}", path.display()))?,
+    };
+    let read = || -> Result<Vec<String>> {
+        let mut h = [0u8; 72];
+        if file.metadata()?.len() < h.len() as u64 {
+            return Ok(Vec::new());
+        }
+        file.read_exact_at(&mut h, 0)?;
+        if h[..4] != *b"QFI\xfb" {
+            return Ok(Vec::new());
+        }
+        Ok(entries(&file, &h)?.into_iter().map(|e| e.name).collect())
+    };
+    read().with_context(|| format!("read the snapshots inside {}", path.display()))
+}
+
+/// The snapshot table of the qcow2 image `file`, whose header starts with `h`.
+fn entries(file: &File, h: &[u8]) -> Result<Vec<Entry>> {
+    let count = be32(h, 60);
+    ensure!(count <= MOST_SNAPSHOTS, "{count} snapshots");
+    let mut entries = Vec::with_capacity(count as usize);
+    let mut at = be64(h, 64);
+    for _ in 0..count {
+        let mut e = [0u8; 40];
+        file.read_exact_at(&mut e, at)?;
+        let extra = u64::from(be32(&e, 36));
+        let (id_len, name_len) = (u64::from(be16(&e, 12)), u64::from(be16(&e, 14)));
+        ensure!(
+            extra <= 1 << 20,
+            "a snapshot with {extra} bytes of extra data"
+        );
+        let mut name = vec![0u8; name_len as usize];
+        file.read_exact_at(&mut name, at + 40 + extra + id_len)?;
+        entries.push(Entry {
+            name: String::from_utf8_lossy(&name).into_owned(),
+            l1_offset: be64(&e, 0),
+            l1_size: be32(&e, 8),
+        });
+        at += (40 + extra + id_len + name_len).next_multiple_of(8);
+    }
+    Ok(entries)
 }
 
 pub struct Image {
@@ -104,28 +156,7 @@ impl Image {
         let refcount_table = (table.as_chunks::<8>().0.iter())
             .map(|e| u64::from_be_bytes(*e))
             .collect();
-        let count = be32(&h, 60);
-        ensure!(count <= MOST_SNAPSHOTS, "{count} snapshots");
-        let mut snapshots = Vec::with_capacity(count as usize);
-        let mut at = be64(&h, 64);
-        for _ in 0..count {
-            let mut e = [0u8; 40];
-            file.read_exact_at(&mut e, at)?;
-            let extra = u64::from(be32(&e, 36));
-            let (id_len, name_len) = (u64::from(be16(&e, 12)), u64::from(be16(&e, 14)));
-            ensure!(
-                extra <= 1 << 20,
-                "a snapshot with {extra} bytes of extra data"
-            );
-            let mut name = vec![0u8; name_len as usize];
-            file.read_exact_at(&mut name, at + 40 + extra + id_len)?;
-            snapshots.push(Entry {
-                name: String::from_utf8_lossy(&name).into_owned(),
-                l1_offset: be64(&e, 0),
-                l1_size: be32(&e, 8),
-            });
-            at += (40 + extra + id_len + name_len).next_multiple_of(8);
-        }
+        let snapshots = entries(&file, &h)?;
         Ok(Image {
             file,
             cluster_bits,

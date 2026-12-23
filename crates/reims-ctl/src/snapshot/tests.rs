@@ -27,6 +27,11 @@ impl std::error::Error for Cut {}
 
 const MIB: u64 = 1 << 20;
 
+/// [`super::tags`], of a disk that reads.
+fn tags(disk: &Path) -> Vec<String> {
+    super::tags(disk).unwrap()
+}
+
 /// A raw image of 4 MiB: `fill` in its first 2 MiB, a hole after.
 fn raw_image(p: &Path, fill: u8) {
     use crate::os::FileExt;
@@ -360,6 +365,77 @@ fn a_disk_over_a_backing_file_keeps_its_snapshots_inside_itself() {
     assert_eq!(read_qcow2(&img, &base), filled(b'a'));
     delete(&vm, "first", &mut |_| {}).unwrap();
     assert_eq!(tags(&disk), [tag(&second.id)]);
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+}
+
+/// A user's own disk may lay its clusters out otherwise than qemu-img does unless told (extended
+/// L2 entries, refcounts of 2 bits), and qemu-img takes snapshots inside it all the same: their
+/// names read as any image's, where the space they hold does not. No file, and one that is no
+/// qcow2 image, hold none; a table that can't be read is an error, not none, which a delete would
+/// take for a snapshot already gone.
+#[test]
+fn the_snapshots_inside_a_disk_of_any_layout_are_named() {
+    let env = Env::new("snap-layout");
+    let disk = env.root.join("d.qcow2");
+    let mut b = vec![0u8; 0x400];
+    b[..4].copy_from_slice(b"QFI\xfb");
+    b[4..8].copy_from_slice(&3u32.to_be_bytes());
+    b[20..24].copy_from_slice(&17u32.to_be_bytes());
+    // One snapshot, its table at 0x200: a name of 6 bytes after an id of 1.
+    b[60..64].copy_from_slice(&1u32.to_be_bytes());
+    b[64..72].copy_from_slice(&0x200u64.to_be_bytes());
+    b[0x200 + 12..][..2].copy_from_slice(&1u16.to_be_bytes());
+    b[0x200 + 14..][..2].copy_from_slice(&6u16.to_be_bytes());
+    b[0x228..0x22f].copy_from_slice(b"1a name");
+    // Extended L2 entries (incompatible bit 4) with refcounts of 16 bits, then of 2 bits.
+    for (features, order) in [(1u64 << 4, 4u32), (0, 1)] {
+        b[72..80].copy_from_slice(&features.to_be_bytes());
+        b[96..100].copy_from_slice(&order.to_be_bytes());
+        std::fs::write(&disk, &b).unwrap();
+        assert_eq!(super::tags(&disk).unwrap(), ["a name"]);
+        assert!(qcow2::Image::open(&disk).is_err());
+    }
+    assert!(tags(&env.root.join("gone.qcow2")).is_empty());
+    std::fs::write(&disk, b"a raw disk").unwrap();
+    assert!(tags(&disk).is_empty());
+    std::fs::write(&disk, &b[..0x210]).unwrap();
+    let e = super::tags(&disk).unwrap_err();
+    assert!(format!("{e:#}").contains("d.qcow2"), "{e:#}");
+}
+
+/// A disk of extended L2 entries, which `qemu-img create -o extended_l2=on` makes and a create
+/// takes, goes back to its snapshot, and a delete takes the snapshot out of it.
+#[test]
+fn a_disk_of_extended_l2_entries_goes_back_to_its_snapshot() {
+    let env = Env::new("snap-extended-l2");
+    let Some(img) = qemu_img_for(&env, "a_disk_of_extended_l2_entries_goes_back") else {
+        return;
+    };
+    let vm = x86_vm(&env, Some(&img));
+    let disk = vm.disk();
+    std::fs::remove_file(&disk).unwrap();
+    run(
+        &img,
+        &[
+            "create".as_ref(),
+            "-q".as_ref(),
+            "-f".as_ref(),
+            "qcow2".as_ref(),
+            "-o".as_ref(),
+            "extended_l2=on,cluster_size=128k".as_ref(),
+            disk.as_os_str(),
+            "4M".as_ref(),
+        ],
+    );
+    write_qcow2(&img, &disk, b'a');
+    let cancel = AtomicBool::new(false);
+    let s = take(&vm, Some("s"), &mut |_| {}, &cancel).unwrap();
+    assert_eq!(tags(&disk), [tag(&s.id)]);
+    write_qcow2(&img, &disk, b'b');
+    restore(&vm, "s", &mut |_| {}, &cancel).unwrap();
+    assert_eq!(read_qcow2(&img, &disk), filled(b'a'));
+    delete(&vm, "s", &mut |_| {}).unwrap();
+    assert!(tags(&disk).is_empty());
     assert_eq!(leftovers(&vm), Vec::<String>::new());
 }
 
