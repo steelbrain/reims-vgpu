@@ -2573,12 +2573,8 @@ only where no negotiation can carry it.
   made, of one level too, is the platform's tiled form (below); a public or
   surface one is its public form; one with no record is tiled where it has
   more than one level, which the tiled creator alone makes, and public
-  otherwise. A cause changes nothing of how its message is carried out. The
-  host names the creator in the line of what a texture over a buffer asked
-  (`reims_vgpu::graphics::asked_pitch`) and counts each creator's textures,
-  their asked storage modes, those over a heap's buffer, those the platform
-  lays in place with their bytes, and their `TEXTURE_DID_MODIFY_DATA`s by
-  cause (`texture-over-buffer-*` and `texture-modified-*`). Every host offers it, and the x86-64 and arm64e
+  otherwise. The storage mode, the flag and a cause change nothing of how
+  their message is carried out. Every host offers it, and the x86-64 and arm64e
   kexts take it and pass it to the bundle as their feature bit 1 << 25
   `TextureCreator`. A kext built before it, or one on a host before it, takes
   nothing, and its bundle sends today's bytes: no record, and
