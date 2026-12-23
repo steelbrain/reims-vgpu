@@ -245,13 +245,8 @@ repeats the ones code cites.
   reinterpretation (`wrapping_add`, `overflowing_mul`, `u64::from`,
   `cast_signed`). `core::num` holds the rest: `div0`/`rem0` for a divisor
   the guest or host can make zero, `Truncate::low_u32/u16/u8`,
-  `ToUsize`/`ToU64` (lossless on the 64-bit target), `const_u64` for layout
-  constants, `align_up_wrapping`, `add_u64_into_u32` and `refresh_16_16`.
-  An integer result the guest sees goes through the rule of `num` that
-  names it: a mask bit through `bit32`, `bit64` or `bit64_set` (the shift
-  mod the width), a narrow field's widening through `zero_extend_16`,
-  `sign_extend_16` or `sign_extend_32`, and a copy between aliased mappings
-  through `forward_copy`.
+  `ToUsize`/`ToU64` (lossless on the 64-bit target), `align_up_wrapping`
+  and `bit32`, a mask bit whose shift is taken mod 32.
   Division by a constant takes a `NonZero` divisor built in a const block,
   `x / const { NonZeroU64::new(8).unwrap() }`, which
   `integer_division_remainder_used` accepts. A float conversion is an `as`
