@@ -84,7 +84,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             screen_size: MtlSize::new(m.screen_width, m.screen_height, m.screen_depth),
             mutability: (m.flags & RGFX_RATE_MAP_MUTABILITY_SET != 0)
                 .then_some(u64::from(m.mutability)),
-            min_factor: None,
         });
         let stride = size_of::<RgfxRateMapLayer>() as u64;
         let mut layers = Vec::new();

@@ -157,12 +157,10 @@ pub struct HeapDesc {
     pub pin_block: Option<u64>,
 }
 
-/// What `GpuDevice::new_heap` answers: the heap, and its descriptor's options.
+/// What `GpuDevice::new_heap` answers: the heap, or what a nil one was for.
 pub struct HeapMade<P: Platform> {
     /// The heap; `None` for nil.
     pub heap: Option<P::Heap>,
-    /// The descriptor's `resourceOptions` as Metal reports them after the value was applied.
-    pub descriptor_resource_options: u64,
     /// What a nil heap was for ([`NilCause`]); [`NilCause::Other`] where the heap was made.
     pub nil: NilCause,
 }
@@ -183,8 +181,8 @@ pub enum NilCause {
 
 /// `MTLSamplerDescriptor`, as a value: each field is sent when set. Order: min filter, mag filter,
 /// LOD average, compare function, S, T and R address modes, mip filter, max anisotropy,
-/// normalized coordinates, argument buffer support, reduction mode, LOD min and max clamps, LOD
-/// bias, border colour, resource index.
+/// normalized coordinates, reduction mode, LOD min and max clamps, LOD bias, border colour,
+/// resource index.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[allow(missing_docs)] // each field is its setter's argument, named after it
 pub struct SamplerDesc {
@@ -198,7 +196,6 @@ pub struct SamplerDesc {
     pub mip_filter: Option<u64>,
     pub max_anisotropy: Option<u64>,
     pub normalized_coordinates: Option<bool>,
-    pub support_argument_buffers: Option<bool>,
     pub reduction_mode: Option<u64>,
     pub lod_min_clamp: Option<f32>,
     pub lod_max_clamp: Option<f32>,
@@ -242,8 +239,8 @@ pub struct ComputePassDesc {
     pub dispatch_type: Option<u64>,
 }
 
-/// `MTLIndirectCommandBufferDescriptor`, as a value: every field is sent but the resource index,
-/// which is sent when set. Order: field order, the resource index last.
+/// `MTLIndirectCommandBufferDescriptor`, as a value, of the fields the platform makes a buffer
+/// from: every one is sent but the resource index, which is sent when set. Order: field order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[allow(missing_docs)] // each field is its setter's argument, named after it
 pub struct IcbDesc {
@@ -251,36 +248,8 @@ pub struct IcbDesc {
     pub max_vertex_buffer_bind_count: u64,
     pub max_fragment_buffer_bind_count: u64,
     pub max_kernel_buffer_bind_count: u64,
-    pub max_object_buffer_bind_count: u64,
-    pub max_mesh_buffer_bind_count: u64,
-    pub max_kernel_threadgroup_memory_bind_count: u64,
-    pub max_object_threadgroup_memory_bind_count: u64,
     pub inherit_pipeline_state: bool,
     pub inherit_buffers: bool,
-    pub support_ray_tracing: bool,
-    pub support_dynamic_attribute_stride: bool,
-    /// `setMaxScissorRectCount:` (SPI).
-    pub max_scissor_rect_count: u64,
-    /// `setMaxViewportCount:` (SPI).
-    pub max_viewport_count: u64,
-    /// `setInheritStencilReferenceValues:` (SPI).
-    pub inherit_stencil_reference_values: bool,
-    /// `setInheritDepthTestBounds:` (SPI).
-    pub inherit_depth_test_bounds: bool,
-    /// `setInheritScissorRects:` (SPI).
-    pub inherit_scissor_rects: bool,
-    /// `setInheritViewports:` (SPI).
-    pub inherit_viewports: bool,
-    /// `setInheritBlendColor:` (SPI).
-    pub inherit_blend_color: bool,
-    /// `setAllowOverrideRenderStates:` (SPI; `NSInteger` in the runtime).
-    pub allow_override_render_states: i64,
-    pub inherit_depth_stencil_state: bool,
-    pub inherit_depth_bias: bool,
-    pub inherit_depth_clip_mode: bool,
-    pub inherit_cull_mode: bool,
-    pub inherit_front_facing_winding: bool,
-    pub inherit_triangle_fill_mode: bool,
     /// `setResourceIndex:` (SPI), when set.
     pub resource_index: Option<u64>,
 }
@@ -915,10 +884,9 @@ impl<P: Platform> fmt::Debug for FullComputePipelineDesc<'_, P> {
 /// `MTLTextureDescriptor`, as a value, from which the platform makes the descriptor.
 ///
 /// The first nine fields are always sent; [`Default`] gives Metal's own defaults for them. The
-/// others are sent when set. Order: texture type, framebuffer-only, drawable, GPU-optimized
-/// contents, width, height, depth, mipmap level count, sample count, array length, usage, pixel
-/// format, resource options, protection options, write swizzle, swizzle, resource index and its
-/// force flag, then rotation.
+/// others are sent when set. Order: texture type, width, height, depth, mipmap level count, sample
+/// count, array length, usage, pixel format, resource options, protection options, swizzle,
+/// resource index and its force flag, then rotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)] // each field is its setter's argument, named after it
 pub struct TextureDesc {
@@ -937,13 +905,6 @@ pub struct TextureDesc {
     pub resource_index: Option<(u64, bool)>,
     /// `setProtectionOptions:` (SPI).
     pub protection_options: Option<u64>,
-    /// `setFramebufferOnly:` (SPI).
-    pub framebuffer_only: Option<bool>,
-    /// `setIsDrawable:` (SPI).
-    pub is_drawable: Option<bool>,
-    /// `setWriteSwizzleEnabled:` (SPI).
-    pub write_swizzle_enabled: Option<bool>,
-    pub allow_gpu_optimized_contents: Option<bool>,
     /// `setRotation:` (SPI).
     pub rotation: Option<u64>,
 }
@@ -973,10 +934,6 @@ impl Default for TextureDesc {
             swizzle: None,
             resource_index: None,
             protection_options: None,
-            framebuffer_only: None,
-            is_drawable: None,
-            write_swizzle_enabled: None,
-            allow_gpu_optimized_contents: None,
             rotation: None,
         }
     }
@@ -1074,15 +1031,13 @@ pub enum SurfaceMatrix {
 }
 
 /// `MTLRasterizationRateMapDescriptor`, as a value, from which the platform makes the descriptor;
-/// its layers are set on the made descriptor. Order: screen size, mutability, min factor.
+/// its layers are set on the made descriptor. Order: screen size, mutability.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RateMapDesc {
     /// `setScreenSize:`.
     pub screen_size: MtlSize,
     /// `setMutability:`, when set.
     pub mutability: Option<u64>,
-    /// `setMinFactor:` (SPI), when set.
-    pub min_factor: Option<f32>,
 }
 
 /// How many colour attachments a render pass has.
@@ -1302,7 +1257,6 @@ mod tests {
             resource_options: Some(0x20),
             resource_index: Some((5, true)),
             rotation: Some(1),
-            is_drawable: Some(false),
             ..TextureDesc::default()
         });
         assert_eq!(sels(&p, m), ["setPixelFormat:", "setResourceOptions:"]);
@@ -1326,7 +1280,6 @@ mod tests {
         let d = p.rate_map_descriptor(&RateMapDesc {
             screen_size: MtlSize::new(4, 4, 0),
             mutability: Some(1),
-            min_factor: Some(0.5),
         });
         assert!(sels(&p, m).is_empty(), "no ordered call");
         assert_eq!(d.layer_count(), 0);
@@ -1388,7 +1341,6 @@ mod tests {
                 pin_block: None,
             })
             .unwrap();
-        assert_eq!(made.descriptor_resource_options, 0x20);
         assert_eq!(made.heap.map(|h| h.resource_options()), Some(0x20));
 
         let s = d

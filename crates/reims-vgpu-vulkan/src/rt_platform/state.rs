@@ -12,7 +12,7 @@
 //!   command buffer committed before its give-back has completed (`super::texture`'s
 //!   `OwnIndices::give_back`). Its `gpuResourceID` is rt's, the index and the
 //!   translator's word of its descriptor, and its `resourceIndex` the index.
-//!   `supportArgumentBuffers` changes nothing: every state has an index. A cubic filter (Metal's
+//!   `supportArgumentBuffers` is not carried here: every state has an index. A cubic filter (Metal's
 //!   undeclared filter 2) is made and filters as nearest, as an x86 Mac's does. rt refuses a state
 //!   past the device's samplers (`rt-refused-limit`), and a state the guest places at an index it
 //!   did not reserve, on a rule of rt's own (`rt-refused-ours`): nil, counted.
@@ -74,7 +74,7 @@ pub(super) fn value<T: TryFrom<u32>>(what: &str, raw: u64) -> Result<T, String> 
 }
 
 /// rt's sampler descriptor of `d`, each value set in the value's order and Metal's default for
-/// each unset. `supportArgumentBuffers` and the resource index are not the descriptor's.
+/// each unset. The resource index is not the descriptor's.
 ///
 /// Err: the first value rt's descriptor has no value of, named.
 pub fn rt_sampler_descriptor(d: &SamplerDesc) -> Result<rt::SamplerDescriptor, String> {

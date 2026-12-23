@@ -73,14 +73,6 @@ impl Fk<kind::TextureDescriptor> {
             d.array_length = desc.array_length;
             d.usage = desc.usage;
             d.pixel_format = desc.pixel_format;
-            let set = |to: &mut bool, v: Option<bool>| *to = v.unwrap_or(*to);
-            set(&mut d.framebuffer_only, desc.framebuffer_only);
-            set(&mut d.is_drawable, desc.is_drawable);
-            set(
-                &mut d.allow_gpu_optimized_contents,
-                desc.allow_gpu_optimized_contents,
-            );
-            set(&mut d.write_swizzle_enabled, desc.write_swizzle_enabled);
             d.resource_options = desc.resource_options.unwrap_or(d.resource_options);
             d.protection_options = desc.protection_options.unwrap_or(d.protection_options);
             d.swizzle = desc.swizzle.unwrap_or(d.swizzle);

@@ -258,14 +258,6 @@ pub struct TexDesc {
     pub resource_index: Option<u64>,
     /// `forceResourceIndex` (SPI).
     pub force_resource_index: bool,
-    /// `framebufferOnly` (SPI).
-    pub framebuffer_only: bool,
-    /// `isDrawable` (SPI).
-    pub is_drawable: bool,
-    /// `writeSwizzleEnabled` (SPI).
-    pub write_swizzle_enabled: bool,
-    /// `allowGPUOptimizedContents`.
-    pub allow_gpu_optimized_contents: bool,
 }
 
 impl Default for TexDesc {
@@ -291,10 +283,6 @@ impl Default for TexDesc {
             protection_options: 0,
             resource_index: None,
             force_resource_index: false,
-            framebuffer_only: false,
-            is_drawable: false,
-            write_swizzle_enabled: false,
-            allow_gpu_optimized_contents: true,
         }
     }
 }

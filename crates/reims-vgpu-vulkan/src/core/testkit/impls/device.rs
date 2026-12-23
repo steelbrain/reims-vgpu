@@ -796,7 +796,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         Ok(HeapMade {
             nil: heap.as_ref().err().copied().unwrap_or_default(),
             heap: heap.ok(),
-            descriptor_resource_options: opts,
         })
     }
 
@@ -835,7 +834,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         Ok(HeapMade {
             nil: heap.as_ref().err().copied().unwrap_or_default(),
             heap: heap.ok(),
-            descriptor_resource_options: opts,
         })
     }
 

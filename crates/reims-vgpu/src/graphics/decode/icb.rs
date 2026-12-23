@@ -21,15 +21,10 @@
 
 use reims_vgpu_graphics::icb::*;
 use reims_vgpu_graphics::wire::{
-    RGFX_EVT_ICB_STATE, RGFX_ICB_INHERIT_BLEND_COLOR, RGFX_ICB_INHERIT_BUFFERS,
-    RGFX_ICB_INHERIT_CULL_MODE, RGFX_ICB_INHERIT_DEPTH_BIAS, RGFX_ICB_INHERIT_DEPTH_CLIP_MODE,
-    RGFX_ICB_INHERIT_DEPTH_STENCIL_STATE, RGFX_ICB_INHERIT_DEPTH_TEST_BOUNDS,
-    RGFX_ICB_INHERIT_FRONT_FACING_WINDING, RGFX_ICB_INHERIT_PIPELINE_STATE,
-    RGFX_ICB_INHERIT_SCISSOR_RECTS, RGFX_ICB_INHERIT_STENCIL_REFERENCE_VALUES,
-    RGFX_ICB_INHERIT_TRIANGLE_FILL_MODE, RGFX_ICB_INHERIT_VIEWPORTS, RGFX_ICB_SLOTS_RENDER,
-    RGFX_ICB_SUPPORT_DYNAMIC_ATTRIBUTE_STRIDE, RGFX_ICB_SUPPORT_RAY_TRACING,
-    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RgfxIcbCreate,
-    RgfxIcbSlotPagesRun, RgfxIcbSlotRun, RgfxIcbSlots, RgfxIcbState, RgfxIcbWrite, RgfxMsgHeader,
+    RGFX_EVT_ICB_STATE, RGFX_ICB_INHERIT_BUFFERS, RGFX_ICB_INHERIT_PIPELINE_STATE,
+    RGFX_ICB_SLOTS_RENDER, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
+    RgfxIcbCreate, RgfxIcbSlotPagesRun, RgfxIcbSlotRun, RgfxIcbSlots, RgfxIcbState, RgfxIcbWrite,
+    RgfxMsgHeader,
 };
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -80,36 +75,17 @@ fn note_pipeline((mask, pipeline): (u64, u64), pending: &mut HashSet<u64>, named
     }
 }
 
-/// The platform's descriptor of an `ICB_CREATE`: every field the guest's descriptor answered.
+/// The platform's descriptor of an `ICB_CREATE`, of the fields the platform makes a buffer from.
+/// The rest (the object, mesh, threadgroup memory, scissor and viewport counts, the other inherits
+/// and the supports) is of commands and states no buffer of the platform's holds.
 pub(super) fn icb_desc(m: &RgfxIcbCreate) -> IcbDesc {
-    let flag = |bit: u32| m.flags & bit != 0;
     IcbDesc {
         command_types: m.command_types.into(),
         max_vertex_buffer_bind_count: m.max_vertex_buffer_bind_count.into(),
         max_fragment_buffer_bind_count: m.max_fragment_buffer_bind_count.into(),
         max_kernel_buffer_bind_count: m.max_kernel_buffer_bind_count.into(),
-        max_object_buffer_bind_count: m.max_object_buffer_bind_count.into(),
-        max_mesh_buffer_bind_count: m.max_mesh_buffer_bind_count.into(),
-        max_kernel_threadgroup_memory_bind_count: m.max_kernel_threadgroup_memory_bind_count.into(),
-        max_object_threadgroup_memory_bind_count: m.max_object_threadgroup_memory_bind_count.into(),
-        inherit_pipeline_state: flag(RGFX_ICB_INHERIT_PIPELINE_STATE),
-        inherit_buffers: flag(RGFX_ICB_INHERIT_BUFFERS),
-        support_ray_tracing: flag(RGFX_ICB_SUPPORT_RAY_TRACING),
-        support_dynamic_attribute_stride: flag(RGFX_ICB_SUPPORT_DYNAMIC_ATTRIBUTE_STRIDE),
-        max_scissor_rect_count: m.max_scissor_rect_count.into(),
-        max_viewport_count: m.max_viewport_count.into(),
-        inherit_stencil_reference_values: flag(RGFX_ICB_INHERIT_STENCIL_REFERENCE_VALUES),
-        inherit_depth_test_bounds: flag(RGFX_ICB_INHERIT_DEPTH_TEST_BOUNDS),
-        inherit_scissor_rects: flag(RGFX_ICB_INHERIT_SCISSOR_RECTS),
-        inherit_viewports: flag(RGFX_ICB_INHERIT_VIEWPORTS),
-        inherit_blend_color: flag(RGFX_ICB_INHERIT_BLEND_COLOR),
-        allow_override_render_states: m.allow_override_render_states.into(),
-        inherit_depth_stencil_state: flag(RGFX_ICB_INHERIT_DEPTH_STENCIL_STATE),
-        inherit_depth_bias: flag(RGFX_ICB_INHERIT_DEPTH_BIAS),
-        inherit_depth_clip_mode: flag(RGFX_ICB_INHERIT_DEPTH_CLIP_MODE),
-        inherit_cull_mode: flag(RGFX_ICB_INHERIT_CULL_MODE),
-        inherit_front_facing_winding: flag(RGFX_ICB_INHERIT_FRONT_FACING_WINDING),
-        inherit_triangle_fill_mode: flag(RGFX_ICB_INHERIT_TRIANGLE_FILL_MODE),
+        inherit_pipeline_state: m.flags & RGFX_ICB_INHERIT_PIPELINE_STATE != 0,
+        inherit_buffers: m.flags & RGFX_ICB_INHERIT_BUFFERS != 0,
         // The host's device numbers its buffers itself, which the answer gives the guest.
         resource_index: None,
     }
@@ -1918,7 +1894,8 @@ mod tests {
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_ICB_SLOTS, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_SURFACE_PAGES,
         RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
-        RGFX_ICB_SLOTS_COMPUTE, RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages,
+        RGFX_ICB_INHERIT_CULL_MODE, RGFX_ICB_INHERIT_DEPTH_STENCIL_STATE, RGFX_ICB_SLOTS_COMPUTE,
+        RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages,
     };
     use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
     use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -2079,7 +2056,7 @@ mod tests {
             .collect()
     }
 
-    /// A create carries the guest's whole descriptor to the platform's creator and is answered
+    /// A create carries the guest's descriptor to the platform's creator and is answered
     /// with the buffer's `gpuResourceID`, the buffer stored before the answer; a refused one with
     /// 0, and a short one invalid, storing nothing.
     #[test]
@@ -2098,12 +2075,7 @@ mod tests {
             max_vertex_buffer_bind_count: 2,
             max_fragment_buffer_bind_count: 1,
             max_kernel_buffer_bind_count: 3,
-            max_kernel_threadgroup_memory_bind_count: 31,
-            max_scissor_rect_count: 1,
-            max_viewport_count: 1,
             inherit_pipeline_state: true,
-            inherit_depth_stencil_state: true,
-            inherit_cull_mode: true,
             ..IcbDesc::default()
         };
         assert_eq!(

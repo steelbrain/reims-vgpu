@@ -4061,7 +4061,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded_answer
     }
 
-    /// [`heap::of_desc`]'s, with the descriptor's options as Metal's descriptor holds them: nil
+    /// [`heap::of_desc`]'s, of the descriptor's options as Metal's descriptor holds them: nil
     /// where Metal or rt refuses it, or a sparse heap ([`Unbuilt::Heap`]), counted.
     fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<RtPlatform>> {
         let recorded_call = crate::recorder::rec_call!("newHeapWithDescriptor:", self, desc);
@@ -4071,14 +4071,13 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             Ok(HeapMade {
                 nil: made.as_ref().err().copied().unwrap_or_default(),
                 heap: made.ok(),
-                descriptor_resource_options: held,
             })
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
 
-    /// [`heap::over_host_memory`]'s, with the descriptor's options: nil where Metal or rt refuses
+    /// [`heap::over_host_memory`]'s, of the descriptor's options: nil where Metal or rt refuses
     /// it, counted. The recording names the bytes and the descriptor, not the deallocator.
     fn new_heap_over_host_memory(
         &self,
@@ -4094,7 +4093,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             Ok(HeapMade {
                 nil: made.as_ref().err().copied().unwrap_or_default(),
                 heap: made.ok(),
-                descriptor_resource_options: held,
             })
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);

@@ -609,7 +609,8 @@ fn new_sampler<P: Platform>(
     let Some(m) = read::<RgfxSamplerCreate>(message) else {
         return Ok(Err(DecodeError::Malformed));
     };
-    // Our wire sends the whole descriptor, so every field is set; the LOD clamps and bias travel
+    // Our wire sends the whole descriptor, so every field is set (its argument buffer support,
+    // flag bit 2, has none here: every sampler state has an index); the LOD clamps and bias travel
     // as `f32` bits, and `flags` packs the booleans. The reduction mode and the bias are the
     // create's extension ([`RGFX_SAMPLER_CREATE_EXT_OFFSET`]); a create without one leaves both
     // unset, Metal's defaults.
@@ -630,7 +631,6 @@ fn new_sampler<P: Platform>(
         lod_max_clamp: Some(f32::from_bits(m.lod_max_clamp_bits)),
         normalized_coordinates: Some((m.flags & 1) != 0),
         lod_average: Some((m.flags & 2) != 0),
-        support_argument_buffers: Some((m.flags & 4) != 0),
         reduction_mode: ext.map(|e| e.reduction_mode.into()),
         lod_bias: ext.map(|e| f32::from_bits(e.lod_bias_bits)),
         resource_index: None,
@@ -10403,7 +10403,6 @@ mod tests {
                 lod_max_clamp: Some(f32::MAX),
                 normalized_coordinates: Some(true),
                 lod_average: Some(false),
-                support_argument_buffers: Some(false),
                 reduction_mode,
                 lod_bias,
                 resource_index: None,

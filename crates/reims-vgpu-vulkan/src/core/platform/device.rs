@@ -407,8 +407,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     ) -> RaiseResult<Result<P::Buffer, NilCause>> {
         Ok(self.new_buffer(desc)?.ok_or(NilCause::Other))
     }
-    /// sel: newHeapWithDescriptor: — from a heap descriptor made from `desc`, and that
-    /// descriptor's `resourceOptions` read after the creation.
+    /// sel: newHeapWithDescriptor: — from a heap descriptor made from `desc`.
     fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<P>>;
     /// sel: newHeapWithDescriptor: over `bytes` in place — a Shared heap of `desc` with `bytes`
     /// as its memory, zero-copy, as Metal makes one over one address range (`setAddressRanges:`
