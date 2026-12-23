@@ -91,6 +91,16 @@
 //!   OK is named Turn Off as it activates, through a CBT hook of the question thread's own
 //!   (`SetDlgItemTextW`): Turn Off left of Cancel, the default, which Return and Escape answer. The
 //!   display's end sends it Cancel ([`end_message_box`]).
+//! - **A restart, shutdown or sign-out of Windows** ([`hold_session`]) would end the process, and
+//!   with it cut the guest's power, with nobody asked. Windows asks each window first
+//!   (`WM_QUERYENDSESSION`), and SDL leaves the message to Windows' own handler, which agrees
+//!   (read from SDL 3.4.22's code). So the window answers no, with a reason
+//!   (`ShutdownBlockReasonCreate`), and Windows shows the reason over the whole screen beside its
+//!   own choice, to go on anyway or to cancel (Microsoft's documentation of "Shutdown Changes for
+//!   Windows Vista"). The guest is not asked to shut down: the person may cancel. Windows lets
+//!   only a process with a visible window hold the session's end so: a VM without one ends with
+//!   it. The message is sent, not posted, so SDL's message hook does not get it, and the window's
+//!   procedure is ours in front of SDL's.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -110,14 +120,16 @@ use windows_sys::Win32::System::Com::{
     CoUninitialize,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::Ime::{ImmAssociateContextEx, ImmGetContext, ImmReleaseContext};
 use windows_sys::Win32::UI::Shell::TaskbarList;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetWindowInfo, HCBT_ACTIVATE, HCBT_DESTROYWND, IDCANCEL, IDOK, MB_DEFBUTTON2,
-    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW,
-    SetDlgItemTextW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWINFO, WM_COMMAND,
-    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_SIZING,
+    CallNextHookEx, CallWindowProcW, GWLP_WNDPROC, GetWindowInfo, HCBT_ACTIVATE, HCBT_DESTROYWND,
+    IDCANCEL, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
+    MSG as WinMsg, MessageBoxW, PostMessageW, SetDlgItemTextW, SetWindowLongPtrW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWINFO, WM_COMMAND, WM_ENTERMENULOOP,
+    WM_ENTERSIZEMOVE, WM_QUERYENDSESSION, WM_SIZING, WNDPROC,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
@@ -231,6 +243,64 @@ pub(super) unsafe fn input_method_off(window: *mut SDL_Window, title: &str) {
              keys typed in it"
         );
     }
+}
+
+/// What Windows shows beside the VM where its end of the session waits for the window.
+const HOLDS: &str = "macOS is running in this VM. Cancel, and shut macOS down first.";
+
+/// What it shows while the VM is being saved ([`Topic::Saving`]).
+const HOLDS_SAVING: &str = "This VM is being saved, and turns off by itself.";
+
+thread_local! {
+    /// The procedure SDL gave its windows, all of one class, which [`session_proc`] stands before.
+    static SDL_PROC: Cell<WNDPROC> = const { Cell::new(None) };
+}
+
+/// Has the window whose handle is `hwnd` hold the end of the person's session (the module doc, "A
+/// restart, shutdown or sign-out of Windows").
+///
+/// # Safety
+///
+/// On the thread that made `hwnd`, a live window or null, not held yet.
+pub(super) unsafe fn hold_session(hwnd: *mut c_void) {
+    // SAFETY: the caller's promise; the procedure lives as long as the process. A null window is
+    // refused, with 0.
+    let before =
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, session_proc as *const () as isize) };
+    if before == 0 {
+        log::warn!(
+            target: "reims_vgpu_window";
+            "a window can't hold a restart of Windows, which then turns the VM off at once"
+        );
+        return;
+    }
+    // SAFETY: the window's own procedure, as Windows gave it: a function, not 0.
+    SDL_PROC.set(unsafe { std::mem::transmute::<isize, WNDPROC>(before) });
+}
+
+/// The window's procedure: no to the end of the session, with the reason, and SDL's for all else.
+unsafe extern "system" fn session_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message != WM_QUERYENDSESSION {
+        // SAFETY: the window's procedure before this one, with the message as it came.
+        return unsafe { CallWindowProcW(SDL_PROC.get(), hwnd, message, wparam, lparam) };
+    }
+    let reason = if close::topic() == Topic::Saving {
+        HOLDS_SAVING
+    } else {
+        HOLDS
+    };
+    // SAFETY: a window of this thread's, and a NUL-terminated string, copied.
+    let shown = unsafe { ShutdownBlockReasonCreate(hwnd, wide(reason).as_ptr()) } != 0;
+    log::info!(
+        target: "reims_vgpu_window", shown;
+        "Windows asks to end the session: the VM runs, so the window says no"
+    );
+    FALSE as LRESULT
 }
 
 /// Whether the window whose handle is `hwnd` has an input context, which an input method composes
@@ -953,5 +1023,34 @@ mod tests {
         );
         // SAFETY: the window made above, on this thread.
         unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// A window asked whether Windows may end the session says no, with a reason Windows can
+    /// show; before it held the session it said yes, and it handles its other messages as before.
+    #[test]
+    fn a_window_holds_the_session_s_end_with_a_reason() {
+        use windows_sys::Win32::System::Shutdown::ShutdownBlockReasonQuery;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, GetWindowTextLengthW, SendMessageW, SetWindowTextW,
+        };
+        let hwnd = hidden_window();
+        // SAFETY: the window made above, on this thread.
+        let ask = || unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0) };
+        assert_eq!(ask(), 1, "Windows' own answer");
+        // SAFETY: as above, once.
+        unsafe { hold_session(hwnd) };
+        assert_eq!(ask(), 0);
+        let mut reason = [0u16; 256];
+        let mut len = reason.len() as u32;
+        // SAFETY: the buffer and its length.
+        let read = unsafe { ShutdownBlockReasonQuery(hwnd, reason.as_mut_ptr(), &mut len) };
+        assert_ne!(read, 0, "no reason");
+        assert!(String::from_utf16_lossy(&reason).starts_with(HOLDS));
+        // SAFETY: as above, with a NUL-terminated title.
+        unsafe {
+            SetWindowTextW(hwnd, wide("title").as_ptr());
+            assert_eq!(GetWindowTextLengthW(hwnd), 5);
+            DestroyWindow(hwnd);
+        }
     }
 }

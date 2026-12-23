@@ -419,7 +419,10 @@ pub(crate) unsafe fn create_window(
     #[cfg(target_os = "windows")]
     if !sdl.is_null() {
         // SAFETY: the window just made, on this thread, which made it.
-        unsafe { super::super::windows::input_method_off(sdl, title) };
+        unsafe {
+            super::super::windows::input_method_off(sdl, title);
+            super::super::windows::hold_session(super::super::windows::handle_of(sdl));
+        }
     }
     #[cfg(not(target_os = "windows"))]
     let _ = (title, display);

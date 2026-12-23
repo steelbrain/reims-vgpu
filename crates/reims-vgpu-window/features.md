@@ -1493,6 +1493,15 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `manual` (the question on Wayland without zenity, X11 and Windows;
   Cancel, then Turn Off; on Windows with two displays, the other window
   taking clicks and keys while the question is up)
+- On a Windows host, a restart, shutdown or sign-out of Windows doesn't turn
+  the VM off unasked: the window holds it, and Windows' own screen, which
+  lets the person cancel or go on anyway, says "macOS is running in this VM.
+  Cancel, and shut macOS down first." While the VM is being saved it says "This
+  VM is being saved, and turns off by itself." Once the VM has ended nothing
+  holds Windows. The guest is told nothing, as the person may cancel. A VM
+  with no window ends with Windows, which lets only a window hold it.
+  `test: native::windows::a_window_holds_the_session_s_end_with_a_reason`,
+  `manual` (Restart in the Start menu with a guest at its desktop)
 - A GPU the driver reports lost, which the library makes no new device for:
   the window stays open and keeps the last frame it showed, and draws no
   more. Its swapchain makes no Vulkan call on the lost device from then on,
