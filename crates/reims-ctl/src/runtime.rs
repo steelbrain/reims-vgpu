@@ -300,7 +300,12 @@ fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
             )
         };
         let saved = crate::suspend::open(vm).map_err(cut)?;
-        if saved.finish_load(vm, &mut q).is_err() {
+        if let Err(e) = saved.finish_load(vm, &mut q) {
+            // With the whole state in QEMU the guest may have run on, and its disk with it.
+            let whole = |s: serde_json::Value| s["status"] == "completed";
+            if q.execute("query-migrate", None).map_or(true, whole) {
+                return Err(cut(e));
+            }
             drop(q);
             if let Some(p) = pid(vm) {
                 power_off(vm, p, &mut |_: &str| {}).map_err(cut)?;
@@ -5982,6 +5987,8 @@ mod tests {
         qemu: std::sync::Arc<std::sync::Mutex<Option<TestQemuOf>>>,
         /// Whether QEMU still writes a suspend's state, until `migrate_cancel`.
         migrating: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Whether the state QEMU was taking broke off.
+        broke_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[cfg(unix)]
@@ -6036,6 +6043,8 @@ mod tests {
             let (now, running) = (status.clone(), qemu.clone());
             let migrating = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let writes = migrating.clone();
+            let broke_off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let broke = broke_off.clone();
             let asked = fake_qmp_replying(&vm.qmp_socket(), move |command| {
                 if refused.contains(&command) {
                     let desc = format!("The command {command} has not been found");
@@ -6054,6 +6063,9 @@ mod tests {
                     "qom-list" => json!([{ "name": "xhci", "type": "child<qemu-xhci>" }]),
                     "query-migrate" if writes.load(Ordering::SeqCst) => {
                         json!({ "status": "active" })
+                    }
+                    "query-migrate" if broke.load(Ordering::SeqCst) => {
+                        json!({ "status": "failed" })
                     }
                     "query-migrate" => json!({ "status": "completed" }),
                     "migrate_cancel" => {
@@ -6084,6 +6096,7 @@ mod tests {
                 asked,
                 qemu,
                 migrating,
+                broke_off,
             }
         }
 
@@ -6371,14 +6384,15 @@ mod tests {
         assert_eq!(*f.status.lock().unwrap(), "running");
     }
 
-    /// A start killed before QEMU had the whole state leaves a QEMU that can take it no more: a resume
-    /// ends that one and starts the VM again, as it ran, held by nobody, its state still there. What
-    /// that start says where it fails is what the resume says.
+    /// A start killed before QEMU had the whole state leaves a QEMU that can take it no more: a
+    /// resume ends that one and starts the VM again, as it ran, held by nobody, its state still
+    /// there. What that start says where it fails is what the resume says.
     #[test]
     fn a_resume_starts_a_vm_again_whose_start_was_killed_midway() {
         for fails in [false, true] {
             let tag = if fails { "midway-no" } else { "midway-yes" };
-            let f = FakeQemu::refusing(tag, "inmigrate", false, &["query-migrate"]);
+            let f = FakeQemu::new(tag, "inmigrate", false);
+            f.broke_off.store(true, Ordering::SeqCst);
             crate::suspend::tests::leave_suspended(&f.vm);
             let ran_headless = crate::suspend::open(&f.vm).unwrap().headless();
             let started = std::cell::Cell::new(None);
@@ -6403,6 +6417,19 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// A QEMU that has the whole state may have let its guest run on, so a resume that cannot tell
+    /// ends nothing and starts nothing: it names the way on, and the state is kept.
+    #[test]
+    fn a_resume_ends_no_qemu_that_has_the_whole_state() {
+        let f = FakeQemu::refusing("whole-no-cont", "inmigrate", false, &["cont"]);
+        crate::suspend::tests::leave_suspended(&f.vm);
+        let e = resume_by(&f.vm, &|_| panic!("started again")).unwrap_err();
+        let way = format!("reims-ctl stop {} --force", f.vm.name());
+        assert!(e.to_string().contains(&way), "{e}");
+        assert!(pid(&f.vm).is_some());
+        assert!(crate::suspend::saved(&f.vm));
     }
 
     /// A suspend that was killed part way leaves the VM's guest standing still, its state not whole:
