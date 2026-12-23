@@ -1,7 +1,7 @@
 //! A VideoToolbox compression session of one stream on the host's hardware encoder
 //! ([`Encoder`]), made with the properties a guest's paravirtual encoder session set
 //! ([`EncoderConfig`], given back to VideoToolbox as [`properties_of`] names them), its source
-//! frames written into pixel buffers of the session's own pool ([`FrameBuffer`], IOSurfaces), and
+//! frames written into pixel buffers of the session's own pool ([`PixelBuffer`], IOSurfaces), and
 //! its samples ([`Sample`]) as VideoToolbox gives them. What the host's hardware encodes is
 //! VideoToolbox's own answer ([`encoder_offers`]).
 //!
@@ -44,10 +44,9 @@ use crate::paravirt::encoder::{
 };
 use crate::paravirt::{EncoderConfig, Ready};
 
-use super::decoder::Surface;
 use super::{
-    Cf, Codec, VtError, array, bytes_of, checked, dictionary, ffi, flag_in, number, number_f64,
-    number_i64, string, text_of,
+    Cf, Codec, PixelBuffer, VtError, array, bytes_of, checked, dictionary, ffi, flag_in, number,
+    number_f64, number_i64, string, text_of,
 };
 
 /// The most frames VideoToolbox is given before the first of them is out (module doc).
@@ -393,36 +392,6 @@ pub struct Encoded {
     pub late: usize,
 }
 
-/// A pixel buffer of a session's pool, held until this goes, which a source frame is written into
-/// before [`Encoder::encode`] takes it.
-pub struct FrameBuffer(Cf);
-
-impl FrameBuffer {
-    /// Its CoreVideo pixel format.
-    pub fn pixel_format(&self) -> FourCc {
-        // SAFETY: a live pixel buffer.
-        FourCc(unsafe { ffi::CVPixelBufferGetPixelFormatType(self.0.as_ptr()) })
-    }
-
-    /// Its width and height.
-    pub fn size(&self) -> (usize, usize) {
-        // SAFETY: a live pixel buffer.
-        unsafe {
-            (
-                ffi::CVPixelBufferGetWidth(self.0.as_ptr()),
-                ffi::CVPixelBufferGetHeight(self.0.as_ptr()),
-            )
-        }
-    }
-
-    /// The IOSurface its bytes lie in; `None` for a pixel buffer with none.
-    pub fn surface(&self) -> Option<Surface> {
-        // SAFETY: a live pixel buffer, whose surface (got, not copied) is retained for the
-        // `Surface` to hold.
-        unsafe { Cf::retained(ffi::CVPixelBufferGetIOSurface(self.0.as_ptr())) }.map(Surface)
-    }
-}
-
 /// A compression session of one stream on the hardware encoder (module doc).
 pub struct Encoder {
     session: Cf,
@@ -582,7 +551,7 @@ impl Encoder {
     }
 
     /// A pixel buffer of the session's pool, for a source frame to be written into.
-    pub fn frame_buffer(&self) -> Result<FrameBuffer, VtError> {
+    pub fn frame_buffer(&self) -> Result<PixelBuffer, VtError> {
         // SAFETY: a live session; its pool is got, not copied, and used while the session lives.
         let pool = unsafe { ffi::VTCompressionSessionGetPixelBufferPool(self.session.as_ptr()) };
         if pool.is_null() {
@@ -594,7 +563,7 @@ impl Encoder {
             unsafe { ffi::CVPixelBufferPoolCreatePixelBuffer(ptr::null(), pool, &raw mut buffer) };
         checked("CVPixelBufferPoolCreatePixelBuffer", status)?;
         Cf::created(buffer)
-            .map(FrameBuffer)
+            .map(PixelBuffer)
             .ok_or(VtError::new("CVPixelBufferPoolCreatePixelBuffer", -1))
     }
 
@@ -604,7 +573,7 @@ impl Encoder {
     /// more are than the guest's `MaxFrameDelayCount`, each wait up to [`OUTPUT_WAIT`].
     pub fn encode(
         &mut self,
-        frame: &FrameBuffer,
+        frame: &PixelBuffer,
         pts: i64,
         duration: i64,
         force_key_frame: bool,

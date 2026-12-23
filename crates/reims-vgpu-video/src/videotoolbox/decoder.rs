@@ -1,5 +1,5 @@
 //! A VideoToolbox decompression session of one stream ([`Decoder`]), and the pictures it lands
-//! ([`Picture`]) in IOSurfaces of its pool ([`Surface`]).
+//! ([`PixelBuffer`]) in IOSurfaces of its pool ([`Surface`]).
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
@@ -107,7 +107,7 @@ impl Decoder {
 
     /// Decodes the access unit of `units` (NAL units without start codes), and returns its
     /// picture once VideoToolbox has landed it: `None` for one that shows none.
-    pub fn decode(&mut self, units: &[&[u8]]) -> Result<Option<Picture>, VtError> {
+    pub fn decode(&mut self, units: &[&[u8]]) -> Result<Option<PixelBuffer>, VtError> {
         let mut data = Vec::new();
         for unit in units {
             push_length_prefixed(&mut data, unit);
@@ -132,7 +132,7 @@ impl Decoder {
         checked("VTDecompressionSessionWaitForAsynchronousFrames", status)?;
         match self.slot.0.lock().take() {
             None | Some(Ok(None)) => Ok(None),
-            Some(Ok(Some(buffer))) => Ok(Some(Picture(buffer))),
+            Some(Ok(Some(buffer))) => Ok(Some(PixelBuffer(buffer))),
             Some(Err(status)) => Err(VtError::new("the decoded frame", status)),
         }
     }
@@ -266,10 +266,12 @@ fn sample_buffer(format: &Cf, data: &[u8]) -> Result<Cf, VtError> {
     Cf::created(sample).ok_or(VtError::new("CMSampleBufferCreateReady", -1))
 }
 
-/// A picture VideoToolbox landed: its pixel buffer, held until this goes.
-pub struct Picture(Cf);
+/// A pixel buffer, held until this goes: a picture VideoToolbox landed, or one of an encoder's
+/// pool, which a source frame is written into before
+/// [`Encoder::encode`](super::Encoder::encode) takes it.
+pub struct PixelBuffer(pub(super) Cf);
 
-impl Picture {
+impl PixelBuffer {
     /// Its CoreVideo pixel format.
     pub fn pixel_format(&self) -> FourCc {
         // SAFETY: a live pixel buffer.
@@ -418,7 +420,7 @@ mod tests {
 
     /// The MD5 of a picture's planes, each row's `width * bytes_per_element` bytes in order, as
     /// ffmpeg hashes a frame of the same format.
-    fn picture_md5(picture: &Picture) -> String {
+    fn picture_md5(picture: &PixelBuffer) -> String {
         let surface = picture.surface().expect("an IOSurface");
         let _lock = surface.lock_read().expect("a read lock");
         let base = surface.base_address().expect("a base address").as_ptr();

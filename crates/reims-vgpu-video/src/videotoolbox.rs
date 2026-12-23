@@ -1,5 +1,5 @@
 //! VideoToolbox's hardware decoders on a Mac host: a decoder session of an H.264 or HEVC stream
-//! ([`Decoder`]) whose pictures VideoToolbox lands in IOSurfaces of its own pool ([`Picture`]),
+//! ([`Decoder`]) whose pictures VideoToolbox lands in IOSurfaces of its own pool ([`PixelBuffer`]),
 //! which the host's arm then copies into the surfaces the guest lent.
 //!
 //! - A session is made from the stream's parameter sets, NAL units without their start codes,
@@ -28,8 +28,8 @@ mod encoder;
 mod ffi;
 mod probe;
 
-pub use decoder::{Decoder, Picture, Surface, SurfaceLock, SurfacePlane};
-pub use encoder::{Encoded, Encoder, EncoderOffer, FrameBuffer, Output, Sample, encoder_offers};
+pub use decoder::{Decoder, PixelBuffer, Surface, SurfaceLock, SurfacePlane};
+pub use encoder::{Encoded, Encoder, EncoderOffer, Output, Sample, encoder_offers};
 pub use probe::{Offer, hardware_offers};
 
 /// A codec VideoToolbox decodes here.

@@ -7,7 +7,7 @@ use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::core::test_memory::{PAGE, Pages, PagesMemory};
 use reims_vgpu_video::paravirt::{self, Stream};
-use reims_vgpu_video::videotoolbox::{Codec, Decoder, Destination, Offer, Picture, SurfacePlane};
+use reims_vgpu_video::videotoolbox::{Codec, Decoder, Destination, Offer, PixelBuffer, SurfacePlane};
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
@@ -447,7 +447,7 @@ fn annex_b(units: &[&[u8]]) -> Vec<u8> {
 
 /// A picture's planes as VideoToolbox lays them out, and each plane's rows, its texels' bytes
 /// alone.
-fn rows_of(picture: &Picture) -> (Vec<SurfacePlane>, Vec<Vec<Vec<u8>>>) {
+fn rows_of(picture: &PixelBuffer) -> (Vec<SurfacePlane>, Vec<Vec<Vec<u8>>>) {
     let surface = picture.surface().expect("an IOSurface");
     let _lock = surface.lock_read().expect("a read lock");
     let base = surface.base_address().expect("a base address").as_ptr();
@@ -611,7 +611,6 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 parameter_sets: Vec::new(),
                 session: None,
                 imports: Imports::default(),
-                queue: None,
                 fail_makes: 0,
             };
             for (n, (units, want)) in aus.iter().zip(&want).enumerate() {
@@ -721,7 +720,6 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
         parameter_sets: Vec::new(),
         session: None,
         imports: Imports::default(),
-        queue: None,
         fail_makes: 0,
     };
     let land = |guest: &mut VtGuestDecoder<FakePlatform>, format: &[u8; 4], sets: &[u8]| {
@@ -848,7 +846,6 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
         parameter_sets: Vec::new(),
         session: None,
         imports: Imports::default(),
-        queue: None,
         fail_makes: 0,
     };
     let count = crate::platform::counted;

@@ -254,7 +254,6 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
             parameter_sets: Vec::new(),
             session: None,
             imports: Imports::default(),
-            queue: None,
             #[cfg(test)]
             fail_makes: 0,
         }))
@@ -326,35 +325,91 @@ struct VtGuestDecoder<P: Platform> {
     parameter_sets: Vec<u8>,
     session: Option<Session>,
     imports: Imports<P>,
-    /// The queue of its pictures' copies, made at the first.
-    queue: Option<P::CommandQueue>,
     /// How many of the next makes of a session a test fails, before VideoToolbox is asked.
     #[cfg(test)]
     fail_makes: usize,
 }
 
 /// The imports of IOSurfaces' memory, by their `IOSurfaceID` and base address, the newest last,
-/// and the counts' codes of an import made and of one kept.
+/// and the GPU's copies through them.
 struct Imports<P: Platform> {
     kept: Vec<(u32, usize, P::Buffer)>,
+    /// The copies' queue, made at the first.
+    queue: Option<P::CommandQueue>,
+    codes: Codes,
+}
+
+/// The counts' codes of [`Imports`]: of an import made and of one kept, of a copy and of the KiB
+/// of its planes' rows.
+struct Codes {
     made: &'static str,
     reused: &'static str,
+    copied: &'static str,
+    copied_kib: &'static str,
 }
 
 impl<P: Platform> Default for Imports<P> {
-    /// A decoder's: counted as [`IMPORTS_MADE`] and [`IMPORTS_REUSED`].
+    /// A decoder's.
     fn default() -> Self {
-        Self::counted(IMPORTS_MADE, IMPORTS_REUSED)
+        Self::counted(Codes {
+            made: IMPORTS_MADE,
+            reused: IMPORTS_REUSED,
+            copied: GPU_COPIED,
+            copied_kib: GPU_COPIED_KIB,
+        })
     }
 }
 
 impl<P: Platform> Imports<P> {
-    /// None yet, each later made counted as `made` and each kept as `reused`.
-    fn counted(made: &'static str, reused: &'static str) -> Self {
+    /// None yet, counted as `codes` from then on.
+    fn counted(codes: Codes) -> Self {
         Self {
             kept: Vec::new(),
-            made,
-            reused,
+            queue: None,
+            codes,
+        }
+    }
+
+    /// Copies `copies` between `surface`, locked for it, and the guest's surface that `guest` lies
+    /// over, into the guest's where `into_guest`, else out of it: by the GPU, on `device`, where
+    /// the session has that buffer and the copy is not declined, else by `by_cpu`, told why
+    /// (module doc).
+    fn copy(
+        &mut self,
+        device: &P::Device,
+        surface: &vt::Surface,
+        guest: Option<&P::Buffer>,
+        into_guest: bool,
+        copies: &[PlaneCopy],
+        by_cpu: impl FnOnce(&str) -> Result<(), VideoError>,
+    ) -> Result<LandedBy, VideoError> {
+        let length = surface.alloc_size().div_ceil(PAGE) * PAGE;
+        let by_gpu = match guest {
+            None => Err(Unblitted::Declined(
+                "the session handed no buffer over the guest's surface".to_owned(),
+            )),
+            Some(guest) => (self.of(device, surface, length))
+                .map_err(Unblitted::Declined)
+                .and_then(|import| {
+                    let queue = queue_in::<P>(&mut self.queue, device, QUEUE)
+                        .map_err(|why| Unblitted::Declined(format!("the copies: {why}")))?;
+                    let (from, to) = match into_guest {
+                        true => (&import, guest),
+                        false => (guest, &import),
+                    };
+                    gpu_copy::<P>(queue, from, to, copies)
+                }),
+        };
+        match by_gpu {
+            Ok(()) => {
+                let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
+                reims_vgpu_vulkan::answer::count_kind(self.codes.copied);
+                let kib = bytes.div_ceil(1024) as u64;
+                reims_vgpu_vulkan::answer::count_measure_by(self.codes.copied_kib, kib);
+                Ok(LandedBy::Gpu)
+            }
+            Err(Unblitted::Failed(why)) => Err(VideoError::Malfunction(why)),
+            Err(why) => by_cpu(&why.to_string()).map(|()| LandedBy::Cpu),
         }
     }
 }
@@ -511,7 +566,6 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             .ok_or_else(|| VideoError::Malfunction("a picture in no IOSurface".to_owned()))?;
         let planes = (surface.planes())
             .ok_or_else(|| VideoError::Malfunction("an IOSurface's planes".to_owned()))?;
-        let length = surface.alloc_size().div_ceil(PAGE) * PAGE;
         let copies = plane_copies(
             &planes,
             &output.layout.planes,
@@ -520,35 +574,14 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         )
         .map_err(VideoError::Unsupported)?;
         let _lock = surface.lock_read().map_err(decode_error)?;
-        let by_gpu = match output.buffer {
-            None => Err(Unblitted::Declined(
-                "the session handed no buffer over the guest's surface".to_owned(),
-            )),
-            Some(buffer) => (self.imports.of(&self.device, &surface, length))
-                .map_err(Unblitted::Declined)
-                .and_then(|source| {
-                    let queue =
-                        queue_in::<P>(&mut self.queue, &self.device, QUEUE).map_err(|why| {
-                            Unblitted::Declined(format!("the pictures' copies: {why}"))
-                        })?;
-                    gpu_copy::<P>(queue, &source, buffer, &copies)
-                }),
-        };
-        match by_gpu {
-            Ok(()) => {
-                let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
-                reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
-                let kib = bytes.div_ceil(1024) as u64;
-                reims_vgpu_vulkan::answer::count_measure_by(GPU_COPIED_KIB, kib);
-                Ok(Decoded::Landed(LandedBy::Gpu))
-            }
-            Err(Unblitted::Failed(why)) => Err(VideoError::Malfunction(why)),
-            Err(why) => {
-                copied_by_cpu(&why.to_string());
-                cpu_copy(&surface, output, &copies)?;
-                Ok(Decoded::Landed(LandedBy::Cpu))
-            }
-        }
+        let guest = output.buffer;
+        let landed = self
+            .imports
+            .copy(&self.device, &surface, guest, true, &copies, |why| {
+                copied_by_cpu(why);
+                cpu_copy(&surface, output, &copies)
+            })?;
+        Ok(Decoded::Landed(landed))
     }
 
     /// Every picture, by the GPU's copy into the guest's pages (module doc).
@@ -648,11 +681,11 @@ impl<P: Platform> Imports<P> {
             let kept = self.kept.remove(at);
             let buffer = kept.2.clone_ref();
             self.kept.push(kept);
-            reims_vgpu_vulkan::answer::count_measure(self.reused);
+            reims_vgpu_vulkan::answer::count_measure(self.codes.reused);
             return Ok(buffer);
         }
         let buffer = make()?;
-        reims_vgpu_vulkan::answer::count_measure(self.made);
+        reims_vgpu_vulkan::answer::count_measure(self.codes.made);
         if self.kept.len() == IMPORTS_KEPT {
             self.kept.remove(0);
         }

@@ -54,11 +54,9 @@ use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
 use super::super::decode::{GuestEncoder, GuestSource, running_takes};
-use super::super::video_blit::Unblitted;
-use super::super::video_host::queue_in;
 use super::super::vt::surface_view;
 use super::super::vt_encode::source_planes;
-use super::{Imports, PAGE, PlaneCopy, QUEUE, gpu_copy};
+use super::{Codes, Imports, PlaneCopy};
 
 /// The counts' code of a source frame the GPU copied into VideoToolbox's surface (module doc).
 pub(crate) const GPU_COPIED: &str = "video-vt-frames-gpu-copied";
@@ -88,8 +86,6 @@ pub(super) struct VtGuestEncoder<P: Platform> {
     /// Whether VideoToolbox took a frame: until then, a change makes a new session.
     encoded: bool,
     imports: Imports<P>,
-    /// The queue of its frames' copies, made at the first.
-    queue: Option<P::CommandQueue>,
     /// The frames VideoToolbox took whose output has not come, oldest first.
     pending: VecDeque<SourceFrame>,
     /// What to ring as an output comes, which a new session is told too.
@@ -131,49 +127,15 @@ impl<P: Platform> VtGuestEncoder<P> {
             encoder,
             config: config.clone(),
             encoded: false,
-            imports: Imports::counted(IMPORTS_MADE, IMPORTS_REUSED),
-            queue: None,
+            imports: Imports::counted(Codes {
+                made: IMPORTS_MADE,
+                reused: IMPORTS_REUSED,
+                copied: GPU_COPIED,
+                copied_kib: GPU_COPIED_KIB,
+            }),
             pending: VecDeque::new(),
             ready: None,
         })
-    }
-
-    /// Writes `source`'s frame into `surface`, a pool buffer's IOSurface locked for writing, by
-    /// `copies`: by the GPU where the source has a buffer and the copy is not declined, else by
-    /// the CPU (module doc).
-    fn fill(
-        &mut self,
-        source: &GuestSource<'_, P>,
-        surface: &vt::Surface,
-        copies: &[PlaneCopy],
-    ) -> Result<(), VideoError> {
-        let length = surface.alloc_size().div_ceil(PAGE) * PAGE;
-        let by_gpu = match source.buffer {
-            None => Err(Unblitted::Declined(
-                "the session handed no buffer over the guest's surface".to_owned(),
-            )),
-            Some(buffer) => (self.imports.of(&self.device, surface, length))
-                .map_err(Unblitted::Declined)
-                .and_then(|target| {
-                    let queue = queue_in::<P>(&mut self.queue, &self.device, QUEUE)
-                        .map_err(|why| Unblitted::Declined(format!("the frames' copies: {why}")))?;
-                    gpu_copy::<P>(queue, buffer, &target, copies)
-                }),
-        };
-        match by_gpu {
-            Ok(()) => {
-                let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
-                reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
-                let kib = bytes.div_ceil(1024) as u64;
-                reims_vgpu_vulkan::answer::count_measure_by(GPU_COPIED_KIB, kib);
-                Ok(())
-            }
-            Err(Unblitted::Failed(why)) => Err(VideoError::Malfunction(why)),
-            Err(why) => {
-                copied_by_cpu(&why.to_string());
-                cpu_fill(source, surface, copies)
-            }
-        }
     }
 
     /// The results of `outputs`, each given back as its frame came (module doc); an output of no
@@ -254,7 +216,12 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
         .map_err(VideoError::Unsupported)?;
         {
             let _lock = surface.lock_write().map_err(encode_error)?;
-            self.fill(source, &surface, &copies)?;
+            let guest = source.buffer;
+            self.imports
+                .copy(&self.device, &surface, guest, false, &copies, |why| {
+                    copied_by_cpu(why);
+                    cpu_fill(source, &surface, &copies)
+                })?;
         }
         let encoded = (self.encoder)
             .encode(

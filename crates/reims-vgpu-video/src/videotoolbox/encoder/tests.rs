@@ -252,7 +252,7 @@ impl Frame {
     }
 
     /// Writes it into `buffer`'s surface by the CPU, as the arm's CPU fallback writes a guest's.
-    fn write(&self, buffer: &FrameBuffer) {
+    fn write(&self, buffer: &PixelBuffer) {
         let surface = buffer.surface().expect("an IOSurface");
         let planes = surface.planes().expect("its planes");
         let _lock = surface.lock_write().expect("a write lock");
@@ -276,7 +276,7 @@ impl Frame {
 
 /// The samples of each plane of `picture`, a decoded picture of `like`'s format and size, on an
 /// 8-bit scale: 10-bit samples' top eight bits and their fraction.
-fn picture_samples(picture: &crate::videotoolbox::Picture, like: &Frame) -> [Vec<f64>; 2] {
+fn picture_samples(picture: &PixelBuffer, like: &Frame) -> [Vec<f64>; 2] {
     let surface = picture.surface().expect("an IOSurface");
     let planes = surface.planes().expect("its planes");
     let _lock = surface.lock_read().expect("a read lock");
@@ -918,7 +918,7 @@ fn the_hosts_encoders_are_measured() {
             &raw mut buffer,
         )
     };
-    let planar = Cf::created(buffer).map(FrameBuffer);
+    let planar = Cf::created(buffer).map(PixelBuffer);
     eprintln!(
         "MEASURE planar bytes: made {status}, an IOSurface {:?}",
         planar.as_ref().map(|b| b.surface().is_some())
