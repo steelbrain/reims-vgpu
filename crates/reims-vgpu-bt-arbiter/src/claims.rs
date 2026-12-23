@@ -166,9 +166,9 @@ const READS: [u16; 12] = [
 /// creation, scanning, its entries in the filter accept list and the resolving list with
 /// address resolution, the reads and sums that change nothing in R, and the commands on a link
 /// of its own. The arbiter takes more from the guest than these, those of the LE features it is
-/// not told of ([`GUEST_LE_FEATURES`]) among them. A macOS guest leaves its adapter off where LE Read Supported States is not among
-/// them (measured on macOS 26.7.2). Each later share of LE state with the guest adds its
-/// commands here.
+/// not told of ([`GUEST_LE_FEATURES`]) among them. A macOS guest leaves its adapter off where LE
+/// Read Supported States is not among them (measured on macOS 26.7.2). Each later share of LE
+/// state with the guest adds its commands here.
 const GUEST_COMMANDS: [u16; 35] = [
     0x2001, // LE Set Event Mask
     0x2005, // LE Set Random Address
