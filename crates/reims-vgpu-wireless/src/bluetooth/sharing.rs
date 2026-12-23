@@ -27,10 +27,13 @@
 //! once the guest has read it, whether or not the service runs, for as long as the device lives:
 //! macOS keeps its Bluetooth keys with the address they were made under, and its Bluetooth daemon,
 //! where it starts under another, deletes them all, the user's pairings with them (measured on
-//! macOS 26.7.2). The model's claims
-//! are its own where it answers, the arbiter's where the arbiter does, and the link manager's
-//! features the arbiter's, as the guest's links are the host adapter's ([`merge`]): the guest's
-//! reads of them go to the arbiter, and its answer is merged with the model's on the way back.
+//! macOS 26.7.2). A guest that starts while no arbiter runs is to read the adapter's address too,
+//! so the host makes the device with it where it knows it.
+//!
+//! The model's claims are its own where it answers, the arbiter's where the arbiter does, and the
+//! link manager's features the arbiter's, as the guest's links are the host adapter's
+//! ([`merge`]): the guest's reads of them go to the arbiter, and its answer is merged with the
+//! model's on the way back.
 //! A command the arbiter leaves unanswered as the link ends, as it does another guest's while it
 //! has one, the model answers, and an inquiry that ran on the link it ends.
 //!

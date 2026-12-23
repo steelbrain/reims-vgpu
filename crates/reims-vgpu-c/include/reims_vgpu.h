@@ -242,6 +242,9 @@ typedef struct {
   uint32_t struct_size;
   // The controller's address; not all zero. The guest reads the host adapter's in its place
   // while the device is linked to the arbiter, and from then on for as long as the device lives.
+  // A host that knows the adapter's address gives that one here, so a guest that starts with no
+  // arbiter running reads the same address as with one: macOS deletes its pairings where its
+  // address is another at its next start.
   uint8_t address[6];
   // The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
   // where the Bluetooth sharing arbiter runs: at the guest's first packet after its create

@@ -351,6 +351,30 @@ fn the_guests_address_is_the_host_adapters_while_linked() {
     }
 }
 
+/// A device made with the host adapter's address answers its guest the same address where no
+/// service runs at the guest's start and where one does, before its reset and after: a VM's
+/// starts with and without the service are one adapter to its guest, whose pairings stay.
+#[test]
+fn a_device_made_with_the_adapters_address_has_one_address_with_a_service_or_none() {
+    let adapter = [&[0][..], &ADDRESS].concat();
+    let absent = Arbiter::absent();
+    let d = absent.silent_device(&Arc::new(Told::default()));
+    for _ in 0..2 {
+        d.write(&command(0x1009, &[]));
+        assert_eq!(returns(&take(&d, 6 + 7), 0x1009), adapter, "no service");
+        d.write(&command(0x0c03, &[]));
+        assert_eq!(returns(&take(&d, 6 + 1), 0x0c03), [0]);
+    }
+    let a = Arbiter::new();
+    let d = a.silent_device(&Arc::new(Told::default()));
+    d.write(&command(0x1009, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    assert_eq!(link.command().0, 0x1009, "the arbiter's to answer");
+    link.send(&commands::complete(0x1009, &adapter));
+    assert_eq!(returns(&take(&d, 6 + 7), 0x1009), adapter, "a service");
+}
+
 /// The arbiter takes one guest, and closes another's link at once. The command that guest sent
 /// on it, unanswered, is the model's to answer, and the host is told: a guest's stack left
 /// without an answer would reset its adapter and ask again for ever. The model then answers
