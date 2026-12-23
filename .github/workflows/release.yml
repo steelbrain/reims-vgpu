@@ -39,7 +39,7 @@
 # It prints the version, what each archive holds, their checksums, the commands that would make
 # the releases, with their notes, and the nightlies a scheduled run would delete. It also builds
 # the commit as a user does, with no version given, by install-ctl.sh and by that install's
-# `reims-ctl update`, whose programs must print the archive's version lines.
+# `reims-ctl update`, whose reims-ctl must print the archive's version line.
 #
 # A push to steelbrain/release-rehearsal, and nothing else, also rehearses a publish for real: the
 # nightly's release, tagged rehearsal-<version>, which neither the prune nor the weekly's notes
@@ -195,8 +195,8 @@ jobs:
           path-type: inherit
           update: true
       # A user's install, with its questions answered yes, into the staging directory: QEMU into
-      # its data directory, reims-ctl, reims-restore and, where x86-64 VMs run, reims-util into
-      # its cargo root. The host's checks for VMs are skipped: a runner runs none.
+      # its data directory, reims-ctl and, where x86-64 VMs run, reims-util into its cargo
+      # root. The host's checks for VMs are skipped: a runner runs none.
       - name: scripts/install-ctl.sh
         env:
           REIMS_INSTALL_SKIP_HOST_CHECKS: '1'
@@ -228,8 +228,8 @@ jobs:
           retention-days: 7
           compression-level: 0
       # Off the schedule on master: this commit built as a user builds it, with no version given,
-      # by install-ctl.sh and by that install's `reims-ctl update`; their reims-ctl and
-      # reims-restore must print the archive's version lines.
+      # by install-ctl.sh and by that install's `reims-ctl update`; their reims-ctl must
+      # print the archive's version line.
       - name: A user's install and update print the archive's version
         if: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/master') }}
         env:
