@@ -112,8 +112,9 @@ pub struct Host {
     /// lists no encoder and refuses every encoder create.
     encoder_backend: Option<(Arc<dyn EncoderBackend>, Arc<dyn Runtime>)>,
     sessions: Mutex<HashMap<GuestUuid, Session>>,
-    /// The sessions the device's reset ended whose threads have not been seen to end
-    /// ([`Host::end_sessions`], [`Host::sessions_left`]).
+    /// The sessions the guest closed and those the device's reset ended whose threads have not
+    /// been seen to end ([`Host::close_sessions`], [`Host::end_sessions`],
+    /// [`Host::sessions_left`]).
     ending: Mutex<Vec<Ended>>,
 }
 
@@ -190,15 +191,40 @@ impl Host {
     /// stop, and the rebooted guest may use the pages a lent surface named. Each session sends
     /// nothing more, no `rels` either ([`Session::end`]), its requests waiting for the guest end
     /// at once, and its thread carries out no message past the one in hand; its UUID is answered
-    /// as one with no session. [`Self::sessions_left`] waits for the threads.
+    /// as one with no session. One the guest closed before sends nothing more either.
+    /// [`Self::sessions_left`] waits for the threads.
     pub fn end_sessions(&self) {
         // Under `ending`'s lock, so a wait that finds none ending finds none taken but not yet
         // ending, whichever of the reset's two ends them.
         let mut ending = self.ending.lock();
+        for closed in &*ending {
+            closed.end();
+        }
         let ended: Vec<Session> = std::mem::take(&mut *self.sessions.lock())
             .into_values()
             .collect();
         ending.extend(ended.into_iter().map(Session::end));
+    }
+
+    /// Closes each session `take` takes out of the table, as the guest does ([`Session::close`]).
+    /// Its message in hand may still write a surface the guest lent, so a reset that comes before
+    /// that is done waits for it as for one it ended itself ([`Self::sessions_left`]).
+    fn close_sessions(&self, take: impl FnOnce(&mut HashMap<GuestUuid, Session>) -> Vec<Session>) {
+        // Under `ending`'s lock, as [`Self::end_sessions`] says.
+        let mut ending = self.ending.lock();
+        let closed = take(&mut self.sessions.lock());
+        if let Some(runtime) = self.runtime() {
+            ending.retain(|closed| !closed.wait_until(runtime, runtime.now()));
+        }
+        ending.extend(closed.into_iter().map(Session::close));
+    }
+
+    /// The runtime the sessions' threads run on: none for a host with no backend, which opens no
+    /// session.
+    fn runtime(&self) -> Option<&dyn Runtime> {
+        let decodes = self.backend.as_ref().map(|(_, runtime)| runtime);
+        let encodes = self.encoder_backend.as_ref().map(|(_, runtime)| runtime);
+        decodes.or(encodes).map(|runtime| &**runtime)
     }
 
     /// What the session of `uuid` and its thread share, where it has one: the tests' view of it.
@@ -210,15 +236,14 @@ impl Host {
         self.sessions.lock().get(&uuid).map(Session::shared)
     }
 
-    /// Waits up to `within` for the threads of the sessions [`Self::end_sessions`] ended, and
-    /// answers how many have not ended: none once nothing of any of them can write the guest's
-    /// memory, their messages in hand done and their decoders and encoders dropped.
+    /// Waits up to `within` for the threads of the sessions [`Self::end_sessions`] ended, and of
+    /// those the guest closed before it, and answers how many have not ended: none once nothing
+    /// of any of them can write the guest's memory, their messages in hand done and their
+    /// decoders and encoders dropped.
     pub fn sessions_left(&self, within: Duration) -> usize {
         let ending = std::mem::take(&mut *self.ending.lock());
-        // A session's thread runs on its backend's runtime; a host with neither opened none.
-        let runtime: &dyn Runtime = match (&self.backend, &self.encoder_backend) {
-            (Some((_, runtime)), _) | (None, Some((_, runtime))) => &**runtime,
-            (None, None) => return 0,
+        let Some(runtime) = self.runtime() else {
+            return 0;
         };
         let deadline = runtime.deadline_in(within);
         let left: Vec<Ended> = (ending.into_iter())
@@ -344,20 +369,14 @@ impl Host {
             // the guest end at once, it sends nothing more but the `rels` of what it was lent, and
             // its thread carries out no message past the one in hand.
             HostMessage::Destroy => {
-                let ended: Vec<Session> = if header.message_type == FourCc::new(*b"-all") {
-                    std::mem::take(&mut *self.sessions.lock())
-                        .into_values()
-                        .collect()
-                } else {
-                    self.sessions
-                        .lock()
-                        .remove(&header.guest_uuid)
-                        .into_iter()
-                        .collect()
-                };
-                for session in ended {
-                    drop(session.close());
-                }
+                let all = header.message_type == FourCc::new(*b"-all");
+                self.close_sessions(|sessions| {
+                    if all {
+                        std::mem::take(sessions).into_values().collect()
+                    } else {
+                        sessions.remove(&header.guest_uuid).into_iter().collect()
+                    }
+                });
                 Answer::status(status::NO_ERROR)
             }
             HostMessage::Jpeg => {
@@ -376,11 +395,10 @@ impl Host {
         };
         match decoder::start(uuid, codec, Arc::clone(backend), Arc::clone(runtime), link) {
             Ok(session) => {
-                let replaced = self.sessions.lock().insert(uuid, session);
                 // The one it replaces is closed, as a close of its UUID closes it.
-                if let Some(replaced) = replaced {
-                    drop(replaced.close());
-                }
+                self.close_sessions(|sessions| {
+                    sessions.insert(uuid, session).into_iter().collect()
+                });
                 status::NO_ERROR
             }
             Err(error) => {
@@ -433,11 +451,10 @@ impl Host {
         );
         match started {
             Ok(session) => {
-                let replaced = self.sessions.lock().insert(uuid, session);
                 // The one it replaces is closed, as a close of its UUID closes it.
-                if let Some(replaced) = replaced {
-                    drop(replaced.close());
-                }
+                self.close_sessions(|sessions| {
+                    sessions.insert(uuid, session).into_iter().collect()
+                });
                 status::NO_ERROR
             }
             Err(error) => {

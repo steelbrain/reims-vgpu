@@ -381,12 +381,21 @@ pub(crate) struct Session {
 
 /// The end of a closed session's thread ([`Session::close`]): once it has ended, nothing of the
 /// session writes the guest's memory.
-pub(crate) struct Ended(Answer<()>);
+pub(crate) struct Ended {
+    shared: Arc<Shared>,
+    ended: Answer<()>,
+}
 
 impl Ended {
     /// Waits on `runtime` until `deadline` for the thread's end: whether it has ended.
     pub(crate) fn wait_until(&self, runtime: &dyn Runtime, deadline: MonoTime) -> bool {
-        self.0.wait_until(runtime, deadline) != Err(Unanswered::TimedOut)
+        self.ended.wait_until(runtime, deadline) != Err(Unanswered::TimedOut)
+    }
+
+    /// The device's reset of a session the guest closed before it: what its thread has in hand
+    /// gives back nothing ([`Shared::end`]).
+    pub(crate) fn end(&self) {
+        self.shared.end();
     }
 }
 
@@ -428,9 +437,13 @@ impl Session {
     /// which the [`Ended`] answered waits for.
     pub(crate) fn close(self) -> Ended {
         self.shared.close();
-        let Self { queue, ended, .. } = self;
+        let Self {
+            queue,
+            shared,
+            ended,
+        } = self;
         drop(queue);
-        Ended(ended)
+        Ended { shared, ended }
     }
 
     /// Ends the session as the device's reset does ([`Shared::end`]), its thread as

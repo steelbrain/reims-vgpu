@@ -2179,10 +2179,10 @@ Stages:
       the device's reset the host ends every session as `-all` does, but
       with no `rels`, as the kext that starts next numbers its lends from
       the start again, and the reset returns only once each one's message
-      in hand has ended (`paravirt::Host::end_sessions`), so nothing of a
-      session writes the rebooted guest's memory; one that has not ended
-      within the reset's bound ends the process, as GPU work that outlives
-      it does.
+      in hand has ended (`paravirt::Host::end_sessions`), that of one the
+      guest closed just before among them, so nothing of a session writes
+      the rebooted guest's memory; one that has not ended within the
+      reset's bound ends the process, as GPU work that outlives it does.
     - **The answers are the host's arms'.** `decs` lists one decoder for
       each codec the caps decode, `dcap` its profiles and level from the
       caps' entry; a codec the host lacks is not listed, so VideoToolbox

@@ -2102,6 +2102,36 @@ fn a_hosts_teardown_closes_each_session() {
     );
 }
 
+/// A reset waits for the message in hand of a session the guest closed just before it, as an app
+/// killed at the guest's shutdown leaves one: the decode in hand may still write the surface the
+/// session was lent, whose pages the rebooted guest may use. The surface's `rels`, once the write
+/// is done, is not sent, as the rebooted guest's kext may have given its number to another lend.
+#[test]
+fn a_reset_waits_for_a_session_the_guest_closed_before_it() {
+    let (guest, held) = Guest::gated(Some(TILES));
+    guest.start_tiles(&avcc(&SPS, 4));
+    guest.next_of(b"TDrs");
+    guest.next_of(b"dsts");
+    let sample = one_sample(&SAMPLE, None, false);
+    let whole = ((0, 0), (64, 48), (0, 0));
+    guest.tile(0, whole, GuestUuid([0xc1; 16]), 40, &sample);
+    held.entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the tile's decode holds");
+    let answer = guest.send(b"-uui", MessageFlags::NONE, 0, Vec::new(), |_| {});
+    assert_eq!(answer.status, 0, "the close is taken");
+
+    guest.host.end_sessions();
+    assert_eq!(
+        guest.host.sessions_left(Duration::from_millis(200)),
+        1,
+        "the closed session's decode in hand may still write"
+    );
+    held.release.send(()).unwrap();
+    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert!(guest.quiet(), "nothing of the session past the reset");
+}
+
 /// The surfaces a session was lent go back though the guest closes it (`-uui`, which the kext
 /// sends for a client that died): the one a tile decodes into, once that decode is done, and that
 /// of the tile behind it, which is never decoded. Nothing else of the session reaches the guest.
