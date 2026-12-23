@@ -4881,7 +4881,7 @@ pub(crate) mod tests {
         let mut said = Vec::new();
         let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
         assert!(
-            warned.len() == 1 && warned[0].contains("couldn't replace them"),
+            warned.len() == 1 && warned[0].contains("couldn't be made ("),
             "{warned:?}"
         );
         assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);

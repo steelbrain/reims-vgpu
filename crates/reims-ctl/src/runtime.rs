@@ -1897,58 +1897,44 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     crate::migrate::at_start(vm, progress);
     w.extend(move_to_nvme(vm, progress));
     let name = vm.name().to_string();
-    if crate::opencore::holds_unused_guest_kexts(vm) {
+    // What the image holds that it should not, what the renewal does, and the image it wants.
+    let renewal = if crate::opencore::holds_unused_guest_kexts(vm) {
         let graphics = vm.config.graphics().name();
+        let holds = format!("loads reims-vgpu's macOS drivers, which {graphics} has no use for");
+        let new = "a new one without them";
+        Some((holds, "making it a new one without them", new))
+    } else {
+        crate::opencore::older_guest_kexts(vm).map(|older| {
+            let holds = match older {
+                crate::opencore::OlderKexts::Builds => "holds other builds of reims-vgpu's macOS \
+                                                        drivers than this reims-ctl carries"
+                    .to_string(),
+                crate::opencore::OlderKexts::Set(lacks) => format!(
+                    "holds an older set of reims-vgpu's macOS drivers, without {}",
+                    lacks.join(", ")
+                ),
+            };
+            let new = "one with this reims-ctl's";
+            (holds, "replacing them with this reims-ctl's", new)
+        })
+    };
+    if let Some((holds, does, new)) = renewal {
         progress(&format!(
-            "its OpenCore image loads reims-vgpu's macOS drivers, which {graphics} has no use \
-             for: making it a new one without them, presenting the same Mac"
+            "its OpenCore image {holds}: {does}, presenting the same Mac"
         ));
         match crate::opencore::renew_keeping(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
             Err(e) if e.is::<crate::opencore::KeepsImage>() => w.push(format!(
-                "{name}'s OpenCore image loads reims-vgpu's macOS drivers, which {graphics} has \
-                 no use for, and a new one without them isn't made: {e:#}; its next start then \
-                 makes it"
+                "{name}'s OpenCore image {holds}, and {new} isn't made: {e:#}; its next start \
+                 then makes it"
             )),
             Err(e) => {
                 let first = crate::reims_util::before_update_opencore(
                     crate::reims_util::stale_note().as_deref(),
                 );
                 w.push(format!(
-                    "{name}'s OpenCore image loads reims-vgpu's macOS drivers, which {graphics} \
-                     has no use for, and a new one without them couldn't be made ({e:#}): \
+                    "{name}'s OpenCore image {holds}, and {new} couldn't be made ({e:#}): \
                      {first}reims-ctl update-opencore {name} makes it"
-                ))
-            }
-        }
-    } else if let Some(older) = crate::opencore::older_guest_kexts(vm) {
-        let holds = match &older {
-            crate::opencore::OlderKexts::Builds => "other builds of reims-vgpu's macOS drivers \
-                                                    than this reims-ctl carries"
-                .to_string(),
-            crate::opencore::OlderKexts::Set(lacks) => format!(
-                "an older set of reims-vgpu's macOS drivers, without {}",
-                lacks.join(", ")
-            ),
-        };
-        progress(&format!(
-            "its OpenCore image holds {holds}: replacing them with this reims-ctl's, presenting \
-             the same Mac"
-        ));
-        match crate::opencore::renew_keeping(vm, None, progress) {
-            Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
-            Err(e) if e.is::<crate::opencore::KeepsImage>() => w.push(format!(
-                "{name}'s OpenCore image holds {holds}, and this reims-ctl's don't replace them: \
-                 {e:#}; its next start then makes it a new image with them"
-            )),
-            Err(e) => {
-                let first = crate::reims_util::before_update_opencore(
-                    crate::reims_util::stale_note().as_deref(),
-                );
-                w.push(format!(
-                    "{name}'s OpenCore image holds {holds}, and this reims-ctl's couldn't \
-                     replace them ({e:#}): {first}reims-ctl update-opencore {name} makes it a new \
-                     image with them"
                 ))
             }
         }
