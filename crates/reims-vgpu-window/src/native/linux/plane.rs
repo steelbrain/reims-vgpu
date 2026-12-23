@@ -54,12 +54,9 @@ use std::task::Poll;
 use super::feedback::{
     Argument, Array, BIND, Client, DESTROY, DMABUF, FEEDBACK, FEEDBACK_VERSION, GET_REGISTRY,
     GET_SURFACE_FEEDBACK, Interface, MARSHAL_DESTROY, Message, NO_TYPES, RegistryListener, Table,
-    client, global_remove, library, major_minor,
+    client, global_remove, library, major_minor, wayland_of,
 };
-use sdl3_sys::everything::{
-    SDL_GetPointerProperty, SDL_GetWindowProperties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
-    SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, SDL_Window,
-};
+use sdl3_sys::everything::SDL_Window;
 
 use super::syncobj::{Timeline, render_node_of};
 use crate::direct::{
@@ -1125,25 +1122,8 @@ impl WaylandPlane {
 ///
 /// `window` is SDL's live window, which outlives the plane.
 pub(crate) unsafe fn plane_of(window: *mut SDL_Window) -> Option<Box<dyn DirectPlane>> {
-    // SAFETY: SDL's live window; its properties are read only.
-    let (display, surface) = unsafe {
-        let props = SDL_GetWindowProperties(window);
-        (
-            SDL_GetPointerProperty(
-                props,
-                SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
-                std::ptr::null_mut(),
-            ),
-            SDL_GetPointerProperty(
-                props,
-                SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER,
-                std::ptr::null_mut(),
-            ),
-        )
-    };
-    if display.is_null() || surface.is_null() {
-        return None;
-    }
+    // SAFETY: the caller's.
+    let (display, surface) = unsafe { wayland_of(window) }?;
     // SAFETY: SDL's display and its window's surface, which outlive the plane (the caller's).
     Some(Box::new(unsafe { WaylandPlane::new(display, surface) }))
 }

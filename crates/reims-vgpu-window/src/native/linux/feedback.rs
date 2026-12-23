@@ -429,14 +429,12 @@ pub(crate) fn major_minor(device: u64) -> (u32, u32) {
     )
 }
 
-/// The main device of the dma-buf feedback of `window`'s Wayland surface, as its DRM node's
-/// major and minor numbers (the module doc); `None` where there is none to read.
+/// SDL's `window`'s Wayland display and surface; `None` where the window is not on Wayland.
 ///
 /// # Safety
 ///
 /// `window` is SDL's live window.
-pub(crate) unsafe fn main_device_of(window: *mut SDL_Window) -> Option<(u32, u32)> {
-    let client = client()?;
+pub(super) unsafe fn wayland_of(window: *mut SDL_Window) -> Option<(*mut c_void, *mut c_void)> {
     // SAFETY: SDL's live window; its properties are read only.
     let (display, surface) = unsafe {
         let props = SDL_GetWindowProperties(window);
@@ -456,6 +454,62 @@ pub(crate) unsafe fn main_device_of(window: *mut SDL_Window) -> Option<(u32, u32
     if display.is_null() || surface.is_null() {
         return None;
     }
+    Some((display, surface))
+}
+
+/// An event queue of the caller's own on `display`, and a registry whose events, and those of all
+/// that is made from it, come to that queue; `None` where a step has no answer, with nothing left
+/// made. Both are the caller's to destroy.
+///
+/// # Safety
+///
+/// `display` is a live connection.
+pub(super) unsafe fn own_registry(
+    client: &Client,
+    display: *mut c_void,
+) -> Option<(*mut c_void, *mut c_void)> {
+    // SAFETY: the caller's live display; the wrapper only names the queue its registry is made on.
+    unsafe {
+        let queue = (client.create_queue)(display);
+        if queue.is_null() {
+            return None;
+        }
+        let wrapper = (client.create_wrapper)(display);
+        if wrapper.is_null() {
+            (client.queue_destroy)(queue);
+            return None;
+        }
+        (client.set_queue)(wrapper, queue);
+        let mut args = [Argument {
+            o: std::ptr::null_mut(),
+        }];
+        let registry = (client.marshal)(
+            wrapper,
+            GET_REGISTRY,
+            client.registry,
+            (client.proxy_version)(wrapper),
+            0,
+            args.as_mut_ptr(),
+        );
+        (client.wrapper_destroy)(wrapper);
+        if registry.is_null() {
+            (client.queue_destroy)(queue);
+            return None;
+        }
+        Some((queue, registry))
+    }
+}
+
+/// The main device of the dma-buf feedback of `window`'s Wayland surface, as its DRM node's
+/// major and minor numbers (the module doc); `None` where there is none to read.
+///
+/// # Safety
+///
+/// `window` is SDL's live window.
+pub(crate) unsafe fn main_device_of(window: *mut SDL_Window) -> Option<(u32, u32)> {
+    let client = client()?;
+    // SAFETY: the caller's.
+    let (display, surface) = unsafe { wayland_of(window) }?;
     // SAFETY: SDL's live display and its window's surface.
     unsafe { read_main_device(client, display, surface) }
 }
@@ -491,92 +545,58 @@ unsafe fn read_main_device(
     // call's own, each destroyed before it returns; the listeners' data outlives every dispatch
     // of the queue.
     unsafe {
-        let queue = (client.create_queue)(display);
-        if queue.is_null() {
-            return None;
-        }
-        let wrapper = (client.create_wrapper)(display);
-        if wrapper.is_null() {
-            (client.queue_destroy)(queue);
-            return None;
-        }
-        (client.set_queue)(wrapper, queue);
+        let (queue, registry) = own_registry(client, display)?;
         let mut gathered = Gathered::default();
         let data = (&raw mut gathered).cast::<c_void>();
         let mut found = None;
-        let mut args = [Argument {
-            o: std::ptr::null_mut(),
-        }];
-        let registry = (client.marshal)(
-            wrapper,
-            GET_REGISTRY,
-            client.registry,
-            (client.proxy_version)(wrapper),
-            0,
-            args.as_mut_ptr(),
-        );
-        if !registry.is_null() {
-            (client.add_listener)(registry, (&raw const REGISTRY_LISTENER).cast(), data);
-            if (client.roundtrip_queue)(display, queue) >= 0
-                && let Some((name, version)) = gathered.dmabuf
-                && version >= FEEDBACK_VERSION
-            {
-                let mut bind = [
-                    Argument { u: name },
-                    Argument { s: DMABUF.0.name },
-                    Argument {
-                        u: FEEDBACK_VERSION,
-                    },
+        (client.add_listener)(registry, (&raw const REGISTRY_LISTENER).cast(), data);
+        if (client.roundtrip_queue)(display, queue) >= 0
+            && let Some((name, version)) = gathered.dmabuf
+            && version >= FEEDBACK_VERSION
+        {
+            let mut bind = [
+                Argument { u: name },
+                Argument { s: DMABUF.0.name },
+                Argument {
+                    u: FEEDBACK_VERSION,
+                },
+                Argument {
+                    o: std::ptr::null_mut(),
+                },
+            ];
+            let dmabuf = (client.marshal)(
+                registry,
+                BIND,
+                &raw const DMABUF.0,
+                FEEDBACK_VERSION,
+                0,
+                bind.as_mut_ptr(),
+            );
+            if !dmabuf.is_null() {
+                let mut ask = [
                     Argument {
                         o: std::ptr::null_mut(),
                     },
+                    Argument { o: surface },
                 ];
-                let dmabuf = (client.marshal)(
-                    registry,
-                    BIND,
-                    &raw const DMABUF.0,
+                let feedback = (client.marshal)(
+                    dmabuf,
+                    GET_SURFACE_FEEDBACK,
+                    &raw const FEEDBACK.0,
                     FEEDBACK_VERSION,
                     0,
-                    bind.as_mut_ptr(),
+                    ask.as_mut_ptr(),
                 );
-                if !dmabuf.is_null() {
-                    let mut ask = [
-                        Argument {
-                            o: std::ptr::null_mut(),
-                        },
-                        Argument { o: surface },
-                    ];
-                    let feedback = (client.marshal)(
-                        dmabuf,
-                        GET_SURFACE_FEEDBACK,
-                        &raw const FEEDBACK.0,
-                        FEEDBACK_VERSION,
-                        0,
-                        ask.as_mut_ptr(),
-                    );
-                    if !feedback.is_null() {
-                        (client.add_listener)(
-                            feedback,
-                            (&raw const FEEDBACK_LISTENER).cast(),
-                            data,
-                        );
-                        for _ in 0..ROUND_TRIPS {
-                            if gathered.done || (client.roundtrip_queue)(display, queue) < 0 {
-                                break;
-                            }
+                if !feedback.is_null() {
+                    (client.add_listener)(feedback, (&raw const FEEDBACK_LISTENER).cast(), data);
+                    for _ in 0..ROUND_TRIPS {
+                        if gathered.done || (client.roundtrip_queue)(display, queue) < 0 {
+                            break;
                         }
-                        found = gathered.done.then_some(gathered.main_device).flatten();
-                        (client.marshal)(
-                            feedback,
-                            DESTROY,
-                            std::ptr::null(),
-                            FEEDBACK_VERSION,
-                            MARSHAL_DESTROY,
-                            std::ptr::null_mut(),
-                        );
                     }
+                    found = gathered.done.then_some(gathered.main_device).flatten();
                     (client.marshal)(
-                        dmabuf,
+                        feedback,
                         DESTROY,
                         std::ptr::null(),
                         FEEDBACK_VERSION,
@@ -584,10 +604,17 @@ unsafe fn read_main_device(
                         std::ptr::null_mut(),
                     );
                 }
+                (client.marshal)(
+                    dmabuf,
+                    DESTROY,
+                    std::ptr::null(),
+                    FEEDBACK_VERSION,
+                    MARSHAL_DESTROY,
+                    std::ptr::null_mut(),
+                );
             }
-            (client.proxy_destroy)(registry);
         }
-        (client.wrapper_destroy)(wrapper);
+        (client.proxy_destroy)(registry);
         (client.queue_destroy)(queue);
         found.map(major_minor)
     }

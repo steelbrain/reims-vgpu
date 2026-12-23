@@ -22,8 +22,8 @@ use sdl3_sys::everything::{
 };
 
 use super::feedback::{
-    Argument, BIND, Client, GET_REGISTRY, Interface, RegistryListener, client, global_remove,
-    library,
+    Argument, BIND, Client, Interface, RegistryListener, client, global_remove, library,
+    own_registry,
 };
 
 /// The version both are bound at: the first with `axis_source`, `axis_stop` and `frame`, and
@@ -406,32 +406,7 @@ unsafe fn start(window: *mut SDL_Window) -> Option<Box<Listener>> {
     // listener they are given stays where it is, boxed, for as long as the process runs. The two
     // round trips, of the listener's queue alone, bring the seat, then its pointer.
     unsafe {
-        let queue = (client.create_queue)(display);
-        if queue.is_null() {
-            return None;
-        }
-        let wrapper = (client.create_wrapper)(display);
-        if wrapper.is_null() {
-            (client.queue_destroy)(queue);
-            return None;
-        }
-        (client.set_queue)(wrapper, queue);
-        let mut args = [Argument {
-            o: std::ptr::null_mut(),
-        }];
-        let registry = (client.marshal)(
-            wrapper,
-            GET_REGISTRY,
-            client.registry,
-            (client.proxy_version)(wrapper),
-            0,
-            args.as_mut_ptr(),
-        );
-        (client.wrapper_destroy)(wrapper);
-        if registry.is_null() {
-            (client.queue_destroy)(queue);
-            return None;
-        }
+        let (queue, registry) = own_registry(client, display)?;
         let mut this = Box::new(Listener {
             calls,
             display,
