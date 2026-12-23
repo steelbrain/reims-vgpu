@@ -303,8 +303,29 @@ pub fn discard(vm: &Vm) -> Result<bool> {
 
 // ------------------------------------------------------------------ a suspend under way
 
-/// Set to give up the suspends of this process: at Ctrl-C ([`stop_at_interrupt`]).
+/// Set to give up the suspends of this process, and what brings a VM back ([`Saved::load`]): at
+/// Ctrl-C ([`stop_at_interrupt`]).
 static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// The suspended VMs this process brings back ([`Loading`]).
+static LOADING: AtomicUsize = AtomicUsize::new(0);
+
+/// Held by a start that brings a suspended VM back, from before its QEMU runs until its guest
+/// does, or until that QEMU has ended.
+pub struct Loading(());
+
+impl Loading {
+    pub fn new() -> Loading {
+        LOADING.fetch_add(1, Ordering::SeqCst);
+        Loading(())
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// The suspends running in this process ([`Lock`]).
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -314,25 +335,36 @@ pub fn cancel_flag() -> &'static AtomicBool {
     &CANCEL
 }
 
-/// From now, Ctrl-C gives up this process's suspend, whose guest runs on; its terminal's close and
-/// SIGTERM, as when the person logs out, let it finish.
+/// From now, Ctrl-C gives up this process's suspend, whose guest runs on, or the start that brings
+/// a VM back, whose state is kept; its terminal's close and SIGTERM, as when the person logs out,
+/// let it finish.
 pub fn stop_at_interrupt() {
     crate::os::set_at_interrupt(&CANCEL);
     crate::os::outlive_the_session();
 }
 
-/// Waits for the suspends running in this process, as the interface ends. Ctrl-C gives them up
-/// ([`stop_at_interrupt`]).
+/// Waits for the suspends running in this process, and for the VMs it brings back, as the interface
+/// ends. Ctrl-C gives them up ([`stop_at_interrupt`]).
 pub fn finish_all() {
-    if RUNNING.load(Ordering::SeqCst) == 0 {
-        return;
-    }
-    stop_at_interrupt();
-    crate::os::say(
-        "Saving the VM being suspended first. Ctrl-C gives that up, and the VM runs on.",
-    );
-    while RUNNING.load(Ordering::SeqCst) > 0 {
-        std::thread::sleep(LOOK);
+    let work = [
+        (
+            &RUNNING,
+            "Saving the VM being suspended first. Ctrl-C gives that up, and the VM runs on.",
+        ),
+        (
+            &LOADING,
+            "Bringing the suspended VM back first. Ctrl-C gives that up, and it stays suspended.",
+        ),
+    ];
+    for (running, says) in work {
+        if running.load(Ordering::SeqCst) == 0 {
+            continue;
+        }
+        stop_at_interrupt();
+        crate::os::say(says);
+        while running.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(LOOK);
+        }
     }
 }
 
@@ -1206,24 +1238,50 @@ impl Saved {
     /// Loads the state into the VM's QEMU, started with [`Self::args`], and lets the guest run. An
     /// error before that keeps the state, and the QEMU, which never ran the guest, is to be
     /// ended. QEMU opens the VM's disks for writing only at its `cont` (a VM with an incoming
-    /// state holds them inactive), so until then they stay byte for byte as they were.
-    pub fn load(&self, vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    /// state holds them inactive), so until then they stay byte for byte as they were. Setting
+    /// `cancel` before it is loaded is such an error.
+    pub fn load(&self, vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<()> {
         let mut q = Qmp::connect(&vm.qmp_socket(), QMP_WAIT)?;
         progress("bringing it back where it was");
-        self.load_on(&mut q, vm)?;
-        crate::usb::put_back(vm, &mut q);
-        // The guest has every byte of it; what does not go now goes at the next start.
-        let _ = std::fs::remove_dir_all(vm.dir.join(USED));
+        self.load_on(&mut q, vm, cancel)?;
+        self.back(vm, &mut q);
         Ok(())
     }
 
-    fn load_on(&self, q: &mut Qmp, vm: &Vm) -> Result<()> {
+    /// Finishes a [`Self::load`] into the VM's QEMU at `q` that was cut off, as its reims-ctl was
+    /// killed: from its start where QEMU was not told of the state yet, else once QEMU has it all.
+    pub fn finish_load(&self, vm: &Vm, q: &mut Qmp) -> Result<()> {
+        let none = AtomicBool::new(false);
+        match q.execute("query-migrate", None)?["status"].as_str() {
+            None | Some("none") => self.load_on(q, vm, &none)?,
+            Some(_) => self.run_loaded(q, vm, &none)?,
+        }
+        self.back(vm, q);
+        Ok(())
+    }
+
+    /// Once the guest runs on.
+    fn back(&self, vm: &Vm, q: &mut Qmp) {
+        crate::usb::put_back(vm, q);
+        // The guest has every byte of it; what does not go now goes at the next start.
+        let _ = std::fs::remove_dir_all(vm.dir.join(USED));
+    }
+
+    fn load_on(&self, q: &mut Qmp, vm: &Vm, cancel: &AtomicBool) -> Result<()> {
         let uri = file_uri(&self.dir.join(STATE))?;
         q.execute(
             "migrate-incoming",
             Some(json!({ "uri": uri, "exit-on-error": false })),
         )?;
+        self.run_loaded(q, vm, cancel)
+    }
+
+    /// Waits until QEMU has the whole state, and lets the guest run.
+    fn run_loaded(&self, q: &mut Qmp, vm: &Vm, cancel: &AtomicBool) -> Result<()> {
         loop {
+            if cancel.load(Ordering::SeqCst) {
+                bail!("it was interrupted");
+            }
             let s = q.execute("query-migrate", None)?;
             match s["status"].as_str().unwrap_or("none") {
                 "completed" => break,
@@ -1246,4 +1304,4 @@ impl Saved {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

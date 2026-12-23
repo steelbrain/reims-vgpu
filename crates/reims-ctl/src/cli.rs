@@ -1157,6 +1157,9 @@ pub fn main(cli: Cli) -> Result<i32> {
                 }
                 crate::suspend::discard(&vm)?;
             }
+            if crate::suspend::saved(&vm) {
+                crate::suspend::stop_at_interrupt();
+            }
             prepare_and_warn(&mut vm, host)?;
             start_and_wait(&vm, host, headless, &extras)?;
         }

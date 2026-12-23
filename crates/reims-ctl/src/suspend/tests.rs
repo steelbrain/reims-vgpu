@@ -24,6 +24,18 @@ fn vm(env: &Env) -> Vm {
     vm
 }
 
+/// No Ctrl-C.
+static GO: AtomicBool = AtomicBool::new(false);
+
+/// Leaves `vm` suspended, its state whole, on no file of its own.
+pub(crate) fn leave_suspended(vm: &Vm) {
+    let dir = vm.dir.join(DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(vm.dir.join("disk.img"), "").unwrap();
+    std::fs::write(dir.join(STATE), "").unwrap();
+    std::fs::write(dir.join(RECORD), toml::to_string(&record(vm)).unwrap()).unwrap();
+}
+
 fn record(vm: &Vm) -> Record {
     Record {
         version: RECORD_VERSION,
@@ -311,7 +323,7 @@ fn a_load_that_fails_at_any_step_leaves_every_file_as_it_was() {
             _ => None,
         });
         let s = open(&vm).unwrap();
-        s.load_on(&mut fake.connect(), &vm).unwrap_err();
+        s.load_on(&mut fake.connect(), &vm, &GO).unwrap_err();
         let ran = fake.said().contains(&"cont".to_string());
         assert_eq!(ran, step == "cont", "{step}: asked to run");
         assert!(files_of(&vm.dir) == was, "{step}");
@@ -337,7 +349,7 @@ fn a_state_of_another_graphics_driver_is_kept_and_the_ways_on_told() {
         _ => None,
     });
     let s = open(&vm).unwrap();
-    let why = s.load_on(&mut fake.connect(), &vm).unwrap_err();
+    let why = s.load_on(&mut fake.connect(), &vm, &GO).unwrap_err();
     assert!(files_of(&vm.dir) == was);
     let name = vm.name();
     assert_eq!(
@@ -357,7 +369,7 @@ fn a_state_of_another_graphics_driver_is_kept_and_the_ways_on_told() {
         _ => None,
     });
     let s = open(&vm).unwrap();
-    s.load_on(&mut fake.connect(), &vm).unwrap();
+    s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
 }
 
 /// A state the graphics card has no room for now is kept, with the device's words on what to do and
@@ -379,7 +391,7 @@ fn a_state_with_no_room_on_the_graphics_card_is_kept_for_the_next_start() {
         _ => None,
     });
     let s = open(&vm).unwrap();
-    let why = s.load_on(&mut fake.connect(), &vm).unwrap_err();
+    let why = s.load_on(&mut fake.connect(), &vm, &GO).unwrap_err();
     assert!(files_of(&vm.dir) == was, "kept byte for byte");
     assert_eq!(
         kept(&vm, &why),
@@ -393,7 +405,7 @@ fn a_state_with_no_room_on_the_graphics_card_is_kept_for_the_next_start() {
         _ => None,
     });
     let s = open(&vm).unwrap();
-    s.load_on(&mut fake.connect(), &vm).unwrap();
+    s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
     assert!(!saved(&vm));
 }
 
@@ -621,7 +633,7 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
         "query-migrate" => Some(Ok(status.clone())),
         _ => None,
     });
-    let e = s.load_on(&mut fake.connect(), &vm).unwrap_err();
+    let e = s.load_on(&mut fake.connect(), &vm, &GO).unwrap_err();
     assert_eq!(format!("{e:#}"), why);
     assert_eq!(fake.said(), ["migrate-incoming", "query-migrate"]);
     assert!(open(&vm).is_ok(), "kept whole");
@@ -630,6 +642,19 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
         told.contains(&why) && told.contains("--discard-suspended"),
         "{told}"
     );
+
+    // Ctrl-C while QEMU still reads it.
+    let stop = Arc::new(AtomicBool::new(false));
+    let pressed = Arc::clone(&stop);
+    let fake = Fake::new("sus-load-stopped", move |command, _| {
+        (command == "query-migrate").then(|| {
+            pressed.store(true, Ordering::SeqCst);
+            Ok(json!({ "status": "active" }))
+        })
+    });
+    let e = s.load_on(&mut fake.connect(), &vm, &stop).unwrap_err();
+    assert_eq!(e.to_string(), "it was interrupted");
+    assert!(open(&vm).is_ok(), "kept whole");
 
     let loads = |tag: &str, runs: bool| {
         let dir = vm.dir.clone();
@@ -646,10 +671,10 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
         })
     };
     let fake = loads("sus-load-no", false);
-    s.load_on(&mut fake.connect(), &vm).unwrap_err();
+    s.load_on(&mut fake.connect(), &vm, &GO).unwrap_err();
     assert!(open(&vm).is_ok(), "the guest never ran from it");
     let fake = loads("sus-load-yes", true);
-    s.load_on(&mut fake.connect(), &vm).unwrap();
+    s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
     assert!(!saved(&vm));
     tidy(&vm);
     for left in [PART, USED, QEMU] {
@@ -910,7 +935,7 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
                 "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
                 _ => None,
             });
-            s.load_on(&mut fake.connect(), &vm).unwrap();
+            s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
             std::fs::remove_dir_all(vm.dir.join(USED)).unwrap();
             (exe, args) = (s.program(), s.args());
         }

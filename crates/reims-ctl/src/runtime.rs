@@ -202,6 +202,11 @@ const RESUME_WATCH: Duration = Duration::from_secs(2);
 /// does not resume from gives QEMU's refusal. A VM that QEMU pauses again within
 /// [`RESUME_WATCH`], as it does at once where the host's disk is still full, is an error naming
 /// the disk, never a success.
+///
+/// A suspended VM whose start was cut off as it brought it back stands still in its QEMU, its
+/// state there still. Its guest runs on from that state only once it is out of the next start's
+/// reach ([`crate::suspend::Saved::finish_load`]). The VM is held meanwhile ([`crate::hold`]), so
+/// one whose start still brings it back is refused.
 pub fn resume(vm: &Vm) -> Result<String> {
     let name = vm.name();
     if !running(vm) {
@@ -213,9 +218,22 @@ pub fn resume(vm: &Vm) -> Result<String> {
     if crate::suspend::under_way(vm) {
         bail!("{name} is being suspended, and turns off by itself once it is saved");
     }
+    let _held = crate::hold::of(vm, "resuming it")?;
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(10))?;
     if q.execute("query-status", None)?["running"] == true {
         bail!("{name} is not paused: it runs");
+    }
+    if crate::suspend::saved(vm) {
+        crate::suspend::open(vm)
+            .and_then(|s| s.finish_load(vm, &mut q))
+            .map_err(|e| {
+                anyhow!(
+                    "the start that was bringing {name} back was cut off, and could not be \
+                     finished: {e:#}. Turn it off first, reims-ctl stop {name} --force: its \
+                     suspended state is kept"
+                )
+            })?;
+        return Ok(format!("{name}: back where it was when it was suspended"));
     }
     q.execute("cont", None)?;
     let until = Instant::now() + RESUME_WATCH;
@@ -2324,7 +2342,11 @@ fn bring_back(
 ) -> Result<Started> {
     let name = vm.name();
     if let Some(p) = pid(vm) {
-        bail!("{name} already runs (pid {p})");
+        // No other start holds it.
+        bail!(
+            "{name} already runs (pid {p}), but the start that was bringing it back where it was \
+             was cut off: reims-ctl resume {name} finishes that"
+        );
     }
     let saved = crate::suspend::open(vm)?;
     if !extras.is_none() || (headless && !saved.headless()) {
@@ -2345,12 +2367,14 @@ fn bring_back(
         args: saved.args(),
         ..qemu::invocation(vm, &ctx)?
     };
+    let loading = crate::suspend::Loading::new();
     let (pid, note) = run_qemu(vm, host, &ctx, &inv, false, progress)
         .map_err(|e| anyhow!("{}", crate::suspend::kept(vm, &e)))?;
-    if let Err(e) = saved.load(vm, progress) {
+    if let Err(e) = saved.load(vm, progress, crate::suspend::cancel_flag()) {
         let _ = power_off(vm, pid, &mut |_: &str| {});
         bail!("{}", crate::suspend::kept(vm, &e));
     }
+    drop(loading);
     drop(held);
     Ok(Started {
         pid,
@@ -5478,6 +5502,7 @@ mod tests {
                           "io-status": if *now == "io-error" { "nospace" } else { "ok" },
                           "inserted": { "file": FULL_FILE } },
                     ]),
+                    "query-migrate" => json!({ "status": "completed" }),
                     // QEMU runs the failed writes again, which pause the VM again at once where
                     // the disk is still full.
                     "cont" if !full => {
@@ -5751,6 +5776,41 @@ mod tests {
         assert_eq!(runs, format!("{name} is not paused: it runs"));
         assert_eq!(stopped, format!("{name} is not running"));
         assert_eq!(commands, ["query-status"]);
+    }
+
+    /// A start that brought a suspended VM back and was cut off leaves its QEMU standing still, its
+    /// state still there. Another start names it and the way on; a resume finishes it, the state
+    /// out of the next start's reach, and one of a VM whose start still runs is refused.
+    #[test]
+    fn a_resume_finishes_a_start_that_was_cut_off_bringing_a_vm_back() {
+        let f = FakeQemu::new("cut-off-back", "inmigrate", false);
+        crate::suspend::tests::leave_suspended(&f.vm);
+        let name = f.vm.name();
+        let p = pid(&f.vm).expect("the test QEMU's pid");
+        let linux = Host {
+            os: Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let e = start(&f.vm, linux, true, &StartExtras::default(), &mut |_| {}).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{name} already runs (pid {p}), but the start that was bringing it back where it \
+                 was was cut off: reims-ctl resume {name} finishes that"
+            )
+        );
+        let other = crate::hold::tests::by_another(&f.vm, "starting it");
+        let e = resume(&f.vm).unwrap_err().to_string();
+        assert!(e.starts_with(&format!("{name} is busy: ")), "{e}");
+        assert!(f.commands().is_empty());
+        drop(other);
+        let said = resume(&f.vm).unwrap();
+        assert_eq!(
+            said,
+            format!("{name}: back where it was when it was suspended")
+        );
+        assert!(!crate::suspend::saved(&f.vm));
+        assert_eq!(*f.status.lock().unwrap(), "running");
     }
 
     /// A resume of a VM whose disk is still full, which QEMU pauses again at once as it runs the
