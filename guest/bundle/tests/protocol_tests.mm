@@ -1493,6 +1493,16 @@ void test_commit_hands_its_publish_to_the_held()
 
 			RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&ser];
 			drainRing(control);
+			// The kext takes what is held: one create, and the destroys of the buffers before it.
+			auto heldCreateGoes = [&] {
+				CHECK(ser.postHeldCreates());
+				int creates = 0;
+				while (control.next(&h, &bytes)) {
+					CHECK(h.type == RGFX_CMD_BUFFER_AT_OFFSET || h.type == RGFX_CMD_OBJECT_DESTROY);
+					creates += h.type == RGFX_CMD_BUFFER_AT_OFFSET;
+				}
+				CHECK(creates == 1);
+			};
 			for (int fills : {1, 4000}) {
 				kext.refuse = true;
 				kext.calls.clear();
@@ -1510,8 +1520,7 @@ void test_commit_hands_its_publish_to_the_held()
 				failsWithItsEventSignalled(cb, event, static_cast<uint64_t>(fills), submit,
 				                           completion);
 				kext.refuse = false;
-				CHECK(ser.postHeldCreates());
-				CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_AT_OFFSET);
+				heldCreateGoes();
 			}
 
 			// Held destroys alone that the kext refuses: the buffer goes all the same, published
@@ -1520,8 +1529,7 @@ void test_commit_hands_its_publish_to_the_held()
 				id<MTLBuffer> gone = [heap newBufferWithLength:256
 				                                       options:MTLResourceStorageModePrivate];
 				CHECK(gone != nil);
-				CHECK(ser.postHeldCreates());
-				CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_AT_OFFSET);
+				heldCreateGoes();
 				gone = nil;
 			}
 			CHECK(writer.holdsBut(RGFX_CMD_OBJECT_DESTROY) == false);
