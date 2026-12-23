@@ -388,7 +388,9 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let library = device.new_library(TEXEL_ARGS).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function(on, "texel_args").expect("never a raise");
+        let function = library
+            .new_function(on, "texel_args")
+            .expect("never a raise");
         let function = function.expect("a function of the table");
         let state = device.new_compute_pipeline_state_for_function(Some(&function));
         let state = state.expect("a compute state").expect("a compute state");
@@ -398,7 +400,8 @@ mod tests {
         };
         let out_bytes = GRID * GRID * 3 * 16;
         // What the kernel reads of `texture` by the ID `id`.
-        let reads = |texture: &<RtPlatform as crate::core::platform::Platform>::Texture, id: u64| {
+        let reads = |texture: &<RtPlatform as crate::core::platform::Platform>::Texture,
+                     id: u64| {
             let (held, out) = (shared(8), shared(out_bytes));
             // SAFETY: a Shared buffer's contents are mapped, 8 bytes long, and no work reads them.
             unsafe { (held.contents().as_ptr::<[u8; 8]>()).write(id.to_le_bytes()) };
@@ -485,7 +488,10 @@ mod tests {
                     texture.new_swizzled_texture_subview_at_index(raw, 2, one, one, swizzle, 0);
                 let view = view.expect("never a raise").expect("a swizzled view");
                 let (id, index) = (view.gpu_resource_id(), view.resource_index());
-                assert!(reads(&view, index) == reads(&view, id), "{raw}: a swizzled view");
+                assert!(
+                    reads(&view, index) == reads(&view, id),
+                    "{raw}: a swizzled view"
+                );
             }
         }
         eprintln!("compared {compared:?}");
