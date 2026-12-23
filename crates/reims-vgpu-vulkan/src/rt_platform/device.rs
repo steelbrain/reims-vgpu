@@ -665,11 +665,13 @@
 //! entries as they are at each of its events (`super::command`), at most one each 50 ms while
 //! command buffers commit or complete, so a traced run shows them over time.
 
+use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
 use ash::vk;
 use metal2vulkan_runtime as rt;
 
+use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::caps::{DeviceCaps, IdentityCaps, SAMPLE_COUNTS, SDK_PIXEL_FORMATS};
 use crate::core::platform::device::{
     GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator, SettleBounds, Settled,
@@ -4372,6 +4374,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         true
     }
 
+    /// The bytes of `buffer`, `None` for one with no memory made. A buffer the CPU does not map is
+    /// copied by the GPU, on its own ([`blit_alone`]): `Err` where that copy failed, so a save
+    /// never keeps bytes the buffer did not hold.
     fn read_standalone_buffer(
         &self,
         buffer: &<RtPlatform as Platform>::Buffer,
@@ -4383,47 +4388,27 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         if len == 0 {
             return Ok(Some(Vec::new()));
         }
-        if let Some(ptr) = rt_buf.contents() {
-            return Ok(Some(unsafe {
-                std::slice::from_raw_parts(ptr.as_ptr(), len as usize).to_vec()
-            }));
+        // SAFETY: `at` maps `len` bytes for as long as `rt_buf` lives, and the caller has quiesced
+        // the device, so nothing writes them meanwhile.
+        let bytes_at =
+            |at: NonNull<u8>| unsafe { std::slice::from_raw_parts(at.as_ptr(), len.to_usize()) };
+        if let Some(at) = rt_buf.contents() {
+            return Ok(Some(bytes_at(at).to_vec()));
         }
         let rt = self.rt();
-        let alloc_len = (len.max(4096) + 4095) & !4095;
-        let stage = rt
-            .take_block(rt::MemoryClass::Shared, alloc_len)
-            .map_err(|_| "standalone buffer readback: staging take_block failed")?;
-        let res = (|| -> Result<Vec<u8>, &'static str> {
-            let dst_buf = rt
-                .new_buffer(stage.id, 0, len, None)
-                .map_err(|_| "standalone buffer readback: staging new_buffer failed")?;
-            let q = rt
-                .new_command_queue(4)
-                .map_err(|_| "standalone buffer readback: new_command_queue failed")?;
-            let cb = q
-                .command_buffer()
-                .map_err(|_| "standalone buffer readback: command_buffer failed")?;
-            let mut blit = cb
-                .blit_command_encoder()
-                .map_err(|_| "standalone buffer readback: blit_command_encoder failed")?;
-            blit.copy_from_buffer_to_buffer(rt_buf, 0, &dst_buf, 0, len)
-                .map_err(|_| "standalone buffer readback: copy_from_buffer_to_buffer failed")?;
-            blit.end_encoding();
-            cb.commit()
-                .map_err(|_| "standalone buffer readback: commit failed")?;
-            cb.wait_until_completed()
-                .map_err(|_| "standalone buffer readback: wait_until_completed failed")?;
-            let ptr = stage
-                .contents
-                .ok_or("standalone buffer readback: staging block not host-mapped")?;
-            let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), len as usize).to_vec() };
-            drop(dst_buf);
-            Ok(out)
-        })();
-        let _ = rt.release_block(stage);
-        res.map(Some)
+        through_stage(rt, READ_STANDALONE, len, |stage, at| {
+            blit_alone(rt, READ_STANDALONE, |blit| {
+                blit.copy_from_buffer_to_buffer(rt_buf, 0, stage, 0, len)
+            })?;
+            // The stage's bytes, `len` of them too, which its one copy has written.
+            Some(bytes_at(at).to_vec())
+        })
+        .map(Some)
+        .ok_or("the readback of a standalone buffer failed")
     }
 
+    /// Gives `buffer` the bytes `data`, as [`Self::read_standalone_buffer`] read them; false where
+    /// it has no memory or another length, or where the GPU's copy failed.
     fn write_standalone_buffer(
         &self,
         buffer: &<RtPlatform as Platform>::Buffer,
@@ -4433,47 +4418,97 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             return false;
         };
         let len = rt_buf.length();
-        if data.len() as u64 != len {
+        if data.len().to_u64() != len {
             return false;
         }
         if len == 0 {
             return true;
         }
-        if let Some(ptr) = rt_buf.contents() {
-            unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.as_ptr(), len as usize);
-            }
-            let _ = rt_buf.did_modify_range(0, len);
-            return true;
+        // SAFETY: `at` maps `len` bytes, `data`'s length, which no work uses yet: a buffer of a
+        // device whose guest does not run yet, or a stage just taken. `data` is the host's own.
+        let fill = |at: NonNull<u8>| unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), at.as_ptr(), data.len());
+        };
+        if let Some(at) = rt_buf.contents() {
+            fill(at);
+            return match rt_buf.did_modify_range(0, len) {
+                Ok(()) => true,
+                Err(error) => {
+                    rt_refused(WRITE_STANDALONE, &error);
+                    false
+                }
+            };
         }
         let rt = self.rt();
-        let alloc_len = (len.max(4096) + 4095) & !4095;
-        let Ok(stage) = rt.take_block(rt::MemoryClass::Shared, alloc_len) else {
-            return false;
-        };
-        if let Some(ptr) = stage.contents {
-            unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.as_ptr(), len as usize);
-            }
-        } else {
-            let _ = rt.release_block(stage);
-            return false;
+        through_stage(rt, WRITE_STANDALONE, len, |stage, at| {
+            fill(at);
+            blit_alone(rt, WRITE_STANDALONE, |blit| {
+                blit.copy_from_buffer_to_buffer(stage, 0, rt_buf, 0, len)
+            })
+        })
+        .is_some()
+    }
+}
+
+/// What the read and the write of a standalone buffer name their refusals by (no selector of
+/// Metal's names them).
+const READ_STANDALONE: &str = "readStandaloneBuffer (no Metal counterpart)";
+const WRITE_STANDALONE: &str = "writeStandaloneBuffer (no Metal counterpart)";
+
+/// What `with` answers over a Shared buffer of `length` bytes in a block taken for it, and its
+/// first byte; the block goes back after. `None` where rt refuses the stage, counted under `sel`.
+fn through_stage<T>(
+    device: &rt::Device,
+    sel: &'static str,
+    length: u64,
+    with: impl FnOnce(&rt::Buffer, NonNull<u8>) -> Option<T>,
+) -> Option<T> {
+    let refused = |error: &rt::Error| {
+        rt_refused(sel, error);
+    };
+    let block = length.max(4096).next_multiple_of(4096);
+    let stage = (device.take_block(rt::MemoryClass::Shared, block))
+        .inspect_err(refused)
+        .ok()?;
+    let answer = (device.new_buffer(stage.id, 0, length, None))
+        .inspect_err(refused)
+        .ok()
+        .and_then(|buffer| with(&buffer, buffer.contents()?));
+    if let Err(error) = device.release_block(stage) {
+        refused(&error);
+    }
+    answer
+}
+
+/// Runs the blit `record` encodes on a queue of its own, and waits until it has ended. `None` where
+/// it did not run as recorded: rt refused a step of it, counted under `sel`, or its command buffer
+/// ended with an error, which is logged. What it was to write then holds what it held before.
+fn blit_alone(
+    device: &rt::Device,
+    sel: &'static str,
+    record: impl FnOnce(&mut rt::BlitCommandEncoder) -> Result<(), rt::Error>,
+) -> Option<()> {
+    let ended = || -> Result<Option<rt::CommandBufferError>, rt::Error> {
+        let queue = device.new_command_queue(4)?;
+        let made = queue.command_buffer()?;
+        let mut blit = made.blit_command_encoder()?;
+        record(&mut blit)?;
+        blit.end_encoding();
+        made.commit()?;
+        made.wait_until_completed()?;
+        // The wait answers for a command buffer that ended with an error too.
+        Ok(made.error())
+    };
+    match ended() {
+        Ok(None) => Some(()),
+        Ok(Some(error)) => {
+            log::error!("{sel}: its command buffer ended with an error: {error:?}");
+            None
         }
-        let ok = (|| -> Result<(), rt::Error> {
-            let src_buf = rt.new_buffer(stage.id, 0, len, None)?;
-            let q = rt.new_command_queue(4)?;
-            let cb = q.command_buffer()?;
-            let mut blit = cb.blit_command_encoder()?;
-            blit.copy_from_buffer_to_buffer(&src_buf, 0, rt_buf, 0, len)?;
-            blit.end_encoding();
-            cb.commit()?;
-            cb.wait_until_completed()?;
-            drop(src_buf);
-            Ok(())
-        })()
-        .is_ok();
-        let _ = rt.release_block(stage);
-        ok
+        Err(error) => {
+            rt_refused(sel, &error);
+            None
+        }
     }
 }
 
@@ -5912,6 +5947,55 @@ mod tests {
         fold_metrics();
         let copied: u64 = (made.iter()).map(|c| c.metrics().over_copies).sum();
         assert_eq!(over_copies() - counted, copied, "both devices' over-copies");
+    }
+
+    /// On the GPU the test holds, a save's copy of a standalone buffer is good only where its
+    /// command buffer ended without an error: a blit that rt ends with one (it reads a texture of
+    /// `Memoryless` storage) answers `None`, though its wait returned, and one that ran answers.
+    /// The bytes a load writes into a buffer the CPU does not map are the ones a save then reads.
+    #[test]
+    fn a_standalone_buffer_s_failed_copy_is_no_copy_on_vulkan() {
+        use crate::core::platform::device::GpuDevice as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let desc = TextureDesc {
+            pixel_format: 70,
+            width: 4,
+            height: 4,
+            usage: 0x4,
+            // MTLResourceStorageModeMemoryless.
+            resource_options: Some(0x30),
+            ..TextureDesc::default()
+        };
+        let made = device.new_texture(on, &platform.texture_descriptor(&desc));
+        let memoryless = made.expect("never a raise").expect("a memoryless texture");
+        let out = device.new_buffer_of_length(on, 64, 0);
+        let out = out.expect("never a raise").expect("a Shared buffer");
+        let layout = rt::BufferLayout {
+            offset: 0,
+            bytes_per_row: 16,
+            bytes_per_image: 64,
+        };
+        let failed = blit_alone(device.rt(), "test", |blit| {
+            let from = rt::TexturePlace::default();
+            blit.copy_from_texture_to_buffer(memoryless.rt(), from, [4, 4, 1], out.rt(), layout)
+        });
+        assert_eq!(failed, None, "its command buffer ended with an error");
+        let ran = blit_alone(device.rt(), "test", |blit| {
+            blit.fill_buffer(out.rt(), 0..64, 0x5a)
+        });
+        assert_eq!(ran, Some(()));
+
+        // MTLResourceStorageModePrivate.
+        let private = device.new_buffer_of_length(on, 5000, 0x20);
+        let private = private.expect("never a raise").expect("a Private buffer");
+        assert!(private.rt().contents().is_none());
+        let bytes: Vec<u8> = (0..5000_u32).map(|at| at.to_le_bytes()[0]).collect();
+        assert!(device.write_standalone_buffer(&private, &bytes));
+        assert_eq!(device.read_standalone_buffer(&private), Ok(Some(bytes)));
+        assert!(!device.write_standalone_buffer(&private, &[0; 16]));
     }
 
     /// The rt platform's device on the GPU the test holds: made once and answered at every ask,
