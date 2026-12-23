@@ -5407,13 +5407,23 @@ the pipeline's destroy or its context's close there; a quiesce waits for each
 open one's answer, so no snapshot holds one; and the device's reset drops them
 with the guest's processes.
 
-An open await holds no thread on either side, however many an app has. On the
-host its answer lies with the pending pipeline, and the thread that stores the
-pipeline posts it (`crates/reims-vgpu/src/graphics/compile.rs`, "An await").
-It does not move the pipeline's compile ahead of others: the replies that
-synchronous creates wait for still go first. The counts line has how many
-awaits the host took, how many the scanout's owner sent, and how long they
-took (`crates/reims-vgpu/src/graphics/create_waits.rs`).
+An open await holds no thread on either side, however many an app has. The
+bundle posts it with Submit's `kRgfxSubmitDeferred` flag, and the kext keeps a
+slot for its answer as for a known create's (below), none of the 32 create
+waiters the whole guest shares, so one app's awaits hold up no other process's
+creates. The process keeps at most 16 open, and the rest go in their order as
+answers come. While any is open, one thread of the process sleeps in the kext
+until any of its deferred posts is answered (`TakeAnswers` with
+`kRgfxTakeAnyAnswer`), whichever thread then takes the answer
+(`guest/bundle/src/RgfxPipelineAwaits.hpp`). Where the kext has no slot for an
+await and the process has none open, or where the device stops or the context
+closes, the handler is called at once. On the host an await's answer lies with
+the pending pipeline, and the thread that stores the pipeline posts it
+(`crates/reims-vgpu/src/graphics/compile.rs`, "An await"). It does not move
+the pipeline's compile ahead of others: the replies that synchronous creates
+wait for still go first. The counts line has how many awaits the host took,
+how many the scanout's owner sent, and how long they took
+(`crates/reims-vgpu/src/graphics/create_waits.rs`).
 
 A guest without the ask, or on a host that does not offer it, calls the
 handler once the create returns, as before. The first draw with the pipeline
@@ -8405,7 +8415,7 @@ Map 1:
 | 4 | `PagesBlock` | 1 << 0 `PagesBlock`, 1 << 18 `ImportAddresses` (its third output, the GPU address the device gave the block's view, 0 for none), 1 << 19 `UnchangingPages` (its third input's `kRgfxPagesUnchanging`, `kRgfxPagesCopyOnWrite` and why), 1 << 20 `SoleHolderPages` (its third input's `kRgfxPagesSoleHolder`) | a block of the runs of a process's own pages, wired, for its no-copy buffers; three inputs, the address, the length and how the memory is (`kRgfxPagesWritable` 1 << 0, `kRgfxPagesUnchanging` 1 << 1, `kRgfxPagesCopyOnWrite` 1 << 2, `kRgfxPagesSoleHolder` 1 << 3, and for read-only memory not unchanging why not in bits 8 to 11, `kRgfxPagesWhyShift`; none for read-only memory); two outputs, or three with its view's GPU address ("Import addresses") |
 | 5 | `SubmitBatch` | 1 << 1 `SubmitBatch`, 1 << 11 `QueuePublish` (three inputs and a second output: a queue's publish after them) | a process's destroys, and its creates and writes no one waits for that name no block, onto ring 0 in one call ("Destroys and creates no one waits for go together"), and with three inputs a command buffer's publish on its queue's ring after them ("A commit behind held messages is one call") |
 | 6 | | 1 << 2 | given to none: kept for a call no kext ever answered |
-| 7 | `TakeAnswers` | 1 << 4 `DeferredAnswers` | hands a process its held pipeline-create answers ("Known pipeline creates") |
+| 7 | `TakeAnswers` | 1 << 4 `DeferredAnswers`, 1 << 29 `PipelineAwait` (a wait for any answer) | hands a process its held pipeline-create answers ("Known pipeline creates") and its awaits' ("When an asynchronous create's handler is called") |
 | 8 | `SurfaceBlockRelease` | | lets go of a shared block |
 | 9 | `SurfaceRetire` | | a queue's writes up to a seqno retire |
 | 10 | | 1 << 6 | given to none: a shared event's export on a connection of its own, retired |
@@ -8426,14 +8436,14 @@ Map 1:
 | 0x102 | `Free` | | frees a block |
 | 0x103 | `QueueCreate` | 1 << 24 `QueueCount` (its eighth input) | a command queue; 6 inputs, 7 with the flags wanted, or 8 with the queue's `maxCommandBufferCount` after them ("Command buffers in flight") |
 | 0x104 | `QueueDestroy` | | closes a queue |
-| 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage") | one lifecycle message onto ring 0 |
+| 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage"), 1 << 29 `PipelineAwait` (a `PIPELINE_AWAIT`, deferred alone, set where the device offers it: "When an asynchronous create's handler is called") | one lifecycle message onto ring 0 |
 | 0x106 | `ResourceIds` | | a chunk of texture resource ids; one output, its first id, or two with how many ids it holds, which the bundles released before the chunks had one size ask |
 | 0x107 | `WaitCompletions` | | waits for the client's completions |
 | 0x109 | `SurfaceBlock` | | an IOSurface plane's shared block |
 | 0x10b | `DeviceInfo` | | the device info and video caps |
 | 0x10c | `SurfaceWrites` | | the surfaces a command buffer writes |
 
-The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), 1 << 23 `GpuTime`, 1 << 24 `QueueCount`, 1 << 25 `TextureCreator`, 1 << 26 `SharedEventTokens` and 1 << 28 `ManagedPlace`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"), `TextureCreator` only where `DRIVER_FEATURES_EXT` holds `TEXTURE_CREATOR`, and `ManagedPlace` only where it holds `MANAGED_PLACE`; no other bit yet.
+The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), 1 << 23 `GpuTime`, 1 << 24 `QueueCount`, 1 << 25 `TextureCreator`, 1 << 26 `SharedEventTokens`, 1 << 28 `ManagedPlace` and 1 << 29 `PipelineAwait`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"), `TextureCreator` only where `DRIVER_FEATURES_EXT` holds `TEXTURE_CREATOR`, `ManagedPlace` only where it holds `MANAGED_PLACE`, and `PipelineAwait` only where `FEATURES_EXT` offers `PIPELINE_AWAIT`; no other bit yet.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the

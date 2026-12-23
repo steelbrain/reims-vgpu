@@ -60,6 +60,7 @@
 class RgfxCommitOrder;
 class RgfxTextureUploads;
 class RgfxKnownPipelines;
+class RgfxPipelineAwaits;
 class RgfxSerializer;
 class RgfxRegion;
 class RgfxReplyReader;
@@ -89,6 +90,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// an equal create is posted without waiting: null where the kext keeps no answers for later
 /// (its feature word lacks kRgfxKextFeatureDeferredAnswers), so every create waits.
 - (std::shared_ptr<RgfxKnownPipelines>)knownPipelines;
+
+/// The process's asks of when the device has compiled a pipeline (RgfxPipelineAwaits.hpp), by
+/// which an asynchronous create's handler is called: null where the kext takes none (its feature
+/// word lacks kRgfxKextFeaturePipelineAwait, as where the host does not offer them).
+- (nullable RgfxPipelineAwaits *)rgfxPipelineAwaits;
 
 /// The per-device id space (object ids, GPU addresses, resource ids).
 - (RgfxIdSpace *)ids;

@@ -44,6 +44,7 @@
 #import "RgfxArgumentEncoder.h"
 #import "RgfxBinaryArchive.h"
 #import "RgfxBlockCall.h"
+#include "RgfxPipelineAwaits.hpp"
 #import "RgfxComputePipelineState.h"
 #import "RgfxDynamicLibrary.h"
 #import "RgfxFunction.h"
@@ -12290,6 +12291,82 @@ void test_async_creates_keep_what_they_use()
 	CHECK(alive);
 	CHECK(handed.code == MTLLibraryErrorCompileFailure);
 	CHECK(weak == nil);
+}
+
+// A kext that answers one await, as the test says: the pipeline it was asked for, and the wake of
+// the thread that waits.
+struct OneAwait {
+	uint64_t asked = 0;
+	dispatch_semaphore_t answer = dispatch_semaphore_create(0);
+	std::atomic<bool> open{false};
+	RgfxPipelineAwaits awaits;
+
+	OneAwait() : awaits(RgfxAwaitRoute{&post, &wait, &take, this}) {}
+
+	static RgfxAwaitPost post(void *context, uint64_t obj_id, uint64_t *out_seqno)
+	{
+		OneAwait *k = static_cast<OneAwait *>(context);
+		k->asked = obj_id;
+		*out_seqno = 41;
+		k->open = true;
+		return RgfxAwaitPost::kPosted;
+	}
+	static RgfxAwaitWait wait(void *context)
+	{
+		dispatch_semaphore_wait(static_cast<OneAwait *>(context)->answer, DISPATCH_TIME_FOREVER);
+		return RgfxAwaitWait::kAnswered;
+	}
+	static void take(void *context)
+	{
+		OneAwait *k = static_cast<OneAwait *>(context);
+		if (k->open.exchange(false))
+			k->awaits.answered(41);
+	}
+};
+
+// An asynchronous pipeline create's handler is called once the device has compiled the pipeline
+// (RgfxOnceCompiled): not before the answer, then where Metal calls it, with the device that owns
+// the awaits alive until it has run. Where no pipeline was made, or the kext takes no await, it is
+// called at once, on the create's own thread, as the create's answer is all there is.
+void test_a_pipeline_s_handler_waits_for_its_compile()
+{
+	dispatch_time_t (^after)(int64_t) = ^(int64_t ms) {
+		return dispatch_time(DISPATCH_TIME_NOW, ms * static_cast<int64_t>(NSEC_PER_MSEC));
+	};
+	OneAwait kext;
+	__block NSString *queue = nil;
+	__block BOOL alive = NO;
+	__weak NSObject *weak = nil;
+	@autoreleasepool {
+		NSObject *device = [NSObject new];
+		weak = device;
+		RgfxOnceCompiled(&kext.awaits, device, 0x100000007, ^{
+			queue = @(dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL));
+			alive = weak != nil;
+		});
+	}
+	CHECK(kext.asked == 0x100000007);
+	CHECK(!RgfxWaitForCreations(after(50)));
+	CHECK(queue == nil && weak != nil);
+	dispatch_semaphore_signal(kext.answer);
+	CHECK(RgfxWaitForCreations(after(10000)));
+	CHECK([queue isEqualToString:@"com.apple.root.default-qos"]);
+	CHECK(alive);
+	// The thread that waited lets go of the device as it ends.
+	for (int i = 0; i < 10000 && weak != nil; i++)
+		usleep(1000);
+	CHECK(weak == nil && kext.awaits.pending() == 0);
+
+	__block int called = 0;
+	kext.asked = 0;
+	RgfxOnceCompiled(&kext.awaits, nil, 0, ^{
+		called++;
+	});
+	CHECK(called == 1 && kext.asked == 0);
+	RgfxOnceCompiled(nullptr, nil, 0x100000007, ^{
+		called++;
+	});
+	CHECK(called == 2);
 }
 
 // pipeline-unspecialised-KIND: a pipeline of a function made by name that declares a required
@@ -26721,6 +26798,7 @@ int main(int argc, char **argv)
 		test_unspecialised_linked_functions_refuse_the_pipeline();
 		test_async_creators_return_before_their_handlers();
 		test_async_creates_keep_what_they_use();
+		test_a_pipeline_s_handler_waits_for_its_compile();
 		test_function_names_leave_out_no_utf8();
 		test_linked_function_specialised_on_the_wire();
 		test_core_image_extern_functions();

@@ -55,13 +55,25 @@ void RgfxCreateLater(void (^_Nullable handler)(id _Nullable object, NSError *_Nu
 /// a creator's descriptor of a type no header names, for RgfxRunCreation.
 id _Nullable RgfxCopyOf(id _Nullable object);
 
-/// Waits until every creation RgfxRunCreation started has ended and its block is released, or
-/// `timeout` passes: for the tests, whose objects must outlive the creations that use them. YES
-/// once none runs.
+/// Waits until every creation RgfxRunCreation started has ended and its block is released, and
+/// every handler RgfxOnceCompiled holds has been called, or `timeout` passes: for the tests, whose
+/// objects must outlive the creations that use them. YES once none runs.
 BOOL RgfxWaitForCreations(dispatch_time_t timeout);
 
 #ifdef __cplusplus
 }
+#endif
+
+#ifdef __cplusplus
+class RgfxPipelineAwaits;
+
+/// Runs `call`, an asynchronous pipeline create's call of its completion handler, once the device
+/// has compiled pipeline `obj_id`, as Metal calls it: at `awaits`' answer (RgfxPipelineAwaits.hpp),
+/// where RgfxRunCreation runs a creation, and holding no thread until then. `device`, which owns
+/// `awaits`, lives until it has run. Where `awaits` is null (a kext or a host without
+/// PIPELINE_AWAIT) or `obj_id` is 0 (no pipeline was made), it runs here, before this returns.
+void RgfxOnceCompiled(RgfxPipelineAwaits *_Nullable awaits, id _Nullable device, uint64_t obj_id,
+                      dispatch_block_t call);
 #endif
 
 NS_ASSUME_NONNULL_END

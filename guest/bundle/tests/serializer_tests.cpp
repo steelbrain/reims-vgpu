@@ -58,6 +58,7 @@
 
 void rgfxSlabTests();
 void rgfxLibraryStreamTests();
+void rgfxPipelineAwaitsTests();
 void rgfxFunctionConstantsTests();
 
 namespace {
@@ -6549,6 +6550,7 @@ int main(int argc, char **argv)
 	test_argument_layout_parse();
 	rgfxSlabTests();
 	rgfxLibraryStreamTests();
+	rgfxPipelineAwaitsTests();
 	rgfxFunctionConstantsTests();
 	std::printf("serializer_tests: OK (%d checks)\n", g_checks.load());
 	return 0;

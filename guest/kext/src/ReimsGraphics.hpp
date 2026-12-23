@@ -401,7 +401,8 @@ public:
 	// kIOReturnNoResources, posting nothing, where no slot is free: the caller posts the create
 	// as postLifecycle does, and waits. `key`, where not null, is the pipeline key whose kept
 	// answer answered the create (findSharedPipeline): where the device does not make its
-	// pipeline, that answer is forgotten. Thread context only.
+	// pipeline, that answer is forgotten. A PIPELINE_AWAIT is posted so too, never as
+	// postLifecycle posts it (rgfxSubmitOnlyDeferred). Thread context only.
 	IOReturn postDeferred(UInt32 context, UInt32 type, const void *message, UInt32 size,
 	                      UInt64 *seqno, const UInt8 *key = nullptr);
 	// Copies context `context`'s answers to its deferred creates into the `capacity` bytes at
@@ -409,7 +410,9 @@ public:
 	// in `*length`, the answers in `*count`. Where `waitFor` is the seqno of one of its creates
 	// still waiting, waits for its answer first, in `timeoutMs`'s mode (postLifecycle): the
 	// answers taken all the same where that wait ends unanswered, its end returned
-	// (kIOReturnNotReady, kIOReturnTimeout or kIOReturnAborted). Thread context only.
+	// (kIOReturnNotReady, kIOReturnTimeout or kIOReturnAborted). Where `waitFor` is
+	// kRgfxTakeAnyAnswer, waits until any of its deferred is answered, or none waits any more
+	// (kIOReturnNotFound), and takes none. Thread context only.
 	IOReturn takeDeferred(UInt32 context, UInt64 waitFor, UInt32 timeoutMs, UInt8 *out,
 	                      UInt32 capacity, UInt32 *length, UInt32 *count);
 	// Frees context `context`'s deferred slots, at its close, and lets its waiters go.

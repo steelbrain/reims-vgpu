@@ -30,6 +30,7 @@
 #ifndef RGFX_SUBMIT_GATE_HPP_
 #define RGFX_SUBMIT_GATE_HPP_
 
+#include "RgfxUserClientABI.hpp"
 #include "reims_graphics_wire.h"
 
 // Whether submitMethod accepts a message of `type`: an object create or destroy, strictly between
@@ -101,17 +102,35 @@ inline uint32_t rgfxSubmitBatchSize(uint32_t type)
 }
 
 // Whether an accepted `type` is a pipeline create: a render, mesh render or compute pipeline's,
-// which the device answers with a PIPELINE_REFLECTION, and which alone a client may post
-// deferred (kRgfxSubmitDeferred).
+// which the device answers with a PIPELINE_REFLECTION, and which alone a client may post shared
+// (kRgfxSubmitShared).
 inline bool rgfxSubmitIsPipelineCreate(uint32_t type)
 {
 	return type == RGFX_CMD_RENDER_PIPELINE_CREATE || type == RGFX_CMD_MESH_RENDER_PIPELINE_CREATE ||
 	       type == RGFX_CMD_COMPUTE_PIPELINE_CREATE;
 }
 
+// The event that answers a message of an accepted `type` a client may post deferred
+// (kRgfxSubmitDeferred): a pipeline create's PIPELINE_REFLECTION, and a PIPELINE_AWAIT's COMPLETE;
+// 0 for a type no client may post so.
+inline uint32_t rgfxSubmitDeferredReply(uint32_t type)
+{
+	return rgfxSubmitIsPipelineCreate(type) ? RGFX_EVT_PIPELINE_REFLECTION
+	       : type == RGFX_CMD_PIPELINE_AWAIT ? RGFX_EVT_COMPLETE
+	                                         : 0;
+}
+
+// Whether a message of an accepted `type` goes deferred or not at all: a PIPELINE_AWAIT, whose
+// answer may be a minute away. Waited for, it would hold one of the create waiters the whole guest
+// shares (RgfxAnswerWait.hpp), and an app's many would leave other processes' creates none.
+inline bool rgfxSubmitOnlyDeferred(uint32_t type)
+{
+	return type == RGFX_CMD_PIPELINE_AWAIT;
+}
+
 // Whether a message of an accepted `type` makes a host object under its obj_id, which an
 // OBJECT_DESTROY of that id drops. The destroy, the queries (a heap texture's size, an argument
-// layout) and the writes into an object already made (a Managed range or region, a texture's
+// layout, a pipeline's await) and the writes into an object already made (a Managed range or region, a texture's
 // didModifyData, a shared event's value, an indirect command buffer's commands, a visible
 // function table's entries, a buffer's escape note) make none. A
 // type the wire does not name makes none: the device refuses it.
@@ -171,6 +190,16 @@ inline bool rgfxSubmitMakes(uint32_t type)
 inline bool rgfxSubmitDestroysBehind(uint32_t type, bool posted, bool unanswered, bool closedSince)
 {
 	return posted && rgfxSubmitMakes(type) && (unanswered || closedSince);
+}
+
+// The kext's word the Features call answers (`kext`) with kRgfxKextFeaturePipelineAwait where the
+// device offers PIPELINE_AWAIT in FEATURES_EXT (`featuresExt`): on a host built before it, the
+// bundle asks nothing and calls an asynchronous create's handler once the create returns.
+inline uint64_t rgfxAwaitKextWord(uint64_t kext, uint32_t featuresExt)
+{
+	return (featuresExt & RGFX_FEATURE_EXT_PIPELINE_AWAIT) != 0
+	           ? kext | kRgfxKextFeaturePipelineAwait
+	           : kext & ~static_cast<uint64_t>(kRgfxKextFeaturePipelineAwait);
 }
 
 #endif // RGFX_SUBMIT_GATE_HPP_

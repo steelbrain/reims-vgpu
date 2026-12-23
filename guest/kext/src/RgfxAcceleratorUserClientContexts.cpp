@@ -446,6 +446,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		if (!owner->poolMemory())
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeaturePool |
 			                               kRgfxKextFeaturePoolAddresses);
+		kext = rgfxAwaitKextWord(kext, owner->featureExt());
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
 		const uint32_t taken = owner->featureExtTaken();
@@ -613,6 +614,7 @@ static bool lastLibraryChunk(const UInt8 *message, UInt64 size)
 // waiting where a deferred slot is free (postDeferred), its answer then taken through
 // kRgfxAccelMethodTakeAnswers; one with kRgfxSubmitShared is so posted where the kext keeps an
 // equal create's answer by its pipeline key (RgfxSharedPipelines.hpp), which it answers at once.
+// A PIPELINE_AWAIT goes deferred alone, and is refused where no slot is free.
 // Every answer to a pipeline create the kext waited for that carries a made pipeline's key is
 // kept so, and a kept answer whose equal create the device then refuses is forgotten.
 IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
@@ -668,7 +670,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	const bool pipeline = rgfxSubmitIsPipelineCreate(type);
 	if (r == kIOReturnSuccess &&
 	    (!rgfxSubmitAdmitted(type) || (objId >> RGFX_CONTEXT_OBJ_ID_SHIFT) != ctx ||
-	     ((deferAsked || sharedAsked) && !pipeline) ||
+	     (deferAsked && rgfxSubmitDeferredReply(type) == 0) || (sharedAsked && !pipeline) ||
+	     (rgfxSubmitOnlyDeferred(type) && !deferAsked) ||
 	     (answeredAsked && !rgfxSubmitAnsweredAdmitted(type, owner->surfaceHold()))))
 		r = kIOReturnBadArgument;
 	// An OBJECT_DESTROY of one of the client's command queues is the one accepted message that
@@ -748,7 +751,7 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 		r = owner->postDeferred(ctx, type, message, static_cast<UInt32>(size), &seqno,
 		                        sharedAsked ? key : nullptr);
 		deferred = r == kIOReturnSuccess;
-		if (r == kIOReturnNoResources)
+		if (r == kIOReturnNoResources && !rgfxSubmitOnlyDeferred(type))
 			r = kIOReturnSuccess;
 		if (deferred && sharedAsked) {
 			sharedHit = true;
@@ -921,16 +924,25 @@ IOReturn RgfxAcceleratorUserClient::submitBatchMethod(IOExternalMethodArguments 
 // pipeline creates the device has given, after waiting for the one asked for, until it is
 // answered (kAnswerWait). Always succeeds with what it took, the answers' count out, so none is
 // lost on a wait that ended first, at the device's stop or the thread's abort: the caller finds
-// whether the one it waited for is among them.
+// whether the one it waited for is among them. With kRgfxTakeAnyAnswer it waits for any and takes
+// none, and answers how the wait ended.
 IOReturn RgfxAcceleratorUserClient::takeAnswersMethod(IOExternalMethodArguments *a)
 {
 	IOLockLock(listLock);
 	const bool open = hasContext;
 	const UInt32 ctx = context;
 	IOLockUnlock(listLock);
-	if (!open || !a->structureOutput)
+	if (!open)
 		return kIOReturnBadArgument;
 	UInt32 length = 0, count = 0;
+	if (a->scalarInput[0] == kRgfxTakeAnyAnswer) {
+		a->scalarOutput[0] = 0;
+		a->structureOutputSize = 0;
+		return owner->takeDeferred(ctx, kRgfxTakeAnyAnswer, kAnswerWait, nullptr, 0, &length,
+		                           &count);
+	}
+	if (!a->structureOutput)
+		return kIOReturnBadArgument;
 	owner->takeDeferred(ctx, a->scalarInput[0], kAnswerWait,
 	                    static_cast<UInt8 *>(a->structureOutput), a->structureOutputSize, &length,
 	                    &count);

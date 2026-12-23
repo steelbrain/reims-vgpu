@@ -106,13 +106,16 @@ enum {
 	// says whether it did (0 where any message was not posted, or the queue is not one whose ring
 	// header the kext keeps: the bundle then publishes the buffer itself, or fails it).
 	kRgfxAccelMethodSubmitBatch = 5,
-	// The answers to the client's deferred pipeline creates (Submit's kRgfxSubmitDeferred) the
+	// The answers to the client's deferred creates and awaits (Submit's kRgfxSubmitDeferred) the
 	// device has given (kRgfxKextFeatureDeferredAnswers): in the seqno of one to wait for first
 	// (0: none), until it is answered, the device stops or the thread is aborted; struct out, the
-	// answers taken, each a whole
-	// RGFX_EVT_PIPELINE_REFLECTION, in their seqnos' order, as many as fit; out their count.
-	// Returns success whether or not the one waited for came: the answers that did are out all
-	// the same.
+	// answers taken, each a whole RGFX_EVT_PIPELINE_REFLECTION, or an await's RGFX_EVT_COMPLETE,
+	// in their seqnos' order, as many as fit; out their count. Returns success whether or not the
+	// one waited for came: the answers that did are out all the same.
+	// With kRgfxTakeAnyAnswer in place of the seqno (kRgfxKextFeaturePipelineAwait), waits for
+	// any of them and takes none, its count 0: success once the device has answered one that is
+	// not taken, kIOReturnNotFound where none is answered and none waits, kIOReturnAborted where
+	// the thread is aborted, and another error where the device stopped or the context closed.
 	kRgfxAccelMethodTakeAnswers = 7,
 	// Lets go of one ask of the shared block at the region offset scalarInput[0]; the block goes
 	// once no process holds it, through its BLOCK_RELEASE.
@@ -285,6 +288,8 @@ enum {
 	// kRgfxSubmit* flags, may follow: kRgfxSubmitDeferred posts a pipeline create without
 	// waiting, its answer kept for kRgfxAccelMethodTakeAnswers, and answers no struct out; where
 	// the kext has no slot left for the answer, the create is posted and answered as without it.
+	// A PIPELINE_AWAIT (kRgfxKextFeaturePipelineAwait) goes only with kRgfxSubmitDeferred, and
+	// where no slot is left it is not posted: kIOReturnNoResources.
 	// kRgfxSubmitShared, with the create's pipeline key after the flags (kRgfxSubmitKeyWords
 	// scalars, its bytes in order) and two outputs: where the kext keeps the device's answer to an
 	// equal create of any process (RgfxSharedPipelines.hpp) and has a slot left, the create is
@@ -455,6 +460,9 @@ enum {
 	kRgfxSubmitKeyWords = 4,
 };
 
+// kRgfxAccelMethodTakeAnswers' scalar in that names no seqno but any: no message has it.
+constexpr uint64_t kRgfxTakeAnyAnswer = ~0ULL;
+
 // The kext's own features, the second word kRgfxAccelMethodFeatures answers: the user-client
 // calls and flags a kext may lack, which the bundle uses only where the word holds their bit
 // (design.md, "The accelerator's user client").
@@ -538,6 +546,11 @@ enum {
 	// (rgfxManagedPlaceKextWord, RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
 	// Bit 27 is not to be used: no kext sets it.
 	kRgfxKextFeatureManagedPlace = 1 << 28,
+	// Submit's PIPELINE_AWAIT, posted deferred, and TakeAnswers' (7) kRgfxTakeAnyAnswer, by which
+	// the bundle calls an asynchronous pipeline create's handler once the device has compiled the
+	// pipeline; set only where the device offers RGFX_FEATURE_EXT_PIPELINE_AWAIT in FEATURES_EXT
+	// (rgfxAwaitKextWord, RgfxSubmitGate.hpp); the x86-64 and arm64e kexts.
+	kRgfxKextFeaturePipelineAwait = 1 << 29,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

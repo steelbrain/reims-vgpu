@@ -115,6 +115,7 @@ int main()
 	    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_ICB_WRITE, RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
 	    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_FUNCTION_TABLE_SET,
 	    RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_MANAGED_TEXTURE_PLACE,
+	    RGFX_CMD_PIPELINE_AWAIT,
 	};
 	for (uint32_t t : makes)
 		check(rgfxSubmitAdmitted(t) && rgfxSubmitMakes(t), "a create makes an object");
@@ -146,13 +147,31 @@ int main()
 	      "a Private take and give are the kext's");
 
 	// The pipeline creates, which the device answers with a PIPELINE_REFLECTION and a client may
-	// post deferred: the render, mesh render and compute pipelines', and no other type.
+	// post deferred or shared: the render, mesh render and compute pipelines', and no other type.
 	for (uint32_t type = RGFX_CMD_QUEUE_CREATE + 1; type < RGFX_CMD_CONTEXT_CLOSE; type++)
 		check(rgfxSubmitIsPipelineCreate(type) == (type == RGFX_CMD_RENDER_PIPELINE_CREATE ||
 		                                           type == RGFX_CMD_MESH_RENDER_PIPELINE_CREATE ||
 		                                           type == RGFX_CMD_COMPUTE_PIPELINE_CREATE),
 		      "the render, mesh render and compute pipeline creates are the pipeline creates");
 	check(rgfxSubmitAdmitted(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE), "a mesh pipeline create is accepted");
+
+	// What goes deferred, and the event that answers it: a pipeline create, or a pipeline's await,
+	// which goes no other way, as its answer may be a compile away and a waiter is the guest's.
+	for (uint32_t type = RGFX_CMD_QUEUE_CREATE + 1; type < RGFX_CMD_CONTEXT_CLOSE; type++) {
+		const uint32_t reply = rgfxSubmitIsPipelineCreate(type) ? RGFX_EVT_PIPELINE_REFLECTION
+		                       : type == RGFX_CMD_PIPELINE_AWAIT ? RGFX_EVT_COMPLETE
+		                                                         : 0;
+		check(rgfxSubmitDeferredReply(type) == reply, "a create's reflection, an await's COMPLETE");
+		check(rgfxSubmitOnlyDeferred(type) == (type == RGFX_CMD_PIPELINE_AWAIT),
+		      "an await alone is never waited for in the submit");
+	}
+	// The kext's word: the await only where the device offers it.
+	check(rgfxAwaitKextWord(kRgfxKextFeaturePagesBlock, RGFX_FEATURE_EXT_PIPELINE_AWAIT) ==
+	          (kRgfxKextFeaturePagesBlock | kRgfxKextFeaturePipelineAwait),
+	      "offered: the bit");
+	check(rgfxAwaitKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeaturePipelineAwait,
+	                        ~RGFX_FEATURE_EXT_PIPELINE_AWAIT) == kRgfxKextFeaturePagesBlock,
+	      "not offered, as by a host built before it: no bit");
 
 	// A destroy follows a create only where it was posted and made something, and either its wait
 	// ended unanswered (its thread aborted) or its context closed since the submit's check.

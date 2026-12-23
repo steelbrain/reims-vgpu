@@ -45,6 +45,7 @@
 #include "RgfxKnownPipelines.hpp"
 #include "RgfxLibraryStream.hpp"
 #include "RgfxMpsCaller.hpp"
+#include "RgfxPipelineAwaits.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
@@ -76,6 +77,9 @@ struct RgfxKextLink {
 	RgfxReplyReader *reader = nullptr;
 	std::mutex takeLock;
 	std::atomic<uint32_t> deferredPosts{0};
+	// The process's awaits of its pipelines' compiles, whose answers a take hands on; null where the
+	// kext takes none.
+	RgfxPipelineAwaits *awaits = nullptr;
 	// The control ring, whose held destroys (RgfxRingWriter::postLater) go before any other call
 	// of the process's into the kext (rgfxKextConn); null until it is made.
 	RgfxRingWriter *control = nullptr;
@@ -105,9 +109,9 @@ constexpr size_t kAnswersMax = 4096;
 // never hold the kext's slots (64 a context) while the process makes more.
 constexpr uint32_t kDrainEvery = 32;
 
-// Takes the answers the kext keeps for the process's deferred creates, after waiting for the one
-// at `waitFor` (0: none), and hands each to the lifecycle reader: how many came. With `link`'s
-// take lock held.
+// Takes the answers the kext keeps for the process's deferred creates and awaits, after waiting for
+// the one at `waitFor` (0: none), and hands a create's to the lifecycle reader and an await's to the
+// awaits: how many came. With `link`'s take lock held.
 uint32_t rgfxKextTakeAnswers(RgfxKextLink *link, uint64_t waitFor)
 {
 	uint8_t answers[kAnswersMax];
@@ -122,8 +126,12 @@ uint32_t rgfxKextTakeAnswers(RgfxKextLink *link, uint64_t waitFor)
 		std::memcpy(&header, answers + at, sizeof(header));
 		if (header.size < sizeof(header) || header.size > size - at)
 			break;
-		if (link->reader)
+		if (header.type == RGFX_EVT_COMPLETE) {
+			if (link->awaits)
+				link->awaits->answered(header.seqno);
+		} else if (link->reader) {
 			link->reader->deliver(answers + at, header.size);
+		}
 		at += header.size;
 	}
 	return static_cast<uint32_t>(count);
@@ -218,6 +226,52 @@ bool rgfxKextAwaitAnswer(void *context, uint64_t seqno)
 	std::lock_guard<std::mutex> take(link->takeLock);
 	rgfxKextTakeAll(link, seqno);
 	return true;
+}
+
+// The awaits' route (RgfxAwaitRoute): a PIPELINE_AWAIT, posted with kRgfxSubmitDeferred after what the
+// control ring holds, the create it follows being posted already.
+RgfxAwaitPost rgfxKextPostAwait(void *context, uint64_t obj_id, uint64_t *out_seqno)
+{
+	RgfxPipelineAwait message = {};
+	message.header.type = RGFX_CMD_PIPELINE_AWAIT;
+	message.header.size = sizeof(message);
+	message.obj_id = obj_id;
+	const uint64_t flags = kRgfxSubmitDeferred;
+	uint32_t outCount = 1;
+	uint8_t reply[128];
+	size_t replySize = sizeof(reply);
+	const kern_return_t kr =
+	    IOConnectCallMethod(rgfxKextConn(context), kRgfxAccelMethodSubmit, &flags, 1, &message,
+	                        sizeof(message), out_seqno, &outCount, reply, &replySize);
+	return kr == KERN_SUCCESS             ? RgfxAwaitPost::kPosted
+	       : kr == kIOReturnNoResources ? RgfxAwaitPost::kFull
+	                                    : RgfxAwaitPost::kRefused;
+}
+
+// And the wait for any answer, which takes none, so it holds no take lock and a thread that asks for
+// one create's answer does not wait behind it.
+RgfxAwaitWait rgfxKextWaitAnyAnswer(void *context)
+{
+	for (;;) {
+		const uint64_t any = kRgfxTakeAnyAnswer;
+		uint64_t count = 0;
+		uint32_t outCount = 1;
+		const kern_return_t kr = IOConnectCallScalarMethod(
+		    rgfxKextConn(context), kRgfxAccelMethodTakeAnswers, &any, 1, &count, &outCount);
+		if (kr == kIOReturnAborted)
+			continue; // a signal broke the sleep
+		return kr == KERN_SUCCESS         ? RgfxAwaitWait::kAnswered
+		       : kr == kIOReturnNotFound ? RgfxAwaitWait::kNone
+		                                 : RgfxAwaitWait::kEnded;
+	}
+}
+
+// And the take, under the take lock: an answer another thread took before is handed on by then.
+void rgfxKextTakeAwaited(void *context)
+{
+	RgfxKextLink *link = static_cast<RgfxKextLink *>(context);
+	std::lock_guard<std::mutex> take(link->takeLock);
+	rgfxKextTakeAll(link, 0);
 }
 
 // Whether the kext keeps a deferred pipeline create's answer for later: its feature word
@@ -1046,6 +1100,7 @@ id rgfxTargetDeviceArchitecture()
 	std::unique_ptr<RgfxCompletionThread> _completions; // the queues' completions; null until then
 	RgfxKextLink _link;          // the lifecycle's route to the kext
 	std::shared_ptr<RgfxKnownPipelines> _knownPipelines; // null where the kext defers no answers
+	std::unique_ptr<RgfxPipelineAwaits> _pipelineAwaits; // null where the kext takes no await
 	// The order of its command buffers across its queues (RgfxCommitOrder.hpp), made with it.
 	std::shared_ptr<RgfxCommitOrder> _commitOrder;
 	// Its uploads into textures no call waits for (RgfxTextureUploads.hpp), made with it.
@@ -1310,6 +1365,13 @@ RGFX_LOG_UNRECOGNIZED
 		// the answers by pipeline key and the host gives them (RgfxSharedPipelines.hpp).
 		if ((_caps.kextFeatures() & kRgfxKextFeatureSharedPipelines) != 0)
 			_controlRing->setShared(&rgfxKextSubmitShared);
+		// An asynchronous create's handler is called once the device has compiled its pipeline,
+		// where the kext takes the ask and the host answers it (RgfxPipelineAwaits.hpp).
+		if ((_caps.kextFeatures() & kRgfxKextFeaturePipelineAwait) != 0) {
+			_pipelineAwaits = std::make_unique<RgfxPipelineAwaits>(RgfxAwaitRoute{
+			    &rgfxKextPostAwait, &rgfxKextWaitAnyAnswer, &rgfxKextTakeAwaited, &_link});
+			_link.awaits = _pipelineAwaits.get();
+		}
 	}
 	// A texture over a pages buffer waits for the device's make, where the kext took the device's
 	// hold (kRgfxKextFeatureAnsweredCreates): a make over pages may copy their bytes out and
@@ -1439,6 +1501,11 @@ RGFX_LOG_UNRECOGNIZED
 - (std::shared_ptr<RgfxKnownPipelines>)knownPipelines
 {
 	return _knownPipelines;
+}
+
+- (RgfxPipelineAwaits *)rgfxPipelineAwaits
+{
+	return _pipelineAwaits.get();
 }
 
 - (RgfxIdSpace *)ids

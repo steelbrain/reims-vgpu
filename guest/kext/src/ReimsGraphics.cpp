@@ -19,6 +19,7 @@
 #include "RgfxResumed.hpp"
 #include "RgfxRingPosts.hpp"
 #include "RgfxStopRequest.hpp"
+#include "RgfxSubmitGate.hpp"
 #include "RgfxSurfaceHold.hpp"
 #include "RgfxVectorCounts.hpp"
 
@@ -528,7 +529,7 @@ IOReturn ReimsGraphics::postDeferred(UInt32 context, UInt32 type, const void *me
                                      UInt32 size, UInt64 *seqno, const UInt8 *key)
 {
 	IOLockLock(stateLock);
-	const int slot = deferredAnswers.reserve(context, key);
+	const int slot = deferredAnswers.reserve(context, key, rgfxSubmitDeferredReply(type));
 	IOLockUnlock(stateLock);
 	if (slot < 0)
 		return kIOReturnNoResources;
@@ -554,8 +555,11 @@ IOReturn ReimsGraphics::takeDeferred(UInt32 context, UInt64 waitFor, UInt32 time
 	const UInt32 interruptible =
 	    rgfxWaitInterruptible(timeoutMs) ? THREAD_INTERRUPTIBLE : THREAD_UNINT;
 	IOLockLock(stateLock);
+	const bool any = waitFor == kRgfxTakeAnyAnswer;
 	const RgfxWaitEnd end = rgfxAwait(
-	    [this, context, waitFor] {
+	    [this, context, waitFor, any] {
+		    if (any)
+			    return deferredAnswers.any(context) != DeferredAnswers::kWaiting;
 		    return waitFor == 0 ||
 		           deferredAnswers.state(context, waitFor) != DeferredAnswers::kWaiting;
 	    },
@@ -569,13 +573,18 @@ IOReturn ReimsGraphics::takeDeferred(UInt32 context, UInt64 waitFor, UInt32 time
 		           : r == THREAD_INTERRUPTED ? kRgfxSleepInterrupted
 		                                     : kRgfxSleepWoken;
 	    });
-	*length = deferredAnswers.take(context, out, capacity, count);
+	const bool none = any && deferredAnswers.any(context) == DeferredAnswers::kAbsent;
+	*length = *count = 0;
+	if (!any)
+		*length = deferredAnswers.take(context, out, capacity, count);
 	IOLockUnlock(stateLock);
 	const IOReturn r = rgfxWaitReturn(end);
+	if (r == kIOReturnSuccess && none)
+		return kIOReturnNotFound;
 	// Once per end a boot (docs/conventions.md).
 	static char unanswered;
 	if (r != kIOReturnSuccess && rgfxFirstCalls(&unanswered, static_cast<UInt32>(r), 1))
-		IOLog("ReimsGraphics: context %u: no answer to its deferred create (seqno %llu): %s\n",
+		IOLog("ReimsGraphics: context %u: no answer to its deferred post (seqno %llu): %s\n",
 		      context, waitFor,
 		      r == kIOReturnTimeout   ? "its deadline passed"
 		      : r == kIOReturnAborted ? "its thread was aborted"
@@ -595,6 +604,7 @@ void ReimsGraphics::forgetDeferred(UInt64 seqno)
 {
 	IOLockLock(stateLock);
 	deferredAnswers.forget(seqno);
+	IOLockWakeup(stateLock, &deferredAnswers, false);
 	IOLockUnlock(stateLock);
 }
 
@@ -1585,7 +1595,7 @@ bool ReimsGraphics::answerLifecycle(UInt32 type, UInt64 seqno, const volatile UI
 	if (!found && deferredAnswers.answer(RgfxMsgHeader{type, size + kHeaderBytes, seqno},
 	                                     payload, size, &refused, refusedKey)) {
 		found = true;
-		if (sharedPipelines) {
+		if (sharedPipelines && type == RGFX_EVT_PIPELINE_REFLECTION) {
 			UInt8 reply[SharedPipelines::kKeyedReplyBytes];
 			RgfxMsgHeader h = {type, size + kHeaderBytes, seqno};
 			UInt32 n = size + kHeaderBytes < sizeof(reply) ? size + kHeaderBytes : sizeof(reply);
