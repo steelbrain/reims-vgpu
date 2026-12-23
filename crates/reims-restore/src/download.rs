@@ -130,7 +130,7 @@ fn download_signed(
     if !dir.join(e.file_name()).is_file() {
         signed::check(client, tss, e, older, events, cancel)?;
     }
-    download_with(client, e, dir, events, cancel, &free_space)
+    download_with(client, e, dir, events, cancel, &crate::sys::free_space)
 }
 
 /// The download itself, with the space free where `dir` is from `free`.
@@ -735,11 +735,6 @@ fn read_on_a_thread(body: ureq::Body, limit: u64) -> Result<Receiver<io::Result<
 
 fn header<'a>(r: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a str> {
     r.headers().get(name).and_then(|v| v.to_str().ok())
-}
-
-/// The space free to this user on the file system `dir` is on.
-pub fn free_space(dir: &Path) -> Result<u64> {
-    crate::sys::free_space(dir)
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ use crate::img4::{
     UNIVERSAL, UNIVERSAL_CONSTRUCTED, UTF8_STRING, put, read_tlv, read_whole, seq,
 };
 use crate::kernelcache::FileSet;
+use crate::policy_nonce::Refusal;
 
 /// The kext whose boot policy checks a LocalPolicy, which holds the whole chain.
 pub const BOOT_POLICY: &str = "com.apple.security.AppleVPBootPolicy";
@@ -208,7 +209,7 @@ pub struct Guest {
 
 /// Each kext's segments that Ambrosia patches: all but `__LINKEDIT`, which the whole collection
 /// shares.
-fn patched_segments<'a>(fs: &FileSet<'a>, id: &str) -> Result<Vec<&'a [u8]>> {
+pub(crate) fn patched_segments<'a>(fs: &FileSet<'a>, id: &str) -> Result<Vec<&'a [u8]>> {
     Ok(fs
         .segments(id)?
         .into_iter()
@@ -217,7 +218,7 @@ fn patched_segments<'a>(fs: &FileSet<'a>, id: &str) -> Result<Vec<&'a [u8]>> {
         .collect())
 }
 
-fn count_in(segments: &[&[u8]], needle: &[u8]) -> usize {
+pub(crate) fn count_in(segments: &[&[u8]], needle: &[u8]) -> usize {
     segments.iter().map(|s| count(s, needle)).sum()
 }
 
@@ -537,16 +538,7 @@ pub fn chain(guest: &Guest, keys: &Keys) -> Result<Chain> {
 /// they apply: the boot policy kext's intermediate, leaf, leaf key (the copy outside the leaf,
 /// the one left once the leaf is replaced) and root, then the root in each other kext. Each
 /// expects one replacement, so a count that differs stops the boot.
-#[must_use]
-pub fn patches(guest: &Guest, chain: &Chain) -> plist::Value {
-    let entry = |id: &str, find: &[u8], replace: &[u8]| {
-        let mut d = plist::Dictionary::new();
-        d.insert("Identifier".into(), plist::Value::String(id.into()));
-        d.insert("Find".into(), plist::Value::Data(find.to_vec()));
-        d.insert("Replace".into(), plist::Value::Data(replace.to_vec()));
-        d.insert("Expect".into(), plist::Value::Integer(1.into()));
-        plist::Value::Dictionary(d)
-    };
+fn patches(guest: &Guest, chain: &Chain) -> Vec<plist::Value> {
     let mut list = vec![
         entry(BOOT_POLICY, &guest.intermediate, &chain.intermediate),
         entry(BOOT_POLICY, &guest.leaf, &chain.leaf),
@@ -556,7 +548,17 @@ pub fn patches(guest: &Guest, chain: &Chain) -> plist::Value {
     for id in &guest.root_kexts {
         list.push(entry(id, &guest.root, &chain.root));
     }
-    plist::Value::Array(list)
+    list
+}
+
+/// The `Kernel > Patch` entry that puts `replace` in the place of `find` in kext `id`, once.
+fn entry(id: &str, find: &[u8], replace: &[u8]) -> plist::Value {
+    let mut d = plist::Dictionary::new();
+    d.insert("Identifier".into(), plist::Value::String(id.into()));
+    d.insert("Find".into(), plist::Value::Data(find.to_vec()));
+    d.insert("Replace".into(), plist::Value::Data(replace.to_vec()));
+    d.insert("Expect".into(), plist::Value::Integer(1.into()));
+    plist::Value::Dictionary(d)
 }
 
 /// Ambrosia's configuration bundle of `config`: a `newc` cpio archive (magic `070701`, the
@@ -609,11 +611,14 @@ fn newc_entry(out: &mut Vec<u8>, ino: u32, mode: u32, name: &str, data: &[u8]) {
     }
 }
 
-/// The configuration of a VM's anchors: `Kernel > Patch` of [`patches`].
+/// The configuration of a VM: the `Kernel > Patch` entries that swap its anchors
+/// ([`patches`]), then the one that refuses its local policy nonce updates.
 #[must_use]
-pub fn config(guest: &Guest, chain: &Chain) -> plist::Dictionary {
+pub fn config(guest: &Guest, chain: &Chain, refusal: &Refusal) -> plist::Dictionary {
+    let mut list = patches(guest, chain);
+    list.push(entry(BOOT_POLICY, &refusal.find, &refusal.replace));
     let mut kernel = plist::Dictionary::new();
-    kernel.insert("Patch".into(), patches(guest, chain));
+    kernel.insert("Patch".into(), plist::Value::Array(list));
     let mut d = plist::Dictionary::new();
     d.insert("Kernel".into(), plist::Value::Dictionary(kernel));
     d
@@ -705,7 +710,51 @@ mod tests {
         let c = chain(&guest, &k).unwrap();
         assert_eq!(c.leaf.len(), guest.leaf.len());
         assert_eq!(c.point, points[2]);
-        assert!(Keys::from_pem("not a key", "", "").is_err());
+    }
+
+    #[test]
+    fn a_key_that_is_not_p384_is_refused() {
+        let p256 = {
+            use p256::pkcs8::EncodePrivateKey as _;
+            p256::SecretKey::from_slice(&[7u8; 32])
+                .unwrap()
+                .to_pkcs8_pem(Default::default())
+                .unwrap()
+                .to_string()
+        };
+        for pem in [p256.as_str(), "not a key"] {
+            let e = Keys::from_pem(pem, "", "").err().unwrap();
+            assert!(e.to_string().starts_with("the root key"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_nonce_refusals_patch_goes_after_the_anchors() {
+        let (g, _, _) = guest_chain();
+        let guest = Guest {
+            root: g.root.clone(),
+            intermediate: g.intermediate.clone(),
+            leaf: g.leaf.clone(),
+            point: g.point.clone(),
+            intermediate_img4: Vec::new(),
+            leaf_img4: Vec::new(),
+            root_kexts: vec![APPLE_IMAGE4.to_owned()],
+        };
+        let refusal = Refusal {
+            find: vec![1; 24],
+            replace: vec![2; 24],
+        };
+        let config = config(&guest, &g, &refusal);
+        let list = config["Kernel"].as_dictionary().unwrap()["Patch"]
+            .as_array()
+            .unwrap();
+        assert_eq!(list.len(), 6);
+        assert_eq!(list[..5], patches(&guest, &g));
+        let p = list[5].as_dictionary().unwrap();
+        assert_eq!(p["Identifier"].as_string(), Some(BOOT_POLICY));
+        assert_eq!(p["Find"].as_data(), Some(&[1u8; 24][..]));
+        assert_eq!(p["Replace"].as_data(), Some(&[2u8; 24][..]));
+        assert_eq!(p["Expect"].as_unsigned_integer(), Some(1));
     }
 
     /// A boot policy kext's constants as the guest's hold them, made here: other data, the
@@ -765,8 +814,7 @@ mod tests {
             },
         )
         .unwrap();
-        let p = patches(&found, &ours);
-        let list = p.as_array().unwrap();
+        let list = patches(&found, &ours);
         assert_eq!(list.len(), 6);
         let field = |i: usize, k: &str| list[i].as_dictionary().unwrap()[k].clone();
         assert_eq!(field(2, "Find").as_data().unwrap(), &g.point[..]);
@@ -828,7 +876,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(patches(&found, &ours).as_array().unwrap().len(), 5);
+        assert_eq!(patches(&found, &ours).len(), 5);
         // A root in another kext, and in no AppleImage4: the kext that verifies is unpatched.
         let kc = fileset(&[
             (BOOT_POLICY, &bp),

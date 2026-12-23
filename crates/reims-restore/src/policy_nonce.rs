@@ -30,7 +30,7 @@
 
 use anyhow::{Result, ensure};
 
-use crate::anchors::BOOT_POLICY;
+use crate::anchors::{BOOT_POLICY, count_in, patched_segments};
 use crate::kernelcache::FileSet;
 
 /// The patch's length: the six instructions of the update's state checks.
@@ -84,12 +84,7 @@ fn begins_update(b: &[u8], at: usize) -> bool {
 /// The collection has no boot policy kext, the kext holds no such place or more than one, or
 /// the place's bytes occur more than once in the segments Ambrosia patches.
 pub fn refusal(fs: &FileSet) -> Result<Refusal> {
-    let segments: Vec<&[u8]> = fs
-        .segments(BOOT_POLICY)?
-        .into_iter()
-        .filter(|(n, _)| n != "__LINKEDIT")
-        .map(|(_, b)| b)
-        .collect();
+    let segments = patched_segments(fs, BOOT_POLICY)?;
     let mut found = Vec::new();
     for s in &segments {
         for at in (0..s.len().saturating_sub(LEN - 1)).step_by(4) {
@@ -104,10 +99,7 @@ pub fn refusal(fs: &FileSet) -> Result<Refusal> {
         found.len()
     );
     let find = found.remove(0);
-    let n: usize = segments
-        .iter()
-        .map(|s| s.windows(LEN).filter(|w| *w == find.as_slice()).count())
-        .sum();
+    let n = count_in(&segments, &find);
     ensure!(
         n == 1,
         "{BOOT_POLICY} holds its local nonce update's checks {n} times, not once"
@@ -115,33 +107,6 @@ pub fn refusal(fs: &FileSet) -> Result<Refusal> {
     let mut replace = find.clone();
     replace[8..12].copy_from_slice(&NOP.to_le_bytes());
     Ok(Refusal { find, replace })
-}
-
-/// Add `r`'s `Kernel > Patch` entry, expecting one replacement, after `config`'s others.
-pub fn add_to(config: &mut plist::Dictionary, r: &Refusal) {
-    let mut d = plist::Dictionary::new();
-    d.insert(
-        "Identifier".into(),
-        plist::Value::String(BOOT_POLICY.into()),
-    );
-    d.insert("Find".into(), plist::Value::Data(r.find.clone()));
-    d.insert("Replace".into(), plist::Value::Data(r.replace.clone()));
-    d.insert("Expect".into(), plist::Value::Integer(1.into()));
-    if config.get("Kernel").is_none() {
-        config.insert("Kernel".into(), plist::Dictionary::new().into());
-    }
-    let kernel = config
-        .get_mut("Kernel")
-        .and_then(plist::Value::as_dictionary_mut)
-        .expect("the configuration's Kernel is a dictionary");
-    if kernel.get("Patch").is_none() {
-        kernel.insert("Patch".into(), plist::Value::Array(Vec::new()));
-    }
-    kernel
-        .get_mut("Patch")
-        .and_then(plist::Value::as_array_mut)
-        .expect("the configuration's Kernel > Patch is an array")
-        .push(plist::Value::Dictionary(d));
 }
 
 #[cfg(test)]
@@ -225,40 +190,5 @@ mod tests {
         let b = kernel(&code);
         let e = refusal(&FileSet::parse(&b).unwrap()).unwrap_err();
         assert!(e.to_string().contains("2 times"), "{e}");
-    }
-
-    #[test]
-    fn the_patch_goes_after_the_configurations_others() {
-        let mut config = plist::Dictionary::new();
-        let mut kernel = plist::Dictionary::new();
-        kernel.insert(
-            "Patch".into(),
-            plist::Value::Array(vec![plist::Value::String("an anchor's patch".into())]),
-        );
-        config.insert("Kernel".into(), plist::Value::Dictionary(kernel));
-        let r = Refusal {
-            find: vec![1; LEN],
-            replace: vec![2; LEN],
-        };
-        add_to(&mut config, &r);
-        let patches = config["Kernel"].as_dictionary().unwrap()["Patch"]
-            .as_array()
-            .unwrap();
-        assert_eq!(patches.len(), 2);
-        let p = patches[1].as_dictionary().unwrap();
-        assert_eq!(p["Identifier"].as_string(), Some(BOOT_POLICY));
-        assert_eq!(p["Find"].as_data(), Some(&[1u8; LEN][..]));
-        assert_eq!(p["Replace"].as_data(), Some(&[2u8; LEN][..]));
-        assert_eq!(p["Expect"].as_unsigned_integer(), Some(1));
-        // A configuration without patches gets the list.
-        let mut empty = plist::Dictionary::new();
-        add_to(&mut empty, &r);
-        assert_eq!(
-            empty["Kernel"].as_dictionary().unwrap()["Patch"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
     }
 }

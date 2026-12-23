@@ -7,11 +7,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use plist::{Dictionary, Value};
 use uuid::Uuid;
 
-use crate::img4;
+use crate::img4::hash_name;
 use crate::manifest::{BuildManifest, Identity};
 use crate::xml_plist;
 
@@ -193,14 +193,6 @@ pub fn personalized_ticket(ecid: u64) -> String {
     format!("apticket.vma2macosap.{ecid:X}.im4m")
 }
 
-/// SHA-384 in upper-case hex: the name of a boot directory, from its manifest.
-pub fn hash_name(manifest: &[u8]) -> String {
-    img4::sha384(manifest)
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect()
-}
-
 /// A volume's entries as they are added.
 #[derive(Default)]
 struct Tree {
@@ -295,11 +287,7 @@ const CRYPTEXES: &[(&str, &str)] = &[("System", "os"), ("App", "app"), ("Rosetta
 
 impl Inputs<'_> {
     fn path(&self, id: &Identity<'_>, component: &str) -> Result<String> {
-        Ok(id
-            .component(component)?
-            .path()
-            .with_context(|| format!("the manifest's {component} has no path"))?
-            .to_owned())
+        Ok(id.path(component)?.to_owned())
     }
 
     /// A boot directory's objects under `dir`, stitched to `manifest`, files of `mode` and
@@ -372,19 +360,12 @@ impl Inputs<'_> {
 /// BaseSystem twice (the main container's Recovery and the recoveryOS container's), then each
 /// Cryptex1 image the identity has.
 pub fn copied_images(install: &Identity<'_>) -> Result<Vec<String>> {
-    let path = |c: &str| -> Result<String> {
-        Ok(install
-            .component(c)?
-            .path()
-            .with_context(|| format!("the manifest's {c} has no path"))?
-            .to_owned())
-    };
-    let base_system = path("BaseSystem")?;
+    let base_system = install.path("BaseSystem")?.to_owned();
     let mut out = vec![base_system.clone(), base_system];
     for (component, _) in CRYPTEXES {
         let image = format!("Cryptex1,{component}OS");
         if install.component(&image).is_ok() {
-            out.push(path(&image)?);
+            out.push(install.path(&image)?.to_owned());
         }
     }
     Ok(out)

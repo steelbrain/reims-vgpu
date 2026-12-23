@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use p384::ecdsa::signature::Signer as _;
 use uuid::Uuid;
 
@@ -53,10 +53,7 @@ pub enum Kind {
 /// A policy's file name in `/<G>/LocalPolicy/`: its `lpnh`, the SHA-384 of the policy nonce
 /// `local_nonce` (NVRAM's second), in upper-case hex.
 pub fn file_name(local_nonce: &[u8; 16], kind: Kind) -> String {
-    let hex: String = img4::sha384(local_nonce)
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect();
+    let hex = img4::hash_name(local_nonce);
     match kind {
         Kind::MacOs => format!("{hex}.img4"),
         Kind::Recovery => format!("{hex}.recovery.img4"),
@@ -137,26 +134,13 @@ pub struct Signer {
 }
 
 impl Signer {
-    /// A signer of the leaf's key (PKCS#8 or SEC1 PEM) and the chain's certificates (DER), the
-    /// intermediate first, as a manifest stores them.
-    pub fn new(key_pem: &str, certs: &[&[u8]]) -> Result<Self> {
-        use p384::pkcs8::DecodePrivateKey as _;
-        let key = p384::SecretKey::from_pkcs8_pem(key_pem)
-            .or_else(|_| p384::SecretKey::from_sec1_pem(key_pem))
-            .context("the LocalPolicy key is not a P-384 private key in PEM")?;
-        Self::with_key(p384::ecdsa::SigningKey::from(key), certs)
-    }
-
     /// A signer of the leaf's `key` and the chain's certificates (DER), the intermediate first.
-    pub fn with_key(key: p384::ecdsa::SigningKey, certs: &[&[u8]]) -> Result<Self> {
+    pub fn new(key: p384::ecdsa::SigningKey, certs: &[&[u8]]) -> Result<Self> {
         ensure!(
             !certs.is_empty(),
             "the LocalPolicy signer has no certificates"
         );
-        let body: Vec<u8> = certs.concat();
-        let mut chain = vec![0x30];
-        chain.extend(der_len(body.len()));
-        chain.extend(body);
+        let chain = img4::seq(certs);
         Ok(Self { key, chain })
     }
 
@@ -165,17 +149,6 @@ impl Signer {
         let s: p384::ecdsa::Signature = self.key.sign(msg);
         s.to_der().as_bytes().to_vec()
     }
-}
-
-fn der_len(n: usize) -> Vec<u8> {
-    if n < 0x80 {
-        return vec![n as u8];
-    }
-    let b = n.to_be_bytes();
-    let skip = b.iter().take_while(|x| **x == 0).count();
-    let mut out = vec![0x80 | (b.len() - skip) as u8];
-    out.extend(&b[skip..]);
-    out
 }
 
 #[cfg(test)]
@@ -199,13 +172,9 @@ mod tests {
     }
 
     fn signer() -> (Signer, p384::ecdsa::VerifyingKey) {
-        let key = p384::SecretKey::from_slice(&[7u8; 48]).unwrap();
-        let pem = {
-            use p384::pkcs8::EncodePrivateKey as _;
-            key.to_pkcs8_pem(Default::default()).unwrap().to_string()
-        };
-        let s = Signer::new(&pem, &[b"\x30\x03\x02\x01\x01", b"\x30\x03\x02\x01\x02"]).unwrap();
-        let v = p384::ecdsa::VerifyingKey::from(&p384::ecdsa::SigningKey::from(key));
+        let key = p384::ecdsa::SigningKey::from_slice(&[7u8; 48]).unwrap();
+        let v = p384::ecdsa::VerifyingKey::from(&key);
+        let s = Signer::new(key, &[b"\x30\x03\x02\x01\x01", b"\x30\x03\x02\x01\x02"]).unwrap();
         (s, v)
     }
 
@@ -269,19 +238,5 @@ mod tests {
             b.file_name(Kind::Recovery),
             n.replace(".img4", ".recovery.img4")
         );
-    }
-
-    #[test]
-    fn a_key_that_is_not_p384_is_refused() {
-        let p256 = {
-            use p256::pkcs8::EncodePrivateKey as _;
-            p256::SecretKey::from_slice(&[7u8; 32])
-                .unwrap()
-                .to_pkcs8_pem(Default::default())
-                .unwrap()
-                .to_string()
-        };
-        assert!(Signer::new(&p256, &[b"\x30\x00"]).is_err());
-        assert!(Signer::new("not a key", &[b"\x30\x00"]).is_err());
     }
 }

@@ -26,6 +26,17 @@ pub fn sha384(b: &[u8]) -> [u8; 48] {
     Sha384::digest(b).into()
 }
 
+/// `b` in upper-case hex.
+pub(crate) fn upper_hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// `b`'s SHA-384 in upper-case hex: the name of a boot directory, from its manifest, and of a
+/// LocalPolicy, from its nonce.
+pub(crate) fn hash_name(b: &[u8]) -> String {
+    upper_hex(&sha384(b))
+}
+
 /// An IM4P: a payload with its four-character type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Im4p {
@@ -198,8 +209,7 @@ impl RootHash {
     /// The name of the sealed volume's snapshot: `com.apple.os.update-` and the root hash in
     /// upper-case hex **[vz]**.
     pub fn snapshot_name(&self) -> String {
-        let hex: String = self.hashes[0].iter().map(|b| format!("{b:02X}")).collect();
-        format!("com.apple.os.update-{hex}")
+        format!("com.apple.os.update-{}", upper_hex(&self.hashes[0]))
     }
 }
 

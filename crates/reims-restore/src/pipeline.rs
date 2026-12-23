@@ -173,12 +173,8 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
 
     step(events, "Reading the system image");
     let keys = AppleKeyService::default();
-    let os = install
-        .component("OS")?
-        .path()
-        .context("the manifest's OS has no path")?
-        .to_owned();
-    let container = image::open_container(&ipsw, &os, &keys)?;
+    let os = install.path("OS")?;
+    let container = image::open_container(&ipsw, os, &keys)?;
     let system = container.system_volume()?;
     let mut images = 0;
     for m in plan::copied_images(&install)? {
@@ -231,10 +227,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
     // updates (crate::anchors, crate::policy_nonce).
     step(events, "Signing the VM's LocalPolicies");
     let (signer, bundle) = {
-        let kernel = install
-            .component("KernelCache")?
-            .path()
-            .context("the manifest's KernelCache has no path")?;
+        let kernel = install.path("KernelCache")?;
         let kc = kernelcache::decompress(&ipsw.read(kernel)?)
             .with_context(|| format!("read {kernel}"))?;
         let fs = kernelcache::FileSet::parse(&kc)?;
@@ -247,9 +240,8 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         drop(kc);
         let keys = anchors::Keys::project();
         let chain = anchors::chain(&guest, &keys)?;
-        let signer = policy::Signer::with_key(keys.leaf, &[&chain.intermediate, &chain.leaf])?;
-        let mut config = anchors::config(&guest, &chain);
-        policy_nonce::add_to(&mut config, &refusal);
+        let signer = policy::Signer::new(keys.leaf, &[&chain.intermediate, &chain.leaf])?;
+        let config = anchors::config(&guest, &chain, &refusal);
         (signer, anchors::config_bundle(&config)?)
     };
     let boot = img4::parse_im4m(&boot_manifest).context("read the boot manifest")?;
@@ -292,7 +284,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
             binding.sign(policy::Kind::Recovery, &signer).into(),
         ),
         recovery_os_policy: recovery_os_policy.into(),
-        ronh: ronh.iter().map(|b| format!("{b:02X}")).collect(),
+        ronh: img4::upper_hex(&ronh),
         eacs_store: table.main().guid,
     })?;
     cancelled(cancel)?;
@@ -300,7 +292,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
     // Its bytes go into the VM as they are, under a seal of the restore's own.
     image::check_stored(
         &ipsw,
-        &os,
+        os,
         &mut |done, total| {
             events(Event::Progress {
                 what: "Checking the system image".to_owned(),
@@ -766,11 +758,7 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
     let again = dir.join(EACS_AGAIN);
     let boots_left_it = match &main.request {
         Some(path) => {
-            let n = std::fs::read_to_string(&again)
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(0)
-                + 1;
+            let n = count_at(&again) + 1;
             if n >= EACS_MAX_TRIES {
                 return Err(GiveUp(format!(
                     "macOS's first boot made its Data volume but left the request for it on \
@@ -940,23 +928,24 @@ fn first_boot_left(disk: &Path, restored: &[u8]) -> bool {
 /// The disk's partition table, the container, its Preboot volume, or a record on the path fails
 /// to read or check.
 fn isc_holds(disk: &Path, path: &str) -> Result<bool> {
-    use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
     let f = File::open(disk).with_context(|| format!("open {}", disk.display()))?;
     let (at, len) = isc_range(&f)?;
     let c = reims_apfs::Container::open(Arc::new(f), at, len)
         .context("open the disk's iBoot system container")?;
-    let volumes = c
-        .volumes()
-        .context("read the iBoot system container's volumes")?;
-    let preboot = volumes
-        .iter()
-        .find(|v| v.role() == ROLE_PREBOOT)
-        .context("the iBoot system container has no Preboot volume")?;
-    match preboot.lookup(path) {
+    match isc_preboot(&c)?.lookup(path) {
         Ok(e) => Ok(e.is_file()),
         Err(reims_apfs::Error::Invalid(_)) => Ok(false),
         Err(e) => Err(e).with_context(|| format!("look for {path} on iSCPreboot")),
     }
+}
+
+/// The Preboot volume of the iBoot system container `c`.
+fn isc_preboot(c: &reims_apfs::Container) -> Result<reims_apfs::Volume<'_>> {
+    c.volumes()
+        .context("read the iBoot system container's volumes")?
+        .into_iter()
+        .find(|v| v.role() == reims_apfs::ondisk::apfs::ROLE_PREBOOT)
+        .context("the iBoot system container has no Preboot volume")
 }
 
 /// The builds whose first boot's EACS fails every time, its template migration asking for
@@ -968,17 +957,23 @@ pub(crate) const ALWAYS_FAILS: &[&str] = &["26A434"];
 /// ([`EACS_ISC`]) records it in iSCPreboot's `SFR/current/SystemVersion.plist`, the IPSW's: its
 /// version and build. `None` where it can't be read.
 fn restored_release(dir: &Path) -> Option<(String, String)> {
-    use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
     let f = File::open(dir.join(EACS_ISC)).ok()?;
     let len = f.metadata().ok()?.len();
     let c = reims_apfs::Container::open(Arc::new(f), 0, len).ok()?;
-    let volumes = c.volumes().ok()?;
-    let preboot = volumes.iter().find(|v| v.role() == ROLE_PREBOOT)?;
+    let preboot = isc_preboot(&c).ok()?;
     let bytes = preboot.read_file("SFR/current/SystemVersion.plist").ok()?;
     let v = Value::from_reader(std::io::Cursor::new(bytes)).ok()?;
     let d = v.as_dictionary()?;
     let text = |k: &str| d.get(k).and_then(Value::as_string).map(str::to_owned);
     Some((text("ProductVersion")?, text("ProductBuildVersion")?))
+}
+
+/// The count the file at `path` keeps, 0 where there is none.
+fn count_at(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// Why [`start_again`] puts the VM back as the restore left it.
@@ -1001,11 +996,7 @@ enum Again {
 /// it leaves the VM as it is and gives up ([`GiveUp`]).
 fn start_again(dir: &Path, why: Again) -> Result<Finish> {
     let tries = dir.join(EACS_TRIES);
-    let failed = std::fs::read_to_string(&tries)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(0)
-        + 1;
+    let failed = count_at(&tries) + 1;
     let what = match why {
         Again::Failed => "failed to make its Data volume (its installer asked for recoveryOS)",
         Again::CutShort => "was cut short before it made its Data volume",

@@ -209,21 +209,8 @@ pub fn put_back_policy_entries(aux: &mut [u8], restored: &[u8]) -> Result<()> {
         "an auxiliary storage is {} bytes",
         SIZE
     );
-    let newest = (0..2)
-        .filter_map(|i| {
-            let b = &restored[NVRAM_AT + i * BANK..NVRAM_AT + (i + 1) * BANK];
-            Some((
-                u32::from_le_bytes(b[0x14..0x18].try_into().ok()?),
-                read_bank(b)?,
-            ))
-        })
-        .max_by_key(|(g, _)| *g)
-        .map(|(_, p)| p);
-    let wanted: Vec<(String, Vec<u8>)> = newest
-        .iter()
-        .flatten()
-        .filter(|(n, _)| n == "system")
-        .flat_map(|(_, e)| e.iter().cloned())
+    let wanted: Vec<Entry> = newest_system(restored)
+        .into_iter()
         .filter(|(k, _)| POLICY_ENTRIES.contains(&k.as_str()))
         .collect();
     ensure!(
@@ -231,45 +218,15 @@ pub fn put_back_policy_entries(aux: &mut [u8], restored: &[u8]) -> Result<()> {
         "the restore's NVRAM holds no {}",
         POLICY_ENTRIES.join(" or ")
     );
-    let mut put = 0;
+    let mut put = false;
     for i in 0..2 {
-        let bank = &mut aux[NVRAM_AT + i * BANK..NVRAM_AT + (i + 1) * BANK];
-        let Some(parts) = read_bank(bank) else {
-            continue;
-        };
-        let mut o = 0x20;
-        for (name, entries) in parts {
-            let len = usize::from(u16::from_le_bytes([bank[o + 2], bank[o + 3]])) * 16;
-            if name == "system" {
-                let sig = bank[o];
-                let mut kept: Vec<(String, Vec<u8>)> = entries
-                    .into_iter()
-                    .filter(|(k, _)| !POLICY_ENTRIES.contains(&k.as_str()))
-                    .collect();
-                kept.extend(wanted.iter().cloned());
-                let need: usize = 16
-                    + kept
-                        .iter()
-                        .map(|(k, v)| k.len() + 2 + escape(v).len())
-                        .sum::<usize>();
-                ensure!(
-                    need <= len,
-                    "NVRAM's system partition has no room for its entries"
-                );
-                let at = &mut bank[o..o + len];
-                at.fill(0);
-                let refs: Vec<(&str, Vec<u8>)> =
-                    kept.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-                partition(at, sig, "system", &refs);
-                put += 1;
-            }
-            o += len;
-        }
-        let sum = adler32(&bank[0x14..]);
-        bank[0x10..0x14].copy_from_slice(&sum.to_le_bytes());
+        put |= edit_system(aux, i, |entries| {
+            entries.retain(|(k, _)| !POLICY_ENTRIES.contains(&k.as_str()));
+            entries.extend(wanted.iter().cloned());
+        })?;
     }
     ensure!(
-        put > 0,
+        put,
         "the VM's NVRAM has no valid bank with a system partition"
     );
     Ok(())
@@ -287,6 +244,15 @@ pub fn recovery_boot_mode(aux: &[u8]) -> bool {
 /// The value of `key` in the `system` partition of the newest valid NVRAM bank of `aux`, unescaped;
 /// `None` where that bank has no such entry, or `aux` no valid bank.
 pub fn system_value(aux: &[u8], key: &str) -> Option<Vec<u8>> {
+    newest_system(aux)
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+}
+
+/// The entries of the `system` partition of the newest valid NVRAM bank of `aux`, unescaped; none
+/// where `aux` has no valid bank.
+fn newest_system(aux: &[u8]) -> Vec<Entry> {
     (0..2)
         .filter_map(|i| {
             let b = aux.get(NVRAM_AT + i * BANK..NVRAM_AT + (i + 1) * BANK)?;
@@ -295,39 +261,58 @@ pub fn system_value(aux: &[u8], key: &str) -> Option<Vec<u8>> {
                 read_bank(b)?,
             ))
         })
-        .max_by_key(|(g, _)| *g)?
-        .1
+        .max_by_key(|(g, _)| *g)
         .into_iter()
+        .flat_map(|(_, parts)| parts)
         .filter(|(n, _)| n == "system")
-        .flat_map(|(_, e)| e)
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v)
+        .flat_map(|(_, entries)| entries)
+        .collect()
 }
 
-/// Adds `key=value` to the `system` partition of bank `i` (0 the newer of a restore's) of `aux`
-/// and checksums the bank again, as a guest's NVRAM write leaves it: for the tests.
-#[cfg(test)]
-pub(crate) fn add_system_entry(aux: &mut [u8], i: usize, key: &str, value: &[u8]) {
+/// Has `edit` change the entries of the `system` partition of NVRAM bank `i` of `aux`, writes the
+/// partition again and checksums the bank, as a guest's NVRAM write leaves it. `false`, and
+/// nothing changed, where the bank is not valid or has no such partition.
+fn edit_system(aux: &mut [u8], i: usize, mut edit: impl FnMut(&mut Vec<Entry>)) -> Result<bool> {
     let bank = &mut aux[NVRAM_AT + i * BANK..NVRAM_AT + (i + 1) * BANK];
-    let parts = read_bank(bank).unwrap();
+    let mut edited = false;
     let mut o = COMMON_AT;
-    for (name, mut entries) in parts {
+    for (name, mut entries) in read_bank(bank).unwrap_or_default() {
         let len = usize::from(u16::from_le_bytes([bank[o + 2], bank[o + 3]])) * 16;
         if name == "system" {
             let sig = bank[o];
-            entries.push((key.to_owned(), value.to_vec()));
+            edit(&mut entries);
+            let need: usize = 16
+                + entries
+                    .iter()
+                    .map(|(k, v)| k.len() + 2 + escape(v).len())
+                    .sum::<usize>();
+            ensure!(
+                need <= len,
+                "NVRAM's system partition has no room for its entries"
+            );
+            let at = &mut bank[o..o + len];
+            at.fill(0);
             let refs: Vec<(&str, Vec<u8>)> = entries
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.clone()))
                 .collect();
-            let at = &mut bank[o..o + len];
-            at.fill(0);
             partition(at, sig, "system", &refs);
+            edited = true;
         }
         o += len;
     }
-    let sum = adler32(&bank[0x14..]);
-    bank[0x10..0x14].copy_from_slice(&sum.to_le_bytes());
+    if edited {
+        let sum = adler32(&bank[0x14..]);
+        bank[0x10..0x14].copy_from_slice(&sum.to_le_bytes());
+    }
+    Ok(edited)
+}
+
+/// Adds `key=value` to the `system` partition of bank `i` (0 the newer of a restore's) of `aux`:
+/// for the tests.
+#[cfg(test)]
+pub(crate) fn add_system_entry(aux: &mut [u8], i: usize, key: &str, value: &[u8]) {
+    assert!(edit_system(aux, i, |e| e.push((key.to_owned(), value.to_vec()))).unwrap());
 }
 
 /// Virtualization.framework's header for `aux.img`.
@@ -412,7 +397,7 @@ pub fn unescape(v: &[u8]) -> Vec<u8> {
 }
 
 /// Adler-32.
-fn adler32(d: &[u8]) -> u32 {
+pub(crate) fn adler32(d: &[u8]) -> u32 {
     let (mut a, mut b) = (1u32, 0u32);
     for chunk in d.chunks(5552) {
         for x in chunk {
@@ -425,8 +410,11 @@ fn adler32(d: &[u8]) -> u32 {
     (b << 16) | a
 }
 
+/// An entry read back: its name and its value, unescaped.
+type Entry = (String, Vec<u8>);
+
 /// A partition read back: its name and its `name=value` entries, values unescaped.
-pub type Partition = (String, Vec<(String, Vec<u8>)>);
+pub type Partition = (String, Vec<Entry>);
 
 /// A bank's entries, `partition -> [(name, value)]`, values unescaped: what the tests and
 /// `inspect` read back.

@@ -10,6 +10,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::aux::adler32;
 use crate::img4;
 
 const MH_MAGIC_64: u32 = 0xfeed_facf;
@@ -125,19 +126,6 @@ fn lzss(src: &[u8], size: usize) -> Vec<u8> {
     }
     out.truncate(size);
     out
-}
-
-fn adler32(d: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
-    for chunk in d.chunks(5552) {
-        for &x in chunk {
-            a += u32::from(x);
-            b += a;
-        }
-        a %= 65521;
-        b %= 65521;
-    }
-    b << 16 | a
 }
 
 /// A kernel collection read as a Mach-O file set: each entry's identifier and where its Mach-O

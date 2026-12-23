@@ -145,6 +145,13 @@ impl<'a> Identity<'a> {
             .map(|dict| Component { dict })
             .with_context(|| format!("the build identity has no {name}"))
     }
+
+    /// The path in the IPSW of the component called `name`.
+    pub fn path(&self, name: &str) -> Result<&'a str> {
+        self.component(name)?
+            .path()
+            .with_context(|| format!("the manifest's {name} has no path"))
+    }
 }
 
 /// One component of a build identity.
