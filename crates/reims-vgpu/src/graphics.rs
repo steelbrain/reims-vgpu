@@ -2677,7 +2677,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .take_object_blocks(&snap, &snap.replay_identity.bytes)?;
             // The creates of the guest's no-copy objects name blocks of the region.
             self.device.import_region_blocks(&dev_snap);
-            control.replay_imports(&snap)?;
+            on_driver_stack(|| control.replay_imports(&snap))??;
             self.awaits.blocks.store(false, Ordering::SeqCst);
             // Before anything of the host's takes a number the guest's objects had.
             let samplers: Vec<u32> = (snap.live_records.iter())
@@ -2695,7 +2695,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             (control.device).unique_identifiers_from(snap.next_identifier);
             let video = self.awaits.video.lock().take();
             if let Some(video) = video {
-                choose_video_caches(&control.decoder(), &*video, &control.reset_gate);
+                on_driver_stack(|| {
+                    choose_video_caches(&control.decoder(), &*video, &control.reset_gate);
+                })?;
             }
 
             self.device
@@ -2709,7 +2711,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 self.open_plugged_windows("the VM's load", &dev_snap.displays);
             }
             control.decoder().import_id_chunks(&snap.id_chunks);
-            control.replay_objects(&snap)?;
+            on_driver_stack(|| control.replay_objects(&snap))??;
 
             let n_surface_pages = snap.surface_pages.len();
             let n_records = snap.live_records.len();
@@ -8557,6 +8559,20 @@ impl WindowScreen {
 fn opens_first(display: usize, connectable: bool) -> bool {
     display == 0 || !connectable
 }
+
+/// Runs `body`, a part of a load that makes the guest's objects or compiles its pipelines, on a
+/// thread with a driver's stack, as a part of the load's entry, which waits for it. The load runs on
+/// the host's thread: in QEMU a coroutine, whose stack is 1 MiB.
+fn on_driver_stack<T: Send>(body: impl FnOnce() -> T + Send) -> Result<T, Refused> {
+    let run = || entry::run_within(|_| body());
+    reims_vgpu_vulkan::core::rt::on_driver_stack(LOAD_THREAD, run).map_err(|e| {
+        let why = format!("no thread could be started to restore the VM's graphics on: {e}");
+        Refused::load(Error::HostResources, why)
+    })
+}
+
+/// The name of the thread a load makes the guest's objects on ([`on_driver_stack`]).
+const LOAD_THREAD: &str = "reims-vgpu.graphics-load";
 
 /// Chooses, once, how `decoder`'s caches of two planes are made for the host's `video`, from its
 /// arm's answers: exportable where it imports them (NVIDIA's, where CUDA imported the exportable

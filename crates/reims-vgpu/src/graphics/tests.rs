@@ -19893,6 +19893,25 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     assert_eq!(loaded(&loader, &bytes_of(&snap)), Ok(()));
 }
 
+/// A load makes the guest's objects on a thread of its own, with a driver's stack, not on the
+/// host's, which in QEMU is a coroutine with 1 MiB
+#[test]
+fn a_snapshot_load_makes_the_guest_s_objects_off_the_host_s_stack() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (saver, _platform) = headless_on(&raised);
+    saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut snap = header_of(&saved(&saver).unwrap());
+    snap.libraries = vec![snapshot::SavedLibrary(b"a library".to_vec())];
+    let (loader, platform) = headless_on(&raised);
+    let mark = platform.call_log().mark();
+    assert_eq!(loaded(&loader, &bytes_of(&snap)), Ok(()));
+    let made: Vec<Option<String>> = (platform.call_log().since(mark).into_iter())
+        .filter(|call| call.sel == "newLibraryWithData:error:")
+        .map(|call| call.thread)
+        .collect();
+    assert_eq!(made, [Some(super::LOAD_THREAD.to_owned())]);
+}
+
 /// A snapshot of another version's layout is refused in words that say so, whatever its blocks'
 /// GPU, driver and build say, before the load stops the device or makes anything on the platform;
 /// bytes that name no snapshot are refused as damaged

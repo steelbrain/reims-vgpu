@@ -84,6 +84,20 @@ pub fn spawn_driver<T: Send + 'static>(
         .spawn(body)
 }
 
+/// Runs `body`, which may call a driver, on a thread of its own named `name`, with
+/// [`DRIVER_STACK`], and waits for it: for work on a stack of the host's, whose size is not
+/// ours. A panic goes on here.
+#[expect(clippy::disallowed_types, reason = "it has a driver's stack")]
+pub fn on_driver_stack<T: Send>(name: &str, body: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .name(name.to_owned())
+            .stack_size(DRIVER_STACK)
+            .spawn_scoped(scope, body)?;
+        Ok((thread.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    })
+}
+
 /// A detached thread named `name` with `stack_size` bytes of stack, from the platform's
 /// [`Threads::spawn`], whose body runs marked as ours, with the thread's
 /// last-resort holder and real pool. The thread ends in this order: `body` returns, the
@@ -189,6 +203,28 @@ mod tests {
 
     /// A named thread's stack in these tests.
     const STACK: usize = DRIVER_STACK;
+
+    /// Work handed over from a thread of 256 KiB uses 5 MiB of stack, borrows what its caller
+    /// has, and answers it
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a test's own thread, with a small stack
+    fn work_on_a_drivers_stack_outgrows_its_callers() {
+        let caller = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let add = String::from("four");
+                on_driver_stack("reims-vgpu.test", || {
+                    let frame = [1u8; 5 << 20];
+                    std::hint::black_box(&frame)
+                        .iter()
+                        .filter(|&&b| b == 1)
+                        .count()
+                        + add.len()
+                })
+            })
+            .unwrap();
+        assert_eq!(caller.join().unwrap().unwrap(), (5 << 20) + 4);
+    }
 
     /// The spawned body is ours and named
     #[test]
