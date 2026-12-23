@@ -674,6 +674,70 @@ fn every_kind_a_load_makes_again_comes_back_as_the_guest_holds_it() {
     vm.pipeline(another, compute_pipeline_create(another, library));
 }
 
+/// A create or query of ring 0's the platform raises at is answered refused, at its seqno, by the
+/// event it is answered by: a sampler's, an indirect command buffer's, a rate map's create and its
+/// query, a function handle's and a dynamic library's
+#[test]
+fn a_ring_0_create_the_platform_raises_at_is_answered_refused() {
+    let mut vm = Machine::booted();
+    let (library, pipeline, map) = (obj(1, 10), obj(1, 11), obj(1, 12));
+    vm.library(library);
+    vm.pipeline(pipeline, compute_pipeline_create(pipeline, library));
+    let create = |obj_id| rate_map(RGFX_CMD_RATE_MAP_CREATE, obj_id, 64);
+    vm.asked(create(map), RGFX_EVT_RATE_MAP_STATE);
+    let mut query = RgfxRateMapQuery::default();
+    query.header.r#type = RGFX_CMD_RATE_MAP_QUERY;
+    query.obj_id = map;
+    query.query = RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE;
+    let raised = [
+        (
+            sampler_create(obj(1, 13)),
+            RGFX_EVT_SAMPLER_STATE,
+            ("MTLDevice", "newSamplerStateWithDescriptor:"),
+        ),
+        (
+            icb_create(obj(1, 13)),
+            RGFX_EVT_ICB_STATE,
+            (
+                "MTLDevice",
+                "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
+            ),
+        ),
+        (
+            create(obj(1, 13)),
+            RGFX_EVT_RATE_MAP_STATE,
+            ("MTLDevice", "newRasterizationRateMapWithDescriptor:"),
+        ),
+        (
+            query.as_bytes().to_vec(),
+            RGFX_EVT_RATE_MAP_ANSWER,
+            ("MTLRasterizationRateMap", "physicalSizeForLayer:"),
+        ),
+        (
+            function_handle_create(obj(1, 13), pipeline, library),
+            RGFX_EVT_FUNCTION_POINTER_STATE,
+            ("MTLComputePipelineState", "functionHandleWithFunction:"),
+        ),
+        (
+            dynamic_library_create(obj(1, 13), library),
+            RGFX_EVT_COMPLETE,
+            ("MTLDevice", "newDynamicLibrary:error:"),
+        ),
+    ];
+    for (message, event, (class, sel)) in raised {
+        let fault = Fault::Raise {
+            name: "NSInternalInconsistencyException".to_owned(),
+            reason: "the test's".to_owned(),
+        };
+        vm.platform.faults().at(class, sel, 0, fault);
+        let answer = vm.asked(message, event);
+        let (header, rest) = RgfxMsgHeader::read_from_prefix(&answer).unwrap();
+        assert_eq!(header.seqno, vm.guest.seqno, "{sel}");
+        let status = u32::from_le_bytes(rest[..4].try_into().unwrap());
+        assert_eq!(status, RGFX_STATUS_REFUSED, "{sel}");
+    }
+}
+
 /// An indirect command buffer and a visible function table come back in the blocks they were made
 /// in, at the ids the guest's argument buffers hold, with the commands the GPU encoded, the entries
 /// the guest set, the commands the host drops and the platform's zeros; each block goes back with

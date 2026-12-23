@@ -6448,46 +6448,56 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
     }
 
+    /// The answer to `message`, `what` of ring 0's, that `ask` has the sender's decoder make: where
+    /// the platform raises or dies at it, logged, `refused`'s of the header of an answer of `event`
+    /// at the message's seqno. `None` for a message too short to carry its seqno.
+    fn answer_of<A>(
+        &self,
+        poster: &CompletionPoster,
+        message: &[u8],
+        what: &str,
+        event: u32,
+        ask: impl FnOnce(&GraphicsDecoder<P>) -> RaiseResult<Option<A>>,
+        refused: impl FnOnce(RgfxMsgHeader) -> A,
+    ) -> Option<A> {
+        let decoder =
+            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
+        let answer = entry::run(|_| refusing(|| ask(&decoder)));
+        answer.unwrap_or_else(|raise| {
+            let (ty, seqno, obj_id) = message_identity(message);
+            log::warn!(
+                target: "reims_vgpu::graphics", kind:% = format_args!("{what}: {raise}");
+                "{what} (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
+            );
+            let (header, _) = RgfxMsgHeader::read_from_prefix(message).ok()?;
+            Some(refused(RgfxMsgHeader {
+                r#type: event,
+                size: size_of::<A>() as u32,
+                seqno: header.seqno,
+            }))
+        })
+    }
+
     /// A rasterization rate map's create or reset from ring 0, answered at once through `poster`
     /// with the map's state (`RATE_MAP_STATE`), the map stored under its id before the answer
     /// (`decode::rate_map`). A create or reset the platform raises or dies at is answered refused,
     /// as one it refuses, and makes nothing.
     fn rate_map_state(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (ty, seqno, obj_id) = message_identity(message);
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
-        let reset = ty == RGFX_CMD_RATE_MAP_RESET;
-        let answer =
-            entry::run(|_| refusing(|| decoder.rate_map_state(&self.device, message, reset)));
-        let answer = answer.unwrap_or_else(|raise| {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "a rate map's create or reset (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) \
-                 faulted: {raise}"
-            );
-            RgfxMsgHeader::read_from_prefix(message)
-                .ok()
-                .map(|(header, _)| RgfxRateMapState {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_RATE_MAP_STATE,
-                        size: size_of::<RgfxRateMapState>() as u32,
-                        seqno: header.seqno,
-                    },
-                    status: RGFX_STATUS_REFUSED,
-                    ..RgfxRateMapState::default()
-                })
-        });
-        let Some(answer) = answer else {
+        let what = "a rate map's create or reset";
+        let reset = message_identity(message).0 == RGFX_CMD_RATE_MAP_RESET;
+        let ask = |decoder: &GraphicsDecoder<P>| {
+            decoder.rate_map_state(&self.device, message, reset)
+        };
+        let refused = |header| RgfxRateMapState {
+            header,
+            status: RGFX_STATUS_REFUSED,
+            ..RgfxRateMapState::default()
+        };
+        let event = RGFX_EVT_RATE_MAP_STATE;
+        let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) else {
             return;
         };
-        if answer.status != RGFX_STATUS_OK {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = answer.status;
-                "a rate map's create or reset (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) \
-                 was answered status {}",
-                answer.status
-            );
-        }
+        not_ok_said(what, message, answer.status);
         poster.post(answer.as_bytes());
     }
 
@@ -6501,42 +6511,22 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             self.pool.prioritize(&[pipeline]);
             self.pending.wait_for_ids(&[pipeline]);
         }
-        let (ty, seqno, obj_id) = message_identity(message);
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
-        let answer = entry::run(|_| refusing(|| decoder.function_pointer_state(message)));
-        let answer = answer.unwrap_or_else(|raise| {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "a function handle's or table's create (type {ty:#x}, seqno {seqno}, object \
-                 {obj_id:#x}) faulted: {raise}"
-            );
-            RgfxMsgHeader::read_from_prefix(message)
-                .ok()
-                .map(|(header, _)| RgfxFunctionPointerState {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_FUNCTION_POINTER_STATE,
-                        size: size_of::<RgfxFunctionPointerState>() as u32,
-                        seqno: header.seqno,
-                    },
-                    status: RGFX_STATUS_REFUSED,
-                    ..RgfxFunctionPointerState::default()
-                })
-        });
-        let Some(answer) = answer else {
+        let what = "a function handle's or table's create";
+        let ask = |decoder: &GraphicsDecoder<P>| decoder.function_pointer_state(message);
+        let refused = |header| RgfxFunctionPointerState {
+            header,
+            status: RGFX_STATUS_REFUSED,
+            ..RgfxFunctionPointerState::default()
+        };
+        let event = RGFX_EVT_FUNCTION_POINTER_STATE;
+        let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) else {
             return;
         };
         // A handle Metal answers nil for (a function the state does not link) is not found, as
         // asked; the rest are logged.
-        if answer.status != RGFX_STATUS_OK
-            && !(ty == RGFX_CMD_FUNCTION_HANDLE_CREATE && answer.status == RGFX_STATUS_NOT_FOUND)
-        {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "a function handle's or table's create (type {ty:#x}, seqno {seqno}, object \
-                 {obj_id:#x}) was answered status {}",
-                answer.status
-            );
+        let handle = message_identity(message).0 == RGFX_CMD_FUNCTION_HANDLE_CREATE;
+        if !(handle && answer.status == RGFX_STATUS_NOT_FOUND) {
+            not_ok_said(what, message, answer.status);
         }
         poster.post(answer.as_bytes());
     }
@@ -6545,25 +6535,17 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// `decode::dynamic_library`) once the library it names is made. A create the platform raises
     /// at is answered refused.
     fn dynamic_library_create(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (ty, seqno, obj_id) = message_identity(message);
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
-        let answer =
-            entry::run(|_| refusing(|| decoder.dynamic_library_create(&self.device, message)));
-        let answer = answer.unwrap_or_else(|raise| {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "a dynamic library create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) \
-                 faulted: {raise}"
-            );
-            RgfxMsgHeader::read_from_prefix(message)
-                .ok()
-                .map(|(header, _)| (header.seqno, RGFX_STATUS_REFUSED))
-        });
+        let what = "a dynamic library create";
+        let ask =
+            |decoder: &GraphicsDecoder<P>| decoder.dynamic_library_create(&self.device, message);
+        let refused = |header: RgfxMsgHeader| (header.seqno, RGFX_STATUS_REFUSED);
+        let event = RGFX_EVT_COMPLETE;
+        let answer = self.answer_of(poster, message, what, event, ask, refused);
         let Some((seqno, status)) = answer else {
             return;
         };
         if status != RGFX_STATUS_OK {
+            let (ty, seqno, obj_id) = message_identity(message);
             dynamic_library_failed(ty, seqno, obj_id, status);
         }
         poster.post(complete(seqno, status).as_bytes());
@@ -6573,29 +6555,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// (`RATE_MAP_ANSWER`, `decode::rate_map`). A query the platform raises or dies at, where
     /// Metal ends the process, is answered refused.
     fn rate_map_query(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (ty, seqno, obj_id) = message_identity(message);
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
-        let answer = entry::run(|_| refusing(|| decoder.rate_map_answer(message)));
-        let answer = answer.unwrap_or_else(|raise| {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "a rate map's query (type {ty:#x}, seqno {seqno}, map {obj_id:#x}) faulted: \
-                 {raise}"
-            );
-            RgfxMsgHeader::read_from_prefix(message)
-                .ok()
-                .map(|(header, _)| RgfxRateMapAnswer {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_RATE_MAP_ANSWER,
-                        size: size_of::<RgfxRateMapAnswer>() as u32,
-                        seqno: header.seqno,
-                    },
-                    status: RGFX_STATUS_REFUSED,
-                    ..RgfxRateMapAnswer::default()
-                })
-        });
-        if let Some(answer) = answer {
+        let ask = |decoder: &GraphicsDecoder<P>| decoder.rate_map_answer(message);
+        let refused = |header| RgfxRateMapAnswer {
+            header,
+            status: RGFX_STATUS_REFUSED,
+            ..RgfxRateMapAnswer::default()
+        };
+        let (what, event) = ("a rate map's query", RGFX_EVT_RATE_MAP_ANSWER);
+        if let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) {
             poster.post(answer.as_bytes());
         }
     }
@@ -6607,39 +6574,17 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// id before the answer. A create the platform raises at is answered refused, as one it
     /// refuses.
     fn create_sampler(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (ty, seqno, obj_id) = message_identity(message);
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
-        let answer = entry::run(|_| refusing(|| decoder.sampler_state(&self.device, message)));
-        let answer = answer.unwrap_or_else(|raise| {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "a sampler create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted: \
-                 {raise}"
-            );
-            RgfxMsgHeader::read_from_prefix(message)
-                .ok()
-                .map(|(header, _)| RgfxSamplerState {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_SAMPLER_STATE,
-                        size: size_of::<RgfxSamplerState>() as u32,
-                        seqno: header.seqno,
-                    },
-                    status: RGFX_STATUS_REFUSED,
-                    ..RgfxSamplerState::default()
-                })
-        });
-        let Some(answer) = answer else {
+        let ask = |decoder: &GraphicsDecoder<P>| decoder.sampler_state(&self.device, message);
+        let refused = |header| RgfxSamplerState {
+            header,
+            status: RGFX_STATUS_REFUSED,
+            ..RgfxSamplerState::default()
+        };
+        let (what, event) = ("a sampler create", RGFX_EVT_SAMPLER_STATE);
+        let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) else {
             return;
         };
-        if answer.status != RGFX_STATUS_OK {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "a sampler create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was answered \
-                 status {}",
-                answer.status
-            );
-        }
+        not_ok_said(what, message, answer.status);
         poster.post(answer.as_bytes());
     }
 
@@ -6793,29 +6738,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// numbers it by. The buffer is stored under its id before the answer. A create the platform
     /// raises at is answered refused, as one it refuses.
     fn create_icb(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (ty, seqno, obj_id) = message_identity(message);
-        let decoder =
-            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
-        let answer = entry::run(|_| refusing(|| decoder.icb_state(&self.device, message)));
-        let answer = answer.unwrap_or_else(|raise| {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "an indirect command buffer create (type {ty:#x}, seqno {seqno}, object \
-                 {obj_id:#x}) faulted: {raise}"
-            );
-            RgfxMsgHeader::read_from_prefix(message)
-                .ok()
-                .map(|(header, _)| RgfxIcbState {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_ICB_STATE,
-                        size: size_of::<RgfxIcbState>() as u32,
-                        seqno: header.seqno,
-                    },
-                    status: RGFX_STATUS_REFUSED,
-                    ..RgfxIcbState::default()
-                })
-        });
-        if let Some(answer) = answer {
+        let ask = |decoder: &GraphicsDecoder<P>| decoder.icb_state(&self.device, message);
+        let refused = |header| RgfxIcbState {
+            header,
+            status: RGFX_STATUS_REFUSED,
+            ..RgfxIcbState::default()
+        };
+        let (what, event) = ("an indirect command buffer create", RGFX_EVT_ICB_STATE);
+        if let Some(answer) = self.answer_of(poster, message, what, event, ask, refused) {
             poster.post(answer.as_bytes());
         }
     }
@@ -9020,6 +8950,19 @@ fn pipeline_create_kind(ty: u32) -> &'static str {
 /// The dynamic libraries' creates answered other than `RGFX_STATUS_OK`
 /// ([`dynamic_library_failed`]).
 const DYNAMIC_LIBRARY_CREATE_FAILED: &str = "dynamic-library-create-failed";
+
+/// Logs that `message`, `what` of ring 0's, was answered `status`, where it is not
+/// `RGFX_STATUS_OK`: the first of each `what` once a boot (docs/conventions.md).
+fn not_ok_said(what: &str, message: &[u8], status: u32) {
+    if status == RGFX_STATUS_OK {
+        return;
+    }
+    let (ty, seqno, obj_id) = message_identity(message);
+    log::warn!(
+        target: "reims_vgpu::graphics", kind:% = what;
+        "{what} (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was answered status {status}"
+    );
+}
 
 /// Counts a dynamic library's create, of message type `ty`, `seqno` and object `obj_id`, answered
 /// `status`, not `RGFX_STATUS_OK` ([`DYNAMIC_LIBRARY_CREATE_FAILED`]), and logs it once a boot
