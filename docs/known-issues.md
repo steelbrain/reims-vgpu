@@ -447,8 +447,9 @@ itself, its window says why: your disk is full, or the GPU has stopped.
 
 On Linux and Windows the window has the whole keyboard, so in full screen it can look as if your
 computer hangs. It doesn't: **Ctrl+Alt+Super** (**Ctrl+Alt+Win** on Windows) gives your computer its
-shortcuts back, so Alt+Tab works again, and **Ctrl+Alt+Enter** leaves full screen. Once the window
-knows that the VM can't go on, it lets go of the keyboard and the mouse by itself.
+shortcuts back, so Alt+Tab works again, and **Ctrl+Alt+Enter** leaves full screen. Once the picture
+has waited for three seconds, or the VM can't go on, the window says so in its title and lets go of
+the keyboard and the mouse by itself, until the picture moves again.
 
 If the picture doesn't come back within a few minutes, run `reims-ctl report` with the VM's name
 before you stop the VM, and send us the zip it makes. Tell us whether sound went on, whether the

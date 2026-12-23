@@ -599,21 +599,21 @@ impl Shell {
     }
 
     /// Whether the VM or its picture stands may have changed: the window holds neither the keyboard
-    /// nor the host's pointer while one does (`crate::close::still`), and the title follows.
+    /// nor the host's pointer while one does ([`Window::stands`]), and the title follows.
     fn stood(&mut self) {
-        self.input.stands(close::still());
+        self.input.stands(self.window.stands());
         self.flush();
         self.held_changed();
     }
 
-    /// Sets the title: the window's, then that the GPU's device is lost or the disk full, where it is
-    /// ([`close::title_note`]), then the release chord while something holds
+    /// Sets the title: the window's, then why the picture stands, where it does
+    /// ([`Window::title_note`]), then the release chord while something holds
     /// ([`Input::title_suffix`]).
     pub(crate) fn refresh_title(&self) {
         let title = c_string(&format!(
             "{}{}{}",
             self.window.title(),
-            close::title_note(),
+            self.window.title_note(),
             self.input.title_suffix()
         ));
         // SAFETY: the window is SDL's, on this thread; the title is copied.

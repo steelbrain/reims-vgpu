@@ -370,8 +370,8 @@ impl DisplayView {
         crate::native::follow_video();
     }
 
-    /// The window's title: its `Window`'s, then that the GPU's device is lost, where it is
-    /// ([`close::title_note`]), then the release chord while a game's lock holds
+    /// The window's title: its `Window`'s, then why the picture stands, where it does
+    /// (`Window::title_note`), then the release chord while a game's lock holds
     /// ([`InputState::title_suffix`]).
     pub(crate) fn refresh_title(&self) {
         let suffix = self
@@ -379,8 +379,12 @@ impl DisplayView {
             .input
             .try_borrow()
             .map_or("", |input| input.title_suffix());
-        let title = self.ivars().window.title();
-        let title = ns_text(&format!("{title}{}{suffix}", close::title_note()));
+        let shown = &self.ivars().window;
+        let title = ns_text(&format!(
+            "{}{}{suffix}",
+            shown.title(),
+            shown.title_note()
+        ));
         if let Some(window) = msg::get("window", || self.window()) {
             msg::get("setTitle:", || window.setTitle(&title));
         }
@@ -626,10 +630,10 @@ impl DisplayView {
     }
 
     /// Whether the VM or its picture stands may have changed: the window holds no pointer while one
-    /// does (`close::still`), and the title follows.
+    /// does (`Window::stands`), and the title follows.
     fn stood(&self) {
         if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
-            input.stands(close::still());
+            input.stands(self.ivars().window.stands());
         }
         self.apply_hold();
         self.refresh_title();

@@ -1943,6 +1943,7 @@ mod tests {
     /// A VM stopped for want of room on the host's disk is told in the window's title and in the
     /// question drawn in it, whose default has the host run the VM again and whose Turn Off ends it,
     /// and leaves the host its keys until it runs again;
+    /// a frame that waits for some seconds is told in the title alone, the keys the host's too;
     /// it comes back each time the VM stops for it, and the title is the window's own once the VM
     /// runs. In a child, on SDL's offscreen driver, as SDL's video is the process's
     #[cfg(target_os = "linux")]
@@ -2031,6 +2032,16 @@ mod tests {
             });
             assert!(!look().1, "a VM that runs asks nothing");
             assert!(holds(), "the guest's again");
+            // A frame that waits asks nothing: the title says it, and the host has its keys. The
+            // window was never attached, so its own post does nothing.
+            for waits in [true, false] {
+                window.await_frame(waits);
+                super::super::standing_changed(id);
+                until("the keys follow", || holds() != waits);
+                let (title, asks) = look();
+                assert_eq!(title.contains("the next frame is not ready yet"), waits);
+                assert!(!asks);
+            }
             stops();
             until("the question is open", || look().1);
             press(SDL_SCANCODE_TAB);

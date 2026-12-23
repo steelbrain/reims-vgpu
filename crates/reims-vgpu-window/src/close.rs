@@ -42,8 +42,13 @@
 //! in the guest, as after a loss of the keyboard. A window holding the keyboard's grab (on Linux
 //! and Windows, `crate::grab`) keeps it, so after a cancel the input goes on as before.
 //!
+//! **While a display's next frame waits** for some seconds ([`crate::Window::await_frame`]: the work
+//! that draws it is not done, a program for the GPU still being built, say), its window's title says
+//! that alone ([`window_note`]): it most often ends by itself, so nothing is asked.
+//!
 //! **While the VM or its picture stands** ([`still`]: the GPU lost, no room on the host's disk, a
-//! save), the windows hold neither the keyboard nor a game's pointer, whatever the person answers.
+//! save; and a window whose next frame waits), the windows hold neither the keyboard nor a game's
+//! pointer, whatever the person answers.
 //! A guest that answers nothing would keep the host's Alt+Tab and Super from the person, and in full
 //! screen, with no title and nothing else to click, the whole computer would seem to hang. Both are
 //! held again once the VM runs on.
@@ -105,6 +110,10 @@ const DISK_FULL_NOTE: &str = " - the disk is full, the VM waits";
 /// What the title says after the window's own once the GPU's device is lost, in ASCII as every
 /// suffix of it (`crate::grab::held_suffix`).
 const LOST_NOTE: &str = " - the GPU has stopped, the VM runs on";
+
+/// What a window's title says after its own while its display's next frame waits
+/// ([`crate::Window::await_frame`]).
+const FRAME_NOTE: &str = " - the next frame is not ready yet";
 
 /// What a close puts to the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +246,15 @@ pub(crate) fn title_note() -> &'static str {
         DISK_FULL_NOTE
     } else {
         ""
+    }
+}
+
+/// What a window's title says after its own: [`title_note`], and where nothing is told of the whole
+/// VM, that the display's next frame waits, where it does (`frame_waits`).
+pub(crate) fn window_note(frame_waits: bool) -> &'static str {
+    match title_note() {
+        "" if frame_waits => FRAME_NOTE,
+        note => note,
     }
 }
 
@@ -450,11 +468,12 @@ mod tests {
     /// whatever was asked
     #[test]
     fn a_lost_gpu_is_told_with_keep_running_the_default() {
-        assert_eq!(title_note(), "");
+        assert_eq!((window_note(false), window_note(true)), ("", FRAME_NOTE));
         vm_saving(true);
         assert_eq!(gpu_lost(true), Step::Nothing, "the save goes on");
         vm_saving(false);
         assert!(title_note().is_ascii() && title_note().contains("GPU has stopped"));
+        assert_eq!(window_note(true), LOST_NOTE, "the whole VM's comes first");
         assert!(still());
         assert_eq!(gpu_lost(false), Step::Nothing);
         assert_eq!(topic(), Topic::GpuLost);

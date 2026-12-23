@@ -10581,6 +10581,62 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     );
 }
 
+/// A display whose first present waits for its writer tells its window that the picture stands once
+/// it has waited 3 s of the display's refreshes, not before, and that it goes on as the present is
+/// shown, and as a reset drops the present. A present behind it starts its own wait as it comes
+/// first. The first device's display does not refresh by itself ([`headless_unrefreshed`]), so the
+/// test brings each refresh; the second's does
+#[test]
+fn a_present_that_waits_long_is_told_to_the_window_until_it_is_shown() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let opened = |device: &GraphicsDevice<FakePlatform>| {
+        let window = Window::new(WindowConfig::default(), 0, "test".to_owned());
+        *device.control.presented[0].window.lock() = Some(Arc::clone(&window));
+        window
+    };
+    let (device, platform) = headless_unrefreshed(&raised);
+    let window = opened(&device);
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let presents = &device.control.presents;
+    for (seqno, waiting) in [(4, 1), (5, 2)] {
+        ring.publish(command_buffer_at(obj(1, 1), 96 + seqno, seqno));
+        write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), seqno)]);
+        guest.send(&device, present_surface(0x77));
+        presents_waiting(&device, waiting);
+    }
+    // One look alone may find the state held and leave it to the next.
+    let stands_after_looks_of = |period| {
+        eventually(|| {
+            presents.refreshed(0, period);
+            window.awaits_frame()
+        })
+    };
+    presents.refreshed(0, Duration::from_millis(2999));
+    assert!(!window.awaits_frame(), "a slow frame is no stand");
+    assert!(stands_after_looks_of(Duration::from_secs(1)));
+
+    device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
+    let ids = committed(&platform, 2);
+    let world = platform.world();
+    let done = |id| world.complete(id, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller);
+    assert!(done(ids[0]));
+    presents_waiting(&device, 1);
+    assert!(!window.awaits_frame(), "it goes on");
+    presents.refreshed(0, Duration::from_millis(2999));
+    assert!(!window.awaits_frame(), "the next one's wait is its own");
+    assert!(stands_after_looks_of(Duration::from_secs(1)));
+    presents.reset();
+    assert!(!window.awaits_frame(), "the present went");
+
+    let (device, _platform) = headless_on(&raised);
+    let window = opened(&device);
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    ring.publish(command_buffer_at(obj(1, 1), 100, 4));
+    write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 4)]);
+    guest.send(&device, present_surface(0x77));
+    assert!(eventually(|| window.awaits_frame()), "its own refreshes");
+}
+
 /// The host's summary counts a present at the end of the window's first draw of its surface: the
 /// time from its take to that end, and from its show to it, on the platform's clock. A second
 /// draw of the surface counts nothing more

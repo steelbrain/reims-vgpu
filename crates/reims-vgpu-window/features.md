@@ -1384,7 +1384,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   window's end lets the grab go. A VM or a picture that stands (its GPU lost,
   no room on the host's disk, a save) lets it go too, and a game's lock with
   it, until it goes on: a full screen that answers nothing then leaves the
-  person the shell's shortcuts. Win+L and Ctrl+Alt+Del stay Windows' own.
+  person the shell's shortcuts. So it is while the display's next frame has
+  waited 3 s for the work that draws it, which the title then says. Win+L and Ctrl+Alt+Del stay Windows' own.
   On GNOME, its own Super+Escape, the key its question names, also gives
   the shell its shortcuts back until the window next gains the keyboard;
   SDL passes over the inhibitor's `inactive` event, so the title keeps
@@ -1393,6 +1394,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: grab::the_release_chord_gives_the_shell_its_keys_until_the_next_focus`,
   `test: grab::a_vm_that_stands_leaves_the_shell_its_keys`,
   `test: input::a_vm_that_stands_holds_no_pointer`,
+  `test: native::sdl_thread::ui::a_full_disk_is_told_in_the_title_and_a_question_that_resumes`,
   `test: native::sdl_thread::input::the_release_chord_gives_the_keyboard_back_until_the_window_next_gains_it`,
   `test: native::sdl_thread::sdl::alt_f4_closes_the_window_only_without_the_grab`,
   `test: native::sdl_thread::sdl::each_change_of_the_grab_says_whether_sdl_holds_it`,

@@ -3666,6 +3666,7 @@ impl<P: Platform> Presented<P> {
                     stamped.stamps.shown(taken.at(), shown);
                 }
                 window.new_frame();
+                window.await_frame(false);
                 if handed {
                     window.look_now();
                 }
@@ -3841,6 +3842,14 @@ impl<P: Platform> Presented<P> {
     fn refreshed(&self, period: std::time::Duration) {
         self.answers.refreshed(period);
         self.let_go_of_retired("a refresh");
+    }
+
+    /// The display's next frame has waited for some seconds, or waits no more: its window is told
+    /// ([`Window::await_frame`]), where it has one.
+    fn await_frame(&self, waits: bool) {
+        if let Some(window) = &*self.window.lock() {
+            window.await_frame(waits);
+        }
     }
 
     /// The presents shown are answered and the textures shown before them let go of, as at a
@@ -6973,7 +6982,11 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         // First, as it takes no lock.
         present_call::say_standing();
         if let Some(presented) = self.control.presented.get(display as usize) {
-            stepped(|| presented.refreshed(std::time::Duration::from_nanos(period_ns)));
+            let period = std::time::Duration::from_nanos(period_ns);
+            stepped(|| {
+                presented.refreshed(period);
+                self.control.presents.refreshed(display as usize, period);
+            });
         }
     }
 

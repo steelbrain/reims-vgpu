@@ -309,6 +309,8 @@ pub struct Window {
     frames_asked: AtomicU64,
     /// Set at the window's first frame presented ([`Window::shown`]).
     shown: AtomicBool,
+    /// The display's next frame has waited for some seconds ([`Window::await_frame`]).
+    awaits_frame: AtomicBool,
     /// What the render thread draws with.
     surface: Surface,
     /// What it posts to the UI thread.
@@ -357,6 +359,7 @@ impl Window {
             cursor_posted: AtomicBool::new(false),
             frames_asked: AtomicU64::new(0),
             shown: AtomicBool::new(false),
+            awaits_frame: AtomicBool::new(false),
             surface: Surface::new(),
             posts,
         })
@@ -428,6 +431,31 @@ impl Window {
     /// The render thread presented the window's first frame ([`Window::shown`]).
     pub(crate) fn set_shown(&self) {
         self.shown.store(true, Ordering::Release);
+    }
+
+    /// The display's next frame has waited for some seconds for the work that draws it (`waits`), so
+    /// the picture stands still, or it waits no more: the title says so and the window's hold of the
+    /// keyboard and the pointer goes meanwhile ([`Window::standing_changed`]). From any thread;
+    /// waits for nothing, and does nothing where nothing changed.
+    pub fn await_frame(&self, waits: bool) {
+        if self.awaits_frame.swap(waits, Ordering::AcqRel) != waits {
+            self.standing_changed();
+        }
+    }
+
+    /// Whether the display's next frame has waited for some seconds ([`Window::await_frame`]).
+    pub fn awaits_frame(&self) -> bool {
+        self.awaits_frame.load(Ordering::Acquire)
+    }
+
+    /// What the title says after the window's own (`crate::close::window_note`).
+    pub(crate) fn title_note(&self) -> &'static str {
+        crate::close::window_note(self.awaits_frame())
+    }
+
+    /// Whether the VM, or this window's picture, stands (`crate::close::still`).
+    pub(crate) fn stands(&self) -> bool {
+        self.awaits_frame() || crate::close::still()
     }
 
     /// The display offers the guest `width` by `height` first: the window opens sized for it
@@ -545,8 +573,8 @@ impl Window {
         }
     }
 
-    /// Why the VM stands changed, as [`vm_disk_full`](crate::vm_disk_full) or
-    /// [`vm_saving`](crate::vm_saving) was told: the window's title and its hold of the keyboard and
+    /// Why the VM stands changed, as [`vm_disk_full`](crate::vm_disk_full),
+    /// [`vm_saving`](crate::vm_saving) or [`Window::await_frame`] was told: the window's title and its hold of the keyboard and
     /// the pointer follow, and the person is told while the VM waits for room. Posted to the UI
     /// thread; nothing while the window is not open.
     pub fn standing_changed(&self) {

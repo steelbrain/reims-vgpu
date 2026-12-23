@@ -36,6 +36,12 @@
 //! the presents' lane that carries the present out (`reims-vgpu-graphics`' device) waits for nothing on
 //! the GPU.
 //!
+//! **A present that waits long.** The display's picture stands still while its first present waits.
+//! Once that one has waited [`STANDS`] of the display's refreshes ([`PresentQueue::refreshed`]), the
+//! display's window says so and gives the person the host's keys back
+//! ([`reims_vgpu_window::Window::await_frame`]), until a present is shown. Refreshes are counted, not
+//! the clock, so a host that slept, or a device stopped for a save, makes no wait long.
+//!
 //! **What a present holds.** A present holds its surface's region block from its taking
 //! ([`DisplayHold`]): while it waits, while the display shows it (until the next present, or the
 //! device's reset), and in each window draw of it until the draw has finished on the GPU, which
@@ -132,6 +138,11 @@ use super::compile::Now;
 use super::decode::FillWait;
 use super::{DisplayHold, Presented, ShownTexture, Shows};
 
+/// How long a display's first present waits, in its display's refreshes, before its window says
+/// that the picture stands (the module doc). A frame of a second is slow, not a stand; past this a
+/// person looks for a way out.
+const STANDS: Duration = Duration::from_secs(3);
+
 /// The presents waiting for their surfaces' writers, and how far each queue has finished.
 pub(crate) struct PresentQueue<P: Platform> {
     /// What each display shows, display `i`'s at index `i`, which a present of it changes when it
@@ -197,6 +208,8 @@ struct Waiting<P: Platform> {
     fill: Option<FillWait>,
     /// When it was taken.
     taken: Taken,
+    /// How long it has been the display's first not shown, in the display's refreshes.
+    first_for: Duration,
     /// Its writer that finished last after its take, for its late-show line, where that line is
     /// on.
     last: Option<LastWriter>,
@@ -338,6 +351,7 @@ impl<P: Platform> PresentQueue<P> {
                 writers,
                 fill,
                 taken,
+                first_for: Duration::ZERO,
                 last: None,
                 fill_done: None,
             },
@@ -366,6 +380,7 @@ impl<P: Platform> PresentQueue<P> {
                 writers: Vec::new(),
                 fill: None,
                 taken,
+                first_for: Duration::ZERO,
                 last: None,
                 fill_done: None,
             },
@@ -404,6 +419,25 @@ impl<P: Platform> PresentQueue<P> {
         let gone = self.show_ready(&mut state);
         drop(state);
         drop(gone);
+    }
+
+    /// A refresh of display `display`, its period `period`, on its refresh thread, which goes on while
+    /// a present of it is owed its answer: once its first present has waited [`STANDS`] of them, its
+    /// window is told that the picture stands, with the state held, so that its show, which ends
+    /// that, comes before or after. Waits for nothing: a state held by another thread is looked at
+    /// again at the next refresh.
+    pub(crate) fn refreshed(&self, display: usize, period: Duration) {
+        let Some(mut state) = self.state.try_lock() else {
+            return;
+        };
+        let first = state.waiting.get_mut(display).and_then(VecDeque::front_mut);
+        let (Some(first), Some(presented)) = (first, self.presented.get(display)) else {
+            return;
+        };
+        first.first_for = first.first_for.saturating_add(period);
+        if first.first_for >= STANDS {
+            presented.await_frame(true);
+        }
     }
 
     /// A fill of a device cache finished: the presents at the front waiting for nothing more are
@@ -586,7 +620,7 @@ impl<P: Platform> PresentQueue<P> {
     }
 
     /// The device's reset: the presents waiting are dropped unshown, their answers owed to no
-    /// one, and every queue's progress is forgotten. Their textures are let go of in a refusal
+    /// one, no window waits for them, and every queue's progress is forgotten. Their textures are let go of in a refusal
     /// scope.
     pub(crate) fn reset(&self) {
         let waiting = {
@@ -595,6 +629,9 @@ impl<P: Platform> PresentQueue<P> {
             state.apart.clear();
             state.queues.clear();
             state.late = Late::default();
+            for presented in &self.presented {
+                presented.await_frame(false);
+            }
             (state.waiting.iter_mut())
                 .map(std::mem::take)
                 .collect::<Vec<_>>()
