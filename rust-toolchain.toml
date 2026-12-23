@@ -7,10 +7,12 @@
 # x86_64-pc-windows-gnullvm, what ships on Windows (built there under MSYS2 CLANG64), or
 # aarch64-apple-darwin, what runs on a Mac. The checks that type-check Linux's and Windows' code on
 # another host (`cargo xtask check`, `make check-ctl`) add the target they need.
+# The minimal profile leaves out Rust's own documentation, which rustup's default one installs.
 # No Rust binary is arm64e: rustc's arm64e-apple-darwin target has no pointer authentication, and
 # its binaries, a hello world among them, crash in dyld's `_tlv_get_addr` before `main` (measured
 # 2026-09-25 with nightly-2026-09-24 on macOS 26.7). An arm64 binary still links and calls arm64e
 # code, as it calls the system's frameworks, and arm64e code calls its callbacks.
 [toolchain]
 channel = "nightly-2026-11-03"
+profile = "minimal"
 components = ["rustfmt", "clippy"]
