@@ -226,6 +226,19 @@ impl ApiPlatform for RtPlatform {
         })
     }
 
+    /// While the process records, whose stream holds no make in place, `recording`, as the make
+    /// itself is refused (`RtObj::<RtBuffer>::new_texture_in_place_for_views`).
+    fn shape_image_refused(
+        &self,
+        device: &<Self as Platform>::Device,
+        length: u64,
+        desc: &TextureDesc,
+        (offset, bytes_per_row): (u64, u64),
+    ) -> Option<InPlaceRefused> {
+        let _ = (device, length, desc, offset, bytes_per_row);
+        reims_vgpu_vulkan::recorder::on().then(|| InPlaceRefused::of("recording"))
+    }
+
     /// The first of the host's video arms that takes the device (`graphics::video_choice`): on
     /// Linux, NVDEC's decodes on an NVIDIA GPU, then VA-API's on the GPU's render node; on
     /// Windows, VA-API's on the GPU's DXGI adapter; none on macOS.

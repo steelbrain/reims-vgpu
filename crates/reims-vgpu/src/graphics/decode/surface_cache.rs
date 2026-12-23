@@ -9731,6 +9731,9 @@ pub(crate) struct Caches<P: Platform> {
     /// What makes a shape's image in place over its surface's pages, where the platform makes
     /// one ([`Self::set_in_place`], [`shapes`]' "In place").
     in_place_maker: OnceLock<InPlaceMaker<P>>,
+    /// What tells, before the pages are imported for an image in place, that the platform would
+    /// refuse it, where it can ([`Self::set_refused_ahead`]).
+    refused_ahead: OnceLock<InPlaceRefusedAhead<P>>,
     /// The region the cached blocks' headers lie in, whose hold words a make in place raises
     /// ([`Self::set_in_place`], [`HoldFence`]).
     hold_region: OnceLock<Arc<Region>>,
@@ -10016,6 +10019,16 @@ pub(crate) type InPlaceMaker<P> = Arc<
             (u64, u64),
             &mut dyn RestoreFence,
         ) -> Result<<P as Platform>::Texture, InPlaceRefused>
+        + Send
+        + Sync,
+>;
+
+/// Why the platform would refuse a shape's image in place, asked before its surface's pages are
+/// imported ([`shapes`]' "In place"; `ApiPlatform::shape_image_refused`): one of the descriptor
+/// over a buffer over the import of the pages, of the length in bytes given, its texels from the
+/// byte and at the pitch given (in that order); `None` where it would make it, or cannot tell.
+pub(crate) type InPlaceRefusedAhead<P> = Arc<
+    dyn Fn(&<P as Platform>::Device, u64, &TextureDesc, (u64, u64)) -> Option<InPlaceRefused>
         + Send
         + Sync,
 >;
@@ -10933,6 +10946,7 @@ impl<P: Platform> Caches<P> {
             shape_maker: OnceLock::new(),
             shapes_placed: AtomicBool::new(false),
             in_place_maker: OnceLock::new(),
+            refused_ahead: OnceLock::new(),
             hold_region: OnceLock::new(),
             hold_wake: OnceLock::new(),
             hold_taken: AtomicBool::new(false),
@@ -10973,6 +10987,12 @@ impl<P: Platform> Caches<P> {
             let _ = self.hold_region.set(region);
             self.lock().pages_memory = memory;
         }
+    }
+
+    /// Asks `refused` ahead of each import of a surface's pages for an image in place
+    /// ([`Self::make_in_place`]): set once, with [`Self::set_in_place`]; a second is ignored.
+    pub(crate) fn set_refused_ahead(&self, refused: InPlaceRefusedAhead<P>) {
+        let _ = self.refused_ahead.set(refused);
     }
 
     /// Whether the guest's driver took `SURFACE_HOLD` (`reims_vgpu_graphics::Host::driver_ready`):
@@ -11312,8 +11332,11 @@ impl<P: Platform> Caches<P> {
     /// for the caller to keep ([`SurfaceCaches::keep_import`]) or let go of. The make is timed
     /// and counted, refused or not ([`SurfaceCaches::count_in_place_make`]). `Err` with the why
     /// where there is no import (`no-import`, logged) or the platform refused the image (its why),
-    /// the import then let go of, and the refusal kept where it holds for every buffer of its
-    /// kind of memory ([`SurfaceCaches::keep_refusal`]). A make that copies the pages' bytes out
+    /// the refusal kept where it holds for every buffer of its kind of memory
+    /// ([`SurfaceCaches::keep_refusal`]). Where the cache holds no import, the platform is asked
+    /// first whether it would refuse the image ([`InPlaceRefusedAhead`]), and the pages of one
+    /// it would are not imported; the import of an image refused only once asked for is let go
+    /// of. A make that copies the pages' bytes out
     /// and back does so under the block's hold ([`HoldFence`]), the surface's CPU generation
     /// `generation` and the block's `pages` ([`InPlace::unmade`]) as the make was decided at, and
     /// is refused for the fence's why where it refuses.
@@ -11326,27 +11349,36 @@ impl<P: Platform> Caches<P> {
         desc: &TextureDesc,
         key: &ShapeKey,
     ) -> Result<(P::Texture, P::Buffer), &'static str> {
+        let rows = (key.offset, key.bytes_per_row);
         let import = match source {
             Ok(import) => import,
-            Err(unmade) => match unmade.make_import(device) {
-                Ok(Ok(import)) => import,
-                Ok(Err(why)) => {
-                    log::debug!(
-                        target: "reims_vgpu::graphics",
-                        "the IOSurface block at {block:#x}: no import of its pages for a shape in \
-                         place ({why:?})"
-                    );
-                    return Err("no-import");
+            Err(unmade) => {
+                let refused = (self.refused_ahead.get())
+                    .and_then(|refused| refused(device, unmade.length(), desc, rows));
+                if let Some(refused) = refused {
+                    self.lock().keep_refusal(desc, refused);
+                    return Err(refused.why);
                 }
-                Err(raise) => {
-                    log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = raise;
-                        "the IOSurface block at {block:#x}: the platform raised at the import of \
-                         its pages for a shape in place ({raise:?})"
-                    );
-                    return Err("no-import");
+                match unmade.make_import(device) {
+                    Ok(Ok(import)) => import,
+                    Ok(Err(why)) => {
+                        log::debug!(
+                            target: "reims_vgpu::graphics",
+                            "the IOSurface block at {block:#x}: no import of its pages for a \
+                             shape in place ({why:?})"
+                        );
+                        return Err("no-import");
+                    }
+                    Err(raise) => {
+                        log::warn!(
+                            target: "reims_vgpu::graphics", kind:% = raise;
+                            "the IOSurface block at {block:#x}: the platform raised at the \
+                             import of its pages for a shape in place ({raise:?})"
+                        );
+                        return Err("no-import");
+                    }
                 }
-            },
+            }
         };
         let now = self.lock().shape_now.clone();
         let start = now.as_ref().map(|now| now());
@@ -11361,7 +11393,6 @@ impl<P: Platform> Caches<P> {
             before_ns: 0,
             open: false,
         };
-        let rows = (key.offset, key.bytes_per_row);
         let made = maker(device, &import, desc, rows, &mut fence);
         let ns = match (now, start) {
             (Some(now), Some(start)) => now().saturating_duration_since(start).as_nanos(),

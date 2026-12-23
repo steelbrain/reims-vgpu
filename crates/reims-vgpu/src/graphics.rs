@@ -1346,7 +1346,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 // `decode::surface_cache::shapes`, "In place").
                 if in_place.shapes_in_place(&gpu_device) {
                     let memory = in_place.pages_memory_kind(&gpu_device);
-                    let platform = in_place;
+                    let (platform, asked) = (Arc::clone(&in_place), in_place);
                     decoder.set_surface_in_place(
                         Arc::new(
                             move |device: &P::Device,
@@ -1359,6 +1359,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         ),
                         memory,
                     );
+                    // Each asks before it imports the pages (`ApiPlatform::shape_image_refused`).
+                    decoder.set_surface_refused_ahead(Arc::new(
+                        move |device: &P::Device,
+                              length: u64,
+                              desc: &TextureDesc,
+                              rows: (u64, u64)| {
+                            asked.shape_image_refused(device, length, desc, rows)
+                        },
+                    ));
                 }
                 // Their age rule runs on a timer too, so the shapes no texture references go
                 // while the guest uses no surface (`decode::surface_cache::shapes`, "The bound").

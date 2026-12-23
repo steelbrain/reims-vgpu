@@ -266,8 +266,12 @@
 //! beside them (`InPlaceRefused::bytes_per_row`: on rt, `pitch`), by the pitch too: a later make
 //! or move of that descriptor, at that pitch, is refused for the same why before any import of
 //! the pages, counted by why and among the refusals so known ([`IN_PLACE_KNOWN_REFUSALS`]). The
-//! caches keep [`KNOWN_REFUSALS`] of them, the oldest going first. The make's time is counted, a move's among
-//! them ([`IN_PLACE_MAKE_NS`]).
+//! caches keep [`KNOWN_REFUSALS`] of them, the oldest going first. Any other make or move over a
+//! block whose pages have no import yet asks the platform, before it imports them, whether it
+//! would refuse the image (`ApiPlatform::shape_image_refused`): one it would is refused there,
+//! with no import made to be freed unused, and what is kept of the refusal is as above, the
+//! rest, which depends on the place or the block, asked at each make. The make's time is counted,
+//! a move's among them ([`IN_PLACE_MAKE_NS`]).
 //!
 //! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
 //! copies the bytes under its image out, moves the image home and copies them back, in a

@@ -273,6 +273,22 @@ pub trait ApiPlatform: Platform {
         Err(InPlaceRefused::UNBUILT)
     }
 
+    /// Why [`Self::shape_image_in_place`] would refuse an image of `desc` over a buffer over the
+    /// host's import of a surface's `length` bytes of pages, at the place and pitch given, asked
+    /// before any import: the caches then import no pages for it, and make the shape's image as
+    /// before. `None` where it would make the image, or cannot tell before the import: the caches
+    /// then import the pages and ask it for the image. `None` by default.
+    fn shape_image_refused(
+        &self,
+        device: &Self::Device,
+        length: u64,
+        desc: &TextureDesc,
+        (offset, bytes_per_row): (u64, u64),
+    ) -> Option<InPlaceRefused> {
+        let _ = (device, length, desc, offset, bytes_per_row);
+        None
+    }
+
     /// What the platform holds of the guest's RAM while a graphics device made over `map` lives:
     /// the views of the surfaces' pages made through the map hold it, and so do the deallocators
     /// of the platform's imports of the map's bytes, until the platform has run them. Nothing by

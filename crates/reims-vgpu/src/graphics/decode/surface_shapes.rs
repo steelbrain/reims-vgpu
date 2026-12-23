@@ -67,7 +67,7 @@ use super::surface_cache::shapes::{
     self, DRAWN_FORMAT_STORAGE, FORMAT_STORAGE, ShapeCounts, ShapeKey, ShapeUse,
 };
 use super::surface_cache::{
-    self, CacheLayout, InPlaceAsk, InPlaceMaker, STORAGE_PRIVATE, ShapeMaker,
+    self, CacheLayout, InPlaceAsk, InPlaceMaker, InPlaceRefusedAhead, STORAGE_PRIVATE, ShapeMaker,
 };
 use super::{GraphicsDecoder, ObjHandle, TEXTURE_USAGE_WRITES, texture_desc};
 
@@ -175,6 +175,12 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) {
         let region = std::sync::Arc::clone(&self.shared.region);
         self.surface_caches.set_in_place(maker, memory, region);
+    }
+
+    /// Asks `refused` ahead of each import of a surface's pages for an image in place
+    /// (`surface_cache::shapes`, "In place"): set once, with [`Self::set_surface_in_place`].
+    pub(crate) fn set_surface_refused_ahead(&self, refused: InPlaceRefusedAhead<P>) {
+        self.surface_caches.set_refused_ahead(refused);
     }
 
     /// Whether the guest's driver took `SURFACE_HOLD`, as it starts
@@ -6728,6 +6734,27 @@ mod tests {
         made
     }
 
+    /// The rig's decoder asks, before each import of the pages for an image in place, the
+    /// platform's answer `refuse` gives (`ApiPlatform::shape_image_refused`), of the surface's
+    /// length, the byte of it, and the descriptor: each ask, as (length, offset, pitch), in order.
+    fn refused_ahead(
+        r: &Rig,
+        refuse: impl Fn(u64, &TextureDesc) -> Option<InPlaceRefused> + Send + Sync + 'static,
+    ) -> InPlaceMade {
+        let asked = InPlaceMade::default();
+        let kept = Arc::clone(&asked);
+        r.dec.set_surface_refused_ahead(Arc::new(
+            move |_: &<FakePlatform as Platform>::Device,
+                  length: u64,
+                  desc: &TextureDesc,
+                  (offset, bytes_per_row): (u64, u64)| {
+                kept.lock().push((length, offset, bytes_per_row));
+                refuse(offset, desc)
+            },
+        ));
+        asked
+    }
+
     /// The rig's decoder makes each new shape's image in place over its pages as rt makes one
     /// over host memory's import on a device of one memory: the image made, the bytes under it
     /// copied out of the surface's pages (the rig's RAM from page 1), and those bytes copied back
@@ -6976,10 +7003,84 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
     }
 
-    /// A refusal in place that depends on the buffer or its place (here `alignment`), and one over a
-    /// buffer of another kind of memory than every import of the pages lies in (here `own`, as on
-    /// rt a copy of pages whose pointer it refused), is not kept: a later make of the same
-    /// descriptor imports the pages and asks the platform again (`shapes`, "In place")
+    /// An image in place the platform refuses before the import has no page of its surface
+    /// imported (an import made and freed unused is one no submission used), and nothing asked of
+    /// the maker: the shape takes the platform's own image, refused for the platform's why. A
+    /// refusal of the place (here `render-reach`) is asked again at the next make of the
+    /// descriptor, which imports nothing either; one of the pitch is known from then on, with
+    /// nothing asked; and a make the platform refuses nothing of imports the pages and is made
+    /// in place (`shapes`, "In place")
+    #[test]
+    fn a_make_refused_ahead_of_the_import_imports_nothing() {
+        let place = InPlaceRefused::of("render-reach");
+        let pitch = InPlaceRefused {
+            memory: Some("host-memory"),
+            bytes_per_row: Some(128),
+            ..InPlaceRefused::of("pitch")
+        };
+        for (refused, asks, known) in [(place, 2, 0), (pitch, 1, 1)] {
+            let code = format!("rt-shape-in-place-refused-{}", refused.why);
+            let was = counted(&code);
+            let mut r = shaped_staged();
+            let length = 2 * r.page;
+            let made = in_place_of(&r, Some("host-memory"), |_, _| None);
+            let asked = refused_ahead(&r, move |_, desc| (desc.height == 8).then_some(refused));
+            let mark = r.p.call_log().mark();
+            writable_at(&mut r, 25, 0);
+            complete_staged(&r);
+            writable_at(&mut r, 26, 2048);
+            complete_staged(&r);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(imports(&calls), 0, "{refused:?}: no import");
+            assert!(made.lock().is_empty(), "{refused:?}: no image asked");
+            let images = calls.iter().filter(|c| c.sel == IMAGE).count();
+            assert_eq!(images, 2, "{refused:?}: the platform's own images");
+            assert_eq!(asked.lock()[0], (length, 0, 128), "{refused:?}");
+            assert_eq!(asked.lock().len(), asks, "{refused:?}");
+            assert_eq!(counted(&code) - was, 2, "{refused:?}: counted by its why");
+            let shapes = r.dec.caches().counts().shapes;
+            assert_eq!(
+                (shapes.in_place_refused, shapes.in_place_known),
+                (2, known),
+                "{refused:?}"
+            );
+
+            let mark = r.p.call_log().mark();
+            texture_as_image(&mut r, 27, 80, (16, 4), 0x2);
+            assert_eq!(imports(&r.p.call_log().since(mark)), 1, "{refused:?}");
+            assert_eq!(asked.lock().len(), asks + 1, "{refused:?}: asked first");
+            assert_eq!(made.lock().len(), 1, "{refused:?}");
+            assert_eq!(r.dec.caches().counts().shapes.in_place, 1, "{refused:?}");
+        }
+    }
+
+    /// A move in place asks the platform before the import as a make does: one refused there
+    /// imports no page and leaves the shape on its own image for good (`shapes`, "In place")
+    #[test]
+    fn a_move_refused_ahead_of_the_import_imports_nothing() {
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| None);
+        let asked = refused_ahead(&r, |_, _| Some(InPlaceRefused::of("render-reach")));
+        written_before_its_pages(&mut r);
+        let mark = r.p.call_log().mark();
+        for cb in [0x201, 0x202] {
+            use_surfaces(&mut r, 1, cb, &[(BLOCK, 0, false)]);
+            complete_staged(&r);
+        }
+        assert_eq!(imports(&r.p.call_log().since(mark)), 0);
+        assert!(made.lock().is_empty());
+        assert_eq!(asked.lock().len(), 1, "asked once: refused for good");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.moved_in_place, shapes.moved_in_place_refused),
+            (0, 1)
+        );
+    }
+
+    /// A refusal in place that depends on the buffer or its place (here `alignment`), and one
+    /// over a buffer of another kind of memory than every import of the pages lies in (here
+    /// `own`, as on rt a copy of pages whose pointer it refused), is not kept: a later make of
+    /// the same descriptor imports the pages and asks the platform again (`shapes`, "In place")
     #[test]
     fn a_refusal_of_a_place_or_of_another_memory_is_asked_again() {
         let place = InPlaceRefused::of("alignment");
