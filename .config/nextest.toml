@@ -30,7 +30,6 @@ filter = '''
     (binary_id(reims-vgpu) & (
         test(=graphics::decode::surface_cache::costs::download_costs_vulkan)
       | test(=graphics::decode::surface_pages::costs::surface_view_costs_vulkan)
-      | test(=graphics::decode::surface_pages::costs::pages_take_costs_vulkan)
       | test(=graphics::decode::surface_pages::costs::large_take_costs_vulkan)
       | test(=graphics::decode::handler_cost::on_vulkan_handler_cost)
       | test(=graphics::decode::close_cost::on_vulkan_close_cost)
@@ -73,7 +72,6 @@ filter = '''
     (binary_id(reims-vgpu) & (
         test(=graphics::decode::surface_cache::costs::download_costs_vulkan)
       | test(=graphics::decode::surface_pages::costs::surface_view_costs_vulkan)
-      | test(=graphics::decode::surface_pages::costs::pages_take_costs_vulkan)
       | test(=graphics::decode::surface_pages::costs::large_take_costs_vulkan)
       | test(=graphics::decode::handler_cost::on_vulkan_handler_cost)
       | test(=graphics::decode::close_cost::on_vulkan_close_cost)
