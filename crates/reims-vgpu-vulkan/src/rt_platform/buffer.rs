@@ -758,7 +758,7 @@ impl RtBuffer {
         let end = rt::host_time();
         let took = end.saturating_sub(start);
         let Some(made) = made else {
-            crate::answer::count_measure(DEFERRED_REFUSED_CODE);
+            crate::answer::count_kind(DEFERRED_REFUSED_CODE);
             return None;
         };
         let split = Split {
