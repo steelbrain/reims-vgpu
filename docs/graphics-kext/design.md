@@ -5789,7 +5789,8 @@ instead:
   event can say otherwise. At the scroller's resolution and curve `less` goes
   about a line per 10 points: 6 lines for 60 points at 2 an event, 18 for 150
   at 5, 60 for 450 at 15 and 88 for 750 at 25 (measured, 26.7.2, potluck job
-  m3-max-109883). With the acceleration off, a scroller of 40 counts a unit or
+  m3-max-109883), and as many on 11.7.11 as on 26.7.2 at each speed tried
+  (m3-max-110090 and m3-max-110089). With the acceleration off, a scroller of 40 counts a unit or
   fewer gave a line with every event, however short, and one of 127 or more
   gave none to events of 2 or 5 points.
 - **A touchpad's gesture.** Its steps go to the scroller with its phase and
@@ -5807,7 +5808,11 @@ instead:
   out its own from the start of ours. Both stop at once for fingers that touch
   the trackpad and lift (`MAY_BEGIN` and `CANCELLED`), so those follow a
   momentum that something ended early, and a gesture's end without the coast,
-  as a press makes it (measured, 26.7.2, potluck job m3-max-110011).
+  as a press makes it (measured, 26.7.2, potluck job m3-max-110011). With them,
+  a key or a click as the fingers lift, 315 points into a swipe at 650 a
+  second, left AppKit's view, Safari and Chrome within 40 points of there, and
+  a page's top stretched under the fingers and settled, on 26.7.2 and 11.7.11
+  (m3-max-110089 and m3-max-110090; Chrome on 26.7.2 alone).
 - **A sideways gesture** moves pages as far and coasts, but with no phase and
   no momentum's (`RgfxToldGesture`), as an app that knows gestures takes it for
   a way through its history, which could not work. Safari and Chrome ask AppKit
