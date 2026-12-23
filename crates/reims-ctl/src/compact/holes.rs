@@ -13,7 +13,9 @@
 //! **The disk reads the same at every moment**, a crash or a power cut in the middle included: what
 //! is freed are clusters the image reads as zeros by its own tables, never from the file, and the
 //! tables are not written, and are on the drive before the first range is freed. What such a crash
-//! leaves unfreed stays, as before, the compaction's.
+//! leaves unfreed stays, as before, the compaction's. No program can write the file from before its
+//! tables are read until the last range is freed, and one that has it open to write leaves it as it
+//! is: a start holds the disk against reims-ctl's own VMs alone.
 //!
 //! Each range takes the host's file system a moment, and a disk can hold a hundred thousand. The
 //! largest go first, and a start gives them a minute (`LIMIT`): what is left then, or at Ctrl-C, is
@@ -112,6 +114,9 @@ mod windows {
         progress: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<()> {
+        // Kept from before the map is read until the ranges it names are freed: a program that has
+        // the disk open to write could put data in one meanwhile.
+        let file = crate::copy::open_to_punch(disk)?;
         let info = Info::of(&answer(img, &["info", "--output=json", "-U"], disk)?)?;
         if info.snapshots > 0 {
             progress(
@@ -138,7 +143,7 @@ mod windows {
         let first = std::cell::OnceCell::new();
         let go =
             || !cancel.load(Ordering::SeqCst) && first.get_or_init(Instant::now).elapsed() < LIMIT;
-        let done = crate::copy::punch(disk, &ranges, &go)
+        let done = crate::copy::punch(&file, &ranges, &go)
             .with_context(|| format!("free ranges of {}", crate::paths::tilde(disk)))?;
         if !ranges.is_empty() {
             let gave = before.saturating_sub(allocated(disk)?);

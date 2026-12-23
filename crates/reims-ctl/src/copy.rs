@@ -30,7 +30,7 @@ mod windows;
 #[cfg(windows)]
 use windows::{APART, UNSUPPORTED, clone, create, data_ranges, file_system};
 #[cfg(windows)]
-pub use windows::{plain_beside_holes, punch};
+pub use windows::{open_to_punch, plain_beside_holes, punch};
 
 /// A full copy of more data than this says so first, and then how far it is: at an NVMe drive's
 /// 2 GB/s, a gigabyte takes half a second. An OpenCore image or OVMF, a few megabytes, copies

@@ -85,16 +85,25 @@ pub fn plain_beside_holes(p: &Path) -> io::Result<bool> {
     Ok(volume(&f)?.1 & FILE_SUPPORTS_SPARSE_FILES != 0)
 }
 
-/// Marks the file at `p` sparse and frees `ranges` of it, each from its first byte to the one past
+/// The file at `p`, open to free ranges of it ([`punch`]), which no program can write until it is
+/// closed: refused where one has it open to write.
+pub fn open_to_punch(p: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let mut how = OpenOptions::new();
+    how.read(true).write(true).share_mode(FILE_SHARE_READ);
+    how.open(p)
+}
+
+/// Marks the file `f` sparse and frees `ranges` of it, each from its first byte to the one past
 /// its last: they read as zeros from then on, the volume takes back each whole unit of its in them
 /// (64 KiB on NTFS with clusters of 4 KiB), and the file keeps its length. What was written to the
 /// file before is on the drive first, so that a power cut cannot keep the one and lose the other.
 /// `go` is asked before each range, and ends it where it says no; how many it freed.
-pub fn punch(p: &Path, ranges: &[(u64, u64)], go: &dyn Fn() -> bool) -> io::Result<usize> {
+pub fn punch(f: &File, ranges: &[(u64, u64)], go: &dyn Fn() -> bool) -> io::Result<usize> {
     use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
-    let f = OpenOptions::new().read(true).write(true).open(p)?;
     f.sync_all()?;
-    set_sparse(&f)?;
+    set_sparse(f)?;
     for (n, &(from, to)) in ranges.iter().enumerate() {
         if !go() {
             return Ok(n);
@@ -103,7 +112,7 @@ pub fn punch(p: &Path, ranges: &[(u64, u64)], go: &dyn Fn() -> bool) -> io::Resu
             FileOffset: from as i64,
             BeyondFinalZero: to as i64,
         };
-        control::<_, u8>(&f, FSCTL_SET_ZERO_DATA, Some(&range), &mut [])?;
+        control::<_, u8>(f, FSCTL_SET_ZERO_DATA, Some(&range), &mut [])?;
     }
     Ok(ranges.len())
 }

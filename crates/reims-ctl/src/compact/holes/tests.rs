@@ -147,7 +147,8 @@ fn guest_bytes(img: &Path, disk: &Path) -> Vec<u8> {
 
 /// A plain copy of a TRIMmed disk, as Explorer or a backup makes one, holds its whole length; a start
 /// gives back what the guest TRIMmed, once, and the disk reads the same byte for byte. One with a
-/// snapshot, and one outside the VM's directory, stay as they are.
+/// snapshot, one outside the VM's directory, and one another program has open to write stay as they
+/// are.
 #[cfg(windows)]
 #[test]
 fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
@@ -178,6 +179,13 @@ fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
     };
 
     plain(&disk);
+    let writer = std::fs::OpenOptions::new().write(true).open(&disk);
+    let said = start(&vm);
+    drop(writer.unwrap());
+    assert!(
+        said.len() == 1 && said[0].contains("couldn't be given back"),
+        "another program writes it: {said:?}"
+    );
     let (before, read) = (bytes_on_disk(&disk).unwrap(), guest_bytes(&img, &disk));
     let length = std::fs::metadata(&disk).unwrap().len();
     assert!(before >= length, "{before} of {length}");
