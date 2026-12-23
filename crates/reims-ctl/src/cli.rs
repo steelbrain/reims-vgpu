@@ -887,7 +887,7 @@ pub struct CreateArgs {
     /// RAM, such as 8G
     #[arg(long)]
     pub memory: Option<String>,
-    /// A new disk of this size, such as 128G
+    /// A new disk of this size, such as 128G (at most 1359G for an arm64 VM)
     #[arg(long)]
     pub disk_size: Option<String>,
     /// An existing disk image: qcow2 or raw, or another format qemu-img reads (VDI, VMDK, VHD),

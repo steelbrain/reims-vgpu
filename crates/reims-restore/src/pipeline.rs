@@ -100,6 +100,23 @@ const AUX_SIZE: u64 = aux::SIZE as u64;
 /// (Virtualization.framework) **[measured]**; below 32 GiB the system has little room to run in.
 pub const MIN_DISK: u64 = 32 << 30;
 
+/// The largest disk a restore makes, in whole GiB. A larger one's main container needs a second
+/// bitmap block for its space manager's internal pool, and reims-apfs writes one
+/// (`write/space.rs`).
+pub const MAX_DISK: u64 = 1359 << 30;
+
+/// Refuses a disk of `size` bytes above [`MAX_DISK`]: for a restore, and for a caller to ask
+/// before it downloads an IPSW.
+pub fn check_max_disk(size: u64) -> Result<()> {
+    ensure!(
+        size <= MAX_DISK,
+        "a {} disk is too large: the largest disk an arm64 VM can be made with is {}",
+        gib(size),
+        gib(MAX_DISK)
+    );
+    Ok(())
+}
+
 /// The values a restore draws at random, which bind the VM's tickets and policies to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Secrets {
@@ -145,6 +162,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         gib(r.disk_size),
         gib(MIN_DISK)
     );
+    check_max_disk(r.disk_size)?;
     let table = Table::layout(r.disk_size)?;
     let secrets = Secrets::generate(r.ecid, &table)?;
     cancelled(cancel)?;
@@ -1880,6 +1898,28 @@ mod tests {
         f.discard();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         std::fs::remove_dir(&d).unwrap();
+    }
+
+    /// The largest disk is the last whole GiB whose main container the writer forms, the other
+    /// two far below it, and a larger one is refused with that size.
+    #[test]
+    fn a_disk_larger_than_the_writer_forms_is_refused() {
+        use reims_apfs::write::geometry::{BLOCK_SIZE, Geometry};
+        let bitmaps = |disk: u64| {
+            let t = Table::layout(disk).unwrap();
+            t.parts
+                .iter()
+                .map(|p| Geometry::of(p.len() / BLOCK_SIZE).pool_bitmaps)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bitmaps(MAX_DISK), [1, 1, 1]);
+        assert_eq!(bitmaps(MAX_DISK + (1 << 30)), [1, 2, 1]);
+        check_max_disk(MAX_DISK).unwrap();
+        assert_eq!(
+            check_max_disk(2 << 40).unwrap_err().to_string(),
+            "a 2048.0 GiB disk is too large: the largest disk an arm64 VM can be made with is \
+             1359.0 GiB"
+        );
     }
 
     #[test]

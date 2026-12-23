@@ -550,6 +550,8 @@ fn create_vmapple(
     let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
     check_free(&dir)?;
     let disk = size_mib << 20;
+    // Before the IPSW's download, which would be for nothing.
+    reims_restore::pipeline::check_max_disk(disk)?;
     check_fits(
         &dir,
         disk,
@@ -3584,6 +3586,34 @@ esac
         );
         assert_eq!(steps, Vec::<String>::new());
         assert!(!dir.exists());
+    }
+
+    /// An arm64 create refuses a disk larger than its restore makes, naming the largest, before
+    /// the IPSW is downloaded or restored: it said no step, and the VM's directory is not there.
+    #[test]
+    fn an_arm64_create_refuses_too_large_a_disk_before_its_download() {
+        let env = crate::testenv::Env::new("create-arm64-large");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let spec = Spec {
+            ipsw: Some("latest".into()),
+            disk: Some(DiskSource::New { size_mib: 4 << 20 }),
+            ..arm64_spec(&env)
+        };
+        let mut steps = Vec::new();
+        let e = create_with(
+            spec,
+            arm64(),
+            &mut |p| steps.push(p.to_string()),
+            &Fake::Large,
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("a 4096.0 GiB disk is too large: the largest disk"),
+            "{e:#}"
+        );
+        assert_eq!(steps, Vec::<String>::new());
+        assert!(!env.root.join("vms/t").exists());
     }
 
     /// The create names no step to run by hand after the restore: the VM's first start runs its

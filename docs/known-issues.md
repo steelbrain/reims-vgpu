@@ -590,6 +590,14 @@ delete a snapshot that changes them, and it says which VM to bring back first. I
 `vm.toml` can't be read, put it right first, or take the VM off the list with `reims-ctl delete NAME
 --keep-files`, which gives up what was unsaved in its open apps.
 
+## An Apple silicon VM's disk can't be larger than 1359 GiB
+
+When you make an Apple silicon (arm64) VM, its disk can be at most 1359 GiB, about 1.3 TiB. If you
+ask for more, `reims-ctl create` refuses before it downloads anything. The part of reims-vgpu that
+writes macOS onto a new disk doesn't yet lay out a larger one the way macOS expects. The disk file
+takes only what macOS has written to it, whatever size you pick. Intel Mac VMs don't have this
+limit: macOS's own installer formats their disks.
+
 ## On a Mac
 
 ### You need macOS 26 or later to run VMs

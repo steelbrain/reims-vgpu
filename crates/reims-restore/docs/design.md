@@ -472,7 +472,9 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
   14.6.1 **[measured]**; the copies kept for `finish_eacs`; APFS's metadata), and the auxiliary
   storage twice. Every file is written uncompressed, so this is more than a restore by
   Virtualization.framework takes, which compresses some (a 27.2.1 restore took 25.1 GiB from a
-  23.8 GiB IPSW **[measured]**). The disk is at least 32 GiB.
+  23.8 GiB IPSW **[measured]**). The disk is at least 32 GiB, and at most
+  1359 GiB: a larger main container's space manager needs a second bitmap block for its internal
+  pool, and the writer forms one.
 - SIGINT or SIGTERM cancels a restore from the CLI, and the temporary files are removed. The
   restore stops between steps, and inside the containers' write, whose seal reads the whole
   system volume and whose copies write every file: the seal's read asks before each file and

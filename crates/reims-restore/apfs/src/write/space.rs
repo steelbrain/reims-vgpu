@@ -213,10 +213,12 @@ fn space_manager(g: &Geometry, block_count: u64, used: u64) -> Vec<(u64, Vec<u8>
     let mut out = Vec::new();
     let bpc = super::geometry::BLOCKS_PER_CHUNK;
     let per_cib = super::geometry::CHUNKS_PER_CIB;
+    // The internal pool's one bitmap block, in ring slot 0, is all that is written below, which
+    // covers a container of 10836 chunks (1354.5 GiB).
     assert!(
-        g.cab_count == 0,
-        "a container of more than {} chunk-info blocks",
-        super::geometry::CIBS_PER_CAB
+        g.pool_bitmaps == 1,
+        "a container whose internal pool needs {} bitmap blocks",
+        g.pool_bitmaps
     );
 
     // The blocks of each chunk that are used: the used blocks are the prefix [0, used).
