@@ -37,9 +37,6 @@ const GPU: Decoded = Decoded::Landed(LandedBy::Gpu);
 /// A picture CUDA copied into the surface, as a decode answers it.
 const HARDWARE: Decoded = Decoded::Landed(LandedBy::Hardware);
 
-/// A picture the CPU copied into the surface, as a decode answers it.
-const CPU: Decoded = Decoded::Landed(LandedBy::Cpu);
-
 /// A 1080p frame of NV12 that changes with `n`: the luma a ramp, the chroma a slower one.
 fn frame(width: usize, height: usize, n: u64) -> (Vec<u8>, Vec<u8>) {
     let shift = usize::try_from(n).expect("a frame number") * 7;
@@ -1061,13 +1058,6 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
             "frames unlike the software decode's"
         );
     });
-}
-
-/// The pictures a process counted under `code`, so far.
-fn counted(code: &str) -> u64 {
-    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-        .find(|(counted, _)| *counted == code)
-        .map_or(0, |(_, n)| n)
 }
 
 /// Runs `test` on a VideoToolbox decoder of the arm on the rt device's NVIDIA GPU, whose 4:4:4
