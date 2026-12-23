@@ -14,12 +14,12 @@ struct Central {
 }
 
 impl Central {
-    fn new() -> Central {
+    fn new(kept: &Kept) -> Central {
         let mut virt = Virt::new(peers::caps());
         (virt.air.peers, virt.air.classic) = peers::named();
         Central {
             virt,
-            mouse: OnRadio::new(peers::MOUSE),
+            mouse: OnRadio::new(peers::MOUSE, kept.0.clone()),
         }
     }
 
@@ -74,6 +74,15 @@ impl Central {
     }
 }
 
+/// The file the mouse keeps its pairing in, removed with it.
+struct Kept(std::path::PathBuf);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// The PDUs on channel `cid` among `packets`.
 fn on(cid: u16, packets: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let data = packets.iter().filter(|p| p[0] == hci::ACL);
@@ -85,10 +94,12 @@ fn on(cid: u16, packets: &[Vec<u8>]) -> Vec<Vec<u8>> {
 
 /// A central finds the mouse, pairs with it under the controller's public address, gets the
 /// reports it asks for, and comes back by the key; with another key the link is not encrypted.
-/// Between its links the mouse advertises.
+/// Between its links the mouse advertises, and it knows the key after its radio's end too.
 #[test]
 fn a_central_pairs_the_mouse_over_the_radio() {
-    let mut c = Central::new();
+    let name = format!("rvg-bt-mouse-{}", std::process::id());
+    let kept = Kept(std::env::temp_dir().join(name));
+    let mut c = Central::new(&kept);
     c.rounds(1);
     let handle = c.link();
     let advertises = |c: &Central| {
@@ -143,7 +154,10 @@ fn a_central_pairs_the_mouse_over_the_radio() {
     c.command(0x0406, &[lo, hi, 0x13]);
     c.rounds(1);
     assert!(advertises(&c));
+    c.mouse.told();
+    let mut c = Central::new(&kept);
     let handle = c.link();
     assert_eq!(c.encrypt(handle, name, [9; 16]), (0x06, vec![]));
     assert_eq!(c.encrypt(handle, name, long), (0, vec![]));
+    assert_eq!(on(ATT, &c.rounds(1000)).len(), 40, "still asked for");
 }

@@ -1,9 +1,11 @@
 //! The mouse on the virtual controller's air, for a virtual machine to pair with no real adapter:
 //! it advertises while it is not linked, answers what the central sends it, has a link encrypted
-//! with the key it knows alone, and moves while its reports are asked for.
+//! with the key it knows alone, and moves while its reports are asked for. It keeps its pairing in
+//! a file, as a mouse does while it is off, so that it outlives the radio's process.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
+use std::path::PathBuf;
 
 use super::{Block, Chip, Mouse, SECURITY, frame, movement};
 use crate::runner::RANDOM_SOURCE;
@@ -34,6 +36,9 @@ impl Chip for Soft {
 pub struct OnRadio {
     address: [u8; 6],
     mouse: Mouse,
+    /// The file it keeps its pairing in, and what it holds.
+    file: PathBuf,
+    kept: Option<[u8; 27]>,
     /// Its link's handle.
     link: Option<u16>,
     rounds: u64,
@@ -42,11 +47,20 @@ pub struct OnRadio {
 }
 
 impl OnRadio {
-    /// The mouse at `address`, which has paired with no one.
-    pub fn new(address: [u8; 6]) -> OnRadio {
+    /// The mouse at `address`, with the pairing that `file` keeps, where it is there.
+    pub fn new(address: [u8; 6], file: PathBuf) -> OnRadio {
+        let mut mouse = Mouse::new(address);
+        let kept = fs::read(&file)
+            .ok()
+            .and_then(|b| <[u8; 27]>::try_from(b.as_slice()).ok());
+        if let Some(kept) = &kept {
+            mouse.keep(kept);
+        }
         OnRadio {
             address,
-            mouse: Mouse::new(address),
+            mouse,
+            file,
+            kept,
             link: None,
             rounds: 0,
             moves: 0,
@@ -136,8 +150,17 @@ impl OnRadio {
         }
     }
 
-    /// What happened since the last time, in words.
+    /// What happened since the last time, in words; its pairing is written where it changed.
     pub fn told(&mut self) -> Vec<String> {
+        let kept = self.mouse.kept();
+        if kept != self.kept {
+            self.kept = kept;
+            if let Some(Err(e)) = kept.map(|kept| fs::write(&self.file, kept)) {
+                self.mouse
+                    .told
+                    .push(format!("the pairing is not kept: {e}"));
+            }
+        }
         std::mem::take(&mut self.mouse.told)
     }
 }

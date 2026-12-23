@@ -263,6 +263,30 @@ impl Mouse {
         }
     }
 
+    /// What the mouse keeps of its pairing while it is off, where it has paired: the key, what
+    /// names it, and whether the central asked for its reports.
+    pub fn kept(&self) -> Option<[u8; 27]> {
+        let bond = self.bond?;
+        let asked = self
+            .table
+            .at(self.configuration)
+            .map_or(0, |c| u8_at(&c.value, 0));
+        let mut all = bond.key.into_iter().chain(bond.name).chain([asked]);
+        Some(std::array::from_fn(|_| all.next().unwrap_or(0)))
+    }
+
+    /// The mouse has the pairing `kept`, of [`Mouse::kept`].
+    pub fn keep(&mut self, kept: &[u8; 27]) {
+        let byte = |i: usize| u8_at(kept, i);
+        self.bond = Some(Bond {
+            key: std::array::from_fn(byte),
+            name: std::array::from_fn(|i| byte(i.saturating_add(16))),
+        });
+        if let Some(c) = self.table.at_mut(self.configuration) {
+            c.value = vec![byte(26), 0];
+        }
+    }
+
     /// Whether it has paired.
     pub fn paired(&self) -> bool {
         self.bond.is_some()

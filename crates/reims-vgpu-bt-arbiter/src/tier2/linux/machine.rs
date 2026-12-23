@@ -2,7 +2,8 @@
 //! no controller of the kernel's, no /dev/vhci and no root, so that a virtual machine on the host
 //! can turn its Bluetooth on, scan and find devices with no real one near. R is the radio with
 //! [`peers::named`] on its air, H a host's stack that says nothing, and G whoever connects at
-//! PATH, as the arbiter's own binary serves it. It runs until SIGTERM, which ends it as the
+//! PATH, as the arbiter's own binary serves it. The mouse among them keeps its pairing in
+//! PATH.mouse, for the next run. It runs until SIGTERM, which ends it as the
 //! binary's does, and then prints what the radio saw.
 
 use std::fs;
@@ -14,6 +15,7 @@ use super::{arbiter, radio};
 use crate::arbiter::{Arbiter, Config};
 use crate::runner::{self, Death, Ends};
 use crate::service;
+use crate::tier2::mouse::on_radio::OnRadio;
 use crate::tier2::peers;
 use crate::virt::Virt;
 
@@ -32,7 +34,8 @@ fn serve(guests: &str) -> io::Result<Death> {
     (virt.air.peers, virt.air.classic) = peers::named();
     let (real, r) = UnixStream::pair()?;
     let (host, _silent) = UnixStream::pair()?;
-    let radio = radio::start_with(r.into(), "radio", virt)?;
+    let mouse = OnRadio::new(peers::MOUSE, format!("{guests}.mouse").into());
+    let radio = radio::start_with(r.into(), "radio", virt, Some(mouse))?;
     log::info!("R is the radio, guests connect at {guests}");
     let mut a = Arbiter::new(Config::default());
     let ends = Ends {
