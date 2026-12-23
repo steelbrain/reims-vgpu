@@ -10,9 +10,12 @@
 #import "RgfxHeap.h"
 #import "RgfxInterop.h"
 
+#import <objc/message.h>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <mutex>
@@ -20,6 +23,7 @@
 
 #include "RgfxAllocationCount.hpp"
 #include "RgfxLog.hpp"
+#include "RgfxLogOnce.hpp"
 #include "RgfxSerializer.hpp"
 
 namespace {
@@ -122,6 +126,24 @@ void RgfxResourceWaitUntilComplete(__unsafe_unretained RgfxResource *r)
 	       !g_longestNs.compare_exchange_weak(longest, waited, std::memory_order_relaxed)) {
 	}
 	reportWaits(end);
+}
+
+uint64_t rgfxProtectionAskedOf(id descriptor)
+{
+	if (![descriptor respondsToSelector:@selector(protectionOptions)])
+		return 0;
+	return ((uint64_t (*)(id, SEL))objc_msgSend)(descriptor, @selector(protectionOptions));
+}
+
+void rgfxNoteProtectionAsk(id descriptor)
+{
+	static char site;
+	const uint64_t options = rgfxProtectionAskedOf(descriptor);
+	if (options != 0 && rgfxLogFirst(&site))
+		rgfxLogLine(@"RGFX: %s (pid %d) asks for protection options 0x%llx with a %s; the device "
+		            @"protects no content, and the make answers as it does without them",
+		            getprogname(), (int)getpid(), (unsigned long long)options,
+		            object_getClassName(descriptor));
 }
 
 BOOL RgfxResourcesAlias(RgfxResource *a, id b)

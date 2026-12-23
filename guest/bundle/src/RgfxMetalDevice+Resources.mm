@@ -13,7 +13,6 @@
 #import "RgfxIOSurface.h"
 #import "RgfxIndirectCommandBuffer.h"
 #import "RgfxMetalPrivate.h"
-#import "RgfxProtectionAsks.h"
 #import "RgfxRasterizationRateMap.h"
 #import "RgfxResidencySet.h"
 #import "RgfxStateCache.h"
@@ -45,10 +44,7 @@ std::string textureAsked(MTLTextureDescriptor *d)
 {
 	if (d == nil)
 		return "no descriptor";
-	unsigned long long protection = 0;
-	if ([d respondsToSelector:@selector(protectionOptions)])
-		protection =
-		    ((unsigned long long (*)(id, SEL))objc_msgSend)(d, @selector(protectionOptions));
+	const unsigned long long protection = rgfxProtectionAskedOf(d);
 	char line[320];
 	snprintf(line, sizeof(line),
 	         "a texture of format %lu, type %lu, %lux%lux%lu, array length %lu, %lu levels, "
@@ -196,8 +192,7 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
-	// A diagnostic of an ask for protection options; the make answers as without them.
-	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
+	rgfxNoteProtectionAsk(descriptor);
 	// Where Metal's validation ends the process, so does the bundle, sending nothing; and the
 	// creators' nils past it (noTextureCause).
 	rgfxEndAtInvalidTextureDescriptor(descriptor, self);
@@ -247,8 +242,7 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 // host carries no shared textures (rgfxTextureShare).
 - (id<MTLTexture>)newSharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
-	// A diagnostic of an ask for protection options; the make answers as without them.
-	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
+	rgfxNoteProtectionAsk(descriptor);
 	const char *creator = "newSharedTextureWithDescriptor:";
 	if (descriptor != nil && descriptor.storageMode != MTLStorageModePrivate) {
 		noteNil(creator, "a storage mode other than Private", textureAsked(descriptor));
@@ -301,8 +295,7 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
                                  iosurface:(IOSurfaceRef)iosurface
                                      plane:(NSUInteger)plane
 {
-	// A diagnostic of an ask for protection options; the make answers as without them.
-	rgfxNoteProtectionAsk(RgfxProtectionMake::surfaceTexture, descriptor);
+	rgfxNoteProtectionAsk(descriptor);
 	// Where Metal ends the process, so does the bundle, sending nothing; else over this
 	// process's copy of the plane in the device region, synced with the surface's pages
 	// (RgfxIOSurface.h).
@@ -353,8 +346,7 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
                                           offset:(NSUInteger)offset
                                      bytesPerRow:(NSUInteger)bytesPerRow
 {
-	// A diagnostic of an ask for protection options; the make answers as without them.
-	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
+	rgfxNoteProtectionAsk(descriptor);
 	const char *creator = "newTiledTextureWithBytesNoCopy:length:deallocator:descriptor:offset:"
 	                      "bytesPerRow:";
 	if (deallocator != nil &&

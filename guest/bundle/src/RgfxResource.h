@@ -222,6 +222,14 @@ inline void RgfxEscapes(__unsafe_unretained RgfxResource *_Nonnull r, uint32_t k
 		[r rgfxNoteEscape:kind];
 }
 
+/// The protection options `descriptor` (a texture's or a heap's) asks for: its
+/// `protectionOptions` where it answers one, else 0.
+uint64_t rgfxProtectionAskedOf(id _Nullable descriptor);
+
+/// Says in the log, once a process, that a make's descriptor asks for protection options, where
+/// it does. The device protects no content, and the make answers as it does without them.
+void rgfxNoteProtectionAsk(id _Nullable descriptor);
+
 /// Whether `a`'s memory meets `b`'s: both lie in one heap over byte ranges that meet.
 BOOL RgfxResourcesAlias(RgfxResource *a, id _Nullable b);
 
