@@ -1983,7 +1983,7 @@ mod tests {
         write(&up, &texels);
         assert_eq!(blit(&queue, first_levels(true, &up, &from)), done);
 
-        let refused = counted(RtRefusal::Refused.code());
+        let refused = counted(RtRefusal::Ours.code());
         let past = vec![
             slices((&from, (0, 0)), (&into, (0, 0)), (3, 3)),
             slices((&from, (0, 0)), (&into, (1, 0)), (3, 1)),
@@ -1992,7 +1992,7 @@ mod tests {
         ];
         let asked = past.len().to_u64();
         assert_eq!(blit(&queue, past), done);
-        assert_eq!(counted(RtRefusal::Refused.code()), refused + asked);
+        assert_eq!(counted(RtRefusal::Ours.code()), refused + asked);
         assert_eq!(blit(&queue, first_levels(false, &down, &into)), done);
         assert_eq!(read(&down, 3 * 64), [0x77; 3 * 64]);
         // Two levels of different sizes, 2 x 2 and 4 x 4 texels: refused under a code of its own.
@@ -2000,7 +2000,7 @@ mod tests {
         let two_sizes = slices((&from, (0, 1)), (&into, (0, 0)), (3, 1));
         assert_eq!(blit(&queue, vec![two_sizes]), done);
         assert_eq!(counted(COPY_LEVEL_SIZES), sizes + 1);
-        assert_eq!(counted(RtRefusal::Refused.code()), refused + asked);
+        assert_eq!(counted(RtRefusal::Ours.code()), refused + asked);
         assert_eq!(blit(&queue, first_levels(false, &down, &into)), done);
         assert_eq!(read(&down, 3 * 64), [0x77; 3 * 64]);
 
