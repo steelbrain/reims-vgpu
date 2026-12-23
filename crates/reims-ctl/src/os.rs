@@ -302,7 +302,8 @@ mod tests {
     /// What reims-ctl writes goes to its place through [`rename_held`]: a plain rename gives up on
     /// Windows at the first program that holds the file, as a virus scanner does just after a
     /// write. The plain ones left are those whose failure loses nothing (a log's rotation, a move
-    /// back or aside that is tried once) and a suspend's, which only Linux has.
+    /// back or aside that is tried once), a suspend's, which only Linux has, and a link's on Linux
+    /// and macOS, whose rename no program that holds a file stops.
     #[test]
     fn what_was_just_written_is_renamed_with_the_wait_for_who_holds_it() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -339,6 +340,7 @@ mod tests {
         }
         let left = [
             ("create.rs", 1),
+            ("os/unix.rs", 1),
             ("release/archive.rs", 2),
             ("runtime.rs", 2),
             ("suspend.rs", 3),
