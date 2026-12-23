@@ -1511,7 +1511,11 @@ mod tests {
     /// eight threads of a host whose free memory `room` answers. Each ran.
     fn most_at_once(kinds: &[CompileKind], room: Room) -> usize {
         let pool = pool_in(8, room);
-        let counts = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)));
+        let counts = Arc::new((
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        ));
         // None runs before all are queued.
         pool.hold();
         for (n, &kind) in kinds.iter().enumerate() {
@@ -1524,7 +1528,10 @@ mod tests {
                 ran.fetch_add(1, Ordering::SeqCst);
             });
             let context = u32::try_from(n + 1).unwrap();
-            assert!(pool.submit(CompileOf::new(kind, obj(context, 1)), job).is_ok());
+            assert!(
+                pool.submit(CompileOf::new(kind, obj(context, 1)), job)
+                    .is_ok()
+            );
         }
         pool.release();
         pool.wait_idle();
