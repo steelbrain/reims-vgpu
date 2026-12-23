@@ -47,6 +47,12 @@
 //! cache waits for buffers begun before it, which may wait so. Either way it goes once, ahead of
 //! the buffer's `CB_SCHEDULED` and `CB_COMPLETE` ([`Submitted`]).
 //!
+//! One compile is not waited for so: the runtime makes some states' Vulkan pipelines at a draw,
+//! which the buffer's take does not know of (a texture bound in a 4:2:2 format, a viewport's depth
+//! range past 0 to 1, a depth clip or fill mode the driver has no dynamic state for). A surface
+//! handed over then waits on the GPU for that compile, seconds at most and once for a state while
+//! the driver's cache holds it: to know it sooner would take each draw's bindings at the take.
+//!
 //! A buffer that uses an IOSurface (it holds a `SURFACE_ORDER`) and waits for a pipeline's compile
 //! ([`super::super::compile`]), its own or that of a buffer before it on its queue
 //! ([`super::tables::QueueCounts::compiles`]), waits as one does for an event: it gets both
