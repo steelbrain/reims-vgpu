@@ -385,8 +385,6 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// Blocks.
     /// Reached both under a handler and with none: `on` says which this call is.
     fn wait_until_completed(&self, on: OnFault) -> RaiseResult<()>;
-    /// sel: waitUntilScheduled — Blocks.
-    fn wait_until_scheduled(&self) -> RaiseResult<()>;
     /// sel: computeCommandEncoderWithDescriptor: — from a compute pass descriptor made from
     /// `desc`.
     fn compute_encoder_for_pass(

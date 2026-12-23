@@ -414,12 +414,6 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(())
     }
 
-    fn wait_until_scheduled(&self) -> RaiseResult<()> {
-        self.act(Policy::Caught, "waitUntilScheduled", vec![])?;
-        super::super::objects::wait_status(self.obj(), CommandBufferStatus::SCHEDULED);
-        Ok(())
-    }
-
     /// A new encoder, with the value in the log; nil where the Vulkan platform refuses it
     /// ([`recording_refused`]).
     fn compute_encoder_for_pass(

@@ -1832,19 +1832,6 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         })
     }
 
-    /// rt's wait; none, counted, where rt refuses it, and none where rt refused the commit, as for
-    /// [`wait_until_completed`](CommandBuffer::wait_until_completed).
-    fn wait_until_scheduled(&self) -> RaiseResult<()> {
-        recorded!(("waitUntilScheduled", self), || -> RaiseResult<()> {
-            if self.refused.get().is_none()
-                && let Err(error) = self.rt.wait_until_scheduled()
-            {
-                rt_refused("waitUntilScheduled", &error);
-            }
-            Ok(())
-        })
-    }
-
     /// A compute encoder of the descriptor's dispatch type, serial where it sets none: nil for a
     /// value no `MTLDispatchType` is, Metal's refusal, and where rt refuses it, counted.
     fn compute_encoder_for_pass(
@@ -2790,7 +2777,6 @@ mod tests {
             let raise = made.commit(on).expect_err("rt refuses the commit");
             assert_eq!(raise.id(), RaiseId::Platform);
             assert_eq!(made.wait_until_completed(on), Ok(()));
-            assert_eq!(made.wait_until_scheduled(), Ok(()));
             assert_eq!(made.status(), CommandBufferStatus::ERROR);
             let error = made.error().map(|e| (e.domain, e.code));
             assert_eq!(error, Some((ERROR_DOMAIN.to_owned(), ERROR_INTERNAL)));
@@ -2997,7 +2983,6 @@ mod tests {
         assert_eq!(first.add_completed_handler(on, see("late")), Ok(()));
         assert_eq!(first.commit(on), Ok(()));
         assert_eq!(counted(metal), before + 2);
-        assert_eq!(first.wait_until_scheduled(), Ok(()));
         assert_eq!(first.wait_until_completed(on), Ok(()));
         assert_eq!(first.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(first.error(), None);

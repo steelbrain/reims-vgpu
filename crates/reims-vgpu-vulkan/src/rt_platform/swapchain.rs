@@ -1913,7 +1913,7 @@ mod tests {
         let submissions = || device.rt().counters().metrics().submissions;
         let before = submissions();
         let work = fills(count);
-        assert_eq!(work.wait_until_scheduled(), Ok(()));
+        work.rt().wait_until_scheduled().expect("scheduled");
         // Scheduled, the fills may still wait for rt's `vkQueueSubmit2`; once rt has counted it,
         // inside the queue's lock, the wait's fence goes behind them.
         let t0 = std::time::Instant::now();
