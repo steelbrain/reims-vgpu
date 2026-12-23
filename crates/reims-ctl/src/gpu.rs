@@ -443,7 +443,9 @@ pub fn no_usable_gpu(devices: &[Checked]) -> Option<(String, Option<&str>)> {
         })
         .collect();
     let why = if lacking.is_empty() {
-        "no GPU with a Vulkan driver was found. Install your GPU's own driver".to_string()
+        "no GPU with a Vulkan driver was found. Install your GPU's own driver, or restart if you \
+         have just updated it"
+            .to_string()
     } else {
         format!("{}. A newer driver may have it", lacking.join("; "))
     };
@@ -781,7 +783,7 @@ mod tests {
         assert_eq!(
             note("listed\n").unwrap(),
             "mac won't start on this computer as it is: no GPU with a Vulkan driver was found. \
-             Install your GPU's own driver"
+             Install your GPU's own driver, or restart if you have just updated it"
         );
         assert_eq!(
             note(&format!("{old}cpu\tllvmpipe\nlisted\n")).unwrap(),

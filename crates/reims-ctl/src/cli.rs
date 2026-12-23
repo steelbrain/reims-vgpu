@@ -3256,7 +3256,8 @@ fn vulkan_line(
 }
 
 /// What doctor says to do on Linux where no GPU is found.
-const NO_LINUX_GPU: &str = "install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1";
+const NO_LINUX_GPU: &str = "install your GPU's Vulkan driver and the Vulkan loader, \
+                            libvulkan.so.1, or restart if you have just updated them";
 
 /// Whether this user can open /dev/kvm, and what doctor says of it.
 fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {
@@ -3396,7 +3397,8 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
     let (ok, detail) = vulkan_line(
         &gpus,
         qemu.and_then(|qemu| gpu::checked(&qemu)),
-        "install your GPU's own driver, whose Vulkan the VMs use",
+        "install your GPU's own driver, whose Vulkan the VMs use, or restart if you have just \
+         updated it",
     );
     line(ok, "vulkan", detail);
     let sound = crate::os::sound_devices();

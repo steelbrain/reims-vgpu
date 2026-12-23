@@ -3840,8 +3840,8 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
     if log.contains(NO_GPU_OPENED) || log.contains(NO_DRIVER) {
         said.push_str(&format!(
             "\n{} can't run on this computer as it is: no GPU here has all that VMs need of its \
-             Vulkan driver. Install your GPU's own driver, or a newer one; reims-ctl doctor says \
-             whether it will do",
+             Vulkan driver. Install your GPU's own driver, or a newer one, or restart if you have \
+             just updated it; reims-ctl doctor says whether it will do",
             vm.name()
         ));
     }
