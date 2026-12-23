@@ -63,6 +63,15 @@ void rgfxFunctionConstantsTests();
 
 namespace {
 
+/// A fill, the smallest op a test can tell by its buffer.
+void putFill(RgfxEncoder &enc, RgfxObjId buffer, uint64_t at, uint64_t length, uint8_t value)
+{
+	enc.put(RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer{.buffer_obj_id = buffer,
+	                                                       .range_location = at,
+	                                                       .range_length = length,
+	                                                       .value = value});
+}
+
 void test_id_space()
 {
 	RgfxIdSpace ids;
@@ -1988,8 +1997,9 @@ void test_mesh_ops()
 	b.offset = 16;
 	enc.setBindings(RGFX_OP_RENDER_SET_OBJECT_BUFFERS, 2, &b, 1);
 	enc.setBindings(RGFX_OP_RENDER_SET_MESH_BUFFERS, 3, &b, 1);
-	enc.renderSetObjectBufferOffset(32, 2);
-	enc.renderSetMeshBufferOffset(48, 3);
+	enc.put(RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET,
+	        RgfxOpSetBufferOffset{.offset = 32, .index = 2});
+	enc.put(RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET, RgfxOpSetBufferOffset{.offset = 48, .index = 3});
 	RgfxTextureBinding t = {};
 	t.texture_obj_id = 5;
 	enc.setBindings(RGFX_OP_RENDER_SET_OBJECT_TEXTURES, 1, &t, 1);
@@ -2002,7 +2012,8 @@ void test_mesh_ops()
 	lb.sampler_obj_id = 7;
 	enc.setBindings(RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS, 2, &lb, 1);
 	enc.setBindings(RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS, 3, &lb, 1);
-	enc.renderSetObjectThreadgroupMemoryLength(256, 0);
+	enc.put(RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH,
+	        RgfxOpSetThreadgroupLength{.length = 256, .index = 0});
 	const uint64_t grid[3] = {4, 2, 1};
 	const uint64_t object[3] = {32, 1, 1};
 	const uint64_t mesh[3] = {64, 1, 1};
@@ -2404,7 +2415,7 @@ void test_command_buffer_storage()
 		RgfxEncoder enc(writer, 1, 2);
 		enc.setMessageBlocks(blocks, 0);
 		enc.beginBlitPass();
-		enc.blitFillBuffer(9, 0, 4, 1);
+		putFill(enc, 9, 0, 4, 1);
 		enc.endEncoder();
 		std::vector<RgfxOpSurfaceUse> u = uses(3, 100);
 		enc.prependSurfaceUses(u.data(), 2);
@@ -2437,10 +2448,10 @@ void test_command_buffer_storage()
 		enc.beginBlitPass();
 		int fills = 0;
 		while (enc.capacity() < 0x10000)
-			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+			putFill(enc, static_cast<RgfxObjId>(fills++), 0, 4, 1);
 		CHECK(fills > 2048 / 48 && fills < 4096 / 32 && !enc.fitsRing());
 		while (fills < 5000) // 5000 fills of 40 bytes: 200 KB, past the 64 KiB guess
-			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+			putFill(enc, static_cast<RgfxObjId>(fills++), 0, 4, 1);
 		enc.endEncoder();
 		CHECK(blocks->taken.empty() && !enc.inBlock());
 		RgfxMessageBlock held = {};
@@ -2465,7 +2476,7 @@ void test_command_buffer_storage()
 		enc.beginBlitPass();
 		int fills = 0;
 		auto fill = [&enc, &fills] {
-			enc.blitFillBuffer(static_cast<RgfxObjId>(fills), 0, 4, 1);
+			putFill(enc, static_cast<RgfxObjId>(fills), 0, 4, 1);
 			fills++;
 		};
 		while (enc.fitsRing())
@@ -2531,7 +2542,7 @@ void test_command_buffer_storage()
 		enc.setMessageBlocks(blocks, 0);
 		enc.beginBlitPass();
 		for (int i = 0; i < 200; i++)
-			enc.blitFillBuffer(9, 0, 4, 1);
+			putFill(enc, 9, 0, 4, 1);
 		enc.endEncoder();
 		CHECK(!enc.fitsRing() && enc.messageSize() > 2048);
 		RgfxMessageBlock held = {};
@@ -2555,11 +2566,11 @@ void test_command_buffer_storage()
 		enc.beginBlitPass();
 		int fills = 0;
 		while (fills < 100 || (!atFirst && !enc.inBlock()))
-			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+			putFill(enc, static_cast<RgfxObjId>(fills++), 0, 4, 1);
 		CHECK(enc.inBlock() == !atFirst);
 		blocks->refuse = true;
 		while (fills < 30000)
-			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+			putFill(enc, static_cast<RgfxObjId>(fills++), 0, 4, 1);
 		enc.endEncoder();
 		const size_t took = atFirst ? 0 : 1;
 		CHECK(!enc.inBlock() && blocks->taken.size() == took && blocks->given.size() == took);
@@ -2594,7 +2605,7 @@ void test_command_buffer_storage()
 			enc.setMessageBlocks(blocks, 0);
 			enc.beginBlitPass();
 			while (!enc.inBlock())
-				enc.blitFillBuffer(9, 0, 4, 1);
+				putFill(enc, 9, 0, 4, 1);
 			CHECK(blocks->given.empty());
 		}
 		CHECK(blocks->taken.size() == 1 && blocks->given.size() == 1 &&
@@ -2630,7 +2641,7 @@ void test_command_buffer_stores()
 			startedAt[withStores].push_back(enc.capacity());
 			enc.beginBlitPass();
 			for (size_t i = 0; i < c.fills; i++)
-				enc.blitFillBuffer(static_cast<RgfxObjId>(i), i, 4, 1);
+				putFill(enc, static_cast<RgfxObjId>(i), i, 4, 1);
 			enc.endEncoder();
 			std::vector<RgfxOpSurfaceUse> uses(c.uses);
 			for (size_t i = 0; i < c.uses; i++)
@@ -2698,9 +2709,9 @@ void test_command_buffer_stores()
 		enc.setMessageBlocks(none, 0);
 		enc.beginBlitPass();
 		for (int i = 0; i < 200; i++)
-			enc.blitFillBuffer(9, 0, 4, 1);
+			putFill(enc, 9, 0, 4, 1);
 		enc.endEncoder();
-		enc.signalEvent(77, 5);
+		enc.put(RGFX_OP_SIGNAL_EVENT, RgfxOpEvent{.event_obj_id = 77, .value = 5});
 		RgfxMessageBlock held = {};
 		CHECK(!enc.finish(nullptr, {}, {}, &held));
 		size_t size = 0;
@@ -2777,7 +2788,7 @@ void test_command_buffer_pieces()
 		RgfxObjId next = 1;
 		enc.beginBlitPass();
 		for (size_t i = 0; i < c.before; i++)
-			enc.blitFillBuffer(next++, 0, 4, 1);
+			putFill(enc, next++, 0, 4, 1);
 		for (size_t i = 0; i < c.markers; i++)
 			enc.appendSubmitted();
 		if (c.large != 0)
@@ -2785,11 +2796,11 @@ void test_command_buffer_pieces()
 		if (c.segment != 0) {
 			RgfxEncoder segment(RgfxEncoder::SegmentOf{enc});
 			for (size_t i = 0; i < c.segment; i++)
-				segment.blitFillBuffer(next++, 0, 4, 1);
+				putFill(segment, next++, 0, 4, 1);
 			enc.appendSegment(segment, 0, {});
 		}
 		for (size_t i = 0; i < c.after; i++)
-			enc.blitFillBuffer(next++, 0, 4, 1);
+			putFill(enc, next++, 0, 4, 1);
 		enc.endEncoder();
 	};
 	for (const Case &c : cases) {
@@ -2853,11 +2864,11 @@ void test_command_buffer_pieces()
 		enc.setMessageBlocks(blocks, 0);
 		enc.beginBlitPass();
 		while (!enc.inBlock())
-			enc.blitFillBuffer(9, 0, 4, 1);
+			putFill(enc, 9, 0, 4, 1);
 		// The op that took the block is the piece's first.
 		const size_t piece = static_cast<size_t>(enc.opBytes()) - kFill;
 		while (enc.opBytes() + kFill <= piece + kPiece)
-			enc.blitFillBuffer(9, 0, 4, 1);
+			putFill(enc, 9, 0, 4, 1);
 		while (enc.opBytes() < piece + kPiece)
 			enc.appendSubmitted();
 		CHECK(enc.opBytes() == piece + kPiece);
@@ -2907,7 +2918,7 @@ void test_command_buffer_block_kinds()
 	auto fillTo = [](RgfxEncoder &enc, size_t bytes) {
 		enc.beginBlitPass();
 		while (enc.messageSize() + 40 <= bytes)
-			enc.blitFillBuffer(9, 0, 4, 1);
+			putFill(enc, 9, 0, 4, 1);
 		while (enc.messageSize() < bytes)
 			enc.appendSubmitted(); // 8 bytes
 	};
@@ -3065,7 +3076,7 @@ void test_guest_times_go_first()
 		enc.setMessageBlocks(blocks, 0);
 		enc.beginBlitPass();
 		for (int i = 0; i < fills; i++)
-			enc.blitFillBuffer(9, 0, 4, 1);
+			putFill(enc, 9, 0, 4, 1);
 		enc.endEncoder();
 		RgfxOpSurfaceUse use = {};
 		use.block_offset = 77;
@@ -3246,7 +3257,8 @@ void test_render_pass_visibility()
 	visibility.buffer_obj_id = 0x77;
 	visibility.result_type = 1;
 	enc.beginRenderPass(pass, colors, 2, nullptr, &visibility);
-	enc.renderSetVisibilityResultMode(2, 8);
+	enc.put(RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
+	        RgfxOpSetVisibilityResultMode{.mode = 2, .offset = 8});
 	enc.endEncoder();
 	enc.beginRenderPass(pass, colors, 1, &positions, &visibility);
 	enc.endEncoder();
@@ -3331,8 +3343,9 @@ void test_command_buffer_encoder()
 	double one = 1.0;
 	std::memcpy(&color.clear_color_bits[3], &one, 8);
 	enc.beginRenderPass(pass, &color, 1);
-	enc.renderSetRenderPipelineState(7);
-	enc.renderSetVertexBuffer(2, 0, 0);
+	enc.put(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpSetPipelineState{.pipeline_obj_id = 7});
+	enc.put(RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+	        RgfxOpSetBuffer{.buffer_obj_id = 2, .offset = 0, .index = 0});
 	enc.renderSetViewport(0.0, 0.0, 1920.0, 1080.0, 0.0, 1.0);
 	RgfxBufferBinding vbs[2] = {};
 	vbs[0].buffer_obj_id = 2;
@@ -3340,14 +3353,19 @@ void test_command_buffer_encoder()
 	vbs[1].buffer_obj_id = 3;
 	vbs[1].offset = 256;
 	enc.setBindings(RGFX_OP_RENDER_SET_VERTEX_BUFFERS, 0, vbs, 2);
-	enc.renderDrawPrimitives(3, 0, 3);
+	enc.put(RGFX_OP_RENDER_DRAW_PRIMITIVES,
+	        RgfxOpDrawPrimitives{.primitive_type = 3, .vertex_start = 0, .vertex_count = 3});
 	enc.endEncoder();
 
 	// Compute encoder: a default pass (an op with no body, as every end is), a scalar, a
 	// dispatch and an array-tailed op.
 	enc.beginComputePass();
-	enc.computeSetComputePipelineState(8);
-	enc.computeDispatchThreadgroups(16, 8, 1, 32, 1, 1);
+	enc.put(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
+	        RgfxOpSetPipelineState{.pipeline_obj_id = 8});
+	enc.put(RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS,
+	        RgfxComputeOpDispatchThreadgroups{.threadgroups_width = 16, .threadgroups_height = 8,
+	                                          .threadgroups_depth = 1, .threads_width = 32,
+	                                          .threads_height = 1, .threads_depth = 1});
 	RgfxBufferBinding cbs[2] = {};
 	cbs[0].buffer_obj_id = 2;
 	cbs[0].offset = 0;
@@ -3358,8 +3376,11 @@ void test_command_buffer_encoder()
 
 	// Blit encoder: a copy and a fence wait.
 	enc.beginBlitPass();
-	enc.blitCopyBufferToBuffer(2, 3, 16, 32, 4096);
-	enc.blitWaitForFence(9);
+	enc.put(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER,
+	        RgfxBlitOpCopyBufferToBuffer{.source_buffer_obj_id = 2, .destination_buffer_obj_id = 3,
+	                                     .source_offset = 16, .destination_offset = 32,
+	                                     .size = 4096});
+	enc.put(RGFX_OP_BLIT_WAIT_FOR_FENCE, RgfxOpFence{.fence_obj_id = 9});
 	enc.endEncoder();
 
 	uint64_t seqno = 0;

@@ -3757,7 +3757,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// signalled by another command buffer, or, for a shared event, set by the CPU.
 	uint64_t obj = [self rgfxEventOf:event op:"encodeWaitForEvent" value:value];
 	if (obj != 0 && _encoder != nullptr) {
-		_encoder->waitEvent(obj, value);
+		_encoder->put(RGFX_OP_WAIT_EVENT, RgfxOpEvent{.event_obj_id = obj, .value = value});
 		_eventWaits.emplace_back(event, value);
 	}
 }
@@ -3771,7 +3771,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// which its queue's reader hands to the device's).
 	uint64_t obj = [self rgfxEventOf:event op:"encodeSignalEvent" value:value];
 	if (obj != 0 && _encoder != nullptr) {
-		_encoder->signalEvent(obj, value);
+		_encoder->put(RGFX_OP_SIGNAL_EVENT, RgfxOpEvent{.event_obj_id = obj, .value = value});
 		if ([(id)event isKindOfClass:[RgfxEvent class]])
 			_plainSignals.emplace_back((RgfxEvent *)event, value);
 	}
@@ -4603,7 +4603,9 @@ RGFX_LOG_UNRECOGNIZED
 // commands.
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
-	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
+	_enc->put(RGFX_OP_QUEUE_BARRIER,
+	          RgfxOpQueueBarrier{.after_stages = static_cast<uint64_t>(afterQueueStages),
+	                             .before_stages = static_cast<uint64_t>(beforeStages)});
 }
 
 // Each kind of encoder ends its own pass.
@@ -4637,15 +4639,19 @@ RGFX_LOG_UNRECOGNIZED
 #define RGFX_STORE_ACTIONS                                                                         \
 - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex   \
 {                                                                                                  \
-	_enc->renderSetColorStoreAction(static_cast<uint64_t>(storeAction), colorAttachmentIndex);     \
+	_enc->put(RGFX_OP_RENDER_SET_COLOR_STORE_ACTION,                                               \
+	          RgfxOpSetColorStoreAction{.store_action = static_cast<uint64_t>(storeAction),        \
+	                                    .color_attachment_index = colorAttachmentIndex});          \
 }                                                                                                  \
 - (void)setDepthStoreAction:(MTLStoreAction)storeAction                                            \
 {                                                                                                  \
-	_enc->renderSetDepthStoreAction(static_cast<uint64_t>(storeAction));                           \
+	_enc->put(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION,                                               \
+	          RgfxOpSetStoreAction{.store_action = static_cast<uint64_t>(storeAction)});           \
 }                                                                                                  \
 - (void)setStencilStoreAction:(MTLStoreAction)storeAction                                          \
 {                                                                                                  \
-	_enc->renderSetStencilStoreAction(static_cast<uint64_t>(storeAction));                         \
+	_enc->put(RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION,                                             \
+	          RgfxOpSetStoreAction{.store_action = static_cast<uint64_t>(storeAction)});           \
 }                                                                                                  \
 /* The host's stores have no options, so nothing of them is sent. */                               \
 - (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions                       \
@@ -4666,7 +4672,8 @@ RGFX_LOG_UNRECOGNIZED
 #define RGFX_STAGE_BINDINGS(Stage, STAGE, surfaces)                                                \
 - (void)set##Stage##BufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index                      \
 {                                                                                                  \
-	_enc->renderSet##Stage##BufferOffset(offset, index);                                           \
+	_enc->put(RGFX_OP_RENDER_SET_##STAGE##_BUFFER_OFFSET,                                          \
+	          RgfxOpSetBufferOffset{.offset = offset, .index = index});                            \
 }                                                                                                  \
 - (void)set##Stage##Buffers:(const id<MTLBuffer> __nullable [__nonnull])buffers                    \
                     offsets:(const NSUInteger *)offsets                                            \
@@ -4831,11 +4838,14 @@ RGFX_LOG_UNRECOGNIZED
 		_objectSurfaces.pipelineChanged();
 		_meshSurfaces.pipelineChanged();
 	}
-	_enc->renderSetRenderPipelineState(rgfxNamed(_enc, pipelineState));
+	_enc->put(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
+	          RgfxOpSetPipelineState{.pipeline_obj_id = rgfxNamed(_enc, pipelineState)});
 }
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)depthStencilState
 {
-	_enc->renderSetDepthStencilState(rgfxNamed(_enc, depthStencilState));
+	_enc->put(RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE,
+	          RgfxOpSetDepthStencilState{
+	              .depth_stencil_state_obj_id = rgfxNamed(_enc, depthStencilState)});
 }
 - (void)setViewport:(MTLViewport)viewport
 {
@@ -4857,7 +4867,9 @@ RGFX_LOG_UNRECOGNIZED
 }
 - (void)setScissorRect:(MTLScissorRect)rect
 {
-	_enc->renderSetScissorRect(rect.x, rect.y, rect.width, rect.height);
+	_enc->put(RGFX_OP_RENDER_SET_SCISSOR_RECT,
+	          RgfxOpScissorRect{.x = rect.x, .y = rect.y, .width = rect.width,
+	                            .height = rect.height});
 }
 - (void)setScissorRects:(const MTLScissorRect *)scissorRects count:(NSUInteger)count
 {
@@ -4873,11 +4885,14 @@ RGFX_LOG_UNRECOGNIZED
 }
 - (void)setCullMode:(MTLCullMode)cullMode
 {
-	_enc->renderSetCullMode(static_cast<uint64_t>(cullMode));
+	_enc->put(RGFX_OP_RENDER_SET_CULL_MODE,
+	          RgfxOpSetCullMode{.cull_mode = static_cast<uint64_t>(cullMode)});
 }
 - (void)setFrontFacingWinding:(MTLWinding)frontFacingWinding
 {
-	_enc->renderSetFrontFacingWinding(static_cast<uint64_t>(frontFacingWinding));
+	_enc->put(RGFX_OP_RENDER_SET_FRONT_FACING_WINDING,
+	          RgfxOpSetFrontFacingWinding{
+	              .front_facing_winding = static_cast<uint64_t>(frontFacingWinding)});
 }
 - (void)setDepthCleared
 {
@@ -4887,11 +4902,13 @@ RGFX_LOG_UNRECOGNIZED
 }
 - (void)setTriangleFillMode:(MTLTriangleFillMode)fillMode
 {
-	_enc->renderSetTriangleFillMode(static_cast<uint64_t>(fillMode));
+	_enc->put(RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE,
+	          RgfxOpSetTriangleFillMode{.fill_mode = static_cast<uint64_t>(fillMode)});
 }
 - (void)setDepthClipMode:(MTLDepthClipMode)depthClipMode
 {
-	_enc->renderSetDepthClipModeSpi(static_cast<uint64_t>(depthClipMode));
+	_enc->put(RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI,
+	          RgfxOpSetMode{.mode = static_cast<uint64_t>(depthClipMode)});
 }
 - (void)setDepthBias:(float)depthBias slopeScale:(float)slopeScale clamp:(float)clamp
 {
@@ -4903,16 +4920,21 @@ RGFX_LOG_UNRECOGNIZED
 }
 - (void)setStencilReferenceValue:(uint32_t)referenceValue
 {
-	_enc->renderSetStencilReferenceValues(referenceValue, referenceValue);
+	_enc->put(RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE,
+	          RgfxOpSetStencilFrontReferenceValue{.front_reference_value = referenceValue,
+	                                              .back_reference_value = referenceValue});
 }
 - (void)setStencilFrontReferenceValue:(uint32_t)frontReferenceValue
                    backReferenceValue:(uint32_t)backReferenceValue
 {
-	_enc->renderSetStencilReferenceValues(frontReferenceValue, backReferenceValue);
+	_enc->put(RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE,
+	          RgfxOpSetStencilFrontReferenceValue{.front_reference_value = frontReferenceValue,
+	                                              .back_reference_value = backReferenceValue});
 }
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset
 {
-	_enc->renderSetVisibilityResultMode(static_cast<uint64_t>(mode), offset);
+	_enc->put(RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
+	          RgfxOpSetVisibilityResultMode{.mode = static_cast<uint64_t>(mode), .offset = offset});
 }
 - (void)setVertexAmplificationCount:(NSUInteger)count
                        viewMappings:(const MTLVertexAmplificationViewMapping *)viewMappings
@@ -4935,7 +4957,9 @@ RGFX_STORE_ACTIONS
 RGFX_STAGE_BINDINGS(Vertex, VERTEX, &_vertexSurfaces)
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	_enc->renderSetVertexBuffer(rgfxBinds(_enc, buffer), offset, index);
+	_enc->put(RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+	          RgfxOpSetBuffer{.buffer_obj_id = rgfxBinds(_enc, buffer), .offset = offset,
+	                          .index = index});
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer
                  offset:(NSUInteger)offset
@@ -4960,7 +4984,8 @@ RGFX_STAGE_BINDINGS(Vertex, VERTEX, &_vertexSurfaces)
               attributeStride:(NSUInteger)stride
                       atIndex:(NSUInteger)index
 {
-	_enc->renderSetVertexBufferOffsetAttributeStride(offset, stride, index);
+	_enc->put(RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE,
+	          RgfxOpSetBufferOffsetStride{.offset = offset, .stride = stride, .index = index});
 }
 - (void)setVertexTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
@@ -4972,14 +4997,17 @@ RGFX_STAGE_BINDINGS(Vertex, VERTEX, &_vertexSurfaces)
 RGFX_STAGE_BINDINGS(Fragment, FRAGMENT, &_fragmentSurfaces)
 - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	_enc->renderSetFragmentBuffer(rgfxBinds(_enc, buffer), offset, index);
+	_enc->put(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER,
+	          RgfxOpSetBuffer{.buffer_obj_id = rgfxBinds(_enc, buffer), .offset = offset,
+	                          .index = index});
 }
 - (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
 	bool overSurface = false;
 	const uint64_t obj = rgfxBinds(_enc, texture, &overSurface);
 	_fragmentSurfaces.bind(index, texture, overSurface);
-	_enc->renderSetFragmentTexture(obj, index);
+	_enc->put(RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
+	          RgfxOpSetTexture{.texture_obj_id = obj, .index = index});
 }
 
 // --- tile bindings -----------------------------------------------------------
@@ -4997,12 +5025,15 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                             offset:(NSUInteger)offset
                            atIndex:(NSUInteger)index
 {
-	_enc->renderSetThreadgroupMemoryLength(length, offset, index);
+	_enc->put(RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH,
+	          RgfxOpSetThreadgroupMemoryLength{.length = length, .offset = offset, .index = index});
 }
 - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
 {
-	_enc->renderDispatchThreadsPerTile(threadsPerTile.width, threadsPerTile.height,
-	                                   threadsPerTile.depth);
+	_enc->put(RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE,
+	          RgfxOpDispatchThreadsPerTile{.width = threadsPerTile.width,
+	                                       .height = threadsPerTile.height,
+	                                       .depth = threadsPerTile.depth});
 }
 
 // --- tessellation ------------------------------------------------------------
@@ -5011,7 +5042,10 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                              offset:(NSUInteger)offset
                      instanceStride:(NSUInteger)instanceStride
 {
-	_enc->renderSetTessellationFactorBuffer(rgfxReads(_enc, buffer), offset, instanceStride);
+	_enc->put(RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER,
+	          RgfxOpSetTessellationFactorBuffer{.buffer_obj_id = rgfxReads(_enc, buffer),
+	                                            .offset = offset,
+	                                            .instance_stride = instanceStride});
 }
 - (void)setTessellationFactorScale:(float)scale
 {
@@ -5025,7 +5059,9 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
            vertexCount:(NSUInteger)vertexCount
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawPrimitives(static_cast<uint64_t>(primitiveType), vertexStart, vertexCount);
+	_enc->put(RGFX_OP_RENDER_DRAW_PRIMITIVES,
+	          RgfxOpDrawPrimitives{.primitive_type = static_cast<uint64_t>(primitiveType),
+	                               .vertex_start = vertexStart, .vertex_count = vertexCount});
 }
 - (void)drawPrimitives:(MTLPrimitiveType)primitiveType
            vertexStart:(NSUInteger)vertexStart
@@ -5033,8 +5069,11 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
          instanceCount:(NSUInteger)instanceCount
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawPrimitivesInstances(static_cast<uint64_t>(primitiveType), vertexStart,
-	                                    vertexCount, instanceCount);
+	_enc->put(RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES,
+	          RgfxOpDrawPrimitivesInstances{.primitive_type = static_cast<uint64_t>(primitiveType),
+	                                        .vertex_start = vertexStart,
+	                                        .vertex_count = vertexCount,
+	                                        .instance_count = instanceCount});
 }
 - (void)drawPrimitives:(MTLPrimitiveType)primitiveType
            vertexStart:(NSUInteger)vertexStart
@@ -5043,16 +5082,22 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
           baseInstance:(NSUInteger)baseInstance
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawPrimitivesBase(static_cast<uint64_t>(primitiveType), vertexStart, vertexCount,
-	                               instanceCount, baseInstance);
+	_enc->put(RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE,
+	          RgfxOpDrawPrimitivesBase{.primitive_type = static_cast<uint64_t>(primitiveType),
+	                                   .vertex_start = vertexStart, .vertex_count = vertexCount,
+	                                   .instance_count = instanceCount,
+	                                   .base_instance = baseInstance});
 }
 - (void)drawPrimitives:(MTLPrimitiveType)primitiveType
         indirectBuffer:(id<MTLBuffer>)indirectBuffer
   indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawPrimitivesIndirect(static_cast<uint64_t>(primitiveType),
-	                                   rgfxReads(_enc, indirectBuffer), indirectBufferOffset);
+	_enc->put(RGFX_OP_RENDER_DRAW_PRIMITIVES_INDIRECT,
+	          RgfxOpDrawPrimitivesIndirect{
+	              .primitive_type = static_cast<uint64_t>(primitiveType),
+	              .indirect_buffer_obj_id = rgfxReads(_enc, indirectBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset});
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType
                    indexCount:(NSUInteger)indexCount
@@ -5061,9 +5106,12 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
             indexBufferOffset:(NSUInteger)indexBufferOffset
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawIndexedPrimitives(static_cast<uint64_t>(primitiveType), indexCount,
-	                                  static_cast<uint64_t>(indexType), rgfxReads(_enc, indexBuffer),
-	                                  indexBufferOffset);
+	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES,
+	          RgfxOpDrawIndexedPrimitives{.primitive_type = static_cast<uint64_t>(primitiveType),
+	                                      .index_count = indexCount,
+	                                      .index_type = static_cast<uint64_t>(indexType),
+	                                      .index_buffer_obj_id = rgfxReads(_enc, indexBuffer),
+	                                      .index_buffer_offset = indexBufferOffset});
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType
                    indexCount:(NSUInteger)indexCount
@@ -5073,9 +5121,12 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                 instanceCount:(NSUInteger)instanceCount
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawIndexedPrimitivesInstances(static_cast<uint64_t>(primitiveType), indexCount,
-	                                           static_cast<uint64_t>(indexType), rgfxReads(_enc, indexBuffer),
-	                                           indexBufferOffset, instanceCount);
+	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
+	          RgfxOpDrawIndexedPrimitivesInstances{
+	              .primitive_type = static_cast<uint64_t>(primitiveType), .index_count = indexCount,
+	              .index_type = static_cast<uint64_t>(indexType),
+	              .index_buffer_obj_id = rgfxReads(_enc, indexBuffer),
+	              .index_buffer_offset = indexBufferOffset, .instance_count = instanceCount});
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType
                    indexCount:(NSUInteger)indexCount
@@ -5087,10 +5138,13 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                  baseInstance:(NSUInteger)baseInstance
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawIndexedPrimitivesBase(static_cast<uint64_t>(primitiveType), indexCount,
-	                                      static_cast<uint64_t>(indexType), rgfxReads(_enc, indexBuffer),
-	                                      indexBufferOffset, instanceCount,
-	                                      static_cast<int64_t>(baseVertex), baseInstance);
+	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
+	          RgfxOpDrawIndexedPrimitivesBase{
+	              .primitive_type = static_cast<uint64_t>(primitiveType), .index_count = indexCount,
+	              .index_type = static_cast<uint64_t>(indexType),
+	              .index_buffer_obj_id = rgfxReads(_enc, indexBuffer),
+	              .index_buffer_offset = indexBufferOffset, .instance_count = instanceCount,
+	              .base_vertex = static_cast<int64_t>(baseVertex), .base_instance = baseInstance});
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType
                     indexType:(MTLIndexType)indexType
@@ -5100,10 +5154,14 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
          indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawIndexedPrimitivesIndirect(static_cast<uint64_t>(primitiveType),
-	                                          static_cast<uint64_t>(indexType), rgfxReads(_enc, indexBuffer),
-	                                          indexBufferOffset, rgfxReads(_enc, indirectBuffer),
-	                                          indirectBufferOffset);
+	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT,
+	          RgfxOpDrawIndexedPrimitivesIndirect{
+	              .primitive_type = static_cast<uint64_t>(primitiveType),
+	              .index_type = static_cast<uint64_t>(indexType),
+	              .index_buffer_obj_id = rgfxReads(_enc, indexBuffer),
+	              .index_buffer_offset = indexBufferOffset,
+	              .indirect_buffer_obj_id = rgfxReads(_enc, indirectBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset});
 }
 
 // --- patches -----------------------------------------------------------------
@@ -5117,9 +5175,12 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
               baseInstance:(NSUInteger)baseInstance
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawPatches(numberOfPatchControlPoints, patchStart, patchCount,
-	                        rgfxReads(_enc, patchIndexBuffer), patchIndexBufferOffset, instanceCount,
-	                        baseInstance);
+	_enc->put(RGFX_OP_RENDER_DRAW_PATCHES,
+	          RgfxOpDrawPatches{.number_of_patch_control_points = numberOfPatchControlPoints,
+	                            .patch_start = patchStart, .patch_count = patchCount,
+	                            .patch_index_buffer_obj_id = rgfxReads(_enc, patchIndexBuffer),
+	                            .patch_index_buffer_offset = patchIndexBufferOffset,
+	                            .instance_count = instanceCount, .base_instance = baseInstance});
 }
 - (void)drawPatches:(NSUInteger)numberOfPatchControlPoints
           patchIndexBuffer:(id<MTLBuffer>)patchIndexBuffer
@@ -5128,9 +5189,13 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
       indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawPatchesIndirect(numberOfPatchControlPoints, rgfxReads(_enc, patchIndexBuffer),
-	                                patchIndexBufferOffset, rgfxReads(_enc, indirectBuffer),
-	                                indirectBufferOffset);
+	_enc->put(RGFX_OP_RENDER_DRAW_PATCHES_INDIRECT,
+	          RgfxOpDrawPatchesIndirect{
+	              .number_of_patch_control_points = numberOfPatchControlPoints,
+	              .patch_index_buffer_obj_id = rgfxReads(_enc, patchIndexBuffer),
+	              .patch_index_buffer_offset = patchIndexBufferOffset,
+	              .indirect_buffer_obj_id = rgfxReads(_enc, indirectBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset});
 }
 - (void)drawIndexedPatches:(NSUInteger)numberOfPatchControlPoints
                      patchStart:(NSUInteger)patchStart
@@ -5143,10 +5208,15 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                    baseInstance:(NSUInteger)baseInstance
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawIndexedPatches(numberOfPatchControlPoints, patchStart, patchCount,
-	                               rgfxReads(_enc, patchIndexBuffer), patchIndexBufferOffset,
-	                               rgfxReads(_enc, controlPointIndexBuffer),
-	                               controlPointIndexBufferOffset, instanceCount, baseInstance);
+	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PATCHES,
+	          RgfxOpDrawIndexedPatches{
+	              .number_of_patch_control_points = numberOfPatchControlPoints,
+	              .patch_start = patchStart, .patch_count = patchCount,
+	              .patch_index_buffer_obj_id = rgfxReads(_enc, patchIndexBuffer),
+	              .patch_index_buffer_offset = patchIndexBufferOffset,
+	              .control_point_index_buffer_obj_id = rgfxReads(_enc, controlPointIndexBuffer),
+	              .control_point_index_buffer_offset = controlPointIndexBufferOffset,
+	              .instance_count = instanceCount, .base_instance = baseInstance});
 }
 - (void)drawIndexedPatches:(NSUInteger)numberOfPatchControlPoints
                patchIndexBuffer:(id<MTLBuffer>)patchIndexBuffer
@@ -5157,21 +5227,30 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
            indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	[self rgfxNoteDrawWrites];
-	_enc->renderDrawIndexedPatchesIndirect(numberOfPatchControlPoints, rgfxReads(_enc, patchIndexBuffer),
-	                                       patchIndexBufferOffset, rgfxReads(_enc, controlPointIndexBuffer),
-	                                       controlPointIndexBufferOffset, rgfxReads(_enc, indirectBuffer),
-	                                       indirectBufferOffset);
+	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PATCHES_INDIRECT,
+	          RgfxOpDrawIndexedPatchesIndirect{
+	              .number_of_patch_control_points = numberOfPatchControlPoints,
+	              .patch_index_buffer_obj_id = rgfxReads(_enc, patchIndexBuffer),
+	              .patch_index_buffer_offset = patchIndexBufferOffset,
+	              .control_point_index_buffer_obj_id = rgfxReads(_enc, controlPointIndexBuffer),
+	              .control_point_index_buffer_offset = controlPointIndexBufferOffset,
+	              .indirect_buffer_obj_id = rgfxReads(_enc, indirectBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset});
 }
 
 // --- fences / residency / ICB ------------------------------------------------
 
 - (void)updateFence:(id<MTLFence>)fence afterStages:(MTLRenderStages)stages
 {
-	_enc->renderUpdateFence(rgfxNamed(_enc, fence), static_cast<uint64_t>(stages));
+	_enc->put(RGFX_OP_RENDER_UPDATE_FENCE,
+	          RgfxOpFenceStages{.fence_obj_id = rgfxNamed(_enc, fence),
+	                            .stages = static_cast<uint64_t>(stages)});
 }
 - (void)waitForFence:(id<MTLFence>)fence beforeStages:(MTLRenderStages)stages
 {
-	_enc->renderWaitForFence(rgfxNamed(_enc, fence), static_cast<uint64_t>(stages));
+	_enc->put(RGFX_OP_RENDER_WAIT_FOR_FENCE,
+	          RgfxOpFenceStages{.fence_obj_id = rgfxNamed(_enc, fence),
+	                            .stages = static_cast<uint64_t>(stages)});
 }
 - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage
 {
@@ -5277,16 +5356,22 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 {
 	executionRange = RgfxIcbClamp(indirectCommandBuffer, executionRange);
 	[self rgfxNoteIndirectWrites];
-	_enc->renderExecuteCommandsInBuffer(rgfxNamed(_enc, indirectCommandBuffer), executionRange.location,
-	                                    executionRange.length);
+	_enc->put(RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
+	          RgfxOpExecuteCommandsInBuffer{
+	              .indirect_command_buffer_obj_id = rgfxNamed(_enc, indirectCommandBuffer),
+	              .range_location = executionRange.location,
+	              .range_length = executionRange.length});
 }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandbuffer
                  indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer
            indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	[self rgfxNoteIndirectWrites];
-	_enc->renderExecuteCommandsIndirect(rgfxNamed(_enc, indirectCommandbuffer), rgfxReads(_enc, indirectRangeBuffer),
-	                                    indirectBufferOffset);
+	_enc->put(RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
+	          RgfxOpExecuteCommandsIndirect{
+	              .indirect_command_buffer_obj_id = rgfxNamed(_enc, indirectCommandbuffer),
+	              .indirect_range_buffer_obj_id = rgfxReads(_enc, indirectRangeBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset});
 }
 
 // --- inline bytes ------------------------------------------------------------
@@ -5298,7 +5383,9 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 	__unsafe_unretained id<MTLBuffer> buffer = nil;
 	uint64_t offset = 0;
 	if (rgfxPutBytes(_uploads.get(), _uploadCursor, bytes, length, &buffer, &offset))
-		_enc->renderSetVertexBuffer(rgfxBinds(_enc, buffer), offset, index);
+		_enc->put(RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+		          RgfxOpSetBuffer{.buffer_obj_id = rgfxBinds(_enc, buffer), .offset = offset,
+		                          .index = index});
 }
 - (void)setVertexBytes:(const void *)bytes
                 length:(NSUInteger)length
@@ -5315,7 +5402,9 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 	__unsafe_unretained id<MTLBuffer> buffer = nil;
 	uint64_t offset = 0;
 	if (rgfxPutBytes(_uploads.get(), _uploadCursor, bytes, length, &buffer, &offset))
-		_enc->renderSetFragmentBuffer(rgfxBinds(_enc, buffer), offset, index);
+		_enc->put(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER,
+		          RgfxOpSetBuffer{.buffer_obj_id = rgfxBinds(_enc, buffer), .offset = offset,
+		                          .index = index});
 }
 - (void)setTileBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
 {
@@ -5331,8 +5420,10 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                    afterStages:(MTLRenderStages)after
                   beforeStages:(MTLRenderStages)before
 {
-	_enc->renderMemoryBarrierWithScope(static_cast<uint64_t>(scope), static_cast<uint64_t>(after),
-	                                   static_cast<uint64_t>(before));
+	_enc->put(RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE,
+	          RgfxOpMemoryBarrierWithScope{.scope = static_cast<uint64_t>(scope),
+	                                       .after = static_cast<uint64_t>(after),
+	                                       .before = static_cast<uint64_t>(before)});
 }
 
 // The wire's render barrier names scopes, not resources: the barrier covers the scope of every
@@ -5459,7 +5550,8 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 - (void)setObjectBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
-	_enc->renderSetObjectBufferOffset(offset, index);
+	_enc->put(RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET,
+	          RgfxOpSetBufferOffset{.offset = offset, .index = index});
 }
 - (void)setObjectBuffers:(const id<MTLBuffer> __nullable[__nonnull])buffers
                 offsets:(const NSUInteger[__nonnull])offsets
@@ -5523,7 +5615,8 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 - (void)setMeshBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
-	_enc->renderSetMeshBufferOffset(offset, index);
+	_enc->put(RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET,
+	          RgfxOpSetBufferOffset{.offset = offset, .index = index});
 }
 - (void)setMeshBuffers:(const id<MTLBuffer> __nullable[__nonnull])buffers
                 offsets:(const NSUInteger[__nonnull])offsets
@@ -5583,7 +5676,8 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 - (void)setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
 {
 	RGFX_UNSUPPORTED_WITHOUT_MESHES(true);
-	_enc->renderSetObjectThreadgroupMemoryLength(length, index);
+	_enc->put(RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH,
+	          RgfxOpSetThreadgroupLength{.length = length, .index = index});
 }
 
 - (void)rgfxSetMeshPipelines:(BOOL)meshes
@@ -5849,7 +5943,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 // line's second), as the Intel UHD 630's encoder answers it (measured, macOS 26.7.1).
 - (void)setProvokingVertexMode:(NSUInteger)mode
 {
-	_enc->renderSetProvokingVertexMode(mode);
+	_enc->put(RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE, RgfxOpSetMode{.mode = mode});
 }
 
 // A tile dispatch over part of the tiles. The wire has its op
@@ -5941,7 +6035,8 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 		           : nullptr;
 		_surfaces.pipelineChanged();
 	}
-	_enc->computeSetComputePipelineState(rgfxNamed(_enc, state));
+	_enc->put(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
+	          RgfxOpSetPipelineState{.pipeline_obj_id = rgfxNamed(_enc, state)});
 }
 - (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
@@ -5949,7 +6044,8 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 }
 - (void)setBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
-	_enc->computeSetBufferOffset(offset, index);
+	_enc->put(RGFX_OP_COMPUTE_SET_BUFFER_OFFSET,
+	          RgfxOpSetBufferOffset{.offset = offset, .index = index});
 }
 - (void)setBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
            offsets:(const NSUInteger *)offsets
@@ -5980,14 +6076,15 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
         attributeStride:(NSUInteger)stride
                 atIndex:(NSUInteger)index
 {
-	_enc->computeSetBufferOffsetAttributeStride(offset, stride, index);
+	_enc->put(RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE,
+	          RgfxOpSetBufferOffsetStride{.offset = offset, .stride = stride, .index = index});
 }
 - (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
 {
 	bool overSurface = false;
 	const uint64_t obj = rgfxBinds(_enc, texture, &overSurface);
 	_surfaces.bind(index, texture, overSurface);
-	_enc->computeSetTexture(obj, index);
+	_enc->put(RGFX_OP_COMPUTE_SET_TEXTURE, RgfxOpSetTexture{.texture_obj_id = obj, .index = index});
 }
 - (void)setTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
 {
@@ -6019,54 +6116,74 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
 {
-	_enc->computeSetThreadgroupMemoryLength(length, index);
+	_enc->put(RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
+	          RgfxOpSetThreadgroupLength{.length = length, .index = index});
 }
 - (void)setImageblockWidth:(NSUInteger)width height:(NSUInteger)height
 {
-	_enc->computeSetImageblockWidth(width, height);
+	_enc->put(RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH,
+	          RgfxComputeOpSetImageblockWidth{.width = width, .height = height});
 }
 - (void)setStageInRegion:(MTLRegion)region
 {
-	_enc->computeSetStageInRegion(region.origin.x, region.origin.y, region.origin.z,
-	                              region.size.width, region.size.height, region.size.depth);
+	_enc->put(RGFX_OP_COMPUTE_SET_STAGE_IN_REGION,
+	          RgfxComputeOpSetStageInRegion{.origin_x = region.origin.x,
+	                                        .origin_y = region.origin.y,
+	                                        .origin_z = region.origin.z, .width = region.size.width,
+	                                        .height = region.size.height,
+	                                        .depth = region.size.depth});
 }
 - (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)indirectBuffer
                       indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
-	_enc->computeSetStageInRegionIndirect(rgfxReads(_enc, indirectBuffer), indirectBufferOffset);
+	_enc->put(RGFX_OP_COMPUTE_SET_STAGE_IN_REGION_INDIRECT,
+	          RgfxComputeOpSetStageInRegionIndirect{
+	              .indirect_buffer_obj_id = rgfxReads(_enc, indirectBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset});
 }
 - (void)dispatchThreadgroups:(MTLSize)threadgroupsPerGrid
        threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup
 {
 	_surfaces.noteWrites(_enc, _air.get());
-	_enc->computeDispatchThreadgroups(threadgroupsPerGrid.width, threadgroupsPerGrid.height,
-	                                  threadgroupsPerGrid.depth, threadsPerThreadgroup.width,
-	                                  threadsPerThreadgroup.height, threadsPerThreadgroup.depth);
+	_enc->put(RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS,
+	          RgfxComputeOpDispatchThreadgroups{.threadgroups_width = threadgroupsPerGrid.width,
+	                                            .threadgroups_height = threadgroupsPerGrid.height,
+	                                            .threadgroups_depth = threadgroupsPerGrid.depth,
+	                                            .threads_width = threadsPerThreadgroup.width,
+	                                            .threads_height = threadsPerThreadgroup.height,
+	                                            .threads_depth = threadsPerThreadgroup.depth});
 }
 - (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)indirectBuffer
                           indirectBufferOffset:(NSUInteger)indirectBufferOffset
                          threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup
 {
 	_surfaces.noteWrites(_enc, _air.get());
-	_enc->computeDispatchThreadgroupsIndirect(rgfxReads(_enc, indirectBuffer), indirectBufferOffset,
-	                                          threadsPerThreadgroup.width,
-	                                          threadsPerThreadgroup.height,
-	                                          threadsPerThreadgroup.depth);
+	_enc->put(RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT,
+	          RgfxComputeOpDispatchThreadgroupsIndirect{
+	              .indirect_buffer_obj_id = rgfxReads(_enc, indirectBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset,
+	              .threads_width = threadsPerThreadgroup.width,
+	              .threads_height = threadsPerThreadgroup.height,
+	              .threads_depth = threadsPerThreadgroup.depth});
 }
 - (void)dispatchThreads:(MTLSize)threadsPerGrid threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup
 {
 	_surfaces.noteWrites(_enc, _air.get());
-	_enc->computeDispatchThreads(threadsPerGrid.width, threadsPerGrid.height, threadsPerGrid.depth,
-	                             threadsPerThreadgroup.width, threadsPerThreadgroup.height,
-	                             threadsPerThreadgroup.depth);
+	_enc->put(RGFX_OP_COMPUTE_DISPATCH_THREADS,
+	          RgfxComputeOpDispatchThreads{.grid_width = threadsPerGrid.width,
+	                                       .grid_height = threadsPerGrid.height,
+	                                       .grid_depth = threadsPerGrid.depth,
+	                                       .threads_width = threadsPerThreadgroup.width,
+	                                       .threads_height = threadsPerThreadgroup.height,
+	                                       .threads_depth = threadsPerThreadgroup.depth});
 }
 - (void)updateFence:(id<MTLFence>)fence
 {
-	_enc->computeUpdateFence(rgfxNamed(_enc, fence));
+	_enc->put(RGFX_OP_COMPUTE_UPDATE_FENCE, RgfxOpFence{.fence_obj_id = rgfxNamed(_enc, fence)});
 }
 - (void)waitForFence:(id<MTLFence>)fence
 {
-	_enc->computeWaitForFence(rgfxNamed(_enc, fence));
+	_enc->put(RGFX_OP_COMPUTE_WAIT_FOR_FENCE, RgfxOpFence{.fence_obj_id = rgfxNamed(_enc, fence)});
 }
 - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage
 {
@@ -6105,7 +6222,8 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)scope
 {
-	_enc->computeMemoryBarrierScope(static_cast<uint64_t>(scope));
+	_enc->put(RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE,
+	          RgfxComputeOpMemoryBarrierScope{.scope = static_cast<uint64_t>(scope)});
 }
 - (void)memoryBarrierWithResources:(const id<MTLResource> __nonnull[__nonnull])resources
                              count:(NSUInteger)count
@@ -6124,16 +6242,21 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 {
 	executionRange = RgfxIcbClamp(indirectCommandBuffer, executionRange);
 	_surfaces.noteIndirectWrites(_enc);
-	_enc->computeExecuteCommandsInBuffer(rgfxNamed(_enc, indirectCommandBuffer), executionRange.location,
-	                                     executionRange.length);
+	_enc->put(RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER,
+	          RgfxComputeOpExecuteCommandsInBuffer{
+	              .indirect_command_buffer_obj_id = rgfxNamed(_enc, indirectCommandBuffer),
+	              .location = executionRange.location, .length = executionRange.length});
 }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandbuffer
                  indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer
            indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	_surfaces.noteIndirectWrites(_enc);
-	_enc->computeExecuteCommandsIndirect(rgfxNamed(_enc, indirectCommandbuffer), rgfxReads(_enc, indirectRangeBuffer),
-	                                     indirectBufferOffset);
+	_enc->put(RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT,
+	          RgfxComputeOpExecuteCommandsIndirect{
+	              .indirect_commandbuffer_obj_id = rgfxNamed(_enc, indirectCommandbuffer),
+	              .indirect_range_buffer_obj_id = rgfxReads(_enc, indirectRangeBuffer),
+	              .indirect_buffer_offset = indirectBufferOffset});
 }
 
 // --- inline bytes ------------------------------------------------------------
@@ -6189,7 +6312,9 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 - (void)setVisibleFunctionTable:(nullable id<MTLVisibleFunctionTable>)visibleFunctionTable
                   atBufferIndex:(NSUInteger)bufferIndex
 {
-	_enc->computeSetVisibleFunctionTable(rgfxNamed(_enc, visibleFunctionTable), bufferIndex);
+	_enc->put(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE,
+	          RgfxComputeOpSetVisibleFunctionTable{
+	              .table_obj_id = rgfxNamed(_enc, visibleFunctionTable), .index = bufferIndex});
 }
 - (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable[__nonnull])visibleFunctionTables
                  withBufferRange:(NSRange)range
@@ -6351,8 +6476,12 @@ struct RgfxTensorSlice {
      destinationOffset:(NSUInteger)destinationOffset
                   size:(NSUInteger)size
 {
-	_enc->blitCopyBufferToBuffer(rgfxReads(_enc, sourceBuffer), rgfxWrites(_enc, destinationBuffer), sourceOffset,
-	                             destinationOffset, size);
+	_enc->put(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER,
+	          RgfxBlitOpCopyBufferToBuffer{
+	              .source_buffer_obj_id = rgfxReads(_enc, sourceBuffer),
+	              .destination_buffer_obj_id = rgfxWrites(_enc, destinationBuffer),
+	              .source_offset = sourceOffset, .destination_offset = destinationOffset,
+	              .size = size});
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
           sourceOffset:(NSUInteger)sourceOffset
@@ -6365,11 +6494,18 @@ struct RgfxTensorSlice {
      destinationOrigin:(MTLOrigin)destinationOrigin
 {
 	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
-	_enc->blitCopyBufferToTexture(rgfxReads(_enc, sourceBuffer), rgfxWrites(_enc, destinationTexture), sourceOffset,
-	                              sourceBytesPerRow, sourceBytesPerImage, sourceSize.width,
-	                              sourceSize.height, sourceSize.depth, destinationSlice,
-	                              destinationLevel, destinationOrigin.x, destinationOrigin.y,
-	                              destinationOrigin.z);
+	_enc->put(RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE,
+	          RgfxBlitOpCopyBufferToTexture{
+	              .source_buffer_obj_id = rgfxReads(_enc, sourceBuffer),
+	              .destination_texture_obj_id = rgfxWrites(_enc, destinationTexture),
+	              .source_offset = sourceOffset, .source_bytes_per_row = sourceBytesPerRow,
+	              .source_bytes_per_image = sourceBytesPerImage,
+	              .source_size_width = sourceSize.width, .source_size_height = sourceSize.height,
+	              .source_size_depth = sourceSize.depth, .destination_slice = destinationSlice,
+	              .destination_level = destinationLevel,
+	              .destination_origin_x = destinationOrigin.x,
+	              .destination_origin_y = destinationOrigin.y,
+	              .destination_origin_z = destinationOrigin.z});
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
           sourceOffset:(NSUInteger)sourceOffset
@@ -6383,12 +6519,19 @@ struct RgfxTensorSlice {
                options:(MTLBlitOption)options
 {
 	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
-	_enc->blitCopyBufferToTextureOptions(rgfxReads(_enc, sourceBuffer), rgfxWrites(_enc, destinationTexture),
-	                                     sourceOffset, sourceBytesPerRow, sourceBytesPerImage,
-	                                     sourceSize.width, sourceSize.height, sourceSize.depth,
-	                                     destinationSlice, destinationLevel, destinationOrigin.x,
-	                                     destinationOrigin.y, destinationOrigin.z,
-	                                     static_cast<uint64_t>(options));
+	_enc->put(RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS,
+	          RgfxBlitOpCopyBufferToTextureOptions{
+	              .source_buffer_obj_id = rgfxReads(_enc, sourceBuffer),
+	              .destination_texture_obj_id = rgfxWrites(_enc, destinationTexture),
+	              .source_offset = sourceOffset, .source_bytes_per_row = sourceBytesPerRow,
+	              .source_bytes_per_image = sourceBytesPerImage,
+	              .source_size_width = sourceSize.width, .source_size_height = sourceSize.height,
+	              .source_size_depth = sourceSize.depth, .destination_slice = destinationSlice,
+	              .destination_level = destinationLevel,
+	              .destination_origin_x = destinationOrigin.x,
+	              .destination_origin_y = destinationOrigin.y,
+	              .destination_origin_z = destinationOrigin.z,
+	              .options = static_cast<uint64_t>(options)});
 }
 - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
             sourceSlice:(NSUInteger)sourceSlice
@@ -6400,11 +6543,17 @@ struct RgfxTensorSlice {
  destinationBytesPerRow:(NSUInteger)destinationBytesPerRow
 destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
-	_enc->blitCopyTextureToBuffer(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationBuffer), sourceSlice,
-	                              sourceLevel, sourceOrigin.x, sourceOrigin.y, sourceOrigin.z,
-	                              sourceSize.width, sourceSize.height, sourceSize.depth,
-	                              destinationOffset, destinationBytesPerRow,
-	                              destinationBytesPerImage);
+	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER,
+	          RgfxBlitOpCopyTextureToBuffer{
+	              .source_texture_obj_id = rgfxReads(_enc, sourceTexture),
+	              .destination_buffer_obj_id = rgfxWrites(_enc, destinationBuffer),
+	              .source_slice = sourceSlice, .source_level = sourceLevel,
+	              .source_origin_x = sourceOrigin.x, .source_origin_y = sourceOrigin.y,
+	              .source_origin_z = sourceOrigin.z, .source_size_width = sourceSize.width,
+	              .source_size_height = sourceSize.height, .source_size_depth = sourceSize.depth,
+	              .destination_offset = destinationOffset,
+	              .destination_bytes_per_row = destinationBytesPerRow,
+	              .destination_bytes_per_image = destinationBytesPerImage});
 }
 - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
             sourceSlice:(NSUInteger)sourceSlice
@@ -6417,11 +6566,18 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
                 options:(MTLBlitOption)options
 {
-	_enc->blitCopyTextureToBufferOptions(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationBuffer),
-	                                     sourceSlice, sourceLevel, sourceOrigin.x, sourceOrigin.y,
-	                                     sourceOrigin.z, sourceSize.width, sourceSize.height,
-	                                     sourceSize.depth, destinationOffset, destinationBytesPerRow,
-	                                     destinationBytesPerImage, static_cast<uint64_t>(options));
+	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS,
+	          RgfxBlitOpCopyTextureToBufferOptions{
+	              .source_texture_obj_id = rgfxReads(_enc, sourceTexture),
+	              .destination_buffer_obj_id = rgfxWrites(_enc, destinationBuffer),
+	              .source_slice = sourceSlice, .source_level = sourceLevel,
+	              .source_origin_x = sourceOrigin.x, .source_origin_y = sourceOrigin.y,
+	              .source_origin_z = sourceOrigin.z, .source_size_width = sourceSize.width,
+	              .source_size_height = sourceSize.height, .source_size_depth = sourceSize.depth,
+	              .destination_offset = destinationOffset,
+	              .destination_bytes_per_row = destinationBytesPerRow,
+	              .destination_bytes_per_image = destinationBytesPerImage,
+	              .options = static_cast<uint64_t>(options)});
 }
 - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
             sourceSlice:(NSUInteger)sourceSlice
@@ -6434,11 +6590,18 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
       destinationOrigin:(MTLOrigin)destinationOrigin
 {
 	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
-	_enc->blitCopyTextureRegion(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationTexture), sourceSlice,
-	                            sourceLevel, sourceOrigin.x, sourceOrigin.y, sourceOrigin.z,
-	                            sourceSize.width, sourceSize.height, sourceSize.depth,
-	                            destinationSlice, destinationLevel, destinationOrigin.x,
-	                            destinationOrigin.y, destinationOrigin.z);
+	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_REGION,
+	          RgfxBlitOpCopyTextureRegion{
+	              .source_texture_obj_id = rgfxReads(_enc, sourceTexture),
+	              .destination_texture_obj_id = rgfxWrites(_enc, destinationTexture),
+	              .source_slice = sourceSlice, .source_level = sourceLevel,
+	              .source_origin_x = sourceOrigin.x, .source_origin_y = sourceOrigin.y,
+	              .source_origin_z = sourceOrigin.z, .source_size_width = sourceSize.width,
+	              .source_size_height = sourceSize.height, .source_size_depth = sourceSize.depth,
+	              .destination_slice = destinationSlice, .destination_level = destinationLevel,
+	              .destination_origin_x = destinationOrigin.x,
+	              .destination_origin_y = destinationOrigin.y,
+	              .destination_origin_z = destinationOrigin.z});
 }
 - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
             sourceSlice:(NSUInteger)sourceSlice
@@ -6450,9 +6613,13 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
              levelCount:(NSUInteger)levelCount
 {
 	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
-	_enc->blitCopyTextureSlices(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationTexture), sourceSlice,
-	                            sourceLevel, destinationSlice, destinationLevel, sliceCount,
-	                            levelCount);
+	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_SLICES,
+	          RgfxBlitOpCopyTextureSlices{
+	              .source_texture_obj_id = rgfxReads(_enc, sourceTexture),
+	              .destination_texture_obj_id = rgfxWrites(_enc, destinationTexture),
+	              .source_slice = sourceSlice, .source_level = sourceLevel,
+	              .destination_slice = destinationSlice, .destination_level = destinationLevel,
+	              .slice_count = sliceCount, .level_count = levelCount});
 }
 // As many whole surfaces as both textures have, as Metal computes them: the level of one
 // texture whose size is the other's first level's lines the two up; then the levels both have
@@ -6479,19 +6646,23 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 - (void)generateMipmapsForTexture:(id<MTLTexture>)texture
 {
 	rgfxIOSurfaceNoteWrite(_enc, texture);
-	_enc->blitGenerateMipmaps(rgfxWrites(_enc, texture));
+	_enc->put(RGFX_OP_BLIT_GENERATE_MIPMAPS,
+	          RgfxBlitOpGenerateMipmaps{.texture_obj_id = rgfxWrites(_enc, texture)});
 }
 - (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range value:(uint8_t)value
 {
-	_enc->blitFillBuffer(rgfxWrites(_enc, buffer), range.location, range.length, value);
+	_enc->put(RGFX_OP_BLIT_FILL_BUFFER,
+	          RgfxBlitOpFillBuffer{.buffer_obj_id = rgfxWrites(_enc, buffer),
+	                               .range_location = range.location, .range_length = range.length,
+	                               .value = value});
 }
 - (void)updateFence:(id<MTLFence>)fence
 {
-	_enc->blitUpdateFence(rgfxNamed(_enc, fence));
+	_enc->put(RGFX_OP_BLIT_UPDATE_FENCE, RgfxOpFence{.fence_obj_id = rgfxNamed(_enc, fence)});
 }
 - (void)waitForFence:(id<MTLFence>)fence
 {
-	_enc->blitWaitForFence(rgfxNamed(_enc, fence));
+	_enc->put(RGFX_OP_BLIT_WAIT_FOR_FENCE, RgfxOpFence{.fence_obj_id = rgfxNamed(_enc, fence)});
 }
 // The host lays a texture out one way, and Metal's optimize changes no texel: nothing is sent.
 - (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture
@@ -6515,7 +6686,9 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 - (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range
 {
 	range = RgfxIcbClamp(buffer, range);
-	_enc->blitResetCommandsInBuffer(rgfxNamed(_enc, buffer), range.location, range.length);
+	_enc->put(RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER,
+	          RgfxBlitOpIcbRange{.icb_obj_id = rgfxNamed(_enc, buffer),
+	                             .range_location = range.location, .range_length = range.length});
 }
 - (void)copyIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)source
                       sourceRange:(NSRange)sourceRange
@@ -6524,23 +6697,32 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
 	sourceRange = RgfxIcbClamp(source, sourceRange);
 	const NSRange into = RgfxIcbClamp(destination, NSMakeRange(destinationIndex, sourceRange.length));
-	_enc->blitCopyIndirectCommandBuffer(rgfxNamed(_enc, source), rgfxNamed(_enc, destination), sourceRange.location,
-	                                    into.length, into.location);
+	_enc->put(RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
+	          RgfxBlitOpCopyIndirectCommandBuffer{
+	              .source_obj_id = rgfxNamed(_enc, source),
+	              .destination_obj_id = rgfxNamed(_enc, destination),
+	              .source_range_location = sourceRange.location, .source_range_length = into.length,
+	              .destination_index = into.location});
 }
 - (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer
                             withRange:(NSRange)range
 {
 	range = RgfxIcbClamp(indirectCommandBuffer, range);
-	_enc->blitOptimizeIndirectCommandBuffer(rgfxNamed(_enc, indirectCommandBuffer), range.location,
-	                                        range.length);
+	_enc->put(RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER,
+	          RgfxBlitOpIcbRange{.icb_obj_id = rgfxNamed(_enc, indirectCommandBuffer),
+	                             .range_location = range.location, .range_length = range.length});
 }
 - (void)synchronizeResource:(id<MTLResource>)resource
 {
-	_enc->blitSynchronizeResource(rgfxWrites(_enc, resource), rgfxResourceKind(resource));
+	_enc->put(RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
+	          RgfxBlitOpSynchronizeResource{.resource_obj_id = rgfxWrites(_enc, resource),
+	                                        .resource_kind = rgfxResourceKind(resource)});
 }
 - (void)synchronizeTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level
 {
-	_enc->blitSynchronizeTexture(rgfxWrites(_enc, texture), slice, level);
+	_enc->put(RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE,
+	          RgfxBlitOpSynchronizeTexture{.texture_obj_id = rgfxWrites(_enc, texture),
+	                                       .slice = slice, .level = level});
 }
 
 // --- unsupported: the device answers NO for these features -----------------------

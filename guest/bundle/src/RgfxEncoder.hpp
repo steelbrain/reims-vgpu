@@ -10,13 +10,14 @@
  * buffer) pair, then the guest appends encoder passes and, inside each, the
  * encoder's commands, and finally posts it:
  *   - `beginRenderPass`/`beginComputePass`/`beginBlitPass` and `endEncoder`
- *     write the framing ops (`RGFX_OP_ENCODER_*`), and `signalEvent`/`waitEvent`
- *     the buffer's own event ops between encoders (`RGFX_OP_SIGNAL_EVENT`,
- *     `RGFX_OP_WAIT_EVENT`);
- *   - one method per render (`render*`), compute (`compute*`) and blit (`blit*`)
- *     op writes an `RgfxOpHeader` then that op's body, 8-byte aligned, exactly as
- *     the host reads it; array-tailed ops take a count and an element array and
- *     write head then elements;
+ *     write the framing ops (`RGFX_OP_ENCODER_*`);
+ *   - `put` writes an op that is one record: an `RgfxOpHeader`, then the record the
+ *     caller filled, 8-byte aligned, exactly as the host reads it. The buffer's own
+ *     event ops between encoders (`RGFX_OP_SIGNAL_EVENT`, `RGFX_OP_WAIT_EVENT`) go
+ *     this way too;
+ *   - a method each writes the ops whose record takes floats as bits or a flag, and
+ *     the array-tailed ops, which take a count and an element array and write head
+ *     then elements;
  *   - `finish` fills `op_bytes` and posts via the ring writer.
  *
  * Every wire write goes through a struct type so the layout stays locked. The
@@ -24,15 +25,14 @@
  * (`RgfxComputeOp*`) and the blit-encoder op bodies (`RgfxBlitOp*`), together with
  * the pass and element records, all come from the committed header
  * (`reims_graphics_wire.h`), generated from the crates/reims-vgpu-graphics/src/ops
- * modules. The
- * op structs carry a per-group prefix because several names (`UpdateFence`,
- * `WaitForFence`, `ExecuteCommandsInBuffer`, ...) recur across the render, compute
- * and blit groups with different fields, which a flat C namespace cannot hold.
+ * modules. Ops with the same fields share one record (`RgfxOpSetBufferOffset`). Where
+ * a name recurs across the groups with different fields (`UseResources`), its record
+ * carries the group's prefix, as a flat C namespace cannot hold both.
  * RgfxWireLayout's static_asserts pin every size against the header.
  *
  * This is our own code: it knows nothing of Apple's Metal SPI. The Metal device
- * shell (built later) translates each encoder selector into these plain fields and
- * calls the matching method while the matching encoder is open.
+ * shell translates each encoder selector into these plain fields and puts them
+ * while the matching encoder is open.
  */
 
 #ifndef RGFX_ENCODER_HPP_
@@ -241,16 +241,6 @@ public:
 	/// Whether an encoder is open on the stream: a begin op written and its end not yet. The
 	/// command buffer's event calls end the process then, as Metal's do.
 	bool encoderOpen() const { return m_encoderOpen; }
-	/// The buffer signals `event` (an event or a shared event) to `value`
-	/// (`encodeSignalEvent:value:`), between encoders.
-	void signalEvent(RgfxObjId event, uint64_t value);
-	/// The buffer's later work waits until `event` reaches `value`
-	/// (`encodeWaitForEvent:value:`), between encoders.
-	void waitEvent(RgfxObjId event, uint64_t value);
-	/// The open encoder's later commands, in `before`, run after the queue's work encoded before
-	/// it, in `after` (`barrierAfterQueueStages:beforeStages:`, RGFX_OP_QUEUE_BARRIER): raw
-	/// `MTLStages`, at the op's place.
-	void queueBarrier(uint64_t after, uint64_t before);
 
 	// --- video ops (RGFX_OP_VIDEO_*, group 4) ----------------------------------
 
@@ -270,94 +260,13 @@ public:
 
 	// --- render ops (RGFX_OP_RENDER_*, group 1) --------------------------------
 
-	void renderSetRenderPipelineState(RgfxObjId pipeline);
-	void renderSetVertexBuffer(RgfxObjId buffer, uint64_t offset, uint64_t index);
-	void renderSetFragmentBuffer(RgfxObjId buffer, uint64_t offset, uint64_t index);
-	void renderSetFragmentTexture(RgfxObjId texture, uint64_t index);
 	void renderSetViewport(double origin_x, double origin_y, double width, double height,
 	                       double znear, double zfar);
-	void renderSetScissorRect(uint64_t x, uint64_t y, uint64_t width, uint64_t height);
-	void renderDrawPrimitives(uint64_t primitive_type, uint64_t vertex_start,
-	                          uint64_t vertex_count);
-	void renderDrawIndexedPrimitives(uint64_t primitive_type, uint64_t index_count,
-	                                 uint64_t index_type, RgfxObjId index_buffer,
-	                                 uint64_t index_buffer_offset);
-	void renderDrawPrimitivesInstances(uint64_t primitive_type, uint64_t vertex_start,
-	                                   uint64_t vertex_count, uint64_t instance_count);
-	void renderDrawPrimitivesBase(uint64_t primitive_type, uint64_t vertex_start,
-	                              uint64_t vertex_count, uint64_t instance_count,
-	                              uint64_t base_instance);
-	void renderDrawPrimitivesIndirect(uint64_t primitive_type, RgfxObjId indirect_buffer,
-	                                  uint64_t indirect_buffer_offset);
-	void renderDrawIndexedPrimitivesInstances(uint64_t primitive_type, uint64_t index_count,
-	                                          uint64_t index_type, RgfxObjId index_buffer,
-	                                          uint64_t index_buffer_offset,
-	                                          uint64_t instance_count);
-	void renderDrawIndexedPrimitivesBase(uint64_t primitive_type, uint64_t index_count,
-	                                     uint64_t index_type, RgfxObjId index_buffer,
-	                                     uint64_t index_buffer_offset, uint64_t instance_count,
-	                                     int64_t base_vertex, uint64_t base_instance);
-	void renderDrawIndexedPrimitivesIndirect(uint64_t primitive_type, uint64_t index_type,
-	                                         RgfxObjId index_buffer, uint64_t index_buffer_offset,
-	                                         RgfxObjId indirect_buffer,
-	                                         uint64_t indirect_buffer_offset);
-	void renderDrawPatches(uint64_t number_of_patch_control_points, uint64_t patch_start,
-	                       uint64_t patch_count, RgfxObjId patch_index_buffer,
-	                       uint64_t patch_index_buffer_offset, uint64_t instance_count,
-	                       uint64_t base_instance);
-	void renderDrawPatchesIndirect(uint64_t number_of_patch_control_points,
-	                               RgfxObjId patch_index_buffer, uint64_t patch_index_buffer_offset,
-	                               RgfxObjId indirect_buffer, uint64_t indirect_buffer_offset);
-	void renderDrawIndexedPatches(uint64_t number_of_patch_control_points, uint64_t patch_start,
-	                              uint64_t patch_count, RgfxObjId patch_index_buffer,
-	                              uint64_t patch_index_buffer_offset,
-	                              RgfxObjId control_point_index_buffer,
-	                              uint64_t control_point_index_buffer_offset,
-	                              uint64_t instance_count, uint64_t base_instance);
-	void renderDrawIndexedPatchesIndirect(uint64_t number_of_patch_control_points,
-	                                      RgfxObjId patch_index_buffer,
-	                                      uint64_t patch_index_buffer_offset,
-	                                      RgfxObjId control_point_index_buffer,
-	                                      uint64_t control_point_index_buffer_offset,
-	                                      RgfxObjId indirect_buffer,
-	                                      uint64_t indirect_buffer_offset);
-	void renderDispatchThreadsPerTile(uint64_t width, uint64_t height, uint64_t depth);
-	void renderExecuteCommandsInBuffer(RgfxObjId indirect_command_buffer, uint64_t range_location,
-	                                   uint64_t range_length);
-	void renderExecuteCommandsIndirect(RgfxObjId indirect_command_buffer,
-	                                   RgfxObjId indirect_range_buffer,
-	                                   uint64_t indirect_buffer_offset);
-	void renderMemoryBarrierWithScope(uint64_t scope, uint64_t after, uint64_t before);
-	void renderUpdateFence(RgfxObjId fence, uint64_t stages);
-	void renderWaitForFence(RgfxObjId fence, uint64_t stages);
-	void renderSetCullMode(uint64_t cull_mode);
-	void renderSetFrontFacingWinding(uint64_t winding);
-	void renderSetTriangleFillMode(uint64_t fill_mode);
-	void renderSetDepthClipModeSpi(uint64_t mode);
-	void renderSetProvokingVertexMode(uint64_t mode);
-	void renderSetDepthStoreAction(uint64_t store_action);
-	void renderSetStencilStoreAction(uint64_t store_action);
-	void renderSetColorStoreAction(uint64_t store_action, uint64_t color_attachment_index);
-	void renderSetVisibilityResultMode(uint64_t mode, uint64_t offset);
-	void renderSetVertexBufferOffset(uint64_t offset, uint64_t index);
-	void renderSetFragmentBufferOffset(uint64_t offset, uint64_t index);
-	void renderSetTileBufferOffset(uint64_t offset, uint64_t index);
-	void renderSetVertexBufferOffsetAttributeStride(uint64_t offset, uint64_t stride,
-	                                                uint64_t index);
-	void renderSetThreadgroupMemoryLength(uint64_t length, uint64_t offset, uint64_t index);
 	void renderSetLineWidth(float line_width);
 	void renderSetTessellationFactorScale(float scale);
 	void renderSetBlendColor(float red, float green, float blue, float alpha);
 	void renderSetDepthBias(float depth_bias, float slope_scale, float clamp);
 	void renderSetPrimitiveRestartEnabled(uint64_t index, bool enabled);
-	void renderSetStencilReferenceValues(uint32_t front_reference_value,
-	                                     uint32_t back_reference_value);
-	void renderSetDepthStencilState(RgfxObjId depth_stencil_state);
-	void renderSetTessellationFactorBuffer(RgfxObjId buffer, uint64_t offset,
-	                                       uint64_t instance_stride);
-	void renderSetObjectBufferOffset(uint64_t offset, uint64_t index);
-	void renderSetMeshBufferOffset(uint64_t offset, uint64_t index);
-	void renderSetObjectThreadgroupMemoryLength(uint64_t length, uint64_t index);
 	/// The mesh draws: each size is width, height and depth.
 	void renderDrawMeshThreadgroups(const uint64_t threadgroups_per_grid[3],
 	                                const uint64_t threads_per_object_threadgroup[3],
@@ -398,94 +307,11 @@ public:
 
 	// --- compute ops (RGFX_OP_COMPUTE_*, group 2) ------------------------------
 
-	void computeSetComputePipelineState(RgfxObjId pipeline);
-	void computeSetBufferOffset(uint64_t offset, uint64_t index);
-	void computeSetBufferOffsetAttributeStride(uint64_t offset, uint64_t stride, uint64_t index);
-	void computeSetTexture(RgfxObjId texture, uint64_t index);
-	void computeSetVisibleFunctionTable(RgfxObjId table, uint64_t index);
-	void computeSetThreadgroupMemoryLength(uint64_t length, uint64_t index);
-	void computeSetStageInRegion(uint64_t origin_x, uint64_t origin_y, uint64_t origin_z,
-	                             uint64_t width, uint64_t height, uint64_t depth);
-	void computeSetStageInRegionIndirect(RgfxObjId indirect_buffer,
-	                                     uint64_t indirect_buffer_offset);
-	void computeSetImageblockWidth(uint64_t width, uint64_t height);
-	void computeDispatchThreadgroups(uint64_t threadgroups_width, uint64_t threadgroups_height,
-	                                 uint64_t threadgroups_depth, uint64_t threads_width,
-	                                 uint64_t threads_height, uint64_t threads_depth);
-	void computeDispatchThreadgroupsIndirect(RgfxObjId indirect_buffer,
-	                                         uint64_t indirect_buffer_offset, uint64_t threads_width,
-	                                         uint64_t threads_height, uint64_t threads_depth);
-	void computeDispatchThreads(uint64_t grid_width, uint64_t grid_height, uint64_t grid_depth,
-	                            uint64_t threads_width, uint64_t threads_height,
-	                            uint64_t threads_depth);
 	void computeUseResources(const RgfxComputeResourceRef *resources, uint32_t count,
 	                         uint64_t usage);
 	void computeUseHeaps(const RgfxHeapBinding *heaps, uint32_t count);
 	void computeMemoryBarrierResources(const RgfxComputeResourceRef *resources,
 	                                   uint32_t count);
-	void computeMemoryBarrierScope(uint64_t scope);
-	void computeUpdateFence(RgfxObjId fence);
-	void computeWaitForFence(RgfxObjId fence);
-	void computeExecuteCommandsIndirect(RgfxObjId indirect_command_buffer,
-	                                    RgfxObjId indirect_range_buffer,
-	                                    uint64_t indirect_buffer_offset);
-	void computeExecuteCommandsInBuffer(RgfxObjId indirect_command_buffer, uint64_t location,
-	                                    uint64_t length);
-
-	// --- blit ops (RGFX_OP_BLIT_*, group 3) ------------------------------------
-
-	void blitCopyBufferToBuffer(RgfxObjId source_buffer, RgfxObjId destination_buffer,
-	                            uint64_t source_offset, uint64_t destination_offset, uint64_t size);
-	void blitCopyBufferToTexture(RgfxObjId source_buffer, RgfxObjId destination_texture,
-	                             uint64_t source_offset, uint64_t source_bytes_per_row,
-	                             uint64_t source_bytes_per_image, uint64_t source_size_width,
-	                             uint64_t source_size_height, uint64_t source_size_depth,
-	                             uint64_t destination_slice, uint64_t destination_level,
-	                             uint64_t destination_origin_x, uint64_t destination_origin_y,
-	                             uint64_t destination_origin_z);
-	void blitCopyBufferToTextureOptions(
-	    RgfxObjId source_buffer, RgfxObjId destination_texture, uint64_t source_offset,
-	    uint64_t source_bytes_per_row, uint64_t source_bytes_per_image, uint64_t source_size_width,
-	    uint64_t source_size_height, uint64_t source_size_depth, uint64_t destination_slice,
-	    uint64_t destination_level, uint64_t destination_origin_x, uint64_t destination_origin_y,
-	    uint64_t destination_origin_z, uint64_t options);
-	void blitCopyTextureToBuffer(RgfxObjId source_texture, RgfxObjId destination_buffer,
-	                             uint64_t source_slice, uint64_t source_level,
-	                             uint64_t source_origin_x, uint64_t source_origin_y,
-	                             uint64_t source_origin_z, uint64_t source_size_width,
-	                             uint64_t source_size_height, uint64_t source_size_depth,
-	                             uint64_t destination_offset, uint64_t destination_bytes_per_row,
-	                             uint64_t destination_bytes_per_image);
-	void blitCopyTextureToBufferOptions(
-	    RgfxObjId source_texture, RgfxObjId destination_buffer, uint64_t source_slice,
-	    uint64_t source_level, uint64_t source_origin_x, uint64_t source_origin_y,
-	    uint64_t source_origin_z, uint64_t source_size_width, uint64_t source_size_height,
-	    uint64_t source_size_depth, uint64_t destination_offset, uint64_t destination_bytes_per_row,
-	    uint64_t destination_bytes_per_image, uint64_t options);
-	void blitCopyTextureRegion(RgfxObjId source_texture, RgfxObjId destination_texture,
-	                           uint64_t source_slice, uint64_t source_level, uint64_t source_origin_x,
-	                           uint64_t source_origin_y, uint64_t source_origin_z,
-	                           uint64_t source_size_width, uint64_t source_size_height,
-	                           uint64_t source_size_depth, uint64_t destination_slice,
-	                           uint64_t destination_level, uint64_t destination_origin_x,
-	                           uint64_t destination_origin_y, uint64_t destination_origin_z);
-	void blitCopyTextureSlices(RgfxObjId source_texture, RgfxObjId destination_texture,
-	                           uint64_t source_slice, uint64_t source_level,
-	                           uint64_t destination_slice, uint64_t destination_level,
-	                           uint64_t slice_count, uint64_t level_count);
-	void blitCopyIndirectCommandBuffer(RgfxObjId source, RgfxObjId destination,
-	                                   uint64_t source_range_location, uint64_t source_range_length,
-	                                   uint64_t destination_index);
-	void blitFillBuffer(RgfxObjId buffer, uint64_t range_location, uint64_t range_length,
-	                    uint8_t value);
-	void blitGenerateMipmaps(RgfxObjId texture);
-	void blitOptimizeIndirectCommandBuffer(RgfxObjId icb, uint64_t range_location,
-	                                       uint64_t range_length);
-	void blitResetCommandsInBuffer(RgfxObjId icb, uint64_t range_location, uint64_t range_length);
-	void blitSynchronizeResource(RgfxObjId resource, uint32_t resource_kind);
-	void blitSynchronizeTexture(RgfxObjId texture, uint64_t slice, uint64_t level);
-	void blitUpdateFence(RgfxObjId fence);
-	void blitWaitForFence(RgfxObjId fence);
 
 	// --- finish ---------------------------------------------------------------
 
@@ -596,6 +422,13 @@ public:
 	void noteSurfaceSync(std::shared_ptr<void> shadow) { m_surfaceSyncs.push_back(std::move(shadow)); }
 	/// The copies recorded so far, which the caller now holds.
 	std::vector<std::shared_ptr<void>> takeSurfaceSyncs() { return std::move(m_surfaceSyncs); }
+	/// Appends the op `tag` with its record `body`, whose fields the caller names.
+	template <typename Body>
+	__attribute__((always_inline)) void put(uint16_t tag, const Body &body)
+	{
+		m_renderStateSet |= renderStateOf(tag);
+		appendOp(tag, &body, sizeof(body));
+	}
 	/// Asks the host for the buffer's submission (`RGFX_OP_SUBMITTED`, where the device has
 	/// RGFX_FEATURE_CB_SUBMITTED): it posts RGFX_EVT_CB_SUBMITTED ahead of the buffer's other
 	/// records.
@@ -719,6 +552,32 @@ private:
 	/// Puts the guest's times first where they are to go (stampGuestTimes), once: whether it did.
 	bool prependGuestTimes();
 
+	// The render state the op `tag` sets (kRgfxRenderState*), 0 for any other op.
+	static constexpr uint32_t renderStateOf(uint16_t tag)
+	{
+		switch (tag) {
+		case RGFX_OP_RENDER_SET_SCISSOR_RECT:
+			return kRgfxRenderStateScissor;
+		case RGFX_OP_RENDER_SET_CULL_MODE:
+			return kRgfxRenderStateCullMode;
+		case RGFX_OP_RENDER_SET_FRONT_FACING_WINDING:
+			return kRgfxRenderStateFrontFacing;
+		case RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE:
+			return kRgfxRenderStateFillMode;
+		case RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI:
+			return kRgfxRenderStateDepthClipMode;
+		case RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE:
+			return kRgfxRenderStateProvokingVertex;
+		case RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE:
+			return kRgfxRenderStateVisibility;
+		case RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE:
+			return kRgfxRenderStateStencilReference;
+		case RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE:
+			return kRgfxRenderStateDepthStencil;
+		default:
+			return 0;
+		}
+	}
 	// Takes `n` bytes at the stream's end (growing it where it has less room) and answers them.
 	__attribute__((always_inline)) uint8_t *reserve(size_t n)
 	{
