@@ -6548,6 +6548,19 @@ mod tests {
         }
     }
 
+    /// Whether `done`, which a thread the make's window ([`in_place_restoring`]) started sets past
+    /// its call, is set within the window: returns once it is, or once the thread's call waits
+    /// for the make (`hold_begin_waits`), however late the thread comes.
+    fn done_or_waits(caches: &super::super::Caches<FakePlatform>, done: &AtomicBool) -> bool {
+        assert!(
+            crate::graphics::tests::eventually(|| {
+                done.load(Ordering::SeqCst) || caches.lock().counts().shapes.hold_begin_waits > 0
+            }),
+            "the thread neither went on nor waited"
+        );
+        done.load(Ordering::SeqCst)
+    }
+
     /// The guest's read-write lock of the rig's surface, as the kext takes one of a surface its
     /// GPU wrote nothing of since its pages last took the cache, which asks the host nothing,
     /// where the guest's driver took the hold (`shapes`, "The hold"), on a thread of its own: the
@@ -6896,6 +6909,7 @@ mod tests {
             let Some((mut dec, device)) = sibling.lock().take() else {
                 return;
             };
+            let caches = Arc::clone(&dec.surface_caches);
             let message = message.clone();
             let begun = Arc::new(AtomicBool::new(false));
             let done = Arc::clone(&begun);
@@ -6903,8 +6917,7 @@ mod tests {
                 assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
                 done.store(true, Ordering::SeqCst);
             }));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            seen.store(begun.load(Ordering::SeqCst), Ordering::SeqCst);
+            seen.store(done_or_waits(&caches, &begun), Ordering::SeqCst);
         });
         writable_at(&mut r, 25, 0);
         join_lock(&thread);
@@ -6943,6 +6956,7 @@ mod tests {
             let Some((dec, device)) = sibling.lock().take() else {
                 return;
             };
+            let caches = Arc::clone(&dec.surface_caches);
             let set = Arc::clone(&done);
             *started.lock() = Some(std::thread::spawn(move || {
                 dec.block_released(
@@ -6954,8 +6968,7 @@ mod tests {
                     no_raise(),
                 );
             }));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
+            seen.store(done_or_waits(&caches, &done), Ordering::SeqCst);
         });
         // `writable_at`'s create, whose texture a release answered inside the span leaves with
         // no cache to lie in.
@@ -6988,14 +7001,14 @@ mod tests {
             let Some(dec) = sibling.lock().take() else {
                 return;
             };
+            let caches = Arc::clone(&dec.surface_caches);
             let waited = Arc::new(AtomicBool::new(false));
             let done = Arc::clone(&waited);
             *started.lock() = Some(std::thread::spawn(move || {
                 dec.wait_copies_into(BLOCK, &[]);
                 done.store(true, Ordering::SeqCst);
             }));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            seen.store(waited.load(Ordering::SeqCst), Ordering::SeqCst);
+            seen.store(done_or_waits(&caches, &waited), Ordering::SeqCst);
         });
         writable_at(&mut r, 25, 0);
         join_lock(&thread);

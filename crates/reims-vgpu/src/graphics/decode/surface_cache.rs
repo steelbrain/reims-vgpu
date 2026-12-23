@@ -12058,6 +12058,9 @@ impl<P: Platform> Caches<P> {
             _ => None,
         };
         let start = now.as_ref().map(|now| now());
+        // Counted as the wait begins, for the tests to see it wait.
+        state.counts.shapes.hold_begin_waits += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS);
         let mut left = HOLD_BEGIN_BOUND;
         let gave_up = loop {
             if made(state) {
@@ -12075,9 +12078,7 @@ impl<P: Platform> Caches<P> {
             u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX)
         });
         let counts = &mut state.counts.shapes;
-        counts.hold_begin_waits += 1;
         counts.hold_begin_wait_ns += ns;
-        reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS);
         reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
         if gave_up {
             counts.hold_begin_gave_up += 1;
