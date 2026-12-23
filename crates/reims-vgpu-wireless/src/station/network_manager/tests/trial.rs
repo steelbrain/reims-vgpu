@@ -644,7 +644,13 @@ fn a_station_goes_back() {
         ),
         (
             "802-11-wireless-security",
-            vec![("key-mgmt", Arg::Text("wpa-psk")), ("psk", Arg::Text(&key))],
+            vec![
+                ("key-mgmt", Arg::Text("wpa-psk")),
+                ("psk", Arg::Text(&key)),
+                // As the radio's own: the access point offers WPA3 too, which would be chosen,
+                // and which this key is none of.
+                ("pmf", Arg::Int(1)),
+            ],
         ),
         (
             "ipv4",
