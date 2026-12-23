@@ -36,8 +36,10 @@ use std::time::Duration;
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::{self, Answer, Answerer, MonoTime, Runtime, Unanswered};
 use crate::core::sync::Mutex;
-use crate::paravirt::message::{GuestUuid, MessageFlags, MessageHeader, MessageWriter};
+use crate::paravirt::message::{GuestUuid, Message, MessageFlags, MessageHeader, MessageWriter};
+use crate::paravirt::plist::Value;
 use crate::paravirt::status::{self, OsStatus};
+use crate::paravirt::{MESSAGE_UNREAD, WireError, names};
 use crate::video_delay::{self, Point};
 
 /// A guest surface a message lent the host, as the device resolved it: held by the host until it
@@ -99,6 +101,15 @@ pub(crate) type Late = Box<dyn FnOnce(&Shared, &GuestReply) + Send>;
 pub(crate) struct GuestReply {
     pub(crate) bytes: Vec<u8>,
     pub(crate) surfaces: Vec<Arc<dyn LentSurface>>,
+}
+
+/// How a session's thread carried a message out: an error where it could not read it, and then
+/// sends the guest no reply.
+pub(crate) type Handled = Result<(), WireError>;
+
+/// A reply to the guest's message of `header`.
+pub(crate) fn reply_to(header: &MessageHeader) -> MessageWriter {
+    MessageWriter::reply_to(header, MessageFlags::REPLY_TO_GUEST)
 }
 
 /// What a session's handle and its thread share.
@@ -173,6 +184,89 @@ impl Shared {
     fn send_on_link(&self, message: &[u8]) -> bool {
         let link = self.link.lock().clone();
         link.is_some_and(|link| link.send(message))
+    }
+
+    /// [`Self::send`], logged where the message was not sent.
+    pub(crate) fn post(&self, message: &[u8]) {
+        if !self.send(message) {
+            log::warn!(
+                "hardware video: a {}-byte VideoToolbox message was not sent",
+                message.len()
+            );
+        }
+    }
+
+    /// Replies to `message` with its `,err` alone.
+    pub(crate) fn reply_status(&self, message: &Message<'_>, status: OsStatus) -> Handled {
+        let mut reply = reply_to(&message.header());
+        reply.s32(names::ERROR, status);
+        self.post(&reply.finish());
+        Ok(())
+    }
+
+    /// Replies to a frame's or a tile's message, of `header`: `status` and no info flags.
+    pub(crate) fn reply_frame(&self, header: MessageHeader, status: OsStatus) {
+        let mut reply = reply_to(&header);
+        reply.s32(names::ERROR, status);
+        reply.u32(names::INFO_FLAGS, 0);
+        self.post(&reply.finish());
+    }
+
+    /// Replies to a copy of a property: `status`, and the property's value where it has one.
+    pub(crate) fn reply_property(
+        &self,
+        message: &Message<'_>,
+        status: OsStatus,
+        value: Option<&Value>,
+    ) -> Handled {
+        let mut reply = reply_to(&message.header());
+        reply.s32(names::ERROR, status);
+        if let Some(value) = value {
+            reply.property_list(names::PROPERTY_VALUE, Some(value));
+        }
+        self.post(&reply.finish());
+        Ok(())
+    }
+
+    /// Replies with the `supported` properties.
+    pub(crate) fn reply_supported(&self, message: &Message<'_>, supported: &Value) -> Handled {
+        let mut reply = reply_to(&message.header());
+        reply.s32(names::ERROR, status::NO_ERROR);
+        reply.property_list(names::SUPPORTED_PROPERTIES, Some(supported));
+        self.post(&reply.finish());
+        Ok(())
+    }
+
+    /// The session's thread's work: hands each message of `jobs` to `handle` until the handle's
+    /// end of the queue goes, and lets go of what the message lent and `handle` did not take.
+    /// How many messages it could not read ([`MESSAGE_UNREAD`]).
+    pub(crate) fn serve(
+        &self,
+        jobs: &Receiver<Job>,
+        mut handle: impl FnMut(&[u8], &mut Vec<Arc<dyn LentSurface>>) -> Handled,
+    ) -> u64 {
+        let mut unread = 0;
+        while let Ok(job) = jobs.recv() {
+            let mut surfaces = job.surfaces;
+            // Past the session's close, the guest's or the device's reset's, no message is
+            // carried out: none writes the guest's memory.
+            let handled = if self.closed() {
+                Ok(())
+            } else {
+                handle(&job.bytes, &mut surfaces)
+            };
+            if let Err(error) = handled {
+                unread += 1;
+                self.count_on_link(MESSAGE_UNREAD);
+                log::warn!(
+                    kind:% = error;
+                    "hardware video: a VideoToolbox message the host cannot read: {error} \
+                     ({MESSAGE_UNREAD}; the rest are counted)"
+                );
+            }
+            self.let_go(&surfaces);
+        }
+        unread
     }
 
     /// Counts one more of `code` on the last link, where there is one

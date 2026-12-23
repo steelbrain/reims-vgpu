@@ -77,20 +77,19 @@ use std::time::Duration;
 use crate::codec::encode::{
     Coded, EncodedSample, EncoderSettings, FailedSample, InputFormat, Profile,
 };
-use crate::core::fourcc::FourCc;
 use crate::core::runtime::Runtime;
 use crate::paravirt::counts::{Statuses, Timing};
 use crate::paravirt::host::Codec;
 use crate::paravirt::message::{
     GuestUuid, MediaTime, Message, MessageFlags, MessageWriter, ValueType,
 };
-use crate::paravirt::plist::{self, Value};
+use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{
     MEDIA_TYPE_VIDEO, SampleBuffer, SampleTiming, SerializedFormatDescription, SerializedValue,
 };
-use crate::paravirt::session::{Job, LentSurface, Link, Session, Shared};
+use crate::paravirt::session::{Handled, Job, LentSurface, Link, Session, Shared, reply_to};
 use crate::paravirt::status::{self, OsStatus};
-use crate::paravirt::{ENCODER_PROPERTY_REFUSED, MESSAGE_UNREAD, WireError, names};
+use crate::paravirt::{ENCODER_PROPERTY_REFUSED, WireError, names};
 
 use self::properties::{PARAVIRTUALIZED, Properties};
 
@@ -210,7 +209,6 @@ pub(crate) fn start(
     Session::start(uuid, THREAD_NAME, &*runtime, link, move |shared, jobs| {
         Worker {
             shared,
-            jobs,
             runtime: thread_runtime,
             backend,
             properties: Properties::new(encoder.codec, encoder.profiles.clone()),
@@ -225,7 +223,7 @@ pub(crate) fn start(
             format: None,
             counts: Counts::default(),
         }
-        .run();
+        .run(&jobs);
     })
 }
 
@@ -247,12 +245,9 @@ struct StreamFormat {
     written: bool,
 }
 
-type Handled = Result<(), WireError>;
-
 /// The session's thread and what only it touches.
 struct Worker {
     shared: Arc<Shared>,
-    jobs: Receiver<Job>,
     runtime: Arc<dyn Runtime>,
     backend: Arc<dyn EncoderBackend>,
     encoder: Encoder,
@@ -305,7 +300,7 @@ struct Counts {
     start_refused: Option<OsStatus>,
     /// Property sets the running encoder refused, by status.
     properties_refused: Statuses,
-    /// Messages it could not read ([`MESSAGE_UNREAD`]).
+    /// Messages it could not read ([`crate::paravirt::MESSAGE_UNREAD`]).
     unread: u64,
     /// The backend's encodes.
     encodes: Timing,
@@ -356,28 +351,9 @@ impl Counts {
 }
 
 impl Worker {
-    fn run(mut self) {
-        while let Ok(job) = self.jobs.recv() {
-            let mut surfaces = job.surfaces;
-            // Past the session's close, the guest's or the device's reset's, no message is
-            // carried out: none writes the guest's memory.
-            let handled = if self.shared.closed() {
-                Ok(())
-            } else {
-                self.handle(&job.bytes, &mut surfaces)
-            };
-            if let Err(error) = handled {
-                self.counts.unread += 1;
-                self.shared.count_on_link(MESSAGE_UNREAD);
-                log::warn!(
-                    kind:% = error;
-                    "hardware video: a VideoToolbox message the host cannot read: {error} \
-                     ({MESSAGE_UNREAD}; the rest are counted)"
-                );
-            }
-            // What a message lent and the session did not keep goes back.
-            self.shared.let_go(&surfaces);
-        }
+    fn run(mut self, jobs: &Receiver<Job>) {
+        let shared = Arc::clone(&self.shared);
+        self.counts.unread = shared.serve(jobs, |bytes, surfaces| self.handle(bytes, surfaces));
         let held = (self.pending.values())
             .filter(|pending| pending.submitted && !pending.emitted)
             .count();
@@ -392,107 +368,69 @@ impl Worker {
         }
     }
 
-    fn send(&self, message: &[u8]) {
-        if !self.shared.send(message) {
-            log::warn!(
-                "hardware video: a {}-byte VideoToolbox message was not sent",
-                message.len()
-            );
-        }
-    }
-
-    fn reply(&self, message: &Message<'_>) -> MessageWriter {
-        MessageWriter::reply_to(&message.header(), MessageFlags::REPLY_TO_GUEST)
-    }
-
-    fn reply_status(&self, message: &Message<'_>, status: OsStatus) -> Handled {
-        let mut reply = self.reply(message);
-        reply.s32(names::ERROR, status);
-        self.send(&reply.finish());
-        Ok(())
-    }
-
     fn handle(&mut self, bytes: &[u8], surfaces: &mut Vec<Arc<dyn LentSurface>>) -> Handled {
         let message = Message::parse(bytes)?;
         let kind = message.header().message_type;
         match &kind.to_be_bytes() {
-            b"esup" => {
-                let mut reply = self.reply(&message);
-                reply.s32(names::ERROR, status::NO_ERROR);
-                reply.property_list(
-                    names::SUPPORTED_PROPERTIES,
-                    Some(&self.properties.supported()),
-                );
-                self.send(&reply.finish());
-                Ok(())
-            }
+            b"esup" => (self.shared).reply_supported(&message, &self.properties.supported()),
             b"ecop" => self.copy_property(&message),
             b"eset" => self.set_property(&message),
             b"emul" => self.set_properties(&message),
             b"esta" => self.start_session(&message),
-            b"epfr" => self.reply_status(&message, status::NO_ERROR),
+            b"epfr" => self.shared.reply_status(&message, status::NO_ERROR),
             b"efrm" => self.encode_frame(&message, surfaces),
             b"ecfr" => {
                 message.time(names::PRESENTATION_TIME)?;
                 let status = self.complete_held_frames();
-                self.reply_status(&message, status)
+                self.shared.reply_status(&message, status)
             }
             b"einv" => {
                 self.running = None;
                 self.let_go_of_pending();
-                self.reply_status(&message, status::NO_ERROR)
+                self.shared.reply_status(&message, status::NO_ERROR)
             }
             b"emif" => {
-                let mut reply = self.reply(&message);
-                reply.s32(names::ERROR, status::UNIMPLEMENTED);
-                reply.u32(names::INFO_FLAGS, 0);
-                self.send(&reply.finish());
+                self.shared.reply_frame(message.header(), status::UNIMPLEMENTED);
                 Ok(())
             }
             b"eeps" => {
-                let mut reply = self.reply(&message);
+                let mut reply = reply_to(&message.header());
                 reply.s32(names::FRAME_PROPERTIES, 0);
                 reply.s32(names::ERROR, status::UNIMPLEMENTED);
-                self.send(&reply.finish());
+                self.shared.post(&reply.finish());
                 Ok(())
             }
             b"esav" | b"ebps" | b"ests" | b"epti" | b"etil" | b"ecti" => {
-                self.reply_status(&message, status::UNIMPLEMENTED)
+                self.shared.reply_status(&message, status::UNIMPLEMENTED)
             }
             _ => {
                 log::warn!("hardware video: an unknown encoder message {kind}");
-                self.reply_status(&message, status::UNIMPLEMENTED)
+                self.shared.reply_status(&message, status::UNIMPLEMENTED)
             }
         }
     }
 
     /// `ecop`: a property's value.
     fn copy_property(&self, message: &Message<'_>) -> Handled {
-        let key = property_key(message)?;
+        let key = message.property_key()?;
         let (status, value) = self.properties.copy(&key);
-        let mut reply = self.reply(message);
-        reply.s32(names::ERROR, status);
-        if let Some(value) = value {
-            reply.property_list(names::PROPERTY_VALUE, Some(&value));
-        }
-        self.send(&reply.finish());
-        Ok(())
+        self.shared.reply_property(message, status, value.as_ref())
     }
 
     /// `eset`: sets a property.
     fn set_property(&mut self, message: &Message<'_>) -> Handled {
-        let key = property_key(message)?;
+        let key = message.property_key()?;
         if key == PARAVIRTUALIZED {
             return Err(WireError::Malformed("a property the guest keeps"));
         }
-        let value = property_list(message, names::PROPERTY_VALUE)?;
+        let value = message.property_list(names::PROPERTY_VALUE)?;
         let status = self.set(&key, value);
-        self.reply_status(message, status)
+        self.shared.reply_status(message, status)
     }
 
     /// `emul`: sets each property in turn.
     fn set_properties(&mut self, message: &Message<'_>) -> Handled {
-        let properties = match property_list(message, names::PROPERTIES)? {
+        let properties = match message.property_list(names::PROPERTIES)? {
             Some(Value::Dictionary(entries)) => entries,
             Some(_) => return Err(WireError::Malformed("properties that are no dictionary")),
             None => Vec::new(),
@@ -510,7 +448,7 @@ impl Worker {
                 status = set;
             }
         }
-        self.reply_status(message, status)
+        self.shared.reply_status(message, status)
     }
 
     /// Sets one property, and hands a running encoder the configuration it makes.
@@ -560,7 +498,7 @@ impl Worker {
             (message.i32_pair(names::DIMENSIONS, ValueType::Dimensions)?).unwrap_or((0, 0));
         let (Ok(width @ 1..), Ok(height @ 1..)) = (u32::try_from(width), u32::try_from(height))
         else {
-            return self.reply_status(message, status::MALFORMED_MESSAGE);
+            return self.shared.reply_status(message, status::MALFORMED_MESSAGE);
         };
         let status = if width > self.encoder.max_width || height > self.encoder.max_height {
             status::ENCODER_SIZE_UNSUPPORTED
@@ -576,7 +514,7 @@ impl Worker {
         if status != status::NO_ERROR {
             self.counts.start_refused = Some(status);
         }
-        self.reply_status(message, status)
+        self.shared.reply_status(message, status)
     }
 
     /// Opens an encoder of `config` for `width` by `height` frames, completing the frames the
@@ -635,7 +573,7 @@ impl Worker {
                 0,
             );
             fill(&mut message);
-            self.send(&message.finish());
+            self.shared.post(&message.finish());
             return status::NO_ERROR;
         }
         let (id, message) = self
@@ -676,7 +614,7 @@ impl Worker {
                 u64::from(pts.timescale.cast_unsigned()),
             ],
         );
-        let frame_properties = property_list(message, names::FRAME_PROPERTIES)?;
+        let frame_properties = message.property_list(names::FRAME_PROPERTIES)?;
         let uuid = message.uuid(names::PIXEL_BUFFER_UUID)?;
         message.property_list_bytes(names::PIXEL_BUFFER_ATTACHMENTS)?;
         let [_] = surfaces.as_slice() else {
@@ -693,10 +631,7 @@ impl Worker {
         if self.running.is_none() {
             self.counts.no_encoder += 1;
             self.shared.let_go(&[surface]);
-            let mut reply = self.reply(message);
-            reply.s32(names::ERROR, status::INVALID_SESSION);
-            reply.u32(names::INFO_FLAGS, 0);
-            self.send(&reply.finish());
+            self.shared.reply_frame(message.header(), status::INVALID_SESSION);
             return Ok(());
         }
         // Each frame later than the last on the backend's clock, as its encoder takes them.
@@ -756,10 +691,7 @@ impl Worker {
                 status
             }
         };
-        let mut reply = self.reply(message);
-        reply.s32(names::ERROR, status);
-        reply.u32(names::INFO_FLAGS, 0);
-        self.send(&reply.finish());
+        self.shared.reply_frame(message.header(), status);
         self.frame_submitted(frame, status != status::NO_ERROR);
         Ok(())
     }
@@ -1053,22 +985,7 @@ fn reply_error(bytes: &[u8]) -> OsStatus {
     }
 }
 
-/// A message's property list `key`: none where it is absent or empty (NULL).
-fn property_list(message: &Message<'_>, key: FourCc) -> Result<Option<Value>, WireError> {
-    match message.property_list_bytes(key)? {
-        Some(bytes) if !bytes.is_empty() => Ok(Some(plist::decode(bytes)?)),
-        _ => Ok(None),
-    }
-}
 
-/// A message's `,key`, which must be a string.
-fn property_key(message: &Message<'_>) -> Result<String, WireError> {
-    match property_list(message, names::PROPERTY_KEY)? {
-        Some(Value::String(key)) => Ok(key),
-        Some(_) => Err(WireError::Malformed("a property key that is no string")),
-        None => Err(WireError::Malformed("no property key")),
-    }
-}
 
 /// `time` in ticks of [`TICKS_PER_SECOND`], to the nearest; `None` for an invalid time.
 fn to_ticks(time: MediaTime) -> Option<i64> {

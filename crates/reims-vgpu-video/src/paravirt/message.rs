@@ -9,7 +9,7 @@
 use crate::core::fourcc::FourCc;
 use crate::paravirt::WireError;
 use crate::paravirt::atom::{AtomWriter, read_u32, read_u64};
-use crate::paravirt::plist;
+use crate::paravirt::{names, plist};
 
 /// The header atom's type.
 pub const MESSAGE_ATOM: FourCc = FourCc::new(*b"vtpv");
@@ -412,6 +412,24 @@ impl<'a> Message<'a> {
         Ok(self
             .find(0, key, ValueType::PropertyList)?
             .and_then(|(_, atom)| atom.get(PARAMETER_HEADER_SIZE..)))
+    }
+
+    /// A `=pls` parameter's property list: none where it is absent or empty
+    /// (NULL).
+    pub fn property_list(&self, key: FourCc) -> Result<Option<plist::Value>, WireError> {
+        match self.property_list_bytes(key)? {
+            Some(bytes) if !bytes.is_empty() => Ok(Some(plist::decode(bytes)?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Its `,key`, which must be a string.
+    pub fn property_key(&self) -> Result<String, WireError> {
+        match self.property_list(names::PROPERTY_KEY)? {
+            Some(plist::Value::String(key)) => Ok(key),
+            Some(_) => Err(WireError::Malformed("a property key that is no string")),
+            None => Err(WireError::Malformed("no property key")),
+        }
     }
 
     /// A `=fds` parameter's ImageDescription bytes, at least the 86-byte
