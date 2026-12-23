@@ -1128,6 +1128,7 @@ RgfxDeferAnswer rgfxSurfaceLocksDefer(RgfxAccelerator *accel, OSObject *surface,
 	}
 	// The surface's memory, retained, not wired: its pages are named only where a lock needs them.
 	memory->retain();
+	const uint64_t key = reinterpret_cast<uintptr_t>(cache);
 	bool previous = false;
 	IOLockLock(state.lock);
 	RgfxCachedSurface *c = enterLocked(accel, cache, surface, surfaceId, offset, size, header,
