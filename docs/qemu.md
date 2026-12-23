@@ -1648,6 +1648,40 @@ install.ps1's winget and hypervisor-platform steps ran only as dry runs
 (`-DryRun`, with `REIMS_INSTALL_PRETEND_MISSING` naming each step's check as
 failed): no clean PC has run them.
 
+### Windows hosts: timing with the display on
+
+Time anything on a Windows host's GPU with the host's display on for the
+whole run, and log its state. With the display off, a GPU that gets little
+work starts some of it up to half a second late; a person at the screen does
+not meet that wait.
+
+**Measured** on the Windows host (2026-12-22, Intel UHD 630, driver
+31.0.101.2140, Balanced power plan) by a program with no window and no VM
+running, which submits one timestamp at a time and reads how long after the
+call the GPU ran it: 48 submissions after pauses of 100 ms to a second, and
+90 in short bursts. Waits of 100 ms and more:
+
+| display | API | after pauses | in bursts | longest |
+|---|---|---|---|---|
+| off | Vulkan | 75 of 192 | 22 of 180 | 511 ms |
+| off | Direct3D 12 | 40 of 96 | 21 of 180 | 509 ms |
+| on | Vulkan | 0 of 96 | 0 of 180 | 0.5 ms |
+| on | Direct3D 12 | 0 of 96 | 0 of 180 | 0.5 ms |
+
+- The waits went with the display's state inside one job of four minutes:
+  off, on, off. While it was on, the program also held the request that
+  keeps it on, so the two are not told apart.
+- Work that keeps coming hardly waits: with the display off, 1 of 600
+  submissions 33 ms apart did, and none of 4,500 copies at 300 a second.
+- Read the display's state, do not assume it: the power plan there turns it
+  off after 5 minutes without input, yet it stayed on for two and a half
+  hours after a restart. A VM's window does not keep it on
+  (`SDL_VIDEO_ALLOW_SCREENSAVER`, read from code).
+- `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)` keeps a lit
+  display on, but did not light one that was off: an input did.
+  `PowerSettingRegisterNotification` with `GUID_CONSOLE_DISPLAY_STATE` tells
+  its state and each change.
+
 ### Windows hosts: the guest's disk
 
 On a Windows host every drive takes QEMU's thread pool (`aio=threads`, the
