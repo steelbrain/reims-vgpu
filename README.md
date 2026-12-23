@@ -108,7 +108,53 @@ GPU through Mesa's VA-API driver for Direct3D 12, which the install adds from MS
 encodes video in software.
 
 Prebuilt archives are on the [releases page](https://github.com/steelbrain/reims-vgpu/releases),
-but building from source with `scripts/install-ctl.sh` is still the supported way to install.
+one for each platform, but building from source with `scripts/install-ctl.sh` is still the supported
+way to install. An archive needs no installing: unpack it into a folder of yours, keep that folder
+whole, and run `bin/reims-ctl` in it. Its `THIRD-PARTY.txt` lists what it needs from your system.
+
+The releases also have an installer ISO for Reims OS, our Arch-based Linux system with
+`reims-ctl` on it.
+
+### Update
+
+```sh
+reims-ctl update
+```
+
+What that does depends on how you installed `reims-ctl`:
+
+- **From source**, it pulls the checkout, builds and installs again.
+- **From a prebuilt archive**, it downloads the newest weekly release, checks it against the
+  release's checksums and puts it in the same folder. It never builds. If it's stopped partway,
+  you still have the version you had, and running it again carries on.
+- **On Reims OS**, it updates the whole system, `reims-ctl` with it, like `sudo pacman -Syu`.
+
+`reims-ctl upgrade` is the same command. A running VM keeps the QEMU it started with.
+
+To get changes sooner, run `reims-ctl update --channel nightly`: prebuilt archives and Reims OS then
+follow the nightly releases, one for each day that has changes. A source install has the development
+branch for that: `reims-ctl update --channel development`. `--channel stable` goes back. If your
+nightly is newer than the newest weekly, it stays until a newer weekly is out.
+
+Archives from before `reims-ctl update` could do this, 2026-12-22 and earlier, are replaced by hand
+once: download a newer archive and use its folder instead of the old one. Your VMs aren't in it, so
+they stay as they are.
+
+A Reims OS installed from an ISO that old needs this command in a terminal, once. It updates the
+system together with the newest nightly release, which sets up everything after it. From then on
+the system follows the weekly releases:
+
+```sh
+bash -c '
+r=https://github.com/steelbrain/reims-vgpu/releases c=$(mktemp)
+n=$(curl -fsL $r.atom | grep -om1 "nightly-[0-9a-f.-]*")
+(cat /etc/pacman.conf; printf "\n[reimsos]\nSigLevel = Never\nServer = $r/download/$n\n") > $c
+sudo pacman -Syu --config $c'
+```
+
+It works once a nightly release newer than 2026-12-22 is out. If it ends with error 404 for
+`reimsos.db`, the newest nightly has no Reims OS packages: nothing was changed, and you can run it
+again after the next one.
 
 ### Set up a VM
 
@@ -192,12 +238,10 @@ reims-ctl resume mac            # free space first: a VM pauses when this host's
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
 reims-ctl command mac           # a shell script that starts it as start does, with the QEMU command it runs
 reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report
-reims-ctl update                # pull the checkout and install again
-reims-ctl update --channel development   # switch to the development branch first (stable is master)
+reims-ctl update                # see "Update" above
 ```
 
-`reims-ctl help` lists every command; every option takes `--name value` or `--name=value`. A running
-VM keeps the QEMU it started with across an update.
+`reims-ctl help` lists every command; every option takes `--name value` or `--name=value`.
 
 `reims-ctl suspend` writes a running x86-64 VM's memory to its directory, readable by you alone, and
 ends it. The next `reims-ctl start` brings it back as it was, its open apps and unsaved documents

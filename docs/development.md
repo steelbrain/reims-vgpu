@@ -193,6 +193,8 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   packages whose DLLs QEMU loads, with their licence texts in `third-party/`: each package's own,
   or where it installs no licence text, our copies of the texts its licence names, from
   `LICENSES/` and `.github/third-party/`) and what the programs need from the system.
+  VERSION's `committed` line is the commit's time in UTC, by which `reims-ctl update` orders two
+  builds of one day.
 - The Linux archives need glibc 2.41, Debian 13's, or a newer one (`release.sh`'s `GLIBC_FLOOR`),
   and the libraries of Debian 13 or newer ones: they are built in Debian 13's container, and
   linked against its libraries. The check of an archive fails where one of its ELF files does
@@ -207,7 +209,9 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   them from the same commit, in Arch Linux's container: Reims OS's packages (`os/build-pkgs.sh`),
   whose reims-vgpu is a build of the commit of its own against Arch Linux's libraries (the Linux
   archive links Debian's), and the ISO that carries them (`os/build-iso.sh`), which must stay
-  under 2 GiB, the most a release takes in one file. The installer, CachyOS's cachyos-calamares,
+  under 2 GiB, the most a release takes in one file. The packages are in the release too, with
+  their pacman database (`reimsos.db` and `reimsos.files`), all in `SHA256SUMS`, so a release is
+  itself a pacman repository ("How an install follows the releases", below). The installer, CachyOS's cachyos-calamares,
   is linked to one version of kpmcore's library, which Arch Linux can replace before CachyOS
   builds the installer against the new one: the build then takes the last kpmcore that fits from
   Arch Linux's archive (`os/kpmcore-pins`), and it fails where a library that the installer or one
@@ -216,7 +220,8 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   fails it; where the runner gives no KVM, the job fails without booting. It also checks what the
   installer's driver step gives an NVIDIA card (`os/check-chwd.sh`, below), and a failed check
   fails it too. A check job installs the packages in new containers (`os/check-pkgs.sh` fresh and
-  corrupt). Where either job fails, the release is made with the archives alone, its notes say
+  corrupt), and updates an install through a server of its own that answers as the releases do
+  (`releases`, below). Where either job fails, the release is made with the archives alone, its notes say
   that Reims OS's jobs failed, and the run ends failed. The run's artifacts keep the ISO's kernel,
   initramfs and volume label for 7 days, for `os/check-iso.sh` in the lab, and the boot check's
   serial logs, reads and screendumps.
@@ -242,6 +247,67 @@ GitHub releases, each day at 08:00 UTC, from master's head:
 The workflow uses the run's own `GITHUB_TOKEN`, with `contents: write` in its publish job alone,
 and no other secret. macOS's binaries are ad-hoc signed and not notarized, which would need
 Apple's credentials.
+
+### How an install follows the releases
+
+`reims-ctl update` (`crates/reims-ctl/src/update.rs`) builds only where a checkout built it. An
+unpacked archive and Reims OS take the releases, the weekly ones or, after `--channel nightly`, the
+nightly ones. `crates/reims-ctl/src/release.rs` finds the newest without GitHub's API, which limits
+the requests of an address: the newest weekly's tag is where `releases/latest` redirects, and the
+newest nightly's is the first `nightly-` entry of `releases.atom`. So the names of the tags and of a
+release's files, and which releases are marked as pre-releases, are an interface that installed
+copies read, and a change to them strands those. Its requests carry `User-Agent: reims-ctl` and
+nothing of the user or the machine.
+
+An unpacked archive is updated in its own directory (`release/archive.rs`). The new QEMU goes in
+beside the old one, as `qemu-<version>/`, and `bin/reims-ctl`, which runs the QEMU of its own
+version, is replaced last, by a rename. So the install is the old one, whole, until that rename, and
+a QEMU that a VM runs is never written. `update-channel` in the directory names the channel.
+
+On Reims OS, pacman does it (`release/system.rs`). `/usr/lib/reimsos/reimsos-channel`, of
+reimsos-settings, puts the repository `[reimsos]` first in `/etc/pacman.conf`, as an `Include` of
+`/etc/pacman.d/reimsos-mirrorlist`, which holds its servers and its signature rule. The installer
+runs it, and so does each upgrade of reimsos-settings. `reims-ctl update` looks up the newest
+nightly where the system follows those, has the script write the servers, and that runs
+`pacman -Syu`. A plain `sudo pacman -Syu` takes the newest weekly too, and on the nightly releases
+the last one that `reims-ctl update` found, or the newest weekly once that nightly is deleted.
+
+- The reims-vgpu package depends on the libraries it links by the versions of their interfaces
+  (`libslirp.so=0-64`) and on the glibc it needs. Where Arch Linux moves one before our next
+  release, pacman refuses the whole update, with nothing changed, rather than leave a QEMU that
+  doesn't start; `reims-ctl update` says which library it is, and that a newer nightly may have the
+  rebuild. Over the year to 2026-12-21, read from 27 of Arch Linux's daily snapshots, none of the
+  libraries whose package declares such a version changed it. 7 of those we link declare none, so
+  pacman can't refuse for them.
+- The packages are not signed. `SigLevel = Never` is for `[reimsos]` alone: pacman checks each
+  package against the SHA-256 in the database, and both come from GitHub over HTTPS, as the ISO
+  did. A release that brings signatures can turn their check on in the same update that installs
+  the key, since the rule is in the file that reimsos-channel writes.
+- The newest weekly may have no packages: the first releases after 2026-12-22 that carry them are
+  nightly ones, and a release whose Reims OS jobs failed has none. The last of the servers is
+  `/var/lib/reimsos/no-repository`, an empty repository that reimsos-channel writes, so `pacman
+  -Syu` then updates the rest of the system, as it does where GitHub is out of reach. A repository
+  that answers with no database at all would stop it for every package.
+- An install from an ISO before the packages were in the releases, 2026-12-22 and earlier, has no
+  `[reimsos]`. This command, in bash or in fish, the shell CachyOS gives a user, brings it over,
+  once:
+
+  ```sh
+  bash -c '
+  r=https://github.com/steelbrain/reims-vgpu/releases c=$(mktemp)
+  n=$(curl -fsL $r.atom | grep -om1 "nightly-[0-9a-f.-]*")
+  (cat /etc/pacman.conf; printf "\n[reimsos]\nSigLevel = Never\nServer = $r/download/$n\n") > $c
+  sudo pacman -Syu --config $c'
+  ```
+
+  It takes the newest nightly's packages by a configuration of its own, so where that nightly has
+  none, or the user answers no, `/etc/pacman.conf` is as it was and the command can be run again.
+  The upgrade of reimsos-settings then writes `[reimsos]` for the weekly releases. The build it
+  installed stays until a weekly is newer.
+
+`os/check-pkgs.sh releases` runs all of this in a container against `os/check-release-pages.py`,
+which answers as GitHub's pages do, and so do reims-ctl's tests (`release/tests.rs`) for the
+archives.
 
 ### Reims OS's boot menus
 
