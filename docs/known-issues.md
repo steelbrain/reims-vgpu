@@ -438,6 +438,18 @@ was. Colour profiles and the colour filters in Accessibility's settings work.
 macOS itself leaves out Night Shift and True Tone in an Apple silicon VM. We checked that on macOS
 27.0.1.
 
+## An Apple silicon guest looks frozen while its display sleeps
+
+When macOS turns the display off in an Apple silicon guest, after its idle time or for the power
+button, the VM's window keeps the last picture: nothing moves and the clock stands still. The guest
+itself still runs. macOS doesn't tell our virtual GPU of the sleep there, so the window can't go
+dark as an Intel Mac guest's does.
+
+Press a key or move the mouse in the window, as you would on a Mac. We haven't yet checked that this
+brings the picture back in an Apple silicon guest. To keep the display from sleeping, open System
+Settings in the guest, then Lock Screen, and set the time after which the display turns off to
+Never, or run `sudo pmset -a displaysleep 0` in its Terminal.
+
 ## On macOS 12, a program that compiles an MPSGraph network can hang
 
 MPSGraph is Apple's framework for machine learning. A program can compile a network ahead with an

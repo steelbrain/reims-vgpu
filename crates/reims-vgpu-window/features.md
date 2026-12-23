@@ -327,7 +327,10 @@ Unset or unparsable values give the defaults below.
 - While an x86-64 guest's display sleeps (`pmset displaysleepnow`, Energy
   Saver's timer), the image is black and the guest's cursor does not show,
   as on a monitor whose panel is off; at the guest's wake, the image shows
-  the guest's desktop again, with its cursor. `manual`
+  the guest's desktop again, with its cursor. While an arm64 guest's display
+  sleeps, the image stays the last one the guest showed: its macOS tells the
+  device nothing of the sleep (docs/known-issues.md, "An Apple silicon guest
+  looks frozen while its display sleeps"). `manual`
 - While the guest plays a video the host decodes for it, and a window shows
   the guest, the host's screen stays on: no dimming, no screen saver, no lock
   for want of a key or the mouse. It is let go 10 s after the last picture
