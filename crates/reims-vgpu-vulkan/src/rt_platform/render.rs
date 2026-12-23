@@ -1648,8 +1648,9 @@ mod tests {
     use crate::core::platform::values::IcbDesc;
     use crate::core::platform::values::{
         AttachmentDesc, AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
-        FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, OptionSet, RenderPassDesc,
-        ResolveDesc, SamplerDesc, TessellationDesc, TextureDesc, VertexDesc,
+        FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, MeshFields, OptionSet,
+        RenderFields, RenderPassDesc, ResolveDesc, SamplerDesc, TessellationDesc, TextureDesc,
+        VertexDesc,
     };
     use crate::rt_platform::blit::REPORTED;
     use crate::rt_platform::unbuilt::RtRefusal;
@@ -2056,11 +2057,11 @@ mod tests {
         device: &RtObj<RtDevice>,
         fragment: &RtObj<RtFunction>,
         stride: u64,
-        change: impl FnOnce(&mut FullRenderPipelineDesc<'_, RtPlatform>),
+        change: impl FnOnce(&mut RenderFields),
     ) -> RtObj<RtRenderPipeline> {
         let vdesc = function(device, VDESC, "render_vdesc");
         let mut desc = FullRenderPipelineDesc::new(&vdesc, Some(fragment));
-        desc.vertex_descriptor = Some(VertexDesc {
+        desc.fields.vertex_descriptor = Some(VertexDesc {
             layouts: vec![BufferLayoutDesc {
                 buffer_index: 0,
                 stride,
@@ -2082,14 +2083,14 @@ mod tests {
                 },
             ],
         });
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,
                 ..ColorAttachmentDesc::default()
             },
         )];
-        change(&mut desc);
+        change(&mut desc.fields);
         let state = device.new_render_pipeline_state_full(&desc);
         state.expect("a render state").expect("a render state")
     }
@@ -4047,7 +4048,7 @@ mod tests {
         // step function reading the first patch's for each.
         let tess = function(&device, TESS, "render_tess");
         let mut desc = FullRenderPipelineDesc::new(&tess, Some(&color));
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,
@@ -4158,7 +4159,7 @@ mod tests {
         let facing = function(&device, BUMP, "render_tess_facing");
         let state = |control_point_index_type: u64| {
             let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&facing));
-            desc.vertex_descriptor = Some(VertexDesc {
+            desc.fields.vertex_descriptor = Some(VertexDesc {
                 layouts: vec![BufferLayoutDesc {
                     buffer_index: 0,
                     stride: 8,
@@ -4172,14 +4173,14 @@ mod tests {
                     buffer_index: 0,
                 }],
             });
-            desc.colors = vec![(
+            desc.fields.colors = vec![(
                 0,
                 ColorAttachmentDesc {
                     pixel_format: 70,
                     ..ColorAttachmentDesc::default()
                 },
             )];
-            desc.tessellation = TessellationDesc {
+            desc.fields.tessellation = TessellationDesc {
                 control_point_index_type,
                 ..TessellationDesc::default()
             };
@@ -4336,14 +4337,14 @@ mod tests {
         let facing = function(&device, BUMP, "render_tess_facing");
         let state = |factor_scale_enabled: bool| {
             let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&facing));
-            desc.colors = vec![(
+            desc.fields.colors = vec![(
                 0,
                 ColorAttachmentDesc {
                     pixel_format: 70,
                     ..ColorAttachmentDesc::default()
                 },
             )];
-            desc.tessellation = TessellationDesc {
+            desc.fields.tessellation = TessellationDesc {
                 factor_scale_enabled,
                 ..TessellationDesc::default()
             };
@@ -5242,7 +5243,7 @@ mod tests {
         let vertex = function(device, ICB, vertex);
         let fragment = function(device, ICB, "icb_fragment");
         let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,
@@ -5250,7 +5251,7 @@ mod tests {
                 ..ColorAttachmentDesc::default()
             },
         )];
-        desc.support_indirect_command_buffers = flagged;
+        desc.fields.support_indirect_command_buffers = flagged;
         let state = device.new_render_pipeline_state_full(&desc);
         state.expect("a render state").expect("a render state")
     }
@@ -6600,18 +6601,18 @@ mod tests {
             };
             let vertex = function(&device, BUMP, vertex);
             let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&facing));
-            desc.colors = vec![(
+            desc.fields.colors = vec![(
                 0,
                 ColorAttachmentDesc {
                     pixel_format: 70,
                     ..ColorAttachmentDesc::default()
                 },
             )];
-            desc.support_indirect_command_buffers = true;
+            desc.fields.support_indirect_command_buffers = true;
             if indexed {
                 // Each control point's `float2` from vertex buffer 0, stepping per patch control
                 // point, through 16-bit control-point indices.
-                desc.vertex_descriptor = Some(VertexDesc {
+                desc.fields.vertex_descriptor = Some(VertexDesc {
                     layouts: vec![BufferLayoutDesc {
                         buffer_index: 0,
                         stride: 8,
@@ -6625,7 +6626,7 @@ mod tests {
                         buffer_index: 0,
                     }],
                 });
-                desc.tessellation = TessellationDesc {
+                desc.fields.tessellation = TessellationDesc {
                     control_point_index_type: 1,
                     ..TessellationDesc::default()
                 };
@@ -6789,13 +6790,16 @@ mod tests {
         let desc = FullMeshRenderPipelineDesc {
             object: object.as_ref(),
             fragment: Some(&color),
-            colors: vec![(
-                0,
-                ColorAttachmentDesc {
-                    pixel_format: 70,
-                    ..ColorAttachmentDesc::default()
-                },
-            )],
+            fields: MeshFields {
+                colors: vec![(
+                    0,
+                    ColorAttachmentDesc {
+                        pixel_format: 70,
+                        ..ColorAttachmentDesc::default()
+                    },
+                )],
+                ..MeshFields::default()
+            },
             ..FullMeshRenderPipelineDesc::new(&mesh)
         };
         let state = device.new_mesh_render_pipeline_state_full(&desc);

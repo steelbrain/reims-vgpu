@@ -8558,7 +8558,7 @@ mod tests {
         let vert = func(VERT, "tri_vert");
         let frag = func(ARGWRITE, "render_argwrite");
         let mut desc = FullRenderPipelineDesc::new(&vert, Some(&frag));
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,

@@ -292,19 +292,20 @@ pub fn of_descriptor(
     specialized(WITH_DESCRIPTOR, &stage)?;
     stage.linked = linked_functions(&desc.linked);
     let mut d = rt::ComputePipelineDescriptor::new(rt::StageSource::Function(stage));
-    if let Some(input) = &desc.stage_input {
+    let fields = &desc.fields;
+    if let Some(input) = &fields.stage_input {
         match stage_input(input) {
             Ok(input) => d.stage_input = Some(input),
             Err(why) => return Err(refused_error_as(WITH_DESCRIPTOR, RtRefusal::Refused, &why)),
         }
     }
-    d.max_total_threads_per_threadgroup = (desc.max_total_threads_per_threadgroup != 0)
-        .then(|| word(desc.max_total_threads_per_threadgroup));
+    d.max_total_threads_per_threadgroup = (fields.max_total_threads_per_threadgroup != 0)
+        .then(|| word(fields.max_total_threads_per_threadgroup));
     d.threadgroup_size_is_multiple_of_execution_width =
-        desc.threadgroup_size_is_multiple_of_execution_width;
-    d.support_indirect_command_buffers = desc.support_indirect_command_buffers;
-    d.max_call_stack_depth = word(desc.max_call_stack_depth);
-    d.open_cl_mode_enabled = desc.open_cl_mode;
+        fields.threadgroup_size_is_multiple_of_execution_width;
+    d.support_indirect_command_buffers = fields.support_indirect_command_buffers;
+    d.max_call_stack_depth = word(fields.max_call_stack_depth);
+    d.open_cl_mode_enabled = fields.open_cl_mode;
     make(device, WITH_DESCRIPTOR, &d)
 }
 
@@ -937,7 +938,7 @@ mod tests {
         assert_eq!(device.numbering().held(), held);
 
         let mut desc = FullComputePipelineDesc::new(&sample);
-        desc.max_total_threads_per_threadgroup = 64;
+        desc.fields.max_total_threads_per_threadgroup = 64;
         let limited = device.new_compute_pipeline_state_full(&desc);
         let limited = limited.expect("a compute state").expect("a compute state");
         assert_eq!(limited.max_total_threads_per_threadgroup(), 64);

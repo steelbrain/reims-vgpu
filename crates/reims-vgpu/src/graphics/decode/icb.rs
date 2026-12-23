@@ -4502,14 +4502,14 @@ mod tests {
         let vertex = function(&icbs, "icb_vertex");
         let fragment = function(&icbs, "icb_fragment");
         let mut desc = FullRenderPipelineDesc::<RtPlatform>::new(&vertex, Some(&fragment));
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70, // RGBA8Unorm
                 ..ColorAttachmentDesc::default()
             },
         )];
-        desc.support_indirect_command_buffers = true;
+        desc.fields.support_indirect_command_buffers = true;
         let draw = device.new_render_pipeline_state_full(&desc);
         let draw = draw.expect("a render state").expect("a render state");
 

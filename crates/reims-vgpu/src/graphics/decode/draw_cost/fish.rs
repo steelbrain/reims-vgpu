@@ -612,27 +612,30 @@ fn objects<P: ApiPlatform>(
     let index = |n: usize| n as u64;
     let pipeline = |colors: Vec<(u64, ColorAttachmentDesc)>| {
         let made = device.new_render_pipeline_state_full(&FullRenderPipelineDesc {
-            colors,
-            vertex_descriptor: Some(VertexDesc {
-                layouts: (ATTRIBUTES.iter().enumerate())
-                    .map(|(n, &(_, stride))| BufferLayoutDesc {
-                        buffer_index: index(n),
-                        stride,
-                        step_function: PER_VERTEX,
-                        step_rate: 1,
-                    })
-                    .collect(),
-                attributes: (ATTRIBUTES.iter().enumerate())
-                    .map(|(n, &(format, _))| AttributeDesc {
-                        attribute_index: index(n),
-                        format,
-                        offset: 0,
-                        buffer_index: index(n),
-                    })
-                    .collect(),
-            }),
-            depth_pixel_format: DEPTH32,
-            raster_sample_count: case.samples,
+            fields: RenderFields {
+                colors,
+                vertex_descriptor: Some(VertexDesc {
+                    layouts: (ATTRIBUTES.iter().enumerate())
+                        .map(|(n, &(_, stride))| BufferLayoutDesc {
+                            buffer_index: index(n),
+                            stride,
+                            step_function: PER_VERTEX,
+                            step_rate: 1,
+                        })
+                        .collect(),
+                    attributes: (ATTRIBUTES.iter().enumerate())
+                        .map(|(n, &(format, _))| AttributeDesc {
+                            attribute_index: index(n),
+                            format,
+                            offset: 0,
+                            buffer_index: index(n),
+                        })
+                        .collect(),
+                }),
+                depth_pixel_format: DEPTH32,
+                raster_sample_count: case.samples,
+                ..RenderFields::default()
+            },
             ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
         });
         ObjHandle::RenderPipeline(made.unwrap().unwrap())

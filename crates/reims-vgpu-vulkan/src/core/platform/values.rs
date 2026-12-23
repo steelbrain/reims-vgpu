@@ -460,13 +460,7 @@ impl<P: Platform> fmt::Debug for DynamicLibrariesDesc<P> {
 }
 
 /// A whole `MTLRenderPipelineDescriptor`, as a value: what the graphics lane carries of a guest's
-/// descriptor. The display's own pipelines take [`RenderPipelineDesc`]. Each enum is its Metal raw
-/// value. Order: label, the vertex and fragment functions, the vertex descriptor, the colour
-/// attachments at their indices, the depth and stencil formats, the raster sample count,
-/// alpha-to-coverage, alpha-to-one, rasterization, the input primitive topology, the maximum
-/// vertex amplification count, indirect command buffer support, the vertex and fragment stages'
-/// linked functions where they link any, the private state where the guest gave it, then the
-/// tessellation state and the vertex and fragment call stack depths.
+/// descriptor. The display's own pipelines take [`RenderPipelineDesc`].
 pub struct FullRenderPipelineDesc<'a, P: Platform> {
     /// `setLabel:`, when set.
     pub label: Option<&'a str>,
@@ -474,6 +468,18 @@ pub struct FullRenderPipelineDesc<'a, P: Platform> {
     pub vertex: &'a P::Function,
     /// `setFragmentFunction:`; `None` leaves it nil (a pipeline that does not rasterize).
     pub fragment: Option<&'a P::Function>,
+    /// `setVertexLinkedFunctions:`, where the stage links any.
+    pub vertex_linked: LinkedFunctionsDesc<P>,
+    /// `setFragmentLinkedFunctions:`, where the stage links any.
+    pub fragment_linked: LinkedFunctionsDesc<P>,
+    /// The descriptor past its functions and label.
+    pub fields: RenderFields,
+}
+
+/// An `MTLRenderPipelineDescriptor`'s fields past its functions and label, each enum its Metal raw
+/// value. [`Default`] gives Metal's defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderFields {
     /// `setVertexDescriptor:`; `None` leaves it nil.
     pub vertex_descriptor: Option<VertexDesc>,
     /// The colour attachments set, each at its index (0 to 7).
@@ -496,10 +502,6 @@ pub struct FullRenderPipelineDesc<'a, P: Platform> {
     pub max_vertex_amplification_count: u64,
     /// `setSupportIndirectCommandBuffers:`.
     pub support_indirect_command_buffers: bool,
-    /// `setVertexLinkedFunctions:`, where the stage links any.
-    pub vertex_linked: LinkedFunctionsDesc<P>,
-    /// `setFragmentLinkedFunctions:`, where the stage links any.
-    pub fragment_linked: LinkedFunctionsDesc<P>,
     /// The private state Apple's OpenGL renderer sets, where the guest gave it; `None` leaves
     /// Metal's. Only a device that answers [`takes_private_render_state`] is given it.
     ///
@@ -511,6 +513,28 @@ pub struct FullRenderPipelineDesc<'a, P: Platform> {
     pub max_vertex_call_stack_depth: u64,
     /// `setMaxFragmentCallStackDepth:`.
     pub max_fragment_call_stack_depth: u64,
+}
+
+impl Default for RenderFields {
+    fn default() -> Self {
+        RenderFields {
+            vertex_descriptor: None,
+            colors: Vec::new(),
+            depth_pixel_format: 0,
+            stencil_pixel_format: 0,
+            raster_sample_count: 1,
+            alpha_to_coverage: false,
+            alpha_to_one: false,
+            rasterization_enabled: true,
+            input_primitive_topology: 0,
+            max_vertex_amplification_count: 1,
+            support_indirect_command_buffers: false,
+            private_state: None,
+            tessellation: TessellationDesc::default(),
+            max_vertex_call_stack_depth: 1,
+            max_fragment_call_stack_depth: 1,
+        }
+    }
 }
 
 /// The tessellation state of an `MTLRenderPipelineDescriptor`, as a value: each field its
@@ -580,33 +604,16 @@ impl Default for PrivateRenderDesc {
 }
 
 impl<'a, P: Platform> FullRenderPipelineDesc<'a, P> {
-    /// The value of `vertex` and `fragment` with Metal's defaults elsewhere: no label, no vertex
-    /// descriptor, no colour attachment, no depth or stencil format, one sample, rasterization
-    /// on, an unspecified topology class, an amplification count of one, no indirect command
-    /// buffer support, no linked functions, Metal's private state, Metal's tessellation state and
-    /// call stack depths of one.
+    /// The value of `vertex` and `fragment` with Metal's defaults elsewhere: no label, no linked
+    /// functions and [`RenderFields`]' own.
     pub fn new(vertex: &'a P::Function, fragment: Option<&'a P::Function>) -> Self {
         FullRenderPipelineDesc {
             label: None,
             vertex,
             fragment,
-            vertex_descriptor: None,
-            colors: Vec::new(),
-            depth_pixel_format: 0,
-            stencil_pixel_format: 0,
-            raster_sample_count: 1,
-            alpha_to_coverage: false,
-            alpha_to_one: false,
-            rasterization_enabled: true,
-            input_primitive_topology: 0,
-            max_vertex_amplification_count: 1,
-            support_indirect_command_buffers: false,
             vertex_linked: LinkedFunctionsDesc::default(),
             fragment_linked: LinkedFunctionsDesc::default(),
-            private_state: None,
-            tessellation: TessellationDesc::default(),
-            max_vertex_call_stack_depth: 1,
-            max_fragment_call_stack_depth: 1,
+            fields: RenderFields::default(),
         }
     }
 }
@@ -617,46 +624,15 @@ impl<P: Platform> fmt::Debug for FullRenderPipelineDesc<'_, P> {
             .field("label", &self.label)
             .field("vertex", &self.vertex.id())
             .field("fragment", &self.fragment.map(|f| f.id()))
-            .field("vertex_descriptor", &self.vertex_descriptor)
-            .field("colors", &self.colors)
-            .field("depth_pixel_format", &self.depth_pixel_format)
-            .field("stencil_pixel_format", &self.stencil_pixel_format)
-            .field("raster_sample_count", &self.raster_sample_count)
-            .field("alpha_to_coverage", &self.alpha_to_coverage)
-            .field("alpha_to_one", &self.alpha_to_one)
-            .field("rasterization_enabled", &self.rasterization_enabled)
-            .field("input_primitive_topology", &self.input_primitive_topology)
-            .field(
-                "max_vertex_amplification_count",
-                &self.max_vertex_amplification_count,
-            )
-            .field(
-                "support_indirect_command_buffers",
-                &self.support_indirect_command_buffers,
-            )
             .field("vertex_linked", &self.vertex_linked)
             .field("fragment_linked", &self.fragment_linked)
-            .field("private_state", &self.private_state)
-            .field("tessellation", &self.tessellation)
-            .field(
-                "max_vertex_call_stack_depth",
-                &self.max_vertex_call_stack_depth,
-            )
-            .field(
-                "max_fragment_call_stack_depth",
-                &self.max_fragment_call_stack_depth,
-            )
+            .field("fields", &self.fields)
             .finish()
     }
 }
 
 /// A whole `MTLMeshRenderPipelineDescriptor`, as a value: what the graphics lane carries of a
-/// guest's descriptor. Each enum is its Metal raw value. Order: label, the object, mesh and
-/// fragment functions, the colour attachments at their indices, the depth and stencil formats,
-/// the raster sample count, alpha-to-coverage, alpha-to-one, rasterization, the stages'
-/// maxima and their execution-width promises, the payload length, the maximum vertex
-/// amplification count, the required threadgroup sizes, indirect command buffer support, then
-/// the object, mesh and fragment stages' linked functions where they link any.
+/// guest's descriptor.
 pub struct FullMeshRenderPipelineDesc<'a, P: Platform> {
     /// `setLabel:`, when set.
     pub label: Option<&'a str>,
@@ -666,6 +642,20 @@ pub struct FullMeshRenderPipelineDesc<'a, P: Platform> {
     pub mesh: &'a P::Function,
     /// `setFragmentFunction:`; `None` leaves it nil (a pipeline that does not rasterize).
     pub fragment: Option<&'a P::Function>,
+    /// `setObjectLinkedFunctions:`, where the stage links any.
+    pub object_linked: LinkedFunctionsDesc<P>,
+    /// `setMeshLinkedFunctions:`, where the stage links any.
+    pub mesh_linked: LinkedFunctionsDesc<P>,
+    /// `setFragmentLinkedFunctions:`, where the stage links any.
+    pub fragment_linked: LinkedFunctionsDesc<P>,
+    /// The descriptor past its functions and label.
+    pub fields: MeshFields,
+}
+
+/// An `MTLMeshRenderPipelineDescriptor`'s fields past its functions and label, each enum its Metal
+/// raw value. [`Default`] gives Metal's defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeshFields {
     /// The colour attachments set, each at its index (0 to 7).
     pub colors: Vec<(u64, ColorAttachmentDesc)>,
     /// `setDepthAttachmentPixelFormat:` (`MTLPixelFormat`; 0 for none).
@@ -700,25 +690,11 @@ pub struct FullMeshRenderPipelineDesc<'a, P: Platform> {
     pub required_threads_per_mesh_threadgroup: MtlSize,
     /// `setSupportIndirectCommandBuffers:`.
     pub support_indirect_command_buffers: bool,
-    /// `setObjectLinkedFunctions:`, where the stage links any.
-    pub object_linked: LinkedFunctionsDesc<P>,
-    /// `setMeshLinkedFunctions:`, where the stage links any.
-    pub mesh_linked: LinkedFunctionsDesc<P>,
-    /// `setFragmentLinkedFunctions:`, where the stage links any.
-    pub fragment_linked: LinkedFunctionsDesc<P>,
 }
 
-impl<'a, P: Platform> FullMeshRenderPipelineDesc<'a, P> {
-    /// The value of `mesh` with Metal's defaults elsewhere: no label, no object or fragment
-    /// function, no colour attachment, no depth or stencil format, one sample, rasterization on,
-    /// Metal's own maxima and payload length, an amplification count of one, no required
-    /// threadgroup size, no indirect command buffer support and no linked functions.
-    pub fn new(mesh: &'a P::Function) -> Self {
-        FullMeshRenderPipelineDesc {
-            label: None,
-            object: None,
-            mesh,
-            fragment: None,
+impl Default for MeshFields {
+    fn default() -> Self {
+        MeshFields {
             colors: Vec::new(),
             depth_pixel_format: 0,
             stencil_pixel_format: 0,
@@ -736,9 +712,23 @@ impl<'a, P: Platform> FullMeshRenderPipelineDesc<'a, P> {
             required_threads_per_object_threadgroup: MtlSize::new(0, 0, 0),
             required_threads_per_mesh_threadgroup: MtlSize::new(0, 0, 0),
             support_indirect_command_buffers: false,
+        }
+    }
+}
+
+impl<'a, P: Platform> FullMeshRenderPipelineDesc<'a, P> {
+    /// The value of `mesh` with Metal's defaults elsewhere: no label, no object or fragment
+    /// function, no linked functions and [`MeshFields`]' own.
+    pub fn new(mesh: &'a P::Function) -> Self {
+        FullMeshRenderPipelineDesc {
+            label: None,
+            object: None,
+            mesh,
+            fragment: None,
             object_linked: LinkedFunctionsDesc::default(),
             mesh_linked: LinkedFunctionsDesc::default(),
             fragment_linked: LinkedFunctionsDesc::default(),
+            fields: MeshFields::default(),
         }
     }
 }
@@ -750,67 +740,33 @@ impl<P: Platform> fmt::Debug for FullMeshRenderPipelineDesc<'_, P> {
             .field("object", &self.object.map(|f| f.id()))
             .field("mesh", &self.mesh.id())
             .field("fragment", &self.fragment.map(|f| f.id()))
-            .field("colors", &self.colors)
-            .field("depth_pixel_format", &self.depth_pixel_format)
-            .field("stencil_pixel_format", &self.stencil_pixel_format)
-            .field("raster_sample_count", &self.raster_sample_count)
-            .field("alpha_to_coverage", &self.alpha_to_coverage)
-            .field("alpha_to_one", &self.alpha_to_one)
-            .field("rasterization_enabled", &self.rasterization_enabled)
-            .field(
-                "max_total_threads_per_object_threadgroup",
-                &self.max_total_threads_per_object_threadgroup,
-            )
-            .field(
-                "max_total_threads_per_mesh_threadgroup",
-                &self.max_total_threads_per_mesh_threadgroup,
-            )
-            .field(
-                "max_total_threadgroups_per_mesh_grid",
-                &self.max_total_threadgroups_per_mesh_grid,
-            )
-            .field(
-                "object_threadgroup_size_is_multiple_of_execution_width",
-                &self.object_threadgroup_size_is_multiple_of_execution_width,
-            )
-            .field(
-                "mesh_threadgroup_size_is_multiple_of_execution_width",
-                &self.mesh_threadgroup_size_is_multiple_of_execution_width,
-            )
-            .field("payload_memory_length", &self.payload_memory_length)
-            .field(
-                "max_vertex_amplification_count",
-                &self.max_vertex_amplification_count,
-            )
-            .field(
-                "required_threads_per_object_threadgroup",
-                &self.required_threads_per_object_threadgroup,
-            )
-            .field(
-                "required_threads_per_mesh_threadgroup",
-                &self.required_threads_per_mesh_threadgroup,
-            )
-            .field(
-                "support_indirect_command_buffers",
-                &self.support_indirect_command_buffers,
-            )
             .field("object_linked", &self.object_linked)
             .field("mesh_linked", &self.mesh_linked)
             .field("fragment_linked", &self.fragment_linked)
+            .field("fields", &self.fields)
             .finish()
     }
 }
 
 /// A whole `MTLComputePipelineDescriptor`, as a value: what the graphics lane carries of a guest's
-/// descriptor. Order: label, the compute function, whether the threadgroup size is a multiple of
-/// the execution width, the maximum threads per threadgroup where set, the maximum call stack
-/// depth, indirect command buffer support, the stage-input descriptor where set, then the linked
-/// functions where it links any.
+/// descriptor.
 pub struct FullComputePipelineDesc<'a, P: Platform> {
     /// `setLabel:`, when set.
     pub label: Option<&'a str>,
     /// `setComputeFunction:`.
     pub function: &'a P::Function,
+    /// `setLinkedFunctions:`, where the kernel links any.
+    pub linked: LinkedFunctionsDesc<P>,
+    /// The dynamic libraries the kernel links, where it links any.
+    pub libraries: DynamicLibrariesDesc<P>,
+    /// The descriptor past its function and label.
+    pub fields: ComputeFields,
+}
+
+/// An `MTLComputePipelineDescriptor`'s fields past its function and label. [`Default`] gives
+/// Metal's defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputeFields {
     /// `setThreadGroupSizeIsMultipleOfThreadExecutionWidth:`.
     pub threadgroup_size_is_multiple_of_execution_width: bool,
     /// `setMaxTotalThreadsPerThreadgroup:`, when set (0 leaves Metal's).
@@ -821,10 +777,6 @@ pub struct FullComputePipelineDesc<'a, P: Platform> {
     pub support_indirect_command_buffers: bool,
     /// `setStageInputDescriptor:`, when set.
     pub stage_input: Option<StageInputDesc>,
-    /// `setLinkedFunctions:`, where the kernel links any.
-    pub linked: LinkedFunctionsDesc<P>,
-    /// The dynamic libraries the kernel links, where it links any.
-    pub libraries: DynamicLibrariesDesc<P>,
     /// OpenCL mode: the function made of its plugin data first
     /// (`newFunctionWithPluginData:bitcodeType:`, SPI), then `setOpenCLModeEnabled:` (SPI), which
     /// links the kernel behind three buffers of its own and its arguments at their indices plus
@@ -834,23 +786,29 @@ pub struct FullComputePipelineDesc<'a, P: Platform> {
     pub open_cl_mode: bool,
 }
 
-impl<'a, P: Platform> FullComputePipelineDesc<'a, P> {
-    /// The value of `function` with Metal's defaults elsewhere: no label, no execution-width
-    /// promise, Metal's maximum threads per threadgroup, a call stack depth of one, no indirect
-    /// command buffer support, no stage-input descriptor, no linked functions or dynamic
-    /// libraries and no OpenCL mode.
-    pub fn new(function: &'a P::Function) -> Self {
-        FullComputePipelineDesc {
-            label: None,
-            function,
+impl Default for ComputeFields {
+    fn default() -> Self {
+        ComputeFields {
             threadgroup_size_is_multiple_of_execution_width: false,
             max_total_threads_per_threadgroup: 0,
             max_call_stack_depth: 1,
             support_indirect_command_buffers: false,
             stage_input: None,
+            open_cl_mode: false,
+        }
+    }
+}
+
+impl<'a, P: Platform> FullComputePipelineDesc<'a, P> {
+    /// The value of `function` with Metal's defaults elsewhere: no label, no linked functions or
+    /// dynamic libraries and [`ComputeFields`]' own.
+    pub fn new(function: &'a P::Function) -> Self {
+        FullComputePipelineDesc {
+            label: None,
+            function,
             linked: LinkedFunctionsDesc::default(),
             libraries: DynamicLibrariesDesc::default(),
-            open_cl_mode: false,
+            fields: ComputeFields::default(),
         }
     }
 }
@@ -860,23 +818,9 @@ impl<P: Platform> fmt::Debug for FullComputePipelineDesc<'_, P> {
         f.debug_struct("FullComputePipelineDesc")
             .field("label", &self.label)
             .field("function", &self.function.id())
-            .field(
-                "threadgroup_size_is_multiple_of_execution_width",
-                &self.threadgroup_size_is_multiple_of_execution_width,
-            )
-            .field(
-                "max_total_threads_per_threadgroup",
-                &self.max_total_threads_per_threadgroup,
-            )
-            .field("max_call_stack_depth", &self.max_call_stack_depth)
-            .field(
-                "support_indirect_command_buffers",
-                &self.support_indirect_command_buffers,
-            )
-            .field("stage_input", &self.stage_input)
             .field("linked", &self.linked)
             .field("libraries", &self.libraries)
-            .field("open_cl_mode", &self.open_cl_mode)
+            .field("fields", &self.fields)
             .finish()
     }
 }

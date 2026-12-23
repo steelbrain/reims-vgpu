@@ -15,12 +15,11 @@ use std::fmt::Write as _;
 
 use reims_vgpu_vulkan::core::platform::resource::FunctionConstant;
 use reims_vgpu_vulkan::core::platform::values::{
-    AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc,
+    AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, ComputeFields, MeshFields, RenderFields,
 };
 use sha2::{Digest, Sha256};
 
 use super::library::LibraryKey;
-use super::{ComputeFields, MeshFields, RenderFields};
 
 /// The bytes a function key's digest starts with ([`function_key`]).
 const KEY_PREFIX: &[u8] = b"rgfx-function-v1";

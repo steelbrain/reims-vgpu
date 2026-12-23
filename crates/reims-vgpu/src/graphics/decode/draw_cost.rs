@@ -70,8 +70,8 @@ use reims_vgpu_vulkan::core::platform::render::{
 };
 use reims_vgpu_vulkan::core::platform::resource::Library as _;
 use reims_vgpu_vulkan::core::platform::values::{
-    AttachmentDesc, ColorAttachmentDesc, FullRenderPipelineDesc, RenderPassDesc, SamplerDesc,
-    TextureDesc,
+    AttachmentDesc, ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields, RenderPassDesc,
+    SamplerDesc, TextureDesc,
 };
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::IntoBytes;
@@ -886,7 +886,10 @@ impl<P: ApiPlatform> Bench<P> {
             };
             let pipeline = device
                 .new_render_pipeline_state_full(&FullRenderPipelineDesc {
-                    colors: vec![(0, color)],
+                    fields: RenderFields {
+                        colors: vec![(0, color)],
+                        ..RenderFields::default()
+                    },
                     ..FullRenderPipelineDesc::new(&vertex, Some(&colours[(n % 2) as usize]))
                 })
                 .unwrap()
@@ -896,13 +899,16 @@ impl<P: ApiPlatform> Bench<P> {
         }
         let small = device
             .new_render_pipeline_state_full(&FullRenderPipelineDesc {
-                colors: vec![(
-                    0,
-                    ColorAttachmentDesc {
-                        pixel_format: BGRA8,
-                        ..ColorAttachmentDesc::default()
-                    },
-                )],
+                fields: RenderFields {
+                    colors: vec![(
+                        0,
+                        ColorAttachmentDesc {
+                            pixel_format: BGRA8,
+                            ..ColorAttachmentDesc::default()
+                        },
+                    )],
+                    ..RenderFields::default()
+                },
                 ..FullRenderPipelineDesc::new(
                     &fixture::<P>(&device, "render_small"),
                     Some(&fixture::<P>(&device, "render_flat")),

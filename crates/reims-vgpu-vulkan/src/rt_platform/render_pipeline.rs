@@ -63,7 +63,7 @@ use crate::core::platform::resource::{RenderFunction, RenderPipeline};
 use crate::core::platform::types::{MtlSize, NsErrorText};
 use crate::core::platform::values::{
     ColorAttachmentDesc, FullMeshRenderPipelineDesc, FullRenderPipelineDesc, LinkedFunctionsDesc,
-    PrivateRenderDesc, RenderPipelineDesc, TessellationDesc, VertexDesc,
+    MeshFields, PrivateRenderDesc, RenderFields, RenderPipelineDesc, TessellationDesc, VertexDesc,
 };
 use crate::core::trace;
 
@@ -367,7 +367,7 @@ pub fn of_descriptor(
     };
     let mut d = rt::RenderPipelineDescriptor::new(rt::StageSource::Function(vertex));
     d.fragment = fragment;
-    fields(&mut d, desc).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
+    fields(&mut d, &desc.fields).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
     make(device, &d)
 }
 
@@ -383,7 +383,7 @@ pub fn of_mesh_descriptor(
     if let Some(fragment) = desc.fragment {
         d.fragment = Some(mesh_stage(fragment, &desc.fragment_linked)?);
     }
-    mesh_fields(&mut d, desc).map_err(|why| refused(WITH_MESH_DESCRIPTOR, &why))?;
+    mesh_fields(&mut d, &desc.fields).map_err(|why| refused(WITH_MESH_DESCRIPTOR, &why))?;
     make_mesh(device, &d)
 }
 
@@ -403,13 +403,10 @@ fn refused(sel: &'static str, why: &str) -> NsErrorText {
     refused_error_as(sel, RtRefusal::Refused, &why)
 }
 
-/// Sets `d`'s fields past its functions from `desc`'s (the module's docs).
+/// Sets `d`'s fields past its functions from `desc` (the module's docs).
 ///
 /// Err: the first value rt's descriptor has no value of, named.
-fn mesh_fields(
-    d: &mut rt::MeshPipelineDescriptor,
-    desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
-) -> Result<(), String> {
+fn mesh_fields(d: &mut rt::MeshPipelineDescriptor, desc: &MeshFields) -> Result<(), String> {
     color_attachments(&mut d.color_attachments, &desc.colors)?;
     d.depth_format = format("depth pixel format", desc.depth_pixel_format)?;
     d.stencil_format = format("stencil pixel format", desc.stencil_pixel_format)?;
@@ -467,13 +464,10 @@ fn color_attachments(
     Ok(())
 }
 
-/// Sets `d`'s fields past its functions from `desc`'s.
+/// Sets `d`'s fields past its functions from `desc`.
 ///
 /// Err: the first value rt's descriptor has no value of, named.
-fn fields(
-    d: &mut rt::RenderPipelineDescriptor,
-    desc: &FullRenderPipelineDesc<'_, RtPlatform>,
-) -> Result<(), String> {
+fn fields(d: &mut rt::RenderPipelineDescriptor, desc: &RenderFields) -> Result<(), String> {
     if let Some(v) = &desc.vertex_descriptor {
         d.vertex_descriptor = Some(vertex_descriptor(v)?);
     }
@@ -1034,7 +1028,7 @@ mod tests {
             function(NUMBERED, "numbered_fragment_read"),
         );
         let mut desc = FullRenderPipelineDesc::new(&numbered, Some(&read));
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,
@@ -1110,11 +1104,11 @@ mod tests {
             },
         ];
         let mut desc = FullRenderPipelineDesc::new(&vdesc, Some(&color));
-        desc.vertex_descriptor = Some(VertexDesc {
+        desc.fields.vertex_descriptor = Some(VertexDesc {
             layouts: layouts.clone(),
             attributes: attributes.clone(),
         });
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 80,
@@ -1124,8 +1118,8 @@ mod tests {
                 ..ColorAttachmentDesc::default()
             },
         )];
-        desc.depth_pixel_format = 252;
-        desc.private_state = Some(PrivateRenderDesc {
+        desc.fields.depth_pixel_format = 252;
+        desc.fields.private_state = Some(PrivateRenderDesc {
             open_gl_mode_enabled: true,
             ..PrivateRenderDesc::default()
         });
@@ -1135,10 +1129,10 @@ mod tests {
 
         // A state for indirect command buffers: rt's, answering the flag, on any device (an
         // execution, not the state, needs the device's indirect commands).
-        desc.support_indirect_command_buffers = true;
+        desc.fields.support_indirect_command_buffers = true;
         let flagged = full(&desc);
         assert!(flagged.support_indirect_command_buffers());
-        desc.support_indirect_command_buffers = false;
+        desc.fields.support_indirect_command_buffers = false;
         drop(flagged);
 
         // An attribute of a buffer the value sets no layout of: the translator's refusal.
@@ -1147,7 +1141,7 @@ mod tests {
         let mut unlaid = attributes.clone();
         unlaid[1].buffer_index = 1;
         let mut refused = FullRenderPipelineDesc::new(&vdesc, Some(&color));
-        refused.vertex_descriptor = Some(VertexDesc {
+        refused.fields.vertex_descriptor = Some(VertexDesc {
             layouts: layouts.clone(),
             attributes: unlaid,
         });
@@ -1157,8 +1151,8 @@ mod tests {
         // Metal's refusals of values: a blend factor, a ninth attachment, a count past 32 bits.
         let before = counted(metal);
         let mut refused = FullRenderPipelineDesc::new(&vdesc, Some(&color));
-        refused.vertex_descriptor = desc.vertex_descriptor.clone();
-        refused.colors = vec![(
+        refused.fields.vertex_descriptor = desc.fields.vertex_descriptor.clone();
+        refused.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 80,
@@ -1167,17 +1161,17 @@ mod tests {
             },
         )];
         assert!(device.new_render_pipeline_state_full(&refused).is_err());
-        refused.colors = vec![(8, ColorAttachmentDesc::default())];
+        refused.fields.colors = vec![(8, ColorAttachmentDesc::default())];
         assert!(device.new_render_pipeline_state_full(&refused).is_err());
-        refused.colors = Vec::new();
-        refused.raster_sample_count = 1 << 32;
+        refused.fields.colors = Vec::new();
+        refused.fields.raster_sample_count = 1 << 32;
         assert!(device.new_render_pipeline_state_full(&refused).is_err());
         assert_eq!(counted(metal), before + 3);
 
         // rt's gap: a sample count Vulkan has no bit of.
         let gap = RtRefusal::Gap.code();
         let before = counted(gap);
-        refused.raster_sample_count = 3;
+        refused.fields.raster_sample_count = 3;
         assert!(device.new_render_pipeline_state_full(&refused).is_err());
         assert_eq!(counted(gap), before + 1);
     }
@@ -1195,7 +1189,7 @@ mod tests {
         let plain = made
             .expect("never a raise")
             .expect("a function of the table");
-        let mut desc = FullMeshRenderPipelineDesc::new(&plain);
+        let mut desc = MeshFields::default();
         let fresh = || rt::MeshPipelineDescriptor::new(rt::StageSource::Function(plain.stage()));
         let mut d = fresh();
         assert_eq!(mesh_fields(&mut d, &desc), Ok(()));
@@ -1283,13 +1277,16 @@ mod tests {
         let colored = |mesh, object| FullMeshRenderPipelineDesc {
             object,
             fragment: Some(&color),
-            colors: vec![(
-                0,
-                ColorAttachmentDesc {
-                    pixel_format: 70,
-                    ..ColorAttachmentDesc::default()
-                },
-            )],
+            fields: MeshFields {
+                colors: vec![(
+                    0,
+                    ColorAttachmentDesc {
+                        pixel_format: 70,
+                        ..ColorAttachmentDesc::default()
+                    },
+                )],
+                ..MeshFields::default()
+            },
             ..FullMeshRenderPipelineDesc::new(mesh)
         };
         let translation = RtRefusal::Translation.code();
@@ -1321,9 +1318,9 @@ mod tests {
         assert!(!alone.support_indirect_command_buffers());
 
         let mut desc = colored(&cells, Some(&object));
-        desc.max_total_threads_per_object_threadgroup = 64;
-        desc.max_total_threads_per_mesh_threadgroup = 32;
-        desc.max_total_threadgroups_per_mesh_grid = 8;
+        desc.fields.max_total_threads_per_object_threadgroup = 64;
+        desc.fields.max_total_threads_per_mesh_threadgroup = 32;
+        desc.fields.max_total_threadgroups_per_mesh_grid = 8;
         let under = make(&desc).expect("a mesh state with an object function");
         assert_eq!(under.finish(), Ok(()));
         assert_eq!(under.max_total_threads_per_object_threadgroup(), 64);
@@ -1391,7 +1388,7 @@ mod tests {
             function("numbered_fragment_read"),
         );
         let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,
@@ -1443,7 +1440,7 @@ mod tests {
         };
         let names = vec![said("vertex", &vertex), said("fragment", &fragment)];
         let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
-        desc.colors = vec![(
+        desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,

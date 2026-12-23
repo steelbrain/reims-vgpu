@@ -239,7 +239,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::platform::resource::{Library as _, RenderPipeline as _};
 use reims_vgpu_vulkan::core::platform::values::{
-    ColorAttachmentDesc, FullRenderPipelineDesc, RenderPipelineDesc,
+    ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields, RenderPipelineDesc,
 };
 use reims_vgpu_vulkan::rt_platform::fault::Role;
 
@@ -678,7 +678,10 @@ impl<P: Platform> Converter<P> {
             Drawn::Cursor | Drawn::Overlay => {
                 device.new_render_pipeline_state_full(&FullRenderPipelineDesc {
                     label,
-                    colors: vec![(0, over(format))],
+                    fields: RenderFields {
+                        colors: vec![(0, over(format))],
+                        ..RenderFields::default()
+                    },
                     ..FullRenderPipelineDesc::new(&self.vertex, Some(frame))
                 })
             }

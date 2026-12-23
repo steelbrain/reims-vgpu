@@ -176,11 +176,12 @@ use reims_vgpu_vulkan::core::platform::resource::{
 };
 use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsErrorText};
 use reims_vgpu_vulkan::core::platform::values::{
-    AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
-    DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
-    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, NilCause, OptionSet, PagesAccess,
-    PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc, SurfaceFacts,
-    SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc, VertexDesc,
+    AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, ComputeFields,
+    DepthStencilDesc, DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
+    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, MeshFields, NilCause, OptionSet,
+    PagesAccess, PagesPlane, PrivateRenderDesc, RenderFields, SamplerDesc, StageInputDesc,
+    StencilDesc, SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc,
+    VertexDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
@@ -7158,62 +7159,6 @@ enum LinkedList {
     Private,
 }
 
-/// A render pipeline create's descriptor past its functions and label, owned: the fields of
-/// [`FullRenderPipelineDesc`] the compile hands the platform with them.
-#[derive(Debug, Clone, PartialEq)]
-struct RenderFields {
-    vertex_descriptor: Option<VertexDesc>,
-    colors: Vec<(u64, ColorAttachmentDesc)>,
-    depth_pixel_format: u64,
-    stencil_pixel_format: u64,
-    raster_sample_count: u64,
-    alpha_to_coverage: bool,
-    alpha_to_one: bool,
-    rasterization_enabled: bool,
-    input_primitive_topology: u64,
-    max_vertex_amplification_count: u64,
-    support_indirect_command_buffers: bool,
-    private_state: Option<PrivateRenderDesc>,
-    tessellation: TessellationDesc,
-    max_vertex_call_stack_depth: u64,
-    max_fragment_call_stack_depth: u64,
-}
-
-/// A compute pipeline create's descriptor past its function and linked functions: the fields of
-/// [`FullComputePipelineDesc`] the compile hands the platform with them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ComputeFields {
-    threadgroup_size_is_multiple_of_execution_width: bool,
-    max_total_threads_per_threadgroup: u64,
-    max_call_stack_depth: u64,
-    support_indirect_command_buffers: bool,
-    stage_input: Option<StageInputDesc>,
-    open_cl_mode: bool,
-}
-
-/// A mesh render pipeline create's descriptor past its functions, label and linked functions:
-/// the fields of [`FullMeshRenderPipelineDesc`] the compile hands the platform with them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MeshFields {
-    colors: Vec<(u64, ColorAttachmentDesc)>,
-    depth_pixel_format: u64,
-    stencil_pixel_format: u64,
-    raster_sample_count: u64,
-    alpha_to_coverage: bool,
-    alpha_to_one: bool,
-    rasterization_enabled: bool,
-    max_total_threads_per_object_threadgroup: u64,
-    max_total_threads_per_mesh_threadgroup: u64,
-    max_total_threadgroups_per_mesh_grid: u64,
-    object_threadgroup_size_is_multiple_of_execution_width: bool,
-    mesh_threadgroup_size_is_multiple_of_execution_width: bool,
-    payload_memory_length: u64,
-    max_vertex_amplification_count: u64,
-    required_threads_per_object_threadgroup: MtlSize,
-    required_threads_per_mesh_threadgroup: MtlSize,
-    support_indirect_command_buffers: bool,
-}
-
 /// The highest vertex buffer and attribute index Metal's arrays hold: a larger one raises there.
 const LAST_VERTEX_INDEX: u32 = 30;
 
@@ -7754,23 +7699,9 @@ fn pipeline_made<P: Platform>(
                 label: label.as_deref(),
                 vertex: &vertex,
                 fragment: fragment.as_ref(),
-                vertex_descriptor: fields.vertex_descriptor,
-                colors: fields.colors,
-                depth_pixel_format: fields.depth_pixel_format,
-                stencil_pixel_format: fields.stencil_pixel_format,
-                raster_sample_count: fields.raster_sample_count,
-                alpha_to_coverage: fields.alpha_to_coverage,
-                alpha_to_one: fields.alpha_to_one,
-                rasterization_enabled: fields.rasterization_enabled,
-                input_primitive_topology: fields.input_primitive_topology,
-                max_vertex_amplification_count: fields.max_vertex_amplification_count,
-                support_indirect_command_buffers: fields.support_indirect_command_buffers,
                 vertex_linked,
                 fragment_linked,
-                private_state: fields.private_state,
-                tessellation: fields.tessellation,
-                max_vertex_call_stack_depth: fields.max_vertex_call_stack_depth,
-                max_fragment_call_stack_depth: fields.max_fragment_call_stack_depth,
+                fields,
             };
             let pipeline = state_made(device.new_render_pipeline_state_full(&desc))?;
             let reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
@@ -7809,31 +7740,10 @@ fn pipeline_made<P: Platform>(
                 object: object.as_ref(),
                 mesh: &mesh,
                 fragment: fragment.as_ref(),
-                colors: fields.colors,
-                depth_pixel_format: fields.depth_pixel_format,
-                stencil_pixel_format: fields.stencil_pixel_format,
-                raster_sample_count: fields.raster_sample_count,
-                alpha_to_coverage: fields.alpha_to_coverage,
-                alpha_to_one: fields.alpha_to_one,
-                rasterization_enabled: fields.rasterization_enabled,
-                max_total_threads_per_object_threadgroup: fields
-                    .max_total_threads_per_object_threadgroup,
-                max_total_threads_per_mesh_threadgroup: fields
-                    .max_total_threads_per_mesh_threadgroup,
-                max_total_threadgroups_per_mesh_grid: fields.max_total_threadgroups_per_mesh_grid,
-                object_threadgroup_size_is_multiple_of_execution_width: fields
-                    .object_threadgroup_size_is_multiple_of_execution_width,
-                mesh_threadgroup_size_is_multiple_of_execution_width: fields
-                    .mesh_threadgroup_size_is_multiple_of_execution_width,
-                payload_memory_length: fields.payload_memory_length,
-                max_vertex_amplification_count: fields.max_vertex_amplification_count,
-                required_threads_per_object_threadgroup: fields
-                    .required_threads_per_object_threadgroup,
-                required_threads_per_mesh_threadgroup: fields.required_threads_per_mesh_threadgroup,
-                support_indirect_command_buffers: fields.support_indirect_command_buffers,
                 object_linked,
                 mesh_linked,
                 fragment_linked,
+                fields,
             };
             let pipeline = state_made(device.new_mesh_render_pipeline_state_full(&desc))?;
             let mut reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
@@ -7855,15 +7765,9 @@ fn pipeline_made<P: Platform>(
             let desc = FullComputePipelineDesc::<P> {
                 label: None,
                 function: &function,
-                threadgroup_size_is_multiple_of_execution_width: fields
-                    .threadgroup_size_is_multiple_of_execution_width,
-                max_total_threads_per_threadgroup: fields.max_total_threads_per_threadgroup,
-                max_call_stack_depth: fields.max_call_stack_depth,
-                support_indirect_command_buffers: fields.support_indirect_command_buffers,
-                stage_input: fields.stage_input,
                 linked,
                 libraries,
-                open_cl_mode: fields.open_cl_mode,
+                fields,
             };
             let pipeline = state_made(device.new_compute_pipeline_state_full(&desc))?;
             let reflection = compute_reflection::<P>(&pipeline, seqno, obj_id);
@@ -14502,7 +14406,10 @@ lacks {part}"
             let fragment = super::draw_cost::fixture::<P>(&device, fragment);
             device
                 .new_render_pipeline_state_full(&FullRenderPipelineDesc {
-                    colors: vec![(0, color)],
+                    fields: RenderFields {
+                        colors: vec![(0, color)],
+                        ..RenderFields::default()
+                    },
                     ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
                 })
                 .unwrap()

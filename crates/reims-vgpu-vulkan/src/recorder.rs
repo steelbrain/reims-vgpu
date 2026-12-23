@@ -4878,7 +4878,7 @@ mod tests {
                         "tri_frag",
                     )?;
                     let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
-                    desc.colors = vec![(
+                    desc.fields.colors = vec![(
                         0,
                         ColorAttachmentDesc {
                             pixel_format: 80,
@@ -5673,7 +5673,8 @@ mod tests {
                 use crate::core::platform::device::GpuDevice as _;
                 use crate::core::platform::resource::Library as _;
                 use crate::core::platform::values::{
-                    AttributeDesc, BufferLayoutDesc, FullComputePipelineDesc, StageInputDesc,
+                    AttributeDesc, BufferLayoutDesc, ComputeFields, FullComputePipelineDesc,
+                    StageInputDesc,
                 };
                 use crate::core::raise::OnFault;
                 const MADE: &str =
@@ -5685,22 +5686,25 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let desc = FullComputePipelineDesc {
-                    stage_input: Some(StageInputDesc {
-                        layouts: vec![BufferLayoutDesc {
-                            buffer_index: 1,
-                            stride: 8,
-                            step_function: 5,
-                            step_rate: 2,
-                        }],
-                        attributes: vec![AttributeDesc {
-                            attribute_index: 0,
-                            format: 36,
-                            offset: 4,
-                            buffer_index: 1,
-                        }],
-                        index_type: 1,
-                        index_buffer_index: 2,
-                    }),
+                    fields: ComputeFields {
+                        stage_input: Some(StageInputDesc {
+                            layouts: vec![BufferLayoutDesc {
+                                buffer_index: 1,
+                                stride: 8,
+                                step_function: 5,
+                                step_rate: 2,
+                            }],
+                            attributes: vec![AttributeDesc {
+                                attribute_index: 0,
+                                format: 36,
+                                offset: 4,
+                                buffer_index: 1,
+                            }],
+                            index_type: 1,
+                            index_buffer_index: 2,
+                        }),
+                        ..ComputeFields::default()
+                    },
                     ..FullComputePipelineDesc::new(&function)
                 };
                 let refused = counted("rt-refused-gap");
@@ -5769,7 +5773,7 @@ mod tests {
                 use crate::core::platform::device::GpuDevice as _;
                 use crate::core::platform::resource::Library as _;
                 use crate::core::platform::values::{
-                    ColorAttachmentDesc, FullRenderPipelineDesc, TessellationDesc,
+                    ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields, TessellationDesc,
                 };
                 use crate::core::raise::OnFault;
                 const MADE: &str = "newRenderPipelineStateWithDescriptor:error:";
@@ -5790,18 +5794,21 @@ mod tests {
                     ..ColorAttachmentDesc::default()
                 };
                 let desc = FullRenderPipelineDesc {
-                    colors: vec![(0, color)],
-                    tessellation: TessellationDesc {
-                        partition_mode: 3,
-                        max_factor: 32,
-                        factor_scale_enabled: true,
-                        factor_format: 0,
-                        control_point_index_type: 2,
-                        factor_step_function: 1,
-                        output_winding: 1,
+                    fields: RenderFields {
+                        colors: vec![(0, color)],
+                        tessellation: TessellationDesc {
+                            partition_mode: 3,
+                            max_factor: 32,
+                            factor_scale_enabled: true,
+                            factor_format: 0,
+                            control_point_index_type: 2,
+                            factor_step_function: 1,
+                            output_winding: 1,
+                        },
+                        max_vertex_call_stack_depth: 2,
+                        max_fragment_call_stack_depth: 3,
+                        ..RenderFields::default()
                     },
-                    max_vertex_call_stack_depth: 2,
-                    max_fragment_call_stack_depth: 3,
                     ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
                 };
                 let refused = counted("rt-refused-translation");
@@ -5887,7 +5894,9 @@ mod tests {
             |streams| {
                 use crate::core::platform::device::GpuDevice as _;
                 use crate::core::platform::resource::Library as _;
-                use crate::core::platform::values::{ColorAttachmentDesc, FullRenderPipelineDesc};
+                use crate::core::platform::values::{
+                    ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields,
+                };
                 use crate::core::raise::OnFault;
                 const MADE: &str = "newRenderPipelineStateWithDescriptor:error:";
                 const VERT: &[u8] = include_bytes!("../../../tests/shaders/vert.metallib");
@@ -5907,7 +5916,10 @@ mod tests {
                     ..ColorAttachmentDesc::default()
                 };
                 let desc = FullRenderPipelineDesc {
-                    colors: vec![(0, color)],
+                    fields: RenderFields {
+                        colors: vec![(0, color)],
+                        ..RenderFields::default()
+                    },
                     ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
                 };
                 let pipeline = (device.new_render_pipeline_state_full(&desc))

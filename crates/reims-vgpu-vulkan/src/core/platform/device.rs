@@ -366,8 +366,8 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// call; only the graphics lane asks it, once per device.
     fn identity_caps(&self) -> IdentityCaps;
     /// Whether the device makes render pipelines with the private state Apple's OpenGL renderer
-    /// sets ([`FullRenderPipelineDesc::private_state`]): on the Vulkan platform, always. The
-    /// graphics lane offers `PRIVATE_RENDER_STATE` where it does.
+    /// sets ([`RenderFields::private_state`](super::values::RenderFields::private_state)): on the
+    /// Vulkan platform, always. The graphics lane offers `PRIVATE_RENDER_STATE` where it does.
     fn takes_private_render_state(&self) -> bool;
     /// The bytes of the GPU's own memory the process may hold, as the platform answers at the
     /// call: Metal's `recommendedMaxWorkingSetSize`; on the Vulkan platform the budget of the
@@ -381,8 +381,9 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// once at its device's start.
     fn memory_heaps_total(&self) -> u64;
     /// Whether the device makes compute pipelines of OpenCL mode
-    /// ([`FullComputePipelineDesc::open_cl_mode`]): on the Vulkan platform, whose runtime links
-    /// such a kernel as Metal does. The graphics lane offers `OPENCL_MODE` where it does.
+    /// ([`ComputeFields::open_cl_mode`](super::values::ComputeFields::open_cl_mode)): on the
+    /// Vulkan platform, whose runtime links such a kernel as Metal does. The graphics lane offers
+    /// `OPENCL_MODE` where it does.
     fn makes_opencl_mode_pipelines(&self) -> bool;
     /// sel: newBufferWithDescriptor: SPI — from a private `MTLBufferDescriptor` made from
     /// `desc`.

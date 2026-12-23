@@ -53,7 +53,9 @@ use reims_vgpu_graphics::wire::{
     RgfxMsgHeader, RgfxQueueCreate,
 };
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::values::{FullRenderPipelineDesc, SamplerDesc, TextureDesc};
+use reims_vgpu_vulkan::core::platform::values::{
+    FullRenderPipelineDesc, RenderFields, SamplerDesc, TextureDesc,
+};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::IntoBytes;
 
@@ -351,7 +353,10 @@ impl<P: ApiPlatform> Bench<P> {
         );
         let pipeline = device
             .new_render_pipeline_state_full(&FullRenderPipelineDesc {
-                colors: vec![(0, over(BGRA8))],
+                fields: RenderFields {
+                    colors: vec![(0, over(BGRA8))],
+                    ..RenderFields::default()
+                },
                 ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
             })
             .unwrap()

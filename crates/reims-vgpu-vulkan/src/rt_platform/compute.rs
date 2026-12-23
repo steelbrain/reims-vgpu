@@ -1165,7 +1165,8 @@ mod tests {
     #[test]
     fn a_kernel_s_stage_in_is_fetched_by_the_stage_in_region_on_vulkan() {
         use crate::core::platform::values::{
-            AttributeDesc, BufferLayoutDesc, FullComputePipelineDesc, StageInputDesc,
+            AttributeDesc, BufferLayoutDesc, ComputeFields, FullComputePipelineDesc,
+            StageInputDesc,
         };
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
@@ -1208,7 +1209,10 @@ mod tests {
         };
         let make = |layout: BufferLayoutDesc| {
             let desc = FullComputePipelineDesc {
-                stage_input: Some(stage_input(layout)),
+                fields: ComputeFields {
+                    stage_input: Some(stage_input(layout)),
+                    ..ComputeFields::default()
+                },
                 ..FullComputePipelineDesc::new(&kernel)
             };
             device.new_compute_pipeline_state_full(&desc)

@@ -939,11 +939,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         let has_object = desc.object.is_some();
         let limits = MeshLimits {
             object_threads: if has_object {
-                or_1024(desc.max_total_threads_per_object_threadgroup)
+                or_1024(desc.fields.max_total_threads_per_object_threadgroup)
             } else {
                 0
             },
-            mesh_threads: or_1024(desc.max_total_threads_per_mesh_threadgroup),
+            mesh_threads: or_1024(desc.fields.max_total_threads_per_mesh_threadgroup),
             object_width: if has_object { 32 } else { 0 },
             mesh_width: 32,
             grid: u64::MAX,
