@@ -23,7 +23,11 @@
 //! LE's, but the few the model keeps ([`KEPT`]): the read of its version, the stored link keys'
 //! commands, and what the guest sets toward its own controller alone. The model answers those
 //! itself, as without the arbiter, and refuses the vendor commands as unknown. The guest's
-//! address is then the host adapter's, under which its links go on the air. The model's claims
+//! address is then the host adapter's, under which its links go on the air, and it stays that
+//! once the guest has read it, whether or not the service runs, for as long as the device lives:
+//! macOS keeps its Bluetooth keys with the address they were made under, and its Bluetooth daemon,
+//! where it starts under another, deletes them all, the user's pairings with them (measured on
+//! macOS 26.7.2). The model's claims
 //! are its own where it answers, the arbiter's where the arbiter does, and the link manager's
 //! features the arbiter's, as the guest's links are the host adapter's ([`merge`]): the guest's
 //! reads of them go to the arbiter, and its answer is merged with the model's on the way back.

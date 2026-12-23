@@ -59,6 +59,9 @@ pub const INQUIRY_CANCEL: u16 = 0x0402;
 /// HCI Reset.
 pub const RESET: u16 = 0x0c03;
 
+/// Read BD_ADDR.
+pub const READ_BD_ADDR: u16 = 0x1009;
+
 /// A standard command the model answers: its opcode, its bit in the map of supported commands
 /// (octet × 8 + bit), and the length of its return parameters, the status byte included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,7 +403,7 @@ impl Controller {
                 put(4, &acl_n.to_le_bytes());
                 put(6, &sco_n.to_le_bytes());
             }
-            0x1009 => put(1, &self.address),
+            READ_BD_ADDR => put(1, &self.address),
             0x2002 => {
                 let (len, n) = identity::LE_BUFFERS;
                 put(1, &len.to_le_bytes());

@@ -300,9 +300,11 @@ fn the_model_answers_its_own_commands_while_linked() {
 }
 
 /// The guest reads the host adapter's address while linked, under which its links go on the
-/// air, and the VM's own while the model answers alone. A service that comes later is linked to
-/// at the next power-on or the guest's next HCI Reset, after either of which a guest's stack
-/// reads the address again, and not before.
+/// air, and the VM's own while the model answers alone and has not been linked. A service that
+/// comes later is linked to at the next power-on or the guest's next HCI Reset, after either of
+/// which a guest's stack reads the address again, and not before. Once the guest has read the
+/// adapter's address, it keeps it with the service gone, over its resets and power-ons: under
+/// another, macOS would delete its pairings.
 #[test]
 fn the_guests_address_is_the_host_adapters_while_linked() {
     let adapter = [0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11];
@@ -331,6 +333,21 @@ fn the_guests_address_is_the_host_adapters_while_linked() {
         assert_eq!(link.command().0, 0x1009);
         link.send(&commands::complete(0x1009, &adapter));
         assert_eq!(returns(&take(&d, 6 + 7), 0x1009), adapter);
+    }
+    a.listener = None;
+    std::fs::remove_file(&a.socket.0).unwrap();
+    for reset in [false, true] {
+        if reset {
+            d.reset();
+        } else {
+            // The link's end told the guest that its controller failed.
+            let failed = h4::event(commands::HARDWARE_ERROR, &[0]);
+            assert_eq!(take(&d, failed.len()), failed);
+        }
+        d.write(&command(0x0c03, &[]));
+        assert_eq!(returns(&take(&d, 6 + 1), 0x0c03), [0]);
+        d.write(&command(0x1009, &[]));
+        assert_eq!(returns(&take(&d, 6 + 7), 0x1009), adapter, "kept");
     }
 }
 

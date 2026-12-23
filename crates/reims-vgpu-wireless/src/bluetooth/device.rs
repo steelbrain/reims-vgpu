@@ -29,7 +29,8 @@ pub const MAX_PENDING: usize = 0x1_0000;
 /// What the device is made with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The controller's address.
+    /// The controller's address, until the guest has read the host adapter's
+    /// ([`super::sharing`]).
     pub address: [u8; 6],
 }
 
@@ -541,7 +542,7 @@ impl Inner {
     }
 
     /// The controller back to its state at power-on: no bytes waiting, none half-framed, its
-    /// configured address, and no link to the arbiter until the guest's next packet. Counted.
+    /// address, and no link to the arbiter until the guest's next packet. Counted.
     fn power_on(&mut self) {
         self.controller = Controller::new(self.config.address);
         self.splitter = Splitter::new(Limits::H4);
@@ -660,9 +661,10 @@ impl Inner {
 
     /// The link to the arbiter goes, counted as `why` where one was up; the model answers alone
     /// until it links again, and where the link failed or ended (`why`), first the inquiry that ran
-    /// on it ends, and the command the arbiter left unanswered is answered. Where the arbiter had served the guest on it, the guest's links
-    /// went with it, and the guest is told that its controller failed, with Hardware Error, once
-    /// for the link and at most [`FAILURES_MOST`] times in [`FAILURES_WITHIN`].
+    /// on it ends, and the command the arbiter left unanswered is answered. Where the arbiter had
+    /// served the guest on it, the guest's links went with it, and the guest is told that its
+    /// controller failed, with Hardware Error, once for the link and at most [`FAILURES_MOST`]
+    /// times in [`FAILURES_WITHIN`].
     fn unlink(&mut self, why: Option<&str>) {
         let Some(shared) = self.shared.as_mut() else {
             return;
@@ -767,6 +769,14 @@ impl Inner {
                 .take_if(|(o, _)| complete && *o == opcode)
                 .map(|(_, returns)| returns)
         });
+        if complete
+            && opcode == commands::READ_BD_ADDR
+            && let Some(&[commands::SUCCESS, a, b, c, d, e, f]) = bytes.get(5..)
+        {
+            // The guest's from here on, with the service or without.
+            self.config.address = [a, b, c, d, e, f];
+            self.controller.address = self.config.address;
+        }
         let Some(model) = mine else {
             let mut packet = vec![h4::EVENT];
             packet.extend_from_slice(&bytes);

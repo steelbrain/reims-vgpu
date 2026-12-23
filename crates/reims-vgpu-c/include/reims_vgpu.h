@@ -241,7 +241,7 @@ typedef struct {
   // sizeof(RvgBluetoothDeviceConfig) as the host was compiled.
   uint32_t struct_size;
   // The controller's address; not all zero. The guest reads the host adapter's in its place
-  // while the device is linked to the arbiter.
+  // while the device is linked to the arbiter, and from then on for as long as the device lives.
   uint8_t address[6];
   // The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
   // where the Bluetooth sharing arbiter runs: at the guest's first packet after its create
