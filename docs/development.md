@@ -207,7 +207,11 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   them from the same commit, in Arch Linux's container: Reims OS's packages (`os/build-pkgs.sh`),
   whose reims-vgpu is a build of the commit of its own against Arch Linux's libraries (the Linux
   archive links Debian's), and the ISO that carries them (`os/build-iso.sh`), which must stay
-  under 2 GiB, the most a release takes in one file. The job then boots each of the ISO's UEFI
+  under 2 GiB, the most a release takes in one file. The installer, CachyOS's cachyos-calamares,
+  is linked to one version of kpmcore's library, which Arch Linux can replace before CachyOS
+  builds the installer against the new one: the build then takes the last kpmcore that fits from
+  Arch Linux's archive (`os/kpmcore-pins`), and it fails where a library that the installer or one
+  of its modules names is missing from the live system. The job then boots each of the ISO's UEFI
   entries and its BIOS entry in a VM with KVM (`os/check-boot.sh`, below), and a failed check
   fails it; where the runner gives no KVM, the job fails without booting. It also checks what the
   installer's driver step gives an NVIDIA card (`os/check-chwd.sh`, below), and a failed check
@@ -269,7 +273,8 @@ out at syslinux's prompt (`modprobe.blacklist=bochs`) so that only the video BIO
 can give a DRM card. It reads the guest over its serial console: the default entry's command
 line, nouveau not loaded and refused by the kernel, and the session's sway; the safe graphics
 entry's command line, its DRM card on simpledrm, and the session's sway; the BIOS entry's command
-line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. Each boot
+line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. In each
+the installer's window must show within 120 s of the session. Each boot
 that read its guest ends by the guest's own power-off: `sudo -n systemctl poweroff` in its shell,
 then QMP's `SHUTDOWN` event with the reason `guest-shutdown` within 60 s, which fails the entry
 otherwise; QEMU is quit only after that ([lessons.md](lessons.md)). A UEFI
