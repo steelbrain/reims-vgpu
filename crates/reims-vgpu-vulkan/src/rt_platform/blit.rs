@@ -978,11 +978,29 @@ fn encode(
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Each command [`report`] counted on the thread, in order, and what stopped it: for a test of
+    /// the order a run's refusals come in.
+    pub(super) static REPORTED: std::cell::RefCell<Vec<(&'static str, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Counts the command `sel` that `stopped` stopped under its kind: Metal's refusal, the unbuilt
 /// piece's code, or rt's refusal's kind (a texture's pixel format's own). Called for a refused
 /// command alone: one rt records counts nothing.
 #[cold]
 pub(super) fn report(sel: &'static str, stopped: Stop) {
+    #[cfg(test)]
+    REPORTED.with_borrow_mut(|reported| {
+        let why = match &stopped {
+            Stop::Metal(what) => (*what).to_owned(),
+            Stop::Unbuilt(_) => "unbuilt".to_owned(),
+            Stop::Rt(error) => format!("{error:?}"),
+            Stop::Counted => "counted".to_owned(),
+        };
+        reported.push((sel, why));
+    });
     match stopped {
         Stop::Metal(what) => refused_as(sel, RtRefusal::Refused, &what),
         Stop::Unbuilt(piece) => refuse(piece, sel),

@@ -1820,6 +1820,7 @@ mod tests {
         FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, OptionSet, PassSet,
         SamplerDesc, TessellationDesc, TextureDesc, VertexDesc,
     };
+    use crate::rt_platform::blit::REPORTED;
     use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{
         PassFields, RtCommandBuffer, RtComputePipeline, RtDevice, RtFunction, RtIcb, RtTexture,
@@ -2648,10 +2649,12 @@ mod tests {
         Ok(())
     }
 
-    /// On the GPU the test holds: a run of every command it takes ([`RunCmd`]), one of them refused
-    /// (a sampler past Metal's 16 slots), leaves the pixels, the counted refusals, the names and
+    /// On the GPU the test holds: a run of every command it takes ([`RunCmd`]) leaves the
+    /// pixels, the refusals, each with its command and its reason, in their order, the names and
     /// the answer its commands leave one at a time: green left of the middle of the target, where
-    /// an indexed draw goes, and cyan right of it, where one from a base vertex does.
+    /// an indexed draw goes, and cyan right of it, where one from a base vertex does. So it does
+    /// with a command the platform refuses in its middle, each kind of bind past its last slot and
+    /// a draw of no primitive type, alone and with one after each of its commands.
     #[test]
     fn a_run_of_every_command_matches_the_commands_alone_on_vulkan() -> Result<(), &'static str> {
         let platform = RtPlatform::new();
@@ -2722,10 +2725,6 @@ mod tests {
                 sampler: Some(&sampler),
                 index: 0,
             },
-            RunCmd::FragmentSampler {
-                sampler: Some(&sampler),
-                index: 99,
-            },
             RunCmd::VertexBuffer {
                 buffer: Some(&buffer),
                 offset: 36,
@@ -2763,11 +2762,12 @@ mod tests {
             let encoder = cb.render_encoder(on, &pass).map_err(|_| "a pass raised")?;
             let encoder = encoder.ok_or("no render encoder")?;
             let before = refusals();
+            REPORTED.take();
             let answer = match at_once {
                 true => encoder.at_once(on, run).ok_or("not taken at once")?,
                 false => encode_each(&encoder, on, run),
             };
-            let refused = refusals() - before;
+            let (refused, reported) = (refusals() - before, REPORTED.take());
             let names = encoder.open.lock().borrow_mut().naming.names().cloned();
             let names = names.map(|n| (n.bound_buffers, n.operands));
             assert_eq!(
@@ -2779,18 +2779,82 @@ mod tests {
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
             let mut pixels = [0; 64];
             target.read_pixels(&mut pixels, 16);
-            Ok::<_, &'static str>((answer, refused, names, pixels))
+            Ok::<_, &'static str>((answer, refused, names, pixels, reported))
         };
-        let good: Vec<_> = (run.iter().copied())
-            .filter(|c| !matches!(c, RunCmd::FragmentSampler { index: 99, .. }))
-            .collect();
-        for (run, refused, answer) in [
-            (&run[..], 1, Encoded::REFUSED),
-            (&good[..], 0, Encoded::RECORDED),
-        ] {
-            let together = whole(run, true)?;
-            assert_eq!(together, whole(run, false)?);
-            assert_eq!((together.0, together.1), (Ok(answer), refused));
+        let three = Vertices::Run { start: 0, count: 3 };
+        let bad = [
+            RunCmd::VertexBuffer {
+                buffer: Some(&buffer),
+                offset: 0,
+                index: 99,
+            },
+            RunCmd::VertexBuffer {
+                buffer: Some(&buffer),
+                offset: 0,
+                index: u64::MAX,
+            },
+            RunCmd::VertexBufferOffset {
+                offset: 0,
+                index: 99,
+            },
+            RunCmd::FragmentBuffer {
+                buffer: Some(&buffer),
+                offset: 0,
+                index: 99,
+            },
+            RunCmd::FragmentBufferOffset {
+                offset: 0,
+                index: 99,
+            },
+            RunCmd::FragmentTexture {
+                texture: Some(&sampled),
+                index: 999,
+            },
+            RunCmd::FragmentSampler {
+                sampler: Some(&sampler),
+                index: 99,
+            },
+            RunCmd::VertexDraw(VertexDraw {
+                buffer: Some(&buffer),
+                offset: 0,
+                index: 99,
+                primitive_type: u64::MAX,
+                vertices: three,
+            }),
+            RunCmd::Draw {
+                primitive_type: u64::MAX,
+                vertices: three,
+                instances: Instances::One,
+            },
+        ];
+        // `run` alone; with each of `bad` in its middle, after its state is set; and with one of
+        // them after each of its commands.
+        let mut runs = vec![(run.to_vec(), Vec::new())];
+        for one in bad {
+            let mut with = run.to_vec();
+            with.insert(run.len() / 2, one);
+            runs.push((with, vec![one]));
+        }
+        let among: Vec<_> = bad.iter().copied().cycle().take(run.len()).collect();
+        let each = run.iter().zip(&among).flat_map(|(&good, &bad)| [good, bad]);
+        runs.push((each.collect(), among));
+        for (run, bad) in runs {
+            let together = whole(&run, true)?;
+            assert_eq!(together, whole(&run, false)?);
+            let stopped: Vec<_> = (bad.iter())
+                .flat_map(|one| one.first().into_iter().chain([one.command()]))
+                .map(|cmd| cmd.selector())
+                .collect();
+            let reported: Vec<_> = together.4.iter().map(|(sel, _)| *sel).collect();
+            assert_eq!(reported, stopped);
+            let answer = match bad.is_empty() {
+                true => Encoded::RECORDED,
+                false => Encoded::REFUSED,
+            };
+            assert_eq!(
+                (together.0, together.1),
+                (Ok(answer), stopped.len() as u64)
+            );
             let expected = std::array::from_fn(|i| match i / 4 % 4 {
                 0 | 1 => green[i % 4],
                 _ => cyan[i % 4],

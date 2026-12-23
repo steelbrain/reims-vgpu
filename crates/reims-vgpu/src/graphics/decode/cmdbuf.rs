@@ -5709,7 +5709,8 @@ mod tests {
     use reims_vgpu_graphics::wire::{
         RGFX_CB_INTERNAL, RGFX_CB_INVALID_RESOURCE, RGFX_CB_OK, RGFX_CMD_BUFFER_CREATE,
         RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_EVENT_CREATE, RGFX_CMD_QUEUE_CREATE,
-        RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_TEXTURE_CREATE,
+        RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+        RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_TEXTURE_CREATE,
         RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_EVT_CB_COMPLETE,
         RGFX_SURFACE_NO_WRITERS, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE,
         RgfxBufferCreate, RgfxCbComplete, RgfxObjectCreate, RgfxQueueCreate, RgfxSharedEventCreate,
@@ -6128,7 +6129,11 @@ mod tests {
     /// Every op the walk takes into a run ([`GraphicsDecoder::gathered`]) reaches the platform as
     /// it does alone, with the same arguments and in the same order, and so do those it does not
     /// take: a nil pipeline, a range of two samplers, a texture and a sampler the context does not
-    /// hold, at which the walk faults, and a body too short.
+    /// hold, at which the walk faults, and a body too short. Where one op among them goes wrong, the
+    /// run fails as its ops do alone: an object whose create the host refused, which the buffer's
+    /// completion tells of; one the context does not hold; and a raise of the platform's at each
+    /// call in turn, with a refused object named later. The answer, the calls and the completions
+    /// are the same, in the same order.
     #[test]
     fn every_op_of_a_run_reaches_the_platform_as_it_does_alone() {
         use reims_vgpu_vulkan::core::platform::resource::Library as _;
@@ -6259,9 +6264,16 @@ mod tests {
             draw_ops(2, 16, 3),
             indexed_draw_ops(2, 16, 3, 12),
         ];
-        let walked = |ops: &[u8], gathers| {
+        // Objects whose creates the host refused: a buffer, a texture, a sampler and a pipeline.
+        const REFUSED: [u64; 4] = [90, 91, 92, 93];
+        // What a walk of `ops` leaves, whose platform raises at the `raises.1`th call of
+        // `raises.0`, counted from 0.
+        let walked = |ops: &[u8], gathers, raises: Option<(&str, u64)>| {
             GATHERS.set(gathers);
             let (p, mut dec) = setup();
+            let completed = Arc::new(Mutex::new(Vec::<RgfxCbComplete>::new()));
+            let sink = Arc::clone(&completed);
+            dec.set_completion_sink(Arc::new(move |record| sink.lock().push(record)));
             let device = p.device();
             let library = device.new_library(&[0; 8]).unwrap().unwrap().unwrap();
             let f = library.new_function(OnFault::Die, "f").unwrap().unwrap();
@@ -6277,13 +6289,32 @@ mod tests {
             let sampler = device.new_sampler_state(&SamplerDesc::default());
             let sampler = ObjHandle::Sampler(sampler.unwrap().unwrap());
             assert_eq!(dec.insert(SAMPLER, sampler).unwrap(), Ok(()));
+            for (id, kind, cause) in [
+                (REFUSED[0], RGFX_CMD_BUFFER_CREATE, refused::Cause::Memory),
+                (REFUSED[1], RGFX_CMD_TEXTURE_CREATE, refused::Cause::Other),
+                (REFUSED[2], RGFX_CMD_SAMPLER_CREATE, refused::Cause::Other),
+                (
+                    REFUSED[3],
+                    RGFX_CMD_RENDER_PIPELINE_CREATE,
+                    refused::Cause::Other,
+                ),
+            ] {
+                dec.refuse(id, kind, cause);
+            }
+            if let Some((sel, skip)) = raises {
+                let raise = Step::raise("NSInvalidArgumentException", "a test's");
+                p.script().after(sel, skip, raise);
+            }
             let mark = p.call_log().mark();
             let answer = dec.decode(&device, &command_buffer_message(100, 1, ops));
             p.world().complete_all(CompleteOn::Caller);
             GATHERS.set(Gathers::All);
             let calls = p.call_log().since(mark).into_iter();
             let calls: Vec<_> = calls.map(|c| (c.sel, c.args)).collect();
-            (format!("{answer:?}"), calls)
+            let ends: Vec<_> = (completed.lock().iter())
+                .map(|r| (r.cb_obj_id, r.status, r.error_code))
+                .collect();
+            (format!("{answer:?}"), calls, ends)
         };
         let (_, dec) = setup();
         for one in &taken[3..5] {
@@ -6319,11 +6350,73 @@ mod tests {
             ),
         ] {
             let ops = pass_of(&ops);
-            let together = walked(&ops, Gathers::All);
-            assert_eq!(together, walked(&ops, Gathers::None), "{case}");
-            assert_eq!(together, walked(&ops, Gathers::VertexDraws), "{case}");
+            let together = walked(&ops, Gathers::All, None);
+            assert_eq!(together, walked(&ops, Gathers::None, None), "{case}");
+            assert_eq!(together, walked(&ops, Gathers::VertexDraws, None), "{case}");
             assert!(together.1.len() > taken.len(), "{case}: {together:?}");
         }
+        // Each op that names an object, naming one refused or, as 99, none the context holds.
+        let naming = |[buffer, state, tex, sampler]: [u64; 4]| {
+            let vertex = RgfxOpSetVertexBuffer {
+                buffer_obj_id: buffer,
+                ..bind
+            };
+            let fragment = RgfxOpSetFragmentBuffer {
+                buffer_obj_id: buffer,
+                ..fragment
+            };
+            [
+                op(RGFX_OP_RENDER_SET_VERTEX_BUFFER, vertex.as_bytes()),
+                op(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER, fragment.as_bytes()),
+                texture(tex, 1),
+                sampler_ops(3, &[sampler]),
+                pipeline(state),
+                draw_ops(buffer, 16, 3),
+                indexed_draw_ops(2, 16, buffer, 12),
+            ]
+        };
+        let refused = naming([REFUSED[0], REFUSED[3], REFUSED[1], REFUSED[2]]);
+        let good = walked(&pass_of(&all), Gathers::All, None);
+        for (k, bad) in refused.iter().chain(&naming([99; 4])).enumerate() {
+            let ops = pass_of(&cut(bad.clone()));
+            let together = walked(&ops, Gathers::All, None);
+            assert_eq!(together, walked(&ops, Gathers::None, None), "bad op {k}");
+            // A refused object fails the buffer at its completion; no object, at the op.
+            let ended = match k < refused.len() {
+                true => together.2 != good.2,
+                false => together.0 != good.0,
+            };
+            assert!(ended, "bad op {k}: {together:?}");
+        }
+        // Every refused object named, a good op after each.
+        let mixed: Vec<_> = (refused.iter().zip(&taken))
+            .flat_map(|(bad, good)| [&bad[..], &good[..]].concat())
+            .collect();
+        let ops = pass_of(&cut(mixed));
+        let together = walked(&ops, Gathers::All, None);
+        assert_eq!(together, walked(&ops, Gathers::None, None));
+        // A raise at each of the encoder's calls, a refused texture named after them all.
+        let ops = pass_of(&[&all[..], &refused[2][..], &all[..]].concat());
+        let sels: Vec<_> = good.1.iter().map(|(sel, _)| *sel).collect();
+        let mut raised = 0;
+        for (k, sel) in sels.iter().enumerate() {
+            if !(sel.starts_with("setVertex")
+                || sel.starts_with("setFragment")
+                || sel.starts_with("setRenderPipeline")
+                || sel.starts_with("setViewport")
+                || sel.starts_with("setScissor")
+                || sel.starts_with("draw"))
+            {
+                continue;
+            }
+            let before = sels[..k].iter().filter(|s| *s == sel).count() as u64;
+            let together = walked(&ops, Gathers::All, Some((*sel, before)));
+            let alone = walked(&ops, Gathers::None, Some((*sel, before)));
+            assert_eq!(together, alone, "a raise at call {k}, {sel}");
+            assert_ne!(together.0, good.0, "a raise at call {k}, {sel}");
+            raised += 1;
+        }
+        assert!(raised >= taken.len(), "{sels:?}");
     }
 
     /// The walk takes a vertex buffer's bind and the draw after it together, of primitives or of
