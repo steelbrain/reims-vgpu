@@ -582,7 +582,8 @@ user_install() {
   fi
   log=$(mktemp "$(unix "${RUNNER_TEMP:-/tmp}")/sudo-log.XXXXXX")
   sudo_told "$log" bash "$ROOT/scripts/install-ctl.sh" --yes
-  sudo_only "$log" 'apt-get (update|install -y .+)'
+  # apt's lists and packages, in the one sudo that offer_missing runs.
+  sudo_only "$log" 'sh -c apt-get update && apt-get install -y "\$@" sh .+'
   echo "install: sudo ran $(wc -l <"$log" | tr -d ' ') times, for the packages alone"
   [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]] || return 0
   # The runner's account may make symbolic links, so the second run is told that it may not.
