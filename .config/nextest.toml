@@ -45,6 +45,11 @@ threads-required = "num-test-threads"
 # the leg little.
 [test-groups]
 vulkan-devices = { max-threads = 3 }
+# The tests that open an NVENC session. A GeForce's driver takes only so many at once, over the
+# whole host (NVIDIA's encoder support matrix). Run up to 16 at a time, one of them was refused
+# its session (NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY) and passed alone (an RTX 2080, 2026-12-23,
+# job 115185).
+nvenc-sessions = { max-threads = 3 }
 
 # The NVIDIA legs end a test that runs past five minutes, so a stuck test fails the leg by name
 # instead of holding it to the job's limit. On an RTX 3090 (driver 620.70.06, 2026-12-02), seven
@@ -74,6 +79,23 @@ filter = '''
     )
 '''
 test-group = "vulkan-devices"
+
+# The tests that open an NVENC session, or the device's NVIDIA arm, which opens one to ask what
+# the GPU encodes; those that run alone (above) stay out, as they do of the group before.
+[[profile.nvidia.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = '''
+    (
+        (package(reims-vgpu-video) & test(/^nvidia::(annex_b|nvenc::encoder)::tests::/))
+      | (package(reims-vgpu)
+            & (test(/^graphics::nvidia::/) | test(/^graphics::video_harness::card::.*_on_nvdec$/)))
+    )
+  - (
+        test(/_costs?((_on)?_vulkan)?$/)
+      | test(=graphics::nvidia::encode::tests::the_in_place_check_leaves_no_nvenc_session)
+    )
+'''
+test-group = "nvenc-sessions"
 
 # GitHub CI's profile (.github/workflows/ci.yml, docs/development.md "CI"), whose runners have no
 # GPU: every test but those that make an rt device. They are the tests the nvidia profile's
