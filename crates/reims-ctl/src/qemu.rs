@@ -10,7 +10,7 @@
 //! - a QMP socket (`-qmp`), through which reims-ctl stops the VM;
 //! - QEMU's trace of each ask to shut the VM down, with its cause, in QEMU's log
 //!   ([`SHUTDOWN_TRACE`]), which tells why a stopped VM stopped
-//!   ([`crate::runtime::stop_reason`]);
+//!   ([`crate::runtime::stopped`]);
 //! - QEMU's pid file;
 //! - user networking with virtio-net, an optional SSH port forward, and the host ports it
 //!   forwards into the guest ([`crate::vm::Forward`]); with networking off,

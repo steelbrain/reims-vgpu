@@ -191,7 +191,8 @@ fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
             .and_then(|b| library_build(&String::from_utf8_lossy(&b)))
     };
     let Some(p) = runtime::pid(vm) else {
-        let state = stopped_state(&runtime::run_log(&log));
+        let log = runtime::run_log(&log);
+        let state = stopped_state(&log, runtime::ended(vm, &log));
         let head = builds(env!("REIMS_CTL_STAMP"), &Library::Log(in_log()), install);
         return Run {
             state,
@@ -375,17 +376,17 @@ fn ask_pacing(socket: &Path, log: &Path, apart: Duration, wait: Duration) -> Str
 }
 
 /// state.txt's lines for a VM that is not running, whose QEMU log ends with `log`: why it
-/// stopped ([`runtime::stopped`]), and whether the library's degradation counts in the log are as
+/// stopped, `ended` ([`runtime::ended`]), and whether the library's degradation counts in the log are as
 /// of the run's end, which they are where QEMU exited, as the library writes them at the
 /// process's exit; where it was killed, crashed or a fatal error ended it, the log's last are
 /// from earlier in the run, or there are none. Only "stopped" for a run whose end its log does
 /// not tell (an earlier reims-ctl's start).
-fn stopped_state(log: &str) -> String {
-    let Some(s) = runtime::stopped(log) else {
+fn stopped_state(log: &str, ended: Option<runtime::Stopped>) -> String {
+    let Some(s) = ended else {
         return "stopped\n".to_string();
     };
     let counted = runtime::last_run_has(log, COUNTS_LINE);
-    let counts = match (s.exited, counted) {
+    let counts = match (s.exited(), counted) {
         (true, _) => {
             "degradation counts: as of the run's end: the library writes them into logs/qemu.log \
              as QEMU exits, where it had counted any"
@@ -1247,6 +1248,7 @@ mod tests {
     /// or there are none. A run whose end its log does not tell says "stopped" alone.
     #[test]
     fn a_stopped_vms_state_says_whether_its_counts_are_as_of_its_end() {
+        let state = |log: &str| stopped_state(log, runtime::stopped(log));
         let run = |trace: &str, lines: &str| {
             format!(
                 "reims-ctl 0.1.0 started t at 2026-12-02 11:00:00 -0800\n#!/bin/sh\n\
@@ -1257,7 +1259,7 @@ mod tests {
         let counts = "reims-vgpu: degradation counts: rt-refused-x 2\n";
         let shut = format!("{counts}qemu_system_shutdown_request reason=6\n{counts}");
         assert_eq!(
-            stopped_state(&run(traced, &shut)),
+            state(&run(traced, &shut)),
             "stopped: its guest shut down\n\
              degradation counts: as of the run's end: the library writes them into \
              logs/qemu.log as QEMU exits, where it had counted any\n"
@@ -1265,21 +1267,21 @@ mod tests {
         let killed = "stopped: QEMU ended without shutting it down, as it does when killed or when it \
              crashes\n";
         assert_eq!(
-            stopped_state(&run(traced, counts)),
+            state(&run(traced, counts)),
             format!(
                 "{killed}degradation counts: not as of the run's end, which wrote none: \
                  logs/qemu.log's last are from earlier in the run\n"
             )
         );
         assert_eq!(
-            stopped_state(&run(traced, "")),
+            state(&run(traced, "")),
             format!(
                 "{killed}degradation counts: none in logs/qemu.log from this run, whose end \
                  wrote none\n"
             )
         );
-        assert_eq!(stopped_state(&run("", counts)), "stopped\n");
-        assert_eq!(stopped_state(""), "stopped\n");
+        assert_eq!(state(&run("", counts)), "stopped\n");
+        assert_eq!(state(""), "stopped\n");
     }
 
     /// The lines a QEMU's library writes to its stderr, the VM's log, at an ask: its counts,

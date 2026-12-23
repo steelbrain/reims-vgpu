@@ -582,14 +582,20 @@ impl App {
             None if crate::first_boot::left(vm) => Some("stopped, its first boot unfinished"),
             None => None,
         };
-        let s = match (planned, runtime::stopped(&text)) {
+        let end = match planned {
+            Some(_) => None,
+            None => runtime::ended(vm, &text),
+        };
+        if let Some(end) = &end
+            && let Some(next) = end.next(&name)
+        {
+            let log = paths::tilde(&log);
+            let s = format!("{name}: stopped. {next}. {} (its QEMU log: {log})", end.why);
+            // An error, which stays until another line replaces it.
+            return self.say(&s, Level::Error);
+        }
+        let s = match (planned, end) {
             (Some(state), _) => format!("{name}: {state}"),
-            (None, Some(end)) if !end.exited => {
-                let (next, log) = (runtime::after_a_crash(&name), paths::tilde(&log));
-                let s = format!("{name}: stopped. {next}. {} (its QEMU log: {log})", end.why);
-                // An error, which stays until another line replaces it.
-                return self.say(&s, Level::Error);
-            }
             (None, Some(end)) => format!("{name}: stopped: {}", end.why),
             (None, None) => format!("{name}: stopped"),
         };

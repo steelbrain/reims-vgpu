@@ -528,9 +528,11 @@ pub fn state_line(vm: &Vm, pid: Option<i32>, paused: Option<&Paused>) -> String 
             "stopped, its first boot unfinished: reims-ctl start {} finishes it",
             vm.name()
         ),
-        (None, _) => match stopped(&run_log(&vm.qemu_log())) {
-            Some(end) if end.exited => format!("stopped: {}", end.why),
-            Some(end) => format!("stopped: {}. {}", end.why, after_a_crash(vm.name())),
+        (None, _) => match ended(vm, &run_log(&vm.qemu_log())) {
+            Some(end) => match end.next(vm.name()) {
+                Some(next) => format!("stopped: {}. {next}", end.why),
+                None => format!("stopped: {}", end.why),
+            },
             None => "stopped".into(),
         },
     }
@@ -584,12 +586,12 @@ pub fn fatal_line(log: &str) -> Option<String> {
         .find_map(|l| l.find(FATAL).map(|i| l[i..].trim_end().to_string()))
 }
 
-/// Why the stopped `vm` stopped, as the last run in its QEMU log tells ([`stop_reason`]).
+/// Why the stopped `vm` stopped ([`ended`]).
 pub fn stopped_why(vm: &Vm) -> Option<String> {
-    stop_reason(&run_log(&vm.qemu_log()))
+    ended(vm, &run_log(&vm.qemu_log())).map(|s| s.why)
 }
 
-/// What to do after the VM `name` ended by a fault ([`Stopped::exited`] is false).
+/// What to do after the VM `name` ended by a fault ([`End::Fault`]).
 pub fn after_a_crash(name: &str) -> String {
     format!(
         "Start it again; if it happens again, reims-ctl report {name} zips what a bug report needs"
@@ -601,14 +603,100 @@ pub fn after_a_crash(name: &str) -> String {
 pub struct Stopped {
     /// Why it stopped, as a stopped VM's state says it.
     pub why: String,
-    /// Whether QEMU exited, as it does on an ask to shut the VM down (a signal's among them),
-    /// with the library's exit and the lines it writes there: its degradation counts. Not where
-    /// it was killed, crashed or reims-vgpu's fatal error ended it.
-    pub exited: bool,
+    pub end: End,
+}
+
+/// How a run ended ([`Stopped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// QEMU exited, as it does on an ask to shut the VM down (a signal's among them), with the
+    /// library's exit and the lines it writes there: its degradation counts.
+    Exited,
+    /// reims-vgpu's fatal error ended it.
+    Fault,
+    /// QEMU ended with no word of it in its log, as it does when it is killed or crashes.
+    Untold,
+    /// The host ran out of memory, and the system killed QEMU for it ([`ended`]).
+    OutOfMemory,
+}
+
+impl Stopped {
+    /// Whether QEMU exited by itself ([`End::Exited`]).
+    pub fn exited(&self) -> bool {
+        self.end == End::Exited
+    }
+
+    /// What to do next with the VM `name`; None where its end was asked for.
+    pub fn next(&self, name: &str) -> Option<String> {
+        match self.end {
+            End::Exited => None,
+            End::Fault | End::Untold => Some(after_a_crash(name)),
+            End::OutOfMemory => Some(format!(
+                "Close programs, or give it less with reims-ctl set {name} --memory SIZE, and \
+                 start it again"
+            )),
+        }
+    }
+}
+
+/// How `vm`'s last run ended: as its QEMU log `log` tells ([`stopped`]), and where that knows no
+/// cause, as the user's journal does of the VM's scope. Under memory pressure the kernel's OOM
+/// killer, or systemd-oomd, kills QEMU with nothing in its log, and the user's systemd manager
+/// writes which into its journal.
+pub fn ended(vm: &Vm, log: &str) -> Option<Stopped> {
+    ended_by(log, &|| scope_journal(vm))
+}
+
+/// [`ended`], with the journal's lines on the VM's scope read by `journal`.
+fn ended_by(log: &str, journal: &dyn Fn() -> Option<String>) -> Option<Stopped> {
+    let run = stopped(log)?;
+    if run.end == End::Untold && journal().is_some_and(|j| killed_for_memory(&j)) {
+        return Some(Stopped {
+            why: "this computer ran out of memory, and the system ended the VM".into(),
+            end: End::OutOfMemory,
+        });
+    }
+    Some(run)
+}
+
+/// Whether `journal`, the lines a systemd manager wrote of a unit, say that a process of it was
+/// killed for want of memory: by the kernel's OOM killer or by systemd-oomd (systemd's
+/// src/core/unit.c, `unit_check_oom` and `unit_check_oomd_kill`).
+fn killed_for_memory(journal: &str) -> bool {
+    journal.lines().any(|l| {
+        l.contains("killed by the OOM killer")
+            || l.contains("systemd-oomd killed") && l.contains("in this unit")
+    })
+}
+
+/// What the user's systemd manager wrote into its journal of `vm`'s scope since the VM's last
+/// start, which made its QEMU log; None where there is no journal to read or no such log.
+#[cfg(target_os = "linux")]
+fn scope_journal(vm: &Vm) -> Option<String> {
+    let log = std::fs::metadata(vm.qemu_log()).ok()?;
+    let start = log.created().or_else(|_| log.modified()).ok()?;
+    let start = start.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let out = std::process::Command::new("journalctl")
+        .args(["--user", "--quiet", "--no-pager", "--output=cat"])
+        .arg(format!("--unit={}", scope_unit(vm.name())))
+        .arg(format!("--since=@{start}"))
+        .arg("--lines=50")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// None: a start takes a scope on Linux alone.
+#[cfg(not(target_os = "linux"))]
+fn scope_journal(_vm: &Vm) -> Option<String> {
+    None
 }
 
 /// Why a VM whose QEMU log ends with `log` stopped ([`stopped`]).
-pub fn stop_reason(log: &str) -> Option<String> {
+#[cfg(test)]
+fn stop_reason(log: &str) -> Option<String> {
     stopped(log).map(|s| s.why)
 }
 
@@ -629,7 +717,7 @@ pub fn stopped(log: &str) -> Option<Stopped> {
     if let Some(fatal) = fatal_line(log) {
         return Some(Stopped {
             why: fatal,
-            exited: false,
+            end: End::Fault,
         });
     }
     let (command, run) = last_run(log);
@@ -675,10 +763,11 @@ pub fn stopped(log: &str) -> Option<Stopped> {
         }
         (None, None) => return None,
     };
-    Some(Stopped {
-        why,
-        exited: cause.is_some() || signal.is_some(),
-    })
+    let end = match cause.is_some() || signal.is_some() {
+        true => End::Exited,
+        false => End::Untold,
+    };
+    Some(Stopped { why, end })
 }
 
 /// What is wrong with the host or the VM's files for a start, if anything.
@@ -6043,7 +6132,7 @@ mod tests {
             assert_eq!(why(&format!("an error\nreims-ctl: {line}\n")), None);
         }
         // Whether QEMU exited, writing the library's counts at its exit.
-        let exited = |lines: &str| stopped(&run(traced, lines)).map(|s| s.exited);
+        let exited = |lines: &str| stopped(&run(traced, lines)).map(|s| s.exited());
         assert_eq!(
             exited("qemu_system_shutdown_request reason=5\n"),
             Some(true)
@@ -6054,6 +6143,32 @@ mod tests {
             exited("reims-vgpu: fatal: display.pipeline.no_library\n"),
             Some(false)
         );
+        // Killed for memory, as the user's journal alone knows.
+        let oom = [
+            "reims-ctl-kv-26.scope: A process of this unit has been killed by the OOM killer.",
+            "reims-ctl-kv-26.scope: systemd-oomd killed 3 process(es) in this unit.",
+        ];
+        let said = |lines: &str, journal: &str| {
+            let journal = journal.to_owned();
+            ended_by(&run(traced, lines), &|| Some(journal.clone())).unwrap()
+        };
+        for line in oom {
+            let end = said("", &format!("{line}\nreims-ctl-kv-26.scope: Failed.\n"));
+            assert_eq!(end.end, End::OutOfMemory, "{line}");
+            assert_eq!(
+                format!("{}. {}", end.why, end.next("kv-26").unwrap()),
+                "this computer ran out of memory, and the system ended the VM. Close programs, or \
+                 give it less with reims-ctl set kv-26 --memory SIZE, and start it again"
+            );
+            // A cause in the log stands.
+            assert_eq!(said(signal, line).end, End::Exited);
+            let fatal = "reims-vgpu: fatal: display.pipeline.no_library\n";
+            assert_eq!(said(fatal, line).end, End::Fault);
+        }
+        let other = "reims-ctl-kv-26.scope: Consumed 4min 2.1s CPU time.";
+        assert_eq!(said("", other).why, killed);
+        assert!(said("", "").next("kv-26").unwrap().contains("report kv-26"));
+        assert_eq!(ended_by(&run(traced, ""), &|| None).unwrap().why, killed);
         // A run of an earlier reims-ctl, and no run.
         assert_eq!(stop_reason(&run("", "")), None);
         assert_eq!(stop_reason(&run("", signal)).as_deref(), Some(signalled));
