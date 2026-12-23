@@ -400,14 +400,25 @@ With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth
 ([Give a VM your Wi-Fi and Bluetooth](../README.md#give-a-vm-your-wi-fi-and-bluetooth)):
 
 - It works on Linux hosts and for Intel Mac guests only, for now.
+- Wi-Fi works in macOS 26.6.1, 26.7.2 and 26.7.5. In any other macOS the guest shows no Wi-Fi, and
+  stays online over its wired network. If you update macOS to a release this reims-vgpu doesn't know
+  yet, the guest has Wi-Fi again once you update reims-vgpu.
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
   computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
   network your computer joined stays when the guest leaves it.
 - Your computer saves a network you join in the guest, and may join it by itself later.
+- If you disconnect in the guest within 30 seconds of logging in or of waking the guest, the
+  connection may come back, up to three times. Disconnect again.
+- Networks that ask for a user name and password aren't in the guest's list. Join one on your
+  computer, and the guest uses it too.
+- 6 GHz networks aren't in the guest's list. While your computer is on one, the guest shows no Wi-Fi
+  connection and stays online over its wired network.
 - While the guest is on a Wi-Fi network, its wired network shows as unplugged. It comes back about
   5 seconds after the guest leaves Wi-Fi.
 - When your computer moves between access points of one network, the guest's Wi-Fi drops for a moment
   and comes back.
+- Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, the releases we
+  tried it in. We've tried devices with it in macOS 26.7.2 only.
 - The guest can connect to Bluetooth devices you paired with your computer, such as headphones,
   speakers or a phone, without asking you again. When you switch such a device on, it connects to
   whichever of the two used it last, and to your computer while the VM is off. Turn wireless on only
