@@ -359,7 +359,7 @@ mod tests {
         let object = work.join("reims_vgpu.o");
         let calls = tools.log.lines();
         assert_eq!(
-            calls[2..6],
+            calls[3..7],
             [
                 format!("nm -g --defined-only -P {}", object.display()),
                 format!("nm -p --defined-only {}", object.display()),
@@ -390,7 +390,7 @@ mod tests {
         let object = work.join("reims_vgpu.o");
         let calls = tools.log.lines();
         assert_eq!(
-            calls[5],
+            calls[6],
             format!(
                 "objcopy --keep-global-symbols={} {}",
                 work.join("keep-global-symbols").display(),

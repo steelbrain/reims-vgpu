@@ -19,7 +19,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::archive::{API_PREFIX, LOCALIZED, api_functions, check_globals, defined_globals, nm_args};
+use super::archive::{
+    API_PREFIX, LOCALIZED, api_functions, check_globals, defined_globals, nm_args,
+};
 use super::{
     LIB, Options, build_library, helper_args, install, install_helper, layout, library_args,
     pc_file, strs, strs_with, write,

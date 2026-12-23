@@ -110,7 +110,13 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
 /// Rust tests link cannot: with it, Cargo builds the archive without, and says nothing.
 pub fn library_args(o: &Options, own: &[String]) -> Vec<String> {
     let mut args = strs(&["rustc", "--profile", o.profile.0.as_str()]);
-    args.extend(strs(&["-p", "reims-vgpu-c", "--lib", "--crate-type", "staticlib"]));
+    args.extend(strs(&[
+        "-p",
+        "reims-vgpu-c",
+        "--lib",
+        "--crate-type",
+        "staticlib",
+    ]));
     args.extend_from_slice(own);
     args.extend(strs(&["--", "--print", "native-static-libs"]));
     args

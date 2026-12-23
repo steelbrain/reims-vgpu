@@ -347,16 +347,9 @@ mod tests {
         let packed = work.join("libreims_vgpu.a");
         let archive = out.join("lib/libreims_vgpu.a");
         let calls = tools.log.lines();
-        assert!(
-            calls[0].ends_with(" --crate-type staticlib -- --print native-static-libs"),
-            "{}",
-            calls[0]
-        );
-        assert!(
-            calls[1].ends_with(" --message-format json -- --print native-static-libs"),
-            "{}",
-            calls[1]
-        );
+        let build = library_args(&o, &strs(&["--target", TARGET])).join(" ");
+        assert!(calls[0].ends_with(&format!(" {build}")), "{}", calls[0]);
+        assert_eq!(calls[1].replacen(" --message-format json", "", 1), calls[0]);
         assert_eq!(
             calls[2..9],
             [
