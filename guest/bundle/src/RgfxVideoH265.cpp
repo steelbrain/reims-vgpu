@@ -7,6 +7,8 @@
 
 #include "RgfxVideoBits.hpp"
 
+#include <algorithm>
+
 namespace rgfx::video::h265 {
 namespace {
 
@@ -416,19 +418,25 @@ uint32_t shortTermUsed(const ShortTermRps &rps)
 bool currentReferences(const Sps &sps, const Pps &pps, const uint8_t *au, size_t size,
                        uint32_t *count)
 {
-	// The first VCL NAL unit: from after its start code to the next start code or the end.
+	// The first VCL NAL unit: from after its start code to the next start code or the end, or as
+	// many of its bytes as hold all the header fields read below: 16 pictures of its own
+	// short-term set and 32 long-term ones, at most 340 bytes, and half as many again of
+	// emulation prevention. A slice is hundreds of KiB in a large intra picture.
+	constexpr size_t kHeaderBytes = 512;
 	const uint8_t *nal = nullptr;
 	size_t length = 0;
 	for (size_t i = 0; i + 3 <= size && !nal; i++) {
 		if (au[i] != 0 || au[i + 1] != 0 || au[i + 2] != 1)
 			continue;
 		const size_t start = i + 3;
+		const bool vcl = start < size && ((au[start] >> 1) & 0x3f) < 32;
+		const size_t stop = vcl ? std::min(size, start + kHeaderBytes) : size;
 		size_t end = start;
-		while (end + 3 <= size && !(au[end] == 0 && au[end + 1] == 0 && au[end + 2] <= 1))
+		while (end + 3 <= stop && !(au[end] == 0 && au[end + 1] == 0 && au[end + 2] <= 1))
 			end++;
-		if (end + 3 > size)
-			end = size;
-		if (end - start > 2 && ((au[start] >> 1) & 0x3f) < 32) {
+		if (end + 3 > stop)
+			end = stop;
+		if (end - start > 2 && vcl) {
 			nal = au + start;
 			length = end - start;
 		}
