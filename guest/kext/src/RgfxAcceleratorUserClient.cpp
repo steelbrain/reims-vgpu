@@ -288,24 +288,3 @@ IOReturn RgfxAcceleratorUserClient::externalMethod(uint32_t selector,
 	}
 	return kIOReturnUnsupported;
 }
-
-// RGFX DIAG (Wall-2 trace; remove before merge): the legacy external-method and trap
-// dispatch paths. If the IOGPUMetalDevice base uses the old ABI instead of
-// externalMethod, these fire and name the index it wants; super returns none.
-IOExternalMethod *RgfxAcceleratorUserClient::getTargetAndMethodForIndex(IOService **targetP,
-                                                                        UInt32 index)
-{
-	static char site; // once a boot per index
-	if (rgfxFirstCalls(&site, index, 1))
-		IOLog("RGFX: getTargetAndMethodForIndex index=%u\n", index);
-	return super::getTargetAndMethodForIndex(targetP, index);
-}
-
-IOExternalTrap *RgfxAcceleratorUserClient::getTargetAndTrapForIndex(IOService **targetP,
-                                                                    UInt32 index)
-{
-	static char site; // once a boot per index
-	if (rgfxFirstCalls(&site, index, 1))
-		IOLog("RGFX: getTargetAndTrapForIndex index=%u\n", index);
-	return super::getTargetAndTrapForIndex(targetP, index);
-}

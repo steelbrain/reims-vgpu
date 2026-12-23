@@ -68,7 +68,10 @@ void RgfxSharedEventUserClient::free()
 		// The export's name, where it gave one: no process holds the port now, so no import can
 		// name it.
 		if (port.name) {
-			IOLog("RGFX: shared event port gone: name %llu let go of\n", port.name);
+			// The first few a boot: a process may end a port as often as it likes.
+			static char site;
+			if (rgfxFirstCalls(&site, 0, 16))
+				IOLog("RGFX: shared event port gone: name %llu let go of\n", port.name);
 			accelerator->unnameSharedEvent(port.name);
 		}
 		accelerator->release();

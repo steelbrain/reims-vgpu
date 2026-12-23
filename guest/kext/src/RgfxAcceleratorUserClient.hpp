@@ -120,10 +120,6 @@ public:
 	                        IOExternalMethodDispatch *dispatch, OSObject *target,
 	                        void *reference) override;
 
-	// RGFX DIAG (Wall-2 trace; remove before merge): log the legacy dispatch paths.
-	IOExternalMethod *getTargetAndMethodForIndex(IOService **targetP, UInt32 index) override;
-	IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP, UInt32 index) override;
-
 private:
 	static IOReturn doorbellMethod(OSObject *target, void *reference,
 	                               IOExternalMethodArguments *arguments);

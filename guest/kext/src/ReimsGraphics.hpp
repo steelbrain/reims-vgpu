@@ -3,11 +3,10 @@
  * guests, an IOFramebuffer on the PCI device (docs/graphics-kext/design.md,
  * Decided 12 and "Stage 2 wire protocol").
  *
- * It drives one display, the first the device lists. WindowServer composites
- * in software into the scanout buffer, which sits in BAR2 at the start of the
- * guest's allocations; the device presents it, so the driver itself never
- * touches pixels. Everything else is the control ring: modes, scanout,
- * cursor, vblank and display changes.
+ * The scanout buffer sits in BAR2 at the start of the guest's allocations, and
+ * WindowServer's surfaces are presented by their IOSurface IDs; the device shows
+ * either, so the driver itself never draws a pixel. Everything else is the
+ * control ring: modes, scanout, cursor, vblank and display changes.
  *
  * Several displays (design.md, "Multiple displays"; RgfxDisplayTable.hpp): the
  * framebuffer the kext's personality starts owns the device and drives display
@@ -583,7 +582,7 @@ private:
 	static void serviceAction(OSObject *owner, IOInterruptEventSource *sender, int count);
 	// The vector's filter, at primary interrupt context: the accelerator's look at its queues'
 	// completion rings (queueFilter), then why the work loop's pass is wanted (RgfxPassWanted.hpp),
-	// counted (RgfxVectorCounts.hpp); the pass runs, as for every interrupt.
+	// counted (RgfxVectorCounts.hpp); the pass runs only where something wants it.
 	static bool filterAction(OSObject *owner, IOFilterInterruptEventSource *sender);
 	void service();
 	// What service() sends for one display's framebuffer `fb`: the connect interrupt a change
