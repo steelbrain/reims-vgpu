@@ -3997,9 +3997,9 @@ pub fn memory_note(
                      memory{less}, and start it again",
                     gib(r)
                 ),
-                None => format!(
-                    "{commit}. Close programs to free memory{less}, and start it again"
-                ),
+                None => {
+                    format!("{commit}. Close programs to free memory{less}, and start it again")
+                }
             };
         }
     };
