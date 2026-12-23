@@ -2358,11 +2358,11 @@ mod tests {
                         drop(of);
                         cb = next;
                     }
-                    encode(RenderCmd::DrawPrimitives {
+                    encode(RenderCmd::Draw(Draw {
                         primitive_type: TRIANGLE,
-                        vertex_start: 0,
-                        vertex_count: 3,
-                    });
+                        vertices: Vertices::Run { start: 0, count: 3 },
+                        instances: Instances::One,
+                    }));
                 }
                 encode(RenderCmd::EndEncoding);
                 assert_eq!(cb.commit(on), Ok(()));
