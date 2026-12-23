@@ -1,8 +1,9 @@
 //! The radio on two real hosts, by hand (the ignored tests here): one host's idle Wi-Fi is the
 //! access point of a made-up network, and another's joins it. Each needs NetworkManager's network
-//! control: the user has it where they are at the host's own seat, and else root runs it.
+//! control: the user has it where they are at the host's own seat, and else root runs it, as it
+//! does the access point, which hears and answers its one station's DHCP.
 //!
-//! What they make takes no routes and no IPv4 address, is never on disk or connected by itself,
+//! What they make takes no routes but to that network, is never on disk or connected by itself,
 //! and is bound to this process's own connection to the bus: NetworkManager ends it and drops it
 //! as the process ends, however it ends. Only [`a_station_goes_back`] makes a profile that
 //! outlives its connection, in memory, which it deletes at each of its ends but a kill of its
@@ -14,8 +15,8 @@
 //! holds the input open: the process ends as it closes. Nothing of any other network is printed.
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::net::Ipv4Addr;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -36,7 +37,7 @@ const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
 /// Two jobs start their sides of a trial within this time of each other.
 const MEET: Duration = Duration::from_secs(480);
 
-/// The access point's address and its one station's, where it gives one: of the block for
+/// The access point's address and its one station's: of the block for
 /// benchmarks (RFC 2544), which no network uses.
 const POINT_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 77, 1);
 const STATION_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 77, 2);
@@ -253,95 +254,197 @@ impl Caller {
     }
 }
 
-/// Answers DHCP on `interface` alone, and there with the one address, a mask and no router: the
-/// station gets no route but to this network.
-fn give_address(interface: &str) {
-    const REQUEST: u8 = 1;
+/// The sum IP's and UDP's checksums are made of, over `bytes`.
+fn sum(bytes: &[u8]) -> u32 {
+    let word = |pair: &[u8]| {
+        let low = pair.get(1).copied().unwrap_or(0);
+        u32::from(u16::from_be_bytes([pair[0], low]))
+    };
+    bytes.chunks(2).map(word).sum()
+}
+
+fn checksum(mut sum: u32) -> [u8; 2] {
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    (!sum as u16).to_be_bytes()
+}
+
+// DHCP's messages.
+const DISCOVER: u8 = 1;
+const OFFER: u8 = 2;
+const REQUEST: u8 = 3;
+const ACK: u8 = 5;
+
+/// The answer to the IP packet `heard` where that asks for an address by DHCP: which message it
+/// is, and its packet. It gives the one address, a mask and no router: the station gets no route
+/// but to this network.
+fn address_for(heard: &[u8]) -> Option<(u8, Vec<u8>)> {
+    const UDP: u8 = 17;
+    const SERVER: u16 = 67;
+    const CLIENT: u16 = 68;
     const COOKIE: [u8; 4] = [99, 130, 83, 99];
     const MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
-    // DHCP's messages.
-    const DISCOVER: u8 = 1;
-    const OFFER: u8 = 2;
-    const ASK: u8 = 3;
-    const ACK: u8 = 5;
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 67)).unwrap();
-    // SAFETY: the option's value is `interface`'s bytes, with their length, for a live socket.
-    let bound = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_BINDTODEVICE,
-            interface.as_ptr().cast(),
-            interface.len().try_into().unwrap(),
+    let (ip, rest) = heard.split_at_checked(4 * usize::from(heard.first()? & 15))?;
+    let (udp, rest) = rest.split_at_checked(8)?;
+    let (asked, mut options) = rest.split_at_checked(240)?;
+    if *ip.get(9)? != UDP || udp[2..4] != SERVER.to_be_bytes() {
+        return None;
+    }
+    if asked[0] != 1 || asked[236..] != COOKIE {
+        return None;
+    }
+    let kind = loop {
+        match options {
+            [0, rest @ ..] => options = rest,
+            [53, 1, kind, ..] => break *kind,
+            [1..=254, length, rest @ ..] => options = rest.get(usize::from(*length)..)?,
+            _ => return None,
+        }
+    };
+    let kind = match kind {
+        DISCOVER => OFFER,
+        REQUEST => ACK,
+        _ => return None,
+    };
+    let mut told = vec![0; 240];
+    told[0] = 2;
+    told[1..3].copy_from_slice(&asked[1..3]); // the kind of hardware address
+    told[4..8].copy_from_slice(&asked[4..8]); // the exchange
+    told[10..12].copy_from_slice(&asked[10..12]);
+    told[16..20].copy_from_slice(&STATION_ADDRESS.octets());
+    told[20..24].copy_from_slice(&POINT_ADDRESS.octets());
+    told[28..44].copy_from_slice(&asked[28..44]); // the hardware address
+    told[236..].copy_from_slice(&COOKIE);
+    told.extend([53, 1, kind, 54, 4]);
+    told.extend(POINT_ADDRESS.octets());
+    told.extend([51, 4]);
+    told.extend(3600_u32.to_be_bytes());
+    told.extend([1, 4]);
+    told.extend(MASK.octets());
+    told.push(255);
+    told.resize(300, 0);
+
+    let length = 8 + told.len() as u16;
+    let mut udp = [SERVER, CLIENT, length, 0]
+        .map(u16::to_be_bytes)
+        .concat();
+    let mut ip = vec![0x45, 0];
+    ip.extend((20 + length).to_be_bytes());
+    ip.extend([0, 0, 0, 0, 64, UDP, 0, 0]);
+    ip.extend(POINT_ADDRESS.octets());
+    ip.extend(Ipv4Addr::BROADCAST.octets());
+    let over = sum(&ip[12..]) + u32::from(UDP) + u32::from(length);
+    let checked = checksum(over + sum(&udp) + sum(&told));
+    udp[6..].copy_from_slice(&checked);
+    let checked = checksum(sum(&ip));
+    ip[10..12].copy_from_slice(&checked);
+    Some((kind, [ip, udp, told].concat()))
+}
+
+#[test]
+fn a_station_that_asks_is_offered_the_address() {
+    let mut asked = vec![0x45, 0, 1, 24, 0, 0, 0, 0, 64, 17, 0, 0];
+    asked.extend([0, 0, 0, 0, 255, 255, 255, 255]);
+    asked.extend([0, 68, 0, 67, 1, 4, 0, 0]);
+    asked.extend([1, 1, 6, 0, 0xde, 0xad, 0xbe, 0xef]);
+    asked.resize(28 + 236, 7);
+    asked.extend([99, 130, 83, 99, 0, 61, 2, 53, 53, 53, 1, DISCOVER, 255]);
+    let (kind, offer) = address_for(&asked).unwrap();
+    assert_eq!(kind, OFFER);
+    assert_eq!(offer.len(), 20 + 8 + 300);
+    assert_eq!(offer[2..4], 328_u16.to_be_bytes());
+    // A packet's own checksum included, the sum comes out as none.
+    assert_eq!(checksum(sum(&offer[..20])), [0, 0]);
+    let over = sum(&offer[12..20]) + 17 + 308;
+    assert_eq!(checksum(over + sum(&offer[20..])), [0, 0]);
+    assert_eq!(offer[28 + 4..28 + 8], [0xde, 0xad, 0xbe, 0xef]);
+    assert_eq!(offer[28 + 16..28 + 20], STATION_ADDRESS.octets());
+    assert_eq!(offer[28 + 28..28 + 44], [7; 16]);
+    let at = asked.len() - 2;
+    asked[at] = REQUEST;
+    assert_eq!(address_for(&asked).unwrap().0, ACK);
+    asked[23] = 68;
+    assert!(address_for(&asked).is_none(), "to another port");
+    assert!(address_for(&asked[..40]).is_none());
+    assert!(address_for(&[]).is_none());
+}
+
+/// Answers DHCP on `interface` alone, on a socket that hears and sends whole packets there: no
+/// packet filter of the host's is asked or changed. Root's, or CAP_NET_RAW's.
+fn give_address(interface: &str) {
+    const IP: u16 = libc::ETH_P_IP as u16;
+    let name = std::ffi::CString::new(interface).unwrap();
+    // SAFETY: `name` ends with its NUL.
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    assert_ne!(index, 0, "the radio's interface");
+    // SAFETY: no pointers.
+    let socket = unsafe {
+        libc::socket(
+            libc::AF_PACKET,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            i32::from(IP.to_be()),
         )
     };
+    assert!(socket >= 0, "a packet socket takes root");
+    // SAFETY: a socket just made, which nothing else has.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket) };
+    // SAFETY: plain numbers, of which 0 is one.
+    let mut here: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+    here.sll_family = libc::AF_PACKET as u16;
+    here.sll_protocol = IP.to_be();
+    here.sll_ifindex = index as i32;
+    const SIZE: libc::socklen_t = size_of::<libc::sockaddr_ll>() as libc::socklen_t;
+    // SAFETY: `here` is a whole link-layer address, of the size given.
+    let bound = unsafe { libc::bind(socket.as_raw_fd(), (&raw const here).cast(), SIZE) };
     assert_eq!(bound, 0, "the socket is this interface's");
-    socket.set_broadcast(true).unwrap();
     thread("trial-address", move || {
-        let mut heard = [0; 1500];
-        while let Ok((length, _)) = socket.recv_from(&mut heard) {
-            let Some((head, mut options)) = heard[..length].split_at_checked(240) else {
+        let mut heard = [0; 2000];
+        loop {
+            let (mut from, mut size) = (here, SIZE);
+            // SAFETY: both buffers are writable for the sizes given.
+            let length = unsafe {
+                libc::recvfrom(
+                    socket.as_raw_fd(),
+                    heard.as_mut_ptr().cast(),
+                    heard.len(),
+                    0,
+                    (&raw mut from).cast(),
+                    &raw mut size,
+                )
+            };
+            let Ok(length) = usize::try_from(length) else {
+                say("the access point's own socket failed");
+                return;
+            };
+            let Some((kind, answer)) = address_for(&heard[..length]) else {
                 continue;
             };
-            let mut kind = 0;
-            while let [option, length, rest @ ..] = options {
-                match (option, rest.split_at_checked(usize::from(*length))) {
-                    (0, _) => options = &options[1..],
-                    (53, Some(([value], _))) => {
-                        kind = *value;
-                        break;
-                    }
-                    (1..=254, Some((_, next))) => options = next,
-                    _ => break,
-                }
-            }
-            let answer = match kind {
-                DISCOVER => OFFER,
-                ASK => ACK,
-                _ => continue,
+            // To the station alone.
+            // SAFETY: `answer` and `from` are readable for the sizes given.
+            let sent = unsafe {
+                libc::sendto(
+                    socket.as_raw_fd(),
+                    answer.as_ptr().cast(),
+                    answer.len(),
+                    0,
+                    (&raw const from).cast(),
+                    SIZE,
+                )
             };
-            if head[0] != REQUEST || head[236..] != COOKIE {
-                continue;
-            }
-            let mut told = vec![0; 240];
-            told[0] = 2;
-            told[1..3].copy_from_slice(&head[1..3]); // the kind of hardware address
-            told[4..8].copy_from_slice(&head[4..8]); // the exchange
-            told[10..12].copy_from_slice(&head[10..12]);
-            told[16..20].copy_from_slice(&STATION_ADDRESS.octets());
-            told[20..24].copy_from_slice(&POINT_ADDRESS.octets());
-            told[28..44].copy_from_slice(&head[28..44]); // the hardware address
-            told[236..].copy_from_slice(&COOKIE);
-            told.extend([53, 1, answer, 54, 4]);
-            told.extend(POINT_ADDRESS.octets());
-            told.extend([51, 4]);
-            told.extend(3600_u32.to_be_bytes());
-            told.extend([1, 4]);
-            told.extend(MASK.octets());
-            told.push(255);
-            told.resize(300, 0);
-            let _ = socket.send_to(&told, (Ipv4Addr::BROADCAST, 68));
-            if answer == ACK {
-                say("the station has an address");
-            }
+            say(match kind {
+                _ if sent < 0 => "a station asked for an address, and the answer was not sent",
+                ACK => "the station has an address",
+                _ => "a station asked for an address",
+            });
         }
     })
     .unwrap();
 }
 
 #[test]
-#[ignore = "makes the host's idle Wi-Fi an access point"]
+#[ignore = "makes the host's idle Wi-Fi an access point that gives addresses, as root"]
 fn an_access_point() {
-    access_point(false);
-}
-
-#[test]
-#[ignore = "makes an access point that gives addresses, of the host's idle Wi-Fi, as root"]
-fn an_access_point_with_addresses() {
-    access_point(true);
-}
-
-fn access_point(addresses: bool) {
     let Given {
         key,
         hold,
@@ -366,13 +469,6 @@ fn access_point(addresses: bool) {
     let address = POINT_ADDRESS.to_string();
     let address = [("address", Arg::Text(&address)), ("prefix", Arg::Word(24))];
     let given = [&address[..]];
-    let mut ipv4 = vec![("never-default", Arg::Bool(true))];
-    if addresses {
-        ipv4.push(("method", Arg::Text("manual")));
-        ipv4.push(("address-data", Arg::Maps(&given)));
-    } else {
-        ipv4.push(("method", Arg::Text("disabled")));
-    }
     let settings = [
         (
             "connection",
@@ -401,7 +497,14 @@ fn access_point(addresses: bool) {
                 ("psk", Arg::Text(&key)),
             ],
         ),
-        ("ipv4", ipv4),
+        (
+            "ipv4",
+            vec![
+                ("method", Arg::Text("manual")),
+                ("address-data", Arg::Maps(&given)),
+                ("never-default", Arg::Bool(true)),
+            ],
+        ),
         (
             "ipv6",
             vec![
@@ -427,9 +530,7 @@ fn access_point(addresses: bool) {
         assert!(now() < late, "no access point in 40 s");
         std::thread::sleep(Duration::from_millis(500));
     }
-    if addresses {
-        give_address(interface.text().unwrap());
-    }
+    give_address(interface.text().unwrap());
     say("the access point is up");
     // A station that is let in says so to the IPv6 routers and neighbours there might be.
     let (none, late) = (received(), now() + MEET);
@@ -544,6 +645,30 @@ impl Station {
     }
 }
 
+/// Waits for the host's address of the access point, which its guest is told of nothing.
+fn addressed(caller: &mut Caller, radio: &str) {
+    const IPV4: &str = "org.freedesktop.NetworkManager.IP4Config";
+    let began = now();
+    let ours = STATION_ADDRESS.to_string();
+    let mut given = move || {
+        let config = caller.property(radio, DEVICE, "Ip4Config");
+        let path = config.text().unwrap();
+        path != "/" && {
+            let given = caller.property(path, IPV4, "AddressData");
+            let given = given.list().first().and_then(|given| given.at("address"));
+            given.and_then(Value::text) == Some(ours.as_str())
+        }
+    };
+    while !given() {
+        assert!(began.elapsed() < Duration::from_secs(20), "no address");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    say(&format!(
+        "the host has its address {} ms after that",
+        began.elapsed().as_millis()
+    ));
+}
+
 /// The master key's bytes, and one that is wrong.
 fn keys(key: &str) -> (Vec<u8>, Vec<u8>) {
     let byte = |at: usize| u8::from_str_radix(&key[2 * at..2 * at + 2], 16).unwrap();
@@ -561,7 +686,8 @@ fn a_station() {
     } = given();
     let name = &names[0];
     let (key, wrong) = keys(&key);
-    let (radio, profiles) = Caller::new().idle();
+    let mut caller = Caller::new();
+    let (radio, profiles) = caller.idle();
     watch(&radio);
     let mut station = Station::new();
     station.find(name);
@@ -570,6 +696,7 @@ fn a_station() {
     station.refused(29, JoinFailure::Key, "the wrong key was refused as one");
     station.join(name, &key);
     station.up(name, 29, "joined");
+    addressed(&mut caller, &radio);
     for _ in 0..2 {
         station.wait(6, "a quality report", |report| match report {
             Report::Quality(quality) => {
@@ -601,11 +728,12 @@ fn a_station() {
     station.down(10, "left");
     station.join(name, &key);
     station.up(name, 29, "joined again");
+    addressed(&mut caller, &radio);
     station.down(hold.as_secs() + 60, "the access point's end was told");
     drop(station);
     // NetworkManager drops the last profile as its connection ends.
     std::thread::sleep(Duration::from_secs(3));
-    let (_, left) = Caller::new().idle();
+    let (_, left) = caller.idle();
     assert_eq!(left, profiles, "as many profiles as before");
     say("nothing is left");
 }
