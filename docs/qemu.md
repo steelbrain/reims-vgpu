@@ -1541,154 +1541,54 @@ to itself, QMP screendumps every 15 s, then QEMU's CPU time and memory read
 
 ### Windows hosts: first touch and the working set
 
-What a guest page costs the host under WHPX the first time the guest touches
-it, and whether Windows keeps it. **Measured** on the Windows host (2026-11-18,
-development f55cab82f, a macOS 26.7.2 guest with 8 vCPUs and 16 GiB, on the
-reims-graphics device). A probe in the guest touched one byte in each 4 KiB
-page of the memory it took. A tool on the host counted QEMU's page faults
-and working set, and read with `QueryWorkingSetEx` which pages of QEMU's RAM
-view and of the device's 1 GiB region (`RegionMemory`, a section view of
-the library's own) were in the working set. QEMU ran at memory priority 5,
-as a user's shell starts it, except where this section says otherwise
-(Memory priority, below).
+What a guest page costs the vCPU that touches it, **measured** on a Windows host
+under WHPX (a UHD 630, macOS 26.7.2 with 8 vCPUs and 16 GiB, 2026-11-18), on an
+idle host:
 
-The table gives what a touch cost the vCPU that made it, a page being
-4 KiB and a MiB 256 pages. The idle column is boots A and B (`m3-max-49843`,
-`m3-max-49859`), the only ones with the host to themselves. QEMU ran at
-priority 4 in them, and their host faults per page show that no page they
-timed was one Windows had taken out. The loaded column is boot H
-(`m3-max-50047`), at priority 5 beside another job's build, which made
-each touch about 1.5 to 1.8 times as slow with the same fault counts, the
-guest-side work of a host-backed page included.
+| what the guest touched | a 4 KiB page |
+|---|---|
+| fresh guest RAM, or the device's region for the first time | 20 to 21 us, 5.1 to 5.5 ms a MiB |
+| guest RAM the host has backed | 1.5 us, 0.4 ms a MiB |
+| a page in the working set | under 0.2 us |
+| a page Windows took out of the working set, touched again | 19 to 32 us |
 
-| what the guest touched | idle | priority 5, loaded | host faults per page |
-|---|---|---|---|
-| fresh guest RAM | 21.4 us, 5.47 ms a MiB | 32.3 us, 8.26 ms a MiB | 1.0 to 1.3 |
-| guest RAM the host has backed (freed in the guest and taken again) | 1.48 us, 0.38 ms a MiB | 2.60 us, 0.67 ms a MiB | 0.00 to 0.01 |
-| the region, first touch | 20.1 us, 5.14 ms a MiB | 33.9 us, 8.67 ms a MiB | 1.0 to 1.2 |
-| the region, a freed block taken again at its offset | | 0.44 us, 0.11 ms a MiB | 0.01 |
-| a page in the working set | | region 0.01 us, RAM 0.02 to 0.15 us | 0 |
-| a page taken out of the working set (`EmptyWorkingSet` on QEMU), touched again | | 19 to 32 us, 5.0 to 8.1 ms a MiB | 1.0 to 1.7 |
-
-The last row comes from boots C, D, E and G2 (`m3-max-49913`, `49942`,
-`49964`, `50023`), touched at once or 15 s after the trim, while the
-guest's other vCPUs faulted the rest of the process back too.
-
-- **The region in use.** At the desktop the region held 10,414 (E,
-  `m3-max-49964`) and 9,212 (H) of its 262,144 pages: 41 and 36 MiB, 4.0
-  and 3.5%. The guest touched them all between QEMU's start and the
-  desktop, up to 1,878 pages (7.3 MiB) in one 332 ms window with no present
-  in it. A walk of app launches, and in H a 3D page drawing at 32.2 fps for
-  15 s, touched no further region page.
-- **The largest first-touch burst between two presents.** In E's walk,
-  51,103 page faults in one present interval of 1,636 ms, which grew the
-  working set by 50,695 pages (198 MiB) of guest RAM: about 1.1 s of fault
-  time at the idle rate, spread over the vCPUs that touched it. In H's
-  walk, 45,333 faults in 247 ms; in its 3D phase, 69,971 faults in a
-  9,411 ms interval, where the present interval was 38 ms at p50 and 4.97 s
-  at p99. Before the desktop, up to 232,921 faults in 3.1 s. At priority 5
-  each of these bursts was first touches, with no page re-faulted.
-- **Memory priority.** A process starts at its creator's memory priority,
-  and potluck's Windows jobs run at 4 where a user's shell runs at 5. At 4,
-  Windows took pages of QEMU's RAM and region out of its working set with
-  36 to 47 GB available: 703,604 RAM and 9,637 region pages in a 300 s walk
-  (`m3-max-49913`). A soft working-set minimum of 18 GiB, above the whole
-  working set, did not stop it (`m3-max-50023`: 971,197 and 8,515). At 5
-  from its start QEMU lost no page in 361 s of the same walk
-  (`m3-max-49964`), nor in H's 211 s (`m3-max-50047`). At 4 the guest
-  faulted the pages back in bursts: 14,234 RAM pages (56 MiB) in the worst
-  5 s window of `m3-max-50023`, about 0.3 to 0.45 s of fault time at the
-  last row's cost. QEMU's quota was Windows' default soft pair throughout
-  (200 KiB and 1.38 MiB), and potluck's job object sets no working-set
-  limit. A Windows job that boots a guest or times anything sets its shell
-  to memory priority 5 first (`SetProcessInformation` with
+- **Where it is spent.** At the desktop the guest has touched about 40 MiB of
+  the 1 GiB region, all of it before the desktop shows. A walk of app launches
+  touched up to 198 MiB of fresh RAM between two presents, about 1.1 s of fault
+  time spread over the vCPUs.
+- **Memory priority.** A process starts at its creator's memory priority: a
+  user's shell runs at 5, potluck's Windows jobs at 4. At 4 Windows took
+  703,604 pages of the guest's RAM out of QEMU's working set in a 300 s walk,
+  with 36 GB free, and a working-set minimum did not stop it; at 5 QEMU lost
+  none. So a Windows job that boots a guest or times anything sets its shell to
+  memory priority 5 first (`SetProcessInformation` with
   `ProcessMemoryPriority`), as what it starts takes its priority.
-- **Not touched at start.** reims-ctl asks no `prealloc` of the RAM
-  backend on Windows, so the first touches above run on the guest's vCPUs.
-  A `prealloc` would touch the pages as QEMU starts, on one thread, and
-  leave every page resident and dirty from then on, so a host short of RAM
-  would page out pages the guest never touched.
+- **Not touched at start.** reims-ctl asks no `prealloc` of the RAM backend on
+  Windows. It would leave every page resident and dirty from the start, so a
+  host short of RAM would page out pages the guest never touched; what it
+  would save a guest is not measured.
 
 ### Windows hosts: the Shared pool
 
 An x86-64 guest on a Windows host takes its buffers' slabs from the device's
 Shared pool, as on Linux and macOS
 ([graphics-kext/design.md](graphics-kext/design.md), "The Shared pool").
-What a pool block costs it under WHPX beside a region block was
-**measured** on the Windows host (2026-11-19). The guest was macOS 26.7.2 with 8
-vCPUs and 16 GiB on the reims-graphics device, under QEMU at memory
-priority 5, each boot with the host to itself. The build was development
-2b61416c7 with the pool offered (on) and as it was (off), both with timing
-logs added.
 
-What backs each range: the page census is `QueryWorkingSetEx` over QEMU's
-allocations of 64 MiB or more (`m3-max-51834`), and the flags come from
-the code.
-- Guest RAM is QEMU's view of a section (`CreateFileMapping` with
-  SEC_COMMIT, then `MapViewOfFile`).
-- The region is the library's own SEC_COMMIT section, viewed into QEMU.
-- A pool piece is the library's memory (`HostBlocks`, through the process
-  heap, which takes it from VirtualAlloc): 270,536,704 bytes committed for
-  a 256 MiB piece, every 4 KiB page of it touched before the piece goes
-  out.
-- All three are PAGE_READWRITE in 4 KiB pages, none large, and WHPX maps
-  all three Read, Write and Execute (`WHvMapGpaRange`). RAM and the region
-  go through QEMU's memory listener, a piece through `whpx_map_ahead`.
+All three kinds of memory are 4 KiB pages that WHPX maps Read, Write and
+Execute: the guest's RAM is QEMU's view of a section, the region the library's
+own section viewed into QEMU, and a pool piece the library's memory, committed
+and touched whole before the piece goes out.
 
-Frames, in four boots that rotate on and off (`m3-max-51864`, `51888`,
-`51908`, `51928`): presents a second and the frame time's p95, over the
-desktop at idle, the Apps view opened and closed three times, and a WebGL
-page in Safari.
+**Measured** on a Windows host (a UHD 630, macOS 26.7.2 with 8 vCPUs and
+16 GiB, 2026-11-19), the pool costs nothing that shows: with it and without,
+the desktop, the Apps view and a WebGL page in Safari presented within 3.4% as
+many frames a second, with each p95 within 1.1%. One thread's stores into a
+pool block ran 14% under a region block's, and every other rate differed by
+less than its spread from boot to boot.
 
-| boot | desktop | apps | 3D page |
-|---|---|---|---|
-| on 1 | 47.2/s, 17.9 ms | 48.0/s, 17.8 ms | 49.5/s, 18.0 ms |
-| off 1 | 47.2/s, 17.8 ms | 48.8/s, 18.2 ms | 47.0/s, 17.9 ms |
-| on 2 | 47.1/s, 17.8 ms | 49.4/s, 18.0 ms | 47.7/s, 17.8 ms |
-| off 2 | 49.5/s, 18.1 ms | 48.3/s, 18.0 ms | 47.0/s, 17.9 ms |
-
-The means with the pool on, against off:
-- the desktop drew 2.5% fewer presents a second, the apps 0.3% more and
-  the 3D page 3.4% more;
-- each p95 was within 1.1% of off's.
-
-The p99 was about 233 ms in every window of both arms: on the Windows host, 1.6 to
-2.3% of present intervals ran past 41.7 ms, up to about 235 ms, pool or no
-pool.
-
-Bandwidth: a probe in the guest stored into and loaded from each kind of
-memory, from one thread over 64 MiB and from 8 threads over 32 MiB each at
-once, in 5 rounds that rotate the kinds. The table gives each rate's median in MB/s.
-
-| boot | memory | one thread's store | one thread's load | 8 threads' stores | 8 threads' loads |
-|---|---|---|---|---|---|
-| on 1 | pool | 8,073 | 13,113 | 15,863 | 25,075 |
-| on 1 | region | 9,469 | 12,458 | 13,878 | 23,926 |
-| on 2 | pool | 9,963 | 14,789 | 11,945 | 23,983 |
-| on 2 | region | 11,574 | 13,585 | 13,465 | 32,050 |
-
-- One thread's stores into a pool block ran 14% under a region block's in
-  both boots that had the pool.
-- Every other rate differed by less than its spread from boot to boot. The
-  region's alone ran 6,795 to 11,574 MB/s for one thread's store across the
-  four boots, and 22,846 to 32,050 for 8 threads' loads.
-- On Linux the same probe put the pool within 5% of the region
-  (a Ryzen 7 7840HS under KVM, `m3-max-51954`). One thread stored 28,531
-  MB/s into the pool and 29,991 into the region, and 8 threads loaded 77,731
-  and 78,000. There, QEMU madvised each piece HUGEPAGE, as it does, and none
-  to all of a piece was in huge pages, against 202 of the region's 268 MiB
-  resident.
-
-Making a piece: the pool starts with no piece, so the guest's first take
-waited for one to be made and mapped. That take, 128 KiB, waited:
-- 58.7, 54.1 and 47.7 ms (`m3-max-51768`, `51864`, `51908`);
-- of that, 39.9 to 49.3 ms making the block (its allocation, and a touch of
-  every page) and 6.5 to 7.2 ms QEMU's add of it, its map ahead.
-
-Every later take of the guest's found room: 64 to 73 of them a boot, which
-waited 0.68 to 0.81 ms at p50 and 5.9 ms at most. Each piece's populate
-(`WHvAdviseGpaRange`) took 38 to 59 ms at p50 and 121 ms at most, behind its
-add's answer.
+The guest's first take waits about 50 ms, nearly all of it making the first
+piece, as the pool starts with none. Later takes find room: 0.7 to 0.8 ms at
+the median and 5.9 ms at most.
 
 ### Windows hosts: sound
 
@@ -1925,71 +1825,22 @@ More controllers, read from reims-ctl's code (usb.rs, `controllers`,
   reads the slot of every PCI device the command gives the machine, with
   and without AHCI, and fails on a slot two devices take.
 
-**Measured** on a Linux host (kernel 7.3.3) with an RTX 2080, booting
-macOS 11.7.11 (20G1443) and 26.7.2 (25G332) guests on
-`reims-graphics-pci`, each given a second controller by hand (`xhci1` at
-slot 9, as above) and a high-speed Bluetooth adapter on it (0e8d:7902):
+**Measured** on Linux hosts (kernel 7.3.3), booting macOS 11.7.11 and 26.7.2
+guests on `reims-graphics-pci`, each with a second controller at slot 9 and
+given a high-speed Bluetooth adapter:
 - `ioreg` lists two AppleUSBXHCIPCI controllers, at 0:5:0 and 0:9:0, each
   with 7 USB 3 and 7 USB 2 ports. The first byte of a device's locationID is
   its controller's slot: the keyboard and the tablet at 0x05800000 and
-  0x05900000, the adapter at 0x09800000.
-- The adapter ran at 480 Mb/s. On 11.7.11, AppleUserHIDEventDriver drove
-  the keyboard and the tablet on the first controller as before.
-- Taken back over QMP (`device_del`), the adapter left the guest's USB tree
-  within 2 s and the host's driver took it again; given again
-  (`device_add` on `xhci1.0`), it came back within 2 s at 0x09900000,
-  QEMU's port 2 there. QEMU exited with status 0, and the host's driver had
-  the adapter again.
+  0x05900000, an adapter on the second controller at 0x09800000. It ran at
+  480 Mb/s on either controller.
+- `reims-ctl usb VM --remove` took the adapter from the guest within 2 s and
+  the host's driver took it again; `--add` while the VM ran gave it back
+  within 2 s. The host's driver had it again after `reims-ctl stop`.
 
-**Measured** on a Linux host, realizing paused (`-S`) the command
-reims-ctl built for x86-64 VMs before a VM with no AHCI had OpenCore's NVMe
-controller at slot 11, when the further controllers took slots 9 and 11 to
-26 and a VM took 102 devices, on `vmware-svga` with audio and a network
-card, given 0, 1, 4, 5, 10, 11 and 102 devices on NVMe, 102 on virtio-blk
-and 5 on SATA (IDs no host device has, so no device opened), and reading
-`query-pci` and `info usb` over QMP:
-- The controllers were 1, 2, 2, 2, 3, 3 and 18, at slot 5 and then 9, 11,
-  12 and on to 26 (0x1a). No other device took slots 9 or 11 to 26: the
-  rest sat at 0 to 4, 6 (virtio-blk), 7 and 8 (sound), 10 (NVMe), 27 (HDA)
-  and 31 (ICH9's LPC, SATA and SMBus functions).
-- Each device was on its controller as above, no `usb-hub` anywhere, and
-  each start had at least four ports free (102 devices: four on the last
-  controller, `xhci17`).
-- Each controller has one BAR, BAR0, of 16 KiB, which `hw/usb/hcd-xhci-pci.c`
-  registers as 64-bit memory and which holds its MSI-X table and PBA; none
-  has an I/O BAR. 18 controllers take 288 KiB of the guest's MMIO space.
-
-**Measured** on a Linux host, realizing paused (`-S`) the command this
-reims-ctl builds for x86-64 VMs on `vmware-svga` with audio and a network
-card, given 0, 1, 4, 5, 7, 10, 11 and 96 devices on NVMe with no installer
-or host disk (so no AHCI, and OpenCore's image on NVMe), and 96 on
-virtio-blk and 96 on SATA, and reading `query-pci` and `info usb` over QMP:
-- The controllers were 1, 2, 2, 2, 3, 3, 3 and 17, at slot 5 and then 9,
-  12 and on to 26 (0x1a). On NVMe the two NVMe controllers sat at 10 and
-  11, with no AHCI; on virtio-blk and SATA, AHCI sat at 2, and virtio-blk
-  at 6. The rest sat at 0, 1, 3, 4, 7 and 8 (sound), 27 (HDA) and 31
-  (ICH9's LPC and SMBus functions), and no slot held two devices.
-- Each device was on its controller as above, no `usb-hub` anywhere, and
-  each start had at least four ports free (96 devices: two on the last
-  controller, `xhci16`, which had four free).
-- Each controller's one BAR was 16 KiB, as above: 17 controllers take
-  272 KiB of the guest's MMIO space.
-
-**Measured** on a Linux host (kernel 7.3.3) with a Radeon 780M, booting
-macOS 11.7.11 (20G1443) and 26.7.2 (25G332) guests on
-`reims-graphics-pci`, each given the same Bluetooth adapter with
-`reims-ctl usb VM --add 0e8d:7902` and started with `reims-ctl start`,
-so that the command had `xhci1` at slot 9 with nothing on it:
-- `ioreg` lists two AppleUSBXHCIPCI controllers, at 0:5:0 and 0:9:0, each
-  with 7 USB 3 and 7 USB 2 ports, and nothing under the second. The
-  keyboard and the tablet stay at 0x05800000 and 0x05900000, and the
-  adapter is at 0x05a00000, the first controller's third port, at 480 Mb/s.
-- `reims-ctl usb VM --remove` took the adapter from the guest within 2 s,
-  and the host's driver (`btusb`) took it again; `--add` while the VM ran
-  gave it back within 2 s on the first controller, at 0x05b00000.
-- `reims-ctl stop` shut each guest down at the keys (QEMU's
-  `qemu_system_shutdown_request reason=6`), and `btusb` had the adapter
-  again.
+Realized paused (`-S`), the command for 96 devices has 17 controllers, no
+`usb-hub`, four ports free and no slot with two devices, on NVMe, virtio-blk
+and SATA. Each controller has one BAR of 16 KiB, so 17 take 272 KiB of the
+guest's MMIO space.
 
 **Measured** on a CachyOS host (kernel 7.3.1) with a macOS 26.7.2 (25G332)
 guest on reims-graphics-pci, given a USB stick the host's kernel makes
@@ -2006,95 +1857,22 @@ high speed):
 - While the guest has it, QEMU takes it from the host's driver: its disk
   (`/dev/sda`) leaves the host, and comes back once the VM stops.
 
-**Measured** on a CachyOS host (kernel 7.3.3, Ryzen 7 7840HS) with the same
-guest, given a USB audio device served on the host's `vhci_hcd` (UAC2 at
-high speed, 1d6b:0101, two inputs and four outputs at 48 kHz, its output
-asynchronous with a feedback endpoint), on which a Core Audio IOProc ran
-three times for 5 s; QEMU at `8b804b45` (before the three rows above) and
-at `b8c465b8` (after), one boot each:
-- macOS sets the audio interfaces' alternate setting 1 as a stream starts
-  and 0 as it stops. Before, `usb-host` made each call holding the BQL: 0.2
-  to 2 ms for setting 1, and 0.2 to 6.9 ms for setting 0, the longest on
-  the output interface. QMP's round trip, sent 2 ms after each answer, took
-  5.5 ms while one of those calls ran, and 6.0 ms at most over 10,000 of
-  them. After, the calls take as long on a worker (0.2 to 4.5 ms), and the
-  longest of 10,000 round trips was 3.2 ms.
-- Between the two calls of each pair macOS sends Set Latency Tolerance
-  Value, with BELT 0x47a (about 125 µs) as a stream starts and 0x7d0 (about
-  1 ms) as it stops. Before, `qemu-xhci` refused each (an unimplemented command,
-  0x14, in its trace), and the guest's kernel logged
-  `AppleUSBXHCICommandRing::setLatencyTolerance: completed with result code
-  5`, TRB Error, six times; its read of HCCPARAMS2 was traced as
-  unimplemented too. After, every one completes with Success, and the guest
-  logs no such line.
-- macOS sets IMODI to 320 (80 µs) on interrupters 0, 1 and 3 to 7 and to
-  500 (125 µs) on interrupter 2, with IMODC 0, twice as its driver starts.
-- The IOProc ran 472, 471 and 471 times before, and 457, 472 and 470 times
-  after. 2.7 s into the after boot's first stream, the guest's `usbaudiod`
-  could not enqueue its feedback endpoint's transfers (0xe00002ee, a request
-  for a frame already past; `safeguardAgainstDelays timeDiff 43, threshold
-  64`) and restarted the stream, which stopped the IOProc for about 160 ms.
-  No call was in flight then and QEMU's main loop shows no stall; one boot of
-  each does not tell whether these changes have a part in it.
+**A USB audio device.** macOS sets an audio interface's alternate setting as a
+stream starts and stops, a call of 0.2 to 7.7 ms on the host's usbfs, which
+holds the device's lock. So `usb-host` makes the call on a worker, not under
+the BQL, and while it runs the main loop handles no libusb events and the
+device's submits and cancels wait for it in order (`78b3270c`): without that
+the main loop stalled for the call's length whenever another endpoint of the
+device was streaming. macOS also sends Set Latency Tolerance Value around each
+stream, which `qemu-xhci` carries out.
 
-A second boot of each, with every event QEMU posted to the guest traced
-(`usb_xhci_queue_event`; m3-max-22668, the same host and guest):
-- The first stream restarted with both QEMUs: the IOProc ran 457 times and
-  the guest logged 22 IsoTooOld lines at `8b804b45`, 460 times and 31 lines
-  at `b8c465b8`. The restart is not these changes'.
-- After, the main loop stalled 5.6, 5.5 and 11.3 ms while the worker set the
-  output interface's alternate setting 0 (calls of 5.0 to 7.9 ms), each
-  stall the length of the call it overlapped. The main loop was meanwhile
-  taking the input stream's transfers from the same device, which still ran;
-  that waits for the call, as usbfs takes a lock of the device for both
-  (inferred from the timing, not traced in the kernel). Before, the same
-  calls took at most 4.1 ms, and no round trip passed 5 ms. So the worker
-  frees the main loop only where no other endpoint of the device completes
-  during the call.
-
-`78b3270c` keeps the main loop off the device while the call runs: it
-handles no libusb events, and the device's submits and cancels wait in
-order for the call to return. A boot at `104d7b18` and one with the change
-on it (m3-max-26476, the same guest and device, on a CachyOS host with
-kernel 7.3.1, a Core i9-13900H and Iris Xe graphics):
-- Before, each of the eight calls of 2.9 to 7.7 ms that set the output
-  interface's alternate setting 0 while the input stream ran overlapped a
-  QMP round trip about as long (2.3 to 7.3 ms), and six of the eight round
-  trips over 5 ms overlapped such a call.
-- After, the four such calls (4.9 to 6.9 ms) overlapped no round trip over
-  1 ms. Three round trips passed 5 ms (5.3, 9.0 and 19.7 ms), none during a
-  call, as two did before (7.8 and 12.3 ms): another stall of the main
-  loop, which this boot did not trace.
-- The IOProc ran 390, 472 and 471 times before, its first stream
-  restarting, and 458, 471 and 470 times after.
-
-**Measured** with the same guest, given a USB Video Class camera served on
-the host's `vhci_hcd` (1d6b:0102, high speed, YUY2 at 320x240 and 30 fps,
-its streaming interface's alternate settings an isochronous IN endpoint of
-one to three packets of 1024 bytes each microframe, each frame's number
-drawn in its first rows):
-- macOS queues each of the endpoint's TDs that crosses a page as an Isoch
-  TRB with ISP and Chain, then a Normal TRB with ISP and IOC, and a frame's
-  packets end short: the header-only packets between frames, and its last.
-  Before `ae97f3f5`, `qemu-xhci` posted the short packet's event at the
-  Isoch TRB and none for the Normal TRB (`usb_xhci_queue_event`, m3-max-31655).
-  AppleUSBXHCIIsochronousRequest logged `mismatched event TRB` for each later
-  event of the endpoint, its requests never completed, and the stream
-  stopped within about 100 ms: AVCaptureSession gave no frame in any
-  format, on an Iris Xe host (kernel 7.3.1) and with a real high speed
-  camera (5986:1193, MJPEG and YUY2) on the RTX 5080 Laptop host.
-- After, at `1890afed` on a Ryzen 7 7840HS host (kernel 7.3.3;
-  m3-max-31888), four captures of 4 s each gave 117 to 122 frames, 30 a
-  second, none dropped, on `vmware-svga` and on `reims-graphics-pci` (its
-  Radeon 780M). Of the frames in the device's own format ('yuvs'), 117 of
-  117 and 117 of 118 held their numbers in order, none missed; of the
-  frames macOS converted to '2vuy' and '420v', every one but the first,
-  which was black on both. The guest logged no `mismatched event TRB`.
-- Photo Booth, with the camera at 640x480, showed its frames on
-  `reims-graphics-pci` (a Radeon 780M, at `1890afed`;
-  m3-max-31967). On `vmware-svga`, for which system_profiler lists no
-  Metal support, its viewfinder stayed black while the camera sent 589
-  frames (m3-max-31926).
+**A USB camera.** macOS queues an isochronous TD that crosses a page as an
+Isoch TRB with ISP and Chain, then a Normal TRB with ISP and IOC, and waits for
+the Normal TRB's event after a short packet. `qemu-xhci` posts both
+(`ae97f3f5`); with the first alone a camera's stream stopped within 100 ms.
+**Measured**: a USB Video Class camera gives 30 frames a second, none dropped,
+and Photo Booth shows them on `reims-graphics-pci`; on `vmware-svga`, which has
+no Metal, its viewfinder stays black.
 
 What you see with an iPhone or iPad given to a VM on a Linux host:
 - While the VM runs, the phone is the guest's. This host's own tools for
