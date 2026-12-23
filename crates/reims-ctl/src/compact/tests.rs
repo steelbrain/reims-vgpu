@@ -448,7 +448,9 @@ fn a_stopped_compaction_leaves_the_disk_byte_identical_and_no_copy() {
 
 /// Two starts that compact one disk at once, as two can where the VM's file system takes no lock
 /// ([`crate::hold`]), leave it whole: the one that finds the disk replaced since it copied it
-/// leaves it as the other made it, and touches no copy but its own.
+/// leaves it as the other made it, and touches no copy but its own. On Unix alone, where a disk
+/// qemu-img still reads can be replaced
+#[cfg(unix)]
 #[test]
 fn a_disk_replaced_while_it_is_compacted_stays_as_it_was_put() {
     let env = Env::new("compact-two");

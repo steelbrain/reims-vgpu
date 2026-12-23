@@ -58,8 +58,8 @@ pub fn image(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let free = |at: &Path| reims_restore::pipeline::free_space(at);
-    image_with(src, dst, &clone, &free, progress, cancel)
+    let free = &reims_restore::pipeline::free_space;
+    image_with(src, dst, &clone, free, progress, cancel)
 }
 
 /// [`image`], making the reflink or clone with `clone` and reading the free space with `free`.

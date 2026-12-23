@@ -395,7 +395,7 @@ pub(crate) mod tests {
         use crate::runtime::{StartExtras, start};
         use crate::{cli, opencore, snapshot, vm::CONFIG_FILE};
         let env = Env::new("hold-writers");
-        let mut vm = vm(&env);
+        let vm = vm(&env);
         vm.save().unwrap();
         let mut reg = crate::vm::Registry::load().unwrap();
         reg.add("t", &vm.dir).unwrap();
