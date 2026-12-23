@@ -381,7 +381,8 @@ It was built in stages, which the sections are named after:
     registry root's `GraftClient.ai.aneesiqbal.ReimsGraphics`, and the
     guest boots on. The image carries the set `make -C guest set` builds,
     in this order: Graft.kext, ReimsGraphics.kext and RgfxGate.kext, and
-    ReimsWlan.kext, the driver of the Wi-Fi device, where the VM has one.
+    the driver of the Wi-Fi device where the VM has one, ReimsWlan.kext for
+    macOS 26 and ReimsWlan15.kext for macOS 15.
     OpenCore injects it from Darwin 20 (macOS 11), the releases whose
     x86-64 matrix row passes in full (`MIN_KERNEL` in
     guest/tools/prebuilt.py); a release joins once its row passes.
