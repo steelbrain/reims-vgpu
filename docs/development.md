@@ -166,7 +166,8 @@ of 2026-12-03 where the lab runs the same step:
 ## Releases
 
 `.github/workflows/release.yml` publishes reims-vgpu's binaries and Reims OS's installer ISO as
-GitHub releases, each day at 08:00 UTC, from master's head:
+GitHub releases, each day at 08:00 UTC, from master's head, and at 12:00 UTC where that made no
+nightly:
 
 - A commit's version is its committer date in UTC and the first 7 characters of its hash:
   `2026-12-05.c5bc54c`. `reims-ctl --version` and `reims-restore --version` print it, from
@@ -175,7 +176,9 @@ GitHub releases, each day at 08:00 UTC, from master's head:
 - Each day it makes a nightly release, tagged `nightly-<version>` and marked as a pre-release, and
   on Mondays a weekly release of the same build too, tagged `<version>`, with GitHub's notes since
   the last weekly. A weekly is also due on any day once the newest one is more than 7 days old,
-  so a week whose Monday run failed still gets one. A head that already has the release gets none
+  so a week whose Monday run failed still gets one. The run at 12:00 UTC does the same, from
+  master's head of that moment, where the day has no nightly yet, and otherwise ends in its first
+  job (`release.sh nightly-out`). A head that already has the release gets none
   again. It then deletes, with
   their tags, the nightlies published more than 7 days before, but the head's own, so an idle
   master keeps one. Weeklies are never deleted.
@@ -225,6 +228,13 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   that Reims OS's jobs failed, and the run ends failed. The run's artifacts keep the ISO's kernel,
   initramfs and volume label for 7 days, for `os/check-iso.sh` in the lab, and the boot check's
   serial logs, reads and screendumps.
+- Don't push a change of a file in `.github/workflows` to master while a scheduled run is under
+  way, about 45 minutes from 08:00 UTC. GitHub refuses a release of a commit whose workflow files
+  differ from the default branch's, with "HTTP 403: Resource not accessible by integration" or a
+  404, unless the token has the permission "workflows", which a run's own token can't be given
+  ([its documentation](https://docs.github.com/en/rest/releases/releases#create-a-release), a note
+  at "Create a release"). `publish` says so where it happens. Running that run again fails the
+  same way; the next scheduled one makes the release.
 - `.github/release.sh` holds the workflow's steps: the version, the packing, the check of an
   archive unpacked with no install and no checkout (on Linux, that its programs load and need no
   newer glibc; everywhere, that its guest files are the bytes its reims-ctl embeds), the notes,

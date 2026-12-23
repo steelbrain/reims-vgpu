@@ -41,18 +41,23 @@
 #       Monday in UTC, and on any day once the newest weekly in LISTING was published more than 7
 #       days before, so a week whose Monday run failed still gets one. Whether master's head has
 #       it already is the workflow's check, by its tag.
+#   .github/release.sh nightly-out NOW < LISTING
+#       Whether LISTING has a nightly published on NOW's day in UTC (seconds since the epoch), true
+#       or false: whether the day's second scheduled run has nothing to make up for.
 #   .github/release.sh prune-select NOW KEEP < LISTING
 #       The nightly releases in LISTING to delete at NOW (seconds since the epoch), a tag a line:
 #       those published more than 7 days before NOW, but KEEP, the nightly of master's head.
 #   .github/release.sh prune-selftest
-#       prune-select, last-weekly and weekly-due on listings of weeklies and nightlies of every
-#       kind, against their answers.
+#       prune-select, last-weekly, weekly-due and nightly-out on listings of weeklies and
+#       nightlies of every kind, against their answers, and what publish says of GitHub's refusal
+#       on a repository whose workflow files moved and on one where they did not.
 #   .github/release.sh publish nightly|weekly VERSION COMMIT DIR [--dry-run]
 #       Publishes the release of COMMIT with the files in DIR (the four archives, Reims OS's ISO,
 #       package list and packages where its jobs passed, and SHA256SUMS over them): the nightly,
 #       tagged nightly-VERSION and marked as a pre-release, or the weekly, tagged VERSION, marked
-#       as the latest release, with GitHub's notes since the last weekly after its own. With
-#       --dry-run, prints the command instead.
+#       as the latest release, with GitHub's notes since the last weekly after its own. Where
+#       GitHub refuses it because master's workflow files changed since the run began, says so.
+#       With --dry-run, prints the command instead.
 #   .github/release.sh prune VERSION [--dry-run]
 #       Deletes, with their tags, the nightly releases prune-select picks at this moment, keeping
 #       nightly-VERSION, the nightly of master's head. With --dry-run, prints them instead.
@@ -667,6 +672,13 @@ weekly_due() { # NOW
       or ($last != null and ($last.publishedAt | fromdateiso8601) < $now - 7 * 86400)'
 }
 
+nightly_out() { # NOW
+  jq -r --argjson now "$1" --arg re "^nightly-$VERSION_RE\$" '
+    ($now | strftime("%Y-%m-%d")) as $day
+    | any(.[]; .isPrerelease and (.isDraft | not) and (.tagName | test($re))
+        and (.publishedAt | startswith($day)))'
+}
+
 prune_select() { # NOW KEEP
   jq -r --argjson now "$1" --arg keep "$2" --arg re "^nightly-$VERSION_RE\$" '
     .[]
@@ -730,6 +742,24 @@ empty 1797321600 false
 nightlies 1797321600 false
 nightlies 1796630400 true
 CASES
+  # Whether the day's nightly is out, for the second run of the day. On 2026-12-14 the listing has
+  # one, on 2026-12-20 none; on 2026-11-15 and 2026-11-20 only a pre-release with a weekly's name
+  # and a release that is no pre-release, on 2026-12-10 only a rehearsal.
+  while read -r at want; do
+    got=$(nightly_out "$at" <<<"$listing")
+    echo "  nightly out at $(date -u -d "@$at" '+%F %R' 2>/dev/null || date -u -r "$at" '+%F %R'): $got"
+    [[ $got == "$want" ]] || die "prune-selftest: a nightly out at $at is $got, not $want"
+  done <<'CASES'
+1797249600 true
+1797292799 true
+1797292800 false
+1797206399 false
+1797768000 false
+1794744000 false
+1795176000 false
+1796904000 false
+CASES
+  refused_selftest
   echo "prune-selftest: ok"
 }
 
@@ -743,6 +773,46 @@ rehearsing() {
 scheduled() {
   [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REF:-} == refs/heads/master ]] ||
     die "$1 changes releases only in the release workflow's run on its schedule, on master; this is ${GITHUB_EVENT_NAME:-no workflow run} on ${GITHUB_REF:-no ref}: give --dry-run"
+}
+
+# refused COMMIT SAID: why GitHub refused a release of COMMIT with SAID, gh's error, where it is that
+# master's workflow files changed since the run began; nothing where it is not that. GitHub lets
+# only a token with the permission "workflows" make a release, and so a tag, of a commit whose files
+# under .github/workflows differ from the default branch's, and a run's own token never has it. It
+# answers 404, or 403.
+refused() { # COMMIT SAID
+  local dir=.github/workflows
+  grep -qE 'HTTP 40[34]' <<<"$2" || return 0
+  git -C "$ROOT" fetch -q --depth 1 origin refs/heads/master || return 0
+  [[ $(git -C "$ROOT" rev-parse "$1:$dir") != "$(git -C "$ROOT" rev-parse "FETCH_HEAD:$dir")" ]] || return 0
+  echo "GitHub refused the release because $dir changed on master while this run built ${1:0:10}: a run's own token may not tag a commit whose workflow files differ from master's. Running this again fails the same way. The next scheduled run, 08:00 or 12:00 UTC, makes the release from master's new commit."
+}
+
+# refused on a repository of its own: master's workflow files as they were at the commit, then
+# changed, and another error of GitHub's.
+refused_selftest() {
+  local tmp first got git
+  tmp=$(mktemp -d)
+  git=(git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -C "$tmp/master")
+  git init -q -b master "$tmp/master"
+  mkdir -p "$tmp/master/.github/workflows"
+  echo one >"$tmp/master/.github/workflows/release.yml"
+  "${git[@]}" add .github && "${git[@]}" commit -q -m one
+  first=$("${git[@]}" rev-parse HEAD)
+  git clone -q "$tmp/master" "$tmp/run"
+  echo other >"$tmp/master/file"
+  "${git[@]}" add file && "${git[@]}" commit -q -m two
+  got=$(ROOT=$tmp/run refused "$first" "HTTP 403: Resource not accessible by integration")
+  [[ -z $got ]] || die "prune-selftest: with master's workflow files as they were, publish says: $got"
+  echo two >"$tmp/master/.github/workflows/release.yml"
+  "${git[@]}" commit -q -a -m three
+  got=$(ROOT=$tmp/run refused "$first" "HTTP 502: Bad Gateway")
+  [[ -z $got ]] || die "prune-selftest: of an error that is no refusal, publish says: $got"
+  got=$(ROOT=$tmp/run refused "$first" "HTTP 403: Resource not accessible by integration")
+  [[ $got == *"changed on master while this run built ${first:0:10}"* ]] ||
+    die "prune-selftest: with master's workflow files changed, publish says: ${got:-nothing}"
+  rm -rf "$tmp"
+  echo "  of a refusal after master's workflow files changed: $got"
 }
 
 # run DRY COMMAND...: COMMAND, or with DRY set, the command printed as a shell would read it.
@@ -759,7 +829,7 @@ run() {
 }
 
 publish() { # nightly|weekly VERSION COMMIT DIR [--dry-run]
-  local kind=$1 version=$2 commit=$3 dir=$4 dry='' tag files notes args last
+  local kind=$1 version=$2 commit=$3 dir=$4 dry='' tag files notes args last said why
   [[ ${5:-} == --dry-run ]] && dry=1
   [[ -n $dry ]] || scheduled publish
   files=("$dir"/*)
@@ -785,8 +855,14 @@ publish() { # nightly|weekly VERSION COMMIT DIR [--dry-run]
   esac
   echo "== the $kind release's notes, before GitHub's"
   cat "$notes"
-  run "$dry" gh release create "$tag" "${files[@]}" --target "$commit" "${args[@]}"
-  rm -f "$notes"
+  said=$(mktemp)
+  if ! run "$dry" gh release create "$tag" "${files[@]}" --target "$commit" "${args[@]}" 2>"$said"; then
+    cat "$said" >&2
+    why=$(refused "$commit" "$(<"$said")")
+    die "the $kind release $tag was not made. ${why:-What gh says is above}"
+  fi
+  cat "$said" >&2
+  rm -f "$notes" "$said"
   [[ -z $dry ]] || return 0
   # Read back: a nightly is a pre-release and a weekly is not.
   local pre
@@ -874,6 +950,7 @@ case $cmd in
   notes) [[ $# == 4 ]] || die "usage: notes weekly|nightly VERSION COMMIT DIR"; notes "$@" ;;
   last-weekly) [[ $# == 0 ]] || die "usage: last-weekly < LISTING"; last_weekly ;;
   weekly-due) [[ $# == 1 ]] || die "usage: weekly-due NOW < LISTING"; weekly_due "$@" ;;
+  nightly-out) [[ $# == 1 ]] || die "usage: nightly-out NOW < LISTING"; nightly_out "$@" ;;
   prune-select) [[ $# == 2 ]] || die "usage: prune-select NOW KEEP < LISTING"; prune_select "$@" ;;
   prune-selftest) [[ $# == 0 ]] || die "usage: prune-selftest"; prune_selftest ;;
   publish)
