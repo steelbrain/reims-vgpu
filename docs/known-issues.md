@@ -396,8 +396,8 @@ slower drive can take longer.
 
 ## Your Wi-Fi and Bluetooth in a VM have limits
 
-With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth
-([Give a VM your Wi-Fi and Bluetooth](../README.md#give-a-vm-your-wi-fi-and-bluetooth)):
+With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth ([Wi-Fi and Bluetooth in a
+VM](wireless.md)):
 
 - It works on Linux hosts and for Intel Mac guests only, for now.
 - Wi-Fi works in macOS 26.6.1, 26.7.2 and 26.7.5. In any other macOS the guest shows no Wi-Fi, and
@@ -698,15 +698,15 @@ commands again in the frames you capture.
 
 ## Without wireless, Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
-An Intel Mac VM has no Bluetooth adapter unless you turn wireless on for it
-([Give a VM your Wi-Fi and Bluetooth](../README.md#give-a-vm-your-wi-fi-and-bluetooth)), which works
-on Linux hosts for now. macOS's Bluetooth service, bluetoothd, starts anyway. It looks for a
-controller for about 30 seconds, gives up and quits, and macOS starts it again right away. That
-repeats every 32 seconds for as long as the guest runs, and each round starts a process and writes
-about 1,600 lines to the guest's log, about 50 a second (seen on macOS 26.7.2). We don't know of a
-way to turn it off. The guest accepts `sudo launchctl disable system/com.apple.bluetoothd`, but once
-the guest restarts, macOS no longer lists the service as disabled and starts it again. Apple silicon
-guests don't have this problem: their bluetoothd starts once and stays running.
+An Intel Mac VM has no Bluetooth adapter unless you turn wireless on for it ([Wi-Fi and Bluetooth in
+a VM](wireless.md)), which works on Linux hosts for now. macOS's Bluetooth service, bluetoothd,
+starts anyway. It looks for a controller for about 30 seconds, gives up and quits, and macOS starts
+it again right away. That repeats every 32 seconds for as long as the guest runs, and each round
+starts a process and writes about 1,600 lines to the guest's log, about 50 a second (seen on macOS
+26.7.2). We don't know of a way to turn it off. The guest accepts `sudo launchctl disable
+system/com.apple.bluetoothd`, but once the guest restarts, macOS no longer lists the service as
+disabled and starts it again. Apple silicon guests don't have this problem: their bluetoothd starts
+once and stays running.
 
 ## The GPU has stopped
 

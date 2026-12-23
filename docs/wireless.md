@@ -1,0 +1,53 @@
+# Wi-Fi and Bluetooth in a VM
+
+On a Linux host, an Intel Mac VM can use your computer's own Wi-Fi and Bluetooth, and your computer
+goes on using both:
+
+```sh
+reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
+```
+
+Wi-Fi works in macOS 26.6.1, 26.7.2 and 26.7.5. In any other macOS the VM shows no Wi-Fi, and stays
+online over its wired network. That's also so after you update macOS to a release this reims-vgpu
+doesn't know yet, until you update reims-vgpu.
+
+macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio, through
+NetworkManager. There's one connection for both, so what you do in the VM can change your computer's:
+
+- If your computer is on a Wi-Fi network, the VM shows that one.
+- If you join another network in the VM, your computer moves to it too. It saves the network, and may
+  join it by itself later.
+- If you disconnect in the VM from a network you joined there, your computer disconnects too. A
+  network your computer joined stays: only the VM leaves it.
+- If you turn Wi-Fi off in the VM, your computer stays connected.
+
+While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it comes back about
+5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either. Start the VM from your
+computer's own desktop: over SSH, the system doesn't let it change networks. If NetworkManager isn't
+running when the VM starts, the VM has no Wi-Fi until you start it again.
+
+The first start after you turn wireless on makes the VM a new OpenCore image, which adds the Wi-Fi
+driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own, what
+you changed in it isn't carried over. A VM on VMware SVGA graphics can't have wireless.
+
+Bluetooth needs a small system service, which `reims-ctl` offers to install when you turn wireless
+on. It says first what it installs, and asks for your password once. Your computer keeps its
+Bluetooth devices, but they drop for a few seconds when a VM starts to share them, and again when the
+service ends, 5 minutes after the last VM stopped.
+
+The VM can connect to Bluetooth devices you paired with your computer, such as headphones or a phone,
+without asking you again. Such a device may then reconnect to the VM while the VM runs, and not to
+your computer. So turn wireless on only for VMs you trust.
+
+The one Bluetooth device we've used in a VM so far is a simulated mouse, not a real one. The
+[known issues](known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits) list what else to
+expect.
+
+```sh
+reims-ctl bluetooth-sharing           # whether the service is installed
+reims-ctl bluetooth-sharing install   # install it, renew it after an update, or start it again
+reims-ctl bluetooth-sharing remove    # take it out again
+```
+
+If your computer has only one of the two, the VM gets that one, and `reims-ctl show mac` says why it
+has no other. `reims-ctl set mac --wireless false` turns it off.
