@@ -460,8 +460,9 @@ pub fn state_line(vm: &Vm, pid: Option<i32>, paused: Option<&Paused>) -> String 
             "stopped, its first boot unfinished: reims-ctl start {} finishes it",
             vm.name()
         ),
-        (None, _) => match stopped_why(vm) {
-            Some(why) => format!("stopped: {why}"),
+        (None, _) => match stopped(&run_log(&vm.qemu_log())) {
+            Some(end) if end.exited => format!("stopped: {}", end.why),
+            Some(end) => format!("stopped: {}. {}", end.why, after_a_crash(vm.name())),
             None => "stopped".into(),
         },
     }
@@ -517,7 +518,14 @@ pub fn fatal_line(log: &str) -> Option<String> {
 
 /// Why the stopped `vm` stopped, as the last run in its QEMU log tells ([`stop_reason`]).
 pub fn stopped_why(vm: &Vm) -> Option<String> {
-    stop_reason(&tail(&vm.qemu_log(), usize::MAX))
+    stop_reason(&run_log(&vm.qemu_log()))
+}
+
+/// What to do after the VM `name` ended by a fault ([`Stopped::exited`] is false).
+pub fn after_a_crash(name: &str) -> String {
+    format!(
+        "Start it again; if it happens again, reims-ctl report {name} zips what a bug report needs"
+    )
 }
 
 /// How a VM's last run ended, as its QEMU log tells ([`stopped`]).
@@ -544,6 +552,8 @@ pub fn stop_reason(log: &str) -> Option<String> {
 /// stop's power off), a signal (`host-signal`, 4, with the line QEMU writes of it), its guest's
 /// panic (8) or an error of the host's (1); and where the run's command asked for the trace and
 /// QEMU traced no ask, that QEMU ended without one, as it does when it is killed or crashes.
+/// Such an end names the last panic of the library's code or, on Windows, exception that the run's
+/// log holds: likely what ended it, though the library and drivers take some and run on.
 /// None where the run's command did not ask for the trace (a start of an earlier reims-ctl),
 /// where the log holds no run, and where its start runs QEMU once more ([`AGAIN`]): that start
 /// goes on.
@@ -585,7 +595,15 @@ pub fn stopped(log: &str) -> Option<Stopped> {
         (Some(1), _) => "QEMU ended it on an error of the host's".into(),
         (Some(n), _) => format!("QEMU shut it down (shutdown cause {n})"),
         (None, None) if traced => {
-            "QEMU ended without shutting it down, as it does when killed or when it crashes".into()
+            let fault = run.iter().rev().find_map(|l| {
+                let starts = ["reims-vgpu: panic: ", "reims-vgpu: exception "];
+                starts.iter().find_map(|s| Some(l[l.find(s)?..].trim_end()))
+            });
+            let fault = fault.map_or(String::new(), |l| format!("; its log's last fault: {l}"));
+            format!(
+                "QEMU ended without shutting it down, as it does when killed or when it \
+                 crashes{fault}"
+            )
         }
         (None, None) => return None,
     };
@@ -3692,13 +3710,33 @@ fn said_last(path: &Path, n: usize) -> String {
     }
 }
 
+/// How much of a log's end, and of its head, is read.
+const LOG_PART: u64 = 64 * 1024;
+
+/// The first and the last 64 KiB of the QEMU log at `path`, all of a shorter one: the command of
+/// the run it is of ([`last_run`]), and what ended it. The library's counts between them, some KB
+/// each minute, keep the two further apart than that once a VM has run for some minutes.
+pub fn run_log(path: &Path) -> String {
+    let end = tail(path, usize::MAX);
+    let head = || {
+        let f = std::fs::File::open(path).ok()?;
+        let before = f.metadata().ok()?.len().checked_sub(LOG_PART)?;
+        let mut head = Vec::new();
+        f.take(before.min(LOG_PART)).read_to_end(&mut head).ok()?;
+        // A line cut where the two meet stays one.
+        let gap = if before > LOG_PART { "\n" } else { "" };
+        Some(String::from_utf8_lossy(&head).into_owned() + gap)
+    };
+    head().unwrap_or_default() + &end
+}
+
 /// The last `n` lines of a text file.
 pub fn tail(path: &Path, n: usize) -> String {
     let Ok(mut f) = std::fs::File::open(path) else {
         return String::new();
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(64 * 1024);
+    let start = len.saturating_sub(LOG_PART);
     let _ = f.seek(SeekFrom::Start(start));
     let mut buf = Vec::new();
     let _ = f.read_to_end(&mut buf);
@@ -5788,6 +5826,17 @@ mod tests {
             why("reims-vgpu: fatal: display.pipeline.no_library\n").as_deref(),
             Some("reims-vgpu: fatal: display.pipeline.no_library")
         );
+        // The last fault in the log is named, and not one of a run that QEMU ended itself.
+        let panic = "reims-vgpu: panic: panicked at x.rs:1:2: a bug\n";
+        let fault = "reims-vgpu: exception 0xc0000005 at d.dll+0x10 (a read of 0x0)\n";
+        assert_eq!(
+            why(&format!("{panic}{fault}more\n")).unwrap(),
+            format!("{killed}; its log's last fault: {}", fault.trim_end())
+        );
+        assert_eq!(
+            why(&format!("{panic}qemu_system_shutdown_request reason=6\n")).as_deref(),
+            Some("its guest shut down")
+        );
         // A start tried again: the last run's.
         let twice = format!(
             "{}{}",
@@ -5818,6 +5867,43 @@ mod tests {
         assert_eq!(stop_reason(&run("", "")), None);
         assert_eq!(stop_reason(&run("", signal)).as_deref(), Some(signalled));
         assert_eq!(stop_reason(""), None);
+    }
+
+    /// A VM that crashed says so after a long run too, whose log's head, with the run's command, is
+    /// far from its end, and what to do then.
+    #[test]
+    fn a_crash_after_a_long_run_is_told() {
+        let f = FakeQemu::new("long-run", "running", false);
+        let counts = "reims-vgpu: degradation counts: x 1\n";
+        let write = |counts_of: usize, end: &str| {
+            let head = "reims-ctl 0.1.0 started t at now\nexec qemu \\\n  \
+                        -trace qemu_system_shutdown_request\n----\n";
+            let log = format!("{head}{}{end}", counts.repeat(counts_of / counts.len()));
+            std::fs::write(f.vm.qemu_log(), &log).unwrap();
+            log
+        };
+        let killed =
+            "QEMU ended without shutting it down, as it does when killed or when it crashes";
+        for kib in [0, 60, 100, 128, 200, 1000] {
+            write(kib << 10, "");
+            assert_eq!(stopped_why(&f.vm).as_deref(), Some(killed), "{kib} KiB");
+        }
+        assert_eq!(
+            state_line(&f.vm, None, None),
+            format!(
+                "stopped: {killed}. Start it again; if it happens again, reims-ctl report {} zips \
+                 what a bug report needs",
+                f.vm.name()
+            )
+        );
+        write(200 << 10, "qemu_system_shutdown_request reason=6\n");
+        assert_eq!(
+            state_line(&f.vm, None, None),
+            "stopped: its guest shut down"
+        );
+        // Nothing of a log of up to 128 KiB is left out or cut.
+        let log = write(100 << 10, "the end");
+        assert_eq!(run_log(&f.vm.qemu_log()), log);
     }
 
     /// A start leaves the pid file and the QMP socket where they are, a running QEMU's among

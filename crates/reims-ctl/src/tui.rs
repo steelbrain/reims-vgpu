@@ -550,10 +550,10 @@ impl App {
 
     /// Says a VM's state again where the status line states it and the VMs' states, as just
     /// read, have it another: the VM stopped, ran again as another QEMU, or was started. A
-    /// stop with reims-vgpu's fatal error in QEMU's log since the start names it, and where the
-    /// log is; another stop says why where the log tells ([`runtime::stop_reason`]): its guest
-    /// shut down, its window was closed, QEMU was told to quit or ended on a signal, or ended
-    /// without a shutdown. Work of this interface for the VM is left to say what it did as it
+    /// stop by reims-vgpu's fatal error, or without a shutdown, as a crash's, says what to do, then
+    /// why, and where the log is; another stop says why where the log tells
+    /// ([`runtime::stopped`]): its guest shut down, its window was closed, QEMU was told to quit or
+    /// ended on a signal. Work of this interface for the VM is left to say what it did as it
     /// ends, and a VM gone from the list, or whose settings do not read, is left as the line
     /// says.
     fn restate(&mut self) {
@@ -573,23 +573,27 @@ impl App {
             let s = format!("{name}: running (pid {p})");
             return self.say_state(&s, Level::Info, &name, pid);
         }
-        let text = runtime::tail(&log, usize::MAX);
-        match runtime::fatal_line(&text) {
-            // An error, which stays until another line replaces it.
-            Some(fatal) => {
-                let log = paths::tilde(&log);
-                let s = format!("{name}: stopped: {fatal} (its QEMU log: {log})");
-                self.say(&s, Level::Error);
+        let text = runtime::run_log(&log);
+        // The end of a first boot, and of a VM's run as it was suspended, is no crash, whatever the
+        // log lacks.
+        let planned = match runtime::fatal_line(&text) {
+            Some(_) => None,
+            None if crate::suspend::saved(vm) => Some("suspended"),
+            None if crate::first_boot::left(vm) => Some("stopped, its first boot unfinished"),
+            None => None,
+        };
+        let s = match (planned, runtime::stopped(&text)) {
+            (Some(state), _) => format!("{name}: {state}"),
+            (None, Some(end)) if !end.exited => {
+                let (next, log) = (runtime::after_a_crash(&name), paths::tilde(&log));
+                let s = format!("{name}: stopped. {next}. {} (its QEMU log: {log})", end.why);
+                // An error, which stays until another line replaces it.
+                return self.say(&s, Level::Error);
             }
-            None => {
-                let s = match runtime::stop_reason(&text) {
-                    _ if crate::suspend::saved(vm) => format!("{name}: suspended"),
-                    Some(why) => format!("{name}: stopped: {why}"),
-                    None => format!("{name}: stopped"),
-                };
-                self.say_state(&s, Level::Info, &name, None)
-            }
-        }
+            (None, Some(end)) => format!("{name}: stopped: {}", end.why),
+            (None, None) => format!("{name}: stopped"),
+        };
+        self.say_state(&s, Level::Info, &name, None)
     }
 
     /// Reads Apple's catalog of IPSWs in the background, once, for the arm64 form's choices
@@ -6381,7 +6385,8 @@ mod tests {
         let _ = qemu.wait();
         app.refresh_state();
         let fatal = format!(
-            "t: stopped: reims-vgpu: fatal: display.pipeline.no_library (its QEMU log: {})",
+            "t: stopped. Start it again; if it happens again, reims-ctl report t zips what a bug \
+             report needs. reims-vgpu: fatal: display.pipeline.no_library (its QEMU log: {})",
             paths::tilde(&t.qemu_log())
         );
         assert_eq!(said(&app), (fatal.clone(), Level::Error));
@@ -6390,6 +6395,24 @@ mod tests {
         let _ = qemu.kill();
         let _ = qemu.wait();
         assert_eq!(said(&app), (fatal, Level::Error));
+
+        // One that QEMU ended without a shutdown, killed or crashed, is an error too.
+        app.refresh_state();
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        app.refresh_state();
+        press(&mut app, [KeyCode::Char('d')]);
+        assert_eq!(said(&app).0, "t is running: stop it first");
+        let log = "reims-ctl 0.1.0 started t at 2026-11-24 00:00:00 +0000\n\
+                   qemu-system-x86_64 \\\n  -name t \\\n  \
+                   -trace qemu_system_shutdown_request\n----\n";
+        std::fs::write(t.qemu_log(), log).unwrap();
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        app.refresh_state();
+        let (line, level) = said(&app);
+        assert_eq!(level, Level::Error);
+        assert!(line.starts_with("t: stopped. Start it again; "), "{line}");
+        assert!(line.contains("needs. QEMU ended without shutting it down"), "{line}");
     }
 
     /// What the copy key gives Windows' clip.exe is UTF-16, which it takes whatever the console's

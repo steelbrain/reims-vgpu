@@ -121,7 +121,7 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str) -> Result<PathBuf> {
         command.as_deref(),
     );
     let mut state = run.state;
-    state.extend(aes_in_log(&runtime::tail(&vm.qemu_log(), usize::MAX)));
+    state.extend(aes_in_log(&runtime::run_log(&vm.qemu_log())));
     zip.add(&format!("{prefix}/system.txt"), system.as_bytes())?;
     zip.add(
         &format!("{prefix}/vulkaninfo.txt"),
@@ -188,7 +188,7 @@ fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
             .and_then(|b| library_build(&String::from_utf8_lossy(&b)))
     };
     let Some(p) = runtime::pid(vm) else {
-        let state = stopped_state(&runtime::tail(&log, usize::MAX));
+        let state = stopped_state(&runtime::run_log(&log));
         let head = builds(env!("REIMS_CTL_STAMP"), &Library::Log(in_log()), install);
         return Run {
             state,
