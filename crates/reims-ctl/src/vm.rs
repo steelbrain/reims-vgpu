@@ -1758,6 +1758,16 @@ impl Registry {
         Ok(reg)
     }
 
+    /// Changes the registry by `change`, on the list as it is then: another reims-ctl that changes
+    /// it at once does so before or after, so neither's change is lost ([`changing`]).
+    pub fn change<T>(change: impl FnOnce(&mut Registry) -> Result<T>) -> Result<T> {
+        let _alone = changing();
+        let mut reg = Registry::load()?;
+        let done = change(&mut reg)?;
+        reg.save()?;
+        Ok(done)
+    }
+
     /// Writes the registry over its file as it is, keeping what another build of reims-ctl wrote
     /// there in its place and form ([`crate::record::text_over`]); refused, with the file left as
     /// it is, where this build can't read it or keep what it holds ([`crate::record::Refused`]).
@@ -1797,6 +1807,43 @@ impl Registry {
             .find(name)
             .with_context(|| format!("no VM named {name} (reims-ctl list shows them)"))?;
         Vm::load(&e.dir)
+    }
+}
+
+/// How long a change of the registry waits for another's to end ([`changing`]): one takes
+/// milliseconds.
+const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The lock of a change of the registry, let go of as it drops.
+struct Changing(std::fs::File);
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        // Not left to the close, as a hold's (hold.rs): a child another thread forked holds the
+        // file on until it runs its program.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Keeps every other reims-ctl from changing the registry until what it returns drops: a lock on
+/// `vms.lock`, beside it, which the OS lets go of however its holder ends. None, and the change
+/// goes on without, where the file takes no lock (some network file systems'), and where another
+/// holds it past [`CHANGE_WAIT`], as one stopped by Ctrl-Z in the middle: a VM an hour's download
+/// made is then still put on the list.
+fn changing() -> Option<Changing> {
+    let path = paths::registry_file().with_extension("lock");
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let mut o = std::fs::OpenOptions::new();
+    let file = o.create(true).truncate(false).write(true).open(path).ok()?;
+    let end = std::time::Instant::now() + CHANGE_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(Changing(file)),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -2960,6 +3007,52 @@ pub(crate) mod tests {
             crate::record::left_beside(&paths::registry_file()),
             Vec::<PathBuf>::new()
         );
+    }
+
+    /// Two reims-ctl that change the registry at once, here two threads, one putting VMs on it and
+    /// one taking others off, each a VM at a time: every VM put on it stays, and every one taken
+    /// off is gone.
+    #[test]
+    fn two_changes_of_the_registry_at_once_are_both_kept() {
+        let _env = crate::testenv::Env::new("registry-two-changes");
+        let names = |of: &str| -> Vec<String> { (0..30).map(|n| format!("{of}{n:02}")).collect() };
+        let (new, old) = (names("new"), names("old"));
+        let add = |name: &String| {
+            Registry::change(|reg| reg.add(name, &Path::new("/vms").join(name))).unwrap();
+        };
+        old.iter().for_each(add);
+        std::thread::scope(|s| {
+            s.spawn(|| new.iter().for_each(add));
+            s.spawn(|| {
+                for name in &old {
+                    let gone = Registry::change(|reg| Ok(reg.remove(name))).unwrap();
+                    assert!(gone.is_some(), "{name}");
+                }
+            });
+        });
+        let left = Registry::load().unwrap().vms;
+        assert_eq!(
+            left.iter().map(|e| &e.name).collect::<Vec<_>>(),
+            new.iter().collect::<Vec<_>>()
+        );
+    }
+
+    /// A change of the registry waits for another no longer than [`CHANGE_WAIT`], and is then made.
+    #[test]
+    fn a_change_of_the_registry_does_not_wait_for_a_stuck_one() {
+        let _env = crate::testenv::Env::new("registry-stuck-change");
+        let stuck = changing().unwrap();
+        let since = std::time::Instant::now();
+        std::thread::spawn(|| Registry::change(|reg| reg.add("a", Path::new("/vms/a"))))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(since.elapsed() >= CHANGE_WAIT);
+        drop(stuck);
+        assert!(Registry::load().unwrap().find("a").is_some());
+        let since = std::time::Instant::now();
+        drop(changing().unwrap());
+        assert!(since.elapsed() < CHANGE_WAIT);
     }
 
     /// The registry's save keeps what a newer reims-ctl wrote into it: a key of its own, a key in

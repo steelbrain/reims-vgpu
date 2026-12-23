@@ -1871,7 +1871,7 @@ fn offer_min_ttl_off(file: &Path) -> String {
 }
 
 pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
-    let mut reg = Registry::load()?;
+    let reg = Registry::load()?;
     let entry = reg
         .find(name)
         .cloned()
@@ -1893,8 +1893,8 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
             paths::tilde(&file)
         );
     }
-    reg.remove(name);
-    reg.save()?;
+    // Read again: another reims-ctl may have put a VM on the list since.
+    Registry::change(|reg| Ok(reg.remove(name)))?;
     if keep_files {
         return Ok(format!(
             "{name} deleted; its files stay in {}",

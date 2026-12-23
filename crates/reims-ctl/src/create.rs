@@ -554,9 +554,7 @@ fn finish(
     }
     drop(taken);
     // Read again: VMs may have come and gone while this one was made, over a download.
-    let mut reg = Registry::load()?;
-    reg.add(name, dir)?;
-    reg.save()?;
+    Registry::change(|reg| reg.add(name, dir))?;
     progress("done");
     Ok(vm)
 }
