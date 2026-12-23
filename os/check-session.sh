@@ -8,9 +8,10 @@
 #
 #   os/check-session.sh OUT REPO
 #
-# It runs as root in a new Arch Linux container, which it changes. REPO is os/build-pkgs.sh's
-# repository, with reims-vgpu in it. OUT, new or empty, gets sway's log and a picture of each
-# step (grim). A check that fails is printed and the rest still run; it then exits 1.
+# It runs as root in a new Arch Linux container, which it changes, and which needs no more
+# capabilities than Docker's default ones. REPO is os/build-pkgs.sh's repository, with
+# reims-vgpu in it. OUT, new or empty, gets sway's log and a picture of each step (grim). A
+# check that fails is printed and the rest still run; it then exits 1.
 set -euo pipefail
 
 die() {
@@ -32,6 +33,12 @@ printf '%s\n' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" >> /etc/pac
 # The session's own, as the installer has them (packages@reimsos), then the check's.
 pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wmenu ly openssh sudo ttf-dejavu \
     grim wtype jq python sshpass > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
+
+# Arch Linux's sway has the file capability cap_sys_nice. A container without it, as Docker's
+# default is, may not execute such a file at all, where an installed system may. The session runs
+# as well without it, so it is taken off this container's sway.
+sway=$(readlink -f "$(command -v sway)")
+[[ -z $(getcap "$sway") ]] || setcap -r "$sway"
 
 # Beside the installer's user, which is 1000.
 useradd --create-home --uid 2000 --shell /bin/bash check
