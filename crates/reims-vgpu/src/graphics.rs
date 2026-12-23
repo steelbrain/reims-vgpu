@@ -1596,8 +1596,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// The host stopped the VM as its disk is full (`full`), or the VM runs again: the device's
-    /// windows say so ([`reims_vgpu_window::vm_disk_full`]). Waits for nothing.
+    /// windows say so ([`reims_vgpu_window::vm_disk_full`]), and the log, as a VM paused so stands
+    /// still. Waits for nothing.
     pub fn disk_full(&self, full: bool) {
+        let said = if full {
+            "the VM is paused: a write of its disk found no room on the host's disk"
+        } else {
+            "the VM paused for want of room on the host's disk runs again"
+        };
+        log::info!(target: "reims_vgpu::graphics", "{said}");
         reims_vgpu_window::vm_disk_full(full);
         for window in self.windows.lock().iter().flatten() {
             if let Some(window) = window.weak().upgrade() {

@@ -10499,6 +10499,33 @@ fn a_present_waits_for_the_command_buffer_that_wrote_its_surface() {
     assert_eq!(device.control.pool.favoured(), None);
 }
 
+/// A VM the host pauses as its disk is full is said in the log, and so is its running again, each
+/// time: a device with no window says it nowhere else
+#[test]
+fn a_pause_for_the_host_s_full_disk_is_said_in_the_log() {
+    use reims_vgpu_vulkan::core::logging;
+    let lines = Arc::new(super::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Info,
+        Box::new(move |level, _, message| {
+            if message.contains("room on the host's disk") {
+                seen.lock().push((level, message.starts_with("the VM is paused: ")));
+            }
+        }),
+    ));
+    let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    for full in [true, false, true, false] {
+        device.disk_full(full);
+    }
+    logging::clear_hook();
+    let info = log::Level::Info;
+    assert_eq!(
+        *lines.lock(),
+        [(info, true), (info, false), (info, true), (info, false)]
+    );
+}
+
 /// The host's summary counts a present at the end of the window's first draw of its surface: the
 /// time from its take to that end, and from its show to it, on the platform's clock. A second
 /// draw of the surface counts nothing more
