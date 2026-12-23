@@ -199,10 +199,15 @@ pub(crate) struct Limits {
     pub(crate) time: Duration,
 }
 
+/// The host's physical memory, in bytes; `None` where the OS does not say.
+pub(crate) fn host_memory() -> Option<u64> {
+    host::host_memory()
+}
+
 impl Limits {
     /// The caps on this host: the smaller of 3 GiB and half the host's memory, and 10 minutes.
     pub(crate) fn of_host() -> Limits {
-        Limits::for_host_memory(host::host_memory())
+        Limits::for_host_memory(host_memory())
     }
 
     /// The caps on a host with `total` bytes of memory; 3 GiB where the OS does not say, as a cap
