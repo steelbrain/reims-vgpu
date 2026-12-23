@@ -316,7 +316,17 @@ jobs:
       # The library's dist tree, then qemu-system-x86_64 with reims-graphics-pci linked on it.
       - name: make qemu
         run: make qemu
+      # Each kind of command reims-ctl starts an x86-64 VM with, on this QEMU, the guest standing
+      # still, and its client on QEMU's socket. The runner has /dev/kvm, for root's group alone.
+      - name: reims-ctl's commands on this QEMU
+        run: |
+          ninja -C build/qemu qemu-img
+          sudo chmod a+rw /dev/kvm
+          REIMS_CTL_TEST_QEMU="$PWD/build/qemu/qemu-system-x86_64" \
+            REIMS_CTL_TEST_QEMU_IMG="$PWD/build/qemu/qemu-img" \
+            cargo test --manifest-path crates/reims-ctl/Cargo.toml -- --ignored --nocapture a_qemu_
       - name: The fork's unit tests and qtests
+        if: ${{ !cancelled() }}
         run: |
           ulimit -c 0
           cd build/qemu

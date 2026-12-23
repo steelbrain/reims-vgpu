@@ -4275,6 +4275,157 @@ mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
 
+    /// Every kind of command a start makes for an x86-64 VM, as this host has it made, starts the
+    /// QEMU that `REIMS_CTL_TEST_QEMU` names, whose guest stands still (`-S`): each device finds
+    /// its slot and its port, and each option is one QEMU takes. The sound is the host's own, or
+    /// none. QEMU's own display stands in for reims-vgpu's, whose QEMU starts only on a GPU.
+    #[test]
+    #[ignore = "needs a QEMU and KVM: REIMS_CTL_TEST_QEMU names its qemu-system-x86_64"]
+    fn a_qemu_starts_on_every_command_of_an_x86_64_vm() {
+        use crate::vm::{DiskController, HostDiskChoice, ImageFormat, UsbDevice};
+        let named = std::env::var_os("REIMS_CTL_TEST_QEMU").expect("REIMS_CTL_TEST_QEMU");
+        let qemu = PathBuf::from(named);
+        let env = crate::testenv::Env::new("commands");
+        let img = crate::testenv::qemu_img_for(&env, "commands").expect("a qemu-img");
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let dir = env.root.join("t");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (disk, compat) in [("disk", "1.1"), ("old", "0.10"), ("opencore", "1.1")] {
+            let (compat, disk) = (
+                format!("compat={compat}"),
+                dir.join(format!("{disk}.qcow2")),
+            );
+            let args = ["create", "-q", "-f", "qcow2", "-o", &compat].map(std::ffi::OsStr::new);
+            let mut args = args.to_vec();
+            args.extend([disk.as_os_str(), std::ffi::OsStr::new("64M")]);
+            crate::testenv::run_qemu_img(&img, &args);
+        }
+        // Two flash chips' worth, and a disk's: what they hold is never run.
+        for (file, kib) in [
+            ("OVMF_CODE.fd", 3584),
+            ("OVMF_VARS.fd", 512),
+            ("disk.img", 65536),
+            ("installer.img", 1024),
+            ("host-disk", 1024),
+        ] {
+            let f = std::fs::File::create(dir.join(file)).unwrap();
+            f.set_len(kib << 10).unwrap();
+        }
+        let mut config = crate::vm::tests::x86_64_config();
+        config.memory_mib = 512;
+        config.graphics = Some(Graphics::VmwareSvga);
+        config.gpu = Default::default();
+        config.network.ssh_port = None;
+        config.extra_args = Vec::new();
+        config.extra_env = Default::default();
+        let mut vm = Vm { dir, config };
+        let host = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let backends = crate::install::audio_backends(&qemu);
+        assert!(!backends.is_empty(), "{} does not run", qemu.display());
+        let (nvme, ahci, virtio) = (
+            DiskController::Nvme,
+            DiskController::Ahci,
+            DiskController::Virtio,
+        );
+        let (mut started, mut failed) = (0, Vec::new());
+        for usb in [0, 5, 7, crate::usb::devices_max(Profile::Q35X86_64)] {
+            // (the disk, its controller, sound and network, an installer, a disk of the host's)
+            for (disk, controller, on, installer, host_disk) in [
+                ("disk.qcow2", nvme, true, false, false),
+                ("disk.qcow2", nvme, true, true, false),
+                ("disk.qcow2", nvme, true, false, true),
+                ("disk.qcow2", nvme, false, false, false),
+                ("disk.qcow2", virtio, true, false, false),
+                ("disk.qcow2", ahci, true, true, true),
+                ("old.qcow2", nvme, true, false, false),
+                ("disk.img", nvme, true, false, false),
+            ] {
+                let c = &mut vm.config;
+                c.disk = disk.into();
+                c.disk_format = match disk {
+                    "disk.img" => ImageFormat::Raw,
+                    _ => ImageFormat::Qcow2,
+                };
+                c.audio.enabled = on;
+                c.network.enabled = on;
+                let q = c.q35.as_mut().unwrap();
+                q.disk_controller = Some(controller);
+                q.installer = installer.then(|| "installer.img".into());
+                c.host_disks = Vec::from_iter(host_disk.then(|| HostDiskChoice {
+                    path: vm.dir.join("host-disk"),
+                    name: String::new(),
+                }));
+                c.usb = (0..usb)
+                    .map(|i| UsbDevice {
+                        id: format!("1050:{i:04x}"),
+                        port: None,
+                        name: String::new(),
+                        serial: None,
+                    })
+                    .collect();
+                let none = PathBuf::new();
+                let mut ctx = context_of(&vm, host, qemu.clone(), &backends, none.clone(), none);
+                ctx.headless = true;
+                let mut run = qemu::invocation(&vm, &ctx).unwrap();
+                for a in &mut run.args {
+                    // A file stands in for the host's disk.
+                    *a = a.replace("driver=host_device,", "driver=file,");
+                }
+                run.args.push("-S".into());
+                let setup =
+                    format!("{usb} USB, {disk}, {controller:?}, {on}, {installer}, {host_disk}");
+                match answers(&vm, &run) {
+                    Ok(()) => started += 1,
+                    Err(e) => failed.push(format!("{setup}: {e}\n  {:?}", run.args)),
+                }
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{} failed:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+        assert_eq!(started, 32);
+    }
+
+    /// Starts QEMU as `run` says for `vm`, asks its version over QMP and ends it; what it wrote,
+    /// where it does not answer.
+    fn answers(vm: &Vm, run: &qemu::Invocation) -> Result<(), String> {
+        for d in &run.dirs {
+            std::fs::create_dir_all(&d.path).unwrap();
+        }
+        let said = vm.dir.join("said");
+        let mut child = std::process::Command::new(&run.program)
+            .args(&run.args)
+            .envs(run.env.iter().map(|(k, v)| (k, v)))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        let version = loop {
+            if let Some(ended) = child.try_wait().unwrap() {
+                break Err(format!("QEMU ended, {ended}"));
+            }
+            let asked = Qmp::connect(&vm.qmp_socket_made(), Duration::from_secs(2))
+                .and_then(|mut q| q.execute("query-version", None));
+            match asked {
+                Ok(_) => break Ok(()),
+                Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => break Err(format!("{e:#}")),
+            }
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(vm.qmp_socket_made());
+        version.map_err(|e| format!("{e}: {}", std::fs::read_to_string(&said).unwrap().trim()))
+    }
+
     /// The line a plug the guest cannot take reads: one line, naming update-opencore
     #[test]
     fn a_plug_the_guest_cannot_take_names_update_opencore() {
