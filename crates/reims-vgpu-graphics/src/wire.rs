@@ -282,8 +282,9 @@ pub const RGFX_FEATURE_DISPLAY_COLOR: u32 = 1 << 24;
 /// ([`RGFX_OP_RENDER_SET_OBJECT_BUFFERS`](crate::ops::render::RGFX_OP_RENDER_SET_OBJECT_BUFFERS)
 /// to [`RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT`](crate::ops::render::RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT)).
 /// A host without it refuses the create as one it does not know, and faults a buffer at those
-/// ops. Every host offers it; where the host's platform makes no mesh pipeline, the create is
-/// refused as one the platform refused.
+/// ops. A host offers it where its platform makes mesh pipelines: on Vulkan, where the GPU has
+/// `VK_EXT_mesh_shader` with its task and mesh stages. The guest's `supportsMeshShaders` answers
+/// by it.
 pub const RGFX_FEATURE_MESH_PIPELINES: u32 = 1 << 25;
 /// `FEATURES_LO` bit 26, `SHARED_EVENT_NAMES`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`]: ring 0 carries [`RGFX_CMD_SHARED_EVENT_NAME`] and
