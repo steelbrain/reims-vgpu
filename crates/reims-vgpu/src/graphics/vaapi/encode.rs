@@ -240,7 +240,6 @@ pub(super) fn settings_of(
     }
     out.allow_frame_reordering = false;
     out.max_frame_delay = Some(0);
-    out.b_frames = Some(0);
     out.coding_order = settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0;
     out.level = (settings.level > 0)
         .then(|| u8::try_from(settings.level).ok())

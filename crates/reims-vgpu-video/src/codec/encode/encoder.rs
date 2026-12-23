@@ -32,11 +32,6 @@ use super::{
 };
 use crate::codec::num::ToUsize;
 
-/// B pictures between references when the settings leave it to the
-/// encoder: one, which holds one frame back.
-pub const DEFAULT_B_FRAMES: u32 = 1;
-/// The most B pictures in a run: each holds a frame back.
-pub const MAX_B_FRAMES: u32 = 4;
 /// The QP of the PPS, which slices of a bitrate-controlled stream start
 /// from.
 const PPS_QP: u8 = 26;
@@ -537,14 +532,8 @@ impl<A: Accelerator> Encoder<A> {
         // Whether a picture may predict from references on both sides.
         let bidirectional = s.profile.has_b_slices() && limits.max_l1 >= 1 && limits.max_l0 >= 1;
         let reorder = s.allow_frame_reordering && bidirectional && !s.coding_order;
-        let b_frames = if reorder {
-            s.b_frames
-                .unwrap_or(DEFAULT_B_FRAMES)
-                .min(s.max_frame_delay.unwrap_or(u32::MAX))
-                .min(MAX_B_FRAMES)
-        } else {
-            0
-        };
+        // One B picture between references, which holds one frame back.
+        let b_frames = u32::from(reorder && s.max_frame_delay != Some(0));
         // Whether a frame may come out of display order: a B picture of
         // ours, or a frame in coding order sent after a later one.
         let reordered = b_frames > 0 || s.coding_order;
@@ -2206,15 +2195,10 @@ pub mod tests {
     #[test]
     fn frame_delay_and_reordering_bound_b_pictures() -> Result<(), Unsupported> {
         let mut settings = EncoderSettings::new(Profile::H264Main, 640, 360);
-        settings.b_frames = Some(3);
-        assert_eq!(
-            Encoder::new(Fake::default(), settings.clone(), &limits())?.b_frames(),
-            3
-        );
         settings.max_frame_delay = Some(2);
         assert_eq!(
             Encoder::new(Fake::default(), settings.clone(), &limits())?.b_frames(),
-            2
+            1
         );
         settings.max_frame_delay = Some(0);
         assert_eq!(

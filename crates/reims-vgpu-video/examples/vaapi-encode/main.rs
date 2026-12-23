@@ -21,10 +21,10 @@
 //! Options: `--profile cb|main|high|hevc|hevc10` (high), `--fps N[/D]` (30),
 //! `--frames N` (all), `--cqp I,P,B`, `--cbr BPS`, `--vbr AVG,PEAK`, `--qvbr
 //! AVG,PEAK,Q` (`--vbr 5000000,7500000`), `--keyint N`, `--keyint-ticks N`,
-//! `--bframes N`, `--no-reorder`, `--max-delay N`, `--force N,N,...`, `--level
-//! N`, `--colour P,T,M`, `--full-range`, `--sar H:V`, `--timescale N`
-//! (90000), `--quality N`, `--upload derive|put`, `--set-bitrate FRAME,AVG,PEAK`
-//! (a mid-stream change), `--cavlc`.
+//! `--no-reorder`, `--max-delay N`, `--force N,N,...`, `--level N`, `--colour
+//! P,T,M`, `--full-range`, `--sar H:V`, `--timescale N` (90000), `--quality
+//! N`, `--upload derive|put`, `--set-bitrate FRAME,AVG,PEAK` (a mid-stream
+//! change), `--cavlc`.
 //!
 //! Prints the encoder's choices, its speed, and the DRM engine counters of
 //! its own render node from `/proc/self/fdinfo` to stderr.
@@ -192,7 +192,6 @@ mod linux {
                 }
                 "--keyint" => settings.key_frame_interval = Some(v.parse()?).filter(|&n| n > 0),
                 "--keyint-ticks" => settings.key_frame_interval_duration = Some(v.parse()?),
-                "--bframes" => settings.b_frames = Some(v.parse()?),
                 "--no-reorder" => settings.allow_frame_reordering = false,
                 "--max-delay" => settings.max_frame_delay = Some(v.parse()?),
                 "--force" => o.force = numbers(&v)?,

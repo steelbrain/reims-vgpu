@@ -1576,9 +1576,9 @@ picture: the first sample carries the record it belongs with, and
   order from its IDR picture is at most 2^30 - 1, and its order count,
   twice that in H.264 and that in HEVC, within the 32 bits H.264 8.2.1 and
   HEVC 8.3.1 allow (`MAX_ORDER` in `src/codec/encode/gop.rs`).
-  H.264 Main and High put B pictures between references, one by default
-  (`DEFAULT_B_FRAMES`) and at most 4, L0 two references and L1 one. A run
-  of B pictures is closed with a P before an IDR. HEVC and Constrained
+  H.264 Main and High put one B picture between references, L0 two
+  references and L1 one, where frames may be reordered and held back. A
+  run of B pictures is closed with a P before an IDR. HEVC and Constrained
   Baseline are I and P only.
 - **Frames in coding order** (`EncoderSettings::coding_order`) come as an
   encoder above sends them, each at its own place (its PTS a whole number
@@ -1692,8 +1692,8 @@ encoder.encode_target(&input, &frame)?;                    // the frame another 
 ```
 
 `EncoderSettings` also takes the colour, the range, the sample aspect
-ratio, reordering, the maximum frame delay, the B pictures, the level, the
-entropy coder and VA-API's quality level.
+ratio, reordering, the maximum frame delay, the level, the entropy coder
+and VA-API's quality level.
 
 ### Testing
 
@@ -1749,7 +1749,7 @@ Run 2026-10-24 on both AMD GPUs, Mesa 26.2.4, 40 cases on each node:
   45.4 dB. One gave 6.61 at 44.4, two 6.71 at 44.0, and three 6.55 at
   43.8; B pictures are coded at QP 30. At VBR 3 Mbit/s (mandelbrot 720p),
   none gave 3.11 Mbit/s at 38.4 dB, one 2.62 at 38.1, and two 2.76 at
-  38.7. So the default is one (`DEFAULT_B_FRAMES`): it costs one frame of
+  38.7. So there is one: it costs one frame of
   delay, and two were not clearly better in these short runs.
 
 ### The bitrate floor

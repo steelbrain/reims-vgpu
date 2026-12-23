@@ -214,7 +214,7 @@ fn the_va_settings_of_the_wire_s() {
     assert_eq!(made.timescale, 30000);
     assert_eq!(made.quality_level, Some(1));
     assert!(!made.allow_frame_reordering);
-    assert_eq!((made.b_frames, made.max_frame_delay), (Some(0), Some(0)));
+    assert_eq!(made.max_frame_delay, Some(0));
     assert!(!made.coding_order);
     let reordered = settings_of(
         RGFX_VIDEO_CODEC_H264,
@@ -226,7 +226,6 @@ fn the_va_settings_of_the_wire_s() {
     )
     .unwrap();
     assert!(reordered.coding_order && !reordered.allow_frame_reordering);
-    assert_eq!(reordered.b_frames, Some(0));
 
     let plain = settings_of(
         RGFX_VIDEO_CODEC_HEVC,

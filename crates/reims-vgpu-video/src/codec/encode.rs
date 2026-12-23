@@ -364,9 +364,6 @@ pub struct EncoderSettings {
     /// At most this many frames held back before a sample comes out; none
     /// for no limit. B pictures hold frames back, so 0 forbids them.
     pub max_frame_delay: Option<u32>,
-    /// Consecutive B pictures between references when reordering is
-    /// allowed: none for the encoder's choice.
-    pub b_frames: Option<u32>,
     /// Whether frames come in the order they are coded, each at its own
     /// place in display order, their PTS that many durations from 0, as an
     /// encoder above this one plans its own B pictures and sends each
@@ -408,7 +405,6 @@ impl EncoderSettings {
             key_frame_interval_duration: None,
             allow_frame_reordering: true,
             max_frame_delay: None,
-            b_frames: None,
             coding_order: false,
             level: None,
             entropy: None,
