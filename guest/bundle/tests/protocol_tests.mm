@@ -4373,7 +4373,8 @@ void test_argument_encoder_members()
 	                                                 device:nil
 	                                             serializer:nullptr];
 	[enc setTexture:named atIndex:0];
-	CHECK(wordAt(args, 64) == 0x1234);
+	const uint64_t namedId = named.gpuResourceID._impl; // the index, a word above it where one is
+	CHECK(static_cast<uint32_t>(namedId) == 0x1234 && wordAt(args, 64) == namedId);
 	[enc setTexture:nil atIndex:0];
 	CHECK(wordAt(args, 64) == 0);
 	CHECK(static_cast<uint8_t *>([enc constantDataAtIndex:3]) ==
@@ -4401,7 +4402,7 @@ void test_argument_encoder_members()
 	CHECK([enc newArgumentEncoderForBufferAtIndex:7] == nil);
 	[inner setArgumentBuffer:args offset:16];
 	[inner setTexture:named atIndex:0];
-	CHECK(wordAt(args, 16) == 0x1234);
+	CHECK(wordAt(args, 16) == namedId);
 
 	// A sampler's word is the resource id the host answered its create with.
 	[enc setArgumentBuffer:args offset:0];
@@ -4575,7 +4576,7 @@ void test_argument_encoder_members()
 	id<MTLTexture> textures[2] = {named, nil};
 	std::memset(args.contents, 0xaa, 16);
 	[ranged setTextures:textures withRange:NSMakeRange(0, 2)];
-	CHECK(wordAt(args, 0) == 0x1234 && wordAt(args, 8) == 0);
+	CHECK(wordAt(args, 0) == namedId && wordAt(args, 8) == 0);
 	} // @autoreleasepool
 }
 
