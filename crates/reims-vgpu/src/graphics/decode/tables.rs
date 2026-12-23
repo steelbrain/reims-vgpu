@@ -559,12 +559,16 @@ pub(crate) fn let_go<P: Platform>(removed: Vec<Removed<P>>) {
     for r in removed {
         let id = r.id;
         let Entry {
-            managed, handle, ..
+            managed,
+            handle,
+            own_block,
+            ..
         } = r.into_entry();
         if let Some(copy) = managed {
             drop_refused(id, copy);
         }
         drop_refused(id, handle);
+        drop(own_block);
     }
 }
 

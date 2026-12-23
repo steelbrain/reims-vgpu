@@ -6730,6 +6730,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 span,
                 over_view,
                 shown_view,
+                own_block,
                 ..
             } = removed.into_entry();
             // Nothing else: a texture's drop gives back the resource id the guest picked, and a
@@ -6752,6 +6753,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 drop_refused(obj_id, handle);
                 drop_refused(obj_id, shown_view);
             }
+            // After the object that lay in it.
+            drop(own_block);
         }
         if retired.texture {
             self.forget_surface_texture(obj_id);
@@ -7026,6 +7029,21 @@ impl<P: Platform> GraphicsDecoder<P> {
         })
     }
 
+    /// The key of pipeline create `message` ([`pipeline_key::pipeline_key`]): of the libraries it
+    /// names, each by the content key the device holds it under, where it holds every one so.
+    fn pipeline_key(&self, message: &[u8]) -> Option<PipelineKey> {
+        let libraries = self.shared.libraries.lock();
+        pipeline_key::pipeline_key(message, |id| libraries.key_of(id))
+    }
+
+    /// The key of the function `name`, specialised by `constants`, of library `library`
+    /// ([`describe::function_key`]): by the content key the device holds the library under,
+    /// where it holds one.
+    fn function_key(&self, library: u64, name: &str, constants: &[FunctionConstant]) -> String {
+        let held = self.shared.libraries.lock().key_of(library);
+        describe::function_key(held, library, name, constants)
+    }
+
     /// The first step of a pipeline create, with the table at hand: its libraries resolved from
     /// the table, its entry points, constants and whole descriptor read from the message, so the
     /// compile needs nothing of the decoder's. A library reference that names no library is a
@@ -7047,21 +7065,6 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// maximum call stack depth, indirect command buffer support, stage-input descriptor, linked
     /// functions and OpenCL mode. Each function is specialised by the index-keyed constants the wire
     /// carries for it, and each linked function made with the options the guest made it with.
-    /// The key of pipeline create `message` ([`pipeline_key::pipeline_key`]): of the libraries it
-    /// names, each by the content key the device holds it under, where it holds every one so.
-    fn pipeline_key(&self, message: &[u8]) -> Option<PipelineKey> {
-        let libraries = self.shared.libraries.lock();
-        pipeline_key::pipeline_key(message, |id| libraries.key_of(id))
-    }
-
-    /// The key of the function `name`, specialised by `constants`, of library `library`
-    /// ([`describe::function_key`]): by the content key the device holds the library under,
-    /// where it holds one.
-    fn function_key(&self, library: u64, name: &str, constants: &[FunctionConstant]) -> String {
-        let held = self.shared.libraries.lock().key_of(library);
-        describe::function_key(held, library, name, constants)
-    }
-
     pub(crate) fn prepare_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
         self.record_create(message);
         let mut job = self.read_pipeline(message)?;
@@ -8422,8 +8425,6 @@ fn reflection_header(seqno: u64) -> RgfxMsgHeader {
     }
 }
 
-/// A UTF-8 string at `[offset, offset + len)` of `message`, or `None` when the
-/// span lies outside the message or is not UTF-8.
 /// The `count` [`RgfxFunctionConstant`]s at byte `offset` of `message`, or `None`
 /// where the message does not cover them.
 fn constants_tail(message: &[u8], offset: u32, count: u32) -> Option<Vec<FunctionConstant>> {
@@ -8534,6 +8535,8 @@ fn records_tail<T: FromBytes + KnownLayout + Immutable>(
         .collect()
 }
 
+/// A UTF-8 string at `[offset, offset + len)` of `message`, or `None` when the
+/// span lies outside the message or is not UTF-8.
 fn str_tail(message: &[u8], offset: u32, len: u32) -> Option<&str> {
     let start = offset as usize;
     let end = start.checked_add(len as usize)?;
@@ -8668,10 +8671,12 @@ impl<P: Platform> Closed<P> {
                 managed,
                 handle,
                 shown_view,
+                own_block,
                 ..
             } = r.into_entry();
             drop_refused(id, handle);
             drop_refused(id, shown_view);
+            drop(own_block);
             if let Some(copy) = managed {
                 copies.push((id, copy));
             }
