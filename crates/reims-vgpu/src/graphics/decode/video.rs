@@ -2025,7 +2025,10 @@ mod tests {
         }
         r.dec.region.revoke_context(0);
         r.dec.drop_context(&r.device, 0);
-        assert!(!old.is_live(), "the last holder's close ends the block's life");
+        assert!(
+            !old.is_live(),
+            "the last holder's close ends the block's life"
+        );
 
         let after = block_pages(&mut r, 11, 4 * page);
         assert_ne!(after.memory.identity().key(), old.key());
