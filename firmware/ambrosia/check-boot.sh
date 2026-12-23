@@ -561,7 +561,7 @@ REIMS_VGPU_WINDOW=0 REIMS_VGPU_LOG=info,reims_vgpu::graphics::shown=debug "$qemu
   -drive "file=$clone/aux.img.trimmed,if=pflash,format=raw" \
   -drive "file=$clone/disk.img,if=pflash,format=raw" \
   -drive "file=$clone/aux.img.trimmed,if=none,id=aux,format=raw" \
-  -drive "file=$clone/disk.img,if=none,id=root,format=raw" \
+  -drive "file=$clone/disk.img,if=none,id=root,format=raw,discard=unmap" \
   -device vmapple-virtio-blk-pci,variant=aux,drive=aux \
   -device vmapple-virtio-blk-pci,variant=root,drive=root \
   -netdev "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:$port-:22" \

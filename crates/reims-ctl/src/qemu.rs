@@ -97,7 +97,8 @@
 //! Ambrosia's boot check boots arm64 guests on (firmware/ambrosia/check-boot.sh, docs/qemu.md
 //! "arm64 guests"): Ambrosia's image as its firmware (`-bios`, ambrosia.rs); the VM's auxiliary
 //! storage without its header and its disk, each as a pflash drive and as the machine's
-//! `vmapple-virtio-blk-pci` of its variant; virtio-net; reims-vgpu's own device,
+//! `vmapple-virtio-blk-pci` of its variant, whose raw disk takes the guest's TRIMs
+//! (`discard=unmap`); virtio-net; reims-vgpu's own device,
 //! `reims-graphics-pci`, which has no option ROM there; and the configuration bundle reims-ctl
 //! carries ([`crate::prebuilt::ambrosia_bundle`]), loaded at 0x120000000, where Ambrosia reads
 //! it: its config.plist starts the device's driver module and adds the guest's kexts. In the VM's
@@ -838,6 +839,14 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let aux = optp(&vm.aux_trimmed());
     let disk = optp(&vm.disk());
     let format = c.disk_format.as_str();
+    // The guest's TRIMs go to a raw disk's file, which QEMU punches the range out of, so the host
+    // gets the space back. A qcow2 disk drops them: the machine opens the disk twice, and the
+    // second open, the firmware's, keeps its own copy of the image's cluster tables, so a cluster
+    // freed and used again would read there as another's data.
+    let trims = match c.disk_format {
+        crate::vm::ImageFormat::Raw => ",discard=unmap",
+        crate::vm::ImageFormat::Qcow2 => "",
+    };
     push(&[
         "-drive",
         &format!("file={aux},if=pflash,format=raw"),
@@ -846,7 +855,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-drive",
         &format!("file={aux},if=none,id=aux,format=raw"),
         "-drive",
-        &format!("file={disk},if=none,id=root,format={format}"),
+        &format!("file={disk},if=none,id=root,format={format}{trims}"),
         "-device",
         "vmapple-virtio-blk-pci,variant=aux,drive=aux",
         "-device",
@@ -1416,7 +1425,7 @@ pub(crate) mod tests {
             "-drive",
             "file=/vms/t/aux.img.trimmed,if=none,id=aux,format=raw",
             "-drive",
-            "file=/vms/t/disk.img,if=none,id=root,format=raw",
+            "file=/vms/t/disk.img,if=none,id=root,format=raw,discard=unmap",
             "-device",
             "vmapple-virtio-blk-pci,variant=aux,drive=aux",
             "-device",
@@ -1492,6 +1501,37 @@ pub(crate) mod tests {
                 invocation(&plain, &ctx(host)).unwrap().args,
                 "{host:?}"
             );
+        }
+    }
+
+    /// An arm64 VM's raw disk, as `create` makes it, gives the host back what the guest TRIMs, on
+    /// every host, by the drive macOS writes to alone: the firmware's open of the same file only
+    /// reads. A qcow2 disk, which the machine opens twice, drops the guest's TRIMs.
+    #[test]
+    fn an_arm64_vms_raw_disk_gives_back_what_the_guest_trims() {
+        let host = |os, arch| Host { os, arch };
+        for host in [
+            host(Os::Mac, Arch::Aarch64),
+            host(Os::Linux, Arch::Aarch64),
+            linux(),
+            host(Os::Windows, Arch::X86_64),
+        ] {
+            for (format, trims) in [
+                (ImageFormat::Raw, vec!["root"]),
+                (ImageFormat::Qcow2, vec![]),
+            ] {
+                let mut vm = arm64_vm();
+                vm.config.disk_format = format;
+                let args = invocation(&vm, &arm64_ctx(host)).unwrap().args;
+                let got: Vec<&str> = (args.iter())
+                    .filter(|a| a.contains("discard="))
+                    .map(|a| {
+                        assert!(a.ends_with(",discard=unmap"), "{a}");
+                        a.split(',').find_map(|o| o.strip_prefix("id=")).unwrap()
+                    })
+                    .collect();
+                assert_eq!(got, trims, "{host:?}, {format:?}");
+            }
         }
     }
 
