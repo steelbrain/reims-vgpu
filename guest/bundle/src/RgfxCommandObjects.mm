@@ -824,6 +824,29 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 	return count;
 }
 
+/// Opens `d`'s pass on `enc`, with its programmable sample positions, visibility buffer and rate
+/// map; false, with nothing written, where `device` does not take its sample positions.
+bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescriptor *d)
+{
+	RgfxRenderPassDesc desc = {};
+	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
+	RgfxPassTextures textures;
+	uint32_t count = fillRenderPass(d, &desc, colors, &textures);
+	RgfxRenderPassSamplePositions positions;
+	const bool programmed = fillSamplePositions(d, &positions);
+	if (programmed && !rgfxTakesSamplePositions(device, positions))
+		return false;
+	noteRenderPassWrites(enc, textures);
+	RgfxRenderPassVisibility visibility;
+	const bool visible = fillVisibility(enc, d, &visibility);
+	RgfxRenderPassRateMap rateMap;
+	const bool mapped = fillRateMap(enc, d, &rateMap);
+	enc->beginRenderPass(desc, count == 0 ? nullptr : colors, count,
+	                     programmed ? &positions : nullptr, visible ? &visibility : nullptr,
+	                     mapped ? &rateMap : nullptr);
+	return true;
+}
+
 } // namespace
 
 // =============================================================================
@@ -2364,22 +2387,8 @@ enum RgfxStage : unsigned {
     (MTLRenderPassDescriptor *)renderPassDescriptor
 {
 	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
-	RgfxRenderPassDesc desc = {};
-	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
-	RgfxPassTextures textures;
-	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, colors, &textures);
-	RgfxRenderPassSamplePositions positions;
-	const bool programmed = fillSamplePositions(renderPassDescriptor, &positions);
-	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
+	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor))
 		return nil;
-	noteRenderPassWrites(_encoder, textures);
-	RgfxRenderPassVisibility visibility;
-	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
-	RgfxRenderPassRateMap rateMap;
-	const bool mapped = fillRateMap(_encoder, renderPassDescriptor, &rateMap);
-	_encoder->beginRenderPass(desc, count == 0 ? nullptr : colors, count,
-	                          programmed ? &positions : nullptr, visible ? &visibility : nullptr,
-	                          mapped ? &rateMap : nullptr);
 	RgfxRenderCommandEncoder *enc = [[RgfxRenderCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                          emitEnd:YES
 	                                                                           device:self.device];
@@ -2497,22 +2506,8 @@ enum RgfxStage : unsigned {
     (MTLRenderPassDescriptor *)renderPassDescriptor
 {
 	[self rgfxEndAtSecondEncoder:"parallelRenderCommandEncoderWithDescriptor:"];
-	RgfxRenderPassDesc desc = {};
-	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
-	RgfxPassTextures textures;
-	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, colors, &textures);
-	RgfxRenderPassSamplePositions positions;
-	const bool programmed = fillSamplePositions(renderPassDescriptor, &positions);
-	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
+	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor))
 		return nil;
-	noteRenderPassWrites(_encoder, textures);
-	RgfxRenderPassVisibility visibility;
-	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
-	RgfxRenderPassRateMap rateMap;
-	const bool mapped = fillRateMap(_encoder, renderPassDescriptor, &rateMap);
-	_encoder->beginRenderPass(desc, count == 0 ? nullptr : colors, count,
-	                          programmed ? &positions : nullptr, visible ? &visibility : nullptr,
-	                          mapped ? &rateMap : nullptr);
 	RgfxParallelRenderCommandEncoder *enc =
 	    [[RgfxParallelRenderCommandEncoder alloc] initWithEncoder:_encoder device:self.device];
 	[enc rgfxSetCommandBuffer:self];
@@ -4698,6 +4693,35 @@ RGFX_LOG_UNRECOGNIZED
 // RgfxRenderCommandEncoder
 // =============================================================================
 
+// A render pass's store actions, which a render encoder and a parallel pass each set.
+#define RGFX_STORE_ACTIONS                                                                         \
+- (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex   \
+{                                                                                                  \
+	_enc->renderSetColorStoreAction(static_cast<uint64_t>(storeAction), colorAttachmentIndex);     \
+}                                                                                                  \
+- (void)setDepthStoreAction:(MTLStoreAction)storeAction                                            \
+{                                                                                                  \
+	_enc->renderSetDepthStoreAction(static_cast<uint64_t>(storeAction));                           \
+}                                                                                                  \
+- (void)setStencilStoreAction:(MTLStoreAction)storeAction                                          \
+{                                                                                                  \
+	_enc->renderSetStencilStoreAction(static_cast<uint64_t>(storeAction));                         \
+}                                                                                                  \
+- (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions                       \
+                           atIndex:(NSUInteger)colorAttachmentIndex                                \
+{                                                                                                  \
+	_enc->renderSetColorStoreActionOptions(static_cast<uint64_t>(storeActionOptions),              \
+	                                       colorAttachmentIndex);                                  \
+}                                                                                                  \
+- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)storeActionOptions                     \
+{                                                                                                  \
+	_enc->renderSetStencilStoreActionOptions(static_cast<uint64_t>(storeActionOptions));           \
+}                                                                                                  \
+- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)storeActionOptions                       \
+{                                                                                                  \
+	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));             \
+}
+
 // Ends a member of the object or mesh stage where the host makes no mesh pipeline (`_meshes`):
 // it does nothing, and logs that it is unsupported where `asks`.
 #define RGFX_UNSUPPORTED_WITHOUT_MESHES(asks)                                                      \
@@ -4921,32 +4945,7 @@ RGFX_LOG_UNRECOGNIZED
 
 // --- store actions -----------------------------------------------------------
 
-- (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex
-{
-	_enc->renderSetColorStoreAction(static_cast<uint64_t>(storeAction), colorAttachmentIndex);
-}
-- (void)setDepthStoreAction:(MTLStoreAction)storeAction
-{
-	_enc->renderSetDepthStoreAction(static_cast<uint64_t>(storeAction));
-}
-- (void)setStencilStoreAction:(MTLStoreAction)storeAction
-{
-	_enc->renderSetStencilStoreAction(static_cast<uint64_t>(storeAction));
-}
-- (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
-                           atIndex:(NSUInteger)colorAttachmentIndex
-{
-	_enc->renderSetColorStoreActionOptions(static_cast<uint64_t>(storeActionOptions),
-	                                       colorAttachmentIndex);
-}
-- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
-{
-	_enc->renderSetStencilStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
-}
-- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
-{
-	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
-}
+RGFX_STORE_ACTIONS
 
 // --- vertex bindings ---------------------------------------------------------
 
@@ -6959,32 +6958,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	_commandBufferHold = nil;
 }
 
-- (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex
-{
-	_enc->renderSetColorStoreAction(static_cast<uint64_t>(storeAction), colorAttachmentIndex);
-}
-- (void)setDepthStoreAction:(MTLStoreAction)storeAction
-{
-	_enc->renderSetDepthStoreAction(static_cast<uint64_t>(storeAction));
-}
-- (void)setStencilStoreAction:(MTLStoreAction)storeAction
-{
-	_enc->renderSetStencilStoreAction(static_cast<uint64_t>(storeAction));
-}
-- (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
-                           atIndex:(NSUInteger)colorAttachmentIndex
-{
-	_enc->renderSetColorStoreActionOptions(static_cast<uint64_t>(storeActionOptions),
-	                                       colorAttachmentIndex);
-}
-- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
-{
-	_enc->renderSetStencilStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
-}
-- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
-{
-	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
-}
+RGFX_STORE_ACTIONS
 
 // --- MTLParallelRenderCommandEncoderSPI ---------------------------------------------------
 // The members of Metal's parallel-encoder SPI that the AMD 5300M's and the Intel 630's encoders
