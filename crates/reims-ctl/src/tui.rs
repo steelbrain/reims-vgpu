@@ -2525,15 +2525,13 @@ impl App {
             ),
             Field::text("memory", "Memory", &format_mib(c.memory_mib), "Such as 8G."),
         ];
-        // An arm64 VM's form has these two alone: its displays are reims-ctl set's.
-        if c.profile == Profile::VmappleArm64 {
-            let form = Form::new(&format!("Edit {}", c.name), "save", fields);
-            self.overlay = Some(Overlay::Form(FormKind::Edit(c.name.clone()), form));
-            return;
-        }
         // The displays', the resolution's, borderless's, the refresh rate's and the GPU's fields
-        // are reims-vgpu's.
-        fields.push(graphics_field(c.graphics()));
+        // are reims-vgpu's. An arm64 VM runs on nothing else, so it has them with no graphics to
+        // pick.
+        let arm64 = c.profile == Profile::VmappleArm64;
+        if !arm64 {
+            fields.push(graphics_field(c.graphics()));
+        }
         fields.extend([
             displays_field(c.display.count).show_if("graphics", LIBRARY),
             Field::text(
@@ -2561,14 +2559,21 @@ impl App {
         if c.profile.gpu_choice(self.host) {
             fields.push(self.gpu_field(&c.gpu).show_if("graphics", LIBRARY));
         }
-        fields.extend([
-            Field::toggle(
+        // Not where the VM has no sound devices either way (crate::qemu::has_sound).
+        if !arm64 || c.profile.accel(self.host) == "kvm" {
+            fields.push(Field::toggle(
                 "audio",
                 "Audio",
                 c.audio.enabled,
-                "Two virtio sound devices on the host's sound, a speaker and a microphone, and \
-                 the HDA controller OpenCore's boot chime plays on.",
-            ),
+                if arm64 {
+                    "Two virtio sound devices on the host's sound, a speaker and a microphone."
+                } else {
+                    "Two virtio sound devices on the host's sound, a speaker and a microphone, and \
+                     the HDA controller OpenCore's boot chime plays on."
+                },
+            ));
+        }
+        fields.extend([
             Field::toggle(
                 "logs",
                 "Logs",
@@ -3579,10 +3584,6 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     let c = &mut vm.config;
     c.cpus = f.text("cpus").parse().context("CPU cores: a number")?;
     c.memory_mib = parse_size_mib(&f.text("memory")).context("memory")?;
-    // An arm64 VM's form has these two alone (open_edit).
-    if c.profile == Profile::VmappleArm64 {
-        return c.check();
-    }
     if f.is_shown("graphics") {
         c.graphics = Some(Graphics::parse(&f.choice("graphics"))?);
     }
@@ -3618,7 +3619,10 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
             c.gpu = gpu_from_choice(&id, gpus.unwrap_or(&[]));
         }
     }
-    c.audio.enabled = f.toggle("audio");
+    // Hidden where an arm64 VM has no sound (open_edit).
+    if f.is_shown("audio") {
+        c.audio.enabled = f.toggle("audio");
+    }
     c.logs.enabled = f.toggle("logs");
     if f.is_shown("log_level") && !f.text("log_level").is_empty() {
         c.logs.level = f.text("log_level");
@@ -5773,10 +5777,12 @@ mod tests {
         );
     }
 
-    /// An arm64 VM's edit form has its CPUs and its memory alone: its displays are reims-ctl
-    /// set's.
+    /// An arm64 VM's edit form has what `reims-ctl set` takes for one: no graphics, disk
+    /// controller, installer or boot selection, a GPU where the host lets it pick one, and Audio
+    /// under KVM, where the VM has sound. A save changes what was edited and keeps the rest, Audio
+    /// where the form does not show it too.
     #[test]
-    fn an_arm64_vm_s_edit_form_has_its_cpus_and_memory_alone() {
+    fn an_arm64_vm_s_edit_form_has_what_an_arm64_vm_has() {
         let mut arm = vm_row("a");
         let c = &mut arm.vm.as_mut().unwrap().config;
         c.profile = Profile::VmappleArm64;
@@ -5785,13 +5791,60 @@ mod tests {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
         });
+        c.audio.enabled = true;
+        c.network.ssh_port = Some(2222);
+        c.extra_args = vec!["-snapshot".into()];
         let mut app = test_app(vec![arm]);
-        app.open_edit();
-        let keys: Vec<_> = form(&app).fields.iter().map(|f| f.key).collect();
-        assert_eq!(keys, ["cpus", "memory"]);
-        let mut vm = app.rows[0].vm.as_ref().unwrap().clone();
-        apply_edit(&mut vm, form(&app), None).unwrap();
-        assert_eq!(vm.config, app.rows[0].vm.as_ref().unwrap().config);
+        let vm = app.rows[0].vm.clone().unwrap();
+        let host = |os, arch| Host { os, arch };
+        for (host, gpu, audio) in [
+            (host(Os::Mac, Arch::Aarch64), false, false),
+            (host(Os::Linux, Arch::Aarch64), true, true),
+            (host(Os::Linux, Arch::X86_64), true, false),
+        ] {
+            app.host = host;
+            app.overlay = None;
+            app.open_edit();
+            let f = form(&app);
+            let keys: Vec<_> = f.fields.iter().map(|f| f.key).collect();
+            let all = [
+                "cpus",
+                "memory",
+                "displays",
+                "resolution",
+                "borderless",
+                "refresh_rate",
+                "gpu",
+                "audio",
+                "logs",
+                "log_level",
+                "network",
+                "ssh_port",
+                "stop_timeout",
+                "extra_args",
+                "extra_env",
+            ];
+            let want = all.into_iter().filter(|k| match *k {
+                "gpu" => gpu,
+                "audio" => audio,
+                _ => true,
+            });
+            assert_eq!(keys, want.collect::<Vec<_>>(), "{host:?}");
+            assert!(f.is_shown("displays") && f.is_shown("resolution"));
+            let mut saved = vm.clone();
+            apply_edit(&mut saved, f, None).unwrap();
+            assert_eq!(saved.config, vm.config, "{host:?}");
+        }
+        for _ in 0..form(&app).fields.len() {
+            if form(&app).focused_key() == "displays" {
+                break;
+            }
+            press(&mut app, [KeyCode::Down]);
+        }
+        press(&mut app, [KeyCode::Right]);
+        let mut saved = vm.clone();
+        apply_edit(&mut saved, form(&app), None).unwrap();
+        assert_eq!(saved.config.display.count, 2);
     }
 
     /// A VM's edit form shows reims-vgpu's displays, 1 to 4, and saves the one chosen; on
