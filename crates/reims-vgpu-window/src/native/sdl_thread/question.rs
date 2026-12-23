@@ -13,7 +13,8 @@
 //! of Turn Off as GNOME's and KDE's dialogs place them, on a dark panel centred in the drawable.
 //! Cancel, the default, is filled with the accent colour, and the button with the focus has a
 //! ring, Cancel's at first. While the VM is being saved it says that instead, with OK alone in
-//! Turn Off's place, which answers Cancel ([`Topic::Saving`]).
+//! Turn Off's place, which answers Cancel ([`Topic::Saving`]). Once the GPU's device is lost it
+//! says that, with Keep Running in Cancel's place ([`Topic::GpuLost`]).
 //!
 //! **The font** ([`FONT`]) is the 8 by 8 one SDL draws its debug text with, its glyphs `!` to `~`
 //! copied from SDL 3.4.22's `src/render/SDL_render_debug_font.h`: Marcel Sondaar's `font8_8`, of
@@ -146,9 +147,9 @@ const TITLE_GAP: u32 = 12;
 const LEADING: u32 = 4;
 /// The room between the detail and the buttons, in the font's pixels.
 const BUTTONS_GAP: u32 = 16;
-/// A button's height, then its width, in the font's pixels: room around its label, the longer
-/// one (Turn Off) setting both buttons' width.
-const BUTTON: (u32, u32) = (24, 96);
+/// A button's height, then its width, in the font's pixels: room around its label, the longest
+/// one (Keep Running) setting both buttons' width.
+const BUTTON: (u32, u32) = (24, 112);
 /// The room between the buttons, in the font's pixels.
 const BUTTON_GAP: u32 = 8;
 /// The fewest characters a line of the detail holds: the buttons' width.
@@ -198,7 +199,7 @@ pub(super) enum Button {
 /// `topic`'s buttons, left to right.
 fn buttons(topic: Topic) -> &'static [Button] {
     match topic {
-        Topic::TurnOff => &[Button::Cancel, Button::TurnOff],
+        Topic::TurnOff | Topic::GpuLost => &[Button::Cancel, Button::TurnOff],
         Topic::Saving => &[Button::Cancel],
     }
 }
@@ -596,6 +597,9 @@ mod tests {
             close::SAVING,
             close::SAVING_DETAIL,
             close::OK,
+            close::GPU_LOST,
+            close::GPU_LOST_DETAIL,
+            close::KEEP_RUNNING,
         ] {
             for c in text.chars().filter(|&c| c != ' ' && c != '\n') {
                 assert!(c.is_ascii() && glyph_of(c).is_some(), "{c:?} in {text:?}");
@@ -770,6 +774,29 @@ mod tests {
         assert_eq!(q.click(false, ok), Step::Answer(Answer::Cancel));
         assert!(q.relayout(&wayland((1280, 720), 1.0)));
         assert_eq!(q.shape.topic, Topic::Saving);
+    }
+
+    /// Once the GPU's device is lost the question offers Keep Running, the default, and Turn Off,
+    /// each label with room around it in its button
+    #[test]
+    fn a_lost_gpu_s_question_keeps_the_vm_running_or_turns_it_off() {
+        let shown = || Question::new(vec![1], &wayland((1920, 1080), 1.0), Topic::GpuLost);
+        for button in buttons(Topic::GpuLost) {
+            let label = button.label(Topic::GpuLost);
+            assert!(width_of(label) + 2 * CELL <= BUTTON.1, "{label}");
+        }
+        assert_eq!(
+            [Button::Cancel, Button::TurnOff].map(|b| b.label(Topic::GpuLost)),
+            [close::KEEP_RUNNING, close::TURN_OFF]
+        );
+        assert_eq!(
+            shown().key(RETURN, true, false),
+            Step::Answer(Answer::Cancel)
+        );
+        let mut q = shown();
+        let turn_off = centre(&q, Button::TurnOff);
+        assert_eq!(q.click(true, turn_off), Step::Nothing);
+        assert_eq!(q.click(false, turn_off), Step::Answer(Answer::TurnOff));
     }
 
     /// The question laid out again for the drawable it has changes nothing; for a new drawable or
