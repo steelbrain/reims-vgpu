@@ -216,9 +216,11 @@ pub(super) fn export_carves(carves: &BTreeMap<u64, Carve>) -> Vec<super::PoolCar
         .collect()
 }
 
+/// The carves of a load's snapshot `snap` in place of `carves`, each its context's as it was
+/// saved. An address the host picked is not held against a later pick: a load takes blocks that
+/// state a GPU address alone, so none of its carves has one.
 pub(super) fn import_carves(
     carves: &mut BTreeMap<u64, Carve>,
-    _addresses: &mut super::addresses::HostAddresses,
     snap: &[super::PoolCarveSnapshot],
 ) {
     carves.clear();

@@ -17,7 +17,7 @@
 //! the pool's held: it waits for no source, so neither another context's take nor the headroom
 //! waits behind a take's allocation, nor a take behind the headroom's. The host maps it (QEMU: a
 //! RAM region of its own over the block, added on its main loop) and says so ([`Pool::added`], the
-//! C API's "range added"); only then does [`Pool::find`] find it. A block the source hands out
+//! C API's "range added"); only then may the guest use it. A block the source hands out
 //! again after the pool gave it back is placed and mapped anew, as any block is: its piece went
 //! before it went back.
 //!
@@ -279,10 +279,6 @@ pub const RELEASE_DELAY: Duration = Duration::from_secs(5);
 /// A block's storage mode as the guest's buffers in it see it (metal2vulkan-runtime's
 /// `MemoryClass`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(
-    dead_code,
-    reason = "metal2vulkan-runtime's shape, kept whole so only the source changes when it lands"
-)]
 pub enum MemoryClass {
     /// Device-local, never mapped, no host pointer.
     Private,
@@ -297,10 +293,6 @@ pub struct BlockId(pub u64);
 
 impl BlockId {
     /// The number.
-    #[allow(
-        dead_code,
-        reason = "metal2vulkan-runtime's shape, kept whole so only the source changes when it lands"
-    )]
     pub fn get(self) -> u64 {
         self.0
     }
@@ -310,7 +302,7 @@ impl BlockId {
 #[derive(Clone, Copy, Debug)]
 #[allow(
     dead_code,
-    reason = "metal2vulkan-runtime's shape, kept whole so only the source changes when it lands"
+    reason = "metal2vulkan-runtime's shape, kept whole: the tests alone read a block's class"
 )]
 pub struct BlockInfo {
     /// Its number.
@@ -1062,10 +1054,6 @@ impl Drop for Live {
 }
 
 /// A hold on a live piece: while it lives, its block does not go back.
-#[allow(
-    dead_code,
-    reason = "the guest's side of the pool (its ring messages) calls it once it lands"
-)]
 pub struct PieceHold {
     shared: Arc<Shared>,
     physical_address: u64,
@@ -1286,11 +1274,9 @@ impl Pool {
     }
 
     /// The live piece the guest may use that holds `length` bytes from `physical_address`, held
-    /// until the answer drops; `None` where none holds all of them.
-    #[allow(
-        dead_code,
-        reason = "the guest's side of the pool (its ring messages) calls it once it lands"
-    )]
+    /// until the answer drops; `None` where none holds all of them. For the tests, which read and
+    /// write a take's bytes through it.
+    #[cfg(test)]
     pub fn find(&self, physical_address: u64, length: u64) -> Option<PieceHold> {
         let mut st = self.shared.state.lock();
         let (&start, p) = st.pieces.range_mut(..=physical_address).next_back()?;
@@ -1507,8 +1493,7 @@ impl Pool {
                     },
                 );
             }
-            let state = &mut *st;
-            takes::import_carves(&mut state.carves, &mut state.addresses, &snap.carves);
+            takes::import_carves(&mut st.carves, &snap.carves);
         }
         for (gpa, blk) in &restored_pieces {
             if let Some(ptr) = blk.contents {
