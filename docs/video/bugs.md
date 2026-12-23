@@ -282,10 +282,18 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
     stream to libvpx's MD5s.
   - What a guest sees: stale pictures from a VP9 stream's shrinking inter frame on, with no
     decode error, most likely until the next key frame. Streams that keep one size decode right.
-  - No workaround: a software path chosen by driver version would key on the driver's identity,
-    and one chosen for every shrinking VP9 stream would take hardware decode where it is right.
-    The trigger is a Windows host whose Mesa is 26.3 or later: the test is run there again, which
-    also measures the reference-size reading above.
+  - A stream of spatial layers, a video call's, shrinks at every sample but its first, so on
+    Windows the arm refuses each sample that shows more than one frame, and the guest's app
+    decodes the stream itself (`Decoder::refuse_layers`, `crates/reims-vgpu-video/src/codec/vp9`,
+    asked for in `crates/reims-vgpu-video/src/vaapi/va/vp9.rs`). **What lifts it:** a Mesa whose
+    driver decodes a shrinking inter frame right, that is, one on which the resizing test above
+    passes on Windows. Then the call goes, and with it the Windows half of
+    `a_stream_of_spatial_layers_decodes_to_libvpx_frames`, whose other half then runs there and
+    has to pass.
+  - No workaround for the rest: a software path chosen by driver version would key on the
+    driver's identity, and one chosen for every shrinking VP9 stream would take hardware decode
+    where it is right. The trigger is a Windows host whose Mesa is 26.3 or later: the test is run
+    there again, which also measures the reference-size reading above.
 
 ## Untested, or tested by unit tests only
 

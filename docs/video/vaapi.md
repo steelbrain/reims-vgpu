@@ -1415,7 +1415,9 @@ header:
   driver decodes;
 - the sample's picture: the last frame it shows. A sample of spatial layers, a video call's,
   holds the picture at each size, smallest first, every layer a shown frame (**read** from
-  libvpx's own test stream of them), and libvpx's decoder answers the last.
+  libvpx's own test stream of them), and libvpx's decoder answers the last. On Windows such a
+  sample is refused, as its driver drops frames of it and does not say so ([bugs.md](bugs.md),
+  U39).
 
 A frame that does not decode leaves the slots and the kept state as they were. The
 interpolation filter goes in libvpx's numbering (EIGHTTAP 0, EIGHTTAP_SMOOTH 1), which

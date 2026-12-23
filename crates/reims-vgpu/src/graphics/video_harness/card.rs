@@ -140,7 +140,9 @@ fn a_stream_of_spatial_layers_lands_its_largest_pictures(arm: Arm) {
     }
 }
 
-/// [`a_stream_of_spatial_layers_lands_its_largest_pictures`] on VA-API.
+/// [`a_stream_of_spatial_layers_lands_its_largest_pictures`] on VA-API, but on Windows, where the
+/// arm refuses such a stream (`docs/video/bugs.md`, U39).
+#[cfg(not(windows))]
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_stream_of_spatial_layers_lands_its_largest_pictures_on_va_api() {

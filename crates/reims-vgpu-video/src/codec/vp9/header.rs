@@ -264,6 +264,22 @@ impl FrameHeader {
     }
 }
 
+/// Whether `frame` is one the stream shows, by the first bits of its
+/// uncompressed header: a slot's (`show_existing_frame`) or its own
+/// (`show_frame`).
+pub(super) fn is_shown(frame: &[u8]) -> Result<bool, Error> {
+    let mut r = BitReader::new(frame);
+    // frame_marker and the profile, and profile 3's reserved bit.
+    if r.u8(4)? & 3 == 3 {
+        r.bit()?;
+    }
+    if r.bit()? {
+        return Ok(true);
+    }
+    let _frame_type = r.bit()?;
+    r.bit()
+}
+
 /// Reads `frame`'s uncompressed header against `state` and the sizes of the
 /// frames in the eight reference slots, which an inter frame's size may be
 /// taken from, and answers it with the state it leaves. `state` itself is

@@ -178,11 +178,23 @@ fn a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames() {
 
 /// Each picture of the stream of spatial layers is libvpx's: its largest layer,
 /// which predicts from the smaller ones before it, on the one context made for
-/// it at the first and smallest frame.
+/// it at the first and smallest frame. On Windows each sample is refused
+/// instead (`super` module doc), and the decoder goes on with a stream of one
+/// size.
 #[test]
 #[ignore = "needs a VA-API driver that decodes VP9 profile 0: run on a VA-API host"]
 fn a_stream_of_spatial_layers_decodes_to_libvpx_frames() {
-    assert_frames(&display(), "layers", LAYERS_IVF, LAYERS_MD5);
+    if !cfg!(windows) {
+        return assert_frames(&display(), "layers", LAYERS_IVF, LAYERS_MD5);
+    }
+    let mut decoder = Vp9Decoder::new(&display());
+    decoder.make_room_for((640, 360));
+    for (id, sample) in (0u64..).zip(ivf_frames(LAYERS_IVF)) {
+        assert!(decoder.decode(sample, id).is_err(), "sample {id}");
+    }
+    for (id, sample) in (0u64..).zip(ivf_frames(PROFILE_0_IVF)) {
+        assert_eq!(decoder.decode(sample, id).unwrap().len(), 1, "sample {id}");
+    }
 }
 
 /// The streams of profile 2 at 12 bits and of profiles 1 and 3, each where the

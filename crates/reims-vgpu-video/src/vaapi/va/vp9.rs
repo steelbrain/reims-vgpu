@@ -18,6 +18,11 @@
 //! and a frame of another format one of its own; the slots keep the
 //! surfaces of the frames before it.
 //!
+//! On Windows, where VA-API is Mesa's over Direct3D 12, a sample of spatial
+//! layers is refused: that driver leaves an inter frame smaller than the one
+//! before it undecoded and answers success (`docs/video/bugs.md`, U39), and
+//! each such sample but the first starts with one.
+//!
 //! A stream's surfaces must be among those the driver lists for its profile's
 //! decoder (`vaQuerySurfaceAttributes`), or the decoder refuses it. What iHD
 //! 26.3.5 on the Iris Xe of an i9-13900H lists and decodes (**measured**,
@@ -79,12 +84,14 @@ impl Vp9Decoder {
     /// A decoder on `display`. Each frame's profile, bit depth and size are
     /// checked against what the driver decodes as it comes.
     pub fn new(display: &Display) -> Self {
-        Self {
-            inner: Decoder::new(VaVp9 {
-                display: display.clone_ref(),
-                session: None,
-            }),
+        let mut inner = Decoder::new(VaVp9 {
+            display: display.clone_ref(),
+            session: None,
+        });
+        if cfg!(windows) {
+            inner.refuse_layers();
         }
+        Self { inner }
     }
 
     /// Why the driver decodes none of a stream of VP9 `profile` at

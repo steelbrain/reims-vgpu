@@ -1024,6 +1024,42 @@ fn a_sample_of_spatial_layers_is_its_largest_picture() {
     );
 }
 
+/// A decoder that refuses spatial layers refuses each sample of them and
+/// decodes nothing of it. A frame that would predict from the refused ones
+/// misses its references, and from a key frame on the stream decodes, a
+/// superframe of a hidden frame and a shown one with it.
+#[test]
+fn a_decoder_that_refuses_layers_goes_on_at_a_key_frame() {
+    let mut decoder = Decoder::new(Recording::default());
+    decoder.refuse_layers();
+    let refused = Some(Error::Unsupported("a sample of spatial layers here"));
+    for (id, sample) in (0u64..).zip(&ivf_frames(LAYERS_IVF)[..3]) {
+        assert_eq!(decoder.decode(sample, id).err(), refused, "sample {id}");
+    }
+    assert_eq!(decoder.accelerator().frames.len(), 0, "nothing decoded");
+    let inter = FrameSpec::inter(320, 180).write();
+    assert_eq!(
+        decoder.decode(&inter, 3).err(),
+        Some(Error::MissingReference)
+    );
+    let key = FrameSpec::key(320, 180).write();
+    assert_eq!(decoder.decode(&key, 4).unwrap().len(), 1);
+    let hidden = FrameSpec {
+        show: false,
+        ..FrameSpec::inter(320, 180)
+    };
+    let sample = superframe(&[hidden.write(), inter], 2);
+    assert_eq!(decoder.decode(&sample, 5).unwrap().len(), 1);
+    // The stream's own first sample again: the slots go with it.
+    let layers = ivf_frames(LAYERS_IVF)[0];
+    assert_eq!(decoder.decode(layers, 6).err(), refused);
+    let inter = FrameSpec::inter(320, 180).write();
+    assert_eq!(
+        decoder.decode(&inter, 7).err(),
+        Some(Error::MissingReference)
+    );
+}
+
 /// Each sample of libvpx's stream of spatial layers is its largest picture,
 /// each of its three frames shown and decoded.
 #[test]

@@ -136,6 +136,9 @@ pub struct Decoder<A: Accelerator> {
     active: Option<Format>,
     /// The size its stream's frames come up to, where the caller knows it.
     room: (u32, u32),
+    /// Whether a sample of more than one shown frame is refused
+    /// ([`Self::refuse_layers`]).
+    refuses_layers: bool,
 }
 
 impl<A: Accelerator> Decoder<A> {
@@ -147,7 +150,17 @@ impl<A: Accelerator> Decoder<A> {
             state: State::default(),
             active: None,
             room: (0, 0),
+            refuses_layers: false,
         }
+    }
+
+    /// Has a sample that shows more than one frame, one of spatial layers,
+    /// refused before any of it decodes, for hardware that does not decode an
+    /// inter frame smaller than the one before it and does not say so. What
+    /// the slots hold is let go of with it: the next frame decodes only if it
+    /// is a key frame.
+    pub fn refuse_layers(&mut self) {
+        self.refuses_layers = true;
     }
 
     /// Has the accelerator make room for frames of `width` by `height`, the
@@ -183,6 +196,15 @@ impl<A: Accelerator> Decoder<A> {
     /// answers it.
     pub fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Output<A::Picture>>, A::Error> {
         let frames = superframe::frames(sample)?;
+        if self.refuses_layers {
+            let shown: Vec<bool> = (frames.iter().copied())
+                .map(header::is_shown)
+                .collect::<Result<_, _>>()?;
+            if shown.into_iter().filter(|&shown| shown).count() > 1 {
+                self.reset();
+                return Err(Error::Unsupported("a sample of spatial layers here").into());
+            }
+        }
         let mut shown = None;
         for frame in frames {
             shown = self.decode_frame(frame, id)?.or(shown);
