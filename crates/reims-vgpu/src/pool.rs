@@ -1524,8 +1524,13 @@ impl Pool {
     }
 
     /// The bytes of the piece `ps` names, held while the answer lives: the pool's thread gives the
-    /// piece back no sooner, however long its bytes take. Refused where the piece is not there.
-    fn piece_bytes(&self, ps: &PoolPieceSnapshot) -> Result<(PieceHold, usize), Refused> {
+    /// piece back no sooner, however long its bytes take. Refused, by `refused`
+    /// ([`Refused::save`] or [`Refused::load`]), where the piece is not there.
+    fn piece_bytes(
+        &self,
+        ps: &PoolPieceSnapshot,
+        refused: fn(Error, String) -> Refused,
+    ) -> Result<(PieceHold, usize), Refused> {
         let mut st = self.shared.state.lock();
         let held = (st.pieces.get_mut(&ps.gpa))
             .filter(|piece| piece.usable() && piece.block.len == ps.len)
@@ -1535,7 +1540,16 @@ impl Pool {
                 Some((piece.block.id, host))
             });
         drop(st);
-        let (block, host) = held.ok_or(Error::HostResources)?;
+        let gone = || {
+            refused(
+                Error::HostResources,
+                format!(
+                    "the pool's piece at {:#x}, of {:#x} bytes, is not there for its bytes",
+                    ps.gpa, ps.len
+                ),
+            )
+        };
+        let (block, host) = held.ok_or_else(gone)?;
         let hold = PieceHold {
             shared: Arc::clone(&self.shared),
             physical_address: ps.gpa,
@@ -1543,7 +1557,7 @@ impl Pool {
             offset: 0,
             host,
         };
-        let len = usize::try_from(ps.len).map_err(|_| Error::HostResources)?;
+        let len = usize::try_from(ps.len).map_err(|_| gone())?;
         Ok((hold, len))
     }
 
@@ -1555,7 +1569,7 @@ impl Pool {
         to: &mut Writer<'_>,
     ) -> Result<(), Refused> {
         for ps in &snap.pieces {
-            let (hold, len) = self.piece_bytes(ps)?;
+            let (hold, len) = self.piece_bytes(ps, Refused::save)?;
             // SAFETY: the held piece's mapping is `len` bytes long and lives as long as the hold;
             // the device is quiesced and the guest stopped, so nothing writes it.
             to.memory(unsafe { std::slice::from_raw_parts(hold.host.as_ptr(), len) })?;
@@ -1573,7 +1587,7 @@ impl Pool {
         from: &mut Reader<'_>,
     ) -> Result<(), Refused> {
         for ps in &snap.pieces {
-            let (hold, len) = self.piece_bytes(ps)?;
+            let (hold, len) = self.piece_bytes(ps, Refused::load)?;
             // SAFETY: as in `write_bytes`; the guest has not run yet, and nothing reads it.
             from.memory(unsafe { std::slice::from_raw_parts_mut(hold.host.as_ptr(), len) })?;
         }
