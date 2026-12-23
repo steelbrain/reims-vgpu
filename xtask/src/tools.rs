@@ -13,8 +13,7 @@ impl Profile {
     /// The directory under the target dir the profile writes to (`dev` writes to `debug`).
     pub fn dir(&self) -> &str {
         match self.0.as_str() {
-            "dev" | "test" => "debug",
-            "bench" => "release",
+            "dev" => "debug",
             other => other,
         }
     }
@@ -140,8 +139,6 @@ mod tests {
     #[test]
     fn profile_dir_maps_dev_to_debug() {
         assert_eq!(Profile("dev".into()).dir(), "debug");
-        assert_eq!(Profile("test".into()).dir(), "debug");
-        assert_eq!(Profile("bench".into()).dir(), "release");
         assert_eq!(Profile("release".into()).dir(), "release");
         assert_eq!(Profile("debugging".into()).dir(), "debugging");
     }

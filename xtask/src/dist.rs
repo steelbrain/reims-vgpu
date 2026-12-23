@@ -75,7 +75,7 @@ pub struct Options {
 }
 
 /// The usage line.
-pub const USAGE: &str = "usage: cargo xtask dist [--profile dev|release] [--release] [--out DIR]";
+pub const USAGE: &str = "usage: cargo xtask dist [--profile dev|release] [--out DIR]";
 
 /// Parses the arguments. The default is a release build into `<target>/dist-vulkan`
 /// ([`DEFAULT_OUT`]); `--out` wins over it.
@@ -91,7 +91,6 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
         };
         match a.as_str() {
             "--profile" => profile = Profile(value("--profile")?),
-            "--release" => profile = Profile("release".to_owned()),
             "--out" => out = Some(PathBuf::from(value("--out")?)),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
@@ -408,8 +407,6 @@ mod tests {
         let o = parse_args(&strs(&["--profile", "dev", "--out", "/o"]), Path::new("/t")).unwrap();
         assert_eq!(o.profile, Profile("dev".into()));
         assert_eq!(o.out, PathBuf::from("/o"));
-        let o = parse_args(&strs(&["--profile", "dev", "--release"]), Path::new("/t")).unwrap();
-        assert_eq!(o.profile, Profile("release".into()));
         let o = parse_args(&[], Path::new("/t")).unwrap();
         assert_eq!(o.profile, Profile("release".into()));
         assert_eq!(o.out, PathBuf::from("/t/dist-vulkan"));

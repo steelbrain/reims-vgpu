@@ -370,8 +370,6 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         // (firmware/prebuilt.sh, guest/tools/prebuilt.py).
         ok &= make(&["-C", "firmware", "prebuilt-check"])?;
         ok &= make(&["-C", "guest", "prebuilt-check"])?;
-    }
-    if !flag(args, "--no-cargo") && lints {
         ok &= cargo(&["fmt", "--all", "--check"])?;
         let clippy = |more: &[&str]| {
             let mut args = vec!["clippy", "--workspace", "--all-targets"];
@@ -389,7 +387,7 @@ fn cmd_check(args: &[String]) -> Res<bool> {
             ok &= cross_clippy(WINDOWS_TARGET, &[])?;
         }
     }
-    if !flag(args, "--no-cargo") && tests {
+    if tests {
         if cfg!(target_os = "macos") {
             ok &= link_mac_test_libs()?;
         }
@@ -414,7 +412,6 @@ mod tests {
         assert_eq!(halves(&[]), Ok((true, true)));
         assert_eq!(halves(&["--lints"]), Ok((true, false)));
         assert_eq!(halves(&["--tests"]), Ok((false, true)));
-        assert_eq!(halves(&["--no-cargo", "--lints"]), Ok((true, false)));
         assert!(halves(&["--lints", "--tests"]).is_err());
     }
 

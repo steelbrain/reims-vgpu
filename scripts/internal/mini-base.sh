@@ -34,7 +34,7 @@
 #   reads only its own copy, and keeps building once the base is gone.
 # With --nv, where nothing QEMU's build reads changed since the base (install-ctl.sh's kept_qemu
 # paths), seed also copies the base's installed QEMU into nv/data/reims-ctl/qemu and writes
-# nv/minibase.skip-qemu, for the job to run install-ctl.sh --skip-qemu (MINIBASE_QEMU=0: never).
+# nv/minibase.skip-qemu, for the job to run install-ctl.sh --skip-qemu.
 # QEMU's build directory is not copied: its build.ninja names the source directory by its absolute
 # path on every compile (vendor/qemu/meson.build's -iquote), so at another path ninja rebuilds it
 # all.
@@ -47,7 +47,7 @@
 # it again without the seed, so a lane can tell a seed's fault from a compile error.
 set -u
 
-dir=${MINIBASE_DIR:-/p/rvg-minibase}
+dir=/p/rvg-minibase
 old=200001010000 # the mtime of what did not change, older than any build
 
 say() { echo "mini-base: $*"; }
@@ -62,10 +62,6 @@ wrapper() {
 # copy SRC DST: SRC's tree into DST, with its files' timestamps.
 copy() {
   mkdir -p "$2" || return 1
-  if [ "${MINIBASE_COPY:-robocopy}" = cp ]; then
-    cp -a "$1/." "$2/"
-    return
-  fi
   # robocopy's exit codes below 8 are successes. Its switches are its own, not paths.
   MSYS2_ARG_CONV_EXCL='*' robocopy "$(cygpath -w "$1")" "$(cygpath -w "$2")" \
     /E /COPY:DAT /DCOPY:T /XJ /MT:16 /R:2 /W:1 /NFL /NDL /NJH /NJS /NP > /dev/null
@@ -161,7 +157,7 @@ seed() {
 
   # QEMU, where nothing it is built from changed.
   local qemu=none
-  if [ $nv = 1 ] && [ "${MINIBASE_QEMU:-1}" = 1 ] && [ -e "$base/nv/data/reims-ctl/qemu/current" ]; then
+  if [ $nv = 1 ] && [ -e "$base/nv/data/reims-ctl/qemu/current" ]; then
     local paths=(vendor/qemu crates firmware xtask Cargo.toml Cargo.lock rust-toolchain.toml .cargo ':!crates/reims-ctl')
     if git diff --quiet "$bc" HEAD -- "${paths[@]}" && git diff --quiet HEAD -- "${paths[@]}"; then
       local qd id
