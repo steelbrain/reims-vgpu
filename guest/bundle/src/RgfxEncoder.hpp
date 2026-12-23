@@ -113,10 +113,11 @@ struct RgfxRenderTargetSize {
 /// the matching encoder is open, as the host's walk expects (`decode::cmdbuf`).
 ///
 /// The message is built in a buffer of the builder's own and posted from there on its queue's
-/// ring where it fits. Once it outgrows what the ring takes it goes to a block of the queue's
-/// region pool (setMessageBlocks), where the ring names it. The rest of it is still built in the
-/// builder's own buffer, a piece of kPiece bytes that stays in the CPU's nearest cache, and a full
-/// piece is copied to its place in the block in one run; the commit copies the last piece alone.
+/// ring where it fits. A larger one goes to a block of the queue's region pool (setMessageBlocks),
+/// where the ring names it: up to kPiecesFrom bytes at the commit, in one copy. As a message grows
+/// past that, what there is of it is copied there at once, and the rest is still built in the
+/// builder's own buffer, a piece of kPiece bytes that stays in the CPU's nearest cache: a full
+/// piece is copied to its place in the block in one run, and the commit copies the last piece alone.
 /// No op is changed once it is made: the header and the ops a commit puts first lie at the
 /// message's start, in the block's room for them. No op is built in the block itself: the host
 /// read the block's lines last, and an op written there cost 2 to 8 ns more than in the builder's
@@ -154,11 +155,14 @@ public:
 	RgfxEncoder(const RgfxEncoder &) = delete;
 	RgfxEncoder &operator=(const RgfxEncoder &) = delete;
 
-	/// Where the message goes from the op that outgrows the ring on: a block of `blocks`, of
-	/// `hint` bytes at least (the queue's guess of the message's size), so a large one is not moved
-	/// at each doubling. The builder's own buffer starts no larger than the ring's half whatever
-	/// the guess, so a message that fits the ring rides it. Where `blocks` has none to give, the
-	/// message is built in the builder's own buffer, and copied into one at the commit.
+	/// Where a message too large for the ring goes: a block of `blocks`, taken at the commit, or
+	/// from the op on that takes the message past kPiecesFrom. `hint` is the queue's guess of the
+	/// message's size: as the message outgrows the ring the builder's own buffer grows to it at
+	/// once, up to kPiecesFrom, and a block taken past that holds as much, so a large message is not
+	/// moved at each doubling. The builder's own buffer starts no larger than the ring's half
+	/// whatever the guess, so a message that fits the ring rides it. Where `blocks` has none to
+	/// give past kPiecesFrom, the message is built on in the builder's own buffer, and copied into
+	/// one at the commit.
 	void setMessageBlocks(std::shared_ptr<RgfxMessageBlocks> blocks, uint64_t hint)
 	{
 		m_blocks = std::move(blocks);
@@ -593,8 +597,8 @@ public:
 	}
 
 	/// Whether the message goes to a block of the region pool, which the builder holds: from the
-	/// op that outgrew the ring until finish hands the block to its holder, or for good where it
-	/// is given none.
+	/// op that took it past kPiecesFrom, or the commit, until finish hands the block to its holder,
+	/// or for good where it is given none.
 	bool inBlock() const { return m_inBlock; }
 
 	/// The op-stream bytes appended so far (the message size less the header).
@@ -755,6 +759,10 @@ private:
 	uint8_t *prependRoom(size_t bytes);
 	/// The bytes before the header a commit's surface uses take with no move: 64 of them.
 	static constexpr size_t kHeadroom = 64 * (RGFX_OP_BODY_OFFSET + sizeof(RgfxOpSurfaceUse));
+	/// The size a message grows past before it is built a piece at a time. Chosen between two that
+	/// were timed with encode_probe on an Iris Xe host: pieces gained nothing at 336 KB, where the
+	/// calls cost about what the commit saved, and 79 us of 631 at 1.68 MB.
+	static constexpr size_t kPiecesFrom = 512 * 1024;
 	/// The bytes of a message in a block that are built at a time, before they are copied there:
 	/// half of the smallest first-level data cache of the hosts' CPUs, 32 KiB.
 	static constexpr size_t kPiece = 16 * 1024;
@@ -817,7 +825,7 @@ private:
 			std::memcpy(at + RGFX_OP_BODY_OFFSET + head_n, elems, tail);
 	}
 	// Makes room for `n` more bytes: a larger buffer of the builder's own, or, for a message past
-	// its ring, a block of the region pool, the bytes so far copied there and an empty piece.
+	// kPiecesFrom, a block of the region pool, the bytes so far copied there and an empty piece.
 	void grow(size_t n);
 	// The builder's own buffer is an empty piece, with room for an op of `n` bytes.
 	void pieceOf(size_t n);
@@ -855,7 +863,7 @@ private:
 	RgfxCommandBuffer m_head;
 	// The storage: a buffer of the builder's own (malloc) from m_store to m_end, the op stream in
 	// it from m_ops (kHeadroom and the header before it, none for a segment) to m_cur. The ops put
-	// first lie in the m_prefix bytes before m_ops (prependRoom). Past its ring (m_inBlock) the
+	// first lie in the m_prefix bytes before m_ops (prependRoom). Past kPiecesFrom (m_inBlock) the
 	// message lies in the region block m_block instead: its first op m_blockOps into it, the ops
 	// put first before that, m_sent bytes of ops there so far; the buffer is the piece the next ops
 	// are built in, from m_ops, its start.

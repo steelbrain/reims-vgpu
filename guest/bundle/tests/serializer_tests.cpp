@@ -2520,11 +2520,12 @@ struct TestBlocks final : RgfxMessageBlocks {
 };
 
 // A command buffer's message is built in the builder's own buffer and posted from it on the ring
-// while it fits half of it. Past that it goes to a block, of the queue's guess at once, and to a
-// larger one as it outgrows that, the one before given back, a piece at a time
-// (test_command_buffer_pieces); the COMMAND_BUFFER_IN_REGION names the message where it lies there,
-// the whole COMMAND_BUFFER. The block goes to whoever holds the posted message, and back to the
-// pool with a builder that never posts it. Where no block is to be had, the message is built in the
+// while it fits half of it. Past that the buffer grows to the queue's guess at once, and is copied
+// whole at the commit into one block, from its start. Past 512 KiB the message goes to a block as it
+// grows, and to a larger one as it outgrows that, the one before given back, a piece at a time
+// (test_command_buffer_pieces). The COMMAND_BUFFER_IN_REGION names the message where it lies in the
+// block, the whole COMMAND_BUFFER. The block goes to whoever holds the posted message, and back to
+// the pool with a builder that never posts it. Where no block is to be had, the message is built in the
 // builder's buffer, and copied into one at the commit where there is one by then. The surface uses
 // a commit puts first lead the op stream, in the order put, before every op, however many.
 void test_command_buffer_storage()
@@ -2588,9 +2589,36 @@ void test_command_buffer_storage()
 		CHECK(blocks->taken.empty());
 	}
 
-	// Past the ring: it goes to a block of the guess at the op that outgrows the ring, and to
-	// one twice as large past that; more uses than the room before the header move the ops; the
-	// commit names it where it lies.
+	// Past the ring: built in the builder's buffer, which grows to the guess at the op that
+	// outgrows the ring, with no block taken, and copied into one at the commit, from its start.
+	{
+		RgfxEncoder enc(writer, 1, 3, 0x100);
+		enc.setMessageBlocks(blocks, 0x10000);
+		enc.beginBlitPass();
+		int fills = 0;
+		while (enc.capacity() < 0x10000)
+			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+		CHECK(fills > 2048 / 48 && fills < 4096 / 32 && !enc.fitsRing());
+		while (fills < 5000) // 5000 fills of 40 bytes: 200 KB, past the 64 KiB guess
+			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+		enc.endEncoder();
+		CHECK(blocks->taken.empty() && !enc.inBlock());
+		RgfxMessageBlock held = {};
+		CHECK(enc.finish(nullptr, {}, {}, &held));
+		CHECK(blocks->taken.size() == 1 && held.ptr == blocks->taken.back().ptr &&
+		      blocks->given.empty() && !enc.inBlock());
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(ring.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
+		RgfxCommandBufferInRegion ref = {};
+		std::memcpy(&ref, bytes.data(), sizeof(ref));
+		CHECK(ref.region_offset == held.offset && ref.byte_length <= held.size);
+		blocks->taken.clear();
+		blocks->next = 0;
+	}
+
+	// Past 512 KiB: it goes to a block that holds it, and to one twice as large past that; more
+	// uses than the room before the header move the ops; the commit names it where it lies.
 	{
 		RgfxEncoder enc(writer, 1, 3, 0x100);
 		enc.setMessageBlocks(blocks, 0x10000);
@@ -2609,8 +2637,11 @@ void test_command_buffer_storage()
 		while (enc.capacity() == fitted)
 			fill();
 		CHECK(fitted < 0x10000 && enc.capacity() >= 0x10000);
-		CHECK(blocks->taken.size() == 1 && blocks->given.empty() && enc.inBlock());
-		while (fills < 5000) // 5000 fills of 40 bytes: 200 KB, past the 64 KiB guess
+		while (!enc.inBlock())
+			fill();
+		CHECK(enc.messageSize() > 512 * 1024 && enc.messageSize() <= 512 * 1024 + 40);
+		CHECK(blocks->taken.size() == 1 && blocks->given.empty());
+		while (fills < 30000) // of 40 bytes: 1.2 MB, past the first block
 			fill();
 		enc.endEncoder();
 		std::vector<RgfxOpSurfaceUse> u = uses(100, 1000);
@@ -2643,12 +2674,12 @@ void test_command_buffer_storage()
 		std::vector<uint16_t> tags;
 		std::vector<uint64_t> words;
 		CHECK(walkOps(message + RGFX_COMMAND_BUFFER_OPS_OFFSET, cb.op_bytes, &tags, &words));
-		CHECK(tags.size() == 100 + 5002);
+		CHECK(tags.size() == 100 + 30002);
 		bool inOrder = true;
 		for (size_t i = 0; i < 100; i++)
 			inOrder = inOrder && tags[i] == RGFX_OP_SURFACE_USE && words[i] == 1000 + i;
 		CHECK(inOrder && tags[100] == RGFX_OP_ENCODER_BEGIN_BLIT && tags.back() == RGFX_OP_ENCODER_END);
-		for (size_t i = 0; i < 5000; i++)
+		for (size_t i = 0; i < 30000; i++)
 			inOrder = inOrder && tags[101 + i] == RGFX_OP_BLIT_FILL_BUFFER && words[101 + i] == i;
 		CHECK(inOrder);
 	}
@@ -2687,7 +2718,7 @@ void test_command_buffer_storage()
 			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
 		CHECK(enc.inBlock() == !atFirst);
 		blocks->refuse = true;
-		while (fills < 5000)
+		while (fills < 30000)
 			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
 		enc.endEncoder();
 		const size_t took = atFirst ? 0 : 1;
@@ -2706,9 +2737,9 @@ void test_command_buffer_storage()
 		std::vector<uint64_t> words;
 		CHECK(walkOps(blocks->mem.data() + ref.region_offset + RGFX_COMMAND_BUFFER_OPS_OFFSET,
 		              ref.byte_length - RGFX_COMMAND_BUFFER_OPS_OFFSET, &tags, &words));
-		CHECK(tags.size() == 5002);
-		bool inOrder = tags.size() == 5002;
-		for (size_t i = 0; inOrder && i < 5000; i++)
+		CHECK(tags.size() == 30002);
+		bool inOrder = tags.size() == 30002;
+		for (size_t i = 0; inOrder && i < 30000; i++)
 			inOrder = tags[1 + i] == RGFX_OP_BLIT_FILL_BUFFER && words[1 + i] == i;
 		CHECK(inOrder);
 	}
@@ -2731,7 +2762,7 @@ void test_command_buffer_storage()
 	}
 }
 
-// Past its ring, a command buffer's ops are built a piece at a time in the builder's own buffer: a
+// Past 512 KiB, a command buffer's ops are built a piece at a time in the builder's own buffer: a
 // full piece goes to its place in the block as the next op comes, whether the op before ended at the
 // piece's end or the next would cross it, and the commit adds the last piece, the header and the ops
 // put first. An op, or a parallel pass's segment, longer than a piece goes there whole. As the
@@ -2741,7 +2772,8 @@ void test_command_buffer_storage()
 void test_command_buffer_pieces()
 {
 	constexpr size_t kPiece = 16 * 1024;
-	constexpr size_t kFill = 40; // a BLIT_FILL_BUFFER, whole
+	constexpr size_t kFill = 40;     // a BLIT_FILL_BUFFER, whole
+	constexpr size_t kBelow = 13106; // the fills of a blit pass a message of 512 KiB holds
 	TestRing ring(0x1000);       // up to 2 KiB a message on the ring
 	ring.setConsumerIdle(1);
 	RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
@@ -2759,20 +2791,25 @@ void test_command_buffer_pieces()
 		bool refused;   // no block but the first to be had as it is encoded and at the commit
 	};
 	const Case cases[] = {
-		{"one past the ring", 60, 0, 0, 0, 0, 3, false},
-		{"a piece's end", 49 + 409, 3, 0, 0, 0, 0, false},
-		{"across a piece's end", 49 + 409, 2, 0, 0, 1, 0, false},
-		{"an op longer than a piece", 100, 0, 3 * kPiece + 8, 0, 100, 3, false},
-		{"an op of a piece", 100, 0, kPiece, 0, 0, 0, false},
-		{"a segment of pieces", 100, 1, 0, 2000, 100, 3, false},
-		{"a segment past the ring", 1, 0, 0, 2000, 1, 0, false},
-		{"three blocks", 5000, 0, 0, 0, 0, 3, false},
-		{"more uses than the room", 3000, 0, 0, 0, 0, 1000, false},
-		{"uses past the block", 1500, 0, 0, 0, 0, 1000, false},
-		{"no larger block", 5000, 1, 0, 0, 0, 3, true},
-		{"no block for the uses", 1500, 0, 0, 0, 0, 1000, true},
+		{"no pieces", 60, 0, 0, 0, 0, 3, false},
+		{"no pieces, more uses than the room", 3000, 0, 0, 0, 0, 1000, false},
+		{"the last op before the pieces", kBelow - 1, 0, 0, 0, 0, 0, false},
+		{"the pieces' first op", kBelow, 0, 0, 0, 0, 0, false},
+		{"one past it", kBelow + 1, 0, 0, 0, 0, 3, false},
+		{"uses that start the pieces", 12500, 0, 0, 0, 0, 1000, false},
+		{"a piece's end", kBelow + 409, 3, 0, 0, 0, 0, false},
+		{"across a piece's end", kBelow + 409, 2, 0, 0, 1, 0, false},
+		{"an op longer than a piece", kBelow + 100, 0, 3 * kPiece + 8, 0, 100, 3, false},
+		{"an op of a piece", kBelow + 100, 0, kPiece, 0, 0, 0, false},
+		{"an op that starts the pieces", 100, 0, 40 * kPiece, 0, 500, 3, false},
+		{"a segment of pieces", 100, 1, 0, 20000, 100, 3, false},
+		{"three blocks", 60000, 0, 0, 0, 0, 3, false},
+		{"more uses than the room", 14000, 0, 0, 0, 0, 1000, false},
+		{"uses past the block", 26000, 0, 0, 0, 0, 1000, false},
+		{"no larger block", 30000, 1, 0, 0, 0, 3, true},
+		{"no block for the uses", 13000, 0, 0, 0, 0, 1000, true},
 	};
-	std::vector<uint8_t> tail(4 * kPiece);
+	std::vector<uint8_t> tail(48 * kPiece);
 	for (size_t i = 0; i < tail.size(); i++)
 		tail[i] = static_cast<uint8_t>(i * 7 + 1);
 	auto build = [&tail](RgfxEncoder &enc, const Case &c) {

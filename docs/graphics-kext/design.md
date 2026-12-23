@@ -7541,11 +7541,15 @@ A command buffer too large for half its queue's submission ring goes out of
 line: the whole `COMMAND_BUFFER` message lies in a block of the process's own,
 from its queue's pool, and the ring carries a `COMMAND_BUFFER_IN_REGION`
 (region offset and length).
-- The bundle starts the message on its own heap. When it outgrows half the
-  ring, it goes to a block of the pool, of the queue's recent largest
-  message at once, and to one of twice the size after that. The rest of it is
-  still built on the heap, in a piece of 16 KiB: a full piece is copied to its
-  place in the block, and the commit copies the last one alone.
+- The bundle builds the message on its own heap. When it outgrows half the
+  ring, its buffer grows at once to the queue's recent largest message, and
+  doubles after that. Up to 512 KiB the whole message is copied once, at the
+  commit, into a block of the pool, from the block's start.
+- When a message grows past 512 KiB, what there is of it is copied to a block
+  of the pool, of the queue's recent largest message at once, and to one of
+  twice the size after that. The rest of it is still built on the heap, in a
+  piece of 16 KiB: a full piece is copied to its place in the block, and the
+  commit copies the last one alone.
 - The header and the commit's `SURFACE_USE` ops go into room kept before the
   ops, so they move nothing.
 - No op is built in the block itself. In a write-combined block, on an AMD

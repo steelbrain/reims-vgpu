@@ -2155,8 +2155,8 @@ enum RgfxStage : unsigned {
 		// Its stream starts with the guest's times where the device takes them: made now.
 		if (queue.stampsGuestTimes)
 			cb->_encoder->stampGuestTimes(rgfxGuestClockNs());
-		// Past its ring, the message goes to a block of the queue's pool, of the size of the
-		// queue's recent largest at once, a piece at a time.
+		// Past its ring, the message grows to the size of the queue's recent largest at once, and
+		// goes to a block of the queue's pool, at the commit or, a large one, as it grows.
 		cb->_encoder->setMessageBlocks([queue rgfxBodyPool], reserve);
 		// One with unretained references keeps them too, though it answers retainedReferences
 		// NO: the host must not drop an object before a buffer that names it has run.

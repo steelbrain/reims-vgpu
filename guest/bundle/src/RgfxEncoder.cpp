@@ -52,10 +52,11 @@ std::atomic<uint64_t> g_nextKeepStamp{1};
 /// The storage a segment starts with: room for a few hundred ops.
 constexpr size_t kSegmentStart = 4096;
 
-/// Copies a full piece, `n` bytes at `from`, to its place in the message's block. On x86-64 with
-/// streaming stores (SSE2), which write whole lines without first fetching them: the host's CPU
-/// read these last. They are ordered as write-combined stores are, so the ring writer's storeFence
-/// orders them before the message is published, and a lock before another thread takes the builder.
+/// Copies `n` bytes of a message at `from`, a full piece or all of it, to their place in its
+/// block. On x86-64 with streaming stores (SSE2), which write whole lines without first fetching
+/// them: the host's CPU read these last. They are ordered as write-combined stores are, so the
+/// ring writer's storeFence orders them before the message is published, and a lock before another
+/// thread takes the builder.
 void copyPiece(uint8_t *to, const uint8_t *from, size_t n)
 {
 #if defined(__x86_64__)
@@ -96,8 +97,8 @@ RgfxEncoder::RgfxEncoder(RgfxRingWriter &ring, RgfxObjId queue_obj_id, RgfxObjId
 	m_head.queue_obj_id = queue_obj_id;
 	m_head.cb_obj_id = cb_obj_id;
 	m_head.op_bytes = 0;
-	// Room for the reserve, up to what the ring takes: past it the message goes to a region
-	// block, sized from the queue's guess, a piece at a time (setMessageBlocks, grow).
+	// Room for the reserve, up to what the ring takes: past it the buffer grows to the queue's
+	// guess, and past kPiecesFrom the message goes to a region block (setMessageBlocks, grow).
 	const size_t inline_max = ring.dataSize() / 2;
 	const size_t ops = std::min(reserve, inline_max);
 	const size_t size = kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + std::max<size_t>(ops, 64);
@@ -144,16 +145,20 @@ void RgfxEncoder::grow(size_t n)
 	}
 	const size_t used = static_cast<size_t>(m_cur - m_store);
 	size_t size = std::max(used + n, 2 * static_cast<size_t>(m_end - m_store));
-	// A message that outgrows its ring goes to a block, of its queue's guess at once
-	// (setMessageBlocks), so a large one is not moved at each doubling. The builder's own buffer is
-	// the piece the rest of it is built in from here on.
+	// A message that outgrows its ring grows to its queue's guess at once (setMessageBlocks), so
+	// a large one is not copied again at each doubling. Past kPiecesFrom it goes to a block, of the
+	// guess too, and the builder's own buffer is the piece the rest of it is built in.
 	if (m_ring != nullptr) {
 		const uint64_t message = RGFX_COMMAND_BUFFER_OPS_OFFSET + m_prefix +
 		                         static_cast<uint64_t>(m_cur - m_ops) + n;
-		if (message > UINT32_MAX || !m_ring->fits(static_cast<uint32_t>(message))) {
-			size = std::max<size_t>(size, kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + m_sizeHint);
+		const size_t guess = kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + m_sizeHint;
+		if (message <= kPiecesFrom) {
+			if (!m_ring->fits(static_cast<uint32_t>(message)))
+				size = std::max(size, guess);
+			size = std::min(size, kHeadroom + kPiecesFrom);
+		} else {
 			RgfxMessageBlock block = {};
-			if (m_blocks != nullptr && m_blocks->take(size, &block)) {
+			if (m_blocks != nullptr && m_blocks->take(std::max(used + n, guess), &block)) {
 				m_blockOps = static_cast<uint64_t>(m_ops - m_store);
 				m_sent = static_cast<uint64_t>(m_cur - m_ops);
 				copyPiece(const_cast<uint8_t *>(block.ptr) + m_blockOps - m_prefix, m_ops - m_prefix,
@@ -163,10 +168,11 @@ void RgfxEncoder::grow(size_t n)
 				pieceOf(n);
 				return;
 			}
+			size = std::max(size, guess);
 		}
 	}
-	// None to be had, or none needed: the builder's own buffer. A message there past its ring is
-	// copied into a block at the commit, where one is to be had by then (finish).
+	// None needed yet, or none to be had: the builder's own buffer. A message there past its ring
+	// is copied into a block at the commit, where one is to be had by then (finish).
 	uint8_t *to = static_cast<uint8_t *>(std::realloc(m_store, size));
 	if (to == nullptr)
 		std::abort(); // as std::vector's growth ends the process where memory runs out
@@ -367,8 +373,8 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 		                    out_seqno, whileWaiting, beforePublish, endsInAsk(),
 		                    timed ? RGFX_GUEST_TIMES_POSTED_OFFSET : 0, via);
 	}
-	// Out of line: the message lies in its block already, past what is left of the room before
-	// its header, and the reference names it there. The host reads the block
+	// Out of line: a message past kPiecesFrom lies in its block already, past what is left of the
+	// room before its header, and the reference names it there. The host reads the block
 	// once the reference's `producer` is published, which the ring writer orders after these
 	// stores (RgfxRingWriter's storeFence).
 	m_head.header.type = RGFX_CMD_COMMAND_BUFFER;
@@ -376,13 +382,12 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 	m_head.header.seqno = 0;
 	std::memcpy(message, &m_head, sizeof(m_head));
 	if (!m_inBlock) {
-		// Built in the builder's own buffer, no block having been had as it grew: copied into
-		// one now, from its start.
+		// Built in the builder's own buffer: copied into a block now, from its start.
 		RgfxMessageBlock block = {};
 		if (m_blocks == nullptr || !m_blocks->take(size, &block))
 			return false;
 		uint8_t *to = const_cast<uint8_t *>(block.ptr);
-		std::memcpy(to, message, static_cast<size_t>(size));
+		copyPiece(to, message, static_cast<size_t>(size));
 		m_sent = static_cast<uint64_t>(m_cur - m_ops);
 		m_cur = m_ops;
 		m_blockOps = RGFX_COMMAND_BUFFER_OPS_OFFSET + m_prefix;

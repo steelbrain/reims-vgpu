@@ -64,9 +64,10 @@ void fullFence()
 }
 
 // Orders every store before it, write-combined ones among them, before every store after it:
-// the ring's data and the bodies and chunks a message names may lie in write-combined parts of
-// their blocks (RgfxRegion.hpp, WRITE-COMBINED PARTS), whose stores x86 does not keep in order
-// with others, as a release store does for write-back memory.
+// the ring's data and the chunks a message names may lie in write-combined parts of their blocks
+// (RgfxRegion.hpp, WRITE-COMBINED PARTS), and a large command buffer is copied into its block with
+// streaming stores (RgfxEncoder.cpp's copyPiece). x86 keeps neither in order with other stores, as
+// a release store does for ordinary ones.
 void storeFence()
 {
 #if defined(__x86_64__) || defined(__i386__)
