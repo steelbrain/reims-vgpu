@@ -200,6 +200,36 @@ pub fn memory_room_mib() -> Option<u64> {
     mem_available_mib(Path::new("/proc/meminfo"))
 }
 
+/// The memory the host can give now without swapping, in MiB, where it says: Linux's
+/// `MemAvailable`.
+#[cfg(not(target_os = "macos"))]
+pub fn memory_free_mib() -> Option<u64> {
+    memory_room_mib()
+}
+
+/// The memory the host can give now without swapping, in MiB, where it says: the share of the
+/// Mac's RAM its kernel counts as available (`kern.memorystatus_level`, a percentage, which
+/// `memory_pressure` prints as the free percentage).
+#[cfg(target_os = "macos")]
+pub fn memory_free_mib() -> Option<u64> {
+    let mut level: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: kern.memorystatus_level is an int.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_level".as_ptr(),
+            (&mut level as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let level = u64::try_from(level)
+        .ok()
+        .filter(|l| read == 0 && *l <= 100)?;
+    Some(memory_mib()? * level / 100)
+}
+
 /// `MemAvailable` in `file`, as `/proc/meminfo` gives it, in MiB; None where it isn't there.
 fn mem_available_mib(file: &Path) -> Option<u64> {
     std::fs::read_to_string(file)

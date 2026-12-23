@@ -2628,8 +2628,9 @@ const NOT_OPENED: &str = "'s window has not opened yet: ";
 pub struct Started {
     /// QEMU's pid.
     pub pid: i32,
-    /// A warning about how QEMU runs ([`launch_note`]), for the start's output.
-    pub note: Option<String>,
+    /// Warnings about how QEMU runs ([`launch_note`]) and the memory its VM leaves the host
+    /// ([`short_host_note`]), for the start's output.
+    pub notes: Vec<String>,
     /// Whether a window shows the VM's screen on the host ([`start_window`]).
     pub window: StartWindow,
     /// Whether QEMU runs an arm64 VM's first boot, which ends at the guest's reset and which
@@ -2836,11 +2837,11 @@ pub fn start_after(
         progress(&format!("the VM {note}"));
     }
     let inv = qemu::invocation(vm, &ctx)?;
-    let (pid, note) = run_qemu(vm, host, &ctx, &inv, left_copy, progress)?;
+    let (pid, notes) = run_qemu(vm, host, &ctx, &inv, left_copy, progress)?;
     drop(held);
     Ok(Started {
         pid,
-        note,
+        notes,
         window: start_window(vm, &ctx, progress),
         first_boot,
     })
@@ -2888,7 +2889,7 @@ fn bring_back(
         ..qemu::invocation(vm, &ctx)?
     };
     let loading = crate::suspend::LOADING.one();
-    let (pid, note) = run_qemu(vm, host, &ctx, &inv, false, progress)
+    let (pid, notes) = run_qemu(vm, host, &ctx, &inv, false, progress)
         .map_err(|e| anyhow!("{}", crate::suspend::kept(vm, &e)))?;
     if let Err(e) = saved.load(vm, progress, crate::suspend::cancel_flag()) {
         let _ = power_off(vm, pid, &mut |_: &str| {});
@@ -2898,16 +2899,17 @@ fn bring_back(
     drop(held);
     Ok(Started {
         pid,
-        note,
+        notes,
         window: start_window(vm, &ctx, progress),
         first_boot: false,
     })
 }
 
 /// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
-/// start says of how it was launched ([`launch_note`]). A start Windows refused the VM's RAM runs
-/// once more after a wait ([`retry_after`]), and one limited to its GPU's own Vulkan driver, on
-/// which the library opened no GPU, once more with every driver ([`every_driver_after`]).
+/// start says of how it was launched ([`launch_note`]) and of the memory it leaves the host
+/// ([`short_host_note`]). A start Windows refused the VM's RAM runs once more after a wait
+/// ([`retry_after`]), and one limited to its GPU's own Vulkan driver, on which the library opened
+/// no GPU, once more with every driver ([`every_driver_after`]).
 /// `left_copy` is [`Ready::left_copy`]. Where another QEMU runs the VM first
 /// ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which holds the VM from no
 /// start ([`crate::hold`]), the start is refused and names it: the pid returned is one this start
@@ -2919,7 +2921,7 @@ fn run_qemu(
     inv: &Invocation,
     left_copy: bool,
     progress: &mut dyn FnMut(&str),
-) -> Result<(i32, Option<String>)> {
+) -> Result<(i32, Vec<String>)> {
     let manager = UserManager::current();
     let launch = launch(vm.name(), manager);
     let last_ended = || match &launch {
@@ -2934,6 +2936,9 @@ fn run_qemu(
     };
     last_ended()?;
     let note = launch_note(vm.name(), &launch);
+    // Read before QEMU takes the VM's RAM.
+    let free = crate::os::memory_free_mib();
+    let short = free.and_then(|free| short_host_note(vm.name(), vm.config.memory_mib, free));
     let sock = prepare_run(vm)?;
     // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
     crate::usb::hold_ios(Some(vm), &[]);
@@ -2963,6 +2968,9 @@ fn run_qemu(
             (_, Some(n)) => writeln!(log, "warning: {n}")?,
             _ => {}
         }
+        if let Some(n) = &short {
+            writeln!(log, "warning: {n}")?;
+        }
         log.write_all(inv.shell_script("the command").as_bytes())?;
         writeln!(log, "----")?;
 
@@ -2990,7 +2998,7 @@ fn run_qemu(
                 }
                 #[cfg(target_os = "linux")]
                 crate::shutdown_lock::beside(vm, p, &launch, manager);
-                return Ok((p, note));
+                return Ok((p, note.into_iter().chain(short).collect()));
             }
             CameUp::NotStarted => bail!(
                 "QEMU has been loading for {} s and has not started {} yet, which may still come \
@@ -3822,7 +3830,8 @@ pub enum RamRefused {
 /// of host memory for the VM's RAM, where QEMU takes all of that RAM as it starts
 /// ([`Profile::ram_whole_at_start`]); and how.
 ///
-/// Nothing checks the host's memory before a start: what the host can give is read at one moment
+/// No start is refused for the host's memory, and one that leaves the host short of it only says so
+/// ([`short_host_note`]): what the host can give is read at one moment
 /// ([`crate::os::memory_room_mib`]), and grows past that reading where the kernel can reclaim
 /// more than Linux's `MemAvailable` counts or Windows grows a page file it manages, so a check
 /// would refuse starts that work (the 32 GiB VM whose RAM Windows refused, [`RamRefused::Commit`],
@@ -3843,14 +3852,49 @@ pub fn ram_refused(log: &str, profile: Profile, host: Host) -> Option<RamRefused
     }
 }
 
+/// `mib` of memory as the notes on a host's memory say it.
+fn gib(mib: u64) -> String {
+    match mib % 1024 {
+        0 => format!("{} GiB", mib / 1024),
+        _ => format!("{:.1} GiB", mib as f64 / 1024.0),
+    }
+}
+
+/// The memory a start leaves the host's other programs below which it says so
+/// ([`short_host_note`]), in MiB. A GPU that shares the CPU's memory takes what it holds for the
+/// guest out of it too, about 1 GiB in use on a Radeon 780M (measured).
+const HOST_KEEPS_MIB: u64 = 2048;
+
+/// What a start says where the VM's RAM, `memory_mib`, leaves the host less than
+/// [`HOST_KEEPS_MIB`] of the memory it can give now, `free_mib` ([`crate::os::memory_free_mib`]),
+/// and what to do. The VM starts all the same: a host with swap gives it the RAM, and is slow for
+/// it. None where the host keeps enough.
+pub fn short_host_note(name: &str, memory_mib: u64, free_mib: u64) -> Option<String> {
+    let left = free_mib.saturating_sub(memory_mib);
+    if left >= HOST_KEEPS_MIB {
+        return None;
+    }
+    let ram = gib(memory_mib);
+    let short = match left {
+        0 => format!(
+            "takes {ram} of RAM, and this host has {} free",
+            gib(free_mib)
+        ),
+        _ => format!(
+            "takes {ram} of RAM, which leaves this host {} free",
+            gib(left)
+        ),
+    };
+    Some(format!(
+        "{name} {short}, so the whole computer may become slow or stop responding: close programs, \
+         or give the VM less with reims-ctl set {name} --memory SIZE"
+    ))
+}
+
 /// What a start adds where QEMU ended for want of host memory for the VM's RAM, `how`
 /// ([`ram_refused`]): what the VM needs, what the host can give now, `room_mib`
 /// ([`crate::os::memory_room_mib`]), where it says, and what to do.
 pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamRefused) -> String {
-    let gib = |mib: u64| match mib % 1024 {
-        0 => format!("{} GiB", mib / 1024),
-        _ => format!("{:.1} GiB", mib as f64 / 1024.0),
-    };
     let need = gib(memory_mib);
     let less = format!("give it less with reims-ctl set {name} --memory SIZE");
     let lead = match how {
@@ -5586,6 +5630,40 @@ mod tests {
                  or this user may not bind it. reims-ctl set mac --forward"
             ),
             "{note}"
+        );
+    }
+
+    /// A start whose VM's RAM leaves the host under 2 GiB says so, with what is left, or with
+    /// what the host has where the RAM is more, and names the command that gives the VM less; one
+    /// that leaves 2 GiB says nothing.
+    #[test]
+    fn a_start_that_leaves_the_host_short_of_memory_says_so() {
+        assert_eq!(short_host_note("mac", 8192, 10240), None);
+        assert_eq!(
+            short_host_note("mac", 8192, 9728).as_deref(),
+            Some(
+                "mac takes 8 GiB of RAM, which leaves this host 1.5 GiB free, so the whole \
+                 computer may become slow or stop responding: close programs, or give the VM less \
+                 with reims-ctl set mac --memory SIZE"
+            )
+        );
+        for free in [8192, 3584] {
+            let note = short_host_note("mac", 8192, free).unwrap();
+            let has = format!(
+                "mac takes 8 GiB of RAM, and this host has {} free",
+                gib(free)
+            );
+            assert!(note.starts_with(&has), "{note}");
+        }
+    }
+
+    /// This host says what it can give, and no more than its RAM.
+    #[test]
+    fn this_hosts_free_memory_is_within_its_ram() {
+        let free = crate::os::memory_free_mib().unwrap();
+        assert!(
+            free > 0 && free <= crate::os::memory_mib().unwrap(),
+            "{free}"
         );
     }
 

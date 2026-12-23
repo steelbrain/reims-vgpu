@@ -301,7 +301,7 @@ mod tests {
             self.started.push(pid);
             Ok(Started {
                 pid,
-                note: None,
+                notes: Vec::new(),
                 window: StartWindow::Headless,
                 first_boot: !matches!(done, Finish::Ready),
             })

@@ -1712,7 +1712,7 @@ impl App {
                 watch_first_boot(vm.clone(), host, tx);
             }
             let mut s = started_line(vm.name(), started.pid, &started.window);
-            for n in said.iter().chain(&warned).chain(&started.note) {
+            for n in said.iter().chain(&warned).chain(&started.notes) {
                 s.push_str("; ");
                 s.push_str(n);
             }

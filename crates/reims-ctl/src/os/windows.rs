@@ -158,6 +158,12 @@ pub fn memory_room_mib() -> Option<u64> {
     memory_status().map(|m| m.ullAvailPageFile / (1024 * 1024))
 }
 
+/// The memory the host can give now without paging, in MiB, where the host says: the physical
+/// memory Windows counts as available (`ullAvailPhys`).
+pub fn memory_free_mib() -> Option<u64> {
+    memory_status().map(|m| m.ullAvailPhys / (1024 * 1024))
+}
+
 /// The host's memory now, as `GlobalMemoryStatusEx` says it.
 fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
