@@ -293,6 +293,25 @@ start, not the script's socket, which gets only what the VM writes while it is c
 machine with an NVIDIA card: the release job and the lab (`os/check-iso.sh`, `os/check-boot.sh`)
 boot the ISO in VMs alone.
 
+### Reims OS's session
+
+An installed Reims OS starts to ly's login on the second console, and a login starts sway with
+Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
+`/etc/sway/config.d/60-reimsos.conf` last. That file sets:
+
+- the start: a terminal (foot) that runs `/usr/lib/reimsos/reimsos-terminal`, which is
+  reims-ctl's interface and, once that is left, the person's shell in the same terminal. sway
+  opens it as the session starts and not at a reload of its configuration;
+- the layout: each window takes the whole screen under the bar, in front of the others, with a
+  tab above it for each window. A VM's window so opens in front of the terminal at full size, and
+  the terminal shows again once it closes. The terminal's end stops no VM: each runs in a systemd
+  scope of its own;
+- the background, which shows while no window is open: reims-vgpu's mark on black.
+
+`os/check-session.sh`, in the release's `os-session` job, starts that session in a container, on
+sway's headless backend, from the packages the release built, and checks each of these, with a
+picture of each step.
+
 ### NVIDIA's drivers on Reims OS
 
 The ISO carries no NVIDIA driver: its live session draws on the firmware's framebuffer

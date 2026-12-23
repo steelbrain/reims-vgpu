@@ -32,8 +32,10 @@
 #   sets as plymouth's theme (plymouthcfg@reimsos), and the pacman hook that writes the
 #   initramfs again, which carries the theme, after an install or update of its files, where the
 #   splash is Reims OS's (reimsos-splash);
-# - /etc/sway/config.d/60-reimsos.conf, the sway session's background: that mark, centred on
-#   black, which sway draws through swaybg (the installer installs it with the session).
+# - /etc/sway/config.d/60-reimsos.conf, the sway session: its background, that mark, centred on
+#   black, which sway draws through swaybg (the installer installs it with the session); each
+#   window at the whole screen's size, with a tab for each; and the terminal it starts in, which
+#   runs /usr/lib/reimsos/reimsos-terminal: reims-ctl, then a shell.
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
 # the package's: its install script writes it at a fresh install (reimsos-settings.install).
 #
@@ -88,5 +90,6 @@ package() {
     done
     install -Dm755 "$here/reimsos-splash" "$lib/reimsos/reimsos-splash"
     install -Dm644 "$here/reimsos-splash.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-splash.hook"
+    install -Dm755 "$here/reimsos-terminal" "$lib/reimsos/reimsos-terminal"
     install -Dm644 "$here/sway/60-reimsos.conf" "$pkgdir/etc/sway/config.d/60-reimsos.conf"
 }

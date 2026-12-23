@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+#
+# Checks the session that a login to an installed Reims OS starts: sway with Arch Linux's
+# configuration and reimsos-settings' (/etc/sway/config.d/60-reimsos.conf), on sway's headless
+# backend, drawn on the CPU, with keys typed through a virtual keyboard (wtype).
+#
+#   os/check-session.sh OUT REPO
+#
+# It runs as root in a new Arch Linux container, which it changes. REPO is os/build-pkgs.sh's
+# repository, with reims-vgpu in it. OUT, new or empty, gets sway's log and a picture of each
+# step (grim). A check that fails is printed and the rest still run; it then exits 1.
+set -euo pipefail
+
+die() {
+    echo "check-session: $*" >&2
+    exit 1
+}
+
+(($# == 2)) || die "usage: os/check-session.sh OUT REPO"
+mkdir -p "$1"
+[[ -z $(ls -A "$1") ]] || die "$1 is not empty"
+out=$(cd "$1" && pwd -P)
+repo=$(cd "$2" && pwd -P)
+[[ -f $repo/reimsos.db ]] || die "$repo has no reimsos.db"
+
+pacman-key --init > /dev/null 2>&1
+pacman-key --populate archlinux > /dev/null 2>&1
+printf '%s\n' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" >> /etc/pacman.conf
+# The session's own, as the installer has them (packages@reimsos), then the check's.
+pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wmenu ttf-dejavu \
+    grim wtype jq > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
+
+useradd --create-home --shell /bin/bash check
+run=/run/check-session
+install -d -m 700 -o check -g check "$run"
+
+# A command in the session, as its user.
+as() {
+    runuser -u check -- env -C /home/check HOME=/home/check SHELL=/bin/bash XDG_RUNTIME_DIR="$run" \
+        SWAYSOCK="$(find "$run" -maxdepth 1 -name 'sway-ipc.*.sock' -print -quit)" \
+        WAYLAND_DISPLAY=wayland-1 "$@"
+}
+
+bad=0
+check() {
+    local what=$1
+    shift
+    if "$@"; then
+        echo "ok    $what"
+    else
+        echo "FAIL  $what"
+        bad=1
+    fi
+}
+
+# Waits up to 15 s for a command to succeed.
+soon() {
+    local _
+    for _ in {1..75}; do
+        "$@" && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+tree() { as swaymsg -t get_tree; }
+# The windows, one a line: app_id, focused, visible, width, height, title.
+windows() {
+    tree | jq -r '.. | objects | select(.pid? and .type == "con") |
+        [.app_id, .focused, .visible, .rect.width, .rect.height, .name] | @tsv'
+}
+count() { [[ $(windows | grep -c .) == "$1" ]]; }
+ctls() { [[ $(pgrep -c -u check -x reims-ctl) == "$1" ]]; }
+exists() { [[ -e $1 ]]; }
+# Whether the window with app_id $1 has the focus, the whole width of the screen, and its height
+# but for the bar and the tabs.
+in_front() {
+    windows | awk -F '\t' -v id="$1" -v w="$width" -v h="$height" \
+        '$1 == id && $2 == "true" && $3 == "true" && $4 == w && $5 >= h - 60 { found = 1 }
+         END { exit !found }'
+}
+picture() {
+    sleep 1
+    as grim "$run/picture.png" && cp "$run/picture.png" "$out/$1.png"
+}
+
+rc=0
+as env WLR_BACKENDS=headless WLR_RENDERER=pixman sway -C > "$out/config.log" 2>&1 || rc=$?
+check "sway takes the configuration" test "$rc" == 0
+check "sway reports nothing in it" \
+    bash -c "! grep -E 'Error|error on line|Warning on line|\[ERROR\]' '$out/config.log'"
+
+as env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -d \
+    > "$out/sway.log" 2>&1 &
+session() { as swaymsg -t get_version > /dev/null 2>&1; }
+soon session || { tail -n 20 "$out/sway.log"; die "sway did not start"; }
+as swaymsg output HEADLESS-1 resolution 1280x800 > /dev/null
+read -r width height < <(as swaymsg -t get_outputs | jq -r '.[0].rect | "\(.width) \(.height)"')
+
+check "the session starts reims-ctl in a terminal" soon ctls 1
+check "the terminal fills the screen and has the keyboard" soon in_front foot
+check "it is the one window" count 1
+picture 1-start
+
+as swaymsg reload > /dev/null
+sleep 3
+check "a reload of sway's configuration starts no second one" ctls 1
+check "nor another window" count 1
+
+# A window as a VM's: its app_id, resizable.
+as foot --app-id reims-vgpu --title 'A VM' sleep 1000 > /dev/null 2>&1 &
+vm=$!
+check "a VM's window opens in front at full size" soon in_front reims-vgpu
+check "the terminal is behind it" count 2
+picture 2-vm
+pkill -u check -f '^sleep 1000$' || true
+wait "$vm" || true
+check "once it closes the terminal is in front" soon in_front foot
+
+as wtype q
+check "q leaves reims-ctl" soon ctls 0
+sleep 1
+as wtype 'touch shell-works' -k Return
+check "its terminal is then a shell" soon exists /home/check/shell-works
+picture 3-shell
+
+as wtype exit -k Return
+check "the shell's end closes the terminal" soon count 0
+picture 4-background
+
+as wtype -M logo -k Return -m logo
+check "Windows+Enter opens a terminal" soon in_front foot
+
+as swaymsg exit > /dev/null 2>&1 || true
+((bad == 0)) || die "a check failed"
+echo "check-session: the session passes"

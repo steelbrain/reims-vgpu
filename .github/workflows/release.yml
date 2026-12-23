@@ -371,9 +371,35 @@ jobs:
             if [ -f "$f" ]; then echo "== ${f##*/}"; cat "$f"; fi
           done
 
+  # The session a login to an installed Reims OS starts, on sway's headless backend.
+  os-session:
+    name: Reims OS's session
+    needs: [version, os]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install git
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: os
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reimsos-repo
+          path: repo
+      - name: os/check-session.sh
+        run: os/check-session.sh "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/repo"
+
   publish:
     name: Publish
-    needs: [version, build, os, os-check]
+    needs: [version, build, os, os-check, os-session]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success'
       && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
@@ -388,7 +414,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       # Whether the release takes Reims OS's files: only where its build and its checks passed.
       # Its jobs' results hold nothing else here, so their failure withholds no binary.
-      REIMSOS: ${{ needs.os.result == 'success' && needs.os-check.result == 'success' }}
+      REIMSOS: ${{ needs.os.result == 'success' && needs.os-check.result == 'success' && needs.os-session.result == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
