@@ -259,10 +259,12 @@ mod tests {
             Box::new(()),
             move || {
                 // The platform's drop waits for its device to be let go of: the device goes first.
+                // Both are gone before the test hears of it, as its process may end then.
                 let platform = reims_vgpu_vulkan::RtPlatform::new();
                 let device = platform.system_default_device();
                 let made = device.is_some();
                 drop(device);
+                drop(platform);
                 let _ = sent.send(made);
             },
         );
