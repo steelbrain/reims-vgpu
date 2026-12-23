@@ -124,9 +124,10 @@ as swaymsg output HEADLESS-1 resolution 1280x800 > /dev/null
 read -r width height < <(as swaymsg -t get_outputs | jq -r '.[0].rect | "\(.width) \(.height)"')
 
 # No keyboard but wtype's own is here, which brings its layout; libxkbcommon takes any other's
-# from these where sway's configuration names none.
+# from these where sway's configuration names none. Its user reads them: root needs a capability
+# for that which Docker's default container is without.
 check "sway has the installer's keyboard layout" test \
-    "$(tr '\0' '\n' < "/proc/$(pgrep -u check -x sway)/environ" | grep '^XKB_DEFAULT_' | sort | paste -sd ' ')" == \
+    "$(as cat "/proc/$(pgrep -u check -x sway)/environ" | tr '\0' '\n' | grep '^XKB_DEFAULT_' | sort | paste -sd ' ')" == \
     'XKB_DEFAULT_LAYOUT=ch XKB_DEFAULT_MODEL=pc105 XKB_DEFAULT_OPTIONS=terminate:ctrl_alt_bksp XKB_DEFAULT_VARIANT=fr'
 check "and its configuration names no other" bash -c "! grep -rE '^[^#]*xkb_' /etc/sway"
 check "the session starts reims-ctl in a terminal" soon ctls 1
