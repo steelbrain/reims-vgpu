@@ -730,7 +730,8 @@ restore is cut off part way, by a power cut say, the VM won't start and the othe
 commands wait until you run that same restore again, which finishes it.
 
 A disk used in place from outside the VM's directory, and a whole disk of this host's, aren't \
-in snapshots; reims-ctl snapshot list NAME says which. Deleting a VM deletes its snapshots too.
+in snapshots; taking one names them, and so does reims-ctl snapshot list NAME. Deleting a VM \
+deletes its snapshots too.
 
 Examples:
   reims-ctl snapshot take mac \"before the update\"
@@ -765,7 +766,7 @@ fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
                 }
             }
             for o in snapshot::left_out(&vm) {
-                println!("not in snapshots: {} ({})", paths::tilde(&o.path), o.why);
+                println!("{}", o.line());
             }
         }
         SnapshotCmd::Take { name, snapshot: s } => {
@@ -777,11 +778,7 @@ fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
                 &mut |p| crate::os::say(&format!("{name}: {p}")),
                 snapshot::cancel_flag(),
             )?;
-            println!(
-                "{name}: took the snapshot {:?}, which takes {}",
-                taken.name,
-                snapshot::held(&vm, &taken).describe()
-            );
+            println!("{}", snapshot::took(&vm, &taken));
         }
         SnapshotCmd::Restore {
             name,

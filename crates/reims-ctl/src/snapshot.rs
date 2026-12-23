@@ -15,7 +15,8 @@
 //! - its settings, `vm.toml`.
 //!
 //! A disk used in place, outside the VM's directory, and a disk of the host's given whole are
-//! not the VM's own: no snapshot keeps them, and the list says so ([`left_out`]).
+//! not the VM's own: no snapshot keeps them, and the list and each take say so ([`left_out`],
+//! [`took`]).
 //!
 //! Each snapshot is a directory in the VM's `snapshots`, by its id: its record,
 //! `snapshot.toml`, with its name, which only the record holds (qemu-img renames no internal
@@ -97,6 +98,17 @@ pub struct Disk {
 pub struct LeftOut {
     pub path: PathBuf,
     pub why: String,
+}
+
+impl LeftOut {
+    /// What the `snapshot` commands say of it, as they take a snapshot and as they list them.
+    pub fn line(&self) -> String {
+        format!(
+            "not in snapshots: {} ({})",
+            paths::tilde(&self.path),
+            self.why
+        )
+    }
 }
 
 /// A snapshot, as its record has it.
@@ -205,6 +217,19 @@ fn parts(vm: &Vm) -> Parts {
 /// VM's directory, and the host's disks it is given.
 pub fn left_out(vm: &Vm) -> Vec<LeftOut> {
     parts(vm).left_out
+}
+
+/// What the snapshot `s` of `vm`'s, just taken, is said to be: its name, its space, and a line for
+/// each file it doesn't keep.
+pub fn took(vm: &Vm, s: &Snapshot) -> String {
+    let mut lines = vec![format!(
+        "{}: took the snapshot {:?}, which takes {}",
+        vm.name(),
+        s.name,
+        held(vm, s).describe()
+    )];
+    lines.extend(s.left_out.iter().map(LeftOut::line));
+    lines.join("\n")
 }
 
 // ------------------------------------------------------------------ the list

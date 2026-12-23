@@ -914,7 +914,7 @@ fn a_snapshot_waits_for_an_arm64_vms_first_boot() {
 }
 
 /// A disk used in place, outside the VM's directory, and a disk of the host's are left out, and
-/// the snapshot says so; neither is touched.
+/// the snapshot and what its take prints say so; neither is touched.
 #[test]
 fn a_disk_not_the_vms_own_is_left_out() {
     let env = Env::new("snap-out");
@@ -945,6 +945,20 @@ fn a_disk_not_the_vms_own_is_left_out() {
     let s = take(&vm, Some("s"), &mut |_| {}, &cancel).unwrap();
     assert!(s.disks.is_empty());
     assert_eq!(s.left_out, out);
+    let said = took(&vm, &s);
+    let said: Vec<_> = said.lines().collect();
+    assert!(
+        said[0].starts_with("t: took the snapshot \"s\", which takes "),
+        "{said:?}"
+    );
+    let place = paths::tilde(&elsewhere);
+    assert_eq!(
+        said[1..],
+        [
+            &*format!("not in snapshots: {place} (used in place, outside the VM's directory)"),
+            "not in snapshots: /dev/disk/by-id/ata-disk (a disk of this host's, given whole)"
+        ]
+    );
     raw_image(&elsewhere, b'b');
     restore(&vm, "s", &mut |_| {}, &cancel).unwrap();
     assert_eq!(std::fs::read(&elsewhere).unwrap(), filled(b'b'));
