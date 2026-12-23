@@ -24,9 +24,9 @@ struct RwlnLink {
 	// How long after a login, a wake or a leave of its own macOS may leave by itself, in ms, and how
 	// long after the login or the wake at the most. At a login airportd looks at the link anew as the
 	// user's Wi-Fi agent starts and at events of the sharing service. Two and three leaves were seen,
-	// the last 6 s after the login on a fast machine and 24 s after it on a slow one, each at
-	// most 13 s after the one before. Nothing bounds how many there are; the limit is so that a macOS that will
-	// not have the link is not offered it for good.
+	// the last 6 s after the login on a fast machine and 24 s after it on a slow one, each at most
+	// 13 s after the one before. Nothing bounds how many there are; the limit is so that a macOS that
+	// will not have the link is not offered it for good.
 	static constexpr uint64_t kSettleMs = 30000;
 	static constexpr uint64_t kSettledMs = 120000;
 
