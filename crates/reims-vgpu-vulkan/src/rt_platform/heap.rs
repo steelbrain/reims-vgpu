@@ -41,10 +41,11 @@
 //! Metal on an M3 Max makes one (metal2vulkan's probe `memoryless_load_heap.m`); it answers its
 //! own storage mode and the heap's CPU cache and hazard tracking modes.
 //!
-//! **Hazards.** A heap's buffers and textures are one resource to rt's compute encoders' hazard
-//! sets, the heap, whatever bytes each reaches: Metal tracks a heap's resources as one ("tracking
-//! is done at the granularity of the heap", `MTLHeap.h`), so within a command buffer a write
-//! through one orders every later use of another.
+//! **Hazards.** In rt's compute encoders' hazard sets two of a heap's buffers and textures conflict
+//! where the bytes they are placed at meet, taken out to whole 256 bytes, so within a command
+//! buffer a write through one orders every later use of another over its bytes. Metal tracks a
+//! heap's resources as one ("tracking is done at the granularity of the heap", `MTLHeap.h`): two
+//! that share no byte see no difference.
 //!
 //! **Answers.** A heap's resource options are the asked ones without bits 20 and 24 (bit 24 counted
 //! as `rt-no-copy-read-only` where the GPU's writes reach the heap's bytes: in a block of its own,

@@ -1444,12 +1444,12 @@ mod tests {
         }
     }
 
-    /// A placement heap's buffers are one resource to a serial encoder's hazards, as Metal tracks a
-    /// heap's resources as one: a dispatch that reads one of its buffers after a dispatch wrote
-    /// another, at other bytes, waits for it behind a barrier, where two buffers of no heap take
-    /// none.
+    /// A placement heap's buffers order a serial encoder's dispatches where their bytes meet: one
+    /// that reads a buffer over bytes an earlier one wrote through another buffer waits for it
+    /// behind a barrier, and one that reads other bytes of the heap takes none, as two buffers of
+    /// no heap take none.
     #[test]
-    fn a_heap_s_buffers_are_one_resource_on_vulkan() {
+    fn a_heap_s_buffers_wait_where_their_bytes_meet_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -1473,8 +1473,8 @@ mod tests {
             pin_block: None,
         });
         let heap = heap.expect("never a raise").heap.expect("a placement heap");
-        let placed = |offset| {
-            let made = heap.new_buffer_of_length(16, 0, offset);
+        let placed = |offset, length| {
+            let made = heap.new_buffer_of_length(length, 0, offset);
             made.expect("never a raise").expect("a buffer in the heap")
         };
         let input = buffer();
@@ -1502,8 +1502,10 @@ mod tests {
             assert_eq!(status, CommandBufferStatus::COMPLETED);
             barriers() - before
         };
-        let apart = barriers_between(&buffer(), &buffer());
-        let in_heap = barriers_between(&placed(0), &placed(0x100));
-        assert_eq!(in_heap, apart + 1);
+        let no_heap = barriers_between(&buffer(), &buffer());
+        let apart = barriers_between(&placed(0, 16), &placed(0x100, 16));
+        assert_eq!(apart, no_heap, "buffers side by side");
+        let over = barriers_between(&placed(0, 0x200), &placed(0x100, 16));
+        assert_eq!(over, no_heap + 1, "one over the other's bytes");
     }
 }
