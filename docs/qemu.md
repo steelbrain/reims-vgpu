@@ -1811,292 +1811,39 @@ add's answer.
 
 ### Windows hosts: sound
 
-Of the Windows build's audio backends (none, dbus, dsound, wav, as
-`reims-ctl doctor` lists them), `dsound` plays on the host's own devices,
-and is reims-ctl's default there. Until vendor/qemu `e887a6a1` its
-realize, as QEMU started, opened Windows' default output and recording
-devices, and QEMU exited where the output device failed, and before
-`e435673c` where the recording device failed too (read from code:
-`audio/dsoundaudio.c`, `audio_dsound_realize`).
-**Measured** on the Windows host (2026-11-16, `m3-max-36142`, QEMU at `979d171c`,
-realized paused): it has two output devices and no recording device
-(`waveOutGetNumDevs` 2, `waveInGetNumDevs` 0), and QEMU exited with "Could
-not initialize DirectSoundCapture" on `dsound`, on `dsound` with
-`in.voices=0`, and on `dsound` beside a `none` audiodev for the input
-device alike; on `none` it realized. So none of these options avoided it,
-and the walk's VM started only on `wav` (`m3-max-35999`, where three
-`afplay` pings in the guest grew `qemu.wav` from 442 KB to 1.66 MB).
+Of the audio backends QEMU has on Windows (none, dbus, dsound, wav, as
+`reims-ctl doctor` lists them), `dsound` plays on the host's own devices, and
+is reims-ctl's default there. How it plays a guest's sound is told with the
+other backends' ("x86-64 macOS guests: audio", below).
 
-From `e435673c` the recording device was optional: where it couldn't be
-opened, `dsound` played and logged the failure, and an input voice on it
-then failed to initialize (read from code). `reims-ctl` counts Windows' devices
-as `waveOutGetNumDevs` and `waveInGetNumDevs` do at each start
-(`os::sound_devices`), and routes a VM on `dsound` by them
-(`qemu::sound_routing`): with no recording device the input device,
-`audioin`, gets an audiodev of its own, `none`, and the guest records
-silence; with no output device the VM's sound is all `none`. The start
-says so, and `doctor` says which devices there are.
-**Measured** on the Windows host (2026-11-16, `m3-max-36258`, QEMU at
-`e435673c`): the three runs above that exited all realized, and a VM on
-`dsound` started with its input device on `none`, the start warning so. The
-guest listed an output and an input "Apple Virtual Sound Device", and
-`afplay` of a system sound exited 0 (no one listened at the host).
-
-From vendor/qemu `e887a6a1`, `dsound` opens no device at its realize, which
-loads `dsound.dll` and finds `DirectSoundCreate` and
-`DirectSoundCaptureCreate` in it. Each voice opens its direction's default
-device as it starts, and the voices of a direction share it (read from code:
-`audio/dsoundaudio.c`, `audio/dsound_template.h`). So QEMU starts on `dsound`
-whatever devices Windows has, and reims-ctl's routing above is unchanged.
+QEMU starts on `dsound` whatever devices Windows has (read from code:
+`audio/dsoundaudio.c`, `audio/dsound_template.h`). Each voice opens its
+direction's default device as it starts, and the voices of a direction share
+it.
 - A voice whose device can't be opened, or whose buffer or device is lost,
   logs one line, "dsound: playback buffer unavailable (HRESULT ...)" or
   "dsound: capture buffer unavailable (HRESULT ...)", and tries again at
   most once a second (`DSOUND_RETRY_NS`). When it works again it logs
-  "dsound: playback buffer recovered" (or "capture buffer recovered").
-- A lost playback buffer is restored in place where DirectSound restores
-  it; a capture buffer is made again. An error that names the device
-  (`DSERR_NODRIVER`, `DSERR_BUFFERLOST`, `AUDCLNT_E_DEVICE_INVALIDATED`,
-  `DSERR_INVALIDCALL`, `DSERR_GENERIC` and a few more) closes the device the
-  direction's voices share, and each voice opens the next one.
+  "dsound: playback buffer recovered" (or "capture buffer recovered"). A try
+  with no device takes 0.16 ms for playback and 0.1 ms for a recording
+  (**measured**, `m3-max-93512` and `m3-max-93518`).
 - While it has no device, an output voice drops the guest's audio at the
-  voice's rate by the virtual clock, so the guest's stream keeps its pace
-  and nothing plays; an input voice gives the guest no audio at all, not
-  silence.
+  voice's rate, so the guest's stream keeps its pace; an input voice gives
+  the guest no audio at all, not silence.
 
-**Measured** on the Windows host (2026-12-08, job `m3-max-93512`, a program
-of ours calling `DirectSoundCaptureCreate` as the backend does, on the host
-with no recording device): each call failed with `DSERR_NODRIVER` in 95 µs
-at the median (p10 94.4 µs, p90 98.8 µs, at most 129 µs, over 100 calls),
-and a process's first call took 47 to 53 ms. So a capture voice's retry
-costs about 0.1 ms a second. An output device's open (`DirectSoundCreate`
-and its cooperative level), which a voice makes when its device comes back,
-took 3.9 ms at the median.
+An input that gives nothing is no use to a guest, so reims-ctl counts
+Windows' devices at each start (`os::sound_devices`) and routes by them
+(`qemu::sound_routing`): with no recording device the VM's input device gets
+an audiodev of its own, `none`, and records silence; with no output device
+all of the VM's sound is `none`. The start says so, and `doctor` says which
+devices there are.
 
-**Measured** on the Windows host (2026-12-08, job `m3-max-93518`, QEMU at
-`e887a6a1`, reims-ctl's command for a 26.7.2 x86-64 guest, a two-tone sine
-at -70 dBFS played by `afplay`), from QEMU's log, its `virtio_snd_*` traces
-and its audio session's peak meter:
-- From QEMU's start to the Dock and through a 30 s tone, QEMU logged no
-  `dsound:` line. The guest completed 11 to 12 periods a second, and QEMU's
-  session on the default output was active at the tone's level.
-- With a 70 s tone playing, the default output was moved to the host's
-  other output and back, and then the output QEMU played on was disabled
-  for 10 s and enabled again (by the Sound control panel's own calls).
-  QEMU logged nothing: Windows moved its session to the other output and
-  back.
-- With both outputs disabled for 6 s, QEMU logged "playback buffer
-  unavailable (HRESULT 0x88780096)", `DSERR_BUFFERLOST`, once. The guest
-  went on completing 10 to 12 periods a second, and its 70 s tone took
-  70.8 s. Less than 0.5 s after the outputs came back, QEMU logged
-  "playback buffer recovered", and its session was active at the tone's
-  level again.
-- With no output device, a `DirectSoundCreate` of our own program failed
-  with `DSERR_NODRIVER` in 163 µs at the median (10 calls, after a first of
-  10.4 ms), so an output voice's retry costs about 0.16 ms a second.
-
-On `dsound`, a guest's sound clicked: QEMU wrote audio into the part of
-DirectSound's buffer that DirectSound had already mixed. **Measured** on the
-mini (2026-11-24, job `m3-max-73329`, vendor/qemu `0c91b471`). The guest
-was a 26.7.2 x86-64 guest on reims-ctl's default `-audiodev`. It played a
-steady sine of 997 Hz and 1499 Hz for 200 s. The host's output was captured
-by WASAPI loopback, and a break in either tone's phase or amplitude counted
-as a click. There were 360 clicks in 194.5 s at rest (111 a minute). With
-the guest's browser drawing a busy page there were 555 in 193.4 s (172 a
-minute). QEMU's `virtio_snd_*`, `audio_*` and `dsound_*` traces showed why:
-- The guest posts one 85.33 ms period at a time (32,768 bytes, f32 stereo at
-  48 kHz), without waiting for completions. Its posts fall on a 41.67 ms
-  grid: 83.3 ms apart, and 125 ms apart about once in 21. Within 20 s they
-  drift 42 ms against the host's clock at rest, and 54 ms busy.
-- QEMU's audio timer, every 10 ms on the main loop, ran 10.9 ms apart at
-  the median. Its longest gap was 16.2 ms at rest and 30.2 ms busy.
-- dsound's buffer was 92.88 ms: 4096 frames at the mixing engine's
-  44.1 kHz. DirectSound's write cursor leads its play cursor by 30 ms (in
-  the traces after the change, below). A voice took all the space up to the
-  play cursor as free, and wrote at its own position even after the write
-  cursor had passed it.
-- The traces covered 908 of the clicks. 905 of them came within 0.2 s of a
-  period written with under 30 ms in the buffer ahead of the play cursor.
-  That is behind the write cursor, in audio DirectSound has already mixed.
-  The click kept the tone's level and caused no time shift. Its phase jumps
-  (2.4 rad at 997 Hz, 1.3 rad at 1499 Hz) match the same tone 92.88 ms
-  earlier, one turn of the buffer back (0.60 and 0.23 of a cycle).
-
-From vendor/qemu `0c0ac356` a dsound voice writes only past the write
-cursor (read from code: `audio/dsoundaudio.c`):
-- When the voice starts, it places its write position half its buffer past
-  the write cursor, with silence before it. It does the same again whenever
-  the audio written runs out before the write cursor, which gives a gap of
-  silence. The trace event `dsound_place_out` records each placement, and
-  `gap=1` marks a gap.
-- It counts its fill from the play cursor's advance, and never writes over
-  audio not yet played (`dsound_buffer_get_free`).
-- It clears what the play cursor has passed, so a gap plays silence rather
-  than the buffer's audio from a turn earlier.
-- The output buffer's default is now 185.76 ms. Until vendor/qemu
-  `4d205af8` the reserve was half of it, 92.88 ms (below).
-reims-ctl's `-audiodev` is unchanged.
-
-**Measured** after the change, the same way (2026-11-24, job
-`m3-max-73497`, vendor/qemu `0c0ac356`): 0 clicks in 194.5 s at rest and 0
-in 194.0 s busy, with no gap. The write position stayed at least 73.5 ms
-past the write cursor at rest, and 82.9 ms busy. The added latency is about
-the reserve: 90 ms at the median. A period's first frame waited this long to
-play (ms, p0.1 / median / maximum):
-- rest: 105.5 / 134.2 / 165.5, against 16.4 / 44.4 / 72.4 before;
-- busy: 114.2 / 143.5 / 172.9, against 7.5 / 53.9 / 92.2 before.
-In both phases, at least 99% of the guest's periods completed before its
-next post (`latency_bytes` 0). Before the change, more than one in ten of
-the busy run's periods completed after the next post. A first run after
-the change (`m3-max-73465`) is not counted. The host was slow before QEMU
-started: 10 ms waits after `timeBeginPeriod(1)` took 24.4 ms at the median
-and 50.8 ms at p99. In the other two runs they took 10.1 ms at the median
-and 11.1 to 11.2 ms at p99. In that slow run, QEMU's timer ran up to
-137 ms late, the guest's posts came up to 334 ms apart, and the voice had 59
-gaps at rest.
-
-From vendor/qemu `207be587` and `4d205af8` the guest's audio waits less
-(read from code: `hw/audio/virtio-snd.c`, `audio/audio-be.c`,
-`audio/dsoundaudio.c`):
-- virtio-snd's TX handler has the audio backend write the guest's audio as
-  soon as it has queued the guest's messages, not at the audio timer's next
-  run. It calls `audio_be_kick`, which a mixing-engine backend answers with
-  `audio_run`, as its timer does. The timer keeps its 10 ms period, and the
-  trace event `audio_run_poll` names these runs `kick`.
-- dsound's reserve past the write cursor is 60 ms (`DSOUND_RESERVE_US`), not
-  half the buffer.
-
-The 92.88 ms reserve held three things. The first is the guest's posts:
-their arrivals spread over 43.8 ms at rest and 45.7 ms busy about their
-pace in the runs after the first change, and over 43.6 and 52.2 ms in the
-run before it. The second is the timer's wait for each post: 5.5 ms at the
-median at rest, at most 13 ms, with the timer's runs up to 30 ms apart
-busy. The third is DirectSound's cursors, which move in 10 ms steps. It had
-been sized as the 61 ms that the fill at a period's arrival ranged, plus a
-timer run 30 ms late, but the 61 ms already held the timer's wait, so that
-counted the timer twice. With the kick a post waits at most 3.6 ms for its
-write, and the reserve covers the guest's spread and a cursor step.
-
-**Measured** on the Windows host, the same way (2026-11-24 and 25; 200 s at rest,
-then 200 s busy). Where the stream starts on the guest's 41.67 ms grid
-decides how near the reserve the later posts come, and a run starts where
-it happens to. So each run's trace was also replayed from every post as the
-stream's start: that post's write placed the reserve past the write cursor,
-the later margins moved with it, and each fall below the write cursor
-counted as a gap. "Needed" is the smallest reserve with no gap at any
-start: the margin's largest fall from a post's write to any later read.
-
-| vendor/qemu (job) | reserve | clicks, rest / busy | fill at a period's write, median (ms) | needed, rest / busy (ms) | gaps at the worst start, rest / busy |
-|---|---|---|---|---|---|
-| `0c0ac356` (`m3-max-73497`) | 92.88 ms | 0 / 0 | 134.2 / 143.5 | 62.0 / 60.0 | 0 / 0 |
-| kick, a test build (`m3-max-73621`) | 64 ms | 0 / 0 | 110.0 / 110.0 | 50.7 / 56.0 | 0 / 0 |
-| kick, a test build (`m3-max-73644`) | 56 ms | 0 / 0 | 97.3 / 101.3 | 51.3 / 56.7 | 0 / 1 (of 2235 starts) |
-| `4d205af8` (`m3-max-73673` at rest; `m3-max-73700` and `m3-max-73711` busy) | 60 ms | 0 / 1 and 0 | 104.0 / 97.3 and 98.7 | 51.3 / 58.0 and 53.3 | 0 / 0 and 0 |
-
-The busy runs at 60 ms took the whole machine (`--exclusive`). The one
-click in `m3-max-73700`'s busy run, 28.8 s in, was a 4.75 ms skip with no
-silence. The voice had no gap there: its margin past the write cursor
-stayed over 50 ms, and the guest's posts came on their grid. Its cause is
-not found. In `m3-max-73711`, whose busy run had no click, the guest's
-`coreaudiod` logged no overload, skip or glitch; `m3-max-73700` did not
-read that log. A fill's median moves with the start phase as well as the
-reserve: 97.3 to 104.0 ms at 60 ms. The busy phase of `m3-max-73673` is not
-counted: another job ran on the Windows host beside it, the timer's runs came up to
-47.6 ms apart, and the guest's posts strayed up to 491 ms from their pace.
-It had 131 clicks and 18 gaps.
-
-On a Linux host, with the kick, the guest's sound had no click and the
-timer kept its period (no run without the kick was made there to compare).
-**Measured** on a Ryzen 7 7840HS host (2026-11-25, job `m3-max-73666`,
-vendor/qemu `4d205af8`): a 26.7.2 x86-64 guest with reims-ctl's sound
-(`pipewire`) played the same tone into PipeWire's default sink, the node's
-analog output, whose monitor `parec` recorded.
-That gave 0 clicks in 203.0 s at rest and 0 in 203.0 s busy. The timer's own
-runs came 10.34 ms apart at the median at rest and 10.15 ms busy, at most
-20.56 and 11.70 ms, with no late run (`audio_timer_delayed`). There was one
-kick per post, 2,413 in each phase. The device realized paused (`-S`) first
-and quit with exit 0.
-
-The guest's own grid sets the floor. Its posts spread over 43.6 to 52.9 ms
-in these runs whatever the device does, and DirectSound adds its 30 ms lead
-and 10 ms steps. So at this reserve a period's write waits about 100 ms to
-play, and the worst start of a run needed up to 58.0 ms of reserve.
-
-From vendor/qemu `364cd364` a dsound voice trims its rate to its guest's
-posts and its device's clock (read from code: `audio/trim.h`,
-`audio_trim_*`; `audio/dsoundaudio.c`; `audio/mixeng.c`,
-`st_rate_set_out_mhz`; `audio/audio-mixeng-be.c`, `audio_pcm_hw_trim_out`):
-- A stream still starts 60 ms past the write cursor, which its first posts
-  need at any phase of the guest's grid. At each read with audio flowing the
-  voice takes its margin past the write cursor, and every 2 s it closes a
-  bucket with the margin's least.
-- The mixing engine resamples the guest's audio to the device's rate. The
-  voice moves that rate a little over or under its own: 1 Hz for each
-  millisecond the least of the last five buckets stands past the 15 ms it
-  keeps, so the margin comes down to 15 ms, and the device's drift taken off
-  too. The drift is the slope of the buckets' least margins, with what the
-  trim itself played out added back, over the last 60 s once 30 s are in.
-  The offset stays within 1000 ppm of the voice's rate: 44 Hz at 44.1 kHz,
-  1.7 cents of pitch.
-- The resampler goes on from where it stands when its rate moves, so the
-  audio has no step.
-- A gap keeps 10 ms more, up to 45 ms, and starts the buckets again; the
-  drift stays.
-- The trace event `dsound_trim` records each bucket: its least margin, the
-  drift in mHz, the margin kept and the offset.
-
-A first build of the trim moved DirectSound's own frequency
-(`IDirectSoundBuffer_SetFrequency`, with `DSBCAPS_CTRLFREQUENCY`), and it
-clicked. **Measured** on the Windows host (2026-12-02, job `m3-max-78976`): 33 to
-42 ms after each change of the frequency, of any size, the audio moved by 4
-to 19 us, a phase step of up to 0.12 rad at 997 Hz with no change in level.
-35 of the 56 changes at rest crossed the click threshold, 10.8 a minute.
-
-**Measured** on the Windows host (2026-12-02), as above: 200 s at rest, 200 s busy,
-then 840 s at rest with the device forced 10 Hz fast (+227 ppm). A scratch
-build of each vendor/qemu, never landed, set the buffer's DirectSound
-frequency 10 Hz over its own as the stream started, for the forced drift,
-and so had `DSBCAPS_CTRLFREQUENCY` in every phase. The hold is the fill
-ahead of a period's first frame at its write, from 60 s into each phase,
-median / p99:
-
-| vendor/qemu (job) | clicks a minute, rest / busy | hold at rest (ms) | hold busy (ms) | gaps in 834 s at +227 ppm |
-|---|---|---|---|---|
-| `da50fbf9` (`m3-max-78857`) | 0 / 0.93 | 106.7 / 129.3 | 104.6 / 127.3 | 3, 260 s apart |
-| `364cd364` (`m3-max-79145`) | 0 / 0 | 71.7 / 96.4 | 72.7 / 97.0 | 0 |
-
-In the drift phase the base clicked at each gap and 0.58 times a minute in
-all, and the trim not at all: it took the drift as 10.2 Hz, and the tone
-played 3 to 9 ppm off its own pitch where the base played it 227 ppm off.
-The margin's least past the write cursor was 14.7 ms at rest, 11.7 busy and
-11.8 in the drift phase. The base's three busy clicks were 20 ms each, the
-level down to 0.7 to 0.9 with no gap and a margin of at least 47 ms, like
-the unexplained skip of `m3-max-73700` above. A period now waits about
-72 ms to play, where a Linux host takes about 30 to 50 ms (below). Of the
-72 ms, 30 are DirectSound's lead of its write cursor, and the trim keeps
-15 ms past that at the margin's least, once each turn of the guest's grid.
-
-On a Linux host the guest's audio waits less before PipeWire takes it:
-23.8 ms at the median and 52.9 at p99 at rest, from a post's arrival to
-PipeWire's read of its first frame from its ring (job `m3-max-78884`,
-the same host and guest), with PipeWire's quantum of 256 frames at
-48 kHz (5.3 ms) after it. In a run where one more period sat queued in the
-device (`m3-max-78761`), it was 44.6 ms at the median.
-
-What the guest's players are told of that wait is a constant. The
-device's CoreAudio properties, read in the guest (2026-11-24, job
-`m3-max-73621`), are a device latency of 0 frames, a stream latency of 0, a
-safety offset of 100 frames (2.08 ms at 48 kHz) and an IO buffer of 512
-frames. Apple's HAL plug-in for the device (`AppleVirtIOSound.driver`) sets
-both safety offsets to 100 frames and no latency at all.
-virtio-snd gives the guest one latency figure,
-`virtio_snd_pcm_status.latency_bytes` in each completion: the bytes queued
-in the device and not yet taken by the mixing engine, 0 for at least 99% of
-the periods. `virtio_snd_pcm_info` has no latency field. So a player that
-lines its video up with the device's latency shows each frame about 72 ms
-before its sound on a Windows host, and about 33 ms before it, 57 ms at
-most, on a Linux host with PipeWire. Telling it the true figure needs a
-guest component of ours that reports it ([known-issues.md](known-issues.md),
-"Sound comes after video on Windows").
+**Measured** on a Windows host (2026-12-08, job `m3-max-93518`, a 26.7.2
+x86-64 guest playing a tone): with the default output moved to another and
+back, or the one it played on disabled for 10 s, Windows moved QEMU's sound
+itself and QEMU logged nothing. With every output disabled for 6 s QEMU
+logged the loss once, the guest's 70 s tone took 70.8 s, and the tone was
+back less than 0.5 s after the outputs were.
 
 ## x86-64 macOS guests
 
@@ -2672,388 +2419,177 @@ after 1 min:
 
 reims-ctl gives every VM two virtio sound devices, one with an output
 stream alone and one with an input stream alone (vendor/qemu's
-`input-streams` property):
+`input-streams` property), and an Intel HDA codec for OpenCore's boot chime:
 
 ```sh
 -audiodev pipewire,id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off
 -device virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1
 -device virtio-sound-pci,id=audioin,audiodev=snd0,addr=0x8,streams=1,input-streams=1
+-device ich9-intel-hda,id=hda,addr=0x1b
+-device hda-output,bus=hda.0,audiodev=snd0,ahead-ms=4000
 ```
 
-macOS's `AppleVirtIO` kext has `AppleVirtIOSound`, matching virtio device
-0x19. **Measured**
-with a macOS 26.7.2 (25G332) x86-64 guest on reims-ctl's q35 command with
-one device of both streams (`virtio-sound-pci,audiodev=snd0,addr=0x7`), on a
-Radeon 780M host:
-- `AppleVirtIOPCITransport` binds the device (`pci1af4,1059`), with
-  `AppleVirtIOSound` and its user client on it. Core Audio lists one
-  device, "Apple Virtual Sound Device", with 2 output and 2 input channels
-  at 48 kHz: the default output, system output and input.
-- `afplay` of a 3 s 1 kHz tone reaches QEMU. With the audiodev made
-  `wav,path=...`, the file holds 3.1 s at 1 kHz. With `pipewire`, as
-  reims-ctl runs it, QEMU's stream runs, linked to the host's default sink,
-  and `pw-record` of that sink's monitor holds the same tone.
-- Safari's Media Source player plays H.264 with AAC (fragmented MP4) and
-  VP9 with Opus (WebM) to the end, and their audio reaches QEMU.
+macOS's `AppleVirtIOSound` drives the virtio devices. Core Audio lists each
+as an "Apple Virtual Sound Device" at 48 kHz: one with 2 output channels, the
+default output and system output, and one with 2 input channels, the default
+input. macOS 26 for x86-64 ships no Intel HDA driver, so
+the codec plays the chime alone. `AppleUSBAudio`, which macOS does ship,
+drives a `usb-audio` device on the xHCI controller, output only.
 
-On one device of both streams, the guest starts its input stream with each
-output stream, and reads it only at first. **Measured** with the 26.7.2
-guest on that device, on a host whose PipeWire default source is an analog input and
-whose sink is the dummy `auto_null` (a Radeon 780M,
-2026-11-12, QEMU's `virtio_snd_*` traces):
-- Each `afplay` sets up and starts stream 1, the input, with stream 0,
-  and stops both at its end. The guest posts receive buffers for the
-  input's first 0.73 s, a queue kick every 90 ms, then none while the
-  output plays on.
-- QEMU captures only while the guest has receive buffers posted (vendor/qemu
-  9a03bc4c): virtio-snd turns the input voice on at the input's START when
-  buffers are posted, and at the first buffer posted after a time with
-  none, and off when audio comes with none posted. With each `afplay` the
-  voice ran 1.05 to 1.08 s, the PipeWire capture stream then paused, and
-  the host's default source stayed `SUSPENDED` through plays of 45 s and
-  75 s.
-- A recording alone (AVAudioRecorder through `osascript`, 8 s) starts
-  both streams, posts a receive buffer about every 88 ms throughout, and
-  stops both at its end: the voice ran from START to STOP, the default
-  source ran with it, and the first captured audio came 40 ms after START. A
-  restarted capture reads from then on (pwaudio drops what its ring held
-  as the voice turns on), so the largest backlog a read found in the boot
-  was 2,820 bytes.
-- A recording started while an output plays gets no audio from the
-  device: the guest posts no receive buffer for it, its input stream
-  having run since the output's START, though AVAudioRecorder reports 10 s
-  recorded. QEMU fills only buffers the guest posts, so it was so before
-  9a03bc4c too.
-- Before 9a03bc4c the capture ran from START to STOP, a cycle every
-  5.3 ms (176 kB a second), so a play longer than about 25 s filled the
-  4 MiB ring with audio nothing read. QEMU drops what does not fit, says
-  so once per stream (`pipewire: capture stream snd0: its 4194304-byte
-  buffer is full of audio nothing has read`), and gives the count as the
-  stream closes: a 100 s play dropped 13,375,572 bytes in 14,218 cycles
-  after the warning 24.9 s in. A reader that finds the ring full now reads
-  its newest audio, counting what it skipped (vendor/qemu 24753894; no
-  ring filled in these boots). Before 8abc8492 each such cycle wrote an
-  `overrun write` line, about 190 a second, and wrote over the ring's
-  unread bytes.
-- The first recording over ssh raises the guest's microphone prompt for
-  `sshd-keygen-wrapper`; a boot answers it over QMP (`input-send-event`
-  on the usb-tablet at its Allow button).
-- A host with no source runs no capture cycles.
+**A VM needs an output device.** Without one, a Media Source stream with an
+audio track fails in Safari with `MEDIA_ERR_DECODE` within 0.1 s of its first
+data, muted or not, so YouTube shows "An error occurred"; a video-only stream
+and a plain MP4 play (**measured**, 26.7.2 and 26.6.1 guests). So a host with
+no sound gives the VM `none`, on which the guest's devices play and record
+silence.
 
-Why: AppleVirtIOSound's HAL plug-in (`AppleVirtIOSound.driver`, macOS
-27.0.1) makes one Core Audio device of each
-virtio-snd device, with all of its streams, and starts them together. It
-posts an input stream's receive buffers at the stream's start (four) and
-again at each one's completion while its ring buffer has room, and a
-client's read takes from that ring. On a device started for an output,
-nothing reads the input's ring, which fills, and the posting ends until
-the device stops.
+**Which backend.** A VM that names none gets one chosen at each start, from
+what answers on the host then, among the backends its QEMU was built with
+(`crates/reims-ctl/src/install.rs`, `default_audio_backend`): so a VM made on
+a desktop starts over ssh, and one made on a host with no sound gets it once a
+server runs there.
+- `pipewire`, where a connect to `$XDG_RUNTIME_DIR/pipewire-0` succeeds. It
+  needs libpipewire-0.3 0.3.60 as QEMU is built: Ubuntu 22.04 (0.3.48) and
+  Debian 11 (0.3.19) have none.
+- `pa`, where a connect to `$XDG_RUNTIME_DIR/pulse/native` succeeds and
+  `pulse/pid` is beside it. Its capture voice keeps a record stream only while
+  the voice is on, so the host's sound server lists QEMU as recording only
+  while the guest records.
+- `alsa`, where `/dev/snd` lists a playback device the user may open (a
+  `pcmC<card>D<device>p` node, asked with `access(2)`, never opened). A user
+  with no `audio` group, in an ssh or service session that the seat's ACL
+  leaves out, gets `none` and its line.
+- `dsound` on Windows ("Windows hosts: sound", above).
+- Else `none`, and the start says so in one line.
 
-So reims-ctl gives the input a device of its own. **Measured** with the
-26.7.2 guest on the two devices above and, as the control, on the one
-device of both streams, one cold boot each on the same host with the same
-phases (a Radeon 780M, 2026-11-13, vendor/qemu 1422502b,
-QEMU's `virtio_snd_*` traces; the harness named the sink as the capture's
-target, and the default source, an analog input, ran in its place):
-- Core Audio lists two devices named "Apple Virtual Sound Device": one with
-  2 input channels, the default input, and one with 2 output channels,
-  the default output and system output. Each `AppleVirtIOSound` has one
-  stream.
-- An `afplay` starts the output device's stream alone: the input stays
-  stopped, and the host's source suspended, through plays of 25 and 50 s.
-- A 10 s recording started 20 s into a 50 s play starts the input
-  device's stream 0.65 s after its command, and the guest posts receive
-  buffers to its end, 117 of them, at most 0.13 s apart. The host's
-  default source runs with it, no read found more than 2,824 bytes
-  waiting, and the recording holds the source's audio in each of its 10
-  seconds (98.7% of its samples non-zero; that host's analog input carries
-  full-scale noise). On the one device the same recording got no receive
-  buffer and no captured read: its first 2 s hold samples from before it,
-  and its other 8 s are zeros.
-- A recording alone runs as on the one device: 94 receive buffers in 8 s,
-  and the source's audio in each second.
+A backend the VM names (`reims-ctl set NAME --audio-backend pa`, or `auto` for
+the default) is used as named. `pipewire` and `pa` end QEMU at its start where
+their server does not answer. `alsa` opens its device as each voice opens;
+where that fails the voice plays to nothing, or records silence, at its own
+rate, the device is tried again each time the guest opens the voice, which
+macOS does for every sound, and QEMU's log says once that the guest's sound
+goes nowhere and once that it plays again (`audio_get_silent` in vendor/qemu's
+`audio/audio-mixeng-be.c`).
 
-On one device of both streams, macOS 11's Core Audio daemon can die at any
-sound. **Measured** with the 11.7.11 (20G1443) guest booted with
-`vmware-svga` in place of the graphics device, on a Linux host (one
-with no PipeWire source: the capture stream ends in `no target node
-available`), vendor/qemu 1422502b with the stream traces of 87729d88,
-2026-11-13, playing alert beeps (`osascript -e beep`) and system sounds
-(`afplay`) in rounds a few seconds apart:
-- On the one device, each sound sets up both streams (393,216-byte buffers
-  of 65,536-byte periods, stereo float at 48 kHz), posts four receive
-  buffers to the input, starts both, and at its end stops and releases
-  both. At each of the input's stops the four receive buffers were still
-  posted, and the RELEASE completed them, with no audio in them.
-- `coreaudiod` died at the 12th round (m3-max-25374), on its
-  `com.apple.AVIOStream.data` queue in AppleVirtIOSound's
-  `AVIOStreamRingBuffer::writeOutputFrames`, at the assertion `bytesToWrite
-  <= _bufferSize`. appwalk8's walk w-780m-11 died at the same place on the
-  same plug-in, its `memmove` of 0x1b280000 bytes faulting at an address in
-  a shared library's `__TEXT`.
-- On vendor/qemu e829b256, before the capture changes of 8abc8492 to
-  1422502b, the same rounds killed it at the 12th as well (m3-max-25417),
-  in the same function, dividing by a buffer size of 0.
-- On the two devices reims-ctl gives, the same harness's 60 rounds started
-  the output device alone, its stream with nothing posted at each stop, and
-  the daemon lived (m3-max-25414).
+**Why two devices.** macOS's plug-in makes one Core Audio device of each
+virtio-snd device, with all of its streams, and starts them together. On one
+device of both streams (**measured**, 2026-11-12 and 13, QEMU's `virtio_snd_*`
+traces):
+- Each sound starts the input as well. The guest posts receive buffers until
+  the ring that nothing reads is full, 0.73 s, and then none until the device
+  stops. So a recording started while an output plays gets no audio, though
+  AVAudioRecorder reports its 10 s recorded.
+- On macOS 11, `coreaudiod` dies at some sound's end: at the 12th round of
+  system sounds in 11.7.11 (`m3-max-25374`). Its plug-in frees the input's
+  ring as it stops the stream, and the receive buffers the device then
+  completes at RELEASE, as virtio's sound device must, are written into it. No
+  answer of the device's avoids it. macOS 27.0.1's plug-in keeps the ring until
+  its buffers come back.
 
-Why, in 11.7.11's AppleVirtIOSound HAL plug-in (74.120.4) and its
-`AppleVirtIO` kext: each receive buffer's completion block holds a pointer to the
-input stream's ring. The plug-in's `stopStream` frees an input ring at once,
-because the ring counts data in flight only for output, and then sends STOP
-and RELEASE. The kext completes every stream message as a success, passing
-the plug-in only `latency_bytes`, so each receive buffer the device completes
-at RELEASE, as virtio's sound device must, has its block write into the
-freed ring. It dies only where something has taken that memory meanwhile.
-macOS 27.0.1's plug-in keeps a stopped ring until its buffers come back, and
-sends STOP only then. No answer of the device's avoids it: the guest frees
-the ring before it stops the stream. On reims-ctl's two devices a sound
-never starts an input stream, so only a recording's end reaches it.
+On two devices a sound starts the output alone, a recording made during a play
+holds the source's audio in each second, and 11.7.11's daemon lived through 60
+rounds (`m3-max-25414`). QEMU captures only while the guest has receive buffers
+posted, so the host's default source is suspended while the guest only plays.
+The first recording raises the guest's microphone prompt.
 
+**The boot chime.** OpenCore hands over to macOS once its chime has ended. The
+codec's `ahead-ms`, a property of reims-vgpu's QEMU which reims-ctl sets on
+this codec, takes up to that much of the guest's sound ahead of what it plays,
+at 16 times the sound's rate, and plays the rest once the guest has stopped
+the stream. From OpenCore's start to its hand-off: 2.73 s without it and 0.49 s
+with it, the chime the same samples in full (**measured** 2026-12-23, 26.7.2,
+medians of three boots). OpenCore still decides whether there is a chime and
+how loud it is, from the guest's `StartupMute` and `SystemAudioVolume`. The
+held sound is not in a saved VM's state: a VM suspended during its chime comes
+back without the rest of it. On a host whose PipeWire runs no stream, as one
+with no session manager, the backend waits 2 s for the stream to run before it
+drops the sound at its own rate (`PW_UNRUN_GRACE_NS`).
 
-`pa` in place of `pipewire` uses PulseAudio, and `none` gives the guest a
-working output whose samples QEMU drops. macOS 26 for x86-64 ships no
-Intel HDA driver (no `AppleHDA`; 26.7.2 loads no HDA kext), so `-device
-ich9-intel-hda -device hda-duplex` leaves the guest with no audio device;
-reims-ctl's x86-64 VMs have `ich9-intel-hda` with an `hda-output` for
-OpenCore's boot chime alone, which plays on the same audiodev: the 26.7.2
-guest's `wav` capture starts with 2.5 s of it. `AppleUSBAudio`, which
-macOS does ship, drives a USB audio device on the xHCI controller above
-(`-device usb-audio,audiodev=snd0,bus=xhci.0`), output only.
-
-OpenCore hands over to macOS once its chime has ended (its
-`OcAudioExitBootServices` stops the playback with `Wait`, read from
-OpenCorePkg 1.0.8), so on a codec that plays at the sound's own rate each
-start waited for the chime's 2.5 s. The codec's `ahead-ms`, a property of
-reims-vgpu's QEMU, takes up to that much of the guest's sound ahead of what
-it plays, at 16 times the sound's rate, and plays the rest once the guest
-has stopped the stream. OpenCore still decides whether there is a chime and
-how loud it is, from the guest's `StartupMute` and `SystemAudioVolume`.
-`ahead-ms` is off by default, and reims-ctl alone sets it, on this codec. A
-guest that stops the stream early finds it where the codec had read to, one
-that resets the codec with the controller finds it at zero, and what the
-codec had taken plays to its end unless another sound starts. The held
-sound is not in a saved VM's state: a VM suspended during its chime comes
-back without the rest of it (`tests/qtest/intel-hda-test.c`,
-`/intel-hda/ahead`).
-
-Measured 2026-12-23 with a macOS 26.7.2 guest and QEMU's `wav` backend,
-medians of three boots each: from OpenCore's start to its hand-off to macOS,
-2.73 s without `ahead-ms` and 0.49 s with it, the recorded chime the same
-samples in full. On a host whose PipeWire runs no stream, as one with no
-session manager, the wait was longer without `ahead-ms`, 4.68 s against
-0.46 s with the chime off: the `pipewire` backend waits 2 s for the stream to
-run before it drops the sound at its own rate (`PW_UNRUN_GRACE_NS`). There,
-`ahead-ms` was not measured.
-
-A VM that names no backend gets one chosen at each start, from what answers
-on the host then, among the backends its QEMU was built with
-(`crates/reims-ctl/src/install.rs`, `default_audio_backend`): `pipewire`
-where a connect to `$XDG_RUNTIME_DIR/pipewire-0` succeeds, then `pa` where
-one to `$XDG_RUNTIME_DIR/pulse/native` succeeds and `pulse/pid` is beside
-it, then `alsa` where `/dev/snd` lists a playback device the user may open
-(a `pcmC<card>D<device>p` node that `access(2)` says the user may read and
-write, by its mode, group and ACL; never opened), else `none`, on which the
-guest's two devices play and record silence, and the start says so in one
-line. So a VM made on a desktop starts over ssh, and one made on a host
-with no sound gets it once a server runs there. QEMU's `pipewire` and `pa`
-exit at the audiodev's realize where their server does not answer, `pa`
-first where `pulse/pid` is missing ("could not stat pidfile", job
-`m3-max-98557`, a headless Linux host running no sound server); `alsa`
-opens its device as each voice opens, the HDA codec's at QEMU's start.
-Where that fails, QEMU runs on and the voice plays to nothing, or records
-silence, at its own rate; the device is tried again each time the guest
-opens the voice, which macOS does for every sound, and QEMU's log says once
-that the guest's sound goes nowhere and once that it plays again
-(`audio_get_silent` in vendor/qemu's `audio/audio-mixeng-be.c`). Until
-vendor/qemu `ae0f55ad` there was no voice then, nothing took the guest's
-samples, and a VM stopped in OpenCore, at its chime. `alsa` still needs a
-node the user may open: a user with no `audio` group, in an ssh or service
-session that the seat's ACL leaves out, gets `none` and its line where the
-host runs no sound server. A backend the VM names (`reims-ctl set NAME
---audio-backend pa`, or `auto` for the default) is used as named, and
-QEMU's own error ends a start where its server does not answer. QEMU's
-meson takes libpipewire-0.3 0.3.60 or later, and the installer leaves the
-feature to configure, so on Ubuntu 22.04 (0.3.48) and Debian 11 (0.3.19)
-QEMU has no `pipewire` backend, and the default there is `pa` or `alsa` by
-the same answers. `pa`'s capture voice keeps a record stream only while the
-voice is on (vendor/qemu 1f6f4ea4), so the host's sound server lists QEMU
-as a recording client only while the guest records. **Measured** with the
-26.7.2 guest on reims-ctl's two devices and `-audiodev pa`, on an
-Iris Xe against pipewire-pulse 1.6.10, the capture named
-`auto_null.monitor` (that host has no default source), 2026-11-14
-(m3-max-30994):
-- No source output of QEMU's while the guest was idle, while it played an
-  output alone and after each recording.
-- Each of three recordings (3, 8 and 6 s, AVAudioRecorder over ssh) had one
-  source output, uncorked, made 2 to 4 ms after the input device's START
-  and removed 2 ms after its STOP. The guest sends that device's
-  SET_PARAMS, PREPARE and START together, and STOP with RELEASE.
-- The recording made during an output holds the guest's own speech from
-  the null sink's monitor (83.4% of its samples non-zero, in each second);
-  the one alone holds zeros, the monitor of a sink playing nothing.
-
-Before 1f6f4ea4 the record stream ran from the stream's PREPARE to its
-RELEASE (read from code). With this guest on the capture-only device that is
-the same window, to the millisecond. It is longer wherever the voice is off
-inside a prepared stream: while the guest posts no receive buffer
-(9a03bc4c), or while the VM is stopped, as the audio core turns voices off
-then.
-
-Without an output device, Safari's Media Source players fail. **Measured**
-with the 26.7.2 guest above with audio off (`audio.enabled = false`, no
-sound device):
-- A Media Source stream with an audio track fails with `MEDIA_ERR_DECODE`
-  ("Media failed to decode") within 0.1 s of its data's append, before it
-  plays: H.264 with AAC, muted or not, and VP9 with Opus. The muted one
-  and VP9 never start; the unmuted H.264 with AAC keeps its error while
-  its clock runs on after `play()`.
-- A video-only stream plays to the end.
-
-**Measured** with a macOS 26.6.1 guest on an RTX 5080 Laptop GPU host:
-- YouTube streams VP9 video and Opus audio. The video decodes (WebKit's GPU
-  process queued its first frames), then the audio renderer finds no
-  device (`err=-101`), and WebKit reports a `DecodeError`. The page keeps
-  loading, then shows YouTube's "An error occurred".
-- A plain MP4 file plays, without sound.
-- With `usb-audio` the guest lists "QEMU" as its default output, and the
-  same YouTube video plays.
-
-### x86-64 macOS guests: what QEMU does to the guest's samples
-
-macOS posts its sound as 32-bit float stereo at 48 kHz. reims-ctl's
-audiodev (`audiodev` in `crates/reims-ctl/src/qemu.rs`) opens each voice of
-the host in the guest's own format and rate (`fixed-settings=off`), and gives
-the chime's codec and macOS's device a voice each (`out.voices=2`). With
-QEMU's defaults both shared the voice the codec opens first, 16-bit at
-44.1 kHz, and every sample of macOS's was converted. Read from code
-(vendor/qemu's `audio/`):
-- On PipeWire and PulseAudio a guest's float samples at 48 kHz reach the
-  server as they came: no conversion, no volume step, nothing cut. A host at
-  another rate converts them itself, once.
-- On DirectSound the voice's trim ("Windows hosts: sound", above) always
-  runs, so its samples go through QEMU's own converter: a filter of 64 input
-  frames (`audio/mixeng.c`), which delays them 0.65 ms.
-- DirectSound, ALSA and SDL have no volume of their own in QEMU, so the
-  guest's is applied by the mixing engine.
+**What is done to a sample.** macOS posts its sound as 32-bit float stereo at
+48 kHz, and `fixed-settings=off` opens each voice of the host in that format
+and rate, where QEMU's default is 16 bits at 44.1 kHz. `out.voices=2` gives
+macOS's device a voice of its own; with one, it shared the voice the chime's
+codec opens first, in the codec's format. Read from code (vendor/qemu's
+`audio/`):
+- On PipeWire and PulseAudio the guest's samples reach the server as they
+  came. A host at another rate converts them itself, once.
+- DirectSound, ALSA and SDL have no volume of their own in QEMU, so the mixing
+  engine applies the guest's. DirectSound's samples always go through QEMU's
+  converter, for the voice's trim (below): a filter of 64 input frames
+  (`audio/mixeng.c`), which delays them 0.65 ms.
 - A voice of integer samples cuts what is over full scale, as the last step
   alone. DirectSound falls back to 16-bit samples, and ALSA to 32- and then
   16-bit ones, where the device refuses float.
-- Each device's volume stays on its own voice. WirePlumber stores one volume
-  for all of an application's streams and gives it to the next one it opens,
-  so QEMU's PipeWire streams ask it not to (`state.restore-props`): with the
-  chime's on a stream of its own, macOS's sound otherwise played at the
-  59/74 OpenCore gives the codec, 1.98 dB down (**measured**, job
-  `m3-max-109154`).
-- A device's volume outlives its voice: a codec opens its voice anew when its
-  format changes, as the chime's does just before it plays, and sets the
-  volume at once. PulseAudio refuses one before the stream is ready, and
-  PipeWire puts the stream at full volume as it settles the format. QEMU sets
-  the volume again then (`playback_state_cb` in `audio/paaudio.c`,
-  `on_stream_state_changed` in `audio/pwaudio.c`). **Measured** with no guest
-  (job `m3-max-109399`, vendor/qemu `97ff7b6b`), an HDA codec's volume at
-  none, half, full and muted, its format set once and three times: the tone
-  is at the codec's volume from its start on both; on PipeWire without this
-  it played at full scale at every one of them.
+- Each device's volume stays on its own voice and outlives it. QEMU's PipeWire
+  streams ask WirePlumber not to give one stream's stored volume to the next
+  (`state.restore-props`), or macOS's sound plays at the chime's. A volume set
+  before the server keeps it is set again (`playback_state_cb` in
+  `audio/paaudio.c`, `on_stream_state_changed` in `audio/pwaudio.c`).
 - PipeWire, ALSA and DirectSound take the guest's volume as a factor of the
-  samples, and PulseAudio takes it on its own scale, whose factor is the
-  cube of it: 4 dB quieter at the chime's 59/74.
+  samples, and PulseAudio takes it on its own scale, whose factor is the cube
+  of it.
+- A recording keeps its level and its samples too (`in.fixed-settings=off`):
+  what isn't the tone at most -150 dB on PipeWire, PulseAudio's server and
+  ALSA's PipeWire plugin (**measured** with no guest, `m3-max-109358`).
 
-**Measured** with a 26.7.2 guest on a Radeon RX 550 and PipeWire, a null sink
-at 48 kHz recorded as float (2026-12-22): before is job `m3-max-108720`, and
-after is `m3-max-109154` (vendor/qemu `2c9d932e`).
+**When a sample plays.** The guest posts one 85.33 ms period at a time, on a
+41.67 ms timer of its own: 83.3 ms apart, and 125 ms apart about once in 21.
+QEMU has the backend write each as it is queued (`audio_be_kick`), not at the
+audio timer's next run. So a voice needs something in hand for the late posts,
+and what it has in hand is the wait of every sample:
+- PipeWire's, PulseAudio's and ALSA's voices play 12 ms of silence and one
+  cycle of theirs before a sound (`audio/start-reserve.h`). The guest's posts
+  came at most 11.2 ms late against the first over 285 s (**measured**).
+- DirectSound has mixed what lies before its write cursor, 30 ms past the play
+  cursor, and audio written there clicks. So a voice writes only past the write
+  cursor, and starts 60 ms past it (`DSOUND_RESERVE_US`): the guest's posts and
+  the cursors' 10 ms steps took up to 58.0 ms at the worst start a stream could
+  have had (`m3-max-73700`). Where the audio runs out first, the voice plays
+  silence and is placed again (the trace event `dsound_place_out`, `gap=1`).
 
-| | before | after |
-|---|---|---|
-| 3 kHz tone at full scale, what isn't the tone | -44.7 dB | -124.6 dB |
-| 10 kHz | -22.2 dB | -129.8 dB |
-| 18 kHz | -8.7 dB | -128.4 dB |
-| 997 Hz at 3 dB over full scale | +7.0 dB | -133.4 dB |
-| breaks, 90 s at rest | 0 | 0 |
-| breaks, 180 s with the guest's CPU and GPU busy | 1 | 0 |
-| sounds broken 1 to 2 s after they start | 2 of 2 | 0 of 10 |
-| a post's first frame waits in QEMU at rest, median / p99 | 19.8 / 41.4 ms | 33.0 / 54.6 ms |
-| the same, busy | 21.3 / 42.9 ms | 32.8 / 54.0 ms |
-
-Until vendor/qemu `d3ac5b1d` a sample over full scale could change its sign:
-the converter and the volume step multiplied it past 64 bits. A game's sounds
-go over full scale when several play at once.
-
-The guest's posts fall on its own 41.67 ms timer, so about one in 21 comes
-125 ms after the last. A sound's first post comes near the timer's latest:
-**measured** over a sound of 285 s, the later ones came at most 5.3 ms late
-against it in the first minute, and 11.2 ms at any time, the guest busy.
-PipeWire's voice plays 12 ms of silence and one of its cycles first
-(`audio/start-reserve.h`), which covers them, and PulseAudio's and ALSA's do
-the same. In the run after, the host's ring never held less than 12.0 ms as
-QEMU wrote.
-
-The guest's clock and the clock the host's sound plays by are two, and they
-part: the guest's was the slower on one host in each of five boots, by about
-27, 85 and, in three, 40 parts in a million (**measured**, the first two by
-how its posts' waits moved, the others by its posts' times). A slower guest
-uses up what its sound starts with, and the sound breaks. A faster one adds to
-its delay. DirectSound's voice follows its device's clock ("Windows hosts:
-sound"), and from vendor/qemu `4c5883eb` PipeWire's, PulseAudio's and ALSA's
-follow theirs by the same trim (read from code: `audio/trim.h`;
-`audio_pcm_hw_held_out` in `audio/audio-mixeng-be.c`):
-- The guest's samples stay as they are until the clocks show that they part:
-  the least the voice held in the last 10 s is 4 ms under or 10 ms over the
-  sound's first, or the voice runs dry.
-- From then on the mixing engine plays that sound faster or slower by what
-  keeps the first level, at most 1000 parts in a million. Its filter delays
-  the sound 0.65 ms.
+**How a voice keeps level with its clock.** The guest's clock and the clock the
+host's sound plays by are two: the guest's was the slower on one host, by 27 to
+85 parts in a million in five boots (**measured**). A slower guest uses up what
+its sound started with, and the sound breaks; a faster one adds to its delay.
+So each output voice has a trim (`audio/trim.h`), which plays the sound faster
+or slower through the mixing engine's converter, by at most 1000 parts in a
+million (1.7 cents of pitch), with no step in the audio:
+- PipeWire's, PulseAudio's and ALSA's leave the guest's samples as they are
+  until the clocks show that they part: the least the voice held in the last
+  10 s is 4 ms under or 10 ms over the sound's first, or the voice runs dry.
+  From then on they keep the first level.
+- DirectSound's trims from the start. It also brings the least margin past the
+  write cursor down to 15 ms, 1 Hz of the rate for each millisecond over it,
+  and each gap keeps 10 ms more, up to 45 ms (the trace event `dsound_trim`).
+  DirectSound's own frequency is not used, as each change of it clicked
+  (`m3-max-78976`).
 - A recording is not corrected.
 
-**Measured** with a 26.7.2 guest on a Radeon RX 550 and PipeWire (2026-12-22):
-a steady tone of 7.6 minutes with the sound server's clock forced 100 parts in
-a million fast, then as long with it 100 slow, the last minute of each with
-the guest busy. The guest's own clock was about 40 slower, so the two were 141
-and 63 apart. Before is job `m3-max-109489`, and after is `m3-max-109612`
-(vendor/qemu `4cc6a280`, the sound code of `ec432fe8`).
+**Measured** with 26.7.2 x86-64 guests playing steady tones, at rest and with
+the guest's CPU and GPU busy:
 
-| | before | after |
+| | PipeWire, Radeon RX 550 host (`m3-max-109154`) | DirectSound, Windows host (`m3-max-79145`) |
 |---|---|---|
-| breaks, the host's clock fast | 3 | 0 |
-| the least the ring held as QEMU wrote, the same | 0 ms | 6.4 ms |
-| breaks, the host's clock slow | 0 | 0 |
-| a post's median wait in the first, third and last minute, the same | 36.9, 43.7 and 54.6 ms | 35.8, 42.8 and 33.9 ms |
+| breaks at rest | 0 in 90 s | 0 in 200 s |
+| breaks, the guest busy | 0 in 180 s | 0 in 200 s |
+| what isn't the tone, at full scale | -124.6 dB or less from 3 to 18 kHz | not measured since the voice takes float |
+| a post's first frame waits in QEMU at rest, median / p99 | 33.0 / 54.6 ms | 71.7 / 96.4 ms, DirectSound's 30 ms among them |
+| the same, busy | 32.8 / 54.0 ms | 72.7 / 97.0 ms |
+| the host's clock forced fast | 100 ppm: 0 breaks in 7.6 minutes (`m3-max-109612`) | 227 ppm: 0 breaks in 834 s |
+| the host's clock forced slow | 100 ppm: 0 breaks in 7.6 minutes, the wait 33.9 ms at the end | not measured |
 
-The correction began 41 s into the judged part with the host's clock fast, and
-165 s with it slow. On PipeWire's PulseAudio server, the same way (job
-`m3-max-109676`), no sound broke either, and the least it held was 8.5 ms. That
-server asks for sound in steps of 10.7 ms, and what QEMU reads of its level
-moves by as much. So the correction began sooner, at 31 and 49 s, and moved
-the rate by up to 25 Hz of 48,000 (0.9 cents) where the clocks needed 7 and 3.
-ALSA was not measured with the clocks forced apart.
+On PulseAudio's server with the clocks forced apart no sound broke either
+(`m3-max-109676`), and it corrects sooner and further than it needs, by up to
+0.9 cents, as that server asks for sound in steps of 10.7 ms. ALSA was not
+measured with the clocks apart. macOS refused to set the device to 44.1 kHz.
 
-A voice starts with 15 to 22 ms in hand, by the times between the breaks
-before. So with the clocks 27 parts in a million apart a sound broke every 9
-to 13 minutes, and every 3 to 4 at 85 (computed). With the correction no limit
-was found: the unit test (`test-audio-trim`) plays an hour at 20 to 300 parts
-in a million, either way, with no break.
-
-**Measured** with the same guest and card, the voices opened again and again
-(job `m3-max-109283`, vendor/qemu `98f768ea`), on PipeWire, on PulseAudio's
-server and on ALSA's PipeWire plugin, as float: every tone within 0.01 dB of
-its level, what isn't the tone at most -123.6 dB, and no break in four sounds
-of 9 s, six of 2 s, one with the guest's output at 96 kHz, and one while the
-guest recorded. On a 16-bit ALSA device what isn't the tone is at most
--84.1 dB. macOS refused to set the device to 44.1 kHz.
-
-**Measured**, a recording (job `m3-max-109358`, vendor/qemu `1633f35a`, no
-guest: a test takes it from virtio-snd in macOS's format, float at 48 kHz in
-four buffers of 4096 frames), from a PipeWire source at 48 kHz: on PipeWire,
-PulseAudio's server and ALSA's PipeWire plugin the samples reach the driver
-at their level, 0.00 dB off, with what isn't the tone at most -150 dB. With
-`in.fixed-settings` left on, QEMU records 16-bit samples at 44.1 kHz: -98 dB
-at best, 1.1 dB down at 18 kHz and 13.7 dB at 20 kHz, and what is over full
-scale is cut.
-
-Not measured: a guest's sound on a Windows host through these changes. The
-unit tests (`test-audio-rate`) run a DirectSound voice's arithmetic over a
-guest's mix at up to 12 dB over full scale.
+What the guest's players are told of the wait is a constant: Apple's plug-in
+for the device gives a latency of 0 and a safety offset of 100 frames (2.08 ms),
+and virtio-snd's one figure, `latency_bytes`, is 0 for at least 99% of the
+periods. So a player shows each frame about 72 ms before its sound on a Windows
+host, and about 33 ms before it on a Linux host with PipeWire. Telling it the
+true figure needs a guest component of ours that reports it
+([known-issues.md](known-issues.md), "Sound comes after video on Windows").
 
 ### x86-64 macOS guests: the CPU model
 
