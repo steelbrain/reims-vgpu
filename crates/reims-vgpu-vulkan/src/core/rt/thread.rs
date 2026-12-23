@@ -153,8 +153,7 @@ pub(crate) mod test_threads {
 
     use crate::core::platform::os::Threads;
 
-    /// Spawns detached std threads: named ones with the requested stack, and unnamed queue
-    /// workers.
+    /// Spawns detached std threads with at least a driver's stack.
     #[derive(Debug, Default)]
     pub(crate) struct StdThreads;
 
@@ -165,12 +164,6 @@ pub(crate) mod test_threads {
                 .name(name.into())
                 .stack_size(stack_size.max(8 << 20))
                 .spawn(body);
-            assert!(r.is_ok());
-        }
-
-        fn spawn_worker(&self, _label: &'static str, body: Box<dyn FnOnce() + Send>) {
-            #[allow(clippy::disallowed_methods)] // test Threads: no Objective-C runs here (4.5)
-            let r = std::thread::Builder::new().stack_size(8 << 20).spawn(body);
             assert!(r.is_ok());
         }
 

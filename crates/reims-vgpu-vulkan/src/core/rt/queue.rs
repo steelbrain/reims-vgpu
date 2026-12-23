@@ -1,7 +1,7 @@
 //! `SerialQueue`: a serial queue of core's own.
 //!
 //! A queue runs its blocks one at a time, in submission order, on a worker thread the platform
-//! starts for it (`Threads::spawn_worker`); a worker idle for [`IDLE_EXIT`] ends, and the next
+//! starts for it (`Threads::spawn`); a worker idle for [`IDLE_EXIT`] ends, and the next
 //! block starts another. A block starts with no handler, so a raise in it with no handler of its
 //! own dies at the raise, its site labelled as having none (6.2).
 //!
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use crate::core::platform::os::Threads;
 use crate::core::rt::pool;
-use crate::core::rt::thread::{TestSlot, become_ours};
+use crate::core::rt::thread::{DRIVER_STACK, TestSlot, become_ours};
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 
 /// How long a worker waits with nothing to do before it ends.
@@ -112,8 +112,8 @@ impl SerialQueue {
 impl Shared {
     fn start_worker(this: &Arc<Shared>) {
         let me = Arc::clone(this);
-        this.threads
-            .spawn_worker(this.label, Box::new(move || Shared::work(&me)));
+        let work = Box::new(move || Shared::work(&me));
+        this.threads.spawn(this.label, DRIVER_STACK, work);
     }
 
     /// Queues `block`, starting a worker if none is alive.

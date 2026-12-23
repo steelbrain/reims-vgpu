@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
-use crate::core::rt::DRIVER_STACK;
 
 unsafe extern "C" {
     /// `pthread_create`, with a start routine that may unwind (a foreign exception's search
@@ -97,11 +96,6 @@ impl Threads for MacThreads {
         spawn_pthread(name, stack_size, body)
     }
 
-    /// A worker named after its queue, with a driver thread's stack ([`DRIVER_STACK`]).
-    fn spawn_worker(&self, label: &'static str, body: Box<dyn FnOnce() + Send>) {
-        spawn_pthread(label, DRIVER_STACK, body)
-    }
-
     /// The walk hint ([`super::hints::hint_walk_thread`]), for a thread the platform did not
     /// start.
     fn give_walk_hints(&self) {
@@ -167,23 +161,6 @@ mod tests {
         let rc = unsafe { libc::pthread_join(me as libc::pthread_t, std::ptr::null_mut()) };
         assert_eq!(rc, libc::EINVAL);
         go_tx.send(()).unwrap();
-    }
-
-    /// A queue's worker is named after the queue, and has a driver thread's stack
-    #[test]
-    fn a_worker_is_named_after_its_queue() {
-        let (tx, rx) = mpsc::channel();
-        MacThreads::new().spawn_worker(
-            "reims-vgpu.test-queue",
-            Box::new(move || {
-                // SAFETY: a query of the running thread.
-                let size = unsafe { libc::pthread_get_stacksize_np(libc::pthread_self()) };
-                tx.send((current_name(), size)).unwrap();
-            }),
-        );
-        let (name, size) = rx.recv_timeout(WAIT).unwrap();
-        assert_eq!(name, "reims-vgpu.test-queue");
-        assert!(size >= DRIVER_STACK, "{size}");
     }
 
     /// An exception out of a block of core's, which has no frame that catches: the search phase

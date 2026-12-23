@@ -1,7 +1,7 @@
 //! A platform as the video crates' runtime ([`Runtime`]): the threads the host sessions and the
 //! backends start, and the clock their bounds and their timings are on.
 //!
-//! - **A thread** is a worker of the platform's ([`Threads::spawn_worker`]), as a serial queue's
+//! - **A thread** is one of the platform's ([`Threads::spawn`]), as a serial queue's worker
 //!   is: a session's thread runs the messages of its queue one at a time, as a queue's worker
 //!   runs its blocks. It is named as the video crate asks, has a worker's stack, 8 MiB
 //!   ([`DRIVER_STACK`]), as a driver's calls run on it, and takes the hints the platform gives a
@@ -48,8 +48,9 @@ impl<P: Platform> PlatformRuntime<P> {
 
 impl<P: Platform> Runtime for PlatformRuntime<P> {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-        self.0.threads().spawn_worker(
+        self.0.threads().spawn(
             name,
+            DRIVER_STACK,
             Box::new(move || {
                 let _ours = enter_ours();
                 body();
@@ -213,7 +214,7 @@ mod tests {
         let real = StdRuntime;
         let waited = ours.wait_until(&real, real.deadline_in(Duration::from_secs(10)));
         assert_eq!(waited, Ok(true));
-        assert_eq!(platform.fake_threads().queues(), ["reims-vgpu.video-test"]);
+        assert_eq!(platform.fake_threads().spawned(), [("reims-vgpu.video-test", DRIVER_STACK)]);
         let start = runtime.now();
         platform.virtual_clock().advance(Duration::from_secs(3));
         assert_eq!(runtime.elapsed_since(start), Duration::from_secs(3));

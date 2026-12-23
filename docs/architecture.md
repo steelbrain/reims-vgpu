@@ -445,7 +445,7 @@ std ends the process where it reaches the catch's frame. The callback types stay
 
 | primitive | what it is | kept |
 |---|---|---|
-| serial queues (`reims-vgpu.display`, the display thread, among them) | `rt::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn_worker`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
+| serial queues (`reims-vgpu.display`, the display thread, among them) | `rt::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
 | mutexes and condition variables | `parking_lot::{Mutex, Condvar, ReentrantMutex}` | each mutex guards its own fields and nothing more; every timed wait goes through `Clock::wait_until` |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
 | Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: with no handler, holding none of the committer's locks |

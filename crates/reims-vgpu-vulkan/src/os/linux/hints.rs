@@ -616,9 +616,8 @@ mod tests {
         }
     }
 
-    /// A queue's worker and a named thread, each started from a walk thread, run with the
-    /// kernel's default floor and their creator's policy and nice, while the walk thread keeps
-    /// its floor
+    /// A thread started from a walk thread runs with the kernel's default floor and its creator's
+    /// policy and nice, while the walk thread keeps its floor
     #[test]
     fn a_thread_started_from_a_walk_thread_drops_its_floor() {
         let (tx, rx) = mpsc::channel();
@@ -628,11 +627,7 @@ mod tests {
             Box::new(move || {
                 LinuxThreads::new().give_walk_hints();
                 let walk = read_back();
-                let (worker_tx, plain_tx) = (tx.clone(), tx.clone());
-                LinuxThreads::new().spawn_worker(
-                    "reims-vgpu.worker",
-                    Box::new(move || worker_tx.send(("worker", read_back())).unwrap()),
-                );
+                let plain_tx = tx.clone();
                 LinuxThreads::new().spawn(
                     "reims-vgpu.ui",
                     512 * 1024,
@@ -642,16 +637,14 @@ mod tests {
             }),
         );
         let mut seen: Vec<(&str, SchedAttr)> =
-            (0..3).map(|_| rx.recv_timeout(WAIT).unwrap()).collect();
+            (0..2).map(|_| rx.recv_timeout(WAIT).unwrap()).collect();
         seen.sort_by_key(|(who, _)| *who);
-        let [(_, plain), (_, walk), (_, worker)] = seen[..] else {
+        let [(_, plain), (_, walk)] = seen[..] else {
             unreachable!()
         };
         assert_eq!(walk.sched_util_min, walk_floor());
-        for attr in [plain, worker] {
-            assert_eq!(attr.sched_util_min, 0);
-            assert_eq!(attr.sched_policy, walk.sched_policy);
-            assert_eq!(attr.sched_nice, walk.sched_nice);
-        }
+        assert_eq!(plain.sched_util_min, 0);
+        assert_eq!(plain.sched_policy, walk.sched_policy);
+        assert_eq!(plain.sched_nice, walk.sched_nice);
     }
 }

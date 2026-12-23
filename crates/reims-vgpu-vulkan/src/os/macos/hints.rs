@@ -108,11 +108,7 @@ mod tests {
             512 * 1024,
             Box::new(move || {
                 MacThreads::new().give_walk_hints();
-                let (worker_tx, plain_tx) = (tx.clone(), tx.clone());
-                MacThreads::new().spawn_worker(
-                    "reims-vgpu.worker",
-                    Box::new(move || worker_tx.send(("worker", read_back())).unwrap()),
-                );
+                let plain_tx = tx.clone();
                 MacThreads::new().spawn(
                     "reims-vgpu.ui",
                     512 * 1024,
@@ -122,15 +118,11 @@ mod tests {
             }),
         );
         let mut seen: Vec<(&str, (u32, libc::c_int))> =
-            (0..3).map(|_| rx.recv_timeout(WAIT).unwrap()).collect();
+            (0..2).map(|_| rx.recv_timeout(WAIT).unwrap()).collect();
         seen.sort_by_key(|(who, _)| *who);
         assert_eq!(
             seen,
-            [
-                ("plain", (DEFAULT, 0)),
-                ("walk", (USER_INITIATED, 0)),
-                ("worker", (DEFAULT, 0)),
-            ]
+            [("plain", (DEFAULT, 0)), ("walk", (USER_INITIATED, 0))]
         );
     }
 }

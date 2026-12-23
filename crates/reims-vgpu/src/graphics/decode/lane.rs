@@ -1321,10 +1321,6 @@ mod tests {
             unreachable!("a lane starts its own threads")
         }
 
-        fn spawn_worker(&self, _: &'static str, _: Box<dyn FnOnce() + Send>) {
-            unreachable!("a lane starts no worker")
-        }
-
         fn give_walk_hints(&self) {
             self.0.lock().push(Did::Hint(std::thread::current().id()));
         }

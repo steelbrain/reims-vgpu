@@ -6,8 +6,7 @@ use crate::core::platform::os::Threads;
 use crate::core::sync::Mutex;
 
 /// `Threads` over `std::thread`: no Objective-C runs on a fake thread, so a Rust thread base is
-/// harmless here (4.5). Named spawns are recorded `(name, stack size)`, and each queue worker's
-/// start by its queue's label. Workers are unnamed.
+/// harmless here (4.5). Each start is recorded `(name, stack size)`.
 #[derive(Clone, Default)]
 pub struct FakeThreads {
     inner: Arc<Inner>,
@@ -16,38 +15,30 @@ pub struct FakeThreads {
 #[derive(Default)]
 struct Inner {
     spawned: Mutex<Vec<(&'static str, usize)>>,
-    queues: Mutex<Vec<&'static str>>,
 }
 
 impl std::fmt::Debug for FakeThreads {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FakeThreads")
             .field("spawned", &*self.inner.spawned.lock())
-            .field("queues", &*self.inner.queues.lock())
             .finish_non_exhaustive()
     }
 }
 
 impl FakeThreads {
-    /// Every named spawn so far.
+    /// Every start so far, in order.
     pub fn spawned(&self) -> Vec<(&'static str, usize)> {
         self.inner.spawned.lock().clone()
-    }
-
-    /// The label of every queue worker started so far, in order.
-    pub fn queues(&self) -> Vec<&'static str> {
-        self.inner.queues.lock().clone()
     }
 }
 
 /// A detached std thread; a refused spawn dies as the system's refusal would end the process.
-fn spawn_std(name: Option<&'static str>, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
+fn spawn_std(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
     // The fake's threads carry no Objective-C, so a std thread is allowed (4.5, 17.4). The
     // stack gets headroom: the unoptimised test build needs more than 512 KiB.
-    let mut b = std::thread::Builder::new().stack_size(stack_size.max(8 << 20));
-    if let Some(name) = name {
-        b = b.name(name.to_owned());
-    }
+    let b = std::thread::Builder::new()
+        .name(name.to_owned())
+        .stack_size(stack_size.max(8 << 20));
     #[allow(clippy::disallowed_methods)] // see above
     let r = b.spawn(body);
     if r.is_err() {
@@ -61,12 +52,7 @@ fn spawn_std(name: Option<&'static str>, stack_size: usize, body: Box<dyn FnOnce
 impl Threads for FakeThreads {
     fn spawn(&self, name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
         self.inner.spawned.lock().push((name, stack_size));
-        spawn_std(Some(name), stack_size, body);
-    }
-
-    fn spawn_worker(&self, label: &'static str, body: Box<dyn FnOnce() + Send>) {
-        self.inner.queues.lock().push(label);
-        spawn_std(None, 0, body);
+        spawn_std(name, stack_size, body);
     }
 
     fn handle(&self) -> Arc<dyn Threads> {
@@ -95,18 +81,17 @@ mod tests {
         assert_eq!(th.spawned(), vec![("reims-vgpu.test", 512 * 1024)]);
     }
 
-    /// A queue's worker is recorded by label, not as a named spawn, and is unnamed
+    /// A queue's worker is named after its queue and has a driver's stack
     #[test]
-    fn queue_workers_are_recorded_by_label() {
+    fn a_queues_worker_is_named_after_its_queue() {
         let th = FakeThreads::default();
-        let q = crate::core::rt::queue::SerialQueue::new(&th, "reims-vgpu.test-queue");
-        assert_eq!(th.queues(), vec!["reims-vgpu.test-queue"]);
-        assert!(th.spawned().is_empty());
+        let queue = crate::core::rt::SerialQueue::new(&th, "reims-vgpu.test-queue");
         let (tx, rx) = mpsc::channel();
-        q.exec_async(move || {
+        queue.exec_async(move || {
             let _ = tx.send(std::thread::current().name().map(str::to_owned));
         });
-        assert_eq!(rx.recv().unwrap(), None);
-        assert!(th.spawned().is_empty());
+        assert_eq!(rx.recv().unwrap().as_deref(), Some("reims-vgpu.test-queue"));
+        let stack = crate::core::rt::DRIVER_STACK;
+        assert_eq!(th.spawned(), [("reims-vgpu.test-queue", stack)]);
     }
 }

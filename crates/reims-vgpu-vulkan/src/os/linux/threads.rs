@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
-use crate::core::rt::DRIVER_STACK;
 
 /// The bytes of a thread's name Linux keeps (`TASK_COMM_LEN` less its NUL).
 const NAME_BYTES: usize = 15;
@@ -69,26 +68,12 @@ impl LinuxThreads {
 }
 
 impl Threads for LinuxThreads {
-    /// A thread that drops the hints it inherited ([`super::hints::drop_inherited_hints`]): a
-    /// display window's.
+    /// A thread that drops the hints it inherited ([`super::hints::drop_inherited_hints`]): a walk
+    /// thread, or one of the runtime's threads, may be the one that starts it.
     fn spawn(&self, name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
         spawn_thread(
             name,
             stack_size,
-            Box::new(move || {
-                super::hints::drop_inherited_hints();
-                body();
-            }),
-        );
-    }
-
-    /// A worker named after its queue, with a driver thread's stack ([`DRIVER_STACK`]). It drops
-    /// the hints it inherited ([`super::hints::drop_inherited_hints`]): a walk thread, or one of
-    /// the runtime's threads, may be the one that starts it.
-    fn spawn_worker(&self, label: &'static str, body: Box<dyn FnOnce() + Send>) {
-        spawn_thread(
-            label,
-            DRIVER_STACK,
             Box::new(move || {
                 super::hints::drop_inherited_hints();
                 body();
@@ -158,19 +143,5 @@ mod tests {
         assert_eq!(kept_name("reims-vgpu.display-present"), "reims-vgpu.disp");
         assert_eq!(kept_name("reims-vgpu.é1234"), "reims-vgpu.é12");
         assert_eq!(kept_name("reims-vgpu.ééé"), "reims-vgpu.éé");
-    }
-
-    /// A queue's worker is named after the queue, cut to the bytes Linux keeps, and has a driver
-    /// thread's stack: a video session's threads, which call the VA driver, are such workers
-    #[test]
-    fn a_worker_is_named_after_its_queue() {
-        let (tx, rx) = mpsc::channel();
-        LinuxThreads::new().spawn_worker(
-            "reims-vgpu.ui",
-            Box::new(move || tx.send((current_name(), current_stack())).unwrap()),
-        );
-        let (name, size) = rx.recv_timeout(WAIT).unwrap();
-        assert_eq!(name, "reims-vgpu.ui");
-        assert!(size >= DRIVER_STACK, "{size}");
     }
 }

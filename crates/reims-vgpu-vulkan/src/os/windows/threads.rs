@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
-use crate::core::rt::DRIVER_STACK;
 
 /// A detached thread named `name` with `stack_size` bytes of stack that runs `body`. A refused
 /// thread ends the process.
@@ -43,14 +42,8 @@ impl WindowsThreads {
 }
 
 impl Threads for WindowsThreads {
-    /// A thread of its own: a display window's.
     fn spawn(&self, name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
         spawn_thread(name, stack_size, body);
-    }
-
-    /// A worker named after its queue, with a driver thread's stack ([`DRIVER_STACK`]).
-    fn spawn_worker(&self, label: &'static str, body: Box<dyn FnOnce() + Send>) {
-        spawn_thread(label, DRIVER_STACK, body);
     }
 
     /// The walk hint ([`super::hints::hint_walk_thread`]), for a thread the platform did not
@@ -113,18 +106,5 @@ mod tests {
         let (name, size) = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(name, "reims-vgpu.display-present");
         assert!(size >= 512 * 1024, "{size}");
-    }
-
-    /// A queue's worker is named after the queue, and has a driver thread's stack
-    #[test]
-    fn a_worker_is_named_after_its_queue() {
-        let (tx, rx) = mpsc::channel();
-        WindowsThreads::new().spawn_worker(
-            "reims-vgpu.ui",
-            Box::new(move || tx.send((current_name(), current_stack())).unwrap()),
-        );
-        let (name, size) = rx.recv_timeout(WAIT).unwrap();
-        assert_eq!(name, "reims-vgpu.ui");
-        assert!(size >= DRIVER_STACK, "{size}");
     }
 }
