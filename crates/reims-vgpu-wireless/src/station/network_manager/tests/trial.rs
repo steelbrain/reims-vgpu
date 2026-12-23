@@ -97,6 +97,33 @@ fn sweep(uuid: &str) {
     }
 }
 
+/// Says each state the radio goes through, by NetworkManager's numbers, and its reason: 60 is
+/// where NetworkManager asks for a key.
+fn watch(radio: &str) {
+    let mut caller = Caller::new();
+    let rule =
+        format!("type='signal',interface='{DEVICE}',member='StateChanged',path='{radio}'");
+    let args = [Arg::Text(&rule)];
+    let root = "/org/freedesktop/DBus";
+    let watching = caller.ask(bus::BUS, root, bus::BUS, "AddMatch", &args);
+    watching.unwrap();
+    caller.incoming.wait(None).unwrap();
+    let began = now();
+    thread("trial-watch", move || {
+        while let Ok(message) = caller.incoming.next() {
+            if message.head.member.as_deref() != Some("StateChanged") {
+                continue;
+            }
+            let args = message.args().unwrap_or_default();
+            if let [Value::Number(state), _, Value::Number(reason)] = args[..] {
+                let at = began.elapsed().as_millis();
+                say(&format!("  at {at} ms state {state}, reason {reason}"));
+            }
+        }
+    })
+    .unwrap();
+}
+
 /// Whom the trial's own profiles belong to: nobody where root runs it.
 fn owner() -> Option<String> {
     user().map(|user| format!("user:{user}:"))
@@ -330,7 +357,10 @@ impl Station {
 
     fn refused(&self, seconds: u64, reason: JoinFailure, what: &str) {
         self.wait(seconds, what, |report| match report {
-            Report::JoinFailed(told) => Some(assert!(told == reason, "for another reason")),
+            Report::JoinFailed(told) => {
+                assert!(told == reason, "for another reason");
+                Some(())
+            }
             Report::Connection(Some(_)) => panic!("{what}: it joined"),
             _ => None,
         });
@@ -395,7 +425,8 @@ fn a_station() {
     } = given();
     let name = &names[0];
     let (key, wrong) = keys(&key);
-    let (_, profiles) = Caller::new().idle();
+    let (radio, profiles) = Caller::new().idle();
+    watch(&radio);
     let mut station = Station::new();
     station.find(name);
 
@@ -422,8 +453,11 @@ fn a_station() {
         1,
         "a network not heard was refused",
         |report| match report {
-            Report::JoinFailed(reason) => Some(assert!(reason == JoinFailure::NotFound)),
-            Report::Connection(_) => panic!("it cost the connection"),
+            Report::JoinFailed(reason) => {
+                assert!(reason == JoinFailure::NotFound, "for another reason");
+                Some(())
+            }
+            Report::Connection(None) => panic!("it cost the connection"),
             _ => None,
         },
     );
@@ -452,7 +486,8 @@ fn a_station_goes_back() {
         panic!("two names");
     };
     let mut caller = Caller::new();
-    let (_, profiles) = caller.idle();
+    let (radio, profiles) = caller.idle();
+    watch(&radio);
     let swept = Swept(uuid.clone());
     let owner = owner();
     let owner: Vec<&str> = owner.iter().map(String::as_str).collect();
