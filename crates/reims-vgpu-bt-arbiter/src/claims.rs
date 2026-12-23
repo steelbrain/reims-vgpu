@@ -363,12 +363,12 @@ const GUEST_ADVERTISING: [u16; 4] = [0x2006, 0x2008, 0x2009, 0x200a];
 /// length extension (bit 5) and the 2M and Coded PHYs (bits 8 and 11). macOS 26.7.2 sent nothing
 /// more on a link once it had the features, both ends having the length extension (measured; the
 /// guest was told an LE pool of no packets then too, so which of the two held it is not known).
-/// The others left out are the connection parameters request (bit 1, LE Remote Connection Parameter Request), the extended
-/// scanning filter policies (bit 7, LE Directed Advertising Report), extended advertising
-/// (bit 12, its own reports and ends) and channel selection algorithm #2 (bit 14, LE Channel
-/// Selection Algorithm). Link-layer privacy stays: a connection's completion comes in the form
-/// the mask asks for ([`crate::conn::for_mask`]). The guest's links are so at 1M, 27 bytes a
-/// packet on the air, as an adapter of Bluetooth 4.0 has them.
+/// The others left out are the connection parameters request (bit 1, LE Remote Connection Parameter
+/// Request), the extended scanning filter policies (bit 7, LE Directed Advertising Report),
+/// extended advertising (bit 12, its own reports and ends) and channel selection algorithm #2 (bit
+/// 14, LE Channel Selection Algorithm). Link-layer privacy stays: a connection's completion comes
+/// in the form the mask asks for ([`crate::conn::for_mask`]). The guest's links are so at 1M, 27
+/// bytes a packet on the air, as an adapter of Bluetooth 4.0 has them.
 const GUEST_LE_FEATURES: [(u8, &[u16]); 9] = [
     (0, &[0x2019, 0x201a, 0x201b]), // LE Encryption
     (2, &[]),                       // Extended Reject Indication
