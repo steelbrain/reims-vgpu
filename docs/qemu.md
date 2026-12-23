@@ -214,6 +214,8 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | on a Linux host each KVM vCPU thread and the main loop ask the kernel for a 100 us CPU slice (`sched_setattr`), keeping their policy and nice, with `SCHED_FLAG_RESET_ON_FORK`, so every thread they start begins at the kernel's slice ("The wake slice", below); a refusal is a warning on stderr, once for each class of thread, and each thread's ask is the trace event `qemu_thread_wake_slice` | `f4fda782`, `31d53121`, `18b48704` |
 | on Windows, a file's discard, and its write of zeros that may unmap, free the range (`FSCTL_SET_ZERO_DATA`, on a file marked sparse at the first), where upstream's file driver had no discard and wrote the zeros; on a file system with no sparse files both do as upstream's ("x86-64 macOS guests: the disk on NVMe", below) | `e8b89a6f` |
 | the iotests' `check`, with no `SOCK_DIR` set, makes its socket directory as `/tmp/s-xxxxxxxx` where `/tmp` exists, so a test's socket paths stay within the 107 bytes a UNIX socket's path holds (`tests/qemu-iotests/testenv.py`) | `cdca5bf3` |
+| on macOS each QEMU binary carries an Info.plist (`pc-bios/qemu-Info.plist`) with a bundle identifier, which gives it a cache of compiled Metal shaders of its own ("Mac hosts: Metal's cache of compiled shaders", below), and the texts macOS shows where it asks the user for the local network or for a folder or volume a VM's disk is in. It has none for the microphone, which macOS wants of a program that opens it: `coreaudio` has no input voice. The binary stays a plain executable, signed as before | `06418378`, `6e6ad40e` |
+| each NVMe write error qtest runs on a QEMU of its own (`tests/qtest/nvme-test.c`), as the drive fails one write in its life | `d3882c2b` |
 
 The branch's other commits are the apple-gfx work `96e1b470` removes, and
 `cfaadbfa09`, an HVF workaround that `478c28ff70` reverts, upstream having
@@ -1230,6 +1232,53 @@ with a `HOME` that is empty but for an empty `.cache`. The two boots in the
 table above started with a `HOME` that was wholly empty: the first left no
 NVIDIA cache (four such boots on the 2080 left none), and the second started
 without one and wrote 14 MiB.
+
+### Mac hosts: Metal's cache of compiled shaders
+
+On a Mac the driver, KosmicKrisp, writes each shader as Metal source, and
+Apple's compiler service compiles it. The runtime's cache in `reims-vgpu-rt`
+saves the translation to that source, not the compile, whose results Metal
+keeps itself, in a folder named by the program's bundle identifier in the
+user's cache directory (`getconf DARWIN_USER_CACHE_DIR`). The programs without
+an identifier share one, `com.apple.metal`. One of them that finds it open in
+another takes another part of it, which may hold none of its shaders (macOS's
+log then has `list file already locked` from `libCoreFSCache.dylib`), and any
+of them may reset it (`Invalidating cache`), as this repository's x86-64 bundle
+tests did under Rosetta.
+
+QEMU had no identifier, so a guest's boot was cold not only the first time.
+Its binary now carries an Info.plist with one, `ai.aneesiqbal.reims-vgpu.qemu`
+(`vendor/qemu/pc-bios/qemu-Info.plist`), so its cache is its own, in a folder
+of that name.
+
+**Measured** on 2026-12-22 on an M3 Max with other jobs running (job
+m3-max-110098), two boots of macOS 27.0.1 under HVF, one after the other, the
+first with that folder missing. Between them a Metal program ran under Rosetta,
+and through the second another held the shared cache open.
+
+| | first boot | second boot |
+|---|---|---|
+| requests to Apple's compiler service | 640 | 94 |
+| longest compile | 30.5 s | 3.5 s |
+| first IOSurface on the display, after QEMU's start | 45.8 s | 12.8 s |
+| `check-boot.sh` | all but `metal-app` (64 frames dropped) | all 18 |
+
+In the first boot four of WindowServer's command buffers waited 26 to 32 s for
+pipelines of that one shader, and the display showed its first surface 4 ms
+after the wait ended. The compile pool was not the hold: 425 other compiles ran
+meanwhile, and none waited longer than 1.7 s for a thread.
+
+A release's first boot on a Mac still compiles everything. Most of the wait is
+one WindowServer shader, 5.2 MB of Metal source from macOS 27's and 2.9 MB
+from macOS 14.6.1's, whose compile took from 7 to 32 s in the day's boots, and
+in which the display stood still (**measured** on 2026-12-22 on an M3 Max, from
+macOS's log and QEMU's). To see what a boot compiled, read the service's lines
+for QEMU's pid:
+
+```sh
+log show --last 10m --info --debug --predicate \
+  'process == "MTLCompilerService" AND eventMessage CONTAINS "qemu_system"'
+```
 
 ### Linux hosts: the guest's disk
 

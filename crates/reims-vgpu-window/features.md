@@ -55,6 +55,10 @@ Unset or unparsable values give the defaults below.
   host's icon stays.
   `test: icon::the_icon_decodes_at_its_size`, `manual` (the Dock and ⌘Tab
   on a VM boot)
+- A start opens the VM's windows and no others: macOS restores none of an
+  earlier run's, and shows no question about them after a VM that crashed
+  or was killed. Nothing of this goes into the person's preferences.
+  `test: native::macos::app::a_start_restores_no_windows_of_the_last_run`
 - The title is "Reims vGPU", with " (port N)" for a display on port N above
   0. `test: handle::a_window_s_title_is_reims_vgpu_and_its_port`
 - Each window tells QEMU's stderr once whether it shows:

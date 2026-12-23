@@ -6,7 +6,9 @@
 //!   ours, a local event monitor stands in for our `sendEvent:` (below);
 //! - otherwise [`ReimsApplication`] becomes the shared application, with our delegate, and
 //!   `[NSApp run]` runs, for good: it never returns, and the run loop the host parked the main
-//!   thread in runs inside it. Once it has launched, the application:
+//!   thread in runs inside it. AppKit keeps no windows of it from one run to the next, and asks
+//!   nothing about them after a VM ended in a crash ([`ignore_saved_windows`]). Once it has
+//!   launched, the application:
 //!   - takes reims-vgpu's icon (`crate::icon`), which the Dock and ⌘Tab show, where a process
 //!     with no bundle would show the generic one;
 //!   - becomes a regular one, with a Dock icon and a ⌘Tab entry (a process with no bundle starts
@@ -47,8 +49,8 @@ use objc2_app_kit::{
     NSEventModifierFlags, NSMenu, NSMenuItem, NSResponder,
 };
 use objc2_foundation::{
-    NSActivityOptions, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
-    NSProcessInfo, NSString, ns_string,
+    NSActivityOptions, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObject,
+    NSObjectProtocol, NSProcessInfo, NSString, NSUserDefaults, ns_string,
 };
 use reims_vgpu_vulkan::core::rt::BlockEnv;
 use reims_vgpu_vulkan::os::msg;
@@ -176,6 +178,7 @@ fn launch(mtm: MainThreadMarker) -> Option<Retained<NSApplication>> {
         main_thread::drain(mtm);
         return None;
     }
+    ignore_saved_windows();
     // SAFETY: `sharedApplication` makes the receiving class's instance the shared application
     // and returns it; no application exists yet.
     let app: Retained<NSApplication> = msg::get("sharedApplication", || unsafe {
@@ -186,6 +189,28 @@ fn launch(mtm: MainThreadMarker) -> Option<Retained<NSApplication>> {
     });
     log::info!("the windows' application runs on the main thread");
     Some(app)
+}
+
+/// The user default that keeps AppKit from restoring an application's windows. Apple does not
+/// document it; SDL3 registers it too, but only as the application launches.
+fn saved_windows_ignored() -> &'static NSString {
+    ns_string!("ApplePersistenceIgnoreState")
+}
+
+/// Tells AppKit to restore no windows of the application's last run, before the application is
+/// made. QEMU's binary has a bundle identifier, and for a program with one AppKit remembers
+/// the windows, and after a crash its next start can wait on an alert that asks whether to open
+/// them again: a VM's windows are its displays, which each start opens itself. The default is
+/// registered for this process alone, and writes nothing to the person's preferences.
+fn ignore_saved_windows() {
+    let yes = NSNumber::numberWithBool(true);
+    let yes: &AnyObject = &yes;
+    let defaults: Retained<NSDictionary<NSString, AnyObject>> =
+        NSDictionary::from_slices(&[saved_windows_ignored()], &[yes]);
+    // SAFETY: the dictionary's one value, a number, is a property list object, as a default is.
+    msg::get("registerDefaults:", || unsafe {
+        NSUserDefaults::standardUserDefaults().registerDefaults(&defaults);
+    });
 }
 
 /// The shared application, when one exists already.
@@ -409,5 +434,21 @@ fn install_monitor(mtm: MainThreadMarker) {
     });
     if let Some(state) = APP.get(mtm).borrow_mut().as_mut() {
         state.monitor = monitor;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AppKit restores no windows, and the person's preferences hold nothing of it.
+    #[test]
+    fn a_start_restores_no_windows_of_the_last_run() {
+        ignore_saved_windows();
+        let defaults = NSUserDefaults::standardUserDefaults();
+        assert!(defaults.boolForKey(saved_windows_ignored()));
+        let name = NSProcessInfo::processInfo().processName();
+        let kept = defaults.persistentDomainForName(&name);
+        assert!(kept.is_none_or(|kept| kept.objectForKey(saved_windows_ignored()).is_none()));
     }
 }
