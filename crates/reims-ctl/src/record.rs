@@ -95,11 +95,17 @@ pub fn beside(place: &Path) -> PathBuf {
 }
 
 /// Writes `bytes` over `file` through a file of its own beside it ([`beside`]), renamed over
-/// `file` once written, so `file` holds either what it held or all of `bytes`; the file beside
-/// it is removed where the write or the rename fails.
+/// `file` once written and synced, so `file` holds either what it held or all of `bytes`, after a
+/// power cut too: a file system may put a rename on the disk before the data of the file renamed.
+/// The file beside it is removed where the write or the rename fails.
 pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = beside(file);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, file));
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

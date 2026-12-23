@@ -103,13 +103,10 @@ fn load() -> Result<State> {
 fn save(state: &State) -> Result<()> {
     let file = state_file();
     std::fs::create_dir_all(file.parent().unwrap())?;
-    let tmp = file.with_extension("toml.tmp");
     let old = crate::record::old_text(&file)?;
-    std::fs::write(
-        &tmp,
-        crate::record::text_over(state, &file, old.as_deref(), &[])?,
-    )?;
-    std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))
+    let text = crate::record::text_over(state, &file, old.as_deref(), &[])?;
+    crate::record::replace(&file, text.as_bytes())
+        .with_context(|| format!("write {}", file.display()))
 }
 
 /// The migrations' lock, held until it drops; None where it can't be taken, which migrates
