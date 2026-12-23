@@ -659,14 +659,17 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 		counters.badEvents++;
 		return;
 	}
-	if (header.id != 0 && header.id == joinId) {
+	const bool answers = header.id != 0 && header.id == joinId;
+	if (answers) {
 		joinId = 0;
 		joinTimer->cancelTimeout();
 		counters.joined++;
 	} else {
 		counters.unasked++;
 	}
-	if (told && (memcmp(now.bssid, network.bssid, 6) != 0 || now.ssid_length != network.ssid_length ||
+	// Another network, or the answer to a join of the same one: macOS waits for a join's messages.
+	if (told && (answers || memcmp(now.bssid, network.bssid, 6) != 0 ||
+	             now.ssid_length != network.ssid_length ||
 	             memcmp(now.ssid, network.ssid, now.ssid_length) != 0))
 		withdraw();
 	network = now;
