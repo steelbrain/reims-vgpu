@@ -1,0 +1,7 @@
+#!/bin/sh
+# The text of the bar at the top of Reims OS's session (/etc/sway/config.d/60-reimsos.conf): the
+# keys that a session needs, which are /etc/sway/config's, and the time. A line a minute would
+# lag the clock, so it is one every 5 s.
+while echo "Windows+Enter: terminal   Windows+D: open an app   Windows+Shift+Q: close window   Windows+Shift+E: log out, shut down   $(date +'%Y-%m-%d %H:%M')"; do
+    sleep 5
+done

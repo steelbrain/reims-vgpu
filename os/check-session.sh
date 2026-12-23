@@ -131,6 +131,28 @@ picture 4-background
 as wtype -M logo -k Return -m logo
 check "Windows+Enter opens a terminal" soon in_front foot
 
+
+as wtype -M logo -k d -m logo
+check "Windows+D opens the list of apps" soon pgrep -u check -x wmenu
+picture 5-apps
+as wtype -k Escape
+
+as wtype -M logo -M shift -k q -m shift -m logo
+check "Windows+Shift+Q closes the window" soon count 0
+
+as wtype -M logo -M shift -k e -m shift -m logo
+check "Windows+Shift+E asks how to end the session" soon pgrep -u check -x swaynag
+picture 6-end
+
+# The bar's text, as sway holds it and as its shell prints it.
+status=$(as swaymsg -t get_bar_config bar-0 | jq -r .status_command)
+line=$(timeout 2 sh -c "$status" | head -n 1 || true)
+echo "      the bar: $line"
+check "sway has one bar" test "$(as swaymsg -t get_bar_config | jq length)" == 1
+for key in Windows+Enter Windows+D Windows+Shift+Q Windows+Shift+E; do
+    check "the bar names $key" grep -qF "$key: " <<< "$line"
+done
+
 as swaymsg exit > /dev/null 2>&1 || true
 ((bad == 0)) || die "a check failed"
 echo "check-session: the session passes"

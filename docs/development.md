@@ -306,7 +306,12 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
   tab above it for each window. A VM's window so opens in front of the terminal at full size, and
   the terminal shows again once it closes. The terminal's end stops no VM: each runs in a systemd
   scope of its own;
-- the background, which shows while no window is open: reims-vgpu's mark on black.
+- the background, which shows while no window is open: reims-vgpu's mark on black;
+- the bar's text, which names the keys to open a terminal, open an app, close a window, and log
+  out or shut down, beside the time. The keys are Arch Linux's. While a VM's window has the
+  keyboard they go to macOS, until Ctrl+Alt+Super, which the window's title and tab name;
+- Windows+Shift+E, which asks whether to log out, restart or shut down. logind allows the person
+  at the machine all three without a password (its polkit rules for an active session).
 
 `os/check-session.sh`, in the release's `os-session` job, starts that session in a container, on
 sway's headless backend, from the packages the release built, and checks each of these, with a
