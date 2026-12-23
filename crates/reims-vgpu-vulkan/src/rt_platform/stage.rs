@@ -345,7 +345,7 @@ fn fill_end<S>(
 ) -> (FillEnd, Option<rt::StageBreach>) {
     match (said, end) {
         (Some(Ok(_)), _) => (FillEnd::Filled, None),
-        // rt kept nothing: a helper is asked again at the VM's next start.
+        // rt kept nothing: a helper is asked again once the failed end is let go (`FAILED_KEPT`).
         (Some(Err(rt::StageFill::Compile(result))), _) if of_the_host(*result) => {
             (FillEnd::Failed, None)
         }
