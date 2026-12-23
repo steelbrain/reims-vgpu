@@ -483,6 +483,9 @@ impl Shell {
             k if k == SDL_EVENT_WINDOW_FOCUS_GAINED.0 => self.input.focus_gained(),
             k if k == SDL_EVENT_WINDOW_FOCUS_LOST.0 => self.input.focus_lost(),
             k if k == SDL_EVENT_WINDOW_MOUSE_ENTER.0 || k == SDL_EVENT_WINDOW_MOUSE_LEAVE.0 => {
+                if kind == SDL_EVENT_WINDOW_MOUSE_LEAVE.0 {
+                    self.input.pointer_left();
+                }
                 // SDL's cursor is the process's: another window may have hidden it.
                 self.over_image = false;
                 self.refresh_cursor();

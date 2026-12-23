@@ -797,7 +797,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   back. A Mac's own momentum follows it. A Wayland compositor sends none, so
   the guest coasts on from the speed the fingers lifted at, until a key, a
   button, another scroll or a captured pointer ends it; fingers that had
-  stopped leave nothing to coast. A sideways gesture moves pages and coasts,
+  stopped leave nothing to coast, nor does a pointer that left the window
+  before they lifted, which ends the gesture. A sideways gesture moves pages and coasts,
   but the guest gets it as no gesture, so a page doesn't stretch sideways and
   a browser doesn't go back. On X11 and on Windows SDL's events carry
   the distance alone, Windows' own coasting included, and so does the guest's
@@ -806,7 +807,9 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   host has no touchpad.
   `test: native::linux::fingers::the_fingers_lift_once_all_they_scrolled_has_stopped`,
   `test: native::linux::fingers::fingers_that_scroll_again_have_not_lifted`,
+  `test: native::linux::fingers::a_pointer_that_left_leaves_no_gesture_behind`,
   `test: native::sdl_thread::input::a_touchpad_s_gesture_begins_goes_on_and_ends_with_its_speed`,
+  `test: native::sdl_thread::input::a_pointer_that_leaves_ends_the_gesture`,
   `test: native::sdl_thread::input::a_gesture_that_stopped_does_not_coast`,
   `test: native::sdl_thread::input::a_press_as_the_fingers_lift_leaves_nothing_to_coast`,
   `test: reims-vgpu-graphics::device::tests::motion::a_gesture_coasts_only_where_the_guest_takes_phases`,

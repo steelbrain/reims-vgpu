@@ -55,6 +55,10 @@ impl Input {
         self.0.window_closing();
     }
 
+    /// The pointer left the window: AppKit gives a gesture's end to the window it began in,
+    /// wherever the pointer is.
+    pub(crate) fn pointer_left(&mut self) {}
+
     /// The window gained the keyboard: the guest's Caps Lock follows the host's. Neither grab nor
     /// title does, as macOS's window holds no keyboard grab (`crate::grab`).
     pub(crate) fn focus_gained(&mut self) -> bool {

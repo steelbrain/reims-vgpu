@@ -87,6 +87,16 @@ impl Fingers {
         }
     }
 
+    /// `leave`: the pointer left the window, or the seat lost it, and no `axis_stop` comes for the
+    /// axes scrolling. The window ends the guest's gesture as SDL says the pointer left it.
+    fn left(&mut self) {
+        *self = Fingers {
+            last: self.last,
+            lifted: self.lifted,
+            ..Fingers::default()
+        };
+    }
+
     /// Whether the last scroll was the fingers'.
     fn scrolled(&self) -> bool {
         self.last
@@ -236,6 +246,7 @@ unsafe extern "C" fn capabilities(data: *mut c_void, seat: *mut c_void, capabili
         let this = listener(data);
         if capabilities & POINTER == 0 {
             this.pointer = std::ptr::null_mut();
+            this.fingers.left();
             return;
         }
         if !this.pointer.is_null() {
@@ -272,11 +283,13 @@ unsafe extern "C" fn enter(
 }
 
 unsafe extern "C" fn leave(
-    _data: *mut c_void,
+    data: *mut c_void,
     _pointer: *mut c_void,
     _serial: u32,
     _surface: *mut c_void,
 ) {
+    // SAFETY: `data` is the listener's ([`listener`]).
+    unsafe { listener(data) }.fingers.left();
 }
 
 unsafe extern "C" fn motion(
@@ -497,6 +510,20 @@ mod tests {
         fingers.stop(0);
         fingers.frame();
         assert!(!fingers.take_lifted());
+    }
+
+    /// Fingers whose pointer left the window mid-gesture scroll no axis there: the next gesture
+    /// lifts by its own axis alone.
+    #[test]
+    fn a_pointer_that_left_leaves_no_gesture_behind() {
+        let mut fingers = Fingers::default();
+        scroll(&mut fingers, FINGER, &[0]);
+        fingers.left();
+        assert!(!fingers.take_lifted());
+        scroll(&mut fingers, FINGER, &[1]);
+        fingers.stop(1);
+        fingers.frame();
+        assert!(fingers.take_lifted());
     }
 
     /// Fingers back before it was asked have not lifted: the scrolling goes on.

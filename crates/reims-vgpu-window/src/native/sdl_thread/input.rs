@@ -32,7 +32,7 @@
 //!   lift (a Wayland session, `super::super::fingers_scrolled`), the guest gets them as one
 //!   gesture, with its beginning and its end, and coasts on from the speed they lifted at
 //!   ([`Swipe`]), which the compositor leaves to its client. A key or a button down cancels a
-//!   gesture under way and ends the coast.
+//!   gesture under way and ends the coast; the pointer leaving the window ends it with none.
 //! - **Keys** by position ([`super::keymap`]), one down and one up each: the host's repeats are
 //!   dropped, since the guest repeats a held key itself. With no menu of the host's to drive,
 //!   every key goes to the guest while the window has the keyboard, and the window holds the
@@ -66,11 +66,11 @@
 //!   hide's first move over the image, which the tablet takes, by the settle
 //!   ([`crate::game::SETTLE_NS`]), the window locks the host's pointer (SDL's relative mode, its
 //!   motion the device's own counts) and hands its motion, its buttons pressed meanwhile and its
-//!   wheel's whole notches to the guest's mouse ([`crate::game`]), until the guest shows its cursor again, where
-//!   the host's pointer is let go over it; a button comes up by the route it went down by. The
-//!   release chord, losing the keyboard and closing let the pointer go where it was held; the
-//!   release chord also leaves the rest of that hide to the tablet until the guest shows its
-//!   cursor ([`Game::released`]).
+//!   wheel's whole notches to the guest's mouse ([`crate::game`]), until the guest shows its
+//!   cursor again, where the host's pointer is let go over it; a button comes up by the route it
+//!   went down by. The release chord, losing the keyboard and closing let the pointer go where it
+//!   was held; the release chord also leaves the rest of that hide to the tablet until the guest
+//!   shows its cursor ([`Game::released`]).
 //! - **Past the image's edge**, where the host gives the window the guest's other displays
 //!   ([`crate::PointerBeyond`]): a drag (a button the guest was told is down) moving toward an
 //!   edge another display meets, within reach of it, goes on onto it ([`crate::beyond`]). The
@@ -689,6 +689,12 @@ impl Input {
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn fingers_lifted(&mut self, at: u64) {
         self.end_swipe(Some(at));
+    }
+
+    /// The pointer left the window (another window opened under it, or a shortcut switched the
+    /// workspace): the fingers' lift goes to no one here, so the guest's gesture ends where it is.
+    pub(crate) fn pointer_left(&mut self) {
+        self.end_swipe(None);
     }
 
     /// Whether a touchpad's gesture is under way in the guest, whose end is still to be seen: how
@@ -1627,6 +1633,28 @@ mod tests {
         input.fingers_lifted(100_000_000);
         input.wheel(fingers(1.0, 200), &over);
         assert_eq!(mouse.take_scrolled(), [step(ScrollPhase::Began)]);
+    }
+
+    /// The pointer leaving the window mid-gesture ends the guest's, with no coast: the lift is not
+    /// this window's to see. The next scroll begins another
+    #[test]
+    fn a_pointer_that_leaves_ends_the_gesture() {
+        let (mouse, mut input) = scrolling();
+        let over = at((10.0, 10.0));
+        input.wheel(fingers(1.0, 0), &over);
+        input.wheel(fingers(1.0, 10), &over);
+        mouse.take_scrolled();
+        input.pointer_left();
+        let still = GuestScroll {
+            phase: ScrollPhase::Ended,
+            ..fine((0, 0))
+        };
+        assert_eq!(mouse.take_scrolled(), [still]);
+        assert_eq!(input.swipe_wait(20_000_000), None);
+        input.pointer_left();
+        input.wheel(fingers(1.0, 500), &over);
+        let phases: Vec<_> = mouse.take_scrolled().iter().map(|s| s.phase).collect();
+        assert_eq!(phases, [ScrollPhase::Began]);
     }
 
     /// Fingers that stopped before they lifted, or that crept, end the gesture where it is; so do a

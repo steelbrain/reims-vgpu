@@ -176,6 +176,11 @@ impl Input {
         self.0.keyboard_taken();
     }
 
+    /// The pointer left the window ([`input::Input::pointer_left`]).
+    pub(crate) fn pointer_left(&mut self) {
+        self.0.pointer_left();
+    }
+
     /// A touchpad's fingers lifted, at `at` in ns ([`input::Input::fingers_lifted`]).
     #[cfg(target_os = "linux")]
     pub(crate) fn fingers_lifted(&mut self, at: u64) {
