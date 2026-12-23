@@ -1824,6 +1824,16 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	return _desc.depth;
 }
 
+#if defined(__arm64__)
+// AppleMetalGLRenderer asks before drawing. Even a mipmapped RGBA8 render target answers NO
+// on an Apple GPU (M4 Pro, macOS 27.2.1). An explicit generateMipmapsForTexture: still works.
+// Neither x86 Mac's texture answers the selector (tests/protocol_members.txt, %spi-neither).
+- (BOOL)canGenerateMipmapLevels
+{
+	return NO;
+}
+#endif
+
 - (NSUInteger)mipmapLevelCount
 {
 	return _desc.mipmap_level_count;

@@ -3,9 +3,9 @@
 # when a source or an output differs from its SHA-256 here (guest/tools/prebuilt.py).
 # [built] records the local toolchain; every input is in the tree.
 [built]
-xcode = "Xcode 27.3 Build version 27C47"
-sdk = "MacOSX27.3.sdk"
-clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
+xcode = "Xcode 27.2 Build version 27B52"
+sdk = "MacOSX27.2.sdk"
+clang = "Apple clang version 21.0.0 (clang-2100.4.1.1)"
 
 [sources]
 "crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "b2de7f00ec05acf07850f73e7404a23640dfda6eebe29661250a79b2ade586c7"
@@ -158,7 +158,7 @@ clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
 "guest/bundle/src/RgfxStateCache.mm" = "c0dfef44a57982cf7a752c26591e093645d9452ab4da02ef9425c79c42117fd6"
 "guest/bundle/src/RgfxSubmittedWaits.hpp" = "6e74960b68fa5f700a3e434fc79d512653842526612db46cce3850543d4f7e33"
 "guest/bundle/src/RgfxTexture.h" = "d6eb674e09ff2de2d663dea7ef417185d880b0eef05e8daa93465a403938b104"
-"guest/bundle/src/RgfxTexture.mm" = "a2ca88d829f6e0a443edf6b044d8fa4ca4cc3ab5137794dd014a60dde22c8a87"
+"guest/bundle/src/RgfxTexture.mm" = "b8b68bf9837ff6c75fac6745efe9c2a98838d41480b7be2b638a32ba0a32e622"
 "guest/bundle/src/RgfxUnsupported.h" = "34baf5b6db3ec74e897677881a3db4e9b8b96f1c3e8262778a7af62792357169"
 "guest/bundle/src/RgfxUnsupported.mm" = "72da281d65e1b3d622a4e88e1946537ca9d81afbb5d3337969c6c9f19eb2990a"
 "guest/bundle/src/RgfxUnverifiedQueries.h" = "d96f061ddeb50d4b89410907cf4b28770d284ecc37baed05508de78b238cd722"
@@ -499,5 +499,5 @@ clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
 "ReimsGraphics.kext/Contents/Info.plist" = "9683153587659c4bd4d5c52167eff1f3d2ae51dae575f60c15a27d89240f46c5"
 "ReimsGraphics.kext/Contents/MacOS/ReimsGraphics" = "9f09c796dfcf2e3970fadf869faf5a0c1c857b0162d326c38b33fa613afc65e1"
 "RgfxGate.kext/Contents/Info.plist" = "7b78d915fab4d36e6cdb3f40aa2a6c1e7224f30158ee879af23451d2e6969992"
-"RgfxGate.kext/Contents/MacOS/RgfxGate" = "b5104f32fc34189849e4c22ffc55600b300f0b525277e022b0c5a06b7d3077c5"
-"set.toml" = "b2780f3b38498ba1d1d46481e745e62135fdeb14ce9913c6e05d743f42db04ba"
+"RgfxGate.kext/Contents/MacOS/RgfxGate" = "ff81c5b5bc1e13320c7ce1875fde80d309c4c59fd5e64095f54f3f74c3c2df6a"
+"set.toml" = "a22d204ab8f7448b2dc1acdc00b5ccd748ae990fa1c1de140f9d5282fa2458c3"
