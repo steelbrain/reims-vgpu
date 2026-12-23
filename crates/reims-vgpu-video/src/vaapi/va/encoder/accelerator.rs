@@ -50,10 +50,8 @@ use super::super::target::Target;
 use super::super::wait::{self, Work};
 use super::params;
 use super::surfaces::{Lent, Pool, UploadMethod, Uploader};
-use crate::codec::encode::encoder::{
-    Accelerator, Headers, PackedKind, PackedUnit, PictureParams, StreamParams,
-};
-use crate::codec::encode::{EncoderSettings, FrameType, InputFrame, RateControl};
+use crate::codec::encode::encoder::{Accelerator, Headers, PackedKind, PictureParams, StreamParams};
+use crate::codec::encode::{FrameType, InputFrame, RateControl};
 use crate::video_delay::{self, Delay, Point};
 
 /// Surfaces beyond the references and B pictures in flight, so that one
@@ -541,28 +539,19 @@ fn code_picture(
         intra_period: session.intra_period,
         picture_qp: session.picture_qp,
     };
-    let mut buffers: Vec<Buffer<'_>> = Vec::with_capacity(16);
+    let mut out = Rendered {
+        buffers: Vec::with_capacity(16),
+        display,
+        context,
+    };
     let idr = p.frame_type == FrameType::Idr;
     match p.headers {
         Headers::H264 { sps, pps } => {
             if idr {
                 let seq = params::h264_sequence(&stream, p.settings, sps);
-                buffers.push(Buffer::with_value(
-                    display,
-                    context,
-                    enc::VAEncSequenceParameterBufferType,
-                    &seq,
-                )?);
+                out.push(enc::VAEncSequenceParameterBufferType, &seq)?;
             }
-            push_misc(
-                &mut buffers,
-                display,
-                context,
-                p.settings,
-                idr,
-                p.rate_control_changed,
-                session.picture_qp,
-            )?;
+            out.push_misc(p, session.picture_qp)?;
             let pic = params::h264_picture(
                 p,
                 pps,
@@ -570,30 +559,13 @@ fn code_picture(
                 session.coded_buffer,
                 &surface_of,
             );
-            buffers.push(Buffer::with_value(
-                display,
-                context,
-                enc::VAEncPictureParameterBufferType,
-                &pic,
-            )?);
-            push_packed(
-                &mut buffers,
-                display,
-                context,
-                packed_headers,
-                p.parameter_sets,
-                p.slice_header,
-            )?;
+            out.push(enc::VAEncPictureParameterBufferType, &pic)?;
+            out.push_packed(packed_headers, p)?;
             let slice = p.h264_slice.ok_or_else(|| {
                 Error::Unsupported("an H.264 picture with no slice header".into())
             })?;
             let slice = params::h264_slice(p, sps, slice, &surface_of);
-            buffers.push(Buffer::with_value(
-                display,
-                context,
-                enc::VAEncSliceParameterBufferType,
-                &slice,
-            )?);
+            out.push(enc::VAEncSliceParameterBufferType, &slice)?;
         }
         Headers::Hevc { sps, pps } => {
             let slice = p
@@ -601,22 +573,9 @@ fn code_picture(
                 .ok_or_else(|| Error::Unsupported("an HEVC picture with no slice header".into()))?;
             if idr {
                 let seq = params::hevc_sequence(&stream, p.settings, sps);
-                buffers.push(Buffer::with_value(
-                    display,
-                    context,
-                    enc::VAEncSequenceParameterBufferType,
-                    &seq,
-                )?);
+                out.push(enc::VAEncSequenceParameterBufferType, &seq)?;
             }
-            push_misc(
-                &mut buffers,
-                display,
-                context,
-                p.settings,
-                idr,
-                p.rate_control_changed,
-                session.picture_qp,
-            )?;
+            out.push_misc(p, session.picture_qp)?;
             let pic = params::hevc_picture(
                 p,
                 pps,
@@ -625,29 +584,13 @@ fn code_picture(
                 session.coded_buffer,
                 &surface_of,
             );
-            buffers.push(Buffer::with_value(
-                display,
-                context,
-                enc::VAEncPictureParameterBufferType,
-                &pic,
-            )?);
-            push_packed(
-                &mut buffers,
-                display,
-                context,
-                packed_headers,
-                p.parameter_sets,
-                p.slice_header,
-            )?;
+            out.push(enc::VAEncPictureParameterBufferType, &pic)?;
+            out.push_packed(packed_headers, p)?;
             let slice = params::hevc_slice(p, sps, slice, &surface_of);
-            buffers.push(Buffer::with_value(
-                display,
-                context,
-                enc::VAEncSliceParameterBufferType,
-                &slice,
-            )?);
+            out.push(enc::VAEncSliceParameterBufferType, &slice)?;
         }
     }
+    let buffers = out.buffers;
     let all: Vec<&Buffer<'_>> = buffers.iter().collect();
     let choice_refs: Vec<&Buffer<'_>> = choices.iter().collect();
     let taken = render_encode(display, context, input.id(), &choice_refs, &[&all])?;
@@ -662,85 +605,73 @@ fn code_picture(
     coded
 }
 
-/// The misc parameters: rate control, HRD and frame rate on IDR pictures
-/// and when they change, as libva's users send them; the quality level is
-/// rendered apart, first (module docs). Where the encoder picks each
-/// picture's QP, the driver's constant QP takes no rate control or HRD.
-fn push_misc<'a>(
-    buffers: &mut Vec<Buffer<'a>>,
+/// A picture's buffers but its quality level's, in the order they are rendered.
+struct Rendered<'a> {
+    buffers: Vec<Buffer<'a>>,
     display: &'a Display,
     context: ffi::VAContextID,
-    settings: &EncoderSettings,
-    idr: bool,
-    changed: bool,
-    picture_qp: bool,
-) -> Result<(), Error> {
-    if !idr && !changed {
-        return Ok(());
-    }
-    let ty = enc::VAEncMiscParameterBufferType;
-    if !picture_qp {
-        if let Some(rc) = params::rate_control(settings, changed && !idr) {
-            buffers.push(Buffer::with_value(display, context, ty, &rc)?);
-        }
-        if let Some(hrd) = params::hrd(settings) {
-            buffers.push(Buffer::with_value(display, context, ty, &hrd)?);
-        }
-    }
-    buffers.push(Buffer::with_value(
-        display,
-        context,
-        ty,
-        &params::frame_rate(settings),
-    )?);
-    Ok(())
 }
 
-/// The packed parameter sets and slice header, each a parameter buffer
-/// and a data buffer, for the kinds the config asked for.
-fn push_packed<'a>(
-    buffers: &mut Vec<Buffer<'a>>,
-    display: &'a Display,
-    context: ffi::VAContextID,
-    packed_headers: u32,
-    parameter_sets: &[PackedUnit],
-    slice_header: &PackedUnit,
-) -> Result<(), Error> {
-    for unit in parameter_sets.iter().chain(core::iter::once(slice_header)) {
-        let (bit, kind) = match unit.kind {
-            PackedKind::Sequence => (
-                enc::VA_ENC_PACKED_HEADER_SEQUENCE,
-                enc::VAEncPackedHeaderSequence,
-            ),
-            PackedKind::Picture => (
-                enc::VA_ENC_PACKED_HEADER_PICTURE,
-                enc::VAEncPackedHeaderPicture,
-            ),
-            PackedKind::Slice => (enc::VA_ENC_PACKED_HEADER_SLICE, enc::VAEncPackedHeaderSlice),
-        };
-        if packed_headers & bit == 0 {
-            continue;
-        }
-        let parameter = enc::VAEncPackedHeaderParameterBuffer {
-            type_: kind,
-            bit_length: u32::try_from(unit.bits).unwrap_or(0),
-            has_emulation_bytes: 1,
-            ..enc::VAEncPackedHeaderParameterBuffer::default()
-        };
-        buffers.push(Buffer::with_value(
-            display,
-            context,
-            enc::VAEncPackedHeaderParameterBufferType,
-            &parameter,
-        )?);
-        buffers.push(Buffer::with_bytes(
-            display,
-            context,
-            enc::VAEncPackedHeaderDataBufferType,
-            &unit.data,
-        )?);
+impl Rendered<'_> {
+    /// A buffer of type `ty` that holds `value`.
+    fn push<T: Copy>(&mut self, ty: ffi::VABufferType, value: &T) -> Result<(), Error> {
+        let buffer = Buffer::with_value(self.display, self.context, ty, value)?;
+        self.buffers.push(buffer);
+        Ok(())
     }
-    Ok(())
+
+    /// The misc parameters: rate control, HRD and frame rate on IDR pictures
+    /// and when they change, as libva's users send them; the quality level is
+    /// rendered apart, first (module docs). Where the encoder picks each
+    /// picture's QP, the driver's constant QP takes no rate control or HRD.
+    fn push_misc(&mut self, p: &PictureParams<'_>, picture_qp: bool) -> Result<(), Error> {
+        let (idr, changed) = (p.frame_type == FrameType::Idr, p.rate_control_changed);
+        if !idr && !changed {
+            return Ok(());
+        }
+        let ty = enc::VAEncMiscParameterBufferType;
+        if !picture_qp {
+            if let Some(rc) = params::rate_control(p.settings, changed && !idr) {
+                self.push(ty, &rc)?;
+            }
+            if let Some(hrd) = params::hrd(p.settings) {
+                self.push(ty, &hrd)?;
+            }
+        }
+        self.push(ty, &params::frame_rate(p.settings))
+    }
+
+    /// The packed parameter sets and slice header, each a parameter buffer
+    /// and a data buffer, for the kinds the config asked for.
+    fn push_packed(&mut self, packed_headers: u32, p: &PictureParams<'_>) -> Result<(), Error> {
+        for unit in (p.parameter_sets.iter()).chain(core::iter::once(p.slice_header)) {
+            let (bit, kind) = match unit.kind {
+                PackedKind::Sequence => (
+                    enc::VA_ENC_PACKED_HEADER_SEQUENCE,
+                    enc::VAEncPackedHeaderSequence,
+                ),
+                PackedKind::Picture => (
+                    enc::VA_ENC_PACKED_HEADER_PICTURE,
+                    enc::VAEncPackedHeaderPicture,
+                ),
+                PackedKind::Slice => (enc::VA_ENC_PACKED_HEADER_SLICE, enc::VAEncPackedHeaderSlice),
+            };
+            if packed_headers & bit == 0 {
+                continue;
+            }
+            let parameter = enc::VAEncPackedHeaderParameterBuffer {
+                type_: kind,
+                bit_length: u32::try_from(unit.bits).unwrap_or(0),
+                has_emulation_bytes: 1,
+                ..enc::VAEncPackedHeaderParameterBuffer::default()
+            };
+            self.push(enc::VAEncPackedHeaderParameterBufferType, &parameter)?;
+            let ty = enc::VAEncPackedHeaderDataBufferType;
+            let data = Buffer::with_bytes(self.display, self.context, ty, &unit.data)?;
+            self.buffers.push(data);
+        }
+        Ok(())
+    }
 }
 
 /// An empty coded buffer of `size` bytes, which the session owns and
