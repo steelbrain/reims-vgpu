@@ -8,7 +8,7 @@ sdk = "MacOSX27.3.sdk"
 clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
 
 [sources]
-"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "5db51d7d068854db7048e23380b756129584dfb15a5e8814b549394bc3c38366"
+"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "b2de7f00ec05acf07850f73e7404a23640dfda6eebe29661250a79b2ade586c7"
 "crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h" = "fe80fff5ec20313e5e6f7c90550beed53042b4bc9a0227488656f369a0c456b6"
 "guest/Makefile" = "cae8f7ab0b26668c6a8257038f69053b07e43ee4247193c5bca887c49a6b6c6a"
 "guest/bundle/Info.plist" = "573c1f2fca18f70c3311818493247c3a6843cee92554a6ceffce042e476c1a97"
