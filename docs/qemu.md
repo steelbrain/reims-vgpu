@@ -2315,24 +2315,16 @@ status port about 33,000 times a second until its timeout.
 
 ### x86-64 macOS guests: the disk on NVMe
 
-A VM reims-ctl makes has its system disk on QEMU's `nvme` device of its
-own at slot 10, on SATA's drive options but for the guest's TRIMs
-(`crates/reims-ctl/src/create.rs`, `crates/reims-ctl/src/qemu.rs`). A VM
-whose settings choose SATA (`disk_controller = "ahci"`) has it on ICH9's AHCI
-controller. So does a VM
-whose settings name no controller, as those of a VM made before NVMe was the
-default do, while an installer is attached; its first start without one
-moves the disk to NVMe and saves `disk_controller = "nvme"` in its settings
-before QEMU starts, once, telling so in one line of the start's output
-(`crates/reims-ctl/src/runtime.rs`, `prepare`). An installer keeps it on
-SATA because an install in progress, and OpenCore's saved boot entry, find
-the disk by its SATA path. `reims-ctl command` shows the command such a start
-runs, with the disk on NVMe. An older reims-ctl that saves the settings drops
-`disk_controller = "ahci"`, which it took for the default, so after such a
-save a VM set to SATA moves at its next start. The move frees AHCI port 3: of
-three host disks the VM is given (`crates/reims-ctl/src/disks.rs`), the
-third goes from port 5 to port 3. On NVMe the drive and device of a qcow2
-image of version 3, as every disk reims-ctl makes is, are:
+A VM reims-ctl makes has its system disk on QEMU's `nvme` device of its own
+at slot 10. A VM whose settings choose SATA (`disk_controller = "ahci"`) has
+it on ICH9's AHCI controller, and so has one whose settings name no
+controller while an installer is attached, as an install in progress and
+OpenCore's saved boot entry find the disk by its SATA path; its first start
+without one moves it to NVMe (`crates/reims-ctl/src/runtime.rs`, `prepare`).
+An older reims-ctl that saves the settings drops `disk_controller = "ahci"`,
+which it took for the default, so after such a save a VM set to SATA moves at
+its next start. The drive and device of a qcow2 image of version 3, as every
+disk reims-ctl makes is, are:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on \
@@ -2403,13 +2395,11 @@ back on a Windows host, where no run has used `discard-no-unref`.
 ### x86-64 macOS guests: the disk on virtio
 
 A VM whose settings choose virtio has its system disk on QEMU's
-`virtio-blk-pci` device of its own at slot 6, the first slot no other device
-of the machine takes, with `discard=unmap`, which passes the guest's TRIMs to
-the image, and an iothread of its own (`io0`), which runs the disk's
-requests and their completions outside QEMU's main loop. OpenCore's image
-and the installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`). A qcow2
-image of version 3, as every disk reims-ctl makes is, also takes
-`discard-no-unref=on`:
+`virtio-blk-pci` device of its own at slot 6, with an iothread of its own
+(`io0`), which runs the disk's requests and their completions outside QEMU's
+main loop. OpenCore's image and the installer stay on AHCI
+(`crates/reims-ctl/src/qemu.rs`). A qcow2 image of version 3 takes the
+guest's TRIMs as on NVMe (above):
 
 ```sh
 -object iothread,id=io0 \
@@ -2417,14 +2407,8 @@ image of version 3, as every disk reims-ctl makes is, also takes
 -device virtio-blk-pci,drive=disk,iothread=io0,addr=0x6
 ```
 
-With it, a cluster the guest TRIMs keeps its place in the image, its L2
-entry marked to read as zeros and its refcount as it was, and QEMU punches
-its range out of the image's file, as on NVMe: the host gets the space back,
-and the guest's next write there lands in the same cluster. Without it, as
-for a version 2 image, which QEMU refuses with the option (`block/qcow2.c`),
-a TRIM frees the cluster in the image, changing its refcount. Either way a
-whole TRIMmed cluster reads as zeros, and a TRIM of part of a cluster changes
-nothing (`qcow2_co_pdiscard`).
+For a version 2 image the drive has `discard=unmap` alone, and a TRIM frees
+the cluster in the image, changing its refcount.
 
 macOS's AppleVirtIO (`com.apple.driver.AppleVirtIO`) drives it as an
 `AppleVirtIOBlockStorageDevice`, a solid-state disk. Disk Utility names the
@@ -2432,28 +2416,12 @@ disk `Apple Inc. VirtIO Block Media`, the name of its IOMedia and
 `diskutil info`'s Device / Media Name: virtio-blk has no model for the name
 to come from.
 
-**Measured** on 2026-11-23, with the guest set, option ROM, library and QEMU
-of `aed8655a6`, on an RTX 3090 and 8 GiB of guest RAM:
-installed macOS 26.7.2 (25G332), booted from a `snapshot=on` overlay of its
-disk with the disk moved from SATA to virtio, on the drive options of then
-(SATA's: no `discard=unmap`, no iothread and QEMU's own L2 cache), answered
-SSH 15 s after QEMU started, as the same boot on SATA did (job m3-max-70320; neither a timing
-run), and presented its desktop on Metal 3 with ReimsGraphics loaded. It
-shut down from inside with QEMU exiting 0 and no fatal line (job
-m3-max-70333). Its `disk0` was the virtio disk (137.4 GB, internal, solid
-state), with the APFS container it started from on it. The guest's NVRAM
-still named the disk's SATA path as its boot device (`efi-boot-device-data`:
-`PciRoot(0x0)/Pci(0x2,0x0)/Sata(0x3,0x0,0x0)/HD(2,GPT,…)`), and with no
-installer attached OpenCore started macOS from the virtio disk.
-
-**Measured** on 2026-12-13, one cold boot of macOS 26.7.2 with the disk on
-virtio and `discard-no-unref=on`, from a reflink clone on a Lexar NM620
-under btrfs (`compress=zstd:1,ssd,discard=async`), on an RTX 5080 (job
-m3-max-98943): a 4 GiB file written and synced, deleted and synced, then
-60 s idle while a 4 KiB write with an `fsync` every 100 ms timed the disk,
-gave 3.98 GiB back to the host, with one wait of 0.49 s (a span of 300 ms or
-more in which none of the guest's outstanding disk commands completed) in
-that window and none in the boot.
+**Measured** with installed macOS 26.7.2: with its disk moved from SATA to
+virtio it answered SSH 15 s after QEMU started, as on SATA, and presented its
+desktop (2026-11-23); its NVRAM still named the disk's SATA path as its boot
+device, and with no installer attached OpenCore started macOS from the virtio
+disk. On a Lexar NM620 under btrfs (2026-12-13), a 4 GiB file written and
+deleted gave 3.98 GiB back to the host, with one wait of 0.49 s after it.
 
 **Unknown**: whether macOS 11 to 15 start from a disk on virtio, whether
 macOS's Recovery and installers find a new disk there, how virtio's disk
