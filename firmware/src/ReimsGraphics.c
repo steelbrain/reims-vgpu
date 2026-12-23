@@ -459,8 +459,9 @@ FindRegion (
 }
 
 /**
-  The mode's row bytes, and whether its framebuffer fits the region from
-  RGFX_ALLOCATIONS_OFFSET.
+  The mode's row bytes, and whether its framebuffer fits display 0's scanout
+  room: the region from RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_SPAN of it at
+  most, past which the host refuses a SET_SCANOUT.
 **/
 STATIC
 BOOLEAN
@@ -469,11 +470,14 @@ ModeFits (
   )
 {
   UINT64  Stride;
+  UINT64  Room;
 
   Stride = ((UINT64)Private->Width * 4 + REIMS_GRAPHICS_STRIDE_ALIGN - 1) &
            ~(UINT64)(REIMS_GRAPHICS_STRIDE_ALIGN - 1);
+  Room = Private->RegionSize - RGFX_ALLOCATIONS_OFFSET;
+  Room = (Room < RGFX_SCANOUT_SPAN) ? Room : RGFX_SCANOUT_SPAN;
   if ((Private->Width == 0) || (Private->Height == 0) || (Stride > MAX_UINT32) ||
-      (Stride * Private->Height > Private->RegionSize - RGFX_ALLOCATIONS_OFFSET))
+      (Stride * Private->Height > Room))
   {
     return FALSE;
   }
