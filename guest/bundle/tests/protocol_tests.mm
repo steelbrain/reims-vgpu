@@ -3160,7 +3160,7 @@ void test_shared_textures_on_a_host_without_them()
 	RgfxSerializer ser(writer, ids);
 	ShareStandIn kext;
 	const RgfxTextureShareLink link = kext.link();
-	const uint64_t kextWord = kRgfxKextFeaturePagesBlock | kRgfxKextFeatureSharedEvents;
+	const uint64_t kextWord = kRgfxKextFeaturePagesBlock | kRgfxKextFeatureSharedEventTokens;
 
 	const uint64_t offered = rgfxShtexKextWord(kextWord, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
 	CHECK(rgfxOfferedTextureShare(offered, &link) == &link);

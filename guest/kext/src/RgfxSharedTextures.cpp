@@ -3,9 +3,8 @@
  * IOSurface (RgfxSharedTextureNames.hpp): the accelerator's export and import of a name, the
  * tables of the names it gave, one for textures and one for shared events, and the device caches
  * it watches each token by. A shared event's token is its eventPort's IOSurface: the surface's
- * Mach port crosses XPC and Mach messages, where a connection's send right (the shared event's
- * port of RgfxSharedEventUserClient) is immovable and ends a sender with EXC_GUARD
- * (design.md, "Shared events across processes").
+ * Mach port crosses XPC and Mach messages, where a connection's send right is immovable and ends
+ * a sender with EXC_GUARD (design.md, "Shared events across processes").
  *
  * The lock order (ContextState, RgfxAcceleratorContexts.cpp): IOSurface's own locks come before
  * the kext's. IOSurface calls a token's control function holding locks of its own (op 5 under the
@@ -17,7 +16,7 @@
 #include "RgfxAccelerator.hpp"
 #include "RgfxAcceleratorUserClient.hpp"
 #include "RgfxIOSurfaceKPI.hpp"
-#include "RgfxSharedEventPorts.hpp"
+#include "RgfxSharedEventNames.hpp"
 #include "RgfxSharedTextureNames.hpp"
 #include "RgfxSurfaceLocks.hpp"
 #include "RgfxTrace.hpp"
@@ -66,9 +65,10 @@ const char *namedMany(const TokenNames &n)
 {
 	return namesEvents(n) ? "shared events" : "shared textures";
 }
-// The last name a texture's export gave, 0 at the kext's start: one device, so one count. A
-// shared event's names are the accelerator's (takeSharedEventName), which its ports' share.
+// The last names a texture's and a shared event's export gave, 0 at the kext's start: one device,
+// so one count of each.
 UInt64 gSharedTextureNames = 0;
+UInt64 gSharedEventNames = 0;
 
 void sweepTokens(thread_call_param_t, thread_call_param_t);
 
@@ -365,6 +365,17 @@ IOReturn RgfxAccelerator::importSharedTexture(RgfxAcceleratorUserClient *client,
 	return client->importSharedTexture(ctx, objId, resourceId, name, status, desc);
 }
 
+void RgfxAccelerator::unnameSharedEvent(UInt64 name)
+{
+	RgfxSharedEventUnname m = rgfxSharedEventUnnameMessage(name);
+	IOReturn r = postLifecycle(RGFX_CMD_SHARED_EVENT_UNNAME, &m, sizeof(m), 0, nullptr, 0, nullptr,
+	                           nullptr, 0);
+	// Once a boot per status (docs/conventions.md).
+	static char site;
+	if (r != kIOReturnSuccess && rgfxFirstCalls(&site, static_cast<UInt32>(r), 1))
+		IOLog("RGFX: shared event name %llu: its unname was not posted (0x%x)\n", name, r);
+}
+
 IOReturn RgfxAccelerator::exportSharedEventToken(RgfxAcceleratorUserClient *client, task_t task,
                                                  UInt64 ctx, UInt64 eventId, UInt64 listen,
                                                  UInt32 surfaceId, UInt32 *status)
@@ -372,7 +383,7 @@ IOReturn RgfxAccelerator::exportSharedEventToken(RgfxAcceleratorUserClient *clie
 	*status = RGFX_STATUS_REFUSED;
 	if (!(featureWord() & RGFX_FEATURE_SHARED_EVENT_NAMES))
 		return kIOReturnUnsupported;
-	if (!rgfxPortIdsInContext(ctx, eventId, listen))
+	if (!rgfxSharedEventIdsInContext(ctx, eventId, listen))
 		return kIOReturnBadArgument;
 	if (!startState(gEventTokens, this))
 		return kIOReturnNoResources;
@@ -380,8 +391,7 @@ IOReturn RgfxAccelerator::exportSharedEventToken(RgfxAcceleratorUserClient *clie
 	const IOReturn begun = beginExport(gEventTokens, this, task, surfaceId, &surface);
 	if (begun != kIOReturnSuccess)
 		return begun;
-	// A name from the count the ports' exports take theirs from, so no two events share one.
-	const UInt64 name = takeSharedEventName();
+	const UInt64 name = __atomic_add_fetch(&gSharedEventNames, 1, __ATOMIC_RELAXED);
 	bool posted = false;
 	const IOReturn r = client->exportSharedEvent(ctx, eventId, listen, name, status, &posted);
 	return endExport(gEventTokens, this, surface, surfaceId, name, r, posted, status);
@@ -395,7 +405,7 @@ IOReturn RgfxAccelerator::importSharedEventToken(RgfxAcceleratorUserClient *clie
 	*value = 0;
 	if (!(featureWord() & RGFX_FEATURE_SHARED_EVENT_NAMES))
 		return kIOReturnUnsupported;
-	if (!rgfxPortIdsInContext(ctx, eventId, listen))
+	if (!rgfxSharedEventIdsInContext(ctx, eventId, listen))
 		return kIOReturnBadArgument;
 	UInt64 name = 0;
 	const IOReturn found = tokenName(gEventTokens, this, task, surfaceId, &name);

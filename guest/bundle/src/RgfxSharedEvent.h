@@ -95,11 +95,11 @@ mach_port_t RgfxShareEventByToken(const RgfxEventTokenCalls *calls, uint64_t eve
 /// token found by the port (IOSurfaceLookupFromMachPort), then the listen queue asked
 /// (`calls->listenQueue`), so a port that is no token's makes none, and the token imported, its
 /// values from the other holders going to that queue, its value in `*value`; the token held for the
-/// event of the port, as an export's is. False, nothing asked or held, where `calls` is null (the
-/// kext names no event by token) or the port is no IOSurface's; false, nothing held, where no
-/// listen queue was made or the kext or the device made nothing.
-bool RgfxTakeEventByToken(const RgfxEventTokenCalls *_Nullable calls, mach_port_t port,
-                          uint64_t event, uint64_t *value);
+/// event of the port, as an export's is. False, nothing asked or held, where the port is no
+/// IOSurface's; false, nothing held, where no listen queue was made or the kext or the device made
+/// nothing.
+bool RgfxTakeEventByToken(const RgfxEventTokenCalls *calls, mach_port_t port, uint64_t event,
+                          uint64_t *value);
 
 /// Whether this process holds a token for the event of port `port` (RgfxShareEventByToken,
 /// RgfxTakeEventByToken), let go of as that event goes.
@@ -148,8 +148,8 @@ bool RgfxHoldsSharedEventToken(mach_port_t port);
 /// Whether the event is another of this process's events' alias.
 @property(nonatomic, readonly) BOOL rgfxIsAlias;
 
-/// Metal's eventPort (SPI): the port of the kext's that names the event, asked of it at the first
-/// ask and the same name at each; MACH_PORT_NULL where the device carries no events across
+/// Metal's eventPort (SPI): the port of the token that names the event, asked of the kext at the
+/// first ask and the same name at each; MACH_PORT_NULL where the device carries no events across
 /// processes or the kext refused the port.
 - (mach_port_t)eventPort;
 

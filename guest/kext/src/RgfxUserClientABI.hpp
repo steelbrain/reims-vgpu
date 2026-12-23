@@ -14,30 +14,20 @@
 // which the accelerator refuses, and of the types Apple's frameworks open.
 enum {
 	kRgfxAccelUserClientType = 0x52474658,
-	// A shared event's port ('RGSE', RgfxSharedEventUserClient.hpp): a connection the process
-	// that hands its shared event to another opens on the accelerator. Its send right is the
-	// event's eventPort, which a process's calls on it (kRgfxSharedEventMethodImport) prove it
-	// holds. Where the kext's word holds kRgfxKextFeatureSharedEvents. The kernel makes a
-	// connection's send right immovable, so it reaches no other process: a send of it in a Mach
-	// message, XPC's among them, ends the sender with EXC_GUARD (kGUARD_EXC_IMMOVABLE). Where the
-	// word holds kRgfxKextFeatureSharedEventTokens, the bundle hands events out by a token's port
-	// instead (kRgfxAccelMethodSharedEventTokenExport).
-	kRgfxSharedEventUserClientType = 0x52475345,
 };
 
 // External-method selectors the user client dispatches.
 //
-// Every selector of ours, on the 'RGFX' client and on a shared event's port, is a number that
-// every WebKit web-content sandbox lets its process call on an IOAccelerator connection, on every
-// release from macOS 11 to 26: the web content process of Safari 15.1 to 17.6 on macOS 12 may
-// call only 0 to 13, 15 to 18, 22 to 24, 28 to 31, 40, 42, 48, 256 to 265, 267, 268 and 512
-// there, the numbers Apple's own drivers take, and its sandbox refuses any other before the kext
-// sees it; on macOS 11, 13 and later it may call any number (design.md, "The accelerator's user
-// client: its numbers"; tests/user_client_words_test.cpp holds the set and checks every selector
-// the bundle calls against it). The numbers are free to move only because the bundle and the
-// kext ship as one set: the features call stays at kRgfxAccelMethodFeatures in every map and
-// answers the map's number, kRgfxSelectorMap, and a bundle that meets a kext of another map, or
-// none, refuses the device rather than call a number that means something else there.
+// Every selector of ours is a number that every WebKit web-content sandbox lets its process call on
+// an IOAccelerator connection, on every release from macOS 11 to 26: the web content process of
+// Safari 15.1 to 17.6 on macOS 12 may call only 0 to 13, 15 to 18, 22 to 24, 28 to 31, 40, 42, 48,
+// 256 to 265, 267, 268 and 512 there, the numbers Apple's own drivers take, and its sandbox refuses
+// any other before the kext sees it; on macOS 11, 13 and later it may call any number (design.md,
+// "The accelerator's user client: its numbers"; tests/user_client_words_test.cpp holds the set and
+// checks every selector the bundle calls against it). The numbers are free to move only because the
+// bundle and the kext ship as one set: the features call stays at kRgfxAccelMethodFeatures in every
+// map and answers the map's number, kRgfxSelectorMap, and a bundle that meets a kext of another
+// map, or none, refuses the device rather than call a number that means something else there.
 enum {
 	// The selector map these numbers make, which the features call answers third. A change of
 	// any number below takes the next map number.
@@ -131,7 +121,7 @@ enum {
 	// The client's queue scalarInput[0] has its buffers up to the seqno scalarInput[1] complete,
 	// their copies written back: their writes retire.
 	kRgfxAccelMethodSurfaceRetire = 9,
-	// 10 and 11 are a shared event's port's own (below).
+	// 10 and 11 were of a connection opened for each shared event, and are never given other calls.
 	// A pages block over memory of the kext's own (kRgfxKextFeaturePagesChunked;
 	// RgfxPagesBlock.hpp): in the memory's length, a multiple of kRgfxPagesChunk (below); out its address
 	// in the process, the block's region offset and its size. The kext takes the length in
@@ -423,26 +413,6 @@ static inline int rgfxEventTokenCall(unsigned selector, unsigned ins, unsigned o
 	return selector == kRgfxAccelMethodSharedEventTokenImport && outs == kRgfxEventTokenImportOuts;
 }
 
-// A shared event's port's selectors (kRgfxSharedEventUserClientType), numbered apart from the
-// accelerator's own so that a call on a connection of another kind is refused there as unknown.
-enum {
-	// Names the caller's shared event for other processes, once per port: in the caller's
-	// context (OpenContext's out[0]), the event's obj_id and the obj_id of the caller's queue
-	// whose completion ring takes the values other holders give the event; out the device's
-	// status (RGFX_STATUS_OK, or the refusal). The device has the name when it returns OK, and
-	// the port then names the event until no process holds it (SHARED_EVENT_UNNAME).
-	// kIOReturnBadArgument where the context is not one the calling task holds, or the ids are
-	// not in it; kIOReturnExclusiveAccess where the port names an event already.
-	kRgfxSharedEventMethodExport = 10,
-	// Makes the caller's new shared event from the event the port names: in the caller's context,
-	// the new event's obj_id and its listen queue, as Export's; out the device's status, and the
-	// event's value, which the new event starts at. Any task that holds the port may call it, and
-	// only one that does: that is what makes the port the capability. kIOReturnBadArgument where
-	// the context is not one the calling task holds, or the ids are not in it;
-	// kIOReturnNotReady where the port names no event yet.
-	kRgfxSharedEventMethodImport = 11,
-};
-
 // How the process maps the memory of a PagesBlock (4), its third scalar in: writable; unchanging,
 // read-only memory the process can never write and no one else writes, mapped with no write in
 // the mapping's maximum protection, a file's pages on a read-only volume, anonymous memory with a
@@ -517,9 +487,7 @@ enum {
 	kRgfxKextFeatureDeferredAnswers = 1 << 4,
 	// OpenContext's (0x100) sixth output, the span of the context's GPU addresses.
 	kRgfxKextFeatureContextSpan = 1 << 5,
-	// A shared event's port (kRgfxSharedEventUserClientType) and its selectors, 10 and 11,
-	// which the bundle uses where the feature word holds RGFX_FEATURE_SHARED_EVENT_NAMES too.
-	kRgfxKextFeatureSharedEvents = 1 << 6,
+	// 1 << 6 was of the calls at 10 and 11, and is never given another meaning.
 	// Alloc's (0x101) third input, the part of the block mapped write-combined.
 	kRgfxKextFeatureWriteCombined = 1 << 7,
 	// PagesChunked, 12.
@@ -579,8 +547,7 @@ enum {
 	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
 	kRgfxKextFeatureTextureCreator = 1 << 25,
 	// SharedEventTokenExport, 28, and SharedEventTokenImport, 29: a shared event handed to another
-	// process by a token IOSurface's Mach port, which the bundle uses in place of a port's
-	// connection (kRgfxSharedEventUserClientType) where the feature word holds
+	// process by a token IOSurface's Mach port, which the bundle uses where the feature word holds
 	// RGFX_FEATURE_SHARED_EVENT_NAMES too; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureSharedEventTokens = 1 << 26,
 	// Submit's MANAGED_TEXTURE_PLACE, the ask whether the host laid a Managed texture over its CPU

@@ -1514,7 +1514,7 @@ void test_shared_event_routing()
 }
 
 
-// The kext's shared event ports, as the bundle sees them (RgfxSerializer::setEventSharer): each
+// The kext's naming of shared events, as the bundle sees it (RgfxSerializer::setEventSharer): each
 // export a port of a kernel object of its own (a semaphore's, which this task only sends to, as
 // it only sends to the kext's), and each import of a port another process gave answered `value`.
 struct FakeEventSharer {
@@ -1999,10 +1999,6 @@ void test_shared_event_token_refusals()
 	const mach_port_t port = IOSurfaceCreateMachPort(token);
 	CFRelease(token);
 	uint64_t value = 99;
-
-	// No token form: nothing asked.
-	CHECK(!RgfxTakeEventByToken(nullptr, port, 5, &value));
-	CHECK(kext.imported.empty() && kext.listenAsks == 0 && !RgfxHoldsSharedEventToken(port));
 
 	// No IOSurface's port: no token, no listen queue asked, nothing imported.
 	semaphore_t sem = MACH_PORT_NULL;

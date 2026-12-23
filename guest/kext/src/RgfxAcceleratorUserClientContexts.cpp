@@ -13,8 +13,7 @@
 #include "RgfxContextSlots.hpp"
 #include "RgfxFeatures.hpp"
 #include "RgfxRegionSpans.hpp"
-#include "RgfxSharedEventPorts.hpp"
-#include "RgfxSharedEventUserClient.hpp"
+#include "RgfxSharedEventNames.hpp"
 #include "RgfxSharedTextureNames.hpp"
 #include "RgfxSubmitGate.hpp"
 #include "RgfxSurfaceHold.hpp"
@@ -485,7 +484,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 	}
 }
 
-// MARK: - Shared events' ports
+// MARK: - Shared events and textures
 
 namespace {
 // How a shared event's name or import waits for the device: until the host answers
@@ -493,24 +492,6 @@ namespace {
 // what the context posted before it, a pipeline's compile among them.
 constexpr UInt32 kShareWait = ReimsGraphics::kLifecycleUntilAnswered;
 } // namespace
-
-IOReturn RgfxAcceleratorUserClient::connectClient(IOUserClient *client)
-{
-	RgfxSharedEventUserClient *port = OSDynamicCast(RgfxSharedEventUserClient, client);
-	const bool share = ucType == kRgfxAccelUserClientType && port &&
-	                   rgfxPortIsShareOf(port->acceleratorOf(), owner);
-	return share ? kIOReturnSuccess : kIOReturnBadArgument;
-}
-
-bool RgfxAcceleratorUserClient::holdsContext(task_t caller, UInt64 ctx)
-{
-	if (ucType != kRgfxAccelUserClientType)
-		return false;
-	IOLockLock(listLock);
-	const bool holds = !asks.closing && rgfxPortCallerHolds(task, caller, hasContext, context, ctx);
-	IOLockUnlock(listLock);
-	return holds;
-}
 
 IOReturn RgfxAcceleratorUserClient::exportSharedEvent(UInt64 ctx, UInt64 eventId, UInt64 listen,
                                                       UInt64 name, UInt32 *status, bool *posted)

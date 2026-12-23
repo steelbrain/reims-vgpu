@@ -1536,16 +1536,13 @@ process.
   answers.
 
 **Ours** (design.md, "Shared events across processes"): the port is a token IOSurface's Mach port
-where the kext names events by token, else a connection of the kext's (the kext can link no call
-that gives a process a port of its own objects), whose send right the kernel makes immovable, so a
-Mach message that carries it, XPC's among them, ends the sender with `EXC_GUARD`
-(`kGUARD_EXC_IMMOVABLE`; measured on an x86-64 macOS 26.7.2 guest, `oracle_events`' `xpc`,
-`xpc.event`, `spawn`, `kill` and `xpc.service`); the handle is Metal's own over the port, and both processes' events one host event, so GPU signals and waits, CPU sets, waits and
-listeners work across them, and the references, labels, refusals and coding are as measured. The
-port outlives a maker killed with SIGKILL, as measured: the host event lives as long as the port.
-Before it calls on a port it was handed, the bundle asks `IOConnectAddClient` of it to its own
-connection, which the kext answers success only for its own shared event ports, so a port of
-another process's own is answered nil, where a call on it would kill the process. Two
+(the kext can link no call that gives a process a port of its own objects, and the kernel makes the
+send right of a connection to it immovable), the handle is Metal's own over the port, and both
+processes' events one host event, so GPU signals and waits, CPU sets, waits and listeners work
+across them, and the references, labels, refusals and coding are as measured. The port outlives a
+maker killed with SIGKILL, as measured: the host event lives as long as the port. The bundle looks a
+port it was handed up as an IOSurface's (`IOSurfaceLookupFromMachPort`) and calls on none, so a port
+of another process's own is answered nil, where a call on it would kill the process. Two
 events of one port in one process are one object's, so they read each other at once. Across
 processes a value reaches the other process as the host posts it there, so a read right after the
 other's CPU set may see the value before it, where Metal's shared page is read at once *(class

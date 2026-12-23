@@ -93,10 +93,10 @@ bool rgfxSendRightOnly(mach_port_t port)
 	return (type & MACH_PORT_TYPE_SEND) != 0 && (type & MACH_PORT_TYPE_RECEIVE) == 0;
 }
 
-// The tokens this process holds for its events, where the kext names events by token
-// (RgfxShareEventByToken, RgfxTakeEventByToken), by the port of each: one reference of each,
-// taken out by the event of the port as it goes, which lets go of it once its port reference is
-// gone (rgfxTakeToken). Its lock is never destroyed, as gPortsLock is.
+// The tokens this process holds for its events (RgfxShareEventByToken, RgfxTakeEventByToken), by
+// the port of each: one reference of each, taken out by the event of the port as it goes, which
+// lets go of it once its port reference is gone (rgfxTakeToken). Its lock is never destroyed, as
+// gPortsLock is.
 std::mutex &gTokensLock = *new std::mutex();
 std::map<mach_port_t, IOSurfaceRef> &gTokens = *new std::map<mach_port_t, IOSurfaceRef>();
 
@@ -156,8 +156,6 @@ mach_port_t RgfxShareEventByToken(const RgfxEventTokenCalls *calls, uint64_t eve
 bool RgfxTakeEventByToken(const RgfxEventTokenCalls *calls, mach_port_t port, uint64_t event,
                           uint64_t *value)
 {
-	if (calls == nullptr)
-		return false;
 	// The kernel looks the port up in this task, and moves nothing: a port that is no
 	// IOSurface's answers no surface.
 	IOSurfaceRef token = IOSurfaceLookupFromMachPort(port);
@@ -507,7 +505,7 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
 	}
 }
 
-// The event's port: a port of the kext's that names its host event, given at the first ask and
+// The event's port: a token's, which the kext names its host event by, given at the first ask and
 // the same name at each (measured: Metal's, oracle_events refs), which the event holds a send
 // reference of; the one it was made from for an event made from a port or a handle.
 // MACH_PORT_NULL where the kext gave none, or the device carries no event across processes.

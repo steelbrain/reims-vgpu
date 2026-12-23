@@ -834,11 +834,10 @@ IOReturn RgfxAccelerator::newUserClient(task_t owningTask, void *securityID, UIn
                                         OSDictionary *properties, IOUserClient **handler)
 {
 	// The types served: the display pipe (4), the one the IOGPUMetalDevice base builds its
-	// device over (5), ours, a shared event's port (RgfxSharedEventUserClient), and a GL
-	// window's drawable (7) and surface (0x20) (RgfxGLUserClients.hpp). Any other is refused,
-	// logged once per type. IOAccel surfaces (0) are among them: CoreDisplay opens them at
-	// display start for its display surface, and maps the framebuffer's memory for it when
-	// they are refused.
+	// device over (5), ours, and a GL window's drawable (7) and surface (0x20)
+	// (RgfxGLUserClients.hpp). Any other is refused, logged once per type. IOAccel surfaces (0)
+	// are among them: CoreDisplay opens them at display start for its display surface, and maps
+	// the framebuffer's memory for it when they are refused.
 	RgfxCaller caller;
 	IOLog("RGFX: newUserClient type=%u from %s[%d]\n", type, caller.name, caller.pid);
 	// Unregistered, without its bundle, the accelerator is no GPU ("The bundle"): a task that
@@ -854,8 +853,6 @@ IOReturn RgfxAccelerator::newUserClient(task_t owningTask, void *securityID, UIn
 	}
 	if (type == kRgfxDisplayPipeUserClientType)
 		return newDisplayPipe(owningTask, securityID, type, properties, handler);
-	if (type == kRgfxSharedEventUserClientType)
-		return newSharedEventPort(owningTask, securityID, type, properties, handler);
 	if (type == kRgfxGLDrawableUserClientType || type == kRgfxGLSurfaceUserClientType)
 		return newGLClient(owningTask, securityID, type, properties, handler);
 	if (type != kRgfxAccelUserClientType && type != kRgfxIOGPUDeviceUserClientType) {

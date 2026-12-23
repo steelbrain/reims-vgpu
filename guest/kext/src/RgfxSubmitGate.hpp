@@ -34,10 +34,8 @@
 
 // Whether submitMethod accepts a message of `type`: an object create or destroy, strictly between
 // QUEUE_CREATE and CONTEXT_CLOSE, but a shared event's or a shared texture's name, import and
-// unname, which are the kext's alone: an event's name is a port's
-// (RgfxSharedEventUserClient.hpp), a texture's a token's (RgfxSharedTextureNames.hpp), and a
-// process that posted one could open another process's object without holding its port or its
-// token. (The caller also checks the obj_id lies in the sender's context.)
+// unname, which are the kext's alone: a name is a token's (RgfxSharedTextureNames.hpp), and a
+// process that posted one could open another process's object without holding its token. (The caller also checks the obj_id lies in the sender's context.)
 inline bool rgfxSubmitAdmitted(uint32_t type)
 {
 	switch (type) {

@@ -411,12 +411,12 @@ public:
 	                      uint32_t capacity, uint32_t *reply_size);
 	void setAsker(AskFn ask, void *context);
 
-	/// Where shared events cross processes (the accelerator kext's shared event ports,
-	/// RgfxSharedEventUserClient.hpp): `share` names the process's shared event `event` for other
-	/// processes and answers its port, a send right of the caller's, 0 where it gave none; `take`
-	/// makes the process's new shared event `event` of the one `port` names, a send right the
-	/// caller holds, answering the event's value in `*value`, false where it made none. Called
-	/// with `context`. With none set, no event crosses.
+	/// Where shared events cross processes (by the tokens the accelerator kext names,
+	/// RgfxSharedEvent.h): `share` names the process's shared event `event` for other processes
+	/// and answers its port, a send right of the caller's, 0 where it gave none; `take` makes the
+	/// process's new shared event `event` of the one `port` names, a send right the caller holds,
+	/// answering the event's value in `*value`, false where it made none. Called with `context`.
+	/// With none set, no event crosses.
 	typedef uint32_t (*EventShareFn)(void *context, RgfxObjId event);
 	typedef bool (*EventTakeFn)(void *context, uint32_t port, RgfxObjId event, uint64_t *value);
 	void setEventSharer(EventShareFn share, EventTakeFn take, void *context);

@@ -88,13 +88,13 @@ enum {
 
 // The kext's own features (kRgfxKextFeature*, RgfxUserClientABI.hpp) this kext carries out, the
 // second word kRgfxAccelMethodFeatures answers: PagesBlock and PagesChunked, SubmitBatch, Submit's
-// deferred and shared flags and TakeAnswers, OpenContext's span, shared events' ports and Alloc's
-// write-combined part, where the region's write-combined mappings are ordinary memory
-// (RgfxRegionMapping.hpp), SurfaceSeeds, which Features leaves out where IOSurface exports no
-// unlock seed (rgfxSurfaceUnlockSeedExported), SubmitBatch's publish of a queue's ring,
-// OpenContext's doorbell page, ZeroedBlocks (RgfxBlockZero.hpp), Pool and PoolAddresses, which
-// Features leaves out where the device has no pool (poolMemory), PrivateBlocks, ImportAddresses,
-// UnchangingPages, SoleHolderPages, GpuTime, QueueCount and SharedEventTokens. Each bit is set by the change that lands its call.
+// deferred and shared flags and TakeAnswers, OpenContext's span, Alloc's write-combined part, where
+// the region's write-combined mappings are ordinary memory (RgfxRegionMapping.hpp), SurfaceSeeds,
+// which Features leaves out where IOSurface exports no unlock seed (rgfxSurfaceUnlockSeedExported),
+// SubmitBatch's publish of a queue's ring, OpenContext's doorbell page, ZeroedBlocks
+// (RgfxBlockZero.hpp), Pool and PoolAddresses, which Features leaves out where the device has no
+// pool (poolMemory), PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime,
+// QueueCount and SharedEventTokens. Each bit is set by the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
                                           kRgfxKextFeatureSubmitBatch |
@@ -103,7 +103,6 @@ constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeatureDeferredAnswers |
                                           kRgfxKextFeatureSharedPipelines |
                                           kRgfxKextFeatureContextSpan |
-                                          kRgfxKextFeatureSharedEvents |
                                           kRgfxKextFeatureSurfaceSeeds |
                                           kRgfxKextFeatureRegionWriteCombined |
                                           kRgfxKextFeatureZeroedBlocks |
@@ -452,14 +451,6 @@ public:
 	// where the region is not mapped or, on an arm64 guest, the host gave no name.
 	size_t readDeviceModel(uint8_t (&out)[kRgfxDeviceModelMax]) const;
 
-	// Shared events' ports (RgfxSharedEventUserClient.hpp): the client of ours that holds context
-	// `ctx` open for task `caller`, retained for the caller, or null where none does; a name for an
-	// export, unique from the kext's start, never 0; and a name's SHARED_EVENT_UNNAME, posted once
-	// its port has gone (or an export posted it unanswered), waiting for no answer.
-	RgfxAcceleratorUserClient *copyContextClient(task_t caller, UInt64 ctx);
-	UInt64 takeSharedEventName();
-	void unnameSharedEvent(UInt64 name);
-
 	// Shared textures (RgfxSharedTextureNames.hpp, RgfxSharedTextures.cpp): the export of the
 	// caller's shared texture `objId` by its token, the IOSurface `surfaceId` that `task` holds,
 	// posted through `client` (its SHARED_TEXTURE_NAME of a name unique from the kext's start, the
@@ -479,18 +470,20 @@ public:
 	// Shared events named by a token (RgfxSharedTextures.cpp, its table of event tokens): the
 	// export of the caller's shared event `eventId`, its listen queue `listen`, by the IOSurface
 	// `surfaceId` that `task` holds, posted through `client` (its SHARED_EVENT_NAME of a name
-	// takeSharedEventName gives, the device's status in `*status`), and the import of the event a
+	// unique from the kext's start, the device's status in `*status`), and the import of the event a
 	// token names as the caller's new event `eventId` (its SHARED_EVENT_IMPORT, the status and the
 	// event's value in `*status` and `*value`); each returns as
 	// kRgfxAccelMethodSharedEventTokenExport and Import say (RgfxUserClientABI.hpp). Each calls
-	// into IOSurface, so under no lock of the kext's. A name goes (unnameSharedEvent) once its
-	// token is held by nothing but the kext.
+	// into IOSurface, so under no lock of the kext's. A name's SHARED_EVENT_UNNAME, posted once its
+	// token is held by nothing but the kext (or an export posted it unanswered), waiting for no
+	// answer.
 	IOReturn exportSharedEventToken(RgfxAcceleratorUserClient *client, task_t task, UInt64 ctx,
 	                                UInt64 eventId, UInt64 listen, UInt32 surfaceId,
 	                                UInt32 *status);
 	IOReturn importSharedEventToken(RgfxAcceleratorUserClient *client, task_t task, UInt64 ctx,
 	                                UInt64 eventId, UInt64 listen, UInt32 surfaceId,
 	                                UInt32 *status, UInt64 *value);
+	void unnameSharedEvent(UInt64 name);
 	uint32_t featureExt() const;
 	// Whether the framebuffer took SURFACE_HOLD in DRIVER_FEATURES_EXT as it started the device
 	// (RgfxSurfaceHold.hpp): a read-write lock of a cached surface then waits while its block's
@@ -777,8 +770,6 @@ private:
 	                    OSDictionary *properties, IOReturn refused, IOUserClient **handler);
 	IOReturn newDisplayPipe(task_t owningTask, void *securityID, UInt32 type,
 	                        OSDictionary *properties, IOUserClient **handler);
-	IOReturn newSharedEventPort(task_t owningTask, void *securityID, UInt32 type,
-	                            OSDictionary *properties, IOUserClient **handler);
 	IOReturn newSurface(task_t owningTask, void *securityID, UInt32 type,
 	                    OSDictionary *properties, IOUserClient **handler);
 	IOReturn newGLClient(task_t owningTask, void *securityID, UInt32 type,

@@ -68,8 +68,8 @@
 //    MESH_RENDER_PIPELINE_CREATE the kext admits as it does the other pipeline creates, its
 //    PIPELINE_REFLECTION answer carrying the mesh stages' limits after the record
 //    (RgfxSubmitGate.hpp);
-//  - SHARED_EVENT_NAMES (bit 26): a process hands its shared event to another through a port of
-//    the kext's (RgfxSharedEventUserClient.hpp), for which the kext posts SHARED_EVENT_NAME,
+//  - SHARED_EVENT_NAMES (bit 26): a process hands its shared event to another by a token the
+//    kext names (RgfxSharedTextures.cpp), for which it posts SHARED_EVENT_NAME,
 //    SHARED_EVENT_IMPORT and SHARED_EVENT_UNNAME, and the bundle's events take the values other
 //    holders give them on a queue of their own;
 //  - OPENCL_MODE (bit 27): the bundle makes the GL renderer's OpenCL kernels' pipelines of OpenCL
