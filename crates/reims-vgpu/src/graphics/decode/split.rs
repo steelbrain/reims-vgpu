@@ -311,10 +311,11 @@ pub(crate) const SPLIT_AFTER: Duration = Duration::from_micros(250);
 
 /// The least a part is walked before the walk cuts it inside a render pass, and the least of the
 /// buffer left to walk then ("Inside a render pass"): on a Radeon 780M, the walk's commit of the
-/// part and its make of the next are 2% of it. A cut of a small pass costs the GPU at most a tenth
-/// of it on an RTX 2080, an RX 550, an RX 7900 XTX and that 780M. On an M3 Max, whose GPU renders
-/// in tiles, it costs 0.2 to 0.6 ms, and a pass walked in 2 ms finished sooner all the same, cut
-/// in two, four or eight (measured by `draw_cost`'s `fish_cost`).
+/// part and its make of the next are 2% of it. It covers what a cut costs the GPU whatever the
+/// attachments' size: 0.01 to 0.05 ms in most passes on an RTX 2080, an RX 550, an RX 7900 XTX and
+/// that 780M, and up to 0.15 ms in one of blended draws at 2880 x 2880 on the RX 550. On an M3 Max,
+/// whose GPU renders in tiles, it is 0.2 to 0.6 ms, and a pass walked in 2 ms finished sooner all
+/// the same, cut in two, four or eight (measured by `draw_cost`'s `fish_cost`).
 pub(crate) const PASS_CUT_LEAST: Duration = Duration::from_micros(500);
 
 /// How many times a cut's own cost ([`PASS_CUT_NS_A_MIB`]) that least is, at the least. A cut
