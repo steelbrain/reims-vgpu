@@ -3064,6 +3064,9 @@ one ("arm64 guests: the boot check of our configuration", below), with:
 
 Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
 `kvm` on arm64 Linux, and `tcg,thread=multi` on x86-64 Linux and Windows.
+KVM runs the guest on the host's CPU, which needs pointer authentication
+and the Armv8.1 atomics (`paca`, `pacg` and `atomics` in `/proc/cpuinfo`):
+reims-ctl refuses to make or start an arm64 VM on a CPU without them.
 On Linux the guest's RAM is a shared memfd, allocated whole as QEMU starts
 ("Linux hosts: guest RAM resident from the start"), and on Windows shared
 memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which
