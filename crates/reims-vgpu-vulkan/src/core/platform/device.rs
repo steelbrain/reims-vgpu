@@ -544,7 +544,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// call: Metal's `recommendedMaxWorkingSetSize`; on the Vulkan platform the budget of the
     /// device-local heaps (`VK_EXT_memory_budget`) where the device has the extension, else their
     /// size. The graphics lane's deferred surfaces take a quarter of it, read once at its device's
-    /// start.
+    /// start, and its surfaces' caches a share of it, read again while the device runs.
     fn own_memory_budget(&self) -> u64;
     /// The bytes of the GPU's memory heaps, every one of them summed, as the platform answers: on
     /// the Vulkan platform their sizes, not their budgets, whatever memory lies under each. The

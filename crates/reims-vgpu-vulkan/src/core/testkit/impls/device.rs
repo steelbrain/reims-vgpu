@@ -175,6 +175,9 @@ pub struct DeviceModel {
     /// What [`is_integrated`](GpuDevice::is_integrated) answers
     /// ([`set_integrated`](Fk::set_integrated)).
     pub integrated: bool,
+    /// What [`own_memory_budget`](GpuDevice::own_memory_budget) answers
+    /// ([`set_own_memory_budget`](Fk::set_own_memory_budget)).
+    pub own_memory_budget: u64,
 }
 
 impl Default for DeviceModel {
@@ -185,6 +188,7 @@ impl Default for DeviceModel {
             caps: Arc::new(fake_caps()),
             unified_memory: true,
             integrated: true,
+            own_memory_budget: FAKE_OWN_MEMORY,
         }
     }
 }
@@ -809,9 +813,10 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         false
     }
 
-    /// The identity's working set ([`FAKE_OWN_MEMORY`]), unlogged.
+    /// The identity's working set ([`FAKE_OWN_MEMORY`]) unless
+    /// [`set_own_memory_budget`](Fk::set_own_memory_budget) set another, unlogged.
     fn own_memory_budget(&self) -> u64 {
-        FAKE_OWN_MEMORY
+        self.with_model(|m: &DeviceModel| m.own_memory_budget)
     }
 
     /// [`FAKE_MEMORY_HEAPS`], unlogged.
@@ -1179,6 +1184,12 @@ impl Fk<kind::Device> {
     /// `false` makes the fake a GPU of its own memory.
     pub fn set_unified_memory(&self, unified: bool) {
         self.with_model_mut(|m: &mut DeviceModel| m.unified_memory = unified);
+    }
+
+    /// Sets the bytes of the GPU's own memory the process may hold, which
+    /// [`own_memory_budget`](GpuDevice::own_memory_budget) answers from then on.
+    pub fn set_own_memory_budget(&self, bytes: u64) {
+        self.with_model_mut(|m: &mut DeviceModel| m.own_memory_budget = bytes);
     }
 
     /// Sets whether the device's GPU is an integrated one, which

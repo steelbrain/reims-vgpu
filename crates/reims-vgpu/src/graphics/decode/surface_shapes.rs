@@ -2293,6 +2293,73 @@ mod tests {
         assert_eq!((counts.found, counts.again), (1, 0), "the newest kept");
     }
 
+    /// The caches' budget follows what the GPU has free: read again on the age rule's timer while a
+    /// shape waits for it, 10 s after it was last read and no earlier, it trims no shape where it
+    /// grew past what they hold, and trims them again where it shrank
+    #[test]
+    fn the_caches_budget_is_read_again_while_shapes_wait() {
+        use std::time::Duration;
+        // [`shaped`]'s rig, the timer started before its cache, as at the device's make.
+        let mut r = rig(8);
+        let page = r.page;
+        take_shapes(&r);
+        r.dec.start_shape_age_timer();
+        let (free, reads) = (Arc::new(AtomicU64::new(500)), Arc::new(AtomicU64::new(0)));
+        r.dec.set_cache_budget(500);
+        let (of, read) = (Arc::clone(&free), Arc::clone(&reads));
+        r.dec.follow_cache_budget(move || {
+            read.fetch_add(1, Ordering::SeqCst);
+            of.load(Ordering::SeqCst)
+        });
+        r.dec.hold_resource_ids(0, 1);
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
+            RGFX_STATUS_OK
+        );
+        queues(&mut r);
+        assert_eq!(r.buffer(10, BLOCK, 2 * page), Ok(()));
+        // The shapes the budget trimmed: those that went, but for the age rule's.
+        let trimmed = |r: &Rig| {
+            let counts = r.dec.caches().counts().shapes;
+            counts.dropped - counts.aged
+        };
+        // The timer's next pass, which reads `bytes`.
+        let read_again = |r: &Rig, bytes: u64| {
+            free.store(bytes, Ordering::SeqCst);
+            (r.p.virtual_clock()).advance(shapes::UNREFERENCED_FOR + Duration::from_millis(2));
+            let mut looks = 0;
+            while r.dec.caches().cache_budget() != Some(bytes) {
+                looks += 1;
+                assert!(looks < 20_000, "the budget read again within 20 s");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        // Shapes of 8 rows of 4-byte texels, 32 bytes a texel of width: two past the budget.
+        texture(&mut r, 21, 80, (10, 8));
+        destroy(&mut r, 21);
+        texture(&mut r, 22, 80, (11, 8));
+        assert_eq!(trimmed(&r), 1, "past the budget read at the start");
+
+        destroy(&mut r, 22);
+        read_again(&r, 4096);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        r.dec.read_cache_budget_again();
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "not due again yet");
+        for (obj_id, width) in [(23, 12), (24, 13)] {
+            texture(&mut r, obj_id, 80, (width, 8));
+            destroy(&mut r, obj_id);
+        }
+        texture(&mut r, 25, 80, (14, 8));
+        assert_eq!(trimmed(&r), 1, "none within the budget it grew to");
+
+        read_again(&r, 500);
+        texture(&mut r, 26, 80, (5, 8));
+        destroy(&mut r, 26);
+        texture(&mut r, 27, 80, (1, 8));
+        assert_eq!(trimmed(&r), 2, "past the budget it shrank to");
+    }
+
     /// A shape a command buffer writes is dirty from its finish: a download copies it into the
     /// cache's buffer, at its place there, before it copies the buffer into the pages (rule 3),
     /// the buffer holding the pages here, its memory made before the first fill ([`buffer_made`]),

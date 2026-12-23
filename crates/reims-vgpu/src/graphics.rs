@@ -502,9 +502,9 @@ fn deferred_budget(features: u64, own_memory: u64) -> u64 {
 
 /// The bytes every IOSurface device cache may hold together (`SurfaceCaches::set_cache_budget`),
 /// of a GPU whose own memory's budget is `own_memory` ([`GpuDevice::own_memory_budget`], read
-/// once at the device's start, past the guest's RAM where QEMU preallocated it): half of it where
-/// the GPU shares the CPU's memory (`unified`), two thirds of it where the GPU has memory of its
-/// own.
+/// at the device's start, past the guest's RAM where QEMU preallocated it, and again while the VM
+/// runs, `SurfaceCaches`'s "Within a budget"): half of it where the GPU shares the CPU's memory
+/// (`unified`), two thirds of it where the GPU has memory of its own.
 ///
 /// Where the GPU shares the CPU's memory the caches are host RAM beside the guest's pages. A
 /// quarter, the deferred blocks' budget, held Safari's and a WebGL page's surfaces in place on a
@@ -1406,6 +1406,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // guest, so the caches leave it room.
             let cache_budget = cache_budget(own_memory, unified_memory);
             decoder.set_cache_budget(cache_budget);
+            // What is free of that memory changes while the VM runs, as a game beside it ends, and
+            // the caches' budget follows it.
+            let device = gpu_device.clone_ref();
+            decoder.follow_cache_budget(move || {
+                self::cache_budget(device.own_memory_budget(), unified_memory)
+            });
             if deferred_budget != 0 {
                 log::info!(
                     target: "reims_vgpu::graphics",

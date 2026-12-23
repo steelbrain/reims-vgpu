@@ -300,8 +300,11 @@
 //!
 //! - **Within a budget.** The device bounds every cache, deferred or not, by one budget together
 //!   ([`SurfaceCaches::set_cache_budget`]), a share of the GPU's memory's budget as the platform
-//!   answers it at the device's start ([`GpuDevice::own_memory_budget`]), on any GPU (`graphics`'s
-//!   `cache_budget`). On a GPU that shares the CPU's memory a cache is host RAM beside the
+//!   answers it ([`GpuDevice::own_memory_budget`]), on any GPU (`graphics`'s `cache_budget`): at
+//!   the device's start, and in the per-shape form again while shapes no texture references wait,
+//!   at most once in [`BUDGET_KEPT`], off the frames' threads
+//!   ([`Caches::read_cache_budget_again`]), as what other processes leave free of the GPU's memory
+//!   changes while the VM runs. On a GPU that shares the CPU's memory a cache is host RAM beside the
 //!   guest's pages, and the budget is half of it, twice the deferred blocks' (a quarter, measured
 //!   too tight: on a Radeon 780M it held a WebGL page's surfaces in place, and its frames fell by
 //!   a quarter). On a GPU of its own memory a cache is that memory, beside everything else the
@@ -2153,6 +2156,19 @@ impl Failure {
     }
 }
 
+/// How long the caches' budget stands before the platform is asked for it again
+/// ([`Caches::read_cache_budget_again`]).
+const BUDGET_KEPT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What the caches' budget is read again from ([`Caches::follow_cache_budget`]).
+struct BudgetSource {
+    /// The budget now.
+    read: Box<dyn Fn() -> u64 + Send + Sync>,
+    now: Now,
+    /// When it may be read next, on `now`'s clock, in nanoseconds.
+    due: AtomicU64,
+}
+
 /// The name of the shapes' age rule's timer's thread ([`AgeTimer`]).
 const SHAPE_AGE_THREAD: &str = "reims-vgpu.graphics-shape-age";
 
@@ -2168,7 +2184,9 @@ pub(super) const AGE_SLACK: u64 = 1_000_000;
 /// it waits with no deadline; the first shape to come to wait tells it ([`shapes::Idle`]), and
 /// its deadline is a period on ([`Self::idle`]), no earlier than that shape's age; each pass
 /// sets the next, the age of the oldest shape left waiting. So it wakes once at each such age,
-/// and never while no shape waits. A shape that comes to wait while a deadline is set leaves it,
+/// and never while no shape waits. Before its pass it reads the caches' budget again where that is
+/// due ([`Caches::read_cache_budget_again`]): the budget trims the shapes that wait and no other,
+/// so it is read while there is any. A shape that comes to wait while a deadline is set leaves it,
 /// as that shape ages no earlier than the shapes already waiting unless it went unused while a
 /// texture referenced it: it then goes at the next pass, a period late at most. Times are the
 /// platform's monotonic clock's, in nanoseconds.
@@ -2260,6 +2278,7 @@ impl AgeTimer {
                 crate::entry::run(|_| {
                     let caches = caches.upgrade()?;
                     self.passes.fetch_add(1, Ordering::Relaxed);
+                    caches.read_cache_budget_again();
                     let next = caches.lock().age_on_timer();
                     drop(caches);
                     next
@@ -3992,7 +4011,8 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     deferred_budget: u64,
     deferred_bytes: u64,
     /// The bytes every cache may hold at once, deferred or not, which the device sets at its make
-    /// ([`Self::set_cache_budget`]; the module doc, "Within a budget"), `None` until it does; the
+    /// and as it reads it again ([`Self::set_cache_budget`]; the module doc, "Within a budget"),
+    /// `None` until it does; the
     /// bytes every cache holds, and the most they held at once.
     cache_budget: Option<u64>,
     cache_bytes: u64,
@@ -10086,6 +10106,8 @@ pub(crate) struct Caches<P: Platform> {
     hold_taken: AtomicBool,
     /// The age rule's timer, where it runs ([`Self::start_age_timer`]), stopped as the caches go.
     age_timer: OnceLock<AgeStop>,
+    /// What the caches' budget is read again from, where it is ([`Self::follow_cache_budget`]).
+    budget_source: OnceLock<BudgetSource>,
     /// Every cache's copies are staged ([`Self::set_staged`]).
     staged: AtomicBool,
     /// The spare surfaces over Direct3D 11 textures made ahead ([`Self::set_drawn`], `exported`).
@@ -11312,6 +11334,7 @@ impl<P: Platform> Caches<P> {
             hold_wake: OnceLock::new(),
             hold_taken: AtomicBool::new(false),
             age_timer: OnceLock::new(),
+            budget_source: OnceLock::new(),
             staged: AtomicBool::new(false),
             #[cfg(windows)]
             drawn_spares: OnceLock::new(),
@@ -12577,9 +12600,42 @@ impl<P: Platform> Caches<P> {
     }
 
     /// Sets the bytes every cache may hold at once, deferred or not, on any GPU (the module doc,
-    /// "Within a budget"): set once, at the device's make.
+    /// "Within a budget"): at the device's make, and as it is read again
+    /// ([`Self::read_cache_budget_again`]).
     pub(crate) fn set_cache_budget(&self, budget: u64) {
         self.lock().set_cache_budget(budget);
+    }
+
+    /// Has the caches' budget read again from `read` as it comes due
+    /// ([`Self::read_cache_budget_again`]), first [`BUDGET_KEPT`] on, on `now`'s clock: set once,
+    /// at the device's make, beside [`Self::set_cache_budget`]; a second is ignored.
+    pub(crate) fn follow_cache_budget(
+        &self,
+        read: impl Fn() -> u64 + Send + Sync + 'static,
+        now: Now,
+    ) {
+        let due = now().saturating_add(BUDGET_KEPT).as_nanos();
+        let _ = self.budget_source.set(BudgetSource {
+            read: Box::new(read),
+            now,
+            due: AtomicU64::new(due),
+        });
+    }
+
+    /// Reads the caches' budget again, more or less than it was, where [`BUDGET_KEPT`] went by
+    /// since it was last read, and nowhere else: the platform is asked with no lock held, on the
+    /// age rule's timer's thread ([`AgeTimer`]), so no frame waits for its answer.
+    pub(super) fn read_cache_budget_again(&self) {
+        let Some(source) = self.budget_source.get() else {
+            return;
+        };
+        let now = (source.now)();
+        if now.as_nanos() < source.due.load(Ordering::Relaxed) {
+            return;
+        }
+        let due = now.saturating_add(BUDGET_KEPT).as_nanos();
+        source.due.store(due, Ordering::Relaxed);
+        self.set_cache_budget((source.read)());
     }
 
     /// Has a deferred block ask with its surface's layout from now on

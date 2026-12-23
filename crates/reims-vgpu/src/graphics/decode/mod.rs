@@ -2399,10 +2399,25 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Sets the bytes every device cache may hold at once, deferred or not ([`surface_cache`],
-    /// "Within a budget"), on any GPU: set once, at the device's make; without it the caches hold
-    /// what the platform makes.
+    /// "Within a budget"), on any GPU: at the device's make; without it the caches hold what the
+    /// platform makes.
     pub(crate) fn set_cache_budget(&self, budget: u64) {
         self.surface_caches.set_cache_budget(budget);
+    }
+
+    /// Has that budget read again from `read` while the VM runs, on the platform's clock
+    /// ([`surface_cache::Caches::follow_cache_budget`]): set once, at the device's make.
+    pub(crate) fn follow_cache_budget(&self, read: impl Fn() -> u64 + Send + Sync + 'static) {
+        let platform = Arc::clone(&self.platform);
+        let now = Arc::new(move || platform.clock().now_mono());
+        self.surface_caches.follow_cache_budget(read, now);
+    }
+
+    /// Reads that budget again where it is due, as the shapes' age rule's timer does (for the
+    /// tests).
+    #[cfg(test)]
+    pub(crate) fn read_cache_budget_again(&self) {
+        self.surface_caches.read_cache_budget_again();
     }
 
     /// The ledger of the contexts' blocks of the guest's Shared pool, over which

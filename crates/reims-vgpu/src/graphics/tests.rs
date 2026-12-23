@@ -13254,14 +13254,15 @@ fn the_caches_budget_is_half_of_shared_memory_and_two_thirds_of_a_gpus_own() {
 
 /// A device bounds its IOSurface device caches on any GPU, set at its make: at half of the
 /// GPU's own memory's budget where the GPU shares the CPU's memory, and at two thirds of it where
-/// the GPU has memory of its own
+/// the GPU has memory of its own; and at the same share of what that budget is then, more or less,
+/// once 10 s went by
 #[test]
 fn a_device_bounds_its_caches_on_a_gpu_of_its_own_memory_too() {
     for unified in [true, false] {
         let raised = Arc::new(AtomicU32::new(0));
         let platform = Arc::new(FakePlatform::new());
         platform.device().set_unified_memory(unified);
-        let (device, _platform) = headless_over(&raised, platform);
+        let (device, platform) = headless_over(&raised, platform);
         let expected = if unified {
             FAKE_OWN_MEMORY / 2
         } else {
@@ -13272,6 +13273,16 @@ fn a_device_bounds_its_caches_on_a_gpu_of_its_own_memory_too() {
             Some(expected),
             "unified memory: {unified}"
         );
+        for own_memory in [2 * FAKE_OWN_MEMORY, FAKE_OWN_MEMORY / 4] {
+            platform.device().set_own_memory_budget(own_memory);
+            platform.virtual_clock().advance(Duration::from_secs(10));
+            device.control.decoder().read_cache_budget_again();
+            assert_eq!(
+                device.control.decoder().caches().cache_budget(),
+                Some(super::cache_budget(own_memory, unified)),
+                "unified memory: {unified}, {own_memory:#x} bytes"
+            );
+        }
     }
 }
 

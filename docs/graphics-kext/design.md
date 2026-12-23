@@ -966,7 +966,7 @@ Stages:
       locks, which a cache keeps in the GPU's memory (lane tiledlock, jobs
       m3-max-37869 and 37870). The caches fit one budget together, deferred
       or not, on any GPU, a share of the GPU's memory budget as the platform
-      answers it at the device's start. They are host RAM beside the guest's
+      answers it, read again while the VM runs. They are host RAM beside the guest's
       pages here, and the budget is half of it, twice the deferred blocks'
       (a quarter held a WebGL page's surfaces in place on a Radeon 780M with
       an 8 GiB guest, at 1385 MiB, and its frames fell from 33.0 to 24.6 a
