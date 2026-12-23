@@ -9,10 +9,11 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::{
-    Beside, Footprints, GUEST_RAM, Helper, HelperEnd, HelperRun, Limits, MEMORY_MOST, SERVED_NONE,
-    Seats, TIME_MOST, admits, end_with_parent, hold_guest_ram, host, seat_cap,
+    Awake, Beside, Footprints, GAP_MOST, GUEST_RAM, Helper, HelperEnd, HelperRun, Limits,
+    MEMORY_MOST, POLL, SERVED_NONE, Seats, TIME_MOST, admits, end_with_parent, hold_guest_ram,
+    host, seat_cap,
 };
-use crate::core::platform::os::Clock;
+use crate::core::platform::os::{Clock, MonoTime};
 use crate::os::OsClock;
 
 /// The variable that makes this test binary a stand-in helper, and names what it does.
@@ -339,6 +340,25 @@ fn a_helper_past_its_time_cap_is_killed_over_time() {
     assert!(took < Duration::from_secs(20), "{took:?}");
     assert!(!host::alive(pid));
     seats.remove_files();
+}
+
+/// A host's sleep between two polls does not run a helper's time out: an hour's gap counts as
+/// [`GAP_MOST`], while polls on an awake host, on time or late, count whole and reach the cap.
+#[test]
+fn a_host_s_sleep_is_not_the_helper_s_time() {
+    let mut now = MonoTime::from_nanos(7);
+    let mut awake = Awake::since(now);
+    let mut after = |gap: Duration| {
+        now = now.saturating_add(gap);
+        awake.read(now)
+    };
+    assert_eq!(after(POLL), POLL);
+    assert_eq!(after(Duration::from_secs(3600)), POLL + GAP_MOST);
+    let late = Duration::from_millis(900);
+    assert_eq!(after(late), POLL + GAP_MOST + late);
+    let polls = TIME_MOST.as_nanos() / POLL.as_nanos();
+    let ran = (0..polls).fold(Duration::ZERO, |_, _| after(POLL));
+    assert_eq!(ran, TIME_MOST + POLL + GAP_MOST + late);
 }
 
 /// A cancel kills the helper at once, and its process is gone when the end is known.

@@ -82,7 +82,12 @@
 //! ([`Footprints`]): the helper's cap, the largest footprint, and the largest growth from one read
 //! to the next, which bounds how far past the cap a helper can get before its kill.
 //!
-//! **The time cap** is wall time from the process's start, [`Limits::time`], on every OS.
+//! **The time cap** is the time the host was awake since the process's start, [`Limits::time`], on
+//! every OS. The clock of the library's deadlines counts the time the host sleeps, while the
+//! helper compiles nothing: a helper running as a laptop's lid closed would be past its cap at the
+//! wake, killed, and its stage refused from then on. So the helper's thread adds up the time from
+//! poll to poll instead, a gap longer than a poll takes on an awake host counting as [`GAP_MOST`]
+//! alone ([`Awake`]).
 //!
 //! **The library's end ends the helper**, by each OS's own means, so no helper outlives the
 //! process that started it, and nothing at that process's exit waits for one:
@@ -162,6 +167,10 @@ pub const TIME_MOST: Duration = Duration::from_secs(10 * 60);
 /// cancel. A cancel wakes it at once.
 pub(crate) const POLL: Duration = Duration::from_millis(100);
 
+/// The most the time from one poll to the next adds to a helper's time ([`Awake`]). A poll comes
+/// [`POLL`] after the last, later on a loaded host, and a gap past this is the host's sleep.
+const GAP_MOST: Duration = Duration::from_secs(1);
+
 /// How often the first helper that waits reads the host's room again while the room keeps it
 /// waiting: a read walks the guest's RAM's pages (`mincore`).
 const ROOM_POLL: Duration = Duration::from_secs(1);
@@ -183,7 +192,7 @@ pub(crate) struct Limits {
     /// counts): a helper alone on the host's seats is held lower where the room at its seat is less
     /// ([`seat_cap`]).
     pub(crate) memory: u64,
-    /// The longest it may run, in wall time from its start.
+    /// The longest it may run, from its start, in time the host is awake ([`Awake`]).
     pub(crate) time: Duration,
 }
 
@@ -895,13 +904,13 @@ fn run_watched<T: Send + 'static>(
             return (HelperEnd::NotStarted(format!("its talk: {e}")), none, None);
         }
     };
-    let deadline = Deadline::Mono(started.saturating_add(run.limits.time));
     let caps = Caps {
         memory: cap,
         ceiling: run.limits.memory,
-        deadline,
+        time: run.limits.time,
     };
-    let (end, footprints) = poll(&mut child, &watched, caps, place, shared, clock);
+    let awake = Awake::since(started);
+    let (end, footprints) = poll(&mut child, &watched, caps, awake, place, shared, clock);
     // The talk ends once the process has: its pipes read their end, and its writes fail.
     let said = talking.join().ok();
     // `watched` goes before `child`, whose process handle it reads on Windows.
@@ -931,8 +940,36 @@ struct Caps {
     memory: u64,
     /// The ceiling, [`Limits::memory`]: a cap below it is the room's.
     ceiling: u64,
-    /// Its time cap.
-    deadline: Deadline,
+    /// Its time cap, [`Limits::time`].
+    time: Duration,
+}
+
+/// How long a helper has run while the host was awake, read once a poll: the time between the
+/// reads, each gap at [`GAP_MOST`] at most, so that a host's sleep adds that and no more.
+#[derive(Debug)]
+struct Awake {
+    /// The read before, or the helper's start.
+    last: MonoTime,
+    /// The time counted up to `last`.
+    run: Duration,
+}
+
+impl Awake {
+    /// Nothing counted yet of a helper that started at `start`.
+    fn since(start: MonoTime) -> Awake {
+        Awake {
+            last: start,
+            run: Duration::ZERO,
+        }
+    }
+
+    /// The time counted up to `now`.
+    fn read(&mut self, now: MonoTime) -> Duration {
+        let gap = now.saturating_duration_since(self.last);
+        self.last = now;
+        self.run = self.run.saturating_add(gap.min(GAP_MOST));
+        self.run
+    }
 }
 
 impl Caps {
@@ -957,6 +994,7 @@ fn poll(
     child: &mut Child,
     watched: &host::Watched,
     caps: Caps,
+    mut awake: Awake,
     place: &Place,
     shared: &Shared,
     clock: &OsClock,
@@ -969,6 +1007,7 @@ fn poll(
         if let Some(end) = ended(child) {
             break end;
         }
+        let ran = awake.read(clock.now_mono());
         let killed = if shared.state.lock().cancelled {
             Some(HelperEnd::Cancelled)
         } else {
@@ -978,7 +1017,7 @@ fn poll(
             });
             match read {
                 Ok(bytes) if bytes > caps.memory => Some(caps.past_memory(bytes)),
-                Ok(_) => caps.deadline.reached(clock).then_some(HelperEnd::OverTime),
+                Ok(_) => (ran >= caps.time).then_some(HelperEnd::OverTime),
                 // A process that ended since the look above has no footprint to read.
                 Err(e) => match ended(child) {
                     Some(end) => break end,
