@@ -506,7 +506,17 @@ pub trait GraphicsVideoSession<P: Platform>: Send + Sync {
     /// command buffer, and starts nothing.
     fn decode(&self, decode: &VideoDecode<'_, P>) -> RaiseResult<Decoded>;
 
-    /// Starts the encode of `encode`'s frame, after the session's earlier work, and answers the
+    /// Takes the settings an encode op carries, for that op's frame and every later one: called
+    /// before anything of the op that can be refused for a passing reason is looked at, as the
+    /// guest sends its settings when they change and never again, whatever becomes of the frame
+    /// they came with. An `Err` faults the command buffer, and leaves the settings before them. A
+    /// session that does not encode takes none.
+    fn encode_settings(&self, _settings: &RgfxVideoEncodeSettings) -> RaiseResult<()> {
+        Ok(())
+    }
+
+    /// Starts the encode of `encode`'s frame, at the settings the session last took
+    /// ([`Self::encode_settings`]), after the session's earlier work, and answers the
     /// value [`Self::event`] reaches once the frame's access unit and its result are in the
     /// guest's buffers, whatever the result says. An `Err` faults the command buffer, and starts
     /// nothing; a session that does not encode faults every encode.
@@ -898,8 +908,6 @@ pub struct VideoEncode<'a, P: Platform> {
     /// Whether the frame is coded in place of the session's last one
     /// (`RGFX_VIDEO_ENCODE_IN_PLACE`).
     pub in_place: bool,
-    /// The settings from this frame on, where they changed since the session's last encode.
-    pub settings: Option<RgfxVideoEncodeSettings>,
 }
 
 /// A block of the region as the host's video devices take memory ([`PlanePages`]): its bytes in
@@ -1212,22 +1220,21 @@ fn encode_op<P: Platform>(
             session.codec()
         )));
     }
-    let settings = match m.settings_size {
-        0 => None,
-        size => {
-            let bytes = usize::try_from(size).ok().and_then(|n| rest.get(..n));
-            let settings = bytes.and_then(|b| RgfxVideoEncodeSettings::read_from_prefix(b).ok());
-            match settings {
-                Some((settings, _)) => Some(settings),
-                None => {
-                    return Err(fault(format_args!(
-                        "settings of {size} bytes: past its end, or fewer than {}",
-                        size_of::<RgfxVideoEncodeSettings>()
-                    )));
-                }
-            }
-        }
-    };
+    if m.settings_size != 0 {
+        let size = m.settings_size;
+        let bytes = usize::try_from(size).ok().and_then(|n| rest.get(..n));
+        let settings = bytes.and_then(|b| RgfxVideoEncodeSettings::read_from_prefix(b).ok());
+        let Some((settings, _)) = settings else {
+            return Err(fault(format_args!(
+                "settings of {size} bytes: past its end, or fewer than {}",
+                size_of::<RgfxVideoEncodeSettings>()
+            )));
+        };
+        // The guest's driver sends its settings where they differ from the last it sent: a frame
+        // refused below must not take them with it, or a session's later frames would have none,
+        // or be coded at the ones before, with nothing said to the guest.
+        session.encode_settings(&settings)?;
+    }
     let bitstream = objs.require_buffer(m.bitstream_buffer_obj_id)?;
     let in_bitstream = (m.bitstream_offset.checked_add(m.bitstream_capacity))
         .is_some_and(|end| m.bitstream_capacity > 0 && end <= bitstream.length());
@@ -1293,7 +1300,6 @@ fn encode_op<P: Platform>(
         frame_index: m.frame_index,
         force_keyframe: m.flags & RGFX_VIDEO_ENCODE_FORCE_KEYFRAME != 0,
         in_place: m.flags & RGFX_VIDEO_ENCODE_IN_PLACE != 0,
-        settings,
     };
     let value = session.encode(&encode)?;
     // The session reads the source from here, whatever becomes of the buffer.

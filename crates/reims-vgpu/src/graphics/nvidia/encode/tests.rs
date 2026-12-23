@@ -543,6 +543,9 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
                     15 => Some(RgfxVideoEncodeSettings { qp_p: 26, ..s }),
                     _ => None,
                 };
+                if let Some(settings) = &frame_settings {
+                    (session.encode_settings(settings)).expect("settings the session takes");
+                }
                 let encode = VideoEncode {
                     luma: plane(0, u64::from(height)),
                     chroma: plane(chroma_at as u64, u64::from(height / 2)),
@@ -554,7 +557,6 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
                     frame_index: n,
                     force_keyframe: n == 10,
                     in_place: false,
-                    settings: frame_settings,
                 };
                 let value = session
                     .encode(&encode)
@@ -794,6 +796,14 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
                 write_frame(&source, &s, pitch, chroma_at, index as usize);
                 let changed = qp != Some(at);
                 qp = Some(at);
+                let frame_settings = changed.then_some(RgfxVideoEncodeSettings {
+                    qp_i: at,
+                    qp_p: at,
+                    ..s
+                });
+                if let Some(settings) = &frame_settings {
+                    (session.encode_settings(settings)).expect("settings the session takes");
+                }
                 let encode = VideoEncode {
                     luma: plane(0, u64::from(height)),
                     chroma: plane(chroma_at as u64, u64::from(height / 2)),
@@ -805,11 +815,6 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
                     frame_index: index,
                     force_keyframe: false,
                     in_place,
-                    settings: changed.then_some(RgfxVideoEncodeSettings {
-                        qp_i: at,
-                        qp_p: at,
-                        ..s
-                    }),
                 };
                 let value = session
                     .encode(&encode)
@@ -1054,6 +1059,10 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                         (cb.wait_until_completed(OnFault::Return)).expect("its wait");
                         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
                     }
+                    let frame_settings = (n == 0).then_some(s);
+                    if let Some(settings) = &frame_settings {
+                        (session.encode_settings(settings)).expect("settings the session takes");
+                    }
                     let encode = VideoEncode {
                         luma: plane(layout.planes[0], u64::from(height)),
                         chroma: plane(layout.planes[1], u64::from(height / 2)),
@@ -1065,7 +1074,6 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                         frame_index: n,
                         force_keyframe: n == 6,
                         in_place: false,
-                        settings: (n == 0).then_some(s),
                     };
                     let value = session
                         .encode(&encode)
@@ -1213,6 +1221,10 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
     ];
     for (at, &(n, in_place, status)) in tries.iter().enumerate() {
         write_planes::<P>(&source, &s, planes, n as usize);
+        let frame_settings = (at == 0).then_some(s);
+        if let Some(settings) = &frame_settings {
+            (session.encode_settings(settings)).expect("settings the session takes");
+        }
         let encode = VideoEncode {
             luma: plane(planes[0], u64::from(height)),
             chroma: plane(planes[1], u64::from(height / 2)),
@@ -1224,7 +1236,6 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
             frame_index: n,
             force_keyframe: false,
             in_place,
-            settings: (at == 0).then_some(s),
         };
         let value = session
             .encode(&encode)
@@ -1368,6 +1379,14 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
             std::thread::sleep(Duration::from_secs(2));
         }
         write_planes::<P>(&source, &s, planes, n as usize);
+        let frame_settings = match n {
+            0 => Some(s),
+            2 => Some(changed),
+            _ => None,
+        };
+        if let Some(settings) = &frame_settings {
+            (session.encode_settings(settings)).expect("settings the session takes");
+        }
         let encode = VideoEncode {
             luma: plane(planes[0], u64::from(height)),
             chroma: plane(planes[1], u64::from(height / 2)),
@@ -1379,11 +1398,6 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
             frame_index: n,
             force_keyframe: false,
             in_place: false,
-            settings: match n {
-                0 => Some(s),
-                2 => Some(changed),
-                _ => None,
-            },
         };
         let start = StdRuntime.now();
         let value = session
@@ -1540,6 +1554,10 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
     };
     for n in 0..4u64 {
         write_planes::<FakePlatform>(&source, &s, planes, n as usize);
+        let frame_settings = (n == 0).then_some(s);
+        if let Some(settings) = &frame_settings {
+            (session.encode_settings(settings)).expect("settings the session takes");
+        }
         let encode = VideoEncode {
             luma: plane(planes[0], u64::from(height)),
             chroma: plane(planes[1], u64::from(height / 2)),
@@ -1551,7 +1569,6 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
             frame_index: n,
             force_keyframe: false,
             in_place: false,
-            settings: (n == 0).then_some(s),
         };
         let value = session
             .encode(&encode)
@@ -1654,6 +1671,10 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     };
     for n in 0..4u64 {
         write_planes::<P>(&source, &s, planes, n as usize);
+        let frame_settings = (n == 0).then_some(s);
+        if let Some(settings) = &frame_settings {
+            (session.encode_settings(settings)).expect("settings the session takes");
+        }
         let encode = VideoEncode {
             luma: plane(planes[0], u64::from(height)),
             chroma: plane(planes[1], u64::from(height / 2)),
@@ -1665,7 +1686,6 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
             frame_index: n,
             force_keyframe: false,
             in_place: false,
-            settings: (n == 0).then_some(s),
         };
         let value = session
             .encode(&encode)
@@ -1772,6 +1792,10 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
             encoder.fills.filler.as_mut().expect("a filler").fail_copies = 1;
         }
         write_planes::<P>(&source, &s, planes, n as usize);
+        let frame_settings = (n == 0).then_some(s);
+        if let Some(settings) = &frame_settings {
+            (session.encode_settings(settings)).expect("settings the session takes");
+        }
         let encode = VideoEncode {
             luma: plane(planes[0], u64::from(height)),
             chroma: plane(planes[1], u64::from(height / 2)),
@@ -1783,7 +1807,6 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
             frame_index: n,
             force_keyframe: false,
             in_place: false,
-            settings: (n == 0).then_some(s),
         };
         let value = session
             .encode(&encode)

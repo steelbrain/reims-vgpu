@@ -25,7 +25,8 @@
 //!   `min_qp`, `max_qp` and a change of `quality` alone are not taken: the VA crate's encoder has
 //!   no such setting. An encoder the driver does not make fails its frame, and each later frame
 //!   that carries no settings makes it again until one is made, as the guest sends its settings
-//!   once: a refusal that passes fails the frames up to its end alone.
+//!   once: a refusal that passes fails the frames up to its end alone. A change the encoder
+//!   refuses fails its frame too, and the next frame makes a new encoder of the new settings.
 //! - **A frame** ([`VaEncoder::encode_into`]) reaches the encoder on the session's encode
 //!   thread one of two ways. By the device's GPU, where the session's copies give a filler
 //!   (`super::GpuCopies`; on Linux the rt platform's, `super::fill`, and on Windows none, as rt

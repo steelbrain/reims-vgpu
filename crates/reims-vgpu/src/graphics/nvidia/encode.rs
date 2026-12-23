@@ -36,7 +36,9 @@
 //!   a change of `quality` alone are not taken, as the VA-API arm takes none of them. An encoder
 //!   NVENC does not make fails its frame, and each later frame that carries no settings makes it
 //!   again until one is made, as the guest sends its settings once: a refusal that passes (the
-//!   GPU's encode sessions taken elsewhere on the host) fails the frames up to its end alone.
+//!   GPU's encode sessions taken elsewhere on the host) fails the frames up to its end alone. A
+//!   change NVENC refuses fails its frame too, and the next frame makes a new encoder of the new
+//!   settings.
 //! - **A frame** ([`NvencHostEncoder::encode_into`]) reaches NVENC on the session's encode thread
 //!   one of two ways. By the runtime device's GPU, where CUDA imports the device's exportable
 //!   buffers (`super::imports_caches`): a copy of the source's planes, where they lie, in the

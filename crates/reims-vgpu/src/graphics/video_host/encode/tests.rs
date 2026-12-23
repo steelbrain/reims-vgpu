@@ -187,7 +187,6 @@ fn encode<'a>(
     source: &'a FakeBuffer,
     out: &'a FakeBuffer,
     index: u64,
-    settings: Option<RgfxVideoEncodeSettings>,
 ) -> VideoEncode<'a, P> {
     let (luma, chroma) = planes(source, 64, 32);
     VideoEncode {
@@ -201,8 +200,17 @@ fn encode<'a>(
         frame_index: index,
         force_keyframe: false,
         in_place: false,
-        settings,
     }
+}
+
+/// Hands `s` an encode op that carries `settings`: the settings, then `encode`.
+fn with_settings(
+    s: &HostEncodeSession<P>,
+    settings: RgfxVideoEncodeSettings,
+    encode: &VideoEncode<'_, P>,
+) -> RaiseResult<u64> {
+    s.encode_settings(&settings)?;
+    s.encode(encode)
 }
 
 fn event_of(s: &HostEncodeSession<P>) -> &<P as Platform>::SharedEvent {
@@ -249,16 +257,16 @@ fn an_encode_writes_its_access_unit_then_its_result_then_signals() {
     let src = source(&p);
     let (first, second) = (buffer(&p, 4096, SHARED), buffer(&p, 4096, SHARED));
     assert_eq!(
-        s.encode(&encode(&src, &first, 0, Some(settings())))
+        with_settings(&s, settings(), &encode(&src, &first, 0))
             .unwrap(),
         1
     );
-    assert_eq!(s.encode(&encode(&src, &second, 1, None)).unwrap(), 2);
+    assert_eq!(s.encode(&encode(&src, &second, 1)).unwrap(), 2);
     // Frame 1 again, in place of the last: the backend is told so.
     let again = buffer(&p, 4096, SHARED);
     let in_place = VideoEncode {
         in_place: true,
-        ..encode(&src, &again, 1, None)
+        ..encode(&src, &again, 1)
     };
     assert_eq!(s.encode(&in_place).unwrap(), 3);
     assert!(event_of(&s).wait_until_signaled_value(3, 10_000));
@@ -348,8 +356,8 @@ fn an_encode_session_s_end_says_its_frames_times() {
     .unwrap();
     assert_eq!(s.counts.lock().times(), "");
     let (src, out) = (source(&p), buffer(&p, 4096, SHARED));
-    s.encode(&encode(&src, &out, 0, Some(settings()))).unwrap();
-    s.encode(&encode(&src, &out, 1, None)).unwrap();
+    with_settings(&s, settings(), &encode(&src, &out, 0)).unwrap();
+    s.encode(&encode(&src, &out, 1)).unwrap();
     first.send(()).unwrap();
     second.send(()).unwrap();
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
@@ -369,11 +377,11 @@ fn an_overflow_and_a_failure_are_results_and_are_signalled() {
     let src = source(&p);
     let (first, second) = (buffer(&p, 4096, SHARED), buffer(&p, 4096, SHARED));
     assert_eq!(
-        s.encode(&encode(&src, &first, 0, Some(settings())))
+        with_settings(&s, settings(), &encode(&src, &first, 0))
             .unwrap(),
         1
     );
-    assert_eq!(s.encode(&encode(&src, &second, 1, None)).unwrap(), 2);
+    assert_eq!(s.encode(&encode(&src, &second, 1)).unwrap(), 2);
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
     let b = bytes(&first);
     assert!(b[..1024].iter().all(|&x| x == UNTOUCHED));
@@ -403,45 +411,114 @@ fn an_encode_the_session_cannot_take_faults_and_spends_no_value() {
     let s = session(&p, vec![], &log);
     let src = source(&p);
     let out = buffer(&p, 4096, SHARED);
-    assert!(s.encode(&encode(&src, &out, 0, None)).is_err());
+    assert!(s.encode(&encode(&src, &out, 0)).is_err());
     let odd = RgfxVideoEncodeSettings {
         width: 63,
         ..settings()
     };
-    assert!(s.encode(&encode(&src, &out, 0, Some(odd))).is_err());
+    assert!(with_settings(&s, odd, &encode(&src, &out, 0)).is_err());
     let cabac_baseline = RgfxVideoEncodeSettings {
         profile: RGFX_VIDEO_H264_BASELINE,
         entropy: RGFX_VIDEO_ENTROPY_CABAC,
         ..settings()
     };
     assert!(
-        s.encode(&encode(&src, &out, 0, Some(cabac_baseline)))
+        with_settings(&s, cabac_baseline, &encode(&src, &out, 0))
             .is_err()
     );
     let ten_bits = RgfxVideoEncodeSettings {
         format: RGFX_VIDEO_FORMAT_P010,
         ..settings()
     };
-    assert!(s.encode(&encode(&src, &out, 0, Some(ten_bits))).is_err());
+    assert!(with_settings(&s, ten_bits, &encode(&src, &out, 0)).is_err());
     let wide = RgfxVideoEncodeSettings {
         width: 8192,
         ..settings()
     };
-    assert!(s.encode(&encode(&src, &out, 0, Some(wide))).is_err());
+    assert!(with_settings(&s, wide, &encode(&src, &out, 0)).is_err());
     let taller = RgfxVideoEncodeSettings {
         height: 40,
         ..settings()
     };
-    assert!(s.encode(&encode(&src, &out, 0, Some(taller))).is_err());
-    let mut inside = encode(&src, &out, 0, Some(settings()));
+    assert!(with_settings(&s, taller, &encode(&src, &out, 0)).is_err());
+    let mut inside = encode(&src, &out, 0);
     inside.result_offset = 512;
-    assert!(s.encode(&inside).is_err());
+    assert!(with_settings(&s, settings(), &inside).is_err());
     assert!(log.lock().is_empty());
     assert_eq!(
-        s.encode(&encode(&src, &out, 0, Some(settings()))).unwrap(),
+        with_settings(&s, settings(), &encode(&src, &out, 0)).unwrap(),
         1
     );
     drop(s);
+}
+
+/// The settings an encode carries stay the session's where the encode is refused, as the guest
+/// sends them once: the next frame, which carries none, takes them to the encoder, a session's
+/// first settings and a change of them alike, and the frame after it carries none.
+#[test]
+fn the_settings_of_a_refused_encode_go_with_the_next_frame() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    let src = source(&p);
+    let out = buffer(&p, 4096, SHARED);
+    let lower = RgfxVideoEncodeSettings {
+        qp_p: 40,
+        ..settings()
+    };
+    for (n, sent) in [settings(), lower].into_iter().enumerate() {
+        let first = 2 * n as u64;
+        // Refused for its result inside the access unit's capacity, after its settings.
+        let mut refused = encode(&src, &out, first);
+        refused.result_offset = 512;
+        assert!(with_settings(&s, sent, &refused).is_err());
+        for index in [first, first + 1] {
+            let taken = s.encode(&encode(&src, &out, index));
+            assert_eq!(taken.expect("the settings were sent"), index + 1);
+        }
+        assert!(event_of(&s).wait_until_signaled_value(first + 2, 10_000));
+        let took: Vec<_> = (log.lock().iter())
+            .filter(|seen| matches!(seen, Seen::Took(index, ..) if *index >= first))
+            .cloned()
+            .collect();
+        let expected = [
+            Seen::Took(first, true, false, false),
+            Seen::Took(first + 1, false, false, false),
+        ];
+        assert_eq!(took, expected, "{sent:?}");
+        assert_eq!(s.state.lock().settings, Some(sent));
+    }
+    drop(s);
+}
+
+/// Settings the encoder there is refused are not lost: it goes, its frame failing, and the next
+/// frame, which carries none, makes an encoder of them, as it does where one is not made.
+#[test]
+fn settings_an_encoder_refuses_make_the_next_one() {
+    let mut made = MadeEncoder::<u32>::default();
+    let settings = |qp_p| RgfxVideoEncodeSettings {
+        qp_p,
+        ..settings()
+    };
+    // The fake encoder is the QP it codes at.
+    let make = |s: &RgfxVideoEncodeSettings| -> Result<u32, BackendError> { Ok(s.qp_p) };
+    let change = |encoder: &mut u32,
+                  _: &RgfxVideoEncodeSettings,
+                  new: &RgfxVideoEncodeSettings|
+     -> Result<(), BackendError> {
+        *encoder = new.qp_p;
+        Ok(())
+    };
+    let refuse = |_: &mut u32,
+                  _: &RgfxVideoEncodeSettings,
+                  _: &RgfxVideoEncodeSettings|
+     -> Result<(), BackendError> { Err("the driver takes no change now".into()) };
+    assert_eq!(made.take(Some(&settings(28)), make, change).ok(), Some(&mut 28));
+    assert_eq!(made.take(Some(&settings(30)), make, change).ok(), Some(&mut 30));
+    assert!(made.take(Some(&settings(40)), make, refuse).is_err());
+    let next = made.take(None, make, change);
+    assert_eq!(next.ok(), Some(&mut 40), "the settings sent last");
+    assert_eq!(made.take(None, make, change).ok(), Some(&mut 40));
 }
 
 /// A source plane in a device cache is copied by the GPU into the staging buffer, its rows at
@@ -457,9 +534,9 @@ fn a_source_in_a_device_cache_is_copied_out_of_it_first() {
     let out = buffer(&p, 4096, SHARED);
     let (luma, _) = planes(&cache, 64, 32);
     let (_, chroma) = planes(&pages, 64, 32);
-    let mut e = encode(&pages, &out, 0, Some(settings()));
+    let mut e = encode(&pages, &out, 0);
     (e.luma, e.chroma) = (luma, chroma);
-    assert_eq!(s.encode(&e).unwrap(), 1);
+    assert_eq!(with_settings(&s, settings(), &e).unwrap(), 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     let copies = p.call_log().calls_to(COPY);
     // One a row: 64 bytes of each 128.
@@ -507,9 +584,9 @@ fn a_source_read_from_its_plane_images_is_staged_out_of_the_images() {
             .unwrap()
     };
     let (y, uv) = (image(10, 64, 32), image(30, 32, 16));
-    let mut e = encode(&cache, &out, 0, Some(settings()));
+    let mut e = encode(&cache, &out, 0);
     (e.luma.image, e.chroma.image) = (Some(y.clone_ref()), Some(uv.clone_ref()));
-    assert_eq!(s.encode(&e).unwrap(), 1);
+    assert_eq!(with_settings(&s, settings(), &e).unwrap(), 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert!(
         p.call_log().calls_to(COPY).is_empty(),
@@ -547,9 +624,9 @@ fn a_source_whose_copy_out_has_no_blit_encoder_fails_its_frame() {
     let (luma, _) = planes(&cache, 64, 32);
     let (_, chroma) = planes(&pages, 64, 32);
     p.script().push("blitCommandEncoder", Step::Nil);
-    let mut e = encode(&pages, &failed, 0, Some(settings()));
+    let mut e = encode(&pages, &failed, 0);
     (e.luma, e.chroma) = (luma, chroma);
-    assert_eq!(s.encode(&e).unwrap(), 1);
+    assert_eq!(with_settings(&s, settings(), &e).unwrap(), 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert!(
         p.call_log().calls_to(COPY).is_empty(),
@@ -563,7 +640,7 @@ fn a_source_whose_copy_out_has_no_blit_encoder_fails_its_frame() {
 
     let (luma, _) = planes(&cache, 64, 32);
     let (_, chroma) = planes(&pages, 64, 32);
-    let mut e = encode(&pages, &next, 1, None);
+    let mut e = encode(&pages, &next, 1);
     (e.luma, e.chroma) = (luma, chroma);
     assert_eq!(s.encode(&e).unwrap(), 2);
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));

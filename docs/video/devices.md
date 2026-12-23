@@ -571,7 +571,8 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
 - **The op is checked** as the command buffer is taken: the settings it carries (a session's
   first encode carries them, and each change after), the source's size against them and the
   entry's sizes, and the buffers the access unit and its result go in. A refusal faults the
-  command buffer.
+  command buffer. The settings are the session's before anything else of the op is looked at, as
+  the guest sends them once: a frame refused after them leaves them to the next one.
 - **A change of settings** that makes a new sequence (the size, format, profile, level,
   entropy coder, B pictures, keyframe interval, colour, `RGFX_VIDEO_ENCODE_REORDERED`
   or `RGFX_VIDEO_ENCODE_INTERACTIVE`) makes

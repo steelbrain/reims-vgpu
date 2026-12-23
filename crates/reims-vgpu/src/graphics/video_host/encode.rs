@@ -8,7 +8,9 @@
 //!   change after), the source's size against them, and the buffers the access unit and its
 //!   result go in, and sends the frame to the session's encode thread
 //!   (`reims-vgpu.graphics-video-encode`). A refusal faults the command buffer and spends no value
-//!   of the event.
+//!   of the event. The settings come first, on their own
+//!   ([`GraphicsVideoSession::encode_settings`]), and stay the session's whatever becomes of the
+//!   frame they came with: the first frame the encode thread is sent after them carries them.
 //! - **The encode thread** has the encoder, and encodes each frame in the order taken: the backend
 //!   reads the source's planes where they lie, in the surface's pages or its device caches, by a
 //!   device of its own ([`FrameSource::planes`]), or as host bytes ([`FrameSource::host`]): in the
@@ -125,9 +127,9 @@ pub(crate) struct MadeEncoder<E> {
     encoder: Option<E>,
     /// The settings in force: the last ones `encoder` took.
     settings: Option<RgfxVideoEncodeSettings>,
-    /// Settings a frame carried whose encoder was not made: each later frame that carries none
-    /// makes it again, until one is made, as the guest sends its settings once. Set only while
-    /// `encoder` is `None`.
+    /// Settings a frame carried whose encoder was not made, or which the encoder there was refused:
+    /// each later frame that carries none makes one of them, until one is made, as the guest sends
+    /// its settings once. Set only while `encoder` is `None`.
     unmade: Option<RgfxVideoEncodeSettings>,
     /// The makes the test fails before they reach the backend.
     #[cfg(test)]
@@ -156,7 +158,9 @@ impl<E> MadeEncoder<E> {
     /// Takes the settings a frame carries, `carried`, from it on, and answers the encoder: `make`
     /// makes one where they start a new sequence ([`new_sequence`]) or none is made, else `change`
     /// takes them from the old ones, its second argument, to the new. Where the frame carries none
-    /// and the encoder of the last settings was not made, makes it again.
+    /// and the encoder of the last settings was not made, makes it again. An encoder that refuses a
+    /// change goes, as it may have taken part of it, and the next frame makes one of the new
+    /// settings.
     pub(crate) fn take(
         &mut self,
         carried: Option<&RgfxVideoEncodeSettings>,
@@ -172,7 +176,11 @@ impl<E> MadeEncoder<E> {
         };
         match (self.encoder.as_mut(), self.settings.as_ref()) {
             (Some(encoder), Some(old)) if !new_sequence(old, &settings) => {
-                change(encoder, old, &settings)?;
+                if let Err(refused) = change(encoder, old, &settings) {
+                    self.encoder = None;
+                    self.unmade = Some(settings);
+                    return Err(refused);
+                }
             }
             _ => {
                 self.encoder = None;
@@ -737,11 +745,14 @@ pub(crate) struct HostEncodeSession<P: Platform> {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// The encode thread's queue, the last value an encode answered, and the settings in force.
+/// The encode thread's queue, the last value an encode answered, and the settings in force: the
+/// last the guest sent.
 struct State<P: Platform> {
     jobs: Option<mpsc::SyncSender<Job<P>>>,
     value: u64,
     settings: Option<RgfxVideoEncodeSettings>,
+    /// The encode thread was sent no frame since the settings came: the next one carries them.
+    unsent: bool,
 }
 
 /// The frames a session holds unfinished, queued for the encode thread, beside the one it
@@ -795,6 +806,7 @@ impl<P: Platform> HostEncodeSession<P> {
                 jobs: Some(jobs),
                 value: 0,
                 settings: None,
+                unsent: false,
             }),
             event,
             counts,
@@ -816,21 +828,26 @@ impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
         Err(op_fault("a video decode on a session that encodes"))
     }
 
+    fn encode_settings(&self, settings: &RgfxVideoEncodeSettings) -> RaiseResult<()> {
+        check_settings(self.codec, settings)
+            .map_err(|why| encode_fault(format_args!("its settings: {why}")))?;
+        (self.checks.check(settings))
+            .map_err(|why| encode_fault(format_args!("its settings: {why}")))?;
+        let mut state = self.state.lock();
+        state.settings = Some(*settings);
+        state.unsent = true;
+        Ok(())
+    }
+
     fn encode(&self, encode: &VideoEncode<'_, P>) -> RaiseResult<u64> {
         let mut state = self.state.lock();
-        if let Some(settings) = &encode.settings {
-            check_settings(self.codec, settings)
-                .map_err(|why| encode_fault(format_args!("its settings: {why}")))?;
-            (self.checks.check(settings))
-                .map_err(|why| encode_fault(format_args!("its settings: {why}")))?;
-        }
-        let Some(settings) = encode.settings.or(state.settings) else {
+        let Some(settings) = state.settings else {
             return Err(encode_fault("a first encode with no settings"));
         };
         let source = Source::of(encode, &settings)?;
         let out = Out::of(encode)?;
         let frame = EncodeFrame {
-            settings: encode.settings,
+            settings: state.unsent.then_some(settings),
             frame_index: encode.frame_index,
             force_keyframe: encode.force_keyframe,
             in_place: encode.in_place,
@@ -848,7 +865,7 @@ impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
             return Err(encode_fault("the session's encode thread is gone"));
         }
         state.value = value;
-        state.settings = Some(settings);
+        state.unsent = false;
         Ok(value)
     }
 }

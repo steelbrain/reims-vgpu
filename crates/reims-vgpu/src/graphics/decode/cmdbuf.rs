@@ -6562,6 +6562,8 @@ mod tests {
         events: Mutex<Vec<<FakePlatform as Platform>::SharedEvent>>,
         /// Each encode's frame index, in the order the sessions were handed them.
         encodes: Mutex<Vec<u64>>,
+        /// The predicted pictures' QP of the settings the sessions were handed.
+        settings: Mutex<Vec<u32>>,
     }
 
     /// A fake host's video of H.264 and HEVC decode, and H.264 encode, recording into its
@@ -6678,6 +6680,14 @@ mod tests {
                 skipped: self.seen.skipped.load(Ordering::Relaxed),
                 landed: Some(landed),
             })
+        }
+
+        fn encode_settings(
+            &self,
+            settings: &reims_vgpu_graphics::ops::video::RgfxVideoEncodeSettings,
+        ) -> RaiseResult<()> {
+            self.seen.settings.lock().push(settings.qp_p);
+            Ok(())
         }
 
         fn encode(
@@ -6893,6 +6903,54 @@ mod tests {
             .find(|c| c.sel == "encodeWaitForEvent:value:")
             .unwrap();
         assert_eq!(wait.args.get(1), Some(&Arg::U64(1)));
+    }
+
+    /// The settings an encode op carries reach its session where the encode is refused, here for a
+    /// buffer the host does not have, as for one it refused the memory: the guest sends them once.
+    #[test]
+    fn a_refused_encode_s_settings_reach_its_session() {
+        use reims_vgpu_graphics::ops::video::{
+            RGFX_OP_VIDEO_ENCODE_H264, RgfxVideoEncodeSettings, RgfxVideoOpEncode,
+        };
+
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let seen = decode_setup(&p, &mut dec);
+        let session = RgfxVideoSessionCreate {
+            direction: reims_vgpu_graphics::wire::RGFX_VIDEO_ENCODE,
+            ..video_session_create(41)
+        };
+        assert_eq!(dec.decode(&device, session.as_bytes()).unwrap(), Ok(()));
+        let settings = RgfxVideoEncodeSettings {
+            qp_p: 31,
+            ..RgfxVideoEncodeSettings::default()
+        };
+        // Its bitstream's buffer, its result's, and then neither is one the host does not have.
+        for (seqno, (bitstream, result)) in [(1, (99, 2)), (2, (2, 99)), (3, (2, 2))] {
+            let encode = RgfxVideoOpEncode {
+                source_luma_texture_obj_id: 7,
+                source_chroma_texture_obj_id: 8,
+                bitstream_buffer_obj_id: bitstream,
+                bitstream_capacity: 1024,
+                result_buffer_obj_id: result,
+                result_offset: 2048,
+                frame_index: seqno,
+                settings_size: size_of::<RgfxVideoEncodeSettings>() as u32,
+                ..RgfxVideoOpEncode::default()
+            };
+            let mut body = encode.as_bytes().to_vec();
+            body.extend(settings.as_bytes());
+            let pass = RgfxOpVideoPass { session_obj_id: 41 };
+            let mut ops = op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes());
+            ops.extend(op(RGFX_OP_VIDEO_ENCODE_H264, &body));
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+            let message = command_buffer_message(100 + seqno, seqno, &ops);
+            let taken = refusing(|| dec.decode(&device, &message));
+            assert_eq!(taken.is_ok(), seqno == 3, "encode {seqno}: {taken:?}");
+            assert_eq!(seen.settings.lock().len() as u64, seqno, "encode {seqno}");
+        }
+        assert_eq!(*seen.settings.lock(), [31; 3]);
+        assert_eq!(*seen.encodes.lock(), [3], "the refused ones were not taken");
     }
 
     /// A video encoder hands its session each encode, and the command buffer then waits for the
