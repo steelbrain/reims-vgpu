@@ -316,6 +316,10 @@ uint32_t ycbcrMatrix(IOSurfaceRef s)
 	    // (BT.601). On an M4 Pro under macOS 27.2.1, Metal read every texel of 500, 503
 	    // and 505 in both ranges as with ITU_R_601_4 (32 x 16, three runs each).
 	    {CFSTR("YCbCrMatrix#5"), RGFX_YCBCR_MATRIX_ITU_R_601_4},
+	    // On an M4 Pro under macOS 27.2.1, Metal reads 500, 503 and 505 with #50
+	    // exactly as with ITU_R_601_4 in both ranges (64 x 16, three patterns).
+	    // This does not hold for every numeric name. #250 gives different texels.
+	    {CFSTR("YCbCrMatrix#50"), RGFX_YCBCR_MATRIX_ITU_R_601_4},
 	    {CFSTR("ITU_R_709_2"), RGFX_YCBCR_MATRIX_ITU_R_709_2},
 	    {CFSTR("ITU_R_2020"), RGFX_YCBCR_MATRIX_ITU_R_2020},
 	    {CFSTR("SMPTE_240M_1995"), RGFX_YCBCR_MATRIX_SMPTE_240M_1995},
