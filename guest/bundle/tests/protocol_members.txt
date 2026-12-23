@@ -278,6 +278,11 @@ gpuResourceID metal no x86 Mac's depth/stencil state has a resource id: the AMD 
 installName implemented
 serializeToURL:error: implemented
 
+[RgfxEncoderInfo]
+debugSignposts implemented
+errorState implemented
+label implemented
+
 [RgfxFunction]
 functionConstantsDictionary implemented
 functionType implemented
