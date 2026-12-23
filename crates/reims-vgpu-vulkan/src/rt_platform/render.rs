@@ -484,7 +484,7 @@ impl RtRenderEncoder {
     }
 
     /// Encodes `cmd` but `endEncoding`, which the caller ends.
-    fn command(&self, open: &mut Open, cmd: RenderCmd<'_, RtPlatform>) -> Result<(), Stop> {
+    fn command(&self, open: &mut Open, cmd: &RenderCmd<'_, RtPlatform>) -> Result<(), Stop> {
         let Open {
             rt: encoder,
             pipeline,
@@ -496,7 +496,7 @@ impl RtRenderEncoder {
         let Some(e) = encoder.as_mut() else {
             return Err(Stop::Metal("a command after endEncoding"));
         };
-        match cmd {
+        match *cmd {
             // rt's `barrier_after_queue_stages`, on every encoder, which takes no stages and
             // records nothing: rt runs each encoder's commands after the queue's work encoded
             // before it, all stages after all stages, so a later command never waits for less
@@ -508,9 +508,13 @@ impl RtRenderEncoder {
             // One pass holds a parallel pass's sub-encoders, so their barriers come after its
             // first.
             RenderCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
-            RenderCmd::Draw(drawn) => {
+            RenderCmd::Draw(Draw {
+                primitive_type,
+                ref vertices,
+                ref instances,
+            }) => {
                 set(pipeline)?;
-                draw(e, drawn)?;
+                draw(e, primitive_type, vertices, instances)?;
             }
             RenderCmd::DrawPatches {
                 number_of_patch_control_points,
@@ -1279,7 +1283,7 @@ fn note_copies(buffers: &mut CopiedBuffers, used: &Used, cmd: &RenderCmd<'_, RtP
         | RenderCmd::SetTessellationFactorBuffer { buffer, .. } => {
             buffer.iter().for_each(|b| used.buffer_read(b));
         }
-        RenderCmd::Draw(draw) => index_read(draw.vertices, used),
+        RenderCmd::Draw(draw) => index_read(&draw.vertices, used),
         RenderCmd::DrawPrimitivesIndirect {
             indirect_buffer: buffer,
             ..
@@ -1399,7 +1403,7 @@ impl RtObj<RtRenderEncoder> {
                     offset,
                     index,
                     primitive_type,
-                    vertices,
+                    ref vertices,
                 }) => {
                     if let Some(bound) = buffer {
                         names.bound_buffers.add_named(bound.named());
@@ -1425,20 +1429,19 @@ impl RtObj<RtRenderEncoder> {
                             index_read(vertices, used);
                         }
                         set(pipeline)?;
-                        let drawn = Draw {
-                            primitive_type,
-                            vertices,
-                            instances: Instances::One,
-                        };
-                        draw(encoder, drawn)
+                        draw(encoder, primitive_type, vertices, &Instances::One)
                     })
                 }
-                RunCmd::Draw(drawn) => {
+                RunCmd::Draw(Draw {
+                    primitive_type,
+                    ref vertices,
+                    ref instances,
+                }) => {
                     if has_copies {
                         copied_buffers.draw(used);
-                        index_read(drawn.vertices, used);
+                        index_read(vertices, used);
                     }
-                    set(pipeline).and_then(|()| draw(encoder, drawn))
+                    set(pipeline).and_then(|()| draw(encoder, primitive_type, vertices, instances))
                 }
                 RunCmd::Pipeline(state) => {
                     RtRenderEncoder::set_pipeline(encoder, pipeline, copied_buffers, kept, state)
@@ -1526,24 +1529,25 @@ impl RtObj<RtRenderEncoder> {
 }
 
 /// The index buffer a draw of `vertices` reads, noted among the copies its command buffer `used`.
-fn index_read(vertices: Vertices<'_, RtPlatform>, used: &Used) {
-    if let Vertices::Indexed { buffer, .. } = vertices {
+fn index_read(vertices: &Vertices<'_, RtPlatform>, used: &Used) {
+    if let Vertices::Indexed { buffer, .. } = *vertices {
         used.buffer_read(buffer);
     }
 }
 
-/// The draw `drawn` into rt's open `encoder`: rt's longest draw form, with
-/// one instance and bases of 0 where they name none. What stops it is a count, a start or a base
-/// past rt's 32 bits, or a primitive or index type Metal has none of; whether a pipeline state is
-/// set is the caller's to check ([`set`]).
+/// The draw of `vertices` and `instances` into rt's open `encoder`: rt's longest draw form, with
+/// one instance and bases of 0 where they name none. Both are taken by reference, as a copy of them
+/// is a cost each draw pays. What stops it is a count, a start or a base past rt's 32 bits, or a
+/// primitive or index type Metal has none of; whether a pipeline state is set is the caller's to
+/// check ([`set`]).
 #[inline]
-fn draw(encoder: &mut rt::RenderCommandEncoder, drawn: Draw<'_, RtPlatform>) -> Result<(), Stop> {
-    let Draw {
-        primitive_type,
-        vertices,
-        instances,
-    } = drawn;
-    let (instances, base_vertex, base_instance) = match instances {
+fn draw(
+    encoder: &mut rt::RenderCommandEncoder,
+    primitive_type: u64,
+    vertices: &Vertices<'_, RtPlatform>,
+    instances: &Instances,
+) -> Result<(), Stop> {
+    let (instances, base_vertex, base_instance) = match *instances {
         Instances::One => (1, 0, 0),
         Instances::Count(count) => (small(count)?, 0, 0),
         Instances::Based {
@@ -1556,7 +1560,7 @@ fn draw(encoder: &mut rt::RenderCommandEncoder, drawn: Draw<'_, RtPlatform>) -> 
             small(base_instance)?,
         ),
     };
-    match vertices {
+    match *vertices {
         Vertices::Run { start, count } => {
             let (start, count) = (small(start)?, small(count)?);
             let kind = primitive(primitive_type)?;
@@ -1599,7 +1603,7 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
             if let Some(names) = open.naming.names() {
                 note_names(names, &cmd);
             }
-            let refused = (self.command(&mut open, cmd).err())
+            let refused = (self.command(&mut open, &cmd).err())
                 .map(|stop| (self.refusal(open.pipeline.as_ref(), &cmd, &stop), stop));
             if ending && let Some(e) = open.rt.take() {
                 e.end_encoding();
