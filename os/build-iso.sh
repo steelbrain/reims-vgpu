@@ -16,10 +16,12 @@
 #      fingerprint, which gpg checks the key it receives against, and signed locally, so pacman
 #      takes CachyOS's packages as it takes Arch Linux's;
 #   2. installs archiso from Arch Linux's repositories, after a full upgrade of the container;
-#   3. copies os/profile into the work directory and links the systemd units that
-#      os/profile/units-enabled names into its root file system, and masks those
-#      os/profile/units-masked names (the tree holds no links), and copies reimsos-settings'
-#      plymouth theme, the boot splash, into it;
+#   3. copies os/profile into the work directory, and reimsos-settings' plymouth theme, the boot
+#      splash, into it. The units the live system starts, and the one it never does, are links in
+#      airootfs/etc/systemd/system, as systemctl enable and mask make them. systemd-firstboot is
+#      masked because every boot of the live system is a first boot (no machine ID), and its
+#      prompt for a time zone on the console held the boot there before the session (measured);
+#      the installer sets up the installed system;
 #   3a. checks that the repositories below have every package the installer's packages step
 #      installs from them (airootfs/etc/calamares/modules/reimsos-packages-online.conf);
 #   3b. where the repositories' cachyos-calamares, the installer, needs an older kpmcore than
@@ -100,26 +102,11 @@ echo "build-iso: assembling the profile in $work"
 rm -rf "$work"
 mkdir -p "$work"
 cp -a "$profile" "$work/profile"
-# Each unit os/profile/units-enabled names, linked as `systemctl enable` links it: into the
-# wants directory of the target its line names.
-while read -r unit target; do
-    [[ -z $unit || $unit == \#* ]] && continue
-    [[ -n $target ]] || die "units-enabled: $unit names no target"
-    from=/usr/lib/systemd/system/$unit
-    [[ -f $work/profile/airootfs/etc/systemd/system/$unit ]] && from=/etc/systemd/system/$unit
-    mkdir -p "$work/profile/airootfs/etc/systemd/system/$target.wants"
-    ln -sfn "$from" "$work/profile/airootfs/etc/systemd/system/$target.wants/$unit"
-done < "$profile/units-enabled"
 # The boot splash, reimsos-settings' plymouth theme, as the installed system has it: the live
 # system's /etc/plymouth/plymouthd.conf names it, and mkinitcpio's plymouth hook puts it in the
 # initramfs.
 mkdir -p "$work/profile/airootfs/usr/share/plymouth/themes/reimsos"
 cp "$here"/pkg/reimsos-settings/plymouth/* "$work/profile/airootfs/usr/share/plymouth/themes/reimsos/"
-# Each unit os/profile/units-masked names, masked as `systemctl mask` masks it.
-while read -r unit; do
-    [[ -z $unit || $unit == \#* ]] && continue
-    ln -sfn /dev/null "$work/profile/airootfs/etc/systemd/system/$unit"
-done < "$profile/units-masked"
 
 # The installed system's pacman.conf (the installer copies the live system's pacman-more.conf
 # there) trusts nothing the live system's own repository has: no SigLevel = Never and no
