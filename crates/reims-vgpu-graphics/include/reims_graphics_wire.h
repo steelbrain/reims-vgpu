@@ -1851,14 +1851,14 @@
 #define RGFX_REG_POOL_LENGTH_HI 80
 
 // `GUEST_BUNDLE`, WO: what the guest's accelerator found of its Metal bundle as WindowServer
-// opened the display, once a boot, so the host can tell its user why a desktop runs without
-// Metal: in bits 0 to 7 an `RGFX_GUEST_BUNDLE_*` (ours, another version's, none, RgfxGate's
-// install still under way, or one RgfxGate did not put there), in bits 8 to 15 the wire version another version's bundle's marker
-// names (0 where it names none the kext knows), in bits 16 to 23 RgfxGate's install pass, an
-// `RGFX_GATE_*`, and in bits 24 to 31 the error its failed write gave (`errno`, 0 for none). It
-// reads 0. A host that does not know it ignores the write, as at any offset it does not know, and
-// the guest acts on nothing of it, so it needs no feature: a kext built before it never writes
-// it, and a host then says nothing of the bundle.
+// opened the display, once a boot, so the host can tell its user why a desktop runs without Metal:
+// in bits 0 to 7 an `RGFX_GUEST_BUNDLE_*` (ours, another version's, none, RgfxGate's install still
+// under way, or one that RgfxGate did not put there), in bits 8 to 15 the wire version another
+// version's bundle's marker names (0 where it names none the kext knows), in bits 16 to 23
+// RgfxGate's install pass, an `RGFX_GATE_*`, and in bits 24 to 31 the error its failed write gave
+// (`errno`, 0 for none). It reads 0. A host that does not know it ignores the write, as at any
+// offset it does not know, and the guest acts on nothing of it, so it needs no feature: a kext
+// built before it never writes it, and a host then says nothing of the bundle.
 #define RGFX_REG_GUEST_BUNDLE 84
 
 // `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take, but
