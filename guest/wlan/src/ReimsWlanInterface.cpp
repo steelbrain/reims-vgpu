@@ -133,7 +133,7 @@ bool ReimsWlanInterface::makeSources()
 			return;
 		IOLog("ReimsWlan: the device left a join unanswered (its state is %u)\n",
 		      self->device->status());
-		self->postBare(RWL_REQUEST_LEAVE);
+		self->postBare(RWL_REQUEST_LEAVE, self->joinId); // that join alone
 		self->onJoinFailed();
 	});
 	retryTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
@@ -793,10 +793,10 @@ bool ReimsWlanInterface::post(void *request, uint32_t kind, uint32_t length, uin
 	return true;
 }
 
-bool ReimsWlanInterface::postBare(uint32_t kind)
+bool ReimsWlanInterface::postBare(uint32_t kind, uint32_t id)
 {
 	RwlHeader request = {};
-	return post(&request, kind, sizeof(request), 0);
+	return post(&request, kind, sizeof(request), id);
 }
 
 void ReimsWlanInterface::postPower()

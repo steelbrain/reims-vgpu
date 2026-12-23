@@ -282,10 +282,10 @@ IOReturn ReimsWlanInterface::setWCL_JOIN_ABORT(apple80211_wcl_abort_join *)
 {
 	counted(kRequest_setWCL_JOIN_ABORT);
 	return gated([this] {
-		if (joinId != 0) {
+		if (const uint32_t id = joinId) {
 			joinId = 0;
 			joinTimer->cancelTimeout();
-			postBare(RWL_REQUEST_LEAVE);
+			postBare(RWL_REQUEST_LEAVE, id); // that join alone, not a link from before it
 		}
 		return kIOReturnSuccess;
 	});

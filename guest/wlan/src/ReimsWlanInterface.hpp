@@ -118,7 +118,7 @@ private:
 
 	// The requests, under the gate. False: there is no room for one more.
 	bool post(void *record, uint32_t kind, uint32_t length, uint32_t id);
-	bool postBare(uint32_t kind);
+	bool postBare(uint32_t kind, uint32_t id = 0);
 	void postPower();
 	bool postAddress();
 	bool postJoin(RwlJoin &join);
