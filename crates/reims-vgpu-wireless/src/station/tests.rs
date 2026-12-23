@@ -1247,6 +1247,104 @@ fn a_network_s_elements_are_a_beacon_s() {
     }
 }
 
+fn six(address: u8, width: u16) -> Network {
+    Network {
+        bssid: [2, 0, 0, 0, 6, address],
+        band: Band::Six,
+        channel: 37,
+        center: 47,
+        width,
+        security: Security::Wpa3,
+        generation: Generation::Ax,
+        ..network("home", 36)
+    }
+}
+
+/// The band, channel, middle, width and address's end of the networks and links the guest is
+/// told of, and the width of a link's quality.
+fn told(p: &Played) -> Vec<(u8, [u8; 2], u16, u8, u16)> {
+    let half = |event: &[u8], at: usize| u16::from_le_bytes(event[at..at + 2].try_into().unwrap());
+    std::iter::from_fn(|| p.station.next_event(RWL_EVENT_MAX as usize))
+        .filter_map(|event| {
+            let link = word(&event, 0) == RWL_EVENT_LINK;
+            let at = match word(&event, 0) {
+                RWL_EVENT_NETWORK => offset_of!(RwlNetworkEvent, network),
+                RWL_EVENT_LINK if word(&event, offset_of!(RwlLink, up)) != 0 => {
+                    offset_of!(RwlLink, network)
+                }
+                _ => return None,
+            };
+            let quality = offset_of!(RwlLink, quality) + offset_of!(RwlQuality, width);
+            Some((
+                event[at + offset_of!(RwlNetwork, band)],
+                [
+                    event[at + offset_of!(RwlNetwork, channel)],
+                    event[at + offset_of!(RwlNetwork, center)],
+                ],
+                half(&event, at + offset_of!(RwlNetwork, width)),
+                event[at + offset_of!(RwlNetwork, bssid) + 5],
+                if link { half(&event, quality) } else { 0 },
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn an_access_point_on_6_ghz_is_told_on_5_ghz_while_the_host_is_on_it() {
+    let on = |network: &Network| {
+        let mut quality = quality(-50);
+        quality.width = network.width;
+        Report::Connection(Some(Connection {
+            network: network.clone(),
+            quality,
+        }))
+    };
+    let (five, near) = (RWL_BAND_5, six(1, 160));
+    let p = Played::on();
+    // The host is on it already, and no scan has shown the network on 5 GHz.
+    p.report(on(&near));
+    assert_eq!(told(&p), [(five, [36, 42], 80, 1, 80)]);
+    let mut wide = network("home", 100);
+    (wide.width, wide.center) = (160, 114);
+    let air = || vec![near.clone(), six(2, 80), wide.clone(), network("home", 6)];
+    let heard = |p: &Played| {
+        p.station.request(&scan(7, ""));
+        p.report(Report::Networks(air()));
+        told(p)
+    };
+    // It keeps its channel in a scan, and the other one on 6 GHz stays what it is.
+    let others = [
+        (RWL_BAND_6, [37, 47], 80, 2, 0),
+        (five, [100, 114], 160, 100, 0),
+        (RWL_BAND_2, [6, 6], 20, 6, 0),
+    ];
+    let mut all = vec![(five, [36, 42], 80, 1, 0)];
+    all.extend(others);
+    assert_eq!(heard(&p), all);
+    p.report(on(&near));
+    assert_eq!(told(&p), [], "nothing new");
+    // To the next one, and to 5 GHz and back: told once each.
+    p.report(on(&six(2, 80)));
+    assert_eq!(told(&p), [(five, [100, 106], 80, 2, 80)]);
+    p.report(on(&wide));
+    assert_eq!(told(&p), [(five, [100, 114], 160, 100, 160)]);
+    p.report(on(&near));
+    assert_eq!(told(&p), [(five, [100, 106], 80, 1, 80)]);
+    all[0] = (five, [100, 106], 80, 1, 0);
+    assert_eq!(heard(&p), all);
+    // A join of its name is answered by it, and one that leads there too.
+    p.station.request(&open(8, "home"));
+    assert_eq!(told(&p), [(five, [100, 106], 80, 1, 80)]);
+    p.report(Report::Connection(None));
+    p.station.request(&open(9, "home"));
+    p.report(on(&near));
+    assert_eq!(told(&p), [(five, [100, 106], 80, 1, 80)]);
+    // Off it, it is one of the others.
+    p.report(Report::Connection(None));
+    all[0] = (RWL_BAND_6, [37, 47], 160, 1, 0);
+    assert_eq!(heard(&p), all);
+}
+
 /// A station on the made-up radio, and what the guest sees of it.
 struct Aired {
     station: Station,
@@ -1341,6 +1439,39 @@ fn the_made_up_radio_scans_joins_and_leaves() {
 }
 
 #[test]
+fn a_made_up_join_lands_on_6_ghz() {
+    let six = "02:00:00:00:06:01";
+    let key = "security=wpa3 password=long%20one";
+    let a = Aired::new(&format!(
+        "net name=home channel=149 width=80 bssid=02:00:00:00:05:01 {key}; \
+         net name=home channel=37 band=6 width=160 bssid={six} lands=1 {key}"
+    ));
+    a.station.request(&scan(1, ""));
+    let seen = [a.event(), a.event(), a.event()];
+    assert_eq!(seen[1], Seen::Network { id: 1, channel: 37 });
+    let sae = join(2, "home", RWL_SECURITY_WPA3, RWL_KEY_PASSWORD, b"long one");
+    a.station.request(&sae);
+    assert_eq!(
+        a.event(),
+        Seen::Up {
+            id: 2,
+            channel: 149
+        }
+    );
+    let connect = |bssid: &str| {
+        let command = format!("connect name=home bssid={bssid}");
+        a.made_up.command(&command).unwrap();
+        a.event()
+    };
+    let up = Seen::Up {
+        id: 0,
+        channel: 149,
+    };
+    assert_eq!(connect("02:00:00:00:05:01"), up);
+    assert_eq!(connect(six), up);
+}
+
+#[test]
 fn the_made_up_host_connects_by_itself() {
     let a = Aired::new("net name=home channel=44 width=80 security=wpa3 password=long%20one");
     a.made_up.command("connect name=home").unwrap();
@@ -1404,7 +1535,11 @@ fn a_command_that_is_none_changes_nothing() {
         "net name=x channel=36 pmk=5a",
         "net name=x channel=36 colour=red",
         "net name=x%2 channel=36",
+        "net name=x channel=36 band=6",
+        "net name=x channel=37 band=7",
+        "net name=x channel=36 lands=yes",
         "connect",
+        "connect name=x bssid=02:00",
         "fail reason=bad",
         "disconnect now",
         "lose name=y",

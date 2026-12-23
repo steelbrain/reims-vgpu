@@ -6,11 +6,15 @@
 //! The commands ([`MadeUp::command`]), one or more with `;` between them, each a word and then
 //! `name=value` parts with spaces between them; `%` and two hex digits stand for a byte of a
 //! value:
-//! - `net name=N channel=C [width=W] [bssid=xx:xx:xx:xx:xx:xx] [signal=DBM]
-//!   [security=open|wpa2|wpa3|wpa2wpa3] [pmk=HEX] [password=P]`: a network from now on, in place
-//!   of one of the same address; WPA2 takes the master key alone, WPA3 the password;
+//! - `net name=N channel=C [band=6] [width=W] [bssid=xx:xx:xx:xx:xx:xx] [signal=DBM]
+//!   [security=open|wpa2|wpa3|wpa2wpa3] [pmk=HEX] [password=P] [lands=1]`: a network from now
+//!   on, in place of one of the same address; WPA2 takes the master key alone, WPA3 the password.
+//!   Without `band` it is on 2.4 GHz up to channel 14 and on 5 GHz above. Where it `lands`, every
+//!   join of its name gets onto it, as a host's own Wi-Fi may choose another access point than
+//!   the guest did;
 //! - `gone name=N`: no such network from now on; a connection to it ends;
-//! - `connect name=N`: the host's user connects it to that network, and a join is over;
+//! - `connect name=N [bssid=...]`: the host's user connects it to that network, and a join is
+//!   over; or it moves to that access point of the network it is on;
 //! - `disconnect`: the host's user ends its connection;
 //! - `lose`: the host's connection ends as where its network is out of reach;
 //! - `fail reason=key|timeout|other|none`: every join fails so, until `none`;
@@ -33,13 +37,15 @@ struct Made {
     network: Network,
     pmk: Option<Secret>,
     password: Option<Secret>,
+    /// Every join of its name gets onto it.
+    lands: bool,
 }
 
 /// One command, read.
 enum Command {
     Net(Made),
     Gone(Name),
-    Connect(Name),
+    Connect(Name, Option<[u8; 6]>),
     Disconnect,
     Lose,
     Fail(Option<JoinFailure>),
@@ -199,8 +205,8 @@ impl Air {
                     self.disconnect();
                 }
             }
-            Told::Command(Command::Connect(name)) => {
-                if let Some(made) = self.find(&name, None) {
+            Told::Command(Command::Connect(name, bssid)) => {
+                if let Some(made) = self.find(&name, bssid) {
                     let network = made.network.clone();
                     self.join = None;
                     let on = self.connection.as_ref();
@@ -246,8 +252,12 @@ impl Air {
         if let Some(reason) = self.fail {
             return Err(reason);
         }
+        let lands = |made: &&Made| made.lands && made.network.name == join.name;
         let made = self
-            .find(&join.name, join.bssid)
+            .networks
+            .iter()
+            .find(lands)
+            .or_else(|| self.find(&join.name, join.bssid))
             .ok_or(JoinFailure::NotFound)?;
         let secured = made.network.security != Security::Open;
         let opens = |key: &Secret, lock: &Option<Secret>| {
@@ -319,7 +329,14 @@ fn parse(text: &str) -> Option<Command> {
     let command = match verb {
         "net" => Command::Net(net(&mut take)?),
         "gone" => Command::Gone(Name::new(&take("name")?)?),
-        "connect" => Command::Connect(Name::new(&take("name")?)?),
+        "connect" => {
+            let name = Name::new(&take("name")?)?;
+            let bssid = match take("bssid") {
+                Some(bssid) => Some(address(&bssid)?),
+                None => None,
+            };
+            Command::Connect(name, bssid)
+        }
         "disconnect" => Command::Disconnect,
         "lose" => Command::Lose,
         "fail" => Command::Fail(match take("reason")?.as_slice() {
@@ -343,6 +360,17 @@ fn parse(text: &str) -> Option<Command> {
 fn net(take: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Made> {
     let name = Name::new(&take("name")?)?;
     let channel: u8 = number(&take("channel")?)?;
+    let band = match take("band").as_deref() {
+        None if channel > 14 => Band::Five,
+        None => Band::Two,
+        Some(b"6") => Band::Six,
+        Some(_) => return None,
+    };
+    let lands = match take("lands").as_deref() {
+        None => false,
+        Some(b"1") => true,
+        Some(_) => return None,
+    };
     let width: u16 = match take("width") {
         Some(width) => number(&width)?,
         None => 20,
@@ -352,10 +380,7 @@ fn net(take: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Made> {
         None => -50,
     };
     let bssid = match take("bssid") {
-        Some(bssid) => {
-            let bytes = std::str::from_utf8(&bssid).ok()?.replace(':', "");
-            hex(&bytes)?.try_into().ok()?
-        }
+        Some(bssid) => address(&bssid)?,
         // A local address of its own, made of the channel and the name.
         None => {
             let sum = name.bytes().iter().fold(0x811c_9dc5_u32, |sum, byte| {
@@ -384,28 +409,35 @@ fn net(take: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Made> {
         network: Network {
             name,
             bssid,
-            band: if channel > 14 { Band::Five } else { Band::Two },
+            band,
             channel,
-            center: center(channel, width)?,
+            center: center(band, channel, width)?,
             width,
             signal,
             noise: -95,
             beacon_interval: 100,
             security,
-            generation: if channel > 14 {
-                Generation::Ac
-            } else {
-                Generation::N
+            generation: match band {
+                Band::Two => Generation::N,
+                Band::Five => Generation::Ac,
+                Band::Six => Generation::Ax,
             },
         },
         pmk,
         password,
+        lands,
     })
 }
 
 /// The channel at the middle of a network's width, where its primary channel has that width.
-fn center(channel: u8, width: u16) -> Option<u8> {
+fn center(band: Band, channel: u8, width: u16) -> Option<u8> {
     match (channel, width) {
+        (1..=233, 20 | 40 | 80 | 160) if band == Band::Six => {
+            let parts = (width / 20) as u8;
+            let first = 1 + (channel - 1) / (4 * parts) * (4 * parts);
+            let whole = u16::from(first) + 4 * (u16::from(parts) - 1) <= 233;
+            (channel % 4 == 1 && whole).then(|| first + 2 * (parts - 1))
+        }
         (1..=14, 20) => Some(channel),
         (1..=9, 40) => Some(channel + 2),
         (10..=13, 40) => Some(channel - 2),
@@ -429,6 +461,12 @@ fn center(channel: u8, width: u16) -> Option<u8> {
         }
         _ => None,
     }
+}
+
+/// An access point's address, `xx:xx:xx:xx:xx:xx`.
+fn address(text: &[u8]) -> Option<[u8; 6]> {
+    let bytes = std::str::from_utf8(text).ok()?.replace(':', "");
+    hex(&bytes)?.try_into().ok()
 }
 
 fn number<T: std::str::FromStr>(text: &[u8]) -> Option<T> {

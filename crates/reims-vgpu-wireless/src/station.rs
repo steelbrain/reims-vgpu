@@ -356,7 +356,10 @@ struct State {
     hidden: bool,
     scanning: Option<Scanning>,
     joining: Option<Joining>,
+    /// The host's connection, as the guest is told of it ([`State::shown`]).
     connection: Option<Connection>,
+    /// The 5 GHz networks of the last scan, on the channels the guest's kext offers macOS.
+    fives: Vec<Network>,
     /// The network the guest joined last, until the host is on another by itself.
     guests: Option<Name>,
     choice: Option<Choice>,
@@ -447,6 +450,7 @@ impl Station {
                 scanning: None,
                 joining: None,
                 connection: None,
+                fives: Vec::new(),
                 guests: None,
                 choice: None,
                 refused: None,
@@ -786,12 +790,21 @@ impl State {
     fn report(&mut self, report: Report) {
         match report {
             Report::Networks(networks) => {
+                let offered = |heard: &&Network| heard.band == Band::Five && heard.channel <= 165;
+                let fives = networks.iter().filter(offered);
+                self.fives = fives.cloned().collect();
                 let Some(scan) = self.scanning.take() else {
                     return;
                 };
                 let mut count = 0;
                 for network in &networks {
                     if scan.name.as_ref().is_none_or(|name| *name == network.name) {
+                        let on = self.connection.as_ref();
+                        let network = if on.is_some_and(|on| on.network.is(network)) {
+                            &self.shown(network.clone())
+                        } else {
+                            network
+                        };
                         self.push_minor(records::network(scan.id, network));
                         count += 1;
                     }
@@ -826,6 +839,7 @@ impl State {
                 let Some(connection) = &mut self.connection else {
                     return;
                 };
+                let quality = within(quality, &connection.network);
                 connection.quality = quality;
                 if self.told {
                     self.push_minor(records::quality(&quality));
@@ -834,7 +848,45 @@ impl State {
         }
     }
 
+    /// The access point the host is on, as the guest is told of it. The guest's kext tells macOS
+    /// of no 6 GHz channel, and leaves out what is on one: a host on 6 GHz would be on no network
+    /// to macOS, and a join that led there would fail. So this one access point is told on a
+    /// 5 GHz channel: one that the network was heard on, else 36, which no region forbids. It
+    /// keeps that as long as the host is on it. macOS tunes no radio by it. 80 MHz is the widest
+    /// it is told with, as no guest was seen on more.
+    fn shown(&self, network: Network) -> Network {
+        if network.band != Band::Six {
+            return network;
+        }
+        let on = self.connection.as_ref().map(|on| &on.network);
+        let on = on.filter(|on| on.is(&network) && on.band == Band::Five);
+        let five = on.or_else(|| self.fives.iter().find(|five| five.name == network.name));
+        let (channel, center, width) = match (five, network.width) {
+            // The half of its 160 MHz that its channel is in.
+            (Some(five), _) if five.width > 80 && five.channel < five.center => {
+                (five.channel, five.center - 8, 80)
+            }
+            (Some(five), _) if five.width > 80 => (five.channel, five.center + 8, 80),
+            (Some(five), _) => (five.channel, five.center, five.width),
+            (None, ..40) => (36, 36, 20),
+            (None, 40..80) => (36, 38, 40),
+            (None, 80..) => (36, 42, 80),
+        };
+        Network {
+            band: Band::Five,
+            channel,
+            center,
+            width,
+            ..network
+        }
+    }
+
     fn connected(&mut self, connection: Connection) {
+        let network = self.shown(connection.network);
+        let connection = Connection {
+            quality: within(connection.quality, &network),
+            network,
+        };
         let name = connection.network.name.clone();
         let old = self.connection.as_ref().map(|old| &old.network);
         let stays = old.is_some_and(|old| old.name == name);
@@ -879,5 +931,13 @@ impl State {
             self.untell(records::Down::Host);
         }
         self.tell(id);
+    }
+}
+
+/// A link's quality on `network`, no wider than that is told.
+fn within(quality: Quality, network: &Network) -> Quality {
+    Quality {
+        width: quality.width.min(network.width),
+        ..quality
     }
 }

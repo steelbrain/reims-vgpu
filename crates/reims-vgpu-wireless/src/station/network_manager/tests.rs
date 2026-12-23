@@ -4,6 +4,7 @@
 //! No bus, no NetworkManager and no radio is used, but by the tests that are ignored.
 
 use std::io::Write;
+use std::mem::offset_of;
 use std::os::unix::net::UnixListener;
 
 use super::super::{JoinFailure, Key, Report, Secret, Security, Station, wire};
@@ -27,6 +28,7 @@ const RADIO: &str = "/org/freedesktop/NetworkManager/Devices/3";
 const SECOND: &str = "/org/freedesktop/NetworkManager/Devices/12";
 const ATTIC: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
 const LOFT: &str = "/org/freedesktop/NetworkManager/AccessPoint/2";
+const SIX: &str = "/org/freedesktop/NetworkManager/AccessPoint/6";
 const HOME: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
 const JOINED: &str = "/org/freedesktop/NetworkManager/ActiveConnection/2";
 const LATER: &str = "/org/freedesktop/NetworkManager/ActiveConnection/3";
@@ -164,14 +166,21 @@ fn host(on: bool) -> Vec<(&'static str, Groups<'static>)> {
 
 impl Played {
     fn new() -> Played {
+        Played::telling(None)
+    }
+
+    /// One that tells a station too, where one is given.
+    fn telling(station: Option<Reports>) -> Played {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let reports = Arc::new(Mutex::new(Vec::new()));
         let to = reports.clone();
-        let mut follower = Follower::new(
-            Arc::new(move |report| to.lock().push(show(&report))),
-            Some("sam".into()),
-            false,
-        );
+        let told = move |report: Report| {
+            to.lock().push(show(&report));
+            if let Some(station) = &station {
+                station(report);
+            }
+        };
+        let mut follower = Follower::new(Arc::new(told), Some("sam".into()), false);
         follower.begin(ours);
         Played {
             follower,
@@ -1544,6 +1553,110 @@ fn permission_taken_away_asks_the_hosts_user_nothing() {
         ["scan failed", "join failed: other", "up Attic"]
     );
     assert!(played.calls().is_empty());
+}
+
+/// Stands in for a radio whose follower a test plays.
+struct Idle;
+
+impl Radio for Idle {
+    fn scan(&mut self, _: Option<&Name>) {}
+    fn stop_scan(&mut self) {}
+    fn join(&mut self, _: Join) {}
+    fn give_up_join(&mut self) {}
+    fn leave(&mut self) {}
+}
+
+/// NetworkManager on 6 GHz, and what the station's guest is told: a link's join, channel and
+/// address, on 5 GHz each time.
+#[test]
+fn a_host_on_6_ghz_is_told_to_the_guest_on_5_ghz() {
+    let guest = |on: bool| {
+        let mut reports = None;
+        let station = Station::new(
+            || {},
+            |to| {
+                reports = Some(to);
+                Ok(Box::new(Idle))
+            },
+        )
+        .unwrap();
+        let request = |kind: u32, id: u32, body: &[u8]| {
+            let head = [kind, 16 + body.len() as u32, id, 0];
+            let head = head.into_iter().flat_map(u32::to_le_bytes);
+            station.request(&head.chain(body.iter().copied()).collect::<Vec<u8>>());
+        };
+        request(wire::RWL_REQUEST_POWER, 0, &[1, 0, 0, 0]);
+        let mut played = Played::telling(reports);
+        let mut six = point("Loft", "02:00:00:00:0A:06", WPA3);
+        for value in &mut six[0].1 {
+            match value.0 {
+                "Frequency" => value.1 = Arg::Word(6135),
+                "Bandwidth" => value.1 = Arg::Word(160),
+                _ => {}
+            }
+        }
+        let mut objects = host(false);
+        if on {
+            objects[0].1 = device("wlan0", 100, HOME, SIX);
+            objects.push((HOME, active(HOME_PROFILE, 2)));
+        }
+        objects[0].1[1].1[4].1 = Arg::Paths(&[LOFT, SIX]);
+        objects.push((SIX, six));
+        played.answer_all(YES, &objects);
+        (station, played)
+    };
+    let links = |station: &Station| -> Vec<(u8, u8, u8, u8)> {
+        let event = || station.next_event(wire::RWL_EVENT_MAX as usize);
+        let at = offset_of!(wire::RwlLink, network);
+        std::iter::from_fn(event)
+            .filter(|event| u32::from(event[0]) == wire::RWL_EVENT_LINK)
+            .filter(|event| event[offset_of!(wire::RwlLink, up)] != 0)
+            .map(|event| {
+                (
+                    event[offset_of!(wire::RwlHeader, id)],
+                    event[at + offset_of!(wire::RwlNetwork, band)],
+                    event[at + offset_of!(wire::RwlNetwork, channel)],
+                    event[at + offset_of!(wire::RwlNetwork, bssid) + 5],
+                )
+            })
+            .collect()
+    };
+    let join = |station: &Station, id: u32| {
+        let mut record = vec![0; size_of::<wire::RwlJoin>()];
+        let length = record.len() as u32;
+        record[..4].copy_from_slice(&wire::RWL_REQUEST_JOIN.to_le_bytes());
+        record[4..8].copy_from_slice(&length.to_le_bytes());
+        record[8..12].copy_from_slice(&id.to_le_bytes());
+        let name = offset_of!(wire::RwlJoin, ssid);
+        record[name..name + 4].copy_from_slice(b"Loft");
+        record[offset_of!(wire::RwlJoin, ssid_length)] = 4;
+        record[offset_of!(wire::RwlJoin, security)] = wire::RWL_SECURITY_OPEN;
+        record[offset_of!(wire::RwlJoin, key_kind)] = wire::RWL_KEY_NONE;
+        station.request(&record);
+    };
+    let five = wire::RWL_BAND_5;
+
+    // The host is there already, and a join of that name is answered by it.
+    let (station, mut played) = guest(true);
+    assert_eq!(links(&station), [(0, five, 36, 6)]);
+    join(&station, 3);
+    assert_eq!(links(&station), [(3, five, 36, 6)]);
+    // It moves to 5 GHz and back: one link each time.
+    for (path, address) in [(LOFT, 2), (SIX, 6)] {
+        let on = [("ActiveAccessPoint", Arg::Path(path))];
+        played.change(RADIO, WIRELESS, &on);
+        assert_eq!(links(&station), [(0, five, 36, address)]);
+        played.change(path, POINT, &[("Strength", Arg::Byte(50))]);
+        assert_eq!(links(&station), []);
+    }
+
+    // The guest's join leads there.
+    let (station, mut played) = guest(false);
+    join(&station, 4);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    played.connects(JOINED, SIX);
+    assert_eq!(links(&station), [(4, five, 36, 6)]);
 }
 
 #[test]
