@@ -166,8 +166,11 @@ nightly:
 - The Linux archives need glibc 2.41, Debian 13's, or a newer one (`release.sh`'s `GLIBC_FLOOR`),
   and the libraries of Debian 13 or newer ones: they are built in Debian 13's container, and
   linked against its libraries. The check of an archive fails where one of its ELF files does
-  not load in that container, a library, version or symbol it names missing (`ldd -r`), or needs
-  a newer glibc. QEMU is built against Debian 13's SPICE server, 0.15, and libslirp, 4.8. It
+  not load in that container, a library, version or symbol it names missing (`ldd -r`), needs
+  a newer glibc, or names a library that `release.sh`'s `LINUX_LIBRARIES` does not list: those
+  that Debian 13, Arch Linux and Fedora 44 each have under the same name. bzip2's library has no
+  one name (Debian's `libbz2.so.1.0` is `libbz2.so.1` in Fedora), so QEMU links Debian's static
+  one. `qemu-nbd`, which names libselinux and which nothing of ours runs, is left out. QEMU is built against Debian 13's SPICE server, 0.15, and libslirp, 4.8. It
   leaves out the SPICE server 0.16's multi-plane GL scanout (`spice_qxl_gl_scanout2`), which
   only `-spice gl=on` reaches and reims-ctl never passes, and polls libslirp's sockets through
   4.8's calls by file descriptor, which 4.9's calls by socket replace (`net/slirp.c`): on Linux,

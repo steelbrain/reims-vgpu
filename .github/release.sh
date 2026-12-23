@@ -21,10 +21,11 @@
 #   .github/release.sh check ARCHIVE PLATFORM VERSION
 #       Unpacks ARCHIVE into an empty directory and checks it there, with no install and no
 #       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
-#       every library, version and symbol it names bound (ldd -r), and needs no glibc newer than
-#       GLIBC_FLOOR; on every platform, that the guest's files are the bytes its reims-ctl
-#       embeds. Then it runs it: each program's version, QEMU's, and a VM's QEMU command (on
-#       x86-64 hosts) or doctor's QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
+#       every library, version and symbol it names bound (ldd -r), needs no glibc newer than
+#       GLIBC_FLOOR, and names only libraries that every distribution has (LINUX_LIBRARIES); on
+#       every platform, that the guest's files are the bytes its reims-ctl embeds. Then it runs
+#       it: each program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or doctor's
+#       QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
 #   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
 #       This commit built as a user builds it, with no version given, so each build reads it from
 #       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
@@ -87,6 +88,17 @@ VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
 # archives on, so that they run there and on the distributions with a newer glibc. release.yml
 # names Debian 13's image by its digest, which moves with this and only with it.
 GLIBC_FLOOR=2.41
+# The libraries a Linux archive's programs may name, which a user's distribution gives them: Debian
+# 13, Arch Linux and Fedora 44 each have every one, under this name (their package lists of
+# 2026-12-23). A name goes in only once all three are seen to have it: the archive's QEMU named
+# libbz2.so.1.0 until then, which Fedora calls libbz2.so.1, and did not start there.
+LINUX_LIBRARIES=(ld-linux-x86-64.so.2 ld-linux-aarch64.so.1 libX11.so.6 libasound.so.2 libc.so.6
+  libcairo.so.2 libepoxy.so.0 libfdt.so.1 libgbm.so.1 libgcc_s.so.1 libgdk-3.so.0
+  libgdk_pixbuf-2.0.so.0 libgio-2.0.so.0 libglib-2.0.so.0 libgmodule-2.0.so.0 libgnutls.so.30
+  libgobject-2.0.so.0 libgtk-3.so.0 libm.so.6 libncursesw.so.6 libpipewire-0.3.so.0
+  libpixman-1.so.0 libpng16.so.16 libpulse.so.0 libseccomp.so.2 libslirp.so.0
+  libspice-server.so.1 libtinfo.so.6 libudev.so.1 libusb-1.0.so.0 libxkbcommon.so.0 libz.so.1
+  libzstd.so.1)
 # What an archive carries of the guest's side, at its path in the checkout: the kext sets
 # reims-ctl adds to an x86-64 VM's OpenCore image and to an arm64 VM's Ambrosia bundle, and the
 # device's option ROM, each with the record of what it was built from. reims-ctl embeds each
@@ -204,6 +216,10 @@ third_party() { # PLATFORM ARCHIVE-ROOT
     echo "- reims-util, bin/: https://github.com/steelbrain/reims-util at $util_rev, the commit"
     echo "  reims-ctl pins. Its licence: third-party/reims-util/."
   fi
+  if [[ -d $root/third-party/bzip2 ]]; then
+    echo "- bzip2's libbz2 $(dpkg-query -W -f '${Version}' libbz2-dev), Debian's, linked into QEMU's programs."
+    echo "  Its licence: third-party/bzip2/."
+  fi
   case $platform in
     windows-*)
       echo "- MSYS2's CLANG64 packages whose DLLs QEMU, qemu-img and reims-vgpu-compile load, copied"
@@ -310,6 +326,11 @@ package() { # PLATFORM VERSION STAGE OUT
   cp "$ROOT/LICENSE" "$root/"
   cp -R "$ROOT/LICENSES" "$root/"
   cp "$ROOT/vendor/qemu/COPYING" "$ROOT/vendor/qemu/LICENSE" "$root/third-party/qemu/"
+  # The static libbz2 of user_install.
+  if [[ $platform == linux-* && -f /usr/share/doc/libbz2-dev/copyright ]]; then
+    mkdir -p "$root/third-party/bzip2"
+    cp /usr/share/doc/libbz2-dev/copyright "$root/third-party/bzip2/"
+  fi
   for f in "${GUEST_FILES[@]}"; do
     [[ -e $ROOT/$f ]] || die "the checkout has no $f"
     mkdir -p "$(dirname "$root/$f")"
@@ -414,6 +435,21 @@ glibc_need() {
   return "$bad"
 }
 
+# known_libraries ROOT: whether each library that an ELF file below ROOT names is one of
+# LINUX_LIBRARIES. Names each file and library that is not.
+known_libraries() {
+  local root=$1 f lib bad=0
+  while IFS= read -r -d '' f; do
+    while read -r lib; do
+      [[ -z $lib || " ${LINUX_LIBRARIES[*]} " == *" $lib "* ]] && continue
+      echo "check: ${f#"$root"/} needs $lib, which release.sh does not know every distribution to have (LINUX_LIBRARIES)" >&2
+      bad=1
+    done < <(objdump -p "$f" 2>/dev/null | awk '$1 == "NEEDED" { print $2 }')
+  done < <(elf_files "$root")
+  ((bad == 1)) || echo "check: every library the programs name is one of the ${#LINUX_LIBRARIES[@]} known to be in Debian, Arch Linux and Fedora"
+  return "$bad"
+}
+
 # embedded ROOT EXE: whether the guest's files below ROOT (GUEST_FILES) are the ones its
 # reims-ctl, ROOT/bin/EXE, embeds: each file's bytes are in reims-ctl's, but the records
 # (.toml), which reims-ctl's build reads and does not embed; each kext of a set.toml has its
@@ -464,6 +500,7 @@ check() { # ARCHIVE PLATFORM VERSION
   if [[ $platform == linux-* ]]; then
     loads "$root" || bad=1
     glibc_need "$root" || bad=1
+    known_libraries "$root" || bad=1
   fi
   embedded "$root" "reims-ctl$exe" || bad=1
   ((bad == 0)) || die "the archive is not one a release takes: its misses are above"
@@ -536,6 +573,13 @@ sudo_only() {
 
 user_install() {
   local log out missing want
+  # QEMU reads DMGs compressed with bzip2 by libbz2, which not every distribution has under one
+  # name (LINUX_LIBRARIES): with the link of the shared one gone, QEMU's build links Debian's static
+  # libbz2.a into its programs.
+  if [[ $(uname -s) == Linux ]]; then
+    sudo apt-get install -y libbz2-dev
+    sudo rm "$(dpkg -L libbz2-dev | grep '/libbz2\.so$')"
+  fi
   log=$(mktemp "$(unix "${RUNNER_TEMP:-/tmp}")/sudo-log.XXXXXX")
   sudo_told "$log" bash "$ROOT/scripts/install-ctl.sh" --yes
   sudo_only "$log" 'apt-get (update|install -y .+)'
