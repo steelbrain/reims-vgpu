@@ -111,7 +111,9 @@ static TOLD: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 /// `make_nanos`). A slow one is logged ([`slow_line`]).
 pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass) {
     let now = crate::os::thread_cpu_ns();
-    let cpu = now.map_or(nanos, |now| now.saturating_sub(CPU_TOLD.replace(now)).min(nanos));
+    let cpu = now.map_or(nanos, |now| {
+        now.saturating_sub(CPU_TOLD.replace(now)).min(nanos)
+    });
     let make = PoolMake {
         began,
         ended: began.saturating_add(nanos),
