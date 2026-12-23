@@ -4709,6 +4709,67 @@ impl<P: Platform> SurfaceCaches<P> {
         Ok(true)
     }
 
+    /// The cache of a block made now, of `length` bytes, its surface laid out as `layout` where
+    /// the kext's ask gave it: `made`, the buffer it holds, `video` its memory for the host's
+    /// video, zeros since the transfer event's value `filled_at`. It has no pages, holds no
+    /// generation and owes no fill, for the maker to say.
+    fn empty_cache(
+        &self,
+        (cache, life, repitched): TakenCache<P>,
+        video: Option<exported::VideoMemory>,
+        layout: Option<Vec<PagesPlane>>,
+        length: u64,
+        filled_at: u64,
+    ) -> SurfaceCache<P> {
+        let bytes = repitched.as_deref().map_or(length, Repitched::length);
+        let memory = BufferMemory::new(cache.memory_made());
+        SurfaceCache {
+            device: cache,
+            pages: None,
+            carried: None,
+            length,
+            bytes,
+            repitched,
+            planes: layout.as_ref().map_or(0, Vec::len),
+            texels: layout.as_deref().map(texel_spans),
+            surface: exported::CacheSurface::new(video, layout.as_deref()),
+            layout,
+            generation: None,
+            host_read: 0,
+            written: false,
+            // Its make's zeros, until its first fill, or its first copy with its pages named.
+            changed: Changed::All,
+            raw: !self.shaped || life.is_some(),
+            staged: false,
+            filled_at,
+            writers: 0,
+            first_fill: None,
+            owner: None,
+            zeros: false,
+            users: HashMap::default(),
+            ended: HashMap::default(),
+            fill_waited: FillWaited::default(),
+            asked: 0,
+            made: 0,
+            event: None,
+            deferred: None,
+            read_back: ReadBack::default(),
+            out: None,
+            life,
+            wide: None,
+            shapes: ShapeTable::with_idle(self.shape_idle.clone()),
+            shadow: ShapeTable::default(),
+            promote: Vec::new(),
+            waited: VecDeque::new(),
+            promoted: VecDeque::new(),
+            memory,
+            lacks: false,
+            unshaped: Arc::default(),
+            in_place: InPlace::default(),
+            named: None,
+        }
+    }
+
     /// [`Caches::make`] under the caches' lock, of a cache of `length` bytes, its surface laid
     /// out as `layout` where the kext's ask gave it: a block that keeps its cache
     /// ([`Self::keeps`]) has it filled again ([`Self::named_again`]) and takes nothing of `made`;
@@ -4777,54 +4838,18 @@ impl<P: Platform> SurfaceCaches<P> {
         if matches!(pages, CachePages::Runs { .. }) {
             self.counts.by_runs += 1;
         }
-        let memory = BufferMemory::new(cache.memory_made());
-        self.by_block.insert(
-            block,
-            SurfaceCache {
-                device: cache,
-                pages: Some(pages),
-                carried: None,
-                length,
-                bytes,
-                repitched,
-                planes: layout.as_ref().map_or(0, Vec::len),
-                texels: layout.as_deref().map(texel_spans),
-                surface: exported::CacheSurface::new(video, layout.as_deref()),
-                layout,
-                generation: None,
-                written: false,
-                // Its make's zeros, not its pages' bytes, until its first fill.
-                changed: Changed::All,
-                raw: !self.shaped || life.is_some(),
-                staged: false,
-                filled_at,
-                writers: 0,
-                first_fill: Some(generation),
-                owner: None,
-                zeros: false,
-                users: HashMap::default(),
-                ended: HashMap::default(),
-                asked: 0,
-                made: 0,
-                event: None,
-                deferred: None,
-                read_back: ReadBack::default(),
-                out: None,
-                life,
-                wide: None,
-                shapes: ShapeTable::with_idle(self.shape_idle.clone()),
-                shadow: ShapeTable::default(),
-                promote: Vec::new(),
-                waited: VecDeque::new(),
-                promoted: VecDeque::new(),
-                memory,
-                lacks: false,
-                unshaped: Arc::default(),
-                in_place: InPlace::default(),
-                named: None,
-            },
-        );
-        self.pages_at.insert(block, host_pages);
+        let made = self.empty_cache((cache, life, repitched), video, layout, length, filled_at);
+        let made = SurfaceCache {
+            pages: Some(pages),
+            first_fill: Some(generation),
+            ..made
+        };
+        self.by_block.insert(block, made);
+        let pages = Pages {
+            runs: host_pages,
+            writes: 0,
+        };
+        self.watched.0.lock().insert(block, pages);
         self.owed.insert(block);
         self.hold_bytes(if memory.counted { bytes } else { 0 });
         self.counts.made += 1;
@@ -5046,55 +5071,16 @@ impl<P: Platform> SurfaceCaches<P> {
             return Ok(false);
         };
         let carries = carried.is_some();
-        let memory = BufferMemory::new(cache.memory_made());
-        self.by_block.insert(
-            block,
-            SurfaceCache {
-                device: cache,
-                pages: None,
-                carried: carried.map(Arc::new),
-                length,
-                bytes,
-                repitched,
-                planes: layout.as_ref().map_or(0, Vec::len),
-                texels: layout.as_deref().map(texel_spans),
-                surface: exported::CacheSurface::new(video, layout.as_deref()),
-                layout,
-                // A carrying block holds no generation until its first fill, as a new cache.
-                generation: (!carries).then_some(0),
-                written: false,
-                // Its make's zeros, and what it carried, until its first copy with its pages
-                // named.
-                changed: Changed::All,
-                raw: !self.shaped || life.is_some(),
-                staged: false,
-                filled_at,
-                writers: 0,
-                first_fill: carries.then_some(0),
-                owner: None,
-                zeros: false,
-                users: HashMap::default(),
-                ended: HashMap::default(),
-                asked: 0,
-                made: 0,
-                event: None,
-                deferred: Some(block_size),
-                read_back: ReadBack::default(),
-                out: None,
-                life,
-                wide: None,
-                shapes: ShapeTable::with_idle(self.shape_idle.clone()),
-                shadow: ShapeTable::default(),
-                promote: Vec::new(),
-                waited: VecDeque::new(),
-                promoted: VecDeque::new(),
-                memory,
-                lacks: false,
-                unshaped: Arc::default(),
-                in_place: InPlace::default(),
-                named: None,
-            },
-        );
+        let made = self.empty_cache((cache, life, repitched), video, layout, length, filled_at);
+        let made = SurfaceCache {
+            carried: carried.map(Arc::new),
+            // A carrying block holds no generation until its first fill, as a new cache.
+            generation: (!carries).then_some(0),
+            first_fill: carries.then_some(0),
+            deferred: Some(block_size),
+            ..made
+        };
+        self.by_block.insert(block, made);
         if carries {
             self.pages_at.insert(block, host_pages);
             self.owed.insert(block);
