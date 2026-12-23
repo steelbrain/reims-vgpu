@@ -1794,9 +1794,11 @@ id RgfxRenderPipelineReflectionMake(const RgfxStageReflection *vertex, const Rgf
 			ok = m.setObject(r, s.builtIns, s.stage->builtIns);
 	}
 	// A GL shader variant's return data, which Metal's own device answers from its compiler's
-	// run of the GL code generator (measured: macOS 26.7.1, the bytes the generator gives).
+	// run of the GL code generator (measured: macOS 26.7.1, the bytes the generator gives), where
+	// Metal's class keeps one, as the compute pipeline's.
 	for (const auto &s : kStages) {
-		if (ok && s.stage != nullptr && s.stage->pluginReturnData != nil)
+		if (ok && s.stage != nullptr && s.stage->pluginReturnData != nil &&
+		    class_getInstanceVariable(c.render, s.pluginReturnData) != nullptr)
 			ok = m.setObject(r, s.pluginReturnData, s.stage->pluginReturnData);
 	}
 	const uint64_t stride = vertex != nullptr ? vertex->outputBytes + kPostVertexDumpPadding : 0;
