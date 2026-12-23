@@ -2,13 +2,12 @@
 //! in place, each picture written by the GPU into memory registered with
 //! CUDA, as it reads back.
 
-use std::alloc::Layout;
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use crate::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
 use crate::core::runtime::Runtime;
 use crate::core::surfaces::SurfaceError;
+use crate::core::test_memory::{PAGE, Pages, PagesMemory};
 
 use super::*;
 use crate::nvidia::cuda::GpuSelector;
@@ -16,86 +15,8 @@ use crate::nvidia::nvenc::encoder::tests::{noise, params};
 use crate::nvidia::nvenc::encoder::{EncodeParams, EncodeProfile, NvencEncoder, RawFrame};
 use crate::vaapi::gated::GatedRuntime;
 
-/// The alignment of the test's memory: whole pages on every host's page size.
-const PAGE: usize = 64 << 10;
-
 /// What the GPU's writes must leave as it was: the bytes past each row.
 const UNTOUCHED: u8 = 0xee;
-
-/// Whole pages of host memory, as a device's view of a surface's pages.
-struct Pages {
-    first: NonNull<u8>,
-    len: usize,
-}
-
-// SAFETY: the memory is the test's own allocation, which any thread may
-// reach; the test reads it only once the GPU's writes into it are done.
-unsafe impl Send for Pages {}
-// SAFETY: as above.
-unsafe impl Sync for Pages {}
-
-impl Pages {
-    fn layout(len: usize) -> Layout {
-        Layout::from_size_align(len, PAGE).expect("a layout")
-    }
-
-    fn new(len: usize) -> Arc<Self> {
-        // SAFETY: the layout's size is not zero.
-        let at = unsafe { std::alloc::alloc(Self::layout(len)) };
-        Arc::new(Self {
-            first: NonNull::new(at).expect("the test's memory"),
-            len,
-        })
-    }
-
-    /// Sets every byte to `byte`, with no write of the GPU's in flight.
-    fn fill(&self, byte: u8) {
-        // SAFETY: `len` bytes allocated from `first`, which nothing borrows
-        // and the GPU does not write meanwhile.
-        unsafe { std::ptr::write_bytes(self.first.as_ptr(), byte, self.len) };
-    }
-
-    /// Its bytes, which nothing writes while they are borrowed: the GPU's
-    /// writes are done when `write_into` returns.
-    fn bytes(&self) -> &[u8] {
-        // SAFETY: `len` bytes allocated from `first`, initialised by `fill`
-        // first, with no write in flight while borrowed.
-        unsafe { std::slice::from_raw_parts(self.first.as_ptr(), self.len) }
-    }
-}
-
-impl Drop for Pages {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` with this layout, freed once, after
-        // the registration that held the view went.
-        unsafe { std::alloc::dealloc(self.first.as_ptr(), Self::layout(self.len)) };
-    }
-}
-
-/// The pages as a device takes them: their identity lives as long as this.
-struct PagesMemory {
-    life: MemoryLife,
-    pages: Arc<Pages>,
-}
-
-impl DeviceMemory for PagesMemory {
-    fn identity(&self) -> MemoryIdentity {
-        self.life.identity()
-    }
-
-    fn length(&self) -> usize {
-        self.pages.len
-    }
-
-    fn host_view(&self) -> Result<HostView, SurfaceError> {
-        Ok(HostView {
-            first: self.pages.first,
-            size: self.pages.len,
-            offset: 0,
-            hold: Box::new(Arc::clone(&self.pages)),
-        })
-    }
-}
 
 /// A mapping of the pages, `len` bytes from their first, under an identity
 /// the test chooses: two of one identity and two lengths are a region's

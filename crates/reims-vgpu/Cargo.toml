@@ -56,6 +56,8 @@ reims-vgpu-vulkan = { workspace = true, features = ["testkit"] }
 # The compositor that stands in for the host's behind the window's plane (`graphics::direct`'s
 # tests).
 reims-vgpu-window = { workspace = true, features = ["testkit"] }
+# The video arms' tests' surfaces (`core::test_memory`).
+reims-vgpu-video = { workspace = true, features = ["testkit"] }
 # The host-only video harness's frame hashes (`graphics::video_harness`).
 reims-vgpu-video-conformance = { path = "../reims-vgpu-video/conformance" }
 # A test's window, which makes the Vulkan surfaces asked of it (`graphics::rt_window`'s tests).

@@ -1,12 +1,11 @@
-use std::alloc::Layout;
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use reims_vgpu_video::codec::encode::nal::split_annex_b;
 use reims_vgpu_video::codec::{h264, hevc};
-use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
+use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::fourcc::FourCc;
-use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceError, SurfaceLayout};
+use reims_vgpu_video::core::test_memory::{PAGE, Pages, PagesMemory};
+use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::paravirt::{self, Stream};
 use reims_vgpu_video::videotoolbox::{Codec, Decoder, Destination, Offer, Picture, SurfacePlane};
 use reims_vgpu_vulkan::RtPlatform;
@@ -487,92 +486,6 @@ fn an_import_is_kept_by_its_surface_and_counted_as_made_or_reused() {
 /// What a picture's copy must leave as it was: the bytes outside its planes' rows.
 const UNTOUCHED: u8 = 0xee;
 
-/// The alignment and size multiple of a test surface's memory: whole pages on every host.
-const TEST_PAGE: usize = 64 << 10;
-
-/// Whole pages of host memory, as the view of a surface the guest lent.
-struct Pages {
-    first: NonNull<u8>,
-    len: usize,
-}
-
-// SAFETY: the memory is the test's own allocation, which any thread may reach; the test reads it
-// only once a picture's copy into it is done.
-unsafe impl Send for Pages {}
-// SAFETY: as above.
-unsafe impl Sync for Pages {}
-
-impl Pages {
-    fn layout(len: usize) -> Layout {
-        Layout::from_size_align(len, TEST_PAGE).expect("a layout")
-    }
-
-    fn new(len: usize) -> Arc<Self> {
-        // SAFETY: the layout's size is not zero.
-        let at = unsafe { std::alloc::alloc(Self::layout(len)) };
-        Arc::new(Self {
-            first: NonNull::new(at).expect("the test's memory"),
-            len,
-        })
-    }
-
-    /// Sets every byte to `byte`, with no copy into them in flight.
-    fn fill(&self, byte: u8) {
-        // SAFETY: `len` bytes allocated from `first`, which no copy writes meanwhile.
-        unsafe { std::ptr::write_bytes(self.first.as_ptr(), byte, self.len) };
-    }
-
-    /// Writes `bytes` at `at`, with no copy from or into them in flight.
-    fn write(&self, at: usize, bytes: &[u8]) {
-        assert!(at + bytes.len() <= self.len, "inside the pages");
-        // SAFETY: inside the `len` bytes allocated from `first` (checked above), which no copy
-        // reads or writes meanwhile.
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.first.as_ptr().add(at), bytes.len());
-        }
-    }
-
-    /// Its bytes, which nothing writes while they are borrowed: a decode's copy is done when it
-    /// returns.
-    fn bytes(&self) -> &[u8] {
-        // SAFETY: `len` bytes allocated from `first`, initialised by `fill` first, with no write
-        // in flight while borrowed.
-        unsafe { std::slice::from_raw_parts(self.first.as_ptr(), self.len) }
-    }
-}
-
-impl Drop for Pages {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` with this layout, freed once, after the buffer over them went.
-        unsafe { std::alloc::dealloc(self.first.as_ptr(), Self::layout(self.len)) };
-    }
-}
-
-/// The pages as the host's video takes a lent surface's: their identity lives as long as this.
-struct PagesMemory {
-    life: MemoryLife,
-    pages: Arc<Pages>,
-}
-
-impl DeviceMemory for PagesMemory {
-    fn identity(&self) -> MemoryIdentity {
-        self.life.identity()
-    }
-
-    fn length(&self) -> usize {
-        self.pages.len
-    }
-
-    fn host_view(&self) -> Result<HostView, SurfaceError> {
-        Ok(HostView {
-            first: self.pages.first,
-            size: self.pages.len,
-            offset: 0,
-            hold: Box::new(Arc::clone(&self.pages)),
-        })
-    }
-}
-
 /// Whether `unit` is a parameter set: H.264's SPS (7) and PPS (8), HEVC's VPS (32), SPS (33)
 /// and PPS (34).
 fn parameter_set(codec: Codec, unit: &[u8]) -> bool {
@@ -725,7 +638,7 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 .map(|&(offset, pitch, p)| offset + pitch * p.height)
                 .max()
                 .expect("planes");
-            let len = end.next_multiple_of(TEST_PAGE);
+            let len = end.next_multiple_of(PAGE);
             let memory = PagesMemory {
                 life: MemoryLife::new(),
                 pages: Pages::new(len),
@@ -882,7 +795,7 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
             .expect("planes");
         let memory = PagesMemory {
             life: MemoryLife::new(),
-            pages: Pages::new(end.next_multiple_of(TEST_PAGE)),
+            pages: Pages::new(end.next_multiple_of(PAGE)),
         };
         memory.pages.fill(UNTOUCHED);
         let output = GuestOutput::<FakePlatform> {
@@ -967,7 +880,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
         .map(|&(offset, pitch, p)| offset + pitch * p.height)
         .max()
         .expect("planes");
-    let len = end.next_multiple_of(TEST_PAGE);
+    let len = end.next_multiple_of(PAGE);
     let memory = PagesMemory {
         life: MemoryLife::new(),
         pages: Pages::new(len),
@@ -1206,7 +1119,7 @@ fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
                 ("no buffer", [(0, pitch), (pitch * rows[0], pitch)], false),
             ] {
                 let end = at[1].0 + at[1].1 * rows[1];
-                let len = end.next_multiple_of(TEST_PAGE);
+                let len = end.next_multiple_of(PAGE);
                 let memory = PagesMemory {
                     life: MemoryLife::new(),
                     pages: Pages::new(len),

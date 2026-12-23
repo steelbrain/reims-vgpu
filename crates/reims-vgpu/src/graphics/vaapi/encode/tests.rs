@@ -1,9 +1,9 @@
 use reims_vgpu_graphics::wire::RGFX_VIDEO_DECODE;
-use std::ptr::NonNull;
 
-use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
+use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::runtime::StdRuntime;
-use reims_vgpu_video::core::surfaces::{SurfaceError, SurfaceLayout};
+use reims_vgpu_video::core::surfaces::SurfaceLayout;
+use reims_vgpu_video::core::test_memory::HostSurface;
 use reims_vgpu_video::paravirt::Codec;
 use reims_vgpu_video::vaapi::{H264Decoder, HevcDecoder, encoder_support};
 
@@ -1054,31 +1054,6 @@ fn made_sample(settings: &RgfxVideoEncodeSettings) -> u64 {
         2
     } else {
         1
-    }
-}
-
-/// A guest surface's memory in host bytes, which a [`HostView`] reaches.
-struct HostSurface {
-    life: MemoryLife,
-    bytes: Box<[u8]>,
-}
-
-impl DeviceMemory for HostSurface {
-    fn identity(&self) -> MemoryIdentity {
-        self.life.identity()
-    }
-
-    fn length(&self) -> usize {
-        self.bytes.len()
-    }
-
-    fn host_view(&self) -> Result<HostView, SurfaceError> {
-        Ok(HostView {
-            first: NonNull::from(&self.bytes[0]),
-            size: self.bytes.len(),
-            offset: 0,
-            hold: Box::new(()),
-        })
     }
 }
 

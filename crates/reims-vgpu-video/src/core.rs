@@ -46,3 +46,5 @@ mod num;
 pub mod runtime;
 pub mod surfaces;
 pub mod sync;
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_memory;

@@ -2,13 +2,13 @@
 //! of NVENC's access units; on the NVIDIA host, frames read from lent surfaces by the CPU and
 //! copied by the GPU code alike and decode back.
 
-use std::ptr::NonNull;
 
 use reims_vgpu_video::codec::encode::nal::{self, START_CODE};
 use reims_vgpu_video::codec::encode::{ColourDescription, EncoderSettings, FrameRate};
-use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
+use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::fourcc::FourCc;
-use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceError, SurfaceLayout};
+use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
+use reims_vgpu_video::core::test_memory::HostSurface;
 use reims_vgpu_video::nvidia::{Error, Packet};
 use reims_vgpu_video::paravirt::Codec;
 
@@ -302,31 +302,6 @@ fn a_packet_is_its_frames_sample_without_its_parameter_sets() {
             .of(vec![packet(5, PictureType::Predicted, &[P])])
             .is_empty()
     );
-}
-
-/// A guest surface's memory in host bytes, which a [`HostView`] reaches.
-struct HostSurface {
-    life: MemoryLife,
-    bytes: Box<[u8]>,
-}
-
-impl DeviceMemory for HostSurface {
-    fn identity(&self) -> MemoryIdentity {
-        self.life.identity()
-    }
-
-    fn length(&self) -> usize {
-        self.bytes.len()
-    }
-
-    fn host_view(&self) -> Result<HostView, SurfaceError> {
-        Ok(HostView {
-            first: NonNull::from(&self.bytes[0]),
-            size: self.bytes.len(),
-            offset: 0,
-            hold: Box::new(()),
-        })
-    }
 }
 
 /// The stream the hardware test encodes: 640x360.
