@@ -228,7 +228,7 @@ pub fn write_blocks<W: std::io::Write + std::io::Seek>(
 mod tests {
     use super::node::{Layout, NodeSpec};
     use super::records::{self, DT_DIR, InodeBuilder, name_xfield};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 
     /// The OS version the tests' volumes record: 23G93's.
@@ -293,6 +293,146 @@ mod tests {
         let src = Arc::new(SparseBlocks::of(block_count, blocks));
         let c = crate::open(src).expect("open the bare container");
         assert_eq!(c.volumes().expect("list volumes").len(), 0);
+    }
+
+    /// Checks that the container of `block_count` blocks `blocks` accounts for its space as macOS's
+    /// fsck_apfs counts it, from the blocks alone, which this crate's reader never looks at: the
+    /// space manager's chunks cover the container, each chunk's bitmap has the count its free count
+    /// leaves, and the bitmaps mark every block the container holds and, past the internal pool,
+    /// nothing else; the pool's bitmaps mark the chunk-info blocks and chunk bitmaps and nothing
+    /// else; and each of those has a ring slot of its own, every other slot being free once.
+    fn check_space(block_count: u64, blocks: &HashMap<u64, Vec<u8>>) {
+        use super::geometry::BLOCKS_PER_CHUNK;
+        use crate::ondisk::{cpm, nx};
+        fn u16_at(b: &[u8], at: usize) -> u64 {
+            u64::from(u16::from_le_bytes(b[at..at + 2].try_into().unwrap()))
+        }
+        fn u32_at(b: &[u8], at: usize) -> u64 {
+            u64::from(u32::from_le_bytes(b[at..at + 4].try_into().unwrap()))
+        }
+        fn u64_at(b: &[u8], at: usize) -> u64 {
+            u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+        }
+        fn bit(b: &[u8], i: u64) -> bool {
+            b[(i / 8) as usize] >> (i % 8) & 1 == 1
+        }
+        let block = |at: u64| -> &[u8] {
+            blocks
+                .get(&at)
+                .unwrap_or_else(|| panic!("block {at} is named and not written"))
+        };
+        assert_eq!(u64_at(block(0), nx::BLOCK_COUNT), block_count);
+        // The checkpoint's map names the space manager first.
+        let sm = block(u64_at(block(1), cpm::MAP + 32));
+
+        // The internal pool's bitmaps, each in a ring slot of its own, and the free slots' list.
+        let (pool_blocks, bitmaps, ring) = (u64_at(sm, 152), u32_at(sm, 160), u32_at(sm, 164));
+        let (ring_base, pool_base) = (u64_at(sm, 168), u64_at(sm, 176));
+        let pool_end = pool_base + pool_blocks;
+        assert_eq!(bitmaps, pool_blocks.div_ceil(BLOCKS_PER_CHUNK));
+        assert_eq!(pool_base, ring_base + ring);
+        let (xids, slots, free) = (u32_at(sm, 324), u32_at(sm, 328), u32_at(sm, 332));
+        let mut taken = HashSet::new();
+        let mut pool_bitmaps = Vec::new();
+        for i in 0..bitmaps {
+            let xid = u64_at(sm, (xids + 8 * i) as usize);
+            assert_eq!(xid, super::space::XID, "pool bitmap {i}'s transaction");
+            let slot = u16_at(sm, (slots + 2 * i) as usize);
+            assert!(
+                slot < ring && taken.insert(slot),
+                "pool bitmap {i} is in ring slot {slot}, which is another's"
+            );
+            pool_bitmaps.push(block(ring_base + slot));
+        }
+        let (mut slot, tail) = (u16_at(sm, 320), u16_at(sm, 322));
+        loop {
+            assert!(
+                slot < ring && taken.insert(slot),
+                "free ring slot {slot} is in use, or free twice"
+            );
+            let next = u16_at(sm, (free + 2 * slot) as usize);
+            if slot == tail {
+                assert_eq!(next, 0xffff, "the free list goes on past its tail");
+                break;
+            }
+            slot = next;
+        }
+        assert_eq!(taken.len() as u64, ring, "every ring slot is used or free");
+
+        // The chunks, in their chunk-info blocks' order.
+        let mut pool_used = HashSet::new();
+        let mut used = HashSet::new();
+        let (mut chunk, mut free_blocks) = (0u64, 0u64);
+        for i in 0..u32_at(sm, 64) {
+            let at = u64_at(sm, (u32_at(sm, 80) + 8 * i) as usize);
+            assert!(pool_used.insert(at), "chunk-info block {i} is another's");
+            let cib = block(at);
+            assert!(crate::fletcher::verify(cib));
+            assert_eq!(u32_at(cib, 32), i);
+            for j in 0..u32_at(cib, 36) {
+                let e = 40 + 32 * j as usize;
+                let (first, count) = (u64_at(cib, e + 8), u32_at(cib, e + 16));
+                let (left, bitmap) = (u32_at(cib, e + 20), u64_at(cib, e + 24));
+                assert_eq!(first, chunk * BLOCKS_PER_CHUNK);
+                assert_eq!(count, BLOCKS_PER_CHUNK.min(block_count - first));
+                chunk += 1;
+                free_blocks += left;
+                if bitmap == 0 {
+                    assert_eq!(left, count, "a chunk with no bitmap is free");
+                    continue;
+                }
+                assert!(pool_used.insert(bitmap), "a chunk's bitmap is another's");
+                let marks = block(bitmap);
+                let before = used.len();
+                used.extend((0..count).filter(|&n| bit(marks, n)).map(|n| first + n));
+                assert_eq!(
+                    (used.len() - before) as u64,
+                    count - left,
+                    "the blocks chunk {} marks",
+                    chunk - 1
+                );
+                assert!((count..BLOCKS_PER_CHUNK).all(|n| !bit(marks, n)));
+            }
+        }
+        assert_eq!(chunk, u64_at(sm, 56));
+        assert_eq!(chunk, block_count.div_ceil(BLOCKS_PER_CHUNK));
+        assert_eq!(free_blocks, u64_at(sm, 72), "the container's free count");
+
+        // What the bitmaps mark is what is there.
+        assert!(
+            pool_used
+                .iter()
+                .all(|at| (pool_base..pool_end).contains(at))
+        );
+        for n in 0..bitmaps * BLOCKS_PER_CHUNK {
+            assert_eq!(
+                bit(
+                    pool_bitmaps[(n / BLOCKS_PER_CHUNK) as usize],
+                    n % BLOCKS_PER_CHUNK
+                ),
+                pool_used.contains(&(pool_base + n)),
+                "block {n} of the internal pool"
+            );
+        }
+        for at in (0..pool_end).chain(blocks.keys().copied()) {
+            assert!(used.contains(&at), "block {at} is in use and marked free");
+        }
+        for at in &used {
+            assert!(
+                *at < pool_end || blocks.contains_key(at),
+                "block {at} is marked used and holds nothing"
+            );
+        }
+    }
+
+    // A bare container accounts for its space at the sizes a restore makes: the iBoot system
+    // container's, the recoveryOS container's, and 128 GiB, of many chunk-info blocks.
+    #[test]
+    fn a_containers_space_is_accounted_for() {
+        for block_count in [128_000, 1_310_710, 1 << 25] {
+            let blocks = super::bare_container(block_count, [0x33; 16]);
+            check_space(block_count, &blocks.into_iter().collect());
+        }
     }
 
     // A container with two empty volumes opens, lists them by name, and reads each one's
@@ -436,6 +576,7 @@ mod tests {
         let block_count = 128_000;
         let (items, bytes) = many_files(3000);
         let blocks = form_with_files(block_count, &items, &bytes);
+        check_space(block_count, &blocks);
         let src = Arc::new(SparseBlocks {
             blocks,
             len: block_count * super::geometry::BLOCK_SIZE,
@@ -497,6 +638,7 @@ mod tests {
         recs.sort_by(|a, b| crate::fs::compare_keys(&a.key, &b.key));
         let tree = seal::build(&recs, 0);
         let hash = tree.root_hash;
+        seal::verify(&tree).expect("every index entry's hash is its node's");
         assert!(
             tree.nodes.iter().any(|n| n.level > 1),
             "the hashed tree has two index levels"
@@ -530,6 +672,7 @@ mod tests {
                 blocks.insert(first + k as u64, b);
             }
         }
+        check_space(block_count, &blocks);
         let c = crate::open(Arc::new(SparseBlocks {
             blocks,
             len: block_count * super::geometry::BLOCK_SIZE,
