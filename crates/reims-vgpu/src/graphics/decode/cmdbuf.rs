@@ -16494,7 +16494,7 @@ mod tests {
             ]
             .concat()
         };
-        assert!(deal(&passes(8), 0, 0, 64).is_some());
+        assert!(deal(&passes(8), 0, [0; 2], 64).is_some());
         for (at, ops) in [
             compute,
             rate_map,
@@ -16511,7 +16511,11 @@ mod tests {
         {
             for before in [0, 1, 4, 8] {
                 let stream = [passes(before), ops.clone(), passes(8 - before)].concat();
-                assert_eq!(deal(&stream, 0, 0, 64), None, "stream {at} after {before}");
+                assert_eq!(
+                    deal(&stream, 0, [0; 2], 64),
+                    None,
+                    "stream {at} after {before}"
+                );
             }
         }
     }
