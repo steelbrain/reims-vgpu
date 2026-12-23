@@ -47,11 +47,14 @@
 #   each: the session reaches sway; the installer's window shows within 120 s of that (its REIMSOS
 #   line), and where it does not, the installer's last log lines are printed; and, once the reads
 #   are done, the guest powers itself off.
-# The power-off: liveuser's shell runs `exec sudo -n systemctl poweroff`, and QMP's SHUTDOWN event
-# with the reason guest-shutdown must come on the waiter's connection within 60 s, after which QEMU
-# exits. The shell execs it so that no shell waits at the console's prompt while the guest shuts
-# down: on a release's runner one was still there 60 s later, redrawing its prompt, and the guest
-# had not powered off. Where the power-off fails, a screendump is kept as entryN-poweroff.ppm. Under
+# The power-off: liveuser's shell asks for it with `exec sudo ... systemctl poweroff`, and QMP's
+# SHUTDOWN event with the reason guest-shutdown must come on the waiter's connection within 60 s,
+# after which QEMU exits. The shell execs it so that no shell waits at the console's prompt while
+# the guest shuts down: on a release's runner one was still there 60 s later, redrawing its prompt,
+# and the guest had not powered off. What held it is not known. Where the power-off fails, a
+# screendump is kept as entryN-poweroff.ppm, and the kernel's list of its tasks, by SysRq keys that
+# QEMU sends, in entryN.serial; `poweroff_held_by=` names the programs that still ran. The same
+# shell command lets every SysRq key through first, which the live system's kernel may not. Under
 # -no-reboot a reboot is a SHUTDOWN with the reason guest-reset, which fails, as do QEMU's exit with
 # no SHUTDOWN and no SHUTDOWN in the 60 s. A boot ended by QMP's quit alone would pass a guest that
 # never powers off (docs/lessons.md). The 60 s are over 5 times the slowest power-off measured of
@@ -422,8 +425,8 @@ def power_off():
     # The guest's own power-off: its shell runs the shutdown, and QEMU's SHUTDOWN event must come
     # with the reason guest-shutdown within POWEROFF_TIMEOUT. Under -no-reboot a reboot is a
     # SHUTDOWN too, with the reason guest-reset. Returns whether it passed, and its line's words.
-    # The shell execs it (the header says why).
-    send("exec sudo -n systemctl poweroff\r")
+    # The shell execs it, and lets every SysRq key through first (the header says why).
+    send("exec sudo -n sh -c 'echo 1 > /proc/sys/kernel/sysrq; exec systemctl poweroff'\r")
     began, got, seen = elapsed(), bytearray(), []
     while True:
         msg = qmp_next(got, began + POWEROFF_TIMEOUT)
@@ -437,6 +440,14 @@ def power_off():
             status = (msg["return"].get("status", "unknown")
                       if isinstance(msg, dict) and isinstance(msg.get("return"), dict)
                       else "unread")
+            # That was QEMU's first QMP command since the shutdown. A SHUTDOWN right after it,
+            # with the kernel's `reboot: Power down` long on the console, is a power-off that
+            # QEMU's main loop slept on, not a guest that was late.
+            asked = elapsed()
+            while isinstance(msg := qmp_next(got, asked + 5), dict):
+                if msg.get("event") == "SHUTDOWN":
+                    seen.append(f"SHUTDOWN {elapsed() - asked:.0f} s after query-status")
+                    break
             return False, (f"poweroff_s=none result=fail: guest did not power off within"
                            f" {POWEROFF_TIMEOUT} s of its shutdown (QMP status: {status})"
                            + (f"; events: {','.join(seen)}" if seen else ""))
@@ -451,6 +462,35 @@ def power_off():
                            f" guest's shutdown for {reason}, not the guest's power-off")
         if "event" in msg:
             seen.append(msg["event"])
+
+
+def held_by(text):
+    # The words for what the kernel printed at SysRq l, w and t: the programs that still ran, each
+    # by its state (D, blocked in the kernel; S, waiting; R, running), kernel threads left out.
+    if "sysrq:" not in text:
+        return "unknown: the guest's kernel answered no SysRq key"
+    tasks = {(state, f"{task}({pid})") for task, state, pid in re.findall(
+        r"task:(\S.*?) +state:(\S+) .*?\bpid:(\d+) .*?\bppid:(?!2 )\d+", text)}
+    return "; ".join(f"{state} {', '.join(sorted(t for s, t in tasks if s == state))}"
+                     for state in sorted({s for s, _ in tasks})) or "no program"
+
+
+def dump_tasks():
+    # A guest that did not power off: its kernel's own answer to SysRq, on the serial console,
+    # which entryN.serial keeps whole. 9 sends every kernel message there, l prints the running
+    # CPUs' stacks, w the blocked tasks and t every task. Each has 20 s, and ends once the console
+    # has been quiet for 2 s.
+    mark = len(buf)
+    for key in "9lwt":
+        qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in ("alt", "sysrq", key)]})
+        began, size, quiet = elapsed(), len(buf), elapsed()
+        while elapsed() - quiet < 2 and elapsed() - began < 20:
+            time.sleep(0.25)
+            if len(buf) != size:
+                size, quiet = len(buf), elapsed()
+    with lock:
+        text = bytes(buf[mark:]).decode(errors="replace").replace("\r", "")
+    say(f"poweroff_held_by={held_by(text)}")
 
 
 kernel = rb"\[ *[0-9]+\.[0-9]{6}\] "
@@ -576,7 +616,11 @@ qmp("screendump", {"filename": os.path.join(out, f"{name}-end.ppm")})
 powered_off, poweroff_words = power_off()
 say(poweroff_words)
 if not powered_off and qemu_alive():
-    qmp("screendump", {"filename": os.path.join(out, f"{name}-poweroff.ppm")})
+    try:
+        qmp("screendump", {"filename": os.path.join(out, f"{name}-poweroff.ppm")})
+        dump_tasks()
+    except OSError:
+        say("poweroff_held_by=unknown: QEMU ended meanwhile")
 
 args = " ".join(got["cmdline"]).split()
 drivers = [line.split()[1] for line in got["drm"] if len(line.split()) == 2]

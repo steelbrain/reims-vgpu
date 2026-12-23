@@ -347,31 +347,32 @@ udev finds their cards.
   mode its standard VGA lacks): with nouveau kept off, a machine whose only GPU is an NVIDIA card
   then shows no live session, and its UEFI boot is the way to install.
 
-`os/check-boot.sh` boots each UEFI entry once in a VM, with virtio-vga under OVMF and no network,
-and the BIOS entry once, under SeaBIOS with QEMU's standard VGA, whose DRM driver (bochs) it keeps
-out at syslinux's prompt (`modprobe.blacklist=bochs`) so that only the video BIOS's framebuffer
-can give a DRM card. It reads the guest over its serial console: the default entry's command
-line, nouveau not loaded and refused by the kernel, and the session's sway; the safe graphics
-entry's command line, its DRM card on simpledrm, and the session's sway; the BIOS entry's command
-line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. In each
-the installer's window must show within 120 s of the session. Each boot
-that read its guest ends by the guest's own power-off: `exec sudo -n systemctl poweroff` in its
-shell, so that no shell waits at the console meanwhile, then QMP's `SHUTDOWN` event with the reason `guest-shutdown` within 60 s, which fails the entry
-otherwise; QEMU is quit only after that ([lessons.md](lessons.md)). A UEFI
-boot whose serial console holds nothing past OVMF's line for starting systemd-boot, that line or
-none, and has not grown for 60 s, is booted once more with new UEFI variables: OVMF stalled after
-its screen set-up on a release's runner, and on the same QEMU and OVMF in the lab with a vCPU
-busy and QEMU's main loop idle, until a QMP command released it. The restart is printed on the
-entry's line (`restarts=1`) with the CPU seconds of QEMU's main thread and vCPU threads over the
-quiet seconds, the stalled attempt's serial log and screendump are kept, and a second stall
-fails the entry. The release's job runs these boots on the QEMU of the reims-vgpu package it has
-just built, with that install's own UEFI firmware and SeaBIOS, rather than on Arch Linux's, whose
-qemu-system-x86 11.1.4-1 with edk2-ovmf 202611-1 stalls in OVMF on about one UEFI boot in six
-until a QMP command wakes it. The check reads QEMU's own log of the serial console from the VM's
-start, not the script's socket, which gets only what the VM writes while it is connected;
-`os/check-boot-test.py` tests it and the power-off. These entries have not been booted on a
-machine with an NVIDIA card: the release job and the lab (`os/check-iso.sh`, `os/check-boot.sh`)
-boot the ISO in VMs alone.
+`os/check-boot.sh` boots each UEFI entry once in a VM, with virtio-vga under OVMF and no
+network, and the BIOS entry once, under SeaBIOS with QEMU's standard VGA, whose DRM driver
+(bochs) it keeps out at syslinux's prompt (`modprobe.blacklist=bochs`) so that only the video
+BIOS's framebuffer can give a DRM card. It reads the guest over its serial console: the default
+entry's command line, nouveau not loaded and refused by the kernel, and the session's sway; the
+safe graphics entry's command line, its DRM card on simpledrm, and the session's sway; the BIOS
+entry's command line, nouveau not loaded and refused, its DRM card on simpledrm, and the
+session's sway. In each the installer's window must show within 120 s of the session. Each boot
+that read its guest ends by the guest's own power-off, which a shell on its serial console asks
+for and does not wait on: QMP's `SHUTDOWN` event with the reason `guest-shutdown` must come
+within 60 s, which fails the entry otherwise, and the check then has the guest's kernel list
+its tasks on the serial console and names the programs that still ran; QEMU is quit only after
+that ([lessons.md](lessons.md)). A UEFI boot whose serial console holds nothing past OVMF's
+line for starting systemd-boot, that line or none, and has not grown for 60 s, is booted once
+more with new UEFI variables: OVMF stalled after its screen set-up on a release's runner, and
+on the same QEMU and OVMF in the lab with a vCPU busy and QEMU's main loop idle, until a QMP
+command released it. The restart is printed on the entry's line (`restarts=1`) with the CPU
+seconds of QEMU's main thread and vCPU threads over the quiet seconds, the stalled attempt's
+serial log and screendump are kept, and a second stall fails the entry. The release's job runs
+these boots on the QEMU of the reims-vgpu package it has just built, with that install's own
+UEFI firmware and SeaBIOS, rather than on Arch Linux's, whose qemu-system-x86 11.1.4-1 with
+edk2-ovmf 202611-1 stalls in OVMF on about one UEFI boot in six until a QMP command wakes it.
+The check reads QEMU's own log of the serial console from the VM's start, not the script's
+socket, which gets only what the VM writes while it is connected; `os/check-boot-test.py` tests
+it and the power-off. These entries have not been booted on a machine with an NVIDIA card: the
+release job and the lab (`os/check-iso.sh`, `os/check-boot.sh`) boot the ISO in VMs alone.
 
 ### Reims OS's session
 

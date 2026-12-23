@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests os/check-boot.sh's waiter (the script's first python heredoc) with no VM: its stall
-check, `stalled()`, and its end, the guest's own power-off, `power_off()`:
+check, `stalled()`, its end, the guest's own power-off, `power_off()`, and what held one that
+failed, `held_by()`:
 
     python3 -I os/check-boot-test.py
 
@@ -120,7 +121,7 @@ CASES = [
      dict(steps=[(1, STALLED), (120, b"")], entry=3), [False, False]),
 ]
 
-POWEROFF = b"exec sudo -n systemctl poweroff\r"
+POWEROFF = (b"exec sudo -n sh -c 'echo 1 > /proc/sys/kernel/sysrq; exec systemctl poweroff'\r")
 
 
 class VM:
@@ -130,7 +131,8 @@ class VM:
     the guest's `systemctl poweroff` does what DOES says: "off", the guest's power-off (QMP's
     SHUTDOWN with the reason guest-shutdown, then QEMU's exit); "reboot", the guest's reboot,
     which -no-reboot turns into a SHUTDOWN with the reason guest-reset, then the exit; "ends",
-    QEMU's exit with no event; "never", nothing, the guest running on."""
+    QEMU's exit with no event; "never", nothing, the guest running on; "sleeps", the guest's
+    power-off, which QEMU's main loop sees only once a QMP command wakes it."""
 
     def __init__(self, does, after):
         self.serial, self.serial_vm = socket.socketpair()
@@ -159,10 +161,14 @@ class VM:
         for line in self.recv(self.qmp_vm).splitlines():
             if json.loads(line).get("execute") == "query-status":
                 self.qmp_vm.sendall(b'{"return": {"status": "running", "running": true}}\r\n')
+                if self.does == "sleeps":
+                    self.does, self.after = "off", 0
         if self.asked_at is None and POWEROFF in self.typed:
             self.asked_at = now
             self.event("RTC_CHANGE", {"offset": 0, "qom-path": "/machine/unattached/device[0]"})
-        if self.does == "never" or self.asked_at is None or now - self.asked_at < self.after:
+        if self.does in ("never", "sleeps") or self.asked_at is None:
+            return
+        if now - self.asked_at < self.after:
             return
         if self.does in ("off", "reboot"):
             self.event("SHUTDOWN", {"guest": True, "reason":
@@ -195,7 +201,11 @@ POWEROFF_CASES = [
      dict(does="never"), (False, f"poweroff_s=none result=fail: {NEVER}; events: RTC_CHANGE")),
     ("the guest powers off 61 s after its shutdown: a failure naming the wait",
      dict(does="off", after=61),
-     (False, f"poweroff_s=none result=fail: {NEVER}; events: RTC_CHANGE")),
+     (False, f"poweroff_s=none result=fail: {NEVER}; events: RTC_CHANGE,"
+             "SHUTDOWN 1 s after query-status")),
+    ("the power-off shows only after a QMP command: a failure that says so",
+     dict(does="sleeps"), (False, f"poweroff_s=none result=fail: {NEVER}; events: RTC_CHANGE,"
+                                  "SHUTDOWN 0 s after query-status")),
     ("the guest reboots: a failure",
      dict(does="reboot"), (False, "poweroff_s=none result=fail: QEMU shut down 9 s after the"
                                   " guest's shutdown for guest-reset, not the guest's power-off")),
@@ -203,6 +213,30 @@ POWEROFF_CASES = [
      dict(does="ends"), (False, "poweroff_s=none result=fail: QEMU ended 9 s after the guest's"
                                 " shutdown with no SHUTDOWN event")),
 ]
+
+# SysRq t's lines as the live system's kernel, Linux 7.3, prints them: a program that waits, one that
+# runs, a thread, the start of a stack, and a kernel thread, whose parent is process 2.
+TASKS = """[  100.139011] sysrq: Show State
+[  100.139102] task:kworker/0:1     state:I stack:0     pid:11    tgid:11    ppid:2      task_flags:0x4208060 flags:0x00080000
+[  100.142789] task:bash            state:S stack:0     pid:1317  tgid:1317  ppid:1      task_flags:0x400000 flags:0x00080000
+[  100.142791] Call Trace:
+[  100.142964] task:plymouthd       state:R  running task     stack:0     pid:1347  tgid:1347  ppid:1      task_flags:0x400140 flags:0x00000000
+[  100.143016] task:[pango] fontcon state:D stack:0     pid:1477  tgid:1347  ppid:1      task_flags:0x400040 flags:0x00080000
+"""
+HELD_CASES = [
+    ("the kernel lists its tasks: the programs by state, no kernel thread",
+     TASKS, "D [pango] fontcon(1477); R plymouthd(1347); S bash(1317)"),
+    ("the kernel lists a task twice, for w and for t: named once",
+     TASKS + TASKS, "D [pango] fontcon(1477); R plymouthd(1347); S bash(1317)"),
+    ("the kernel answers nothing: said so", "\x1b[?2004h",
+     "unknown: the guest's kernel answered no SysRq key"),
+]
+
+
+def held(text):
+    with tempfile.TemporaryDirectory() as out:
+        return load(out, 1, 0, Clock())["held_by"](text)
+
 
 failed = 0
 for title, args, want in CASES:
@@ -221,6 +255,11 @@ for title, args, want in POWEROFF_CASES:
     print(f"check-boot-test: {'ok' if ok else 'FAIL'}: {title}"
           + ("" if ok else f" (power_off() answered {got!r}, not {want!r}"
                            f"{'' if typed else '; the guest got no shutdown'})"))
-total = len(CASES) + len(POWEROFF_CASES)
+for title, text, want in HELD_CASES:
+    got = held(text)
+    failed += got != want
+    print(f"check-boot-test: {'ok' if got == want else 'FAIL'}: {title}"
+          + ("" if got == want else f" (held_by() answered {got!r}, not {want!r})"))
+total = len(CASES) + len(POWEROFF_CASES) + len(HELD_CASES)
 print(f"check-boot-test: {'FAIL' if failed else 'PASS'} ({total - failed} of {total} cases)")
 sys.exit(1 if failed else 0)
