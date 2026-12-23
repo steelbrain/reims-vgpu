@@ -2331,7 +2331,7 @@ pub fn start_after(
 /// [`start_after`] of a suspended VM ([`crate::suspend`]): its QEMU runs again on the command it ran
 /// on, loads the VM's state and lets the guest run on. A state that does not load is kept, and the
 /// QEMU, which never ran the guest, is ended. `headless` and `extras`, which are for a boot, are
-/// not taken: the VM comes back as it ran. `held` is let go of once the state is loaded.
+/// not taken: the VM comes back on the command it ran on, in the environment its settings give. `held` is let go of once the state is loaded.
 fn bring_back(
     vm: &Vm,
     host: Host,
@@ -2351,8 +2351,8 @@ fn bring_back(
     let saved = crate::suspend::open(vm)?;
     if !extras.is_none() || (headless && !saved.headless()) {
         bail!(
-            "{name} is suspended, and comes back as it ran: --headless, --extra-args and --env are \
-             for a boot: start it without them, or add --discard-suspended to boot it fresh, \
+            "{name} is suspended, and comes back on the command it ran on, without an --env its \
+             start was given: --headless, --extra-args and --env are for a boot: start it without them, or add --discard-suspended to boot it fresh, \
              which loses what was unsaved in its open apps"
         );
     }
