@@ -8,7 +8,8 @@
 //! - `records`: the requests read and the events written, on that format;
 //! - `elements`: the 802.11 information elements of a network, which macOS reads a network's
 //!   security and speed from, made from what a host's radio says of it;
-//! - [`made_up`]: a radio with networks a harness names, for the tests and the proof boots.
+//! - [`made_up`]: a radio with networks a harness names, for the tests and the proof boots;
+//! - `network_manager`: the host's own, on a Linux host whose NetworkManager manages it.
 //!
 //! [`Station`] holds what the two sides agree on. The host's connection is the truth: the guest
 //! is told of it as its Wi-Fi comes on, and of each change, whoever caused it. The guest turning
@@ -18,6 +19,8 @@
 
 mod elements;
 pub mod made_up;
+#[cfg(target_os = "linux")]
+pub mod network_manager;
 mod records;
 #[cfg(test)]
 mod tests;

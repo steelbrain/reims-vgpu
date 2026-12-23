@@ -15,3 +15,8 @@ workspace = true
 parking_lot.workspace = true
 # The chip's lines: the download's sizes, firmware up, and the requests by name and count.
 log.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The user's name, which the host's NetworkManager knows a profile's owner by
+# (`station::network_manager`).
+libc.workspace = true

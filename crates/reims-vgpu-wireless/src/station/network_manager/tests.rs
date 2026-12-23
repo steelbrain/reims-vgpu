@@ -1,0 +1,1078 @@
+//! The radio against a NetworkManager the tests play over a socket pair: its objects' properties
+//! have the names and types of its published interfaces (`introspection/*.xml`), and its states
+//! come in the order of its source (`_set_state_full`, `nm_device_queue_activation`), 1.58.1.
+//! No bus, no NetworkManager and no radio is used, but by the tests that are ignored.
+
+use std::io::Write;
+use std::os::unix::net::UnixListener;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+use super::super::{JoinFailure, Key, Report, Secret, Security};
+use super::bus::{Arg, Head, Value};
+use super::*;
+
+const NM: &str = "org.freedesktop.NetworkManager";
+const ROOT: &str = "/org/freedesktop";
+const OWNER: &str = ":1.7";
+const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const OBJECTS: &str = "org.freedesktop.DBus.ObjectManager";
+
+const RADIO: &str = "/org/freedesktop/NetworkManager/Devices/3";
+const SECOND: &str = "/org/freedesktop/NetworkManager/Devices/12";
+const ATTIC: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
+const LOFT: &str = "/org/freedesktop/NetworkManager/AccessPoint/2";
+const HOME: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+const JOINED: &str = "/org/freedesktop/NetworkManager/ActiveConnection/2";
+const LATER: &str = "/org/freedesktop/NetworkManager/ActiveConnection/3";
+const HOME_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
+const NEW_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/9";
+
+const YES: [&str; 4] = ["yes", "yes", "yes", "auth"];
+
+type Group<'a> = Vec<(&'a str, Arg<'a>)>;
+type Groups<'a> = Vec<(&'a str, Group<'a>)>;
+
+/// The radio's side and NetworkManager's.
+struct Played {
+    follower: Follower,
+    asked: Incoming,
+    says: UnixStream,
+    reports: Arc<Mutex<Vec<String>>>,
+    now: Instant,
+}
+
+fn show(report: &Report) -> String {
+    let text = |name: &Name| String::from_utf8_lossy(name.bytes()).into_owned();
+    match report {
+        Report::Networks(networks) => {
+            let mut names: Vec<_> = networks.iter().map(|n| text(&n.name)).collect();
+            names.sort();
+            format!("heard {}", names.join(" "))
+        }
+        Report::ScanFailed => "scan failed".into(),
+        Report::JoinFailed(reason) => format!(
+            "join failed: {}",
+            match reason {
+                JoinFailure::Other => "other",
+                JoinFailure::Key => "key",
+                JoinFailure::NotFound => "not found",
+                JoinFailure::Timeout => "timeout",
+                JoinFailure::Security => "security",
+            }
+        ),
+        Report::Connection(None) => "down".into(),
+        Report::Connection(Some(on)) => format!("up {}", text(&on.network.name)),
+        Report::Quality(quality) => {
+            format!("quality {} dBm {} kbit/s", quality.signal, quality.transmit_kbps)
+        }
+    }
+}
+
+fn point<'a>(name: &'a str, address: &'a str, rsn: u32) -> Groups<'a> {
+    vec![(
+        POINT,
+        vec![
+            ("Flags", Arg::Word(u32::from(rsn != 0))),
+            ("WpaFlags", Arg::Word(0)),
+            ("RsnFlags", Arg::Word(rsn)),
+            ("Ssid", Arg::Bytes(name.as_bytes())),
+            ("Frequency", Arg::Word(5180)),
+            ("HwAddress", Arg::Text(address)),
+            ("Mode", Arg::Word(2)),
+            ("MaxBitrate", Arg::Word(866_700)),
+            ("Bandwidth", Arg::Word(80)),
+            ("Strength", Arg::Byte(80)),
+            ("LastSeen", Arg::Int(100)),
+        ],
+    )]
+}
+
+/// WPA2 with a shared key and CCMP, WPA3's password, and both.
+const WPA2: u32 = 0x188;
+const WPA3: u32 = 0x488;
+const BOTH: u32 = 0x588;
+
+fn device<'a>(name: &'a str, state: u32, active: &'a str, on: &'a str) -> Groups<'a> {
+    vec![
+        (
+            DEVICE,
+            vec![
+                ("DeviceType", Arg::Word(2)),
+                ("Managed", Arg::Bool(true)),
+                ("Interface", Arg::Text(name)),
+                ("State", Arg::Word(state)),
+                ("StateReason", Arg::Pair(state, 0)),
+                ("ActiveConnection", Arg::Path(active)),
+            ],
+        ),
+        (
+            WIRELESS,
+            vec![
+                ("Mode", Arg::Word(2)),
+                ("PermHwAddress", Arg::Text("02:00:00:00:00:01")),
+                ("Bitrate", Arg::Word(433_300)),
+                ("ActiveAccessPoint", Arg::Path(on)),
+                ("AccessPoints", Arg::Paths(&[ATTIC, LOFT])),
+                ("LastScan", Arg::Long(5000)),
+            ],
+        ),
+    ]
+}
+
+fn active<'a>(profile: &'a str, state: u32) -> Groups<'a> {
+    let active = vec![
+        ("Connection", Arg::Path(profile)),
+        ("State", Arg::Word(state)),
+    ];
+    vec![(ACTIVE, active)]
+}
+
+fn profile() -> Groups<'static> {
+    vec![(PROFILE, vec![("Unsaved", Arg::Bool(false))])]
+}
+
+/// The objects of a host whose radio hears Attic and Loft, and is on Attic where `on`.
+fn host(on: bool) -> Vec<(&'static str, Groups<'static>)> {
+    let radio = if on {
+        device("wlan0", 100, HOME, ATTIC)
+    } else {
+        device("wlan0", 30, "/", "/")
+    };
+    let mut objects = vec![
+        (RADIO, radio),
+        (ATTIC, point("Attic", "02:00:00:00:0A:01", WPA2)),
+        (LOFT, point("Loft", "02:00:00:00:0A:02", WPA2)),
+        (HOME_PROFILE, profile()),
+    ];
+    if on {
+        objects.push((HOME, active(HOME_PROFILE, 2)));
+    }
+    objects
+}
+
+impl Played {
+    fn new() -> Played {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let to = reports.clone();
+        let mut follower = Follower::new(
+            Arc::new(move |report| to.lock().push(show(&report))),
+            Some("sam".into()),
+            false,
+        );
+        follower.begin(ours);
+        Played {
+            follower,
+            asked: Incoming::new(theirs.try_clone().unwrap()),
+            says: theirs,
+            reports,
+            now: now(),
+        }
+    }
+
+    /// One whose NetworkManager has said all it has: `rights` to connect, to scan, to add
+    /// profiles of one's own and for all.
+    fn with(rights: [&str; 4], objects: &[(&str, Groups<'_>)]) -> Played {
+        let mut played = Played::new();
+        assert!(played.follower.ready().is_none());
+        played.answer_all(rights, objects);
+        played
+    }
+
+    fn on(on: bool) -> Played {
+        let played = Played::with(YES, &host(on));
+        assert!(played.follower.ready() == Some(Ok(())));
+        played
+    }
+
+    fn answer_all(&mut self, rights: [&str; 4], objects: &[(&str, Groups<'_>)]) {
+        let calls = self.calls();
+        let names = [
+            "org.freedesktop.NetworkManager.network-control",
+            "org.freedesktop.NetworkManager.wifi.scan",
+            "org.freedesktop.NetworkManager.settings.modify.own",
+            "org.freedesktop.NetworkManager.settings.modify.system",
+        ];
+        let rights: Vec<_> = names.into_iter().zip(rights).collect();
+        self.answer(&calls, "GetPermissions", &[Arg::Words(&rights)]);
+        let objects: Vec<_> = objects.iter().map(|(p, g)| (*p, Arg::Groups(g))).collect();
+        self.answer(&calls, "GetManagedObjects", &[Arg::Objects(&objects)]);
+    }
+
+    /// What the radio has asked since the last time.
+    fn calls(&mut self) -> Vec<Message> {
+        self.asked.wait(Some(Duration::from_millis(5))).unwrap();
+        std::iter::from_fn(|| self.asked.next().ok()).collect()
+    }
+
+    /// The calls' names, and the calls.
+    fn named(&mut self) -> (Vec<String>, Vec<Message>) {
+        let calls = self.calls();
+        let names = calls.iter().map(|call| call.head.member.clone().unwrap());
+        (names.collect(), calls)
+    }
+
+    fn hear(&mut self, kind: u8, head: Head, args: &[Arg<'_>]) {
+        let bytes = bus::write(kind, 1, &head, args);
+        self.says.write_all(bytes.bytes()).unwrap();
+        // Through the socket the radio reads: the same bytes a bus would give it.
+        let mut ours = Incoming::new(self.follower_end());
+        ours.wait(Some(Duration::from_secs(5))).unwrap();
+        self.follower.message(&ours.next().unwrap(), self.now);
+    }
+
+    fn follower_end(&self) -> UnixStream {
+        self.follower.stream().unwrap().try_clone().unwrap()
+    }
+
+    fn reply(&mut self, serial: u32, args: &[Arg<'_>]) {
+        let head = Head {
+            reply: Some(serial),
+            sender: Some(OWNER.into()),
+            ..Head::default()
+        };
+        self.hear(bus::RETURN, head, args);
+    }
+
+    fn refuse(&mut self, serial: u32, error: &str) {
+        let head = Head {
+            reply: Some(serial),
+            sender: Some(OWNER.into()),
+            error: Some(error.into()),
+            ..Head::default()
+        };
+        self.hear(bus::ERROR, head, &[Arg::Text("Attic is named in this text")]);
+    }
+
+    fn answer(&mut self, calls: &[Message], member: &str, args: &[Arg<'_>]) {
+        self.reply(find(calls, member).serial, args);
+    }
+
+    fn signal(&mut self, path: &str, interface: &str, member: &str, args: &[Arg<'_>]) {
+        self.signal_of(OWNER, path, interface, member, args);
+    }
+
+    fn signal_of(
+        &mut self,
+        sender: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Arg<'_>],
+    ) {
+        let head = Head {
+            path: Some(path.into()),
+            interface: Some(interface.into()),
+            member: Some(member.into()),
+            sender: Some(sender.into()),
+            ..Head::default()
+        };
+        self.hear(bus::SIGNAL, head, args);
+    }
+
+    fn change(&mut self, path: &str, interface: &str, values: &[(&str, Arg<'_>)]) {
+        let args = [Arg::Text(interface), Arg::Map(values), Arg::Texts(&[])];
+        self.signal(path, PROPERTIES, "PropertiesChanged", &args);
+    }
+
+    fn add(&mut self, path: &str, groups: &[(&str, Group<'_>)]) {
+        let args = [Arg::Path(path), Arg::Groups(groups)];
+        self.signal(ROOT, OBJECTS, "InterfacesAdded", &args);
+    }
+
+    fn remove(&mut self, path: &str, interface: &str) {
+        let args = [Arg::Path(path), Arg::Texts(&[interface])];
+        self.signal(ROOT, OBJECTS, "InterfacesRemoved", &args);
+    }
+
+    fn state(&mut self, state: u32, reason: u32) {
+        self.change(RADIO, DEVICE, &[("State", Arg::Word(state))]);
+        self.change(RADIO, DEVICE, &[("StateReason", Arg::Pair(state, reason))]);
+        let args = [Arg::Word(state), Arg::Word(0), Arg::Word(reason)];
+        self.signal(RADIO, DEVICE, "StateChanged", &args);
+    }
+
+    /// NetworkManager answers the call `member` with a connection of its own, `path`, and starts
+    /// on it, ending the one there was, `old`.
+    fn starts(&mut self, member: &str, path: &str, profile: &str, old: Option<&str>) {
+        let calls = self.calls();
+        self.add(path, &active(profile, 1));
+        if old.is_some() {
+            self.state(110, 60);
+        }
+        if member == "ActivateConnection" {
+            self.answer(&calls, member, &[Arg::Path(path)]);
+        } else {
+            let args = [Arg::Path(profile), Arg::Path(path), Arg::Map(&[])];
+            self.answer(&calls, member, &args);
+        }
+        if let Some(old) = old {
+            self.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+            self.state(30, 60);
+            self.change(old, ACTIVE, &[("State", Arg::Word(4))]);
+            self.remove(old, ACTIVE);
+        }
+        self.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(path))]);
+        self.state(40, 0);
+        self.state(50, 0);
+    }
+
+    fn connects(&mut self, path: &str, point: &str) {
+        let on = [("ActiveAccessPoint", Arg::Path(point))];
+        self.change(RADIO, WIRELESS, &on);
+        self.state(70, 0);
+        self.change(path, ACTIVE, &[("State", Arg::Word(2))]);
+        self.state(100, 0);
+    }
+
+    fn reports(&self) -> Vec<String> {
+        std::mem::take(&mut *self.reports.lock())
+    }
+
+    fn after(&mut self, time: Duration) {
+        self.now += time;
+        self.follower.due(self.now);
+    }
+
+    fn join(&mut self, name: &str, security: Security, key: Key) {
+        let join = Join {
+            name: Name::new(name.as_bytes()).unwrap(),
+            bssid: None,
+            security,
+            key,
+        };
+        self.follower.join(join, self.now);
+    }
+
+    /// Joins Loft by WPA2, with one saved profile whose settings are `settings`.
+    fn join_loft(&mut self, settings: &[(&str, Group<'_>)]) {
+        self.join("Loft", Security::Wpa2, Key::Pmk(Secret::new(&[0xab; 32])));
+        let calls = self.calls();
+        assert_eq!(calls.len(), 1);
+        self.answer(&calls, "GetSettings", &[Arg::Groups(settings)]);
+    }
+}
+
+fn find<'a>(calls: &'a [Message], member: &str) -> &'a Message {
+    let named = |call: &&Message| call.head.member.as_deref() == Some(member);
+    calls.iter().find(named).expect("a call of that name")
+}
+
+fn saved(name: &'static str) -> Groups<'static> {
+    vec![
+        (
+            "connection",
+            vec![
+                ("type", Arg::Text("802-11-wireless")),
+                ("autoconnect-priority", Arg::Int(3)),
+                ("timestamp", Arg::Long(77)),
+            ],
+        ),
+        (
+            "802-11-wireless",
+            vec![
+                ("ssid", Arg::Bytes(name.as_bytes())),
+                ("mode", Arg::Text("infrastructure")),
+            ],
+        ),
+        (
+            "802-11-wireless-security",
+            vec![("key-mgmt", Arg::Text("wpa-psk"))],
+        ),
+    ]
+}
+
+/// A value of a new profile's settings, by its group and name.
+fn setting<'a>(args: &'a [Value], group: &str, name: &str) -> Option<&'a Value> {
+    args[0].at(group)?.at(name)
+}
+
+#[test]
+fn it_starts_with_the_connection_the_host_has() {
+    let mut played = Played::new();
+    let (names, calls) = played.named();
+    assert_eq!(
+        names,
+        ["Hello", "AddMatch", "AddMatch", "GetPermissions", "GetManagedObjects"]
+    );
+    for call in &calls[3..] {
+        assert_eq!(call.head.destination.as_deref(), Some(NM));
+    }
+    let mut played = Played::on(true);
+    assert_eq!(played.reports(), ["up Attic"]);
+    assert!(played.calls().is_empty(), "following asks for nothing more");
+    assert_eq!(Played::on(false).reports(), [""; 0]);
+}
+
+#[test]
+fn a_host_without_a_usable_radio_is_refused_by_its_reason() {
+    let mut played = Played::new();
+    let calls = played.calls();
+    let objects = find(&calls, "GetManagedObjects").serial;
+    played.refuse(objects, "org.freedesktop.DBus.Error.ServiceUnknown");
+    assert!(played.follower.ready() == Some(Err(Refusal::NoNetworkManager)));
+
+    for rights in [["auth", "yes", "yes", "no"], ["yes", "auth", "yes", "no"], ["no"; 4]] {
+        let played = Played::with(rights, &host(false));
+        assert!(played.follower.ready() == Some(Err(Refusal::NotPermitted)));
+    }
+    let mut unmanaged = host(false);
+    unmanaged[0].1[0].1[1].1 = Arg::Bool(false);
+    let mut wired = host(false);
+    wired[0].1[0].1[0].1 = Arg::Word(1);
+    for objects in [unmanaged, wired, Vec::new()] {
+        let played = Played::with(YES, &objects);
+        assert!(played.follower.ready() == Some(Err(Refusal::NoRadio)));
+    }
+}
+
+#[test]
+fn a_scan_is_answered_as_the_hosts_ends() {
+    let mut played = Played::on(false);
+    let wep = "/org/freedesktop/NetworkManager/AccessPoint/7";
+    let mut old = point("Cellar", "02:00:00:00:0A:07", 0);
+    old[0].1[0].1 = Arg::Word(1);
+    played.add(wep, &old);
+    let points = [("AccessPoints", Arg::Paths(&[ATTIC, LOFT, wep]))];
+    played.change(RADIO, WIRELESS, &points);
+
+    played.follower.scan(Name::new(b"Shed").as_ref(), played.now);
+    let calls = played.calls();
+    let args = find(&calls, "RequestScan").args().unwrap();
+    let names = args[0].at("ssids").unwrap().list();
+    assert_eq!(names[0].bytes(), Some(&b"Shed"[..]));
+    // One that ended before NetworkManager took this one.
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+    played.answer(&calls, "RequestScan", &[]);
+    assert_eq!(played.reports(), [""; 0]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(7000))]);
+    assert_eq!(played.reports(), ["heard Attic Loft"], "and not the WEP one");
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(8000))]);
+    assert_eq!(played.reports(), [""; 0], "nobody asked");
+}
+
+#[test]
+fn the_hosts_first_scan_ever_ends_with_its_second_time() {
+    let mut objects = host(false);
+    objects[0].1[1].1[5].1 = Arg::Long(-1);
+    let mut played = Played::with(YES, &objects);
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    played.answer(&calls, "RequestScan", &[]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(10))]);
+    assert_eq!(played.reports(), [""; 0]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(3000))]);
+    assert_eq!(played.reports(), ["heard Attic Loft"]);
+}
+
+#[test]
+fn a_scan_that_fails_stops_or_never_ends() {
+    let mut played = Played::on(false);
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    let serial = find(&calls, "RequestScan").serial;
+    played.refuse(serial, "org.freedesktop.NetworkManager.Device.NotAllowed");
+    assert_eq!(played.reports(), ["scan failed"]);
+
+    played.follower.scan(None, played.now);
+    played.follower.stop_scan();
+    let calls = played.calls();
+    played.answer(&calls, "RequestScan", &[]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+    assert_eq!(played.reports(), [""; 0]);
+
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    played.answer(&calls, "RequestScan", &[]);
+    played.after(Duration::from_secs(20));
+    assert_eq!(played.reports(), ["heard Attic Loft"], "what is known");
+
+    played.follower.scan(None, played.now);
+    played.after(Duration::from_secs(20));
+    assert_eq!(played.reports(), ["scan failed"], "never answered");
+}
+
+#[test]
+fn a_new_network_is_joined_by_a_profile_that_is_saved_once_it_is_up() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    let calls = played.calls();
+    let args = find(&calls, "AddAndActivateConnection2").args().unwrap();
+    let text = |group, name| setting(&args, group, name).and_then(Value::text);
+    assert_eq!(text("connection", "type"), Some("802-11-wireless"));
+    let owners = setting(&args, "connection", "permissions").unwrap().list();
+    assert_eq!(owners[0].text(), Some("user:sam:"));
+    let name = setting(&args, "802-11-wireless", "ssid").unwrap().bytes();
+    assert_eq!(name, Some(&b"Loft"[..]));
+    assert_eq!(text("802-11-wireless-security", "key-mgmt"), Some("wpa-psk"));
+    assert!(text("802-11-wireless-security", "psk") == Some("ab".repeat(32).as_str()));
+    assert!(setting(&args, "802-11-wireless-security", "pmf").is_none());
+    assert_eq!((args[1].text(), args[2].text()), (Some(RADIO), Some(LOFT)));
+    assert_eq!(args[3].at("persist").and_then(Value::text), Some("volatile"));
+    assert!(args[3].at("bind-activation").is_none());
+
+    // The same calls again, for `starts` to answer.
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    assert_eq!(played.reports(), [""; 0]);
+    played.connects(JOINED, LOFT);
+    assert_eq!(played.reports(), ["up Loft"]);
+    let calls = played.calls();
+    let keep = find(&calls, "Update2");
+    assert_eq!(keep.head.path.as_deref(), Some(NEW_PROFILE));
+    let args = keep.args().unwrap();
+    assert_eq!(args[1].number(), Some(1), "to disk");
+    assert_eq!(calls.len(), 1);
+    played.after(Duration::from_secs(60));
+    assert!(!played.reports().iter().any(|report| report.contains("failed")));
+}
+
+#[test]
+fn a_key_is_given_as_its_network_takes_it() {
+    let joined = |rsn, security, key| {
+        let mut objects = host(false);
+        objects[2].1 = point("Loft", "02:00:00:00:0A:02", rsn);
+        objects.truncate(3);
+        let mut played = Played::with(YES, &objects);
+        played.join("Loft", security, key);
+        let calls = played.calls();
+        let args = find(&calls, "AddAndActivateConnection2").args().unwrap();
+        let get = |name| setting(&args, "802-11-wireless-security", name);
+        let text = |name| get(name).and_then(Value::text).map(str::to_owned);
+        let frames = get("pmf").and_then(Value::number);
+        (text("key-mgmt"), text("psk"), frames)
+    };
+    let password = || Key::Password(Secret::new(b"correct horse"));
+    let sae = (Some("sae".into()), Some("correct horse".into()), None);
+    assert!(joined(WPA3, Security::Wpa3, password()) == sae);
+    assert!(joined(BOTH, Security::Wpa3, password()) == sae);
+    let hex = Some("01".repeat(32));
+    let key = || Key::Pmk(Secret::new(&[1; 32]));
+    let psk: Option<String> = Some("wpa-psk".into());
+    assert!(joined(WPA2, Security::Wpa2, key()) == (psk.clone(), hex.clone(), None));
+    assert!(joined(BOTH, Security::Wpa2, key()) == (psk, hex, Some(1)));
+    assert!(joined(0, Security::Open, Key::None) == (None, None, None));
+}
+
+#[test]
+fn a_refused_key_ends_the_join_and_what_was_tried() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    // NetworkManager asks the host's user for another key from here on.
+    played.state(60, 8);
+    assert_eq!(played.reports(), ["join failed: key"]);
+    let calls = played.calls();
+    let args = find(&calls, "DeactivateConnection").args().unwrap();
+    assert_eq!(args[0].text(), Some(JOINED));
+    assert_eq!(calls.len(), 1, "and nothing is saved");
+    played.after(Duration::from_secs(60));
+    assert_eq!(played.reports(), [""; 0]);
+}
+
+#[test]
+fn a_failed_join_gives_the_host_its_connection_back() {
+    let mut played = Played::on(true);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, Some(HOME));
+    assert_eq!(played.reports(), ["up Attic", "down"]);
+    played.state(60, 8);
+    assert_eq!(played.reports(), ["join failed: key"]);
+    let calls = played.calls();
+    let args = find(&calls, "ActivateConnection").args().unwrap();
+    assert_eq!((args[0].text(), args[1].text()), (Some(HOME_PROFILE), Some(RADIO)));
+    assert_eq!(calls.len(), 1);
+    // Where NetworkManager will not, what was tried still ends.
+    let serial = calls[0].serial;
+    played.refuse(serial, "org.freedesktop.NetworkManager.UnknownConnection");
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+}
+
+#[test]
+fn a_connection_made_again_is_told_as_the_hosts() {
+    let mut played = Played::on(true);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, Some(HOME));
+    played.state(120, 53);
+    played.starts("ActivateConnection", LATER, HOME_PROFILE, Some(JOINED));
+    played.connects(LATER, ATTIC);
+    assert_eq!(
+        played.reports(),
+        ["up Attic", "down", "join failed: not found", "up Attic"]
+    );
+}
+
+#[test]
+fn the_users_own_profile_comes_first_and_then_the_guests_key() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Loft"));
+    let calls = played.calls();
+    let args = find(&calls, "ActivateConnection").args().unwrap();
+    let args: Vec<_> = args.iter().map(Value::text).collect();
+    assert_eq!(args, [Some(HOME_PROFILE), Some(RADIO), Some("/")]);
+    played.add(JOINED, &active(HOME_PROFILE, 1));
+    played.answer(&calls, "ActivateConnection", &[Arg::Path(JOINED)]);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(JOINED))]);
+    played.state(50, 0);
+    // The key is in the user's own key store, which NetworkManager asks.
+    played.state(60, 0);
+    played.state(50, 0);
+    assert_eq!(played.reports(), [""; 0]);
+    assert!(played.calls().is_empty());
+    played.state(60, 8);
+    let calls = played.calls();
+    let args = find(&calls, "AddAndActivateConnection2").args().unwrap();
+    let priority = setting(&args, "connection", "autoconnect-priority").unwrap();
+    assert_eq!(priority.number(), Some(3), "level with the user's own");
+    assert_eq!(played.reports(), [""; 0]);
+    // The new one is refused too: the saved one's attempt ends with the join.
+    let serial = calls[0].serial;
+    played.refuse(serial, "org.freedesktop.NetworkManager.PermissionDenied");
+    assert_eq!(played.reports(), ["join failed: other"]);
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+}
+
+#[test]
+fn profiles_that_do_not_fit_are_left_alone() {
+    let used = |change: &dyn Fn(&mut Groups<'static>)| {
+        let mut settings = saved("Loft");
+        change(&mut settings);
+        let mut played = Played::on(false);
+        played.join_loft(&settings);
+        played.named().0 == ["ActivateConnection"]
+    };
+    assert!(used(&|_| {}));
+    assert!(used(&|s| s[1].1.push(("mac-address", Arg::Bytes(&[2, 0, 0, 0, 0, 1])))));
+    assert!(!used(&|s| s[1].1.push(("mac-address", Arg::Bytes(&[2, 0, 0, 0, 0, 9])))));
+    assert!(!used(&|s| s[0].1.push(("interface-name", Arg::Text("wlan7")))));
+    assert!(!used(&|s| s[1].1[1].1 = Arg::Text("ap")), "a hotspot");
+    assert!(!used(&|s| s.truncate(2)), "an open one of that name");
+
+    let mut settings = saved("Loft");
+    settings[1].1.push(("bssid", Arg::Bytes(&[2, 0, 0, 0, 10, 9])));
+    let mut played = Played::on(false);
+    let join = Join {
+        name: Name::new(b"Loft").unwrap(),
+        bssid: Some([2, 0, 0, 0, 10, 2]),
+        security: Security::Wpa2,
+        key: Key::Pmk(Secret::new(&[1; 32])),
+    };
+    played.follower.join(join, played.now);
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&settings)]);
+    assert_eq!(played.named().0, ["AddAndActivateConnection2"]);
+}
+
+#[test]
+fn a_join_of_the_hosts_own_network_leaves_its_connection_alone() {
+    let mut played = Played::on(true);
+    played.join("Attic", Security::Wpa2, Key::Pmk(Secret::new(&[9; 32])));
+    assert_eq!(played.reports(), ["up Attic", "up Attic"]);
+    assert!(played.calls().is_empty());
+}
+
+#[test]
+fn a_connection_is_not_given_up_for_what_cannot_be_joined() {
+    let mut played = Played::on(true);
+    played.reports();
+    let key = || Key::Pmk(Secret::new(&[9; 32]));
+    played.join("Shed", Security::Wpa2, key());
+    assert_eq!(played.reports(), ["join failed: not found"]);
+    assert!(played.calls().is_empty());
+
+    let password = Key::Password(Secret::new(b"correct horse"));
+    played.join("Loft", Security::Wpa3, password);
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Attic"))]);
+    assert_eq!(played.reports(), ["join failed: security"], "Loft is WPA2");
+    assert!(played.calls().is_empty());
+
+    // Where there is nothing to lose, NetworkManager looks for it.
+    let mut played = Played::on(false);
+    played.join("Shed", Security::Wpa2, key());
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Attic"))]);
+    assert_eq!(played.named().0, ["AddAndActivateConnection2"]);
+}
+
+#[test]
+fn a_join_without_an_end_is_over_in_time() {
+    for (on, within) in [(false, 28), (true, 15)] {
+        let mut played = Played::on(on);
+        played.join_loft(&saved("Attic"));
+        let old = on.then_some(HOME);
+        played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, old);
+        played.reports();
+        played.after(Duration::from_secs(within - 1));
+        assert_eq!(played.reports(), [""; 0]);
+        played.after(Duration::from_secs(1));
+        assert_eq!(played.reports(), ["join failed: timeout"]);
+        let back = if on { "ActivateConnection" } else { "DeactivateConnection" };
+        assert_eq!(played.named().0, [back]);
+    }
+}
+
+#[test]
+fn a_link_whose_addresses_are_late_is_a_connection() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    played.change(RADIO, WIRELESS, &[("ActiveAccessPoint", Arg::Path(LOFT))]);
+    played.state(70, 0);
+    assert_eq!(played.reports(), [""; 0]);
+    played.after(Duration::from_secs(28));
+    assert_eq!(played.reports(), ["up Loft"]);
+    assert!(played.calls().is_empty(), "saved only once it is up");
+    played.state(100, 0);
+    assert_eq!(played.reports(), [""; 0]);
+    assert_eq!(played.named().0, ["Update2"]);
+    played.state(120, 5);
+    assert_eq!(played.reports(), ["down"]);
+}
+
+#[test]
+fn a_join_given_up_ends_alone() {
+    // Before NetworkManager has answered.
+    let mut played = Played::on(true);
+    played.reports();
+    played.join_loft(&saved("Attic"));
+    played.follower.give_up_join();
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, Some(HOME));
+    assert_eq!(played.reports(), ["down"], "no failure is made up");
+    let calls = played.calls();
+    let args = find(&calls, "ActivateConnection").args().unwrap();
+    assert_eq!(args[0].text(), Some(HOME_PROFILE));
+
+    // After it.
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    played.follower.give_up_join();
+    assert_eq!(played.reports(), [""; 0]);
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+
+    // Before it has been asked for anything but the profiles.
+    let mut played = Played::on(true);
+    played.reports();
+    played.join("Loft", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+    let calls = played.calls();
+    played.follower.give_up_join();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Attic"))]);
+    assert_eq!(played.reports(), [""; 0]);
+    assert!(played.calls().is_empty());
+}
+
+#[test]
+fn a_join_given_up_while_its_second_key_is_tried_leaves_nothing_running() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Loft"));
+    played.starts("ActivateConnection", JOINED, HOME_PROFILE, None);
+    played.state(60, 8);
+    played.follower.give_up_join();
+    let calls = played.calls();
+    let serial = find(&calls, "AddAndActivateConnection2").serial;
+    played.refuse(serial, "org.freedesktop.NetworkManager.PermissionDenied");
+    let calls = played.calls();
+    let args = find(&calls, "DeactivateConnection").args().unwrap();
+    assert_eq!(args[0].text(), Some(JOINED), "the saved profile's attempt");
+    assert_eq!(played.reports(), [""; 0]);
+}
+
+#[test]
+fn leaving_is_the_hosts_disconnect() {
+    let mut played = Played::on(true);
+    played.reports();
+    played.follower.leave();
+    let calls = played.calls();
+    assert_eq!(find(&calls, "Disconnect").head.path.as_deref(), Some(RADIO));
+    assert_eq!(calls.len(), 1);
+    played.answer(&calls, "Disconnect", &[]);
+    played.state(110, 39);
+    assert_eq!(played.reports(), ["down"]);
+
+    let mut played = Played::on(true);
+    played.reports();
+    played.follower.leave();
+    let calls = played.calls();
+    let serial = calls[0].serial;
+    played.refuse(serial, "org.freedesktop.NetworkManager.Device.PermissionDenied");
+    assert_eq!(played.reports(), ["up Attic"], "it is still there");
+}
+
+#[test]
+fn what_the_host_does_by_itself_is_told() {
+    let mut played = Played::on(false);
+    played.add(HOME, &active(HOME_PROFILE, 1));
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(HOME))]);
+    played.state(50, 0);
+    assert_eq!(played.reports(), [""; 0]);
+    played.connects(HOME, ATTIC);
+    assert_eq!(played.reports(), ["up Attic"]);
+    // Another access point of the same connection comes without an end between.
+    let far = "/org/freedesktop/NetworkManager/AccessPoint/5";
+    played.add(far, &point("Attic", "02:00:00:00:0A:05", WPA2));
+    played.change(RADIO, WIRELESS, &[("ActiveAccessPoint", Arg::Path("/"))]);
+    assert_eq!(played.reports(), [""; 0], "none for a moment");
+    played.change(RADIO, WIRELESS, &[("ActiveAccessPoint", Arg::Path(far))]);
+    assert_eq!(played.reports(), ["up Attic"]);
+    played.state(110, 39);
+    assert_eq!(played.reports(), ["down"]);
+}
+
+#[test]
+fn a_connection_says_every_five_seconds_how_it_does() {
+    let mut played = Played::on(true);
+    played.reports();
+    assert_eq!(played.follower.next(), Some(played.now + Duration::from_secs(5)));
+    played.after(Duration::from_secs(5));
+    // 80 % is -52 dBm.
+    assert_eq!(played.reports(), ["quality -52 dBm 433300 kbit/s"]);
+    played.change(ATTIC, POINT, &[("Strength", Arg::Byte(50))]);
+    played.change(RADIO, WIRELESS, &[("Bitrate", Arg::Word(0))]);
+    assert_eq!(played.reports(), [""; 0]);
+    played.after(Duration::from_secs(5));
+    assert_eq!(played.reports(), ["quality -70 dBm 866700 kbit/s"]);
+    assert!(Played::on(false).follower.next().is_none(), "nothing to wake for");
+}
+
+#[test]
+fn network_manager_goes_and_comes_back() {
+    let owner = |played: &mut Played, new: &str| {
+        let args = [Arg::Text(NM), Arg::Text(OWNER), Arg::Text(new)];
+        let bus = bus::BUS;
+        played.signal_of(bus, "/org/freedesktop/DBus", bus, "NameOwnerChanged", &args);
+    };
+    let mut played = Played::on(true);
+    played.join_loft(&saved("Attic"));
+    played.follower.scan(None, played.now);
+    played.calls();
+    owner(&mut played, "");
+    assert_eq!(
+        played.reports(),
+        ["up Attic", "scan failed", "join failed: other", "down"]
+    );
+    played.follower.scan(None, played.now);
+    played.join("Attic", Security::Open, Key::None);
+    played.follower.leave();
+    assert_eq!(played.reports(), ["scan failed", "join failed: other"]);
+    assert!(played.calls().is_empty());
+    assert!(played.follower.next().is_none());
+    owner(&mut played, OWNER);
+    played.answer_all(YES, &host(true));
+    assert_eq!(played.reports(), ["up Attic"]);
+}
+
+#[test]
+fn nobody_but_network_manager_is_believed() {
+    let mut played = Played::on(true);
+    played.reports();
+    let state = [("State", Arg::Word(30))];
+    let args = [Arg::Text(DEVICE), Arg::Map(&state), Arg::Texts(&[])];
+    played.signal_of(":1.99", RADIO, PROPERTIES, "PropertiesChanged", &args);
+    let gone = [Arg::Text(NM), Arg::Text(OWNER), Arg::Text("")];
+    played.signal_of(":1.99", ROOT, bus::BUS, "NameOwnerChanged", &gone);
+    assert_eq!(played.reports(), [""; 0]);
+}
+
+#[test]
+fn permission_taken_away_asks_the_hosts_user_nothing() {
+    let mut played = Played::on(true);
+    played.reports();
+    let manager = "/org/freedesktop/NetworkManager";
+    played.signal(manager, NM, "CheckPermissions", &[]);
+    let calls = played.calls();
+    let rights = [
+        ("org.freedesktop.NetworkManager.network-control", "auth"),
+        ("org.freedesktop.NetworkManager.wifi.scan", "auth"),
+    ];
+    played.answer(&calls, "GetPermissions", &[Arg::Words(&rights)]);
+    played.follower.scan(None, played.now);
+    played.join("Loft", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+    played.follower.leave();
+    assert_eq!(
+        played.reports(),
+        ["scan failed", "join failed: other", "up Attic"]
+    );
+    assert!(played.calls().is_empty());
+}
+
+#[test]
+fn a_hotspot_of_the_hosts_own_is_no_connection_and_is_left_alone() {
+    let mut objects = host(true);
+    objects[0].1[1].1[0].1 = Arg::Word(3);
+    let mut played = Played::with(YES, &objects);
+    played.follower.scan(None, played.now);
+    played.join("Loft", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+    played.follower.leave();
+    assert_eq!(played.reports(), ["scan failed", "join failed: other"]);
+    assert!(played.calls().is_empty());
+}
+
+#[test]
+fn of_two_radios_the_connected_one_and_then_the_other() {
+    let mut objects = host(true);
+    objects[0].1 = device("wlan0", 30, "/", "/");
+    objects.push((SECOND, device("wlan1", 100, HOME, ATTIC)));
+    let mut played = Played::with(YES, &objects);
+    assert_eq!(played.reports(), ["up Attic"]);
+    played.remove(SECOND, DEVICE);
+    played.remove(SECOND, WIRELESS);
+    assert_eq!(played.reports(), ["down"]);
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    assert_eq!(find(&calls, "RequestScan").head.path.as_deref(), Some(RADIO));
+    // Of two idle ones the first by number, not by its text ("12" before "3").
+    objects.pop();
+    objects.push((SECOND, device("wlan1", 30, "/", "/")));
+    let mut played = Played::with(YES, &objects);
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    assert_eq!(find(&calls, "RequestScan").head.path.as_deref(), Some(RADIO));
+}
+
+#[test]
+fn no_name_or_key_is_logged() {
+    crate::test_log::start();
+    let mut played = Played::on(true);
+    played.join_loft(&saved("Loft"));
+    let calls = played.calls();
+    played.refuse(calls[0].serial, "org.freedesktop.NetworkManager.UnknownDevice");
+    let calls = played.calls();
+    played.refuse(calls[0].serial, "org.freedesktop.NetworkManager.Failed");
+    let lines = crate::test_log::lines();
+    assert_eq!(lines.len(), 2);
+    for line in lines {
+        assert!(line.contains("org.freedesktop.NetworkManager."));
+        assert!(!line.contains("Attic") && !line.contains("Loft") && !line.contains("abab"));
+    }
+}
+
+/// A place for a socket, removed with it.
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Place {
+        let place = std::env::temp_dir().join(format!("reims-nm-{}-{name}", std::process::id()));
+        std::fs::create_dir(&place).unwrap();
+        Place(place)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The radio's own threads, from the login on: the test is the bus and NetworkManager.
+#[test]
+fn it_logs_in_runs_and_ends_with_its_handle() {
+    use std::io::{BufRead, BufReader};
+    let place = Place::new("whole");
+    let path = place.0.join("bus");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (done, names) = mpsc::channel();
+    thread("played-bus", move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut login = BufReader::new(stream.try_clone().unwrap());
+        for expected in ["\0AUTH EXTERNAL\r\n", "DATA\r\n", "BEGIN\r\n"] {
+            let mut line = String::new();
+            login.read_line(&mut line).unwrap();
+            assert_eq!(line, expected);
+        }
+        let mut says = stream;
+        says.write_all(b"DATA\r\nOK 0123456789abcdef0123456789abcdef\r\n").unwrap();
+        let mut asked = Incoming::of(login);
+        let mut names = Vec::new();
+        let objects = host(true);
+        let objects: Vec<_> = objects.iter().map(|(p, g)| (*p, Arg::Groups(g))).collect();
+        let rights = [("org.freedesktop.NetworkManager.network-control", "yes")];
+        while let Ok(call) = asked.next() {
+            let member = call.head.member.clone().unwrap();
+            let args = match member.as_str() {
+                "GetPermissions" => vec![Arg::Words(&rights)],
+                "GetManagedObjects" => vec![Arg::Objects(&objects)],
+                _ => Vec::new(),
+            };
+            let head = Head {
+                reply: Some(call.serial),
+                sender: Some(OWNER.into()),
+                ..Head::default()
+            };
+            let reply = bus::write(bus::RETURN, 1, &head, &args);
+            says.write_all(reply.bytes()).unwrap();
+            names.push(member);
+        }
+        done.send(names).unwrap();
+    })
+    .unwrap();
+    let (to, reported) = mpsc::channel();
+    let reports: Reports = Arc::new(move |report| to.send(show(&report)).unwrap_or(()));
+    let mut radio = NetworkManager::on(path, reports, false).unwrap();
+    assert_eq!(reported.try_recv().as_deref(), Ok("up Attic"));
+    radio.leave();
+    drop(radio);
+    let names = names.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(names.last().map(String::as_str), Some("Disconnect"));
+    // Its end hangs up and drops the way to report.
+    assert!(reported.recv_timeout(Duration::from_secs(10)).is_err());
+}
+
+#[test]
+fn a_bus_that_is_not_there_or_does_not_answer_is_no_hang() {
+    let place = Place::new("silent");
+    let path = place.0.join("bus");
+    let start = |path: &Path| {
+        let error = NetworkManager::on(path.into(), Arc::new(|_| {}), false).err().unwrap();
+        *error.get_ref().unwrap().downcast_ref::<Refusal>().unwrap()
+    };
+    assert_eq!(start(&path), Refusal::NoBus);
+    let _listener = UnixListener::bind(&path).unwrap();
+    let began = now();
+    assert_eq!(start(&path), Refusal::NoBus);
+    assert!(began.elapsed() < Duration::from_secs(10));
+}
+
+/// The login and the messages against dbus-daemon, a bus of the test's own with nothing on it.
+#[test]
+#[ignore = "runs the host's dbus-daemon, on a bus of its own"]
+fn a_real_bus_takes_the_login_and_the_calls() {
+    let place = Place::new("daemon");
+    let path = place.0.join("bus");
+    let mut daemon = std::process::Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--nopidfile"])
+        .arg(format!("--address=unix:path={}", path.display()))
+        .spawn()
+        .unwrap();
+    let until = now() + Duration::from_secs(10);
+    while !path.exists() && now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let started = NetworkManager::on(path, Arc::new(|_| {}), false);
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    let error = started.err().unwrap();
+    let refusal = error.get_ref().and_then(|e| e.downcast_ref::<Refusal>());
+    assert_eq!(refusal, Some(&Refusal::NoNetworkManager));
+}
+
+/// What the host's own NetworkManager says, read alone: nothing is scanned, joined or changed,
+/// and nothing of it but whether the radio could start is printed.
+#[test]
+#[ignore = "reads the host's NetworkManager"]
+fn the_hosts_network_manager_is_read() {
+    let mut follower = Follower::new(Arc::new(|_| {}), user(), true);
+    let read = connect(Path::new(SYSTEM_BUS), &mut follower);
+    assert!(read.is_ok());
+    println!("the radio: {:?}", follower.ready());
+    assert!(follower.ready() != Some(Err(Refusal::NoNetworkManager)));
+}

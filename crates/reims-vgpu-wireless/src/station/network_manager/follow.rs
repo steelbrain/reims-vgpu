@@ -1,0 +1,1240 @@
+//! What the radio does with what NetworkManager says and what the station asks: plain state, on
+//! one thread, whose time is given with each call. It writes its calls to the bus and does not
+//! wait: an answer is a message like any other ([`Follower::message`]).
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use super::super::{
+    Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Secret, Security,
+};
+use super::Refusal;
+use super::bus::{self, Arg, BUS, Head, Message, Value};
+use super::networks::{self, Heard, MODE_STATION};
+use super::objects::{ACTIVE, DEVICE, Objects, PROFILE, WIRELESS};
+
+/// NetworkManager's name, and its main interface's.
+pub(super) const MANAGER: &str = "org.freedesktop.NetworkManager";
+const MANAGER_PATH: &str = "/org/freedesktop/NetworkManager";
+/// The object whose tree is all of NetworkManager's.
+const ROOT: &str = "/org/freedesktop";
+const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+
+/// A scan is answered after this long with what is known: NetworkManager starts one up to 8 s
+/// after it is asked while connected, and the guest's kext waits for 25 s.
+const SCAN_WITHIN: Duration = Duration::from_secs(20);
+/// A join has failed after this long: NetworkManager's own bound on reaching a network is 25 s,
+/// after which it says why, and the guest's kext waits for 30 s.
+const JOIN_WITHIN: Duration = Duration::from_secs(28);
+/// And after this long where the join costs the host a connection, which NetworkManager ends as
+/// the new one starts: longer than a network that is heard takes to let a station in, which is a
+/// matter of seconds, and no longer than the host has to be without.
+const REPLACE_WITHIN: Duration = Duration::from_secs(15);
+const QUALITY_EVERY: Duration = Duration::from_secs(5);
+
+/// NMDeviceType's Wi-Fi.
+const WIFI: i64 = 2;
+// NMDeviceState.
+const DISCONNECTED: i64 = 30;
+const NEEDS_KEY: i64 = 60;
+/// The Wi-Fi link is up from here on; the rest is the host's addresses.
+const ADDRESSING: i64 = 70;
+const CONNECTED: i64 = 100;
+const ENDING: i64 = 110;
+const FAILED: i64 = 120;
+/// NMActiveConnectionState's end.
+const DEACTIVATED: i64 = 4;
+// NMDeviceStateReason.
+const NO_SECRETS: i64 = 7;
+const SUPPLICANT_DISCONNECT: i64 = 8;
+const SUPPLICANT_CONFIG_FAILED: i64 = 9;
+const SUPPLICANT_TIMEOUT: i64 = 11;
+const SSID_NOT_FOUND: i64 = 53;
+
+/// What a call was made for.
+enum Call {
+    /// Nothing waits for its answer.
+    Told,
+    Rights,
+    Objects,
+    Scan,
+    /// The settings of the profile at this path, for a join.
+    Settings { join: u64, path: String },
+    /// A saved profile's activation, for a join.
+    Activate { join: u64 },
+    /// A new profile's.
+    Add { join: u64 },
+    /// The connection from before a join that failed, made again in place of the join's
+    /// connection that is still being tried.
+    Back { tried: Option<String> },
+    Leave,
+    Keep,
+}
+
+/// What polkit lets this process do without asking anybody.
+#[derive(Clone, Copy, Default)]
+struct Rights {
+    control: bool,
+    scan: bool,
+    /// Add profiles that are this user's alone.
+    own: bool,
+    /// Add profiles for every user.
+    system: bool,
+}
+
+struct Scan {
+    serial: u32,
+    /// NetworkManager has taken the request.
+    asked: bool,
+    due: Instant,
+}
+
+/// A saved profile that fits a join: NetworkManager's own order, the highest first.
+struct Saved {
+    priority: i64,
+    used: i64,
+    path: String,
+}
+
+enum Step {
+    /// The saved profiles are read: how many have not answered, and the best so far.
+    Choosing { left: usize, best: Option<Saved> },
+    /// NetworkManager has been asked to connect.
+    Asked,
+    /// It has answered: it connects, or it refused.
+    Answered,
+}
+
+struct Joining {
+    id: u64,
+    join: Join,
+    due: Instant,
+    /// The profile of the connection the host had before the join, to go back to.
+    before: Option<String>,
+    /// The highest priority of the user's profiles for this network, which a new one takes too.
+    priority: i64,
+    step: Step,
+    /// The connection NetworkManager tries for it.
+    active: Option<String>,
+    /// The profile made for it.
+    made: Option<String>,
+    /// NetworkManager has asked the user's own key store for a saved profile's key.
+    asked_key: bool,
+}
+
+/// The connection the station was told of.
+struct Told {
+    network: Network,
+    active: String,
+}
+
+/// The connection as NetworkManager's objects have it.
+enum Standing {
+    Up { heard: Heard, active: String },
+    /// It is up, but its access point is not known yet or for a moment.
+    Unclear,
+    Down,
+}
+
+pub(super) struct Follower {
+    reports: Reports,
+    /// The user new profiles belong to, by name.
+    user: Option<String>,
+    /// A trial's connections take no routes, are never made by themselves, are never saved, and
+    /// end with this process.
+    trial: bool,
+    bus: Option<UnixStream>,
+    serial: u32,
+    calls: HashMap<u32, Call>,
+    /// NetworkManager's address on the bus, once its objects are read; nobody else's signals count.
+    owner: Option<String>,
+    absent: bool,
+    rights: Option<Rights>,
+    objects: Objects,
+    /// The Wi-Fi device followed.
+    radio: Option<String>,
+    told: Option<Told>,
+    /// A join's connection that is told of before the host has its addresses.
+    early: Option<String>,
+    quality: Option<Instant>,
+    scan: Option<Scan>,
+    join: Option<Joining>,
+    joins: u64,
+    /// The join given up before NetworkManager answered what was last asked for it.
+    given_up: Option<Joining>,
+    /// A connection made for the guest and its profile, which is saved once it is up.
+    unsaved: Option<(String, String)>,
+}
+
+impl Follower {
+    pub(super) fn new(reports: Reports, user: Option<String>, trial: bool) -> Follower {
+        Follower {
+            reports,
+            user,
+            trial,
+            bus: None,
+            serial: 0,
+            calls: HashMap::new(),
+            owner: None,
+            absent: false,
+            rights: None,
+            objects: Objects::default(),
+            radio: None,
+            told: None,
+            early: None,
+            quality: None,
+            scan: None,
+            join: None,
+            joins: 0,
+            given_up: None,
+            unsaved: None,
+        }
+    }
+
+    /// Starts on a new connection to the bus: names it, and asks for NetworkManager's signals and
+    /// then for all it has.
+    pub(super) fn begin(&mut self, bus: UnixStream) {
+        self.bus = Some(bus);
+        self.serial = 0;
+        let root = "/org/freedesktop/DBus";
+        self.call_to(BUS, Call::Told, root, BUS, "Hello", &[]);
+        for rule in [
+            "type='signal',sender='org.freedesktop.NetworkManager',\
+             path_namespace='/org/freedesktop'",
+            "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
+             member='NameOwnerChanged',arg0='org.freedesktop.NetworkManager'",
+        ] {
+            self.call_to(BUS, Call::Told, root, BUS, "AddMatch", &[Arg::Text(rule)]);
+        }
+        self.read();
+    }
+
+    /// Asks for what NetworkManager has: the objects last, as every signal behind their answer
+    /// tells of a change to them.
+    fn read(&mut self) {
+        self.absent = false;
+        self.read_rights();
+        self.call(Call::Objects, ROOT, OBJECT_MANAGER, "GetManagedObjects", &[]);
+    }
+
+    fn read_rights(&mut self) {
+        self.call(Call::Rights, MANAGER_PATH, MANAGER, "GetPermissions", &[]);
+    }
+
+    /// Whether the radio can be used; None while NetworkManager has not said all.
+    pub(super) fn ready(&self) -> Option<Result<(), Refusal>> {
+        if self.absent {
+            return Some(Err(Refusal::NoNetworkManager));
+        }
+        let rights = self.rights?;
+        self.owner.as_ref()?;
+        Some(if !(rights.control && rights.scan) {
+            Err(Refusal::NotPermitted)
+        } else if self.radio.is_none() {
+            Err(Refusal::NoRadio)
+        } else {
+            Ok(())
+        })
+    }
+
+    /// NetworkManager or the bus is gone, and every call's answer with it.
+    pub(super) fn gone(&mut self) {
+        self.calls.clear();
+        self.owner = None;
+        self.absent = true;
+        self.rights = None;
+        self.objects = Objects::default();
+        self.radio = None;
+        self.early = None;
+        self.unsaved = None;
+        self.given_up = None;
+        if self.scan.take().is_some() {
+            (self.reports)(Report::ScanFailed);
+        }
+        if self.join.take().is_some() {
+            (self.reports)(Report::JoinFailed(JoinFailure::Other));
+        }
+        self.down();
+    }
+
+    /// The connection to the bus, for a test that plays the bus.
+    #[cfg(test)]
+    pub(super) fn stream(&self) -> Option<&UnixStream> {
+        self.bus.as_ref()
+    }
+
+    /// Lets go of the bus.
+    pub(super) fn hang_up(&mut self) {
+        if let Some(bus) = self.bus.take() {
+            // Where it is closed already there is nothing to do.
+            let _ = bus.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn call(
+        &mut self,
+        call: Call,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Arg<'_>],
+    ) -> u32 {
+        self.call_to(MANAGER, call, path, interface, member, args)
+    }
+
+    fn call_to(
+        &mut self,
+        destination: &str,
+        call: Call,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Arg<'_>],
+    ) -> u32 {
+        let serial = self.following();
+        let message = write_call(serial, destination, path, interface, member, args);
+        self.send(serial, call, &message);
+        serial
+    }
+
+    /// The serial of the next call; 0 is none.
+    fn following(&self) -> u32 {
+        self.serial.checked_add(1).unwrap_or(1)
+    }
+
+    fn send(&mut self, serial: u32, call: Call, message: &Secret) {
+        self.serial = serial;
+        self.calls.insert(serial, call);
+        if let Some(bus) = &mut self.bus
+            && bus.write_all(message.bytes()).is_err()
+        {
+            // Its reading end then says that the bus is lost.
+            let _ = bus.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Takes a message from the bus.
+    pub(super) fn message(&mut self, message: &Message, now: Instant) {
+        match message.kind {
+            bus::RETURN | bus::ERROR => {
+                let call = message.head.reply.and_then(|serial| {
+                    self.calls.remove(&serial).map(|call| (serial, call))
+                });
+                if let Some((serial, call)) = call {
+                    self.answer(serial, call, message, now);
+                }
+            }
+            bus::SIGNAL => self.signal(message, now),
+            _ => {}
+        }
+        self.look(now);
+    }
+
+    fn answer(&mut self, serial: u32, call: Call, message: &Message, now: Instant) {
+        let answer = if message.kind == bus::RETURN {
+            message.args().ok_or("an answer that cannot be read")
+        } else {
+            Err(message.head.error.as_deref().unwrap_or("an unnamed error"))
+        };
+        match call {
+            Call::Told => {}
+            Call::Rights => self.rights = Some(answer.map_or_else(|_| Rights::default(), rights)),
+            Call::Objects => match answer.ok().and_then(|args| args.into_iter().next()) {
+                Some(objects) => {
+                    self.objects = Objects::all(objects);
+                    self.owner = message.head.sender.clone();
+                }
+                None => self.absent = true,
+            },
+            Call::Scan => {
+                let failed = answer.is_err();
+                if let Some(scan) = self.scan.as_mut().filter(|scan| scan.serial == serial) {
+                    scan.asked = true;
+                    if failed {
+                        self.scan = None;
+                        (self.reports)(Report::ScanFailed);
+                    }
+                }
+            }
+            Call::Settings { join, path } => {
+                let settings = answer.ok().and_then(|args| args.into_iter().next());
+                self.saved(join, path, settings.as_ref(), now);
+            }
+            Call::Activate { join } => match answer.as_deref() {
+                Ok([Value::Text(active)]) => self.connecting(join, active, None),
+                Ok(_) => {}
+                // The user's own profile cannot be used here and now: the guest's key may do.
+                Err(error) => {
+                    say("a saved connection was not taken", error);
+                    if self.refused(join) {
+                        self.make(now);
+                    }
+                }
+            },
+            Call::Add { join } => match answer.as_deref() {
+                Ok([Value::Text(profile), Value::Text(active), ..]) => {
+                    self.connecting(join, active, Some(profile.clone()));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    say("a new connection was not taken", error);
+                    if self.refused(join) {
+                        self.fail(refusal(error));
+                    }
+                }
+            },
+            Call::Back { tried } => {
+                if let Err(error) = answer {
+                    say("the connection from before was not taken", error);
+                    if let Some(tried) = tried {
+                        self.deactivate(&tried);
+                    }
+                }
+            }
+            Call::Leave => {
+                if let Err(error) = answer
+                    && self.told.is_some()
+                {
+                    say("the connection was not ended", error);
+                    self.tell();
+                }
+            }
+            Call::Keep => {
+                if let Err(error) = answer {
+                    say("a joined network was not saved", error);
+                }
+            }
+        }
+    }
+
+    /// NetworkManager refused what it was asked for the join `id`: whether that one still runs.
+    fn refused(&mut self, id: u64) -> bool {
+        match self.join.as_mut().filter(|joining| joining.id == id) {
+            Some(joining) => joining.step = Step::Answered,
+            None => {
+                if let Some(over) = self.given_up.take_if(|over| over.id == id) {
+                    self.over(over.active.as_deref(), over.before);
+                }
+                return false;
+            }
+        }
+        true
+    }
+
+    fn signal(&mut self, message: &Message, now: Instant) {
+        let head = &message.head;
+        let (Some(member), Some(path), Some(sender)) = (&head.member, &head.path, &head.sender)
+        else {
+            return;
+        };
+        let interface = head.interface.as_deref();
+        if sender == BUS && member == "NameOwnerChanged" {
+            let args = message.args().unwrap_or_default();
+            if let [Value::Text(name), _, Value::Text(owner)] = args.as_slice()
+                && name == MANAGER
+            {
+                self.moved_on(owner);
+            }
+            return;
+        }
+        if self.owner.as_ref() != Some(sender) {
+            return;
+        }
+        if interface == Some(MANAGER) && member == "CheckPermissions" {
+            self.read_rights();
+            return;
+        }
+        let Some(args) = message.args() else {
+            return;
+        };
+        let mut args = args.into_iter();
+        let (first, second) = (args.next(), args.next());
+        match (interface, member.as_str(), first, second) {
+            (Some(OBJECT_MANAGER), "InterfacesAdded", Some(Value::Text(path)), Some(added)) => {
+                self.objects.added(path, added);
+            }
+            (Some(OBJECT_MANAGER), "InterfacesRemoved", Some(Value::Text(path)), Some(names)) => {
+                self.objects.removed(&path, names.list());
+            }
+            (Some(PROPERTIES), "PropertiesChanged", Some(Value::Text(of)), Some(values)) => {
+                let scanned = of == WIRELESS
+                    && self.radio.as_ref() == Some(path)
+                    && values.at("LastScan").is_some();
+                // Before NetworkManager's first scan ever it says -1, and then the time the
+                // scan starts; each time after that is a scan's end.
+                let first = self.objects.number(path, WIRELESS, "LastScan") == Some(-1);
+                self.objects.changed(path, &of, values);
+                if scanned && !first && self.scan.as_ref().is_some_and(|scan| scan.asked) {
+                    self.scan = None;
+                    self.networks();
+                }
+            }
+            (Some(DEVICE), "StateChanged", Some(state), _) if self.radio.as_ref() == Some(path) => {
+                let reason = args.next().and_then(|reason| reason.number());
+                self.device_is(state.number().unwrap_or(0), reason.unwrap_or(0), now);
+            }
+            _ => {}
+        }
+    }
+
+    /// NetworkManager's name has a new `owner`, or none.
+    fn moved_on(&mut self, owner: &str) {
+        self.gone();
+        if owner.is_empty() {
+            log::warn!(target: "reims_vgpu::station",
+                "station: the host's NetworkManager stopped: no Wi-Fi until it is back");
+        } else {
+            log::info!(target: "reims_vgpu::station", "station: the host's NetworkManager is back");
+            self.read();
+        }
+    }
+
+    // The radio and its connection.
+
+    fn device(&self, name: &str) -> i64 {
+        let number = |radio: &String| self.objects.number(radio, DEVICE, name);
+        self.radio.as_ref().and_then(number).unwrap_or(0)
+    }
+
+    /// The active connection of the radio, where it has one.
+    fn active(&self) -> Option<&str> {
+        self.objects.object(self.radio.as_ref()?, DEVICE, "ActiveConnection")
+    }
+
+    /// Whether `radio` is one NetworkManager manages, and whether it is connected to a network.
+    fn usable(&self, radio: &str) -> Option<bool> {
+        let managed = self.objects.get(radio, DEVICE, "Managed").and_then(Value::truth);
+        let number = |of, name| self.objects.number(radio, of, name);
+        let usable = self.objects.has(radio, WIRELESS)
+            && number(DEVICE, "DeviceType") == Some(WIFI)
+            && managed == Some(true);
+        usable.then(|| {
+            number(DEVICE, "State") == Some(CONNECTED)
+                && number(WIRELESS, "Mode") == Some(MODE_STATION)
+        })
+    }
+
+    /// The radio to follow: the one followed as long as it is there, unless it is idle while
+    /// another is connected; else a connected one, and among equals the one NetworkManager found
+    /// first.
+    fn choose(&mut self) {
+        let followed = self.radio.as_ref().and_then(|radio| self.usable(radio));
+        if followed == Some(true) || followed.is_some() && self.join.is_some() {
+            return;
+        }
+        let order = |radio: &&str| {
+            let number = radio.rsplit('/').next().and_then(|n| n.parse::<u64>().ok());
+            (self.usable(radio) != Some(true), number)
+        };
+        let usable = self.objects.with(DEVICE).filter(|radio| self.usable(radio).is_some());
+        let best = usable.min_by_key(order).map(str::to_owned);
+        let connected = best.as_ref().and_then(|radio| self.usable(radio)) == Some(true);
+        if followed.is_none() || connected {
+            self.radio = best;
+        }
+    }
+
+    /// Whether the host uses the radio for something else than a station: an access point of its
+    /// own, or a network without one.
+    fn elsewhere(&self) -> bool {
+        let mode = self.radio.as_ref().and_then(|r| self.objects.number(r, WIRELESS, "Mode"));
+        let state = self.device("State");
+        state > DISCONNECTED && state <= CONNECTED && mode != Some(MODE_STATION)
+    }
+
+    fn standing(&self) -> Standing {
+        let (Some(radio), Some(active)) = (&self.radio, self.active()) else {
+            return Standing::Down;
+        };
+        let state = self.device("State");
+        let early = self.early.as_deref() == Some(active);
+        let up = state == CONNECTED || early && (ADDRESSING..CONNECTED).contains(&state);
+        if !up || self.elsewhere() {
+            return Standing::Down;
+        }
+        let point = self.objects.object(radio, WIRELESS, "ActiveAccessPoint");
+        match point.and_then(|point| networks::heard(&self.objects, point)) {
+            Some(heard) if !heard.network.name.bytes().is_empty() => Standing::Up {
+                heard,
+                active: active.to_owned(),
+            },
+            _ => Standing::Unclear,
+        }
+    }
+
+    /// Goes by what NetworkManager's objects are now.
+    fn look(&mut self, now: Instant) {
+        if self.owner.is_none() {
+            return;
+        }
+        self.choose();
+        if let Some(Joining {
+            step: Step::Answered,
+            active: Some(active),
+            ..
+        }) = &self.join
+        {
+            let state = self.objects.number(active, ACTIVE, "State");
+            if state.is_none_or(|state| state == DEACTIVATED) {
+                self.fail(JoinFailure::Other);
+            }
+        }
+        match self.standing() {
+            Standing::Up { heard, active } => self.up(heard, active, now),
+            Standing::Down => self.down(),
+            Standing::Unclear => {}
+        }
+        self.save();
+    }
+
+    fn up(&mut self, heard: Heard, active: String, now: Instant) {
+        let ours = |joining: &&Joining| joining.active.as_ref() == Some(&active);
+        let joined = self.join.as_ref().filter(ours).is_some_and(|joining| {
+            if let Some(profile) = &joining.made {
+                self.unsaved = Some((active.clone(), profile.clone()));
+            }
+            true
+        });
+        let same = |told: &Told| told.active == active && told.network.is(&heard.network);
+        if !joined && self.told.as_ref().is_some_and(same) {
+            return;
+        }
+        // The station goes by this order: a connection that takes another's place comes after the
+        // end of that one, and only a change of its access point comes without.
+        if self.told.as_ref().is_some_and(|told| told.active != active) {
+            self.down();
+        }
+        if joined {
+            self.join = None;
+        }
+        self.quality = Some(now + QUALITY_EVERY);
+        self.told = Some(Told {
+            network: heard.network.clone(),
+            active,
+        });
+        self.tell();
+    }
+
+    /// Reports the connection as it is told of, with how it does.
+    fn tell(&self) {
+        if let Some(told) = &self.told
+            && let Some(quality) = self.quality_now()
+        {
+            (self.reports)(Report::Connection(Some(Connection {
+                network: told.network.clone(),
+                quality,
+            })));
+        }
+    }
+
+    fn quality_now(&self) -> Option<Quality> {
+        let radio = self.radio.as_ref()?;
+        let point = self.objects.object(radio, WIRELESS, "ActiveAccessPoint")?;
+        let heard = networks::heard(&self.objects, point)?;
+        let rate = self.objects.number(radio, WIRELESS, "Bitrate").unwrap_or(0);
+        Some(networks::quality(&heard, rate))
+    }
+
+    fn down(&mut self) {
+        self.quality = None;
+        if self.told.take().is_some() {
+            (self.reports)(Report::Connection(None));
+        }
+    }
+
+    /// Saves the profile made for the guest once its connection is up; until then NetworkManager
+    /// drops it by itself as the connection ends.
+    fn save(&mut self) {
+        let Some((active, profile)) = &self.unsaved else {
+            return;
+        };
+        if !self.objects.has(active, ACTIVE) {
+            self.unsaved = None;
+        } else if self.active() == Some(active.as_str()) && self.device("State") == CONNECTED {
+            const TO_DISK: u32 = 1;
+            let profile = profile.clone();
+            self.unsaved = None;
+            if !self.trial {
+                // No settings: those it has.
+                let args = [Arg::Groups(&[]), Arg::Word(TO_DISK), Arg::Map(&[])];
+                self.call(Call::Keep, &profile, PROFILE, "Update2", &args);
+            }
+        }
+    }
+
+    // Scans.
+
+    /// Looks for networks, for the one named `name` too where it hides its name.
+    pub(super) fn scan(&mut self, name: Option<&Name>, now: Instant) {
+        self.scan = None;
+        let allowed = self.rights.is_some_and(|rights| rights.scan);
+        let radio = self.radio.clone().filter(|_| allowed && !self.elsewhere());
+        let Some(radio) = radio else {
+            (self.reports)(Report::ScanFailed);
+            return;
+        };
+        let names: Vec<&[u8]> = name.into_iter().map(Name::bytes).collect();
+        let named = [("ssids", Arg::Blobs(&names))];
+        let options: &[(&str, Arg<'_>)] = if names.is_empty() { &[] } else { &named };
+        let args = [Arg::Map(options)];
+        let serial = self.call(Call::Scan, &radio, WIRELESS, "RequestScan", &args);
+        self.scan = Some(Scan {
+            serial,
+            asked: false,
+            due: now + SCAN_WITHIN,
+        });
+    }
+
+    pub(super) fn stop_scan(&mut self) {
+        self.scan = None;
+    }
+
+    /// The access points the radio hears, by their paths.
+    fn points(&self) -> impl Iterator<Item = (&str, Heard)> {
+        let points = self
+            .radio
+            .as_ref()
+            .and_then(|radio| self.objects.get(radio, WIRELESS, "AccessPoints"));
+        points.map_or(&[][..], Value::list).iter().filter_map(|point| {
+            let path = point.text()?;
+            Some((path, networks::heard(&self.objects, path)?))
+        })
+    }
+
+    fn networks(&self) {
+        let radio = self.radio.as_ref();
+        let on = radio.and_then(|r| self.objects.object(r, WIRELESS, "ActiveAccessPoint"));
+        let mut networks: Vec<Network> = Vec::new();
+        for (path, heard) in self.points() {
+            let known = networks.iter().any(|known| known.is(&heard.network));
+            if (heard.offered || on == Some(path)) && !known {
+                networks.push(heard.network);
+            }
+        }
+        (self.reports)(Report::Networks(networks));
+    }
+
+    // Joins.
+
+    /// Joins, by the user's own profile for the network where there is one that fits.
+    pub(super) fn join(&mut self, join: Join, now: Instant) {
+        let before = self.before();
+        if let Some(Joining {
+            active: Some(active),
+            ..
+        }) = self.join.take()
+        {
+            self.deactivate(&active);
+        }
+        self.joins += 1;
+        let id = self.joins;
+        let replaces = self.told.is_some() || before.is_some();
+        let within = if replaces { REPLACE_WITHIN } else { JOIN_WITHIN };
+        let profiles: Vec<String> = self.objects.with(PROFILE).map(str::to_owned).collect();
+        let joining = self.join.insert(Joining {
+            id,
+            join,
+            due: now + within,
+            before,
+            priority: 0,
+            step: Step::Choosing {
+                left: profiles.len(),
+                best: None,
+            },
+            active: None,
+            made: None,
+            asked_key: false,
+        });
+        let name = joining.join.name.clone();
+        let allowed = self.rights.is_some_and(|rights| rights.control);
+        if self.radio.is_none()
+            || !allowed
+            || self.elsewhere()
+            || self.device("State") < DISCONNECTED
+        {
+            self.fail(JoinFailure::Other);
+            return;
+        }
+        if let Some(told) = &self.told {
+            if told.network.name == name && matches!(self.standing(), Standing::Up { .. }) {
+                // The host is there already: its connection is left as it is.
+                self.join = None;
+                self.tell();
+                return;
+            }
+            // A connection is not given up for a network the radio does not hear. One that hides
+            // its name is heard once the guest has looked for it by its name.
+            if !self.points().any(|(_, heard)| heard.network.name == name) {
+                self.fail(JoinFailure::NotFound);
+                return;
+            }
+        }
+        for path in &profiles {
+            let call = Call::Settings {
+                join: id,
+                path: path.clone(),
+            };
+            self.call(call, path, PROFILE, "GetSettings", &[]);
+        }
+        if profiles.is_empty() {
+            self.make(now);
+        }
+    }
+
+    /// Takes a profile's settings, and once all have come connects.
+    fn saved(&mut self, id: u64, path: String, settings: Option<&Value>, now: Instant) {
+        let radio = self.radio.clone().unwrap_or_default();
+        let text = |of, name| self.objects.get(&radio, of, name).and_then(Value::text);
+        let device = (
+            text(DEVICE, "Interface"),
+            text(WIRELESS, "PermHwAddress"),
+        );
+        let Some(joining) = self.join.as_mut().filter(|joining| joining.id == id) else {
+            return;
+        };
+        let Step::Choosing { left, best } = &mut joining.step else {
+            return;
+        };
+        *left -= 1;
+        if let Some(settings) = settings
+            && let Some((priority, used)) = is_for(settings, &joining.join.name)
+        {
+            joining.priority = joining.priority.max(priority);
+            let better = best
+                .as_ref()
+                .is_none_or(|best| (priority, used) > (best.priority, best.used));
+            if better && fits(settings, &joining.join, device) {
+                *best = Some(Saved {
+                    priority,
+                    used,
+                    path,
+                });
+            }
+        }
+        if *left > 0 {
+            return;
+        }
+        match best.take() {
+            Some(saved) => {
+                joining.step = Step::Asked;
+                // No access point: which one to use is the profile's to say.
+                self.activate(Call::Activate { join: id }, &saved.path);
+            }
+            None => self.make(now),
+        }
+    }
+
+    /// Connects by a saved profile. Which access point to use is the profile's to say.
+    fn activate(&mut self, call: Call, profile: &str) {
+        let radio = self.radio.clone().unwrap_or_default();
+        let args = [Arg::Path(profile), Arg::Path(&radio), Arg::Path("/")];
+        self.call(call, MANAGER_PATH, MANAGER, "ActivateConnection", &args);
+    }
+
+    /// Connects by a new profile, with the guest's key.
+    fn make(&mut self, now: Instant) {
+        let Some(joining) = &mut self.join else {
+            return;
+        };
+        joining.step = Step::Asked;
+        let id = joining.id;
+        let serial = self.following();
+        match self.new_profile(serial, now) {
+            Ok(message) => self.send(serial, Call::Add { join: id }, &message),
+            Err(failure) => {
+                self.refused(id);
+                self.fail(failure);
+            }
+        }
+    }
+
+    /// The call that makes a profile for the join and connects by it. NetworkManager drops the
+    /// profile by itself where the connection does not come up ("volatile").
+    fn new_profile(&self, serial: u32, now: Instant) -> Result<Secret, JoinFailure> {
+        let joining = self.join.as_ref().ok_or(JoinFailure::Other)?;
+        let radio = self.radio.as_deref().ok_or(JoinFailure::Other)?;
+        if joining.due <= now {
+            return Err(JoinFailure::Timeout);
+        }
+        let join = &joining.join;
+        let points: Vec<(&str, Heard)> = self
+            .points()
+            .filter(|(_, heard)| heard.network.name == join.name)
+            .collect();
+        let fitting = points
+            .iter()
+            .filter(|(_, heard)| heard.offered && admits(heard.network.security, join.security));
+        let point = fitting.max_by_key(|(_, heard)| {
+            let asked = join.bssid == Some(heard.network.bssid);
+            (asked, heard.network.signal)
+        });
+        if point.is_none() && !points.is_empty() {
+            return Err(JoinFailure::Security);
+        }
+        let rights = self.rights.unwrap_or_default();
+        let owner = match &self.user {
+            // One of this user alone, as the desktops make: that takes no administrator.
+            Some(user) if rights.own => Some(format!("user:{user}:")),
+            _ if rights.system => None,
+            _ => {
+                log::warn!(target: "reims_vgpu::station",
+                    "station: the host lets this user save no network: only saved ones are joined");
+                return Err(JoinFailure::Other);
+            }
+        };
+        let key = match &join.key {
+            Key::None => None,
+            Key::Pmk(key) => Some(hex(key.bytes())),
+            Key::Password(key) => Some(Secret::new(key.bytes())),
+        };
+        let key = match &key {
+            // NetworkManager takes text alone.
+            Some(key) => match std::str::from_utf8(key.bytes()) {
+                Ok(key) if !key.contains('\0') => Some(key),
+                _ => return Err(JoinFailure::Other),
+            },
+            None => None,
+        };
+        let mut connection = vec![
+            ("type", Arg::Text("802-11-wireless")),
+            // Level with the user's own profiles for this network, so that the one that worked
+            // last is the one the host uses next.
+            ("autoconnect-priority", Arg::Int(joining.priority as i32)),
+        ];
+        let owners = owner.as_deref().map(|owner| [owner]);
+        if let Some(owners) = &owners {
+            connection.push(("permissions", Arg::Texts(owners)));
+        }
+        let mut settings = vec![(
+            "802-11-wireless",
+            vec![("ssid", Arg::Bytes(join.name.bytes()))],
+        )];
+        if let Some(key) = key {
+            let way = if join.security == Security::Wpa3 {
+                "sae"
+            } else {
+                "wpa-psk"
+            };
+            let mut security = vec![("key-mgmt", Arg::Text(way)), ("psk", Arg::Text(key))];
+            let mixed = point.is_some_and(|(_, h)| h.network.security == Security::Wpa2Wpa3);
+            if mixed && matches!(join.key, Key::Pmk(_)) {
+                // Without protected management frames NetworkManager offers no WPA3, which would
+                // be chosen here, and which takes the password that WPA2's key was made of.
+                const DISABLE: i32 = 1;
+                security.push(("pmf", Arg::Int(DISABLE)));
+            }
+            settings.push(("802-11-wireless-security", security));
+        }
+        let mut options = vec![("persist", Arg::Text("volatile"))];
+        if self.trial {
+            connection.push(("autoconnect", Arg::Bool(false)));
+            for family in ["ipv4", "ipv6"] {
+                let ways = vec![
+                    ("method", Arg::Text("auto")),
+                    ("never-default", Arg::Bool(true)),
+                    ("ignore-auto-dns", Arg::Bool(true)),
+                ];
+                settings.push((family, ways));
+            }
+            options.push(("bind-activation", Arg::Text("dbus-client")));
+        }
+        settings.push(("connection", connection));
+        let args = [
+            Arg::Groups(&settings),
+            Arg::Path(radio),
+            Arg::Path(point.map_or("/", |(path, _)| *path)),
+            Arg::Map(&options),
+        ];
+        let member = "AddAndActivateConnection2";
+        let message = write_call(serial, MANAGER, MANAGER_PATH, MANAGER, member, &args);
+        Ok(message)
+    }
+
+    /// NetworkManager connects for the join `id`.
+    fn connecting(&mut self, id: u64, active: &str, made: Option<String>) {
+        if let Some(joining) = self.join.as_mut().filter(|joining| joining.id == id) {
+            joining.step = Step::Answered;
+            joining.active = Some(active.to_owned());
+            joining.made = made;
+            joining.asked_key = false;
+            return;
+        }
+        // Given up since; a newer join goes back for itself.
+        let over = self.given_up.take_if(|over| over.id == id);
+        self.over(Some(active), over.and_then(|over| over.before));
+    }
+
+    /// NetworkManager has answered for a join that was given up; a newer one that runs goes back
+    /// for itself.
+    fn over(&mut self, tried: Option<&str>, before: Option<String>) {
+        let before = if self.join.is_none() { before } else { None };
+        self.back(tried, before);
+    }
+
+    /// The radio went into `state`.
+    fn device_is(&mut self, state: i64, reason: i64, now: Instant) {
+        let on = self.active().map(str::to_owned);
+        let Some(joining) = &mut self.join else {
+            return;
+        };
+        if on.is_none() || on != joining.active || !matches!(joining.step, Step::Answered) {
+            return;
+        }
+        let failure = match state {
+            FAILED => match reason {
+                NO_SECRETS => JoinFailure::Key,
+                SUPPLICANT_TIMEOUT => JoinFailure::Timeout,
+                SSID_NOT_FOUND => JoinFailure::NotFound,
+                SUPPLICANT_CONFIG_FAILED => JoinFailure::Security,
+                _ => JoinFailure::Other,
+            },
+            // A key the network refuses does not end the connecting: NetworkManager asks the
+            // host's user for another. It does that where a network did not answer in time too,
+            // and for a saved profile whose key the user's own key store holds, which it asks
+            // for once before it connects.
+            NEEDS_KEY => {
+                let first = !std::mem::replace(&mut joining.asked_key, true);
+                if first && joining.made.is_none() && reason != SUPPLICANT_DISCONNECT {
+                    return;
+                }
+                JoinFailure::Key
+            }
+            _ => return,
+        };
+        // The user's profile may hold a key that is not the network's any more.
+        if failure == JoinFailure::Key
+            && joining.made.is_none()
+            && !matches!(joining.join.key, Key::None)
+        {
+            self.make(now);
+        } else {
+            self.fail(failure);
+        }
+    }
+
+    fn fail(&mut self, failure: JoinFailure) {
+        if self.join.is_some() {
+            (self.reports)(Report::JoinFailed(failure));
+            self.give_up_join();
+        }
+    }
+
+    /// Ends the join that runs, and nothing else; nothing is reported of it. A connection from
+    /// before that is still up stays, and one the join has taken the place of is made again.
+    pub(super) fn give_up_join(&mut self) {
+        let Some(joining) = self.join.take() else {
+            return;
+        };
+        if matches!(joining.step, Step::Asked) {
+            self.given_up = Some(joining);
+        } else {
+            self.back(joining.active.as_deref(), joining.before);
+        }
+    }
+
+    /// The profile of the host's connection, up or being made, before a join; where a join runs
+    /// already and has taken its place, the one from before that.
+    fn before(&self) -> Option<String> {
+        let on = self.active();
+        if let Some(joining) = &self.join
+            && (on.is_none() || on == joining.active.as_deref())
+        {
+            return joining.before.clone();
+        }
+        self.objects.object(on?, ACTIVE, "Connection").map(str::to_owned)
+    }
+
+    /// Ends what NetworkManager still tries for a join that is over, and makes the connection by
+    /// the profile `before` again. NetworkManager ends a radio's connection as another one
+    /// starts, and then goes by the profiles it may use unasked: it would not come back to one
+    /// whose autoconnect is off, nor to this one where another in reach has a higher priority or
+    /// was used later. Where the host has gone elsewhere since, it is left there.
+    fn back(&mut self, tried: Option<&str>, before: Option<String>) {
+        let on = self.active();
+        let profile = on.and_then(|on| self.objects.object(on, ACTIVE, "Connection"));
+        // The earlier one still ends to make room for the join's.
+        let ending = self.device("State") == ENDING && profile == before.as_deref();
+        let free = on.is_none() || on == tried || ending;
+        match before {
+            Some(before) if free && self.told.is_none() => {
+                let tried = tried.map(str::to_owned);
+                self.activate(Call::Back { tried }, &before);
+            }
+            _ => {
+                if let Some(tried) = tried {
+                    self.deactivate(tried);
+                }
+            }
+        }
+    }
+
+    fn deactivate(&mut self, active: &str) {
+        let args = [Arg::Path(active)];
+        let member = "DeactivateConnection";
+        self.call(Call::Told, MANAGER_PATH, MANAGER, member, &args);
+    }
+
+    /// Ends the connection, and any join, as a user does by hand: the radio then stays off every
+    /// network until somebody joins one.
+    pub(super) fn leave(&mut self) {
+        self.join = None;
+        self.given_up = None;
+        let allowed = self.rights.is_some_and(|rights| rights.control);
+        let radio = self.radio.clone().filter(|_| allowed && !self.elsewhere());
+        if let Some(radio) = radio {
+            self.call(Call::Leave, &radio, DEVICE, "Disconnect", &[]);
+        } else {
+            // The guest is to hear of a connection that is still there.
+            self.tell();
+        }
+    }
+
+    // Time.
+
+    /// When [`Follower::due`] has something to do.
+    pub(super) fn next(&self) -> Option<Instant> {
+        let scan = self.scan.as_ref().map(|scan| scan.due);
+        let join = self.join.as_ref().map(|join| join.due);
+        [scan, join, self.quality].into_iter().flatten().min()
+    }
+
+    pub(super) fn due(&mut self, now: Instant) {
+        if let Some(scan) = self.scan.take_if(|scan| scan.due <= now) {
+            if scan.asked {
+                self.networks();
+            } else {
+                (self.reports)(Report::ScanFailed);
+            }
+        }
+        if self.join.as_ref().is_some_and(|join| join.due <= now) {
+            self.late(now);
+        }
+        if self.quality.is_some_and(|due| due <= now) {
+            self.quality = Some(now + QUALITY_EVERY);
+            if let Some(quality) = self.quality_now() {
+                (self.reports)(Report::Quality(quality));
+            }
+        }
+    }
+
+    /// The join's time is over. Where its Wi-Fi link is up and the host only waits for its
+    /// addresses, that is a connection, which would else be lost to the guest.
+    fn late(&mut self, now: Instant) {
+        if let Some(active) = self.join.as_ref().and_then(|joining| joining.active.clone())
+            && self.active() == Some(active.as_str())
+            && (ADDRESSING..CONNECTED).contains(&self.device("State"))
+        {
+            self.early = Some(active);
+            self.look(now);
+        }
+        self.fail(JoinFailure::Timeout);
+    }
+}
+
+fn write_call(
+    serial: u32,
+    destination: &str,
+    path: &str,
+    interface: &str,
+    member: &str,
+    args: &[Arg<'_>],
+) -> Secret {
+    let head = Head {
+        path: Some(path.to_owned()),
+        interface: Some(interface.to_owned()),
+        member: Some(member.to_owned()),
+        destination: Some(destination.to_owned()),
+        ..Head::default()
+    };
+    bus::write(bus::CALL, serial, &head, args)
+}
+
+/// Says a refusal of the host's by its D-Bus name: its text may quote a network's name.
+fn say(what: &str, error: &str) {
+    log::warn!(target: "reims_vgpu::station", kind:% = error; "station: {what}: {error}");
+}
+
+/// GetPermissions' answer.
+fn rights(args: Vec<Value>) -> Rights {
+    let args = args.first();
+    let says = |action: &str| {
+        let name = format!("{MANAGER}.{action}");
+        args.and_then(|rights| rights.at(&name)?.text())
+    };
+    Rights {
+        control: says("network-control") == Some("yes"),
+        // A NetworkManager that does not know the action lets everybody scan.
+        scan: says("wifi.scan").is_none_or(|answer| answer == "yes"),
+        own: says("settings.modify.own") == Some("yes"),
+        system: says("settings.modify.system") == Some("yes"),
+    }
+}
+
+/// Why a new profile was refused, by the error's last part.
+fn refusal(error: &str) -> JoinFailure {
+    match error.rsplit('.').next() {
+        Some("InvalidProperty" | "InvalidSetting" | "MissingProperty" | "InvalidConnection") => {
+            JoinFailure::Security
+        }
+        Some("SpecificObjectNotFound") => JoinFailure::NotFound,
+        _ => JoinFailure::Other,
+    }
+}
+
+/// Whether a network of the security `offered` lets in a station that comes with `asked`.
+fn admits(offered: Security, asked: Security) -> bool {
+    offered == asked
+        || offered == Security::Wpa2Wpa3 && asked != Security::Open
+        || asked == Security::Wpa2Wpa3 && offered != Security::Open
+}
+
+/// Whether a profile is for the network `name`: its priority and the time it was last used, by
+/// which NetworkManager puts profiles in order. The host's own hotspots and networks without
+/// access points are not.
+fn is_for(settings: &Value, name: &Name) -> Option<(i64, i64)> {
+    let connection = settings.at("connection")?;
+    let wireless = settings.at("802-11-wireless")?;
+    let mode = wireless.at("mode").and_then(Value::text);
+    if wireless.at("ssid")?.bytes()? != name.bytes() || !matches!(mode, None | Some("infrastructure"))
+    {
+        return None;
+    }
+    let number = |name| connection.at(name).and_then(Value::number).unwrap_or(0);
+    Some((number("autoconnect-priority"), number("timestamp")))
+}
+
+/// Whether a profile for the network is one this join can use on `device`, given by its
+/// interface's name and its lasting address: not one bound to another radio or to another access
+/// point than the join's, nor one with a key where the network has none or the other way round.
+fn fits(settings: &Value, join: &Join, device: (Option<&str>, Option<&str>)) -> bool {
+    let get = |group, name| settings.at(group).and_then(|group| group.at(name));
+    let interface = get("connection", "interface-name").and_then(Value::text);
+    let address = |name| get("802-11-wireless", name).and_then(Value::bytes);
+    let ours = |address: &[u8]| {
+        let text: Vec<String> = address.iter().map(|byte| format!("{byte:02X}")).collect();
+        device.1.is_some_and(|own| own.eq_ignore_ascii_case(&text.join(":")))
+    };
+    let way = get("802-11-wireless-security", "key-mgmt").and_then(Value::text);
+    let open = matches!(way, None | Some("owe"));
+    interface.is_none_or(|name| name.is_empty() || Some(name) == device.0)
+        && address("mac-address").is_none_or(|bound| bound.is_empty() || ours(bound))
+        && address("bssid").is_none_or(|bound| {
+            bound.is_empty() || join.bssid.is_none_or(|bssid| bound == bssid)
+        })
+        && open == (join.security == Security::Open)
+}
+
+/// The key as NetworkManager takes one that is no password: 64 hex digits.
+fn hex(key: &[u8]) -> Secret {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = Secret(Vec::with_capacity(2 * key.len()));
+    for byte in key {
+        text.0.push(DIGITS[usize::from(byte >> 4)]);
+        text.0.push(DIGITS[usize::from(byte & 15)]);
+    }
+    text
+}

@@ -486,6 +486,7 @@ dependencies = [
 name = "reims-vgpu-wireless"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "log",
  "parking_lot",
 ]
