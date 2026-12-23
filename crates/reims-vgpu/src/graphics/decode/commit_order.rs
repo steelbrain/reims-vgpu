@@ -269,8 +269,8 @@ pub(crate) fn wait(
 }
 
 /// [`wait`], timed among the long waits as `what`, telling `slept` after each slice it slept,
-/// with no lock held, the index in `after` of the queue it waits for then: so its caller names a
-/// long wait in the log ([`super::surface_order::BEGIN_WAIT_LOGGED`]).
+/// with no lock held, the index in `after` of the queue it waits for then: so its caller names
+/// one that stands in the log ([`OpenWait`]).
 pub(crate) fn wait_telling(
     after: &[(Arc<Marks>, u64)],
     own: Option<&Marks>,

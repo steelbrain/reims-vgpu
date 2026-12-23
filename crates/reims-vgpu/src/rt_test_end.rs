@@ -32,25 +32,23 @@
 //! test at that first use, with a panic naming the rule.
 //!
 //! The hold is strong, so that a platform's last hold is never a thread's that nothing joins: a
-//! thread the test's drops left holding the platform (a decoder's watch over its waiting
-//! command buffers, a VA display's call thread) drops it after the let-go, when its drop finds
-//! no device. Held weakly, the hold missed a drop already running elsewhere, as an `Arc`'s last
-//! drop takes its strong count to zero before the value's drop runs: on an RTX 3090 (NVIDIA
-//! 620.70.06), `graphics::decode::cmdbuf`'s test of the platform's own indices printed ok, then
-//! died of `SIGSEGV` with the decoder's `reims-vgpu.graphics-event-waits` thread inside
-//! `vkDestroyDevice`, in the platform's drop and its let-go, while the main thread ran
-//! `libEGL_nvidia.so.0`'s exit handler (**measured** from its core, 1 of 2440 tests under the
-//! suite's load, 2026-11-20); on a 780M, NVIDIA's driver installed beside RADV, the same test
-//! died after ok with its main thread fetching an instruction from an unmapped address
-//! (**measured**, the kernel's log, 1 of 2427 tests). And on an
-//! i9-13900H's Iris Xe, with NVIDIA 620.70.06 installed beside Mesa 26.2.6, a VA display's call
-//! thread so dropped the last hold of `graphics::vaapi`'s tests of writes into dma-buf caches,
-//! its let-go closing the Vulkan loader beside the exit's handlers: they printed ok and died of
-//! `SIGSEGV` in 3 of 9 processes, at `libEGL_nvidia.so.0` + 0xa28c2 after its link map was
-//! destroyed (**measured**, `LD_DEBUG=files`, 2026-11-20; docs/lessons.md). The NVIDIA crate
-//! keeps the first runtime it is opened with, and so the platform in it, for the process's life
-//! (its waits' `RUNTIME`): an NVDEC or NVENC test's platform is let go of here and never
-//! dropped.
+//! thread the test's drops left holding the platform (a VA display's call thread, say) drops it
+//! after the let-go, when its drop finds no device. Held weakly, the hold missed a drop already
+//! running elsewhere, as an `Arc`'s last drop takes its strong count to zero before the value's
+//! drop runs: on an RTX 3090 (NVIDIA 620.70.06), `graphics::decode::cmdbuf`'s test of the
+//! platform's own indices printed ok, then died of `SIGSEGV` with a thread of the decoder's, one
+//! since gone, inside `vkDestroyDevice`, in the platform's drop and its let-go, while the main
+//! thread ran `libEGL_nvidia.so.0`'s exit handler (**measured** from its core, 1 of 2440 tests
+//! under the suite's load, 2026-11-20); on a 780M, NVIDIA's driver installed beside RADV, the same
+//! test died after ok with its main thread fetching an instruction from an unmapped address
+//! (**measured**, the kernel's log, 1 of 2427 tests). And on an i9-13900H's Iris Xe, with NVIDIA
+//! 620.70.06 installed beside Mesa 26.2.6, a VA display's call thread so dropped the last hold of
+//! `graphics::vaapi`'s tests of writes into dma-buf caches, its let-go closing the Vulkan loader
+//! beside the exit's handlers: they printed ok and died of `SIGSEGV` in 3 of 9 processes, at
+//! `libEGL_nvidia.so.0` + 0xa28c2 after its link map was destroyed (**measured**, `LD_DEBUG=files`,
+//! 2026-11-20; docs/lessons.md). The NVIDIA crate keeps the first runtime it is opened with, and so
+//! the platform in it, for the process's life (its waits' `RUNTIME`): an NVDEC or NVENC test's
+//! platform is let go of here and never dropped.
 //!
 //! Unix only: Windows runs a thread's destructors under the loader lock, which a thread started
 //! or joined there waits for. There a test's process exits with the device as before.

@@ -77,6 +77,7 @@ use reims_vgpu_video::paravirt::{
     self, Encoder, EncoderConfig, OutputAlignment, Ready, SourceFrame, Stream,
 };
 use reims_vgpu_vulkan::core::platform::Handle as _;
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::event::EventRef;
@@ -141,12 +142,6 @@ impl<P: Platform> HandOff<P> {
         self.session.session().event()
     }
 }
-
-/// How long a video op waits on the CPU for the host's own work on its surface's device cache
-/// before the log names the wait (diagnostics only): it waits on after
-/// ([`GraphicsDecoder::wait_for_cache`]). The work is a copy of the surface's pages, a few
-/// milliseconds even across a slow bus, unless the GPU stalls.
-const CACHE_WAIT_LOGGED: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The code of a decode op whose picture lands in the buffer of a device cache made for the host's
 /// video, at the IOSurface's own layout, not in the planes of its surface: its textures do not
@@ -1591,31 +1586,28 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// earlier work on its surface, however slow: each ends
     /// as the platform sees its command buffer complete, which it does on every path, failed
     /// where the GPU faulted or its device was lost. A reset of the device ends the wait, as it
-    /// ends every wait of the decoder's ([`super::commit_order::Cancel`]), and the op faults. A
-    /// wait past [`CACHE_WAIT_LOGGED`] is named in the log, with what it waits on
-    /// ([`super::surface_cache::Caches::waits_named`]), and again once it ends.
+    /// ends every wait of the decoder's ([`super::commit_order::Cancel`]), and the op faults. One
+    /// that stands is said in the log ([`OpenWait`]), with what it waits on
+    /// ([`super::surface_cache::Caches::waits_named`]).
     fn wait_for_cache(&self, tag: u16, block: u64, decode: bool) -> RaiseResult<()> {
         use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
 
         let cancel = &self.shared.commit_cancel;
         let begun = cancel.now();
         let clock = self.platform.clock();
-        let start = clock.now_mono();
-        let mut named = false;
+        let mut open = OpenWait::new("video-cache");
         let mut over = || {
             #[cfg(test)]
             (self.shared.cache_wait_looks).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if cancel.cut_since(begun) {
                 return true;
             }
-            if !named && clock.now_mono().saturating_duration_since(start) >= CACHE_WAIT_LOGGED {
-                named = true;
-                log::warn!(
-                    target: "reims_vgpu::graphics",
-                    "video op {tag:#06x}: the host's work on its surface's device cache at \
-                     {block:#x} has not finished after {CACHE_WAIT_LOGGED:?}; it waits on {}",
+            if open.due() {
+                open.say(format!(
+                    "video op {tag:#06x} waits for the host's work on its surface's device cache \
+                     at {block:#x}: {}",
                     self.surface_caches.waits_named(block)
-                );
+                ));
             }
             false
         };
@@ -1629,15 +1621,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .surface_caches
                 .wait_copied_out(block, below, decode, &mut over)
             && (self.surface_caches).wait_users_ended(block, !decode, own, below, &mut over, &now);
-        if named {
-            log::info!(
-                target: "reims_vgpu::graphics",
-                "video op {tag:#06x}: the host's work on its surface's device cache at {block:#x} \
-                 {} after {:?}",
-                if done { "finished" } else { "was cut short by a reset" },
-                clock.now_mono().saturating_duration_since(start)
-            );
-        }
         if done {
             Ok(())
         } else {

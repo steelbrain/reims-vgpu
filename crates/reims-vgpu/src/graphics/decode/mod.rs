@@ -259,7 +259,6 @@ pub(crate) mod unkept;
 mod video;
 mod view;
 mod views_let_go;
-mod waits;
 mod work;
 pub(crate) mod worker;
 
@@ -1203,9 +1202,6 @@ pub(crate) struct Shared<P: Platform> {
     /// texture create's id must lie in a chunk of its own context
     /// ([`GraphicsDecoder::holds_resource_id`]).
     id_chunks: Mutex<Box<[Option<u32>]>>,
-    /// The watch over command buffers that wait on events, which logs the ones that wait long
-    /// (diagnostics only: [`waits`]).
-    waits: waits::WaitWatch<P>,
     /// The contexts closed since the device's reset, and the resets ([`ClosedContexts`]).
     closed: Arc<ClosedContexts>,
     /// Whether the device's GPU shares the CPU's memory, where a `Managed` texture is one copy
@@ -2056,7 +2052,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let lanes = lane::Budget::of_host(platform.threads().handle());
         let helpers = helpers::Helpers::new(Some(platform.threads().handle()));
         let shared = Arc::new(Shared {
-            waits: waits::WaitWatch::new(Arc::clone(&platform)),
             platform,
             contexts: Mutex::new(HashMap::new()),
             closing: Mutex::default(),

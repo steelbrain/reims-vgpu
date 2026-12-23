@@ -40,9 +40,8 @@
 //!   and landings its waiters are held for (below) need its commit: a buffer holding a video op,
 //!   or begun behind one of its queue not yet committed, is prepared only by its commit
 //!   ([`commit_order::CommitMark::prepare`]). Counted,
-//!   with the longest; a wait past [`BEGIN_WAIT_LOGGED`] is named in the log with what it waits
-//!   for, and again as it ends. A queue the host does not hold, or a seqno its ring has not
-//!   published, is not waited for so.
+//!   with the longest; one that stands is said in the log ([`OpenWait`]). A queue the host does
+//!   not hold, or a seqno its ring has not published, is not waited for so.
 //! - **The begins' waits end.** Each of the order's waits is for a buffer posted before the one
 //!   that waits, or begun before it: the bundle names a buffer only once a surface's slot names
 //!   it, after its post, and so do `COMMIT_ORDER` and a queue's ring order; the tickets of the
@@ -145,15 +144,14 @@
 //!   kept its decodes; then until each decode that buffer handed has its value
 //!   ([`SurfaceOrder::after_decodes`]). Its `CB_SUBMITTED`, its uses among the device caches'
 //!   users, its ticket and its commit all come after. Counted, those that waited for a decode's
-//!   landing among them, with the longest; a hold past [`BEGIN_WAIT_LOGGED`] is named in the log
-//!   with what it waits for, and again as it ends. Nothing times it out: it ends with the
-//!   session's signal, or as the queue waited for or the buffer's own ends, or the device
-//!   resets. Not held here: a buffer of the decode's own queue, which its ring orders behind the
-//!   decode's buffer; a buffer answered on a doorbell's thread, which has its ticket already
-//!   (a doorbell answers no buffer that names a buffer not yet finished, nor one that uses a
-//!   block of a decode completed ahead of its end, so such a buffer comes after no decode it is
-//!   held for); and a named buffer its ring has not published and the host has not committed,
-//!   which gets no order (below), counted.
+//!   landing among them, with the longest; one that stands is said in the log
+//!   ([`OpenWait`]). Nothing times it out: it ends with the session's signal, or as the queue
+//!   waited for or the buffer's own ends, or the device resets. Not held here: a buffer of the
+//!   decode's own queue, which its ring orders behind the decode's buffer; a buffer answered on a
+//!   doorbell's thread, which has its ticket already (a doorbell answers no buffer that names a
+//!   buffer not yet finished, nor one that uses a block of a decode completed ahead of its end, so
+//!   such a buffer comes after no decode it is held for); and a named buffer its ring has not
+//!   published and the host has not committed, which gets no order (below), counted.
 //!
 //! The order's state is the decoder's `surface_order` lock, a leaf: held while a buffer's waits
 //! and signal are encoded, never across a platform call that may wait. A command buffer made only
@@ -169,6 +167,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_graphics::ops::RgfxSurfaceOrderWait;
 use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxSurfaceWriter};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue, CompletedInfo};
@@ -188,10 +187,6 @@ const ON: OnFault = OnFault::Return;
 /// holds the op after it logs them. A summary at info comes at most once a minute, however many
 /// command buffers a guest sends (docs/conventions.md).
 const LOGGED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// How long a buffer's begin waits for a buffer it names that the host has not walked before the
-/// wait is named in the log ([`SurfaceOrder::unwalked`]).
-pub(crate) const BEGIN_WAIT_LOGGED: Duration = Duration::from_secs(2);
 
 /// What a queue's submission ring has published: the highest seqno of a message on it, taken or
 /// not; `None` where the queue has ended at the device. Given by the host as the queue is made.
@@ -1380,24 +1375,20 @@ impl<P: Platform> SurfaceOrder<P> {
 /// the device is under way.
 const CPU_WAIT_SLICE_MS: u64 = 100;
 
-/// How long the host waits on the CPU for a buffer of another queue before the log names the
-/// wait (diagnostics only): it waits on after.
-const CPU_WAIT_LOGGED_MS: u64 = 2000;
-
 impl<P: Platform> super::GraphicsDecoder<P> {
     /// Before the host starts work for the command buffer being walked off it, on a queue its
     /// GPU waits do not hold (a video session's decode): waits on the CPU for the buffers of other
     /// queues it waits for ([`OrderWait`]), once a command buffer, as its GPU waits would hold the
     /// work on a Mac's GPU: until each has finished, or a reset of the device comes, which ends
     /// every wait for another queue's buffers ([`super::commit_order::Cancel`]). Each named buffer
-    /// finishes, or is signalled for, as the module doc says, so none waits for good. A wait past
-    /// [`CPU_WAIT_LOGGED_MS`] is named in the log, and again once it ends.
+    /// finishes, or is signalled for, as the module doc says, so none waits for good. One that
+    /// stands is said in the log ([`OpenWait`]).
     pub(super) fn wait_for_order_on_cpu(&self) {
         let waits = std::mem::take(&mut *self.order_waits.borrow_mut());
         let cancel = &self.shared.commit_cancel;
         let begun = cancel.now();
         for w in &waits {
-            let mut waited = 0;
+            let mut open = OpenWait::new("surface-order-cpu");
             while !w.wait(CPU_WAIT_SLICE_MS) {
                 if cancel.cut_since(begun) {
                     log::debug!(
@@ -1408,24 +1399,13 @@ impl<P: Platform> super::GraphicsDecoder<P> {
                     );
                     return;
                 }
-                waited += CPU_WAIT_SLICE_MS;
-                if waited == CPU_WAIT_LOGGED_MS {
-                    log::warn!(
-                        target: "reims_vgpu::graphics",
-                        "surface order: work started off a command buffer has waited \
-                         {CPU_WAIT_LOGGED_MS} ms on the CPU for a buffer of another queue at {}, \
-                         which has not finished; it waits on",
+                if open.due() {
+                    open.say(format!(
+                        "work started off a command buffer waits on the CPU for a buffer of \
+                         another queue at {}",
                         w.value
-                    );
+                    ));
                 }
-            }
-            if waited >= CPU_WAIT_LOGGED_MS {
-                log::debug!(
-                    target: "reims_vgpu::graphics",
-                    "surface order: the buffer of another queue at {} finished after about \
-                     {waited} ms of a CPU wait",
-                    w.value
-                );
             }
         }
     }
@@ -2496,8 +2476,8 @@ mod tests {
 
     /// Two buffers whose `SURFACE_ORDER`s name each other, as names written wrong do (the bundle
     /// names only buffers posted before the post that names them), both published on their rings
-    /// and neither walked, hold each other's begin: both queues' threads wait, and past
-    /// [`BEGIN_WAIT_LOGGED`] each begin names in the log the buffer it waits for. A guest's own
+    /// and neither walked, hold each other's begin: both queues' threads wait, and the log says of
+    /// one of them, as of one such wait a minute, the buffer it waits for. A guest's own
     /// teardown ends the hold: the close of one buffer's process ends its queue, and with it both
     /// waits, and the other process's buffer goes on as one whose named queue ended does
     #[test]
@@ -2517,22 +2497,20 @@ mod tests {
             crate::graphics::tests::eventually(|| a.commit.has_waiters() && b.commit.has_waiters()),
             "each begin waits for the other's buffer"
         );
-        r.p.virtual_clock().advance(BEGIN_WAIT_LOGGED);
         let line = |queue: u64, named: u64| {
             format!(
-                "queue {queue:#x}'s buffer 1 has waited {BEGIN_WAIT_LOGGED:?} at its begin for \
-                 queue {named:#x}'s buffer 1 (the host took that queue's buffers through 0 and \
-                 committed them through 0)"
+                "queue {queue:#x}'s buffer 1 waits at its begin for queue {named:#x}'s buffer 1 \
+                 (the host took that queue's buffers through 0 and committed them through 0)"
             )
         };
         let mut lines = Vec::new();
-        let both = crate::graphics::tests::eventually(|| {
+        let said = crate::graphics::tests::eventually(|| {
             lines.extend(logs.take().into_iter().map(|(_, _, line)| line));
             [line(A, B), line(B, A)]
                 .iter()
-                .all(|want| lines.iter().any(|l| l.contains(want.as_str())))
+                .any(|want| lines.iter().any(|l| l.contains(want.as_str())))
         });
-        assert!(both, "each begin's wait is named: {lines:?}");
+        assert!(said, "a begin's wait is named: {lines:?}");
         assert!(!x.is_finished() && !y.is_finished(), "a begin went on");
 
         r.dec.drop_context(&r.device, context(A));

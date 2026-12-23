@@ -478,7 +478,7 @@ a video the guest plays, while a window is open), `reims-vgpu.station-made-up` a
 `reims-vgpu.station-network-manager` (the Wi-Fi station's radio), `reims-vgpu.station-bus` (which
 reads the system bus for it), `reims-vgpu.station-hold` (which calls the station's `wake` as a
 leave's hold ends), and `reims-vgpu.graphics-video-<i>`,
-`reims-vgpu.graphics-let-go-<i>`, `reims-vgpu.graphics-event-waits` and
+`reims-vgpu.graphics-let-go-<i>` and
 `reims-vgpu.graphics-tables-let-go` (a graphics device's), and `reims-vgpu.graphics-load`, on which
 `rvg_graphics_device_snapshot_load` makes the guest's objects and compiles its pipelines while the
 calling thread, whose stack may be small, waits. The names are diagnostics, not contract. Each of

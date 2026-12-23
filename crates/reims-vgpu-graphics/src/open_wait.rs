@@ -9,11 +9,11 @@
 //! wakes meanwhile anyway ([`OpenWait::due`]). A wait's start reads the clock once; what finds
 //! nothing to wait for reads none.
 //!
-//! **An answer owed** to the guest ([`owed`]) is such a wait too: it is given by whichever thread
-//! ends the work before it, and none sleeps for it. It is kept in a table while it is owed, which
-//! the process's counts' thread looks at ([`sleep_owed`], [`say_owed`]): told of a first answer, it
-//! wakes [`SAID_AFTER`] on, so however many come, it wakes for them once in that time at most, and
-//! not at all while none is owed.
+//! **An answer owed** to the guest ([`owed`]) is such a wait too, and so is a command buffer's for
+//! an event: it is given by whichever thread ends the work before it, and none sleeps for it. It
+//! is kept in a table while it is owed, which the process's counts' thread looks at
+//! ([`sleep_owed`], [`say_owed`]): told of a first answer, it wakes [`SAID_AFTER`] on, so however
+//! many come, it wakes for them once in that time at most, and not at all while none is owed.
 //!
 //! **The rate.** A site, the kind of wait, begins at most one line every [`SAID_EVERY`], however
 //! many waits of it stand. A wait held back so is not forgotten: it is looked at again as the
@@ -174,11 +174,8 @@ impl Drop for OpenWait {
     }
 }
 
-/// Whose answer is owed: a context, and an object of it.
-type Whose = (u32, u64);
-
-/// An answer owed in the table: its wait, whose it is, and its line's text.
-type Entry = std::sync::Arc<Mutex<(OpenWait, Whose, fn(Whose) -> String)>>;
+/// An answer owed in the table: its wait, and what names it.
+type Entry = std::sync::Arc<Mutex<(OpenWait, Box<dyn Fn() -> String + Send>)>>;
 
 /// The answers owed ([`owed`]).
 struct Table {
@@ -201,15 +198,16 @@ static SOONER: Condvar = Condvar::new();
 #[derive(Debug)]
 pub struct Owed(u64);
 
-/// The guest waits from now for an answer of the kind `site`, `whose`: said in the log where it is
-/// still owed [`SAID_AFTER`] on, as `what` names it, and again as it is given.
-pub fn owed(site: &'static str, whose: Whose, what: fn(Whose) -> String) -> Owed {
+/// The guest waits from now for an answer of the kind `site`: said in the log where it is still
+/// owed [`SAID_AFTER`] on, as `what` names it, and again as it is given.
+pub fn owed(site: &'static str, what: impl Fn() -> String + Send + 'static) -> Owed {
     let mut open = OpenWait::new(site);
     let look = now_ns().saturating_add(open.left().map_or(0, ns));
     let mut table = OWED.lock();
     let id = table.next;
     table.next += 1;
-    (table.owed).insert(id, std::sync::Arc::new(Mutex::new((open, whose, what))));
+    let entry: Entry = std::sync::Arc::new(Mutex::new((open, Box::new(what))));
+    table.owed.insert(id, entry);
     let sooner = table.look.is_none_or(|at| look < at);
     if sooner {
         table.look = Some(look);
@@ -262,9 +260,9 @@ pub fn say_owed() {
     let mut next = None;
     for entry in entries {
         let mut entry = entry.lock();
-        let (open, whose, what) = &mut *entry;
+        let (open, what) = &mut *entry;
         if open.due() {
-            open.say(what(*whose));
+            open.say(what());
         }
         if let Some(left) = open.left() {
             let at = now_ns().saturating_add(ns(left));
@@ -361,9 +359,9 @@ mod tests {
     #[test]
     fn an_answer_the_guest_waits_for_is_said() {
         assert!(!sleep_owed(after(Duration::ZERO)));
-        let what = |(context, at)| format!("context {context}'s release of block {at:#x}");
-        let short = owed("answer", (4, 0x1000), what);
-        let long = owed("answer", (5, 0x2000), what);
+        let what = |context: u32| move || format!("context {context}'s release of a block");
+        let short = owed("answer", what(4));
+        let long = owed("answer", what(5));
         drop(short);
         let from = now_ns();
         assert!(sleep_owed(after(Duration::from_secs(30))));
@@ -371,7 +369,7 @@ mod tests {
         say_owed();
         let open = lines("answer");
         assert_eq!(open.len(), 1, "{open:?}");
-        assert!(open[0].ends_with("context 5's release of block 0x2000"));
+        assert!(open[0].ends_with("context 5's release of a block"));
         assert!(OWED.lock().look.is_none(), "said, it is looked at no more");
         drop(long);
         let all = lines("answer");

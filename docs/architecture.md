@@ -456,8 +456,8 @@ section 5, "The locks around `raise_interrupt`", lists the locks of the library'
   process's releases (`reims-vgpu.graphics-closes-<i>`), staged copies of surfaces' caches into
   their pages (`reims-vgpu.graphics-into-pages-<i>`), the pieces those copies keep, made ahead
   (`reims-vgpu.graphics-staging-pieces-<i>`), the video caches' spare surfaces made ahead on
-  Windows (`reims-vgpu.graphics-drawn-spares-<i>`), video (`reims-vgpu.graphics-video-<i>`) and
-  event waits (`reims-vgpu.graphics-event-waits`), and
+  Windows (`reims-vgpu.graphics-drawn-spares-<i>`) and video
+  (`reims-vgpu.graphics-video-<i>`), and
   the thread a decoder's state is let go of on where the walk of its tables at the device's loss
   held it last (`reims-vgpu.graphics-tables-let-go`, `graphics::decode`'s `TableWalk::each`). How
   long a pool keeps an idle thread is `reims-vgpu-graphics`'s `keep`. The guest's Shared pool

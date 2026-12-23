@@ -4130,8 +4130,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn close_context(&self, context: u32, answer: CompleteAnswer) {
         // Its waits' ends and its frees, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(CloseMarks::asked());
-        let owed = open_wait::owed("close", (context, 0), |(c, _)| {
-            format!("context {c}'s close waits for its command buffers, or its objects' release")
+        let owed = open_wait::owed("close", move || {
+            format!(
+                "context {context}'s close waits for its command buffers, or its objects' release"
+            )
         });
         // After its no-copy buffers being made, so none lands in the table its close empties.
         self.pages_buffers.wait(pages_context(context));
@@ -4472,10 +4474,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // Its waits' ends, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(ReleaseMarks::asked());
         // Until only a display's show holds the block, which ends with the guest's next present.
-        let owed = open_wait::owed("release", (release.context, release.offset), |(c, at)| {
+        let (context, at) = (release.context, release.offset);
+        let owed = open_wait::owed("release", move || {
             format!(
-                "context {c}'s release of block {at:#x} waits for the command buffers that may use \
-                 it, or for its surface's copy"
+                "context {context}'s release of block {at:#x} waits for the command buffers that \
+                 may use it, or for its surface's copy"
             )
         });
         let block = trail::Held::at(Some(release.context), Some(release.offset));
@@ -4671,9 +4674,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let (context, pool_offset, length) = (give.context, give.pool_offset, give.length);
                 let ledger = ledger.clone();
                 let in_flight = decoder.in_flight_read(context);
-                let owed = open_wait::owed("pool give", (context, pool_offset), |(c, at)| {
+                let owed = open_wait::owed("pool give", move || {
                     format!(
-                        "context {c}'s give of pool memory {at:#x} waits for its command buffers"
+                        "context {context}'s give of pool memory {pool_offset:#x} waits for its \
+                         command buffers"
                     )
                 });
                 let drain = decoder.drain_context(

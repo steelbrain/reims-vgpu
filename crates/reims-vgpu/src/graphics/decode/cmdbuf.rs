@@ -18,7 +18,9 @@
 //! ([`RgfxEventSignalled`]) as the host's event
 //! reaches it, where the buffer runs more work after the signal, else once the buffer
 //! finishes, and always ahead of its completion record ([`Signals`]); a buffer that
-//! waits is watched, and named in the log where it waits long ([`super::waits`]).
+//! waits is named in the log where its wait stands ([`open_wait::owed`]): Metal waits without end
+//! for a value nothing reaches (measured on the M3 Max: the buffer stays `Committed`, never
+//! `Scheduled`, until a CPU set reaches the value), and so does the host.
 //!
 //! **Submission.** A buffer committed by `commitAndWaitUntilSubmitted` asks for its `CB_SUBMITTED`
 //! (`SUBMITTED`), at which that call returns in the guest. Metal's returns once the buffer is
@@ -129,6 +131,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait::{self, OpenWait};
 use reims_vgpu_graphics::ops::blit::{
     RGFX_BLIT_RESOURCE_TEXTURE, RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
     RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER, RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER,
@@ -213,7 +216,7 @@ use super::shares::FanOut;
 use super::split::{Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
 use super::surface_cache::shapes::ShapeRef;
 use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, Uses};
-use super::surface_order::{AheadEntry, BEGIN_WAIT_LOGGED, Marks, Signalled};
+use super::surface_order::{AheadEntry, Marks, Signalled};
 use super::tables::{FOUND_A_HOLD, QueueCounts};
 use super::{
     DecodeError, Decoders, Drain, FinishedSink, GraphicsDecoder, ObjHandle, ScheduledSink,
@@ -2024,8 +2027,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `SURFACE_ORDER` of the buffer `m`, names and the host has not walked yet is prepared
     /// ([`Until::Prepared`]), or its queue or `m`'s ends, or the device resets
     /// ([`super::surface_order::SurfaceOrder::unwalked`]; the module doc of `surface_order`, "A
-    /// buffer named before the host walks it"): counted, with the longest. A wait past
-    /// [`BEGIN_WAIT_LOGGED`] is named in the log with what it waits for, and again as it ends.
+    /// buffer named before the host walks it"): counted, with the longest. One that stands is
+    /// said in the log ([`OpenWait`]).
     fn wait_for_unwalked(&self, m: &RgfxCommandBuffer, order: &[RgfxSurfaceOrderWait]) {
         let (queue, seqno) = (m.queue_obj_id, m.header.seqno);
         let unwalked = (self.shared.surface_order.lock()).unwalked(queue, order.iter().copied());
@@ -2038,12 +2041,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let own = self.queue_counts(queue).map(|c| Arc::clone(&c.order));
         let clock = self.shared.platform.clock();
         let start = clock.now_mono();
-        let mut named = false;
+        let what = "surface-order-begin";
+        let mut open = OpenWait::new(what);
         let mut slept = |_: usize| {
-            if named || clock.now_mono().saturating_duration_since(start) < BEGIN_WAIT_LOGGED {
+            if !open.due() {
                 return;
             }
-            named = true;
             let waits: Vec<String> = (unwalked.iter())
                 .filter(|(_, marks, s)| !marks.commit.reached(*s, Until::Prepared))
                 .map(|(q, marks, s)| {
@@ -2054,32 +2057,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                     )
                 })
                 .collect();
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "surface order: queue {queue:#x}'s buffer {seqno} has waited \
-                 {BEGIN_WAIT_LOGGED:?} at its begin for {}, which its SURFACE_ORDER names and \
-                 the host has not prepared (or, behind video, committed); it waits on",
+            open.say(format!(
+                "queue {queue:#x}'s buffer {seqno} waits at its begin for {}",
                 waits.join(", ")
-            );
+            ));
         };
         let cancel = &self.shared.commit_cancel;
-        let until = (Until::Prepared, "surface-order-begin");
+        let until = (Until::Prepared, what);
         let waited =
             super::commit_order::wait_telling(&after, own.as_deref(), cancel, until, &mut slept);
         let took = clock.now_mono().saturating_duration_since(start);
         if waited.slept {
             self.shared.surface_order.lock().begin_waited(took);
-        }
-        if named {
-            log::info!(
-                target: "reims_vgpu::graphics",
-                "surface order: queue {queue:#x}'s buffer {seqno} began after {took:?}{}",
-                if waited.cut_short {
-                    ", its wait ended by a queue's end or the device's reset"
-                } else {
-                    ""
-                }
-            );
         }
     }
 
@@ -2093,8 +2082,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// behind it, only once committed, so its walk has kept its decodes
     /// ([`super::surface_order::Marks::landing`]); then until each decode kept of it has its value
     /// signalled by its session; or until the queue waited for or `m`'s ends, or the device
-    /// resets. Nothing times it out. Counted where it waited, with the longest; a hold past
-    /// [`BEGIN_WAIT_LOGGED`] is named in the log with what it waits for, and again as it ends.
+    /// resets. Nothing times it out. Counted where it waited, with the longest; one that stands is
+    /// said in the log ([`OpenWait`]).
     fn hold_for_decodes(&self, m: &RgfxCommandBuffer, take: &Take) {
         let (queue, seqno) = (m.queue_obj_id, m.header.seqno);
         let blocks = take.uses.iter().map(|u| u.block_offset);
@@ -2109,14 +2098,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let begun = cancel.now();
         let clock = self.shared.platform.clock();
         let start = clock.now_mono();
-        // What it waits for, named once past `BEGIN_WAIT_LOGGED`.
-        let mut named_in_log = false;
+        let what = "surface-order-decode";
+        let mut open = OpenWait::new(what);
         let mut tell = |_: usize| {
-            if named_in_log || clock.now_mono().saturating_duration_since(start) < BEGIN_WAIT_LOGGED
-            {
+            if !open.due() {
                 return;
             }
-            named_in_log = true;
             let waits: Vec<String> = (after.iter())
                 .filter_map(|(q, marks, s, _)| {
                     if !marks.commit.committed_through(*s) {
@@ -2139,12 +2126,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                     })
                 })
                 .collect();
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "surface order: queue {queue:#x}'s buffer {seqno} has been held {BEGIN_WAIT_LOGGED:?} \
-                 at its begin for {}, which it comes after; it waits on",
+            open.say(format!(
+                "queue {queue:#x}'s buffer {seqno} is held at its begin for {}",
                 waits.join("; ")
-            );
+            ));
         };
         // First, each buffer its ring published that is not yet prepared: its walk keeps its
         // decodes before its commit raises its queue's mark, and a buffer up to which its queue
@@ -2156,7 +2141,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             })
             .map(|(_, marks, s, _)| (Arc::clone(marks), *s))
             .collect();
-        let until = (Until::Prepared, "surface-order-decode");
+        let until = (Until::Prepared, what);
         let waited = super::commit_order::wait_telling(
             &uncommitted,
             own.as_deref(),
@@ -2198,17 +2183,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let took = clock.now_mono().saturating_duration_since(start);
         if slept {
             (self.shared.surface_order.lock()).landing_held(took, planes);
-        }
-        if named_in_log {
-            log::info!(
-                target: "reims_vgpu::graphics",
-                "surface order: queue {queue:#x}'s buffer {seqno} began after {took:?}{}",
-                if cut {
-                    ", its hold ended by a queue's end or the device's reset"
-                } else {
-                    ""
-                }
-            );
         }
     }
 
@@ -3207,10 +3181,18 @@ impl<P: Platform> GraphicsDecoder<P> {
         let signals = events.signals;
         let landings = events.landings;
         let synced = SyncLanding::join(events.synced);
-        let watched = (!events.waits.is_empty()).then(|| {
-            self.shared
-                .waits
-                .watch(cb_obj_id, seqno, context, events.waits)
+        let waits = events.waits;
+        let owed = (!waits.is_empty()).then(|| {
+            open_wait::owed("event", move || {
+                let whose = context.map_or(String::new(), |c| format!("context {c}'s "));
+                let waits: Vec<String> = (waits.iter())
+                    .map(|(event, value)| format!("event {event:#x} to reach {value}"))
+                    .collect();
+                format!(
+                    "{whose}command buffer {cb_obj_id:#x} (seqno {seqno}) waits for {}",
+                    waits.join(", ")
+                )
+            })
         });
         Box::new(move |info: CompletedInfo| {
             // For the presents' late-show lines, where they are on: rt's host clock as the handler
@@ -3263,9 +3245,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                      it fails, and its context goes on"
                 );
             }
-            if let Some(waiting) = &watched {
-                waiting.finished();
-            }
+            drop(owed);
             if let Some(held) = &held {
                 held.release();
             }
@@ -8425,8 +8405,8 @@ mod tests {
     /// A buffer of another queue that uses a decode's output, begun after the decode's
     /// completion went at its decode, which the guest's slots then name no more, is held at its
     /// begin until the decode's picture's planes are said written, which its session tells by
-    /// signalling the decode's value (here the test, as the host's landing does); a hold past
-    /// [`BEGIN_WAIT_LOGGED`] is named in the log, with what it waits for, and again as it ends.
+    /// signalling the decode's value (here the test, as the host's landing does); a hold that
+    /// stands is said in the log, with what it waits for, and again as it ends.
     /// It then waits on the GPU for the decode's buffer's end as for a buffer it named: for the
     /// value of the decode's queue's timeline the decode's buffer signals. Counted as a buffer
     /// held and as a begin held for a decode's planes; one begun after that end waits for nothing.
@@ -8464,11 +8444,9 @@ mod tests {
                 held && !read.is_finished(),
                 "the reader was begun before the decode's planes were said written"
             );
-            r.p.virtual_clock()
-                .advance(BEGIN_WAIT_LOGGED + Duration::from_millis(20));
             let named = crate::graphics::tests::eventually(|| {
                 logged.extend(logs.take());
-                (logged.iter()).any(|(_, _, line)| line.contains("has been held"))
+                (logged.iter()).any(|(_, _, line)| line.contains("is held at its begin"))
             });
             assert!(named && !read.is_finished(), "held past 2 s");
             planes.set_signaled_value(1).unwrap();
@@ -8496,19 +8474,17 @@ mod tests {
             (1, 1, 1)
         );
         logged.extend(logs.take());
-        let held = (logged.iter())
-            .position(|(level, _, line)| {
-                *level == log::Level::Warn
-                    && line.contains("queue 0x9's buffer 1 has been held 2s at its begin")
-                    && line.contains(
-                        "queue 0x1's buffer 1's decodes, whose sessions have not signalled 1",
-                    )
-            })
-            .unwrap_or_else(|| panic!("the hold past 2 s is named: {logged:?}"));
+        let what = "queue 0x9's buffer 1 is held at its begin for queue 0x1's buffer 1's decodes, \
+                    whose sessions have not signalled 1";
+        let said: Vec<_> = (logged.iter())
+            .filter(|(level, _, line)| *level == log::Level::Info && line.contains(what))
+            .map(|(_, _, line)| line)
+            .collect();
         assert!(
-            (logged[held..].iter()).any(|(level, _, line)| *level == log::Level::Info
-                && line.contains("queue 0x9's buffer 1 began after")),
-            "its end is named: {logged:?}"
+            said.len() == 2
+                && said[0].starts_with("a wait is open for ")
+                && said[1].starts_with("a wait ended after "),
+            "the hold past 2 s and its end are named: {logged:?}"
         );
 
         r.p.world().complete_all(CompleteOn::Caller);
@@ -9356,8 +9332,8 @@ mod tests {
 
     /// A decode whose output's device cache is still being filled waits for the fill as long as
     /// it takes, as a Mac's video work waits for its GPU's earlier work on its surface: held past
-    /// 2 s on the platform's clock, the wait is named in the log and goes on, and once the fill is
-    /// done the picture lands in the cache and the command buffer is taken
+    /// 2 s, the wait is named in the log and goes on, and once the fill is done the picture lands
+    /// in the cache and the command buffer is taken
     #[test]
     fn a_decode_waits_for_its_outputs_fill_however_long_it_takes() {
         let (mut r, seen) = cached_video();
@@ -9387,13 +9363,17 @@ mod tests {
             looked_twice("the decode waits for the fill");
             let named = |lines: &[reims_vgpu_vulkan::core::testkit::logs::Line]| {
                 (lines.iter()).any(|(level, _, line)| {
-                    *level == log::Level::Warn && line.contains("has not finished after 2s")
+                    *level == log::Level::Info
+                        && line.starts_with("a wait is open for ")
+                        && line.contains("work on its surface's device cache at")
                 })
             };
-            p.virtual_clock().advance(std::time::Duration::from_secs(2));
-            looked_twice("2 s on");
-            let lines = logs.take();
-            assert!(named(&lines), "the wait is named: {lines:?}");
+            let mut lines = Vec::new();
+            let said = crate::graphics::tests::eventually(|| {
+                lines.extend(logs.take());
+                named(&lines)
+            });
+            assert!(said, "the wait is named: {lines:?}");
             p.virtual_clock()
                 .advance(std::time::Duration::from_secs(60));
             looked_twice("a minute on");
@@ -13795,6 +13775,42 @@ mod tests {
             }
             .as_bytes(),
         )
+    }
+
+    /// A buffer that waits for events is named in the log while it stands, with each event and value
+    /// it waits for, and again as it completes; one that completed before is not.
+    #[test]
+    fn a_buffer_that_waits_for_an_event_is_said_in_the_log() {
+        let (p, mut dec, _) = posting(false);
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
+        let mut commit = |cb: u64, seqno: u64, values: &[u64]| {
+            let ops: Vec<u8> = (values.iter())
+                .flat_map(|&value| event_op(RGFX_OP_WAIT_EVENT, 7, value))
+                .collect();
+            let message = command_buffer_message(cb, seqno, &ops);
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        };
+        commit(150, 80, &[1]);
+        p.world().complete_all(CompleteOn::Caller);
+        commit(151, 81, &[3, 4]);
+        assert!(open_wait::sleep_owed(open_wait::after(
+            Duration::from_secs(30)
+        )));
+        open_wait::say_owed();
+        p.world().complete_all(CompleteOn::Caller);
+        let said: Vec<String> = (logs.take().into_iter())
+            .map(|(_, _, line)| line)
+            .filter(|line| line.contains("waits for event"))
+            .collect();
+        let what = "command buffer 0x97 (seqno 81) waits for event 0x7 to reach 3, event 0x7 to \
+                    reach 4";
+        assert!(
+            said.len() == 2 && said.iter().all(|line| line.ends_with(what)),
+            "{said:?}"
+        );
+        assert!(said[0].starts_with("a wait is open for ") && said[1].starts_with("a wait ended"));
     }
 
     /// A shared event made at a value other than 0 is set to it, after its create.
