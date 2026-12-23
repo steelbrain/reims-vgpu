@@ -589,25 +589,20 @@ uint64_t rgfxAirBodiesFollowed();
 // universal one with no such slice, are left as they are.
 void rgfxMetallibAirSlice(const uint8_t *&bytes, size_t &size);
 
-// The bitcode of the function `name` in the .metallib at `lib` (one slice, as
-// rgfxMetallibAirSlice gives): false where the bytes are no .metallib, or it has no such function
-// or no bitcode for it.
-bool rgfxMetallibBitcode(const uint8_t *lib, size_t size, const std::string &name,
-                         const uint8_t **bitcode, size_t *bitcodeSize);
-
-// rgfxMetallibBitcode's answers for a .metallib, by function name, from one walk of its function
-// list: a lookup hashes the name where rgfxMetallibBitcode walks the list to it. The list's first
-// function of a name answers for it, and a function past the first one whose group does not read
-// answers nothing, as there.
+// The bitcode of each function of a .metallib, by name, from one walk of its function list. The
+// list's first function of a name answers for it, and a function past the first one whose group
+// does not read answers nothing.
 class RgfxMetallibBitcodeIndex {
 public:
 	// Walks the function list of the `size` bytes at `lib` (one slice, as rgfxMetallibAirSlice
 	// gives).
 	RgfxMetallibBitcodeIndex(const uint8_t *lib, size_t size);
 
-	// rgfxMetallibBitcode(bytes, size, name, ...), for `bytes` whose function list is the one the
-	// index walked: the same bytes, or bytes of the same content key (RgfxLibraryKey.hpp), whose
-	// function list and header are those bytes'. Bytes of another length or header are walked.
+	// The bitcode of the function `name` in `bytes`, whose function list is the one the index
+	// walked: the same bytes, or bytes of the same content key (RgfxLibraryKey.hpp), whose
+	// function list and header are those bytes'. Bytes of another length or header have an index
+	// made of their own. False where the bytes are no .metallib, or it has no such function or no
+	// bitcode for it.
 	bool find(const uint8_t *bytes, size_t size, const std::string &name, const uint8_t **bitcode,
 	          size_t *bitcodeSize) const;
 
@@ -621,6 +616,13 @@ private:
 	uint64_t list_ = 0, section_ = 0, sectionSize_ = 0;
 	std::unordered_map<std::string, Range> byName_;
 };
+
+// One function's bitcode, by an index made for it alone (the tests and tools).
+inline bool rgfxMetallibBitcode(const uint8_t *lib, size_t size, const std::string &name,
+                                const uint8_t **bitcode, size_t *bitcodeSize)
+{
+	return RgfxMetallibBitcodeIndex(lib, size).find(lib, size, name, bitcode, bitcodeSize);
+}
 
 // What `fn` does with the textures bound at `index` of its stage: true where an argument there
 // may write them (write or read_write), false where its arguments there only read or sample them

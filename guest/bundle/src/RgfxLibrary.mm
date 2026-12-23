@@ -340,7 +340,7 @@ namespace {
 
 // A .metallib's function list as readMetallibFunctions reads it: `readable` where the bytes were
 // a readable .metallib; each function's place in `functions` by name (the first of a name); and
-// each function's bitcode, as rgfxMetallibBitcode finds it in those bytes, by name.
+// each function's bitcode, by name.
 struct FunctionTable {
 	std::vector<MetallibFunction> functions;
 	bool readable = false;

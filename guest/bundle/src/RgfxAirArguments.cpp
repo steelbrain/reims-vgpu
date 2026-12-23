@@ -3625,68 +3625,11 @@ static bool bitcodeSizeFromWrapper(const uint8_t *w, uint64_t available, uint64_
 	return true;
 }
 
-bool rgfxMetallibBitcode(const uint8_t *p, size_t n, const std::string &name,
-                         const uint8_t **bitcode, size_t *bitcodeSize)
+RgfxMetallibBitcodeIndex::RgfxMetallibBitcodeIndex(const uint8_t *p, size_t n)
 {
 	// The header: the function list's offset at 0x18, the bitcode section's offset and size at
 	// 0x48 and 0x50 (RgfxLibrary.mm reads the same list); a function's group of tags, each a
 	// 4-byte name, a u16 size and its data, up to ENDT.
-	if (p == nullptr || n < 0x58 || std::memcmp(p, "MTLB", 4) != 0)
-		return false;
-	const uint64_t list = rgfxRead64(p + 0x18), section = rgfxRead64(p + 0x48), sectionSize = rgfxRead64(p + 0x50);
-	if (list > n || n - list < 4 || section > n || sectionSize > n - section)
-		return false;
-	const uint32_t count = rgfxRead32(p + list);
-	uint64_t q = list + 4;
-	for (uint32_t i = 0; i < count; i++) {
-		if (n - q < 4)
-			return false;
-		const uint32_t group = rgfxRead32(p + q);
-		if (group < 4 || group > n - q)
-			return false;
-		const uint64_t end = q + group;
-		std::string fnName;
-		uint64_t offset = 0, length = 0;
-		bool haveOffset = false, haveLength = false, noSizeTag = true;
-		for (uint64_t t = q + 4; end - t >= 6 && std::memcmp(p + t, "ENDT", 4) != 0;) {
-			const uint16_t tagSize = static_cast<uint16_t>(p[t + 4] | (p[t + 5] << 8));
-			const uint8_t *data = p + t + 6;
-			if (tagSize > end - t - 6)
-				return false;
-			if (std::memcmp(p + t, "NAME", 4) == 0)
-				fnName.assign(reinterpret_cast<const char *>(data),
-				              strnlen(reinterpret_cast<const char *>(data), tagSize));
-			else if (std::memcmp(p + t, "OFFT", 4) == 0 && tagSize >= 24) {
-				offset = rgfxRead64(data + 16);
-				haveOffset = true;
-			} else if (std::memcmp(p + t, "MDSZ", 4) == 0) {
-				noSizeTag = false;
-				if (tagSize >= 8) {
-					length = rgfxRead64(data);
-					haveLength = true;
-				}
-			}
-			t += 6 + static_cast<uint64_t>(tagSize);
-		}
-		if (fnName == name) {
-			if (!haveOffset || offset > sectionSize)
-				return false;
-			if (noSizeTag)
-				haveLength = bitcodeSizeFromWrapper(p + section + offset, sectionSize - offset, length);
-			if (!haveLength || length > sectionSize - offset)
-				return false;
-			*bitcode = p + section + offset;
-			*bitcodeSize = static_cast<size_t>(length);
-			return true;
-		}
-		q = end;
-	}
-	return false;
-}
-
-RgfxMetallibBitcodeIndex::RgfxMetallibBitcodeIndex(const uint8_t *p, size_t n)
-{
-	// rgfxMetallibBitcode's walk, keeping each group's answer where it would stop at its name.
 	if (p == nullptr || n < 0x58 || std::memcmp(p, "MTLB", 4) != 0)
 		return;
 	size_ = n;
@@ -3700,7 +3643,7 @@ RgfxMetallibBitcodeIndex::RgfxMetallibBitcodeIndex(const uint8_t *p, size_t n)
 	uint64_t q = list_ + 4;
 	for (uint32_t i = 0; i < count; i++) {
 		if (n - q < 4)
-			return; // past here every name answers false, as the walk stops here
+			return; // past here every name answers false
 		const uint32_t group = rgfxRead32(p + q);
 		if (group < 4 || group > n - q)
 			return;
@@ -3740,9 +3683,11 @@ RgfxMetallibBitcodeIndex::RgfxMetallibBitcodeIndex(const uint8_t *p, size_t n)
 bool RgfxMetallibBitcodeIndex::find(const uint8_t *p, size_t n, const std::string &name,
                                     const uint8_t **bitcode, size_t *bitcodeSize) const
 {
-	if (p == nullptr || n != size_ || n < 0x58 || std::memcmp(p, "MTLB", 4) != 0 || rgfxRead64(p + 0x18) != list_ ||
-	    rgfxRead64(p + 0x48) != section_ || rgfxRead64(p + 0x50) != sectionSize_)
-		return rgfxMetallibBitcode(p, n, name, bitcode, bitcodeSize);
+	if (p == nullptr || n < 0x58 || std::memcmp(p, "MTLB", 4) != 0)
+		return false;
+	if (n != size_ || rgfxRead64(p + 0x18) != list_ || rgfxRead64(p + 0x48) != section_ ||
+	    rgfxRead64(p + 0x50) != sectionSize_)
+		return RgfxMetallibBitcodeIndex(p, n).find(p, n, name, bitcode, bitcodeSize);
 	if (!read_)
 		return false;
 	auto found = byName_.find(name);
