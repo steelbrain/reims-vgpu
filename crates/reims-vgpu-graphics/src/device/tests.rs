@@ -1288,8 +1288,8 @@ fn the_cursor_reaches_the_screen() {
     );
 }
 
-/// macOS's largest pointer in a 2x mode, 256 x 512, and the largest image there is, from the slot
-/// a kext keeps for it at the region's end, reach the screen whole
+/// An image taller than it is wide, 256 x 512, and the largest image there is, from the slot a kext
+/// keeps for it at the region's end, reach the screen whole
 #[test]
 fn the_largest_pointers_reach_the_screen() {
     let mut rig = Rig::new();

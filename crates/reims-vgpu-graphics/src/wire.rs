@@ -1194,9 +1194,11 @@ pub const RGFX_STATUS_TOO_SMALL: u32 = 6;
 
 /// Scanout pixels: 32-bit BGRA8, `kIO32BGRAPixelFormat`, the one format there is.
 pub const RGFX_SCANOUT_BYTES_PER_PIXEL: u32 = 4;
-/// The largest cursor image, in pixels each way: macOS's largest pointer (Accessibility's pointer
-/// size at its end) is 256 x 512 in a 2x mode. A host older than this takes 256 at the most and
-/// refuses a larger image (`RGFX_STATUS_INVALID_ARGUMENT`), so the guest keeps its last one.
+/// The largest cursor image the device takes, in pixels each way. An x86-64 macOS sends none over
+/// 256: its IOFramebuffer refuses a larger one before it asks the kext (read in IOGraphics'
+/// published source), and the pointer keeps its last image. A host older than this takes 256 at the
+/// most and refuses a larger image (`RGFX_STATUS_INVALID_ARGUMENT`), so the guest keeps its last
+/// one.
 pub const RGFX_CURSOR_MAX_SIZE: u32 = 512;
 /// The displays a device has where its host names no other count (`RvgGraphicsDeviceConfig`'s
 /// `display_count` of 0 or 1): display 0 alone. A host gives it up to [`RGFX_DISPLAYS_MAX`].

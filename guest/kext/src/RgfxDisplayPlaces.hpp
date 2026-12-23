@@ -124,7 +124,7 @@ constexpr uint64_t kRgfxLandingWaitNs = 250000000;
 // the post in any case.
 constexpr uint64_t kRgfxSpillWaitNs = 50000000;
 // How far past a display's edge, in points, the cursor's image may reach over it: the longest
-// side of macOS's largest pointer, 256x512 pixels in a 2x mode.
+// side of the largest pointer measured, 128x256 pixels in a 1x mode.
 constexpr int64_t kRgfxSpillReach = 256;
 // How far from the rectangle's corner, in pixels on either axis, a landing shows its size.
 constexpr int32_t kRgfxPlaceProof = 16;
