@@ -184,12 +184,16 @@ impl Form {
         self.fields.iter().find(|f| f.key == key)
     }
 
-    /// A text field's value, trimmed; empty when hidden.
+    /// A text field's value, trimmed, and a path field's as [`dropped`] reads it; empty when
+    /// hidden.
     pub fn text(&self, key: &str) -> String {
         if !self.is_shown(key) {
             return String::new();
         }
         match self.field(key).map(|f| &f.value) {
+            Some(Value::Text {
+                text, path: true, ..
+            }) => dropped(text.trim()),
             Some(Value::Text { text, .. }) => text.trim().to_string(),
             _ => String::new(),
         }
@@ -504,6 +508,26 @@ fn wrap_count(s: &str, width: u16) -> usize {
         .map(|l| cells::width(l).div_ceil(w).max(1))
         .sum::<usize>()
         .max(1)
+}
+
+/// The path `typed` names. A terminal types a file dropped on it as a shell is to read it: in
+/// quotes, or on Linux and a Mac with a backslash before a space. So where nothing has the name
+/// typed, it is the one a shell reads there, if that is a file's.
+fn dropped(typed: &str) -> String {
+    let there = |path: &str| crate::paths::expand(path).exists();
+    let read = || -> Option<String> {
+        if cfg!(windows) {
+            return Some(typed.strip_prefix('"')?.strip_suffix('"')?.to_string());
+        }
+        let mut words = shlex::split(typed)?;
+        words.pop().filter(|_| words.is_empty())
+    };
+    if there(typed) {
+        return typed.into();
+    }
+    read()
+        .filter(|path| there(path))
+        .unwrap_or_else(|| typed.into())
 }
 
 /// What Tab finds for a path field's text ([`complete`]).
@@ -847,6 +871,31 @@ mod tests {
             Value::Choice { options, .. } => assert_eq!(options.len(), 2),
             _ => unreachable!(),
         }
+    }
+
+    /// A file dropped on a path field, which a terminal types for a shell, is found; a name that
+    /// has quotes of its own stays as typed, and so does a path to nothing.
+    #[test]
+    fn a_dropped_file_s_path_is_read_as_a_shell_reads_it() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-dropped-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a b.img"), b"").unwrap();
+        let file = d.join("a b.img").display().to_string();
+        let text = |typed: &str| {
+            Form::new("t", "save", vec![Field::path("iso", "Image", typed, "")]).text("iso")
+        };
+        assert_eq!(text(&file), file);
+        assert_eq!(text(&format!("\"{file}\" ")), file);
+        assert_eq!(text("'/nowhere/a b'"), "'/nowhere/a b'");
+        #[cfg(unix)]
+        {
+            assert_eq!(text(&format!("'{file}'")), file);
+            assert_eq!(text(&file.replace(' ', "\\ ")), file);
+            std::fs::write(d.join("'c'"), b"").unwrap();
+            let quoted = d.join("'c'").display().to_string();
+            assert_eq!(text(&quoted), quoted);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A text of wide letters shows its end where the cursor is, and the cursor right after it.
