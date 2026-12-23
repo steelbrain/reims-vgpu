@@ -1505,8 +1505,13 @@ void ReimsGraphics::stopRequested()
 // POINTER_MOTION and none is up yet (a start after a reset keeps the one it has).
 void ReimsGraphics::startPointerDevice()
 {
-	if (!pointerMotionTaken || __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
+	if (__atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
 		return;
+	if (!pointerMotionTaken) {
+		IOLog("ReimsGraphics: the host offers no POINTER_MOTION, as one with no window: the guest "
+		      "gets no mouse or scroller of ours\n");
+		return;
+	}
 #if defined(__x86_64__)
 	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this, false);
 #else

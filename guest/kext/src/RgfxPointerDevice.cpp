@@ -17,8 +17,10 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 #endif
 {
 	RgfxPointerDevice *device = OSTypeAlloc(RgfxPointerDevice);
-	if (!device)
+	if (!device) {
+		IOLog("RgfxPointerDevice: no memory for a pointer device\n");
 		return nullptr;
+	}
 	device->reportBuffer = nullptr;
 #if !RGFX_GUEST_ARM64
 	device->buttons = 0;
@@ -35,6 +37,7 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 	device->coasting = {};
 #endif
 	if (!device->init(nullptr)) {
+		IOLog("RgfxPointerDevice: the class's init refused\n");
 		device->release();
 		return nullptr;
 	}
@@ -49,6 +52,8 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 	device->reportBuffer =
 	    IOBufferMemoryDescriptor::withCapacity(kRgfxMouseReportBytes, kIODirectionOutIn);
 	if (!device->reportBuffer || !device->attach(provider)) {
+		IOLog("RgfxPointerDevice: %s\n",
+		      device->reportBuffer ? "not attached to the display" : "no memory for its reports");
 #if !RGFX_GUEST_ARM64
 		device->dropEventService();
 #endif
@@ -56,6 +61,7 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 		return nullptr;
 	}
 	if (!device->start(provider)) {
+		IOLog("RgfxPointerDevice: IOHIDDevice's start refused\n");
 #if !RGFX_GUEST_ARM64
 		device->dropEventService();
 #endif
