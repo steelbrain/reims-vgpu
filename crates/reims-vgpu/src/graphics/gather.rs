@@ -28,10 +28,10 @@
 //!   committed.
 //! - **A pass that fails once submitted** fails the picture ([`Ungathered::Failed`]): no copy of
 //!   the CPU's follows it. The GPU is done with it, as with every pass that was waited for
-//!   (`super::video_pass::ended`), and the next pass takes the same arguments and source.
+//!   (`super::video_host::ended`), and the next pass takes the same arguments and source.
 //! - **A new scratch's zeros** ([`zero_fill`]), which the decoders' scratches are made as: a fill
 //!   whose command the platform refuses commits nothing and leaves the buffer unzeroed
-//!   ([`Unzeroed::Refused`]), so the decoder keeps no scratch, the picture goes the CPU's way, and
+//!   ([`Unblitted::Refused`]), so the decoder keeps no scratch, the picture goes the CPU's way, and
 //!   the next picture's ask makes and fills a scratch again.
 //!
 //! Each picture written so is counted ([`GATHERED_CODE`]): a GPU pass a picture that a Mac,
@@ -43,14 +43,15 @@ use std::sync::Arc;
 
 use reims_vgpu_video::core::device_memory::TargetPlane;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
-use super::video_host::{begin, queue_in};
-use super::video_pass::{Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode, ended};
+use super::video_blit::{Unblitted, blits};
+use super::video_host::{begin, ended, queue_in};
+use super::video_pass::{Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode};
 
 /// The platform library's kernel that writes a plane of the surface (`shaders.metal`).
 const GATHER_KERNEL: &str = "videoGather444";
@@ -254,8 +255,8 @@ impl<P: Platform> Gatherer<P> {
     /// API writes before the device's next command buffer, which the platform's fill of a new
     /// buffer's zeros, ahead of that command buffer, would then come after. `Err` says why not
     /// ([`zero_fill`]).
-    pub(crate) fn zero(&mut self, buffer: &P::Buffer, length: u64) -> Result<(), Unzeroed> {
-        let queue = self.queue().map_err(Unzeroed::Failed)?;
+    pub(crate) fn zero(&mut self, buffer: &P::Buffer, length: u64) -> Result<(), Unblitted> {
+        let queue = self.queue().map_err(Unblitted::Declined)?;
         zero_fill::<P>(queue, buffer, length)
     }
 
@@ -339,37 +340,14 @@ impl std::fmt::Display for Ungathered {
     }
 }
 
-/// Why [`zero_fill`] left its buffer unzeroed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Unzeroed {
-    /// The platform refused a command of the fill, which recorded nothing (on the rt platform,
-    /// metal2vulkan-runtime's refusal, counted under its kind), and nothing was committed: the
-    /// buffer is not to be used, and the caller's next ask fills a new one again.
-    Refused(String),
-    /// The fill was not made, raised, or failed on the GPU.
-    Failed(String),
-}
-
-impl std::fmt::Display for Unzeroed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Refused(why) | Self::Failed(why) => f.write_str(why),
-        }
-    }
-}
-
-/// Fills `length` bytes of `buffer`, a new scratch, with zeros on `queue`, and waits for it.
-/// `Err` says why not ([`Unzeroed`]).
+/// Fills `length` bytes of `buffer`, a new scratch, with zeros on `queue`, and waits for it. `Err`
+/// says why not: where the platform refused a command of the fill ([`Unblitted::Refused`]), the
+/// buffer is not to be used, and the caller's next ask fills a new one again.
 pub(crate) fn zero_fill<P: Platform>(
     queue: &P::CommandQueue,
     buffer: &P::Buffer,
     length: u64,
-) -> Result<(), Unzeroed> {
-    let failed = |why: String| Unzeroed::Failed(format!("the zeros: {why}"));
-    let cb = begin::<P>(queue).map_err(failed)?;
-    let blit = (cb.blit_encoder(OnFault::Return))
-        .map_err(|raise| failed(format!("its blit encoder: {raise}")))?
-        .ok_or_else(|| failed("no blit encoder".to_owned()))?;
+) -> Result<(), Unblitted> {
     let fill = BlitCmd::FillBuffer {
         buffer,
         range: NsRange {
@@ -378,18 +356,7 @@ pub(crate) fn zero_fill<P: Platform>(
         },
         value: 0,
     };
-    for (command, what) in [(fill, "the fill"), (BlitCmd::EndEncoding, "its end")] {
-        match blit.encode(OnFault::Return, command) {
-            Ok(encoded) if encoded.recorded() => {}
-            Ok(_) => {
-                let why = format!("the zeros: {what}: refused by the platform");
-                return Err(Unzeroed::Refused(why));
-            }
-            Err(raise) => return Err(failed(format!("{what}: {raise}"))),
-        }
-    }
-    (cb.commit(OnFault::Return)).map_err(|raise| failed(format!("the commit: {raise}")))?;
-    ended::<P>(&cb, "the fill").map_err(failed)
+    blits::<P>(queue, "the zeros", |blits| blits.one("the fill", fill))
 }
 
 #[cfg(test)]

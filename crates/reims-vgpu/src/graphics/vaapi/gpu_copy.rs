@@ -57,7 +57,7 @@
 //!   scratch's zero fill (`gather::zero_fill`) declines that picture alone: no scratch is kept,
 //!   and the next picture's copy makes one again.
 //! - **A copy that failed once submitted** fails its picture, with no copy of the CPU's. The GPU is
-//!   done with it (`video_pass::ended`), and the next picture's copy takes its scratch and
+//!   done with it (`video_host::ended`), and the next picture's copy takes its scratch and
 //!   arguments again; on the rt platform a lost device ends a copy so.
 //!
 //! Each picture copied into caches is counted ([`COPIED_CODE`]), with the KiB of its planes' rows
@@ -79,9 +79,10 @@ use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::raise::OnFault;
 
-use super::super::gather::{Unzeroed, zero_fill};
-use super::super::video_host::{BackendError, OutputPlane, Timed, begin, queue_in};
-use super::super::video_pass::{Pipeline, arguments_in, ended};
+use super::super::gather::zero_fill;
+use super::super::video_blit::Unblitted;
+use super::super::video_host::{BackendError, OutputPlane, Timed, begin, ended, queue_in};
+use super::super::video_pass::{Pipeline, arguments_in};
 use super::super::vt::{GPU_COPIED, GPU_COPIED_KIB};
 use super::fill::{FillPlane, Pass, PlaneFill, Planes, Read, Source, TILING_LINEAR, encode_planes};
 use super::{CacheBytes, GpuCopier, NAME, Place, dma_buf_scratch};
@@ -592,9 +593,9 @@ impl<P: Platform> ScratchCopier<P> {
 
     /// Fills `length` bytes of a new scratch, `buffer`, with zeros and waits for it (module doc):
     /// `Err` says why not ([`zero_fill`]).
-    fn zero(&mut self, buffer: &P::Buffer, length: u64) -> Result<(), Unzeroed> {
+    fn zero(&mut self, buffer: &P::Buffer, length: u64) -> Result<(), Unblitted> {
         let queue = queue_in::<P>(&mut self.queue, &self.pipeline.device, QUEUE);
-        zero_fill::<P>(queue.map_err(Unzeroed::Failed)?, buffer, length)
+        zero_fill::<P>(queue.map_err(Unblitted::Declined)?, buffer, length)
     }
 
     /// Copies `fills` from `source`, the scratch, into `destinations`, the luma plane's buffer and

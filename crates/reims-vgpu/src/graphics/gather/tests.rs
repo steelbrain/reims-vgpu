@@ -384,7 +384,7 @@ fn a_pass_that_ends_in_an_error_is_counted_and_logged_once_a_kind() {
 }
 
 /// A new scratch's zero fill whose fill or end the platform refuses, recording nothing, commits
-/// nothing and answers refused ([`Unzeroed::Refused`]), so that its caller keeps no unzeroed
+/// nothing and answers refused ([`Unblitted::Refused`]), so that its caller keeps no unzeroed
 /// scratch and asks again at the next picture; the next fill is made as any.
 #[test]
 fn a_zero_fill_the_platform_refuses_answers_refused_and_commits_nothing() {
@@ -400,7 +400,7 @@ fn a_zero_fill_the_platform_refuses_answers_refused_and_commits_nothing() {
         platform.script().push(selector, Step::Nil);
         assert_eq!(
             zero_fill::<FakePlatform>(&queue, &scratch, 4096),
-            Err(Unzeroed::Refused(format!(
+            Err(Unblitted::Refused(format!(
                 "the zeros: {what}: refused by the platform"
             )))
         );

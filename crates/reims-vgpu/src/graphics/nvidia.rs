@@ -131,7 +131,8 @@ use super::decode::{
     GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput, PlanePages,
 };
 use super::decode_sizes::DecodeSizes;
-use super::gather::{Gatherer, Planar, Ungathered, Unzeroed, gather_pipeline, gathers};
+use super::gather::{Gatherer, Planar, Ungathered, gather_pipeline, gathers};
+use super::video_blit::Unblitted;
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, H264_TOP_LEVEL, HEVC_TOP_LEVEL,
     HostDecoder, HostEncodeSession, HostPicture, HostVideoSession, Landing, OutputPlane,
@@ -1238,8 +1239,8 @@ impl<P: Platform> Gathers<P> {
         };
         match self.gatherer.zero(&buffer, length) {
             Ok(()) => {}
-            Err(Unzeroed::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
-            Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
+            Err(Unblitted::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
+            Err(why) => return Err(format!("the scratch's {why}")),
         }
         let import = Arc::new(import::<P>(&buffer, &self.gpu)?);
         self.scratch = Some(Scratch {

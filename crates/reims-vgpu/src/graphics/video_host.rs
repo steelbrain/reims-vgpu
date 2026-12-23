@@ -138,7 +138,7 @@ use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
@@ -156,6 +156,7 @@ use super::decode::{
 };
 #[cfg(windows)]
 use super::drawn::DrawnTarget;
+use super::video_blit::{Blits, Unblitted, encode_blits, finish};
 
 /// How long a session's end waits for its last picture to land: 15 s, the hardware's own
 /// deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`, 5 s) and [`STALL_HOLD`] after
@@ -881,6 +882,20 @@ pub(crate) fn begin<P: Platform>(queue: &P::CommandQueue) -> Result<P::CommandBu
     }
 }
 
+/// Waits for `cb`, committed, `what` of the GPU's; `Err` says how it failed. Either way the GPU is
+/// done with it, and what it read or wrote is the caller's again: the rt platform's wait returns
+/// once the command buffer completed or ended in an error, a lost device's in one, on every thread
+/// but rt's own that run its handlers, where none of the video's work runs.
+pub(crate) fn ended<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), String> {
+    let waited = cb.wait_until_completed(OnFault::Return);
+    waited.map_err(|raise| format!("{what}: its wait: {raise}"))?;
+    if cb.status() == CommandBufferStatus::COMPLETED {
+        return Ok(());
+    }
+    let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+    Err(format!("{what} failed {error}"))
+}
+
 /// How many pictures or frames a session's GPU copies wrote and how long each took, on
 /// `runtime`'s clock (the video's runtime's), which the session says at its end.
 pub(crate) struct Timed {
@@ -1010,10 +1025,11 @@ impl<P: Platform> Stage<P> {
     /// row's last. A plane drawn over Direct3D 11 textures takes no clear here: its draw clears
     /// the textures where the picture is short (`super::drawn`).
     fn clear_planes(&mut self, planes: &[&OutputPlane<P>]) -> Result<(), BackendError> {
-        let fault = |what: &str, raise: Raise| format!("a plane's clear: {what}: {raise}");
+        const WHAT: &str = "a plane's clear";
+        let fault = |what: &str, raise: Raise| format!("{WHAT}: {what}: {raise}");
         let cb = (self.queue())
             .and_then(begin::<P>)
-            .map_err(|why| format!("a plane's clear: {why}"))?;
+            .map_err(|why| format!("{WHAT}: {why}"))?;
         let mut fills = Vec::new();
         for plane in planes {
             if let Some(target) = &plane.surface {
@@ -1034,37 +1050,19 @@ impl<P: Platform> Stage<P> {
             }
         }
         if !fills.is_empty() {
-            let blit = (cb.blit_encoder(OnFault::Return))
-                .map_err(|r| fault("its blit encoder", r))?
-                .ok_or("a plane's clear: no blit encoder")?;
-            for (buffer, range) in fills {
-                let fill = BlitCmd::FillBuffer {
-                    buffer,
-                    range,
-                    value: 0,
-                };
-                let filled = (blit.encode(OnFault::Return, fill))
-                    .map_err(|r| fault("a fill", r))?
-                    .recorded();
-                if !filled {
-                    (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-                        .map_err(|r| fault("its end", r))?
-                        .go_on();
-                    return Err("a plane's clear: the platform refused its fill".into());
+            encode_blits::<P>(&cb, WHAT, |blits| {
+                for (buffer, range) in fills {
+                    let fill = BlitCmd::FillBuffer {
+                        buffer,
+                        range,
+                        value: 0,
+                    };
+                    blits.one("a fill", fill)?;
                 }
-            }
-            (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-                .map_err(|r| fault("its end", r))?
-                .go_on();
+                Ok(())
+            })?;
         }
-        cb.commit(OnFault::Return)
-            .map_err(|r| fault("its commit", r))?;
-        (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("its wait", r))?;
-        if cb.status() != CommandBufferStatus::COMPLETED {
-            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-            return Err(format!("a plane's clear failed {error}").into());
-        }
-        Ok(())
+        Ok(finish::<P>(&cb, WHAT)?)
     }
 
     /// The staging buffer, of at least `len` bytes: the last one where it is that long, else a
@@ -1122,155 +1120,129 @@ impl<P: Platform> Stage<P> {
         staged: Staged,
         into: bool,
     ) -> Result<(), BackendError> {
-        let way = if into { "into" } else { "out of" };
-        let fault =
-            |what: &str, raise: Raise| format!("the copy {way} a device cache: {what}: {raise}");
+        let what = match into {
+            true => "the copy into a device cache",
+            false => "the copy out of a device cache",
+        };
         let cb = (self.queue())
             .and_then(begin::<P>)
-            .map_err(|why| format!("the copy {way} a device cache: {why}"))?;
+            .map_err(|why| format!("{what}: {why}"))?;
         let Some(buffer) = self.buffer.as_ref() else {
-            return Err(format!("the copy {way} a device cache: no staging buffer").into());
+            return Err(format!("{what}: no staging buffer").into());
         };
-        let Some(blit) =
-            (cb.blit_encoder(OnFault::Return)).map_err(|r| fault("its blit encoder", r))?
-        else {
-            if into {
-                self.unmade = true;
-                log::warn!(
-                    "hardware video: the platform made no blit encoder for a picture's copy into \
-                     its device caches: the picture does not land"
-                );
+        let copied = encode_blits::<P>(&cb, what, |blits| {
+            for (plane, at, rows) in [
+                (luma, staged.luma, staged.rows[0]),
+                (chroma, staged.chroma, staged.rows[1]),
+            ] {
+                let Some(at) = at else { continue };
+                stage_plane(blits, buffer, plane, (at, rows), into)?;
             }
-            return Err(format!("the copy {way} a device cache: no blit encoder").into());
-        };
-        // A copy the platform refused, which recorded nothing: the encoder ends, the command
-        // buffer goes uncommitted, and the copy answers an error, named as the staging copy's
-        // so that its line tells it from a guest blit's refusal (the platform's own line, which
-        // names the call alone).
-        let refused = |blit: &P::BlitEncoder| -> Result<(), BackendError> {
-            (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-                .map_err(|r| fault("its end", r))?
-                .go_on();
-            if into {
-                log::warn!(
-                    "hardware video: the platform refused a staging copy of a picture into its \
-                     device caches (its own line names the refusal): the picture does not land"
-                );
-            }
-            Err(
-                format!("the copy {way} a device cache: the platform refused a staging copy")
-                    .into(),
-            )
-        };
-        for (plane, at, rows) in [
-            (luma, staged.luma, staged.rows[0]),
-            (chroma, staged.chroma, staged.rows[1]),
-        ] {
-            let Some(at) = at else { continue };
-            // A plane that lands in its cache's surface is copied into its image, staged at the
-            // surface's pitch (or for a drawn surface on Windows, at the plane's own).
-            let image = plane.surface.as_ref().map(|target| &target.texture);
-            #[cfg(windows)]
-            let image = image.or_else(|| plane.drawn.as_ref().map(|target| &target.texture));
-            if let Some(texture) = image.filter(|_| into) {
-                let copy = BlitCmd::CopyBufferToTexture {
-                    source_buffer: Some(buffer),
-                    source_offset: at,
-                    source_bytes_per_row: plane.bytes_per_row,
-                    source_bytes_per_image: plane.bytes_per_row.saturating_mul(plane.height),
-                    source_size: MtlSize::new(plane.width, plane.height, 1),
-                    destination_texture: Some(texture),
-                    destination_slice: 0,
-                    destination_level: 0,
-                    destination_origin: MtlOrigin::default(),
-                    options: None,
-                };
-                let copied = (blit.encode(OnFault::Return, copy))
-                    .map_err(|r| fault("a copy into a surface's plane", r))?
-                    .recorded();
-                if !copied {
-                    self.unmade = into;
-                    return refused(&blit);
+            Ok(())
+        })
+        .and_then(|()| finish::<P>(&cb, what));
+        if into {
+            match &copied {
+                Err(Unblitted::NoEncoder(_)) => {
+                    self.unmade = true;
+                    log::warn!(
+                        "hardware video: the platform made no blit encoder for a picture's copy \
+                         into its device caches: the picture does not land"
+                    );
                 }
-                continue;
-            }
-            // Out of its cache, an encode's source read from its plane image is copied from the
-            // image, staged at the plane's own pitch: its cache's buffer lacks the guest's writes
-            // (`surface_cache::exported`'s "Encodes").
-            if let Some(texture) = plane.image.as_ref().filter(|_| !into) {
-                let texel = plane_texel_bytes(texture.pixel_format())
-                    .filter(|&t| plane.row_bytes.is_multiple_of(t))
-                    .ok_or_else(|| {
-                        format!(
-                            "the copy {way} a device cache: a plane image of format {}",
-                            texture.pixel_format()
-                        )
-                    })?;
-                let copy = BlitCmd::CopyTextureToBuffer {
-                    source_texture: Some(texture),
-                    source_slice: 0,
-                    source_level: 0,
-                    source_origin: MtlOrigin::default(),
-                    source_size: MtlSize::new(plane.row_bytes / texel, plane.height, 1),
-                    destination_buffer: Some(buffer),
-                    destination_offset: at,
-                    destination_bytes_per_row: plane.bytes_per_row,
-                    destination_bytes_per_image: plane.bytes_per_row.saturating_mul(plane.height),
-                    options: None,
-                };
-                let copied = (blit.encode(OnFault::Return, copy))
-                    .map_err(|r| fault("a copy out of a surface's plane", r))?
-                    .recorded();
-                if !copied {
-                    return refused(&blit);
+                // Named as the staging copy's, so that its line tells it from a guest blit's
+                // refusal (the platform's own line, which names the call alone).
+                Err(Unblitted::Refused(_)) => {
+                    self.unmade = true;
+                    log::warn!(
+                        "hardware video: the platform refused a staging copy of a picture into \
+                         its device caches (its own line names the refusal): the picture does \
+                         not land"
+                    );
                 }
-                continue;
-            }
-            // Into its cache, a plane takes the rows below its crop the CPU wrote too; out of it,
-            // an encode's source, its crop's alone.
-            let rows = match into {
-                true => rows.min(plane.rows_held).max(plane.height),
-                false => plane.height,
-            };
-            for (staged_at, cache_at, size) in plane_copies(at, plane, rows) {
-                let copy = if into {
-                    BlitCmd::CopyBufferToBuffer {
-                        source_buffer: Some(buffer),
-                        source_offset: staged_at,
-                        destination_buffer: Some(&plane.buffer),
-                        destination_offset: cache_at,
-                        size,
-                    }
-                } else {
-                    BlitCmd::CopyBufferToBuffer {
-                        source_buffer: Some(&plane.buffer),
-                        source_offset: cache_at,
-                        destination_buffer: Some(buffer),
-                        destination_offset: staged_at,
-                        size,
-                    }
-                };
-                let copied = (blit.encode(OnFault::Return, copy))
-                    .map_err(|r| fault("a copy", r))?
-                    .recorded();
-                if !copied {
-                    self.unmade = into;
-                    return refused(&blit);
-                }
+                _ => {}
             }
         }
-        (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-            .map_err(|r| fault("its end", r))?
-            .go_on();
-        cb.commit(OnFault::Return)
-            .map_err(|r| fault("its commit", r))?;
-        (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("its wait", r))?;
-        if cb.status() != CommandBufferStatus::COMPLETED {
-            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-            return Err(format!("the copy {way} a device cache failed {error}").into());
-        }
-        Ok(())
+        Ok(copied?)
     }
+}
+
+/// Records the copy of `plane` between the staging buffer, `buffer`, where `rows` of it are staged
+/// from its byte `at`, and its device cache: into the cache where `into`, else out of it
+/// ([`Stage::copy_with_caches`]).
+fn stage_plane<P: Platform>(
+    blits: &Blits<'_, P>,
+    buffer: &P::Buffer,
+    plane: &OutputPlane<P>,
+    (at, rows): (u64, u64),
+    into: bool,
+) -> Result<(), Unblitted> {
+    // A plane that lands in its cache's surface is copied into its image, staged at the surface's
+    // pitch (or for a drawn surface on Windows, at the plane's own).
+    let image = plane.surface.as_ref().map(|target| &target.texture);
+    #[cfg(windows)]
+    let image = image.or_else(|| plane.drawn.as_ref().map(|target| &target.texture));
+    if let Some(texture) = image.filter(|_| into) {
+        let copy = BlitCmd::CopyBufferToTexture {
+            source_buffer: Some(buffer),
+            source_offset: at,
+            source_bytes_per_row: plane.bytes_per_row,
+            source_bytes_per_image: plane.bytes_per_row.saturating_mul(plane.height),
+            source_size: MtlSize::new(plane.width, plane.height, 1),
+            destination_texture: Some(texture),
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::default(),
+            options: None,
+        };
+        return blits.one("a copy into a surface's plane", copy);
+    }
+    // Out of its cache, an encode's source read from its plane image is copied from the image,
+    // staged at the plane's own pitch: its cache's buffer lacks the guest's writes
+    // (`surface_cache::exported`'s "Encodes").
+    if let Some(texture) = plane.image.as_ref().filter(|_| !into) {
+        let format = texture.pixel_format();
+        let texel = plane_texel_bytes(format)
+            .filter(|&t| plane.row_bytes.is_multiple_of(t))
+            .ok_or_else(|| blits.declined(&format!("a plane image of format {format}")))?;
+        let copy = BlitCmd::CopyTextureToBuffer {
+            source_texture: Some(texture),
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::default(),
+            source_size: MtlSize::new(plane.row_bytes / texel, plane.height, 1),
+            destination_buffer: Some(buffer),
+            destination_offset: at,
+            destination_bytes_per_row: plane.bytes_per_row,
+            destination_bytes_per_image: plane.bytes_per_row.saturating_mul(plane.height),
+            options: None,
+        };
+        return blits.one("a copy out of a surface's plane", copy);
+    }
+    // Into its cache, a plane takes the rows below its crop the CPU wrote too; out of it, an
+    // encode's source, its crop's alone.
+    let rows = match into {
+        true => rows.min(plane.rows_held).max(plane.height),
+        false => plane.height,
+    };
+    for (staged_at, cache_at, size) in plane_copies(at, plane, rows) {
+        let staged = (buffer, staged_at);
+        let cached = (&plane.buffer, cache_at);
+        let (from, to) = if into {
+            (staged, cached)
+        } else {
+            (cached, staged)
+        };
+        let copy = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(from.0),
+            source_offset: from.1,
+            destination_buffer: Some(to.0),
+            destination_offset: to.1,
+            size,
+        };
+        blits.one("a copy", copy)?;
+    }
+    Ok(())
 }
 
 /// The copies of `rows` rows of a plane staged at `at` into its buffer, each (staged offset,

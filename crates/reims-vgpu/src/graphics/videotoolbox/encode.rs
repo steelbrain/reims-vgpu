@@ -55,10 +55,11 @@ use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
 use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame};
+use super::super::video_blit::Unblitted;
 use super::super::video_host::queue_in;
 use super::super::vt::surface_view;
 use super::super::vt_encode::source_planes;
-use super::{Imports, PAGE, PlaneCopy, QUEUE, Uncopied, gpu_copy};
+use super::{Imports, PAGE, PlaneCopy, QUEUE, gpu_copy};
 
 /// The counts' code of a source frame the GPU copied into VideoToolbox's surface (module doc).
 pub(crate) const GPU_COPIED: &str = "video-vt-frames-gpu-copied";
@@ -149,14 +150,14 @@ impl<P: Platform> VtGuestEncoder<P> {
     ) -> Result<(), VideoError> {
         let length = surface.alloc_size().div_ceil(PAGE) * PAGE;
         let by_gpu = match source.buffer {
-            None => Err(Uncopied::Declined(
+            None => Err(Unblitted::Declined(
                 "the session handed no buffer over the guest's surface".to_owned(),
             )),
             Some(buffer) => (self.imports.of(&self.device, surface, length))
-                .map_err(Uncopied::Declined)
+                .map_err(Unblitted::Declined)
                 .and_then(|target| {
                     let queue = queue_in::<P>(&mut self.queue, &self.device, QUEUE)
-                        .map_err(|why| Uncopied::Declined(format!("the frames' copies: {why}")))?;
+                        .map_err(|why| Unblitted::Declined(format!("the frames' copies: {why}")))?;
                     gpu_copy::<P>(queue, buffer, &target, copies)
                 }),
         };
@@ -168,11 +169,11 @@ impl<P: Platform> VtGuestEncoder<P> {
                 reims_vgpu_vulkan::answer::count_measure_by(GPU_COPIED_KIB, kib);
                 Ok(())
             }
-            Err(Uncopied::Declined(why)) => {
-                copied_by_cpu(&why);
+            Err(Unblitted::Failed(why)) => Err(VideoError::Malfunction(why)),
+            Err(why) => {
+                copied_by_cpu(&why.to_string());
                 cpu_fill(source, surface, copies)
             }
-            Err(Uncopied::Failed(why)) => Err(VideoError::Malfunction(why)),
         }
     }
 

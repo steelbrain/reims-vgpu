@@ -228,6 +228,7 @@ mod summary;
 mod trip;
 #[cfg(any(target_os = "linux", windows))]
 mod vaapi;
+mod video_blit;
 mod video_choice;
 #[cfg(test)]
 mod video_harness;

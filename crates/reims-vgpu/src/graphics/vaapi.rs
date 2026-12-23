@@ -193,7 +193,9 @@ use super::decode_sizes::DecodeSizes;
 use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stream};
 
 #[cfg(unix)]
-use super::gather::{Unzeroed, gather_pipeline};
+use super::gather::gather_pipeline;
+#[cfg(unix)]
+use super::video_blit::Unblitted;
 #[cfg(unix)]
 use super::video_host::Failed;
 use super::video_host::{
@@ -1406,7 +1408,7 @@ struct CacheBytes<P: Platform> {
 fn dma_buf_scratch<P: Platform>(
     device: &P::Device,
     length: u64,
-    zero: impl FnOnce(&P::Buffer) -> Result<(), Unzeroed>,
+    zero: impl FnOnce(&P::Buffer) -> Result<(), Unblitted>,
 ) -> Result<Result<(P::Buffer, CacheBytes<P>, MemoryLife), String>, String> {
     let made = device.new_exportable_buffer_of_length(
         OnFault::Return,
@@ -1430,8 +1432,8 @@ fn dma_buf_scratch<P: Platform>(
     }
     match zero(&buffer) {
         Ok(()) => {}
-        Err(Unzeroed::Refused(why)) => return Ok(Err(format!("the scratch's {why}"))),
-        Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
+        Err(Unblitted::Refused(why)) => return Ok(Err(format!("the scratch's {why}"))),
+        Err(why) => return Err(format!("the scratch's {why}")),
     }
     let life = MemoryLife::new();
     let bytes = CacheBytes {

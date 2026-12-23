@@ -38,8 +38,8 @@
 //! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where the
 //!   session hands no buffer or the platform takes no import: counted ([`CPU_COPIED`], logged once
 //!   a reason), so that a run that takes it shows. It follows only a GPU copy refused before
-//!   anything was committed ([`Uncopied::Declined`]): a copy that fails once committed fails the
-//!   picture ([`Uncopied::Failed`]).
+//!   anything was committed: a copy that fails once committed fails the picture
+//!   ([`Unblitted::Failed`]).
 
 use std::sync::Arc;
 
@@ -55,15 +55,15 @@ use reims_vgpu_video::videotoolbox::{
     self as vt, Codec, Decoder, Destination, EncoderOffer, Offer,
 };
 use reims_vgpu_vulkan::core::host::HostPtr;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
+use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput};
-use super::video_host::queue_in;
+use super::video_blit::{Unblitted, encode_blits};
+use super::video_host::{begin, ended, queue_in};
 use super::vt::surface_view;
 use super::vt_encode::encoders_of;
 
@@ -515,15 +515,15 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         .map_err(VideoError::Unsupported)?;
         let _lock = surface.lock_read().map_err(decode_error)?;
         let by_gpu = match output.buffer {
-            None => Err(Uncopied::Declined(
+            None => Err(Unblitted::Declined(
                 "the session handed no buffer over the guest's surface".to_owned(),
             )),
             Some(buffer) => (self.imports.of(&self.device, &surface, length))
-                .map_err(Uncopied::Declined)
+                .map_err(Unblitted::Declined)
                 .and_then(|source| {
                     let queue =
                         queue_in::<P>(&mut self.queue, &self.device, QUEUE).map_err(|why| {
-                            Uncopied::Declined(format!("the pictures' copies: {why}"))
+                            Unblitted::Declined(format!("the pictures' copies: {why}"))
                         })?;
                     gpu_copy::<P>(queue, &source, buffer, &copies)
                 }),
@@ -536,12 +536,12 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
                 reims_vgpu_vulkan::answer::count_measure_by(GPU_COPIED_KIB, kib);
                 Ok(Decoded::Landed(LandedBy::Gpu))
             }
-            Err(Uncopied::Declined(why)) => {
-                copied_by_cpu(&why);
+            Err(Unblitted::Failed(why)) => Err(VideoError::Malfunction(why)),
+            Err(why) => {
+                copied_by_cpu(&why.to_string());
                 cpu_copy(&surface, output, &copies)?;
                 Ok(Decoded::Landed(LandedBy::Cpu))
             }
-            Err(Uncopied::Failed(why)) => Err(VideoError::Malfunction(why)),
         }
     }
 
@@ -655,72 +655,38 @@ impl<P: Platform> Imports<P> {
     }
 }
 
-/// Why a picture's GPU copy did not land it (module doc).
-#[derive(Debug, PartialEq, Eq)]
-enum Uncopied {
-    /// Nothing was committed: the CPU copies the picture.
-    Declined(String),
-    /// The copy failed once committed, and the GPU may write the guest's surface still: the
-    /// picture fails, with no copy of the CPU's.
-    Failed(String),
-}
-
 /// Copies `copies` from `source` into `destination` on `queue`, and waits for the copy: a test's
 /// slow device holds it done until its delay has passed since the commit
 /// ([`Point::WriteWait`](reims_vgpu_video::video_delay::Point::WriteWait)), none in any other
-/// build.
+/// build. Where it failed once committed ([`Unblitted::Failed`]), the GPU may write the guest's
+/// surface still: the picture fails, with no copy of the CPU's.
 fn gpu_copy<P: Platform>(
     queue: &P::CommandQueue,
     source: &P::Buffer,
     destination: &P::Buffer,
     copies: &[PlaneCopy],
-) -> Result<(), Uncopied> {
-    let fault = |what: &str, raise| format!("the picture's copy: {what}: {raise:?}");
-    let declined = |why: &str| Uncopied::Declined(why.to_owned());
-    let cb = (queue.command_buffer(OnFault::Return))
-        .map_err(|r| Uncopied::Declined(fault("its command buffer", r)))?
-        .ok_or_else(|| declined("the picture's copy: no command buffer"))?;
-    let blit = (cb.blit_encoder(OnFault::Return))
-        .map_err(|r| Uncopied::Declined(fault("its blit encoder", r)))?
-        .ok_or_else(|| declined("the picture's copy: no blit encoder"))?;
-    for copy in copies {
-        for (from, to, size) in copy.runs() {
-            let recorded = (blit.encode(
-                OnFault::Return,
-                BlitCmd::CopyBufferToBuffer {
-                    source_buffer: Some(source),
-                    source_offset: from as u64,
-                    destination_buffer: Some(destination),
-                    destination_offset: to as u64,
-                    size: size as u64,
-                },
-            ))
-            .map_err(|r| Uncopied::Declined(fault("a copy", r)))?
-            .recorded();
-            if !recorded {
-                (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-                    .map_err(|r| Uncopied::Declined(fault("its end", r)))?
-                    .go_on();
-                return Err(declined("the platform refused the picture's copy"));
-            }
+) -> Result<(), Unblitted> {
+    const WHAT: &str = "the picture's copy";
+    let declined = |why: String| Unblitted::Declined(format!("{WHAT}: {why}"));
+    let cb = begin::<P>(queue).map_err(declined)?;
+    encode_blits::<P>(&cb, WHAT, |blits| {
+        for (from, to, size) in copies.iter().flat_map(PlaneCopy::runs) {
+            let copy = BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(source),
+                source_offset: from as u64,
+                destination_buffer: Some(destination),
+                destination_offset: to as u64,
+                size: size as u64,
+            };
+            blits.one("a copy", copy)?;
         }
-    }
-    (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-        .map_err(|r| Uncopied::Declined(fault("its end", r)))?
-        .go_on();
-    cb.commit(OnFault::Return)
-        .map_err(|r| Uncopied::Declined(fault("its commit", r)))?;
+        Ok(())
+    })?;
+    (cb.commit(OnFault::Return)).map_err(|raise| declined(format!("its commit: {raise}")))?;
     let delay = reims_vgpu_video::video_delay::at(reims_vgpu_video::video_delay::Point::WriteWait);
-    (cb.wait_until_completed(OnFault::Return))
-        .map_err(|r| Uncopied::Failed(fault("its wait", r)))?;
+    let done = ended::<P>(&cb, WHAT);
     delay.wait();
-    if cb.status() != CommandBufferStatus::COMPLETED {
-        let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-        return Err(Uncopied::Failed(format!(
-            "the picture's copy failed {error}"
-        )));
-    }
-    Ok(())
+    done.map_err(Unblitted::Failed)
 }
 
 /// Copies `copies` from `surface`, locked for reading, into `output`'s pages by the CPU, through

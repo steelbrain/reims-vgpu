@@ -47,16 +47,15 @@ use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::nvidia::{Gpu, ImportedBuffer};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
-use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
+use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
-use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
+use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
+use super::super::super::video_blit::{Unblitted, blits};
 use super::super::super::video_host::{
-    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, begin, plane_texel_bytes,
-    queue_in,
+    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, plane_texel_bytes, queue_in,
 };
 use super::super::{ENCODE_NAME, STORAGE_PRIVATE};
 
@@ -91,19 +90,6 @@ pub(super) enum Filled {
     /// The platform refused a command of the copy, which recorded nothing, for the reason given:
     /// nothing was submitted, the input holds no frame, and the frame is uploaded.
     Refused(String),
-}
-
-/// What came of a frame's copy into the input ([`copy_frame`]).
-#[derive(Debug, PartialEq, Eq)]
-enum Copied {
-    /// The frame was written, and the copy waited for.
-    Written,
-    /// Nothing was submitted, for the reason given.
-    Declined(String),
-    /// The platform refused a command of the copy, which recorded nothing: nothing was submitted.
-    Refused(String),
-    /// The copy failed once submitted.
-    Failed(String),
 }
 
 /// One session's input, made as its first frame was filled.
@@ -213,12 +199,12 @@ impl<P: Platform> Filler<P> {
         #[cfg(test)]
         let copied = if self.refuse_copies > 0 {
             self.refuse_copies -= 1;
-            Copied::Refused("a copy the test refuses".to_owned())
+            Err(Unblitted::Refused("a copy the test refuses".to_owned()))
         } else {
             match self.copy(&destination, &copies, pitch, row_bytes) {
-                Copied::Written if self.fail_copies > 0 => {
+                Ok(()) if self.fail_copies > 0 => {
                     self.fail_copies -= 1;
-                    Copied::Failed("a copy the test failed".to_owned())
+                    Err(Unblitted::Failed("a copy the test failed".to_owned()))
                 }
                 copied => copied,
             }
@@ -226,14 +212,16 @@ impl<P: Platform> Filler<P> {
         #[cfg(not(test))]
         let copied = self.copy(&destination, &copies, pitch, row_bytes);
         match copied {
-            Copied::Written => self.filled.done(start),
-            Copied::Declined(why) => return Ok(Filled::Declined(why)),
-            Copied::Refused(why) => {
+            Ok(()) => self.filled.done(start),
+            Err(Unblitted::NoEncoder(why) | Unblitted::Declined(why)) => {
+                return Ok(Filled::Declined(why));
+            }
+            Err(Unblitted::Refused(why)) => {
                 copy_refused(&why);
                 self.refused_copies += 1;
                 return Ok(Filled::Refused(why));
             }
-            Copied::Failed(failed) => {
+            Err(Unblitted::Failed(failed)) => {
                 return Err(
                     format!("the GPU's copy of a frame into NVENC's input: {failed}").into(),
                 );
@@ -321,103 +309,67 @@ impl<P: Platform> Filler<P> {
         copies: &[(&OutputPlane<P>, u64, u64); 2],
         pitch: u64,
         row_bytes: u64,
-    ) -> Copied {
+    ) -> Result<(), Unblitted> {
         let label = "reims-vgpu.graphics-video-fill";
-        match queue_in::<P>(&mut self.queue, &self.device, label) {
-            Ok(queue) => copy_frame::<P>(queue, destination, copies, pitch, row_bytes),
-            Err(why) => Copied::Declined(why),
-        }
+        let queue = queue_in::<P>(&mut self.queue, &self.device, label);
+        let queue = queue.map_err(Unblitted::Declined)?;
+        copy_frame::<P>(queue, destination, copies, pitch, row_bytes)
     }
 }
 
 /// Copies each of `copies`, a plane, the input's byte its first row goes to and its rows, into
 /// `destination`, rows `pitch` apart, `row_bytes` of each, on `queue`, and waits for the copy.
-/// A command the platform refuses, recording nothing, is [`Copied::Refused`]: the command buffer
-/// is not committed, so nothing is submitted and the input holds no frame.
+/// Where the platform refuses a command of it ([`Unblitted::Refused`]), nothing is submitted and
+/// the input holds no frame.
 fn copy_frame<P: Platform>(
     queue: &P::CommandQueue,
     destination: &P::Buffer,
     copies: &[(&OutputPlane<P>, u64, u64); 2],
     pitch: u64,
     row_bytes: u64,
-) -> Copied {
-    let cb = match begin::<P>(queue) {
-        Ok(cb) => cb,
-        Err(why) => return Copied::Declined(why),
-    };
-    let blit = match cb.blit_encoder(OnFault::Return) {
-        Ok(Some(blit)) => blit,
-        Ok(None) => return Copied::Declined("no blit encoder".to_owned()),
-        Err(raise) => return Copied::Declined(format!("its blit encoder: {raise}")),
-    };
-    for &(plane, at, rows) in copies {
-        // A plane read from its image, its cache's surface's (`OutputPlane::image`), is one copy
-        // of the image's rows at the input's pitch: the cache's buffer lacks the guest's writes.
-        if let Some(texture) = &plane.image {
-            let Some(texel) = (plane_texel_bytes(texture.pixel_format()))
-                .filter(|&t| row_bytes.is_multiple_of(t) && pitch.is_multiple_of(t))
-            else {
-                return Copied::Declined(format!(
-                    "a plane image of format {}",
-                    texture.pixel_format()
-                ));
-            };
-            let copy = BlitCmd::CopyTextureToBuffer {
-                source_texture: Some(texture),
-                source_slice: 0,
-                source_level: 0,
-                source_origin: MtlOrigin::default(),
-                source_size: MtlSize::new(row_bytes / texel, rows, 1),
-                destination_buffer: Some(destination),
-                destination_offset: at,
-                destination_bytes_per_row: pitch,
-                destination_bytes_per_image: pitch * rows,
-                options: None,
-            };
-            match blit.encode(OnFault::Return, copy) {
-                Ok(encoded) if encoded.recorded() => continue,
-                Ok(_) => return Copied::Refused("a copy out of a plane image".to_owned()),
-                Err(raise) => {
-                    return Copied::Declined(format!("a copy out of a plane image: {raise}"));
-                }
+) -> Result<(), Unblitted> {
+    blits::<P>(queue, "the copy", |blits| {
+        for &(plane, at, rows) in copies {
+            // A plane read from its image, its cache's surface's (`OutputPlane::image`), is one
+            // copy of the image's rows at the input's pitch: the cache's buffer lacks the guest's
+            // writes.
+            if let Some(texture) = &plane.image {
+                let format = texture.pixel_format();
+                let texel = plane_texel_bytes(format)
+                    .filter(|&t| row_bytes.is_multiple_of(t) && pitch.is_multiple_of(t))
+                    .ok_or_else(|| blits.declined(&format!("a plane image of format {format}")))?;
+                let copy = BlitCmd::CopyTextureToBuffer {
+                    source_texture: Some(texture),
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::default(),
+                    source_size: MtlSize::new(row_bytes / texel, rows, 1),
+                    destination_buffer: Some(destination),
+                    destination_offset: at,
+                    destination_bytes_per_row: pitch,
+                    destination_bytes_per_image: pitch * rows,
+                    options: None,
+                };
+                blits.one("a copy out of a plane image", copy)?;
+                continue;
+            }
+            for (from, to, size) in row_copies(plane, at, rows, pitch, row_bytes) {
+                let copy = BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(&plane.buffer),
+                    source_offset: from,
+                    destination_buffer: Some(destination),
+                    destination_offset: to,
+                    size,
+                };
+                blits.one("a copy", copy)?;
             }
         }
-        for (from, to, size) in row_copies(plane, at, rows, pitch, row_bytes) {
-            let copy = BlitCmd::CopyBufferToBuffer {
-                source_buffer: Some(&plane.buffer),
-                source_offset: from,
-                destination_buffer: Some(destination),
-                destination_offset: to,
-                size,
-            };
-            match blit.encode(OnFault::Return, copy) {
-                Ok(encoded) if encoded.recorded() => {}
-                Ok(_) => return Copied::Refused(format!("a copy of {size} bytes")),
-                Err(raise) => return Copied::Declined(format!("a copy: {raise}")),
-            }
-        }
+        Ok(())
+    })?;
+    if copies.iter().any(|(plane, _, _)| plane.image.is_some()) {
+        reims_vgpu_vulkan::answer::count_measure(ENCODE_FILLS_FROM_PLANE_CODE);
     }
-    match blit.encode(OnFault::Return, BlitCmd::EndEncoding) {
-        Ok(encoded) if encoded.recorded() => {}
-        Ok(_) => return Copied::Refused("its end".to_owned()),
-        Err(raise) => return Copied::Declined(format!("its end: {raise}")),
-    }
-    if let Err(raise) = cb.commit(OnFault::Return) {
-        return Copied::Declined(format!("its commit: {raise}"));
-    }
-    match cb.wait_until_completed(OnFault::Return) {
-        Err(raise) => Copied::Failed(format!("its wait: {raise}")),
-        Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
-            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-            Copied::Failed(format!("the copy failed {error}"))
-        }
-        Ok(()) => {
-            if copies.iter().any(|(plane, _, _)| plane.image.is_some()) {
-                reims_vgpu_vulkan::answer::count_measure(ENCODE_FILLS_FROM_PLANE_CODE);
-            }
-            Copied::Written
-        }
-    }
+    Ok(())
 }
 
 /// The copies of `rows` rows of `row_bytes` from `plane` into an input whose rows are `pitch`
@@ -519,12 +471,12 @@ mod tests {
         let copies = [(&luma, 0, 4), (&chroma, 4 * 128, 2)];
         p.script().push(COPY, Step::Nil);
         let refused = copy_frame::<FakePlatform>(&queue, &input, &copies, 128, 100);
-        assert!(matches!(refused, Copied::Refused(_)), "{refused:?}");
+        assert!(matches!(refused, Err(Unblitted::Refused(_))), "{refused:?}");
         assert_eq!(p.call_log().count(COPY), 1, "the refused copy alone");
         assert_eq!(p.call_log().count("commit"), 0, "nothing submitted");
 
         let next = copy_frame::<FakePlatform>(&queue, &input, &copies, 128, 100);
-        assert_eq!(next, Copied::Written);
+        assert_eq!(next, Ok(()));
         assert_eq!(p.call_log().count(COPY), 3, "the next frame's two copies");
         assert_eq!(p.call_log().count("commit"), 1);
     }
@@ -572,7 +524,7 @@ mod tests {
         let copies = [(&luma, 0, 4), (&chroma, 4 * 128, 2)];
         let mark = p.call_log().mark();
         let written = copy_frame::<FakePlatform>(&queue, &input, &copies, 128, 100);
-        assert_eq!(written, Copied::Written);
+        assert_eq!(written, Ok(()));
         let calls = p.call_log().since(mark);
         let from: Vec<_> = (calls.iter())
             .filter(|c| c.sel == FROM_TEXTURE)
@@ -604,7 +556,7 @@ mod tests {
         };
         let declined =
             copy_frame::<FakePlatform>(&queue, &input, &[(&odd, 0, 4), (&odd, 512, 2)], 128, 99);
-        assert!(matches!(declined, Copied::Declined(_)), "{declined:?}");
+        assert!(matches!(declined, Err(Unblitted::Declined(_))), "{declined:?}");
     }
 
     /// A plane at the input's pitch is one copy, from its first row to its last row's last byte;

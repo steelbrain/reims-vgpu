@@ -3,7 +3,7 @@
 //! VA-API's encode fills and the copies of its decodes' pictures (`super::vaapi`'s `fill` and
 //! `gpu_copy`). Here are what they share: a kernel's pipeline, made at its first use
 //! ([`Pipeline`]); the buffer of the kernel's arguments ([`arguments_in`]); the pass's encoding, a
-//! dispatch each of its arguments ([`encode`]); and how its command buffer ended ([`ended`]).
+//! dispatch each of its arguments ([`encode`]).
 
 use std::sync::OnceLock;
 
@@ -13,7 +13,7 @@ use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
-use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
+use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 /// The threads of a dispatch's threadgroup, along a row.
@@ -106,7 +106,7 @@ pub(crate) struct Dispatch<'a, P: Platform> {
 /// committed: a command raised, or the platform refused it (on the rt platform,
 /// metal2vulkan-runtime's refusal, counted under its kind), which records nothing, so the pass
 /// would leave its destination unwritten. No GPU work reads `arguments`: the caller waited for the
-/// pass before ([`ended`]).
+/// pass before (`super::video_host::ended`).
 pub(crate) fn encode<P: Platform>(
     cb: &P::CommandBuffer,
     pipeline: &P::ComputePipeline,
@@ -176,18 +176,4 @@ pub(crate) fn encode<P: Platform>(
         }
     }
     one(ComputeCmd::EndEncoding, "its compute end")
-}
-
-/// Waits for `cb`, committed, `what` of the GPU's; `Err` says how it failed. Either way the GPU is
-/// done with it, and what it read or wrote is the caller's again: the rt platform's wait returns
-/// once the command buffer completed or ended in an error, a lost device's in one, on every thread
-/// but rt's own that run its handlers, where none of the video's work runs.
-pub(crate) fn ended<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), String> {
-    let waited = cb.wait_until_completed(OnFault::Return);
-    waited.map_err(|raise| format!("its wait: {raise}"))?;
-    if cb.status() == CommandBufferStatus::COMPLETED {
-        return Ok(());
-    }
-    let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-    Err(format!("{what} failed {error}"))
 }
