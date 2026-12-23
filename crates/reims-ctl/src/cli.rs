@@ -3806,9 +3806,15 @@ mod tests {
             let help = help_text(&error);
             for rule in [crate::usb::UDEV_RULE, crate::usb::UDEV_HOLD_RULE] {
                 let line = format!("  {rule}");
-                assert!(help.lines().any(|l| l == line), "{width}: {rule} not in {help}");
+                assert!(
+                    help.lines().any(|l| l == line),
+                    "{width}: {rule} not in {help}"
+                );
             }
-            assert!(help.contains("(sudo usermod -aG kvm $USER,"), "{width}: {help}");
+            assert!(
+                help.contains("(sudo usermod -aG kvm $USER,"),
+                "{width}: {help}"
+            );
             assert!(!help.contains(KEPT_SPACE), "{width}: {help}");
         }
     }
