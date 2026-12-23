@@ -10120,6 +10120,29 @@ fn a_present_that_waits_long_is_told_to_the_window_until_it_is_shown() {
     assert!(eventually(|| window.awaits_frame()), "its own refreshes");
 }
 
+/// What stands a VM still is in its windows' titles while it does: the hypervisor that gave up on
+/// it, which the log says too, a full disk, and a save from the quiesce to its end
+#[test]
+fn what_stands_the_vm_still_is_in_the_title() {
+    let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    let note = reims_vgpu_window::title_note;
+    assert_eq!(note(), "");
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
+    device.vm_failed(true);
+    assert!(note().contains("the VM has stopped"));
+    device.vm_failed(false);
+    let lines = lines.end();
+    let said = |line: &&String| line.contains("hypervisor could not go on with");
+    assert_eq!(lines.iter().filter(said).count(), 2, "{lines:?}");
+    device.disk_full(true);
+    assert!(note().contains("the disk is full"));
+    device.disk_full(false);
+    assert_eq!(device.quiesce(), Ok(()));
+    assert!(note().contains("being saved"));
+    device.unquiesce();
+    assert_eq!(note(), "");
+}
+
 /// A present that stands is said in the log at a refresh past its 2 s, with the queue and the
 /// buffer it waits for, once, and again as it is shown; one shown before writes nothing
 #[test]
@@ -13272,6 +13295,7 @@ fn a_reset_waits_on_while_its_gpu_work_completes() {
     let world = platform.world();
     let step = Duration::from_secs(20);
     let said = || device.control.reset_said.lock().clone();
+    let note = reims_vgpu_window::title_note;
     assert!(said().is_empty(), "the reset said it waits before it did");
     for (i, &cb) in cbs.iter().enumerate() {
         advance_taken_up(world, step, &reset);
@@ -13280,9 +13304,11 @@ fn a_reset_waits_on_while_its_gpu_work_completes() {
             "the reset ended {} s on, with its GPU work completing",
             step.as_secs() * (i as u64 + 1)
         );
+        assert!(note().contains("waiting for the GPU"), "{}", note());
         complete_taken_up(world, cb, &reset);
     }
     assert_eq!(reset.join().unwrap(), Ok(()));
+    assert_eq!(note(), "", "the reset waited it out");
     let said = said();
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!(

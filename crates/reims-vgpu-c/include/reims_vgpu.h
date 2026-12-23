@@ -1387,6 +1387,18 @@ void rvg_graphics_device_resumed(RvgGraphicsDevice *device);
 void rvg_graphics_device_disk_full(RvgGraphicsDevice *device,
                                    bool full);
 
+// Tells the device's windows that the host stopped the VM because the hypervisor could not go on
+// with it (`failed`), or, called with false, that the VM runs again, which a reset alone does not
+// say. While it stands, each window's title says so, and a dialog over one of them says what is
+// left to do, with Turn Off, which calls that window's `close`: a window that keeps its last picture
+// looks like a guest that hangs, and this one goes on by nothing. On any thread, the host's lock
+// held or not: waits for nothing. Calls back: never.
+//
+// # Safety
+// `device` is a live graphics device handle.
+void rvg_graphics_device_vm_failed(RvgGraphicsDevice *device,
+                                   bool failed);
+
 // What display `display` of the device shows now: the guest's scanout, or the IOSurface its
 // display pipe presents, through the display's colour, drawn as the device's window draws it into
 // a drawable of the display's mode, the size the guest is told for it (the window's size in

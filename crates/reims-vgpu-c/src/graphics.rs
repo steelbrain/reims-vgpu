@@ -1342,6 +1342,28 @@ pub unsafe extern "C" fn rvg_graphics_device_disk_full(device: *mut RvgGraphicsD
     })
 }
 
+/// Tells the device's windows that the host stopped the VM because the hypervisor could not go on
+/// with it (`failed`), or, called with false, that the VM runs again, which a reset alone does not
+/// say. While it stands, each window's title says so, and a dialog over one of them says what is
+/// left to do, with Turn Off, which calls that window's `close`: a window that keeps its last picture
+/// looks like a guest that hangs, and this one goes on by nothing. On any thread, the host's lock
+/// held or not: waits for nothing. Calls back: never.
+///
+/// # Safety
+/// `device` is a live graphics device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_vm_failed(
+    device: *mut RvgGraphicsDevice,
+    failed: bool,
+) {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        unsafe { live(device, "rvg_graphics_device_vm_failed") }
+            .device
+            .vm_failed(failed);
+    })
+}
+
 /// What a display showed at one moment, in memory the host shows and reads as it is
 /// (rvg_graphics_device_display_frame_at).
 pub struct RvgDisplayFrame {

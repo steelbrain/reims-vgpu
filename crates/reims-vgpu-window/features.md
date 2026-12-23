@@ -874,8 +874,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   QEMU exits cleanly. Cancel leaves the window and the VM running, nothing
   held in the guest, and the input goes on as before. Quit asks once for every
   window. A close while the question is up adds none; once Turn Off is
-  chosen, a later close asks nothing. No question where the close would end
-  nothing (the host gave no close callback) or where the VM is already
+  chosen, a later close asks nothing for 10 s. No question where the close would
+  end nothing (the host gave no close callback) or where the VM is already
   ending (the guest shut down, QEMU quitting, reims-ctl stop): the display's
   release closes the window, and takes an open question's sheet off first.
   While the VM is being saved (`reims-ctl suspend`), where its end would
@@ -1391,9 +1391,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   shortcuts back until the window next gains the keyboard, Alt+F4 then
   closing the window on Windows; the title names the chord while the grab
   holds the window's keyboard or a game's lock holds the pointer. The
-  window's end lets the grab go. A VM or a picture that stands (its GPU lost,
-  no room on the host's disk, a save) lets it go too, and a game's lock with
-  it, until it goes on: a full screen that answers nothing then leaves the
+  window's end lets the grab go. A VM or a picture that stands, for whatever
+  the title says of it (its GPU lost, no room on the host's disk, a save, a
+  hypervisor that gave up on it, a restart that waits for the GPU, a window
+  with no surface), lets it go too, and a game's lock with it, until it goes on: a full screen that answers nothing then leaves the
   person the shell's shortcuts. So it is while the display's next frame has
   waited 3 s for the work that draws it, which the title then says. Win+L and
   Ctrl+Alt+Del stay Windows' own.
@@ -1579,6 +1580,23 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::question::a_full_disk_s_question_offers_resume_and_turn_off`,
   `manual` (a boot with the VM's disk on a small file system, filled from the host: the title and the
   dialog, then room, Resume, and the title back)
+- A VM the hypervisor gave up on (QEMU's `internal-error`): nothing resumes it, and the window keeps
+  its last frame. The title gains " - the VM has stopped", and the dialog a close asks in comes by
+  itself, "The VM has stopped": that this computer's hypervisor could not go on with it, and to turn
+  it off and start it again, with Turn Off and Not Now, the default, which leaves the window as it
+  is. A later close says the same. While the VM is being saved no dialog comes.
+  `test: close::a_vm_the_hypervisor_gave_up_on_is_told_with_turn_off`,
+  `test: native::sdl_thread::question::a_stopped_vm_s_question_offers_turn_off_and_a_late_one_s_ok`,
+  `test: reims-vgpu::graphics::tests::what_stands_the_vm_still_is_in_the_title`
+- Turn Off that does not end the VM, as where the host waits for the GPU or for a disk that went
+  away: a close within 10 s of it tells the host again, and a later one says "The VM is still turning
+  off" and that `reims-ctl stop --force` ends it at once, with OK alone.
+  `test: close::a_turn_off_that_does_not_end_the_vm_is_told`
+- The title of a VM that is being saved gains " - being saved" until the save ends, and that of one
+  whose guest restarts while the GPU still runs the work from before it, from 2 s on, " - restarting,
+  waiting for the GPU" until it has. Neither asks anything.
+  `test: close::a_save_and_a_restart_that_waits_are_told_in_the_title`,
+  `test: reims-vgpu::graphics::tests::a_reset_waits_on_while_its_gpu_work_completes`
 - A Wayland compositor that ends under the VM (a crash, or a logout that keeps
   the VM) takes the window with it, and none comes back until the VM is
   started again. The VM runs on, every key and button held goes up, the

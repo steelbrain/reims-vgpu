@@ -15,7 +15,9 @@
 //! ring, Cancel's at first. While the VM is being saved it says that instead, with OK alone in
 //! Turn Off's place, which answers Cancel ([`Topic::Saving`]). Once the GPU's device is lost it
 //! says that, with Keep Running in Cancel's place ([`Topic::GpuLost`]), and while the VM waits for
-//! room on the host's disk, with Resume there ([`Topic::DiskFull`]).
+//! room on the host's disk, with Resume there ([`Topic::DiskFull`]). Where the hypervisor gave up on
+//! the VM, Not Now is there ([`Topic::Failed`]), and where Turn Off has not ended it, OK alone
+//! ([`Topic::TurningOff`]).
 //!
 //! **The font** ([`FONT`]) is the 8 by 8 one SDL draws its debug text with, its glyphs `!` to `~`
 //! copied from SDL 3.4.22's `src/render/SDL_render_debug_font.h`: Marcel Sondaar's `font8_8`, of
@@ -197,8 +199,10 @@ pub(super) enum Button {
 /// `topic`'s buttons, left to right.
 fn buttons(topic: Topic) -> &'static [Button] {
     match topic {
-        Topic::TurnOff | Topic::GpuLost | Topic::DiskFull => &[Button::Cancel, Button::TurnOff],
-        Topic::Saving => &[Button::Cancel],
+        Topic::Saving | Topic::TurningOff => &[Button::Cancel],
+        Topic::TurnOff | Topic::GpuLost | Topic::DiskFull | Topic::Failed => {
+            &[Button::Cancel, Button::TurnOff]
+        }
     }
 }
 
@@ -787,8 +791,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             [close::RESUME, close::TURN_OFF]
         );
-        let (width, height) = shape((640, 480), 1.0, Topic::DiskFull).pixels();
-        assert!(width <= 640 && height <= 480, "{width} x {height}");
+        for topic in [Topic::DiskFull, Topic::Failed, Topic::TurningOff] {
+            let (width, height) = shape((640, 480), 1.0, topic).pixels();
+            assert!(width <= 640 && height <= 480, "{topic:?}: {width} x {height}");
+        }
+    }
+
+    /// A VM the hypervisor gave up on offers Not Now, the default, and Turn Off; one that is still
+    /// turning off, OK alone
+    #[test]
+    fn a_stopped_vm_s_question_offers_turn_off_and_a_late_one_s_ok() {
+        let labels = |topic| -> Vec<_> { buttons(topic).iter().map(|b| b.label(topic)).collect() };
+        assert_eq!(labels(Topic::Failed), [close::NOT_NOW, close::TURN_OFF]);
+        assert_eq!(labels(Topic::TurningOff), [close::OK]);
+        for topic in [Topic::Failed, Topic::TurningOff] {
+            for button in buttons(topic) {
+                let label = button.label(topic);
+                assert!(width_of(label) + 2 * CELL <= BUTTON.1, "{label}");
+            }
+        }
     }
 
     /// Once the GPU's device is lost the question offers Keep Running, the default, and Turn Off,

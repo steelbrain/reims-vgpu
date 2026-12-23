@@ -574,9 +574,11 @@ impl Window {
     }
 
     /// Why the VM stands changed, as [`vm_disk_full`](crate::vm_disk_full),
-    /// [`vm_saving`](crate::vm_saving) or [`Window::await_frame`] was told: the window's title and
-    /// its hold of the keyboard and the pointer follow, and the person is told while the VM waits
-    /// for room. Posted to the UI thread; nothing while the window is not open.
+    /// [`vm_failed`](crate::vm_failed), [`vm_saving`](crate::vm_saving),
+    /// [`vm_resetting`](crate::vm_resetting) or [`Window::await_frame`] was told: the window's title
+    /// and its hold of the keyboard and the pointer follow, and the person is told while the VM is
+    /// stopped for want of room or for good. Posted to the UI thread; nothing while the window is
+    /// not open.
     pub fn standing_changed(&self) {
         if self.is_open() {
             (self.posts.standing_changed)(self.id);

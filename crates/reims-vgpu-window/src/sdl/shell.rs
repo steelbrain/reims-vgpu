@@ -65,7 +65,7 @@ use sdl3_sys::everything::*;
 use super::cursor::CursorCache;
 use super::os::{self, Input};
 use super::{c_string, sdl_error};
-use crate::close::{self, Answer, Step, Topic};
+use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Layout, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
@@ -887,12 +887,12 @@ pub(crate) fn gpu_lost(id: u64) {
 }
 
 /// Why the VM stands changed: window `id`'s title and its hold of the keyboard and the host's
-/// pointer follow ([`Shell::stood`]), and while the VM waits for room on the host's disk the person
-/// is told as a close asks ([`close_asked`], `crate::close`).
+/// pointer follow ([`Shell::stood`]), and while the VM is stopped the person is told as a close asks
+/// ([`close_asked`], `crate::close`).
 pub(crate) fn standing_changed(id: u64) {
     with_shell(id, |shell| {
         if !shell.closed {
-            if close::topic() == Topic::DiskFull {
+            if close::stands() {
                 close_asked(shell, close::standing_changed);
             }
             shell.stood();
@@ -1002,6 +1002,7 @@ pub(crate) fn keyboard_taken() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::close::Topic;
 
     /// Only the window the pointer is in sets SDL's cursor, which is the process's: another
     /// window's refresh leaves it as it is, whatever it shows

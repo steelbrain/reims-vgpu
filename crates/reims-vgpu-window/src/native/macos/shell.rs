@@ -1051,9 +1051,8 @@ pub(crate) fn gpu_lost(id: u64, mtm: MainThreadMarker) {
     }
 }
 
-/// Why the VM stands changed (`crate::close`): window `id`'s title and its hold of the pointer follow,
-/// and a sheet says it while the VM waits for room on the host's disk
-/// ([`DisplayView::standing_changed`]).
+/// Why the VM stands changed (`crate::close`): window `id`'s title and its hold of the pointer
+/// follow, and a sheet says it while the VM is stopped ([`DisplayView::standing_changed`]).
 pub(crate) fn standing_changed(id: u64, mtm: MainThreadMarker) {
     if let Some(view) = view_of(id, mtm) {
         view.standing_changed();

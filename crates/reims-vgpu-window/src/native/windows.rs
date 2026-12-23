@@ -601,10 +601,10 @@ fn box_activated(hwnd: HWND) {
         // SAFETY: the box's window, on this thread, which shows it; a NUL-terminated name it copies.
         unsafe { SetDlgItemTextW(hwnd, IDOK, turn_off.as_ptr()) };
     }
-    if asking.topic == Topic::DiskFull {
-        let resume = wide(asking.topic.keep());
+    if matches!(asking.topic, Topic::DiskFull | Topic::Failed) {
+        let keep = wide(asking.topic.keep());
         // SAFETY: as above.
-        unsafe { SetDlgItemTextW(hwnd, IDCANCEL, resume.as_ptr()) };
+        unsafe { SetDlgItemTextW(hwnd, IDCANCEL, keep.as_ptr()) };
     }
     dialog::shown(asking.window, Ender::Window(hwnd as usize));
 }

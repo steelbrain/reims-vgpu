@@ -37,6 +37,20 @@
 //! the VM stops again and the dialog comes back; a dialog dismissed answers its default, so it goes
 //! only with the VM running or turned off. A lost GPU and a save are told before it.
 //!
+//! **Once the hypervisor gave up on the VM** ([`vm_failed`]: QEMU stops a VM whose vCPU it cannot run
+//! on, and nothing resumes it), the window keeps its frame too. That is told the same way, in the
+//! title and in the dialog, with what is left to do: Turn Off, beside the default that leaves the
+//! window as it is ([`Topic::Failed`]). A save is told before it, and it before a lost GPU, whose
+//! words say that the VM runs on.
+//!
+//! **Where Turn Off does not end the VM** within [`ENDS_WITHIN`], as where the host waits for the GPU
+//! at the guest's restart, or for a disk that went away, the window stands as if nothing had been
+//! chosen. The next close says so then, and what ends the VM at once ([`Topic::TurningOff`]). The
+//! host was told already, so its OK does nothing more.
+//!
+//! **The title's other words** ([`title_note`]): that the VM is being saved, and that the guest's
+//! restart waits for the GPU ([`vm_resetting`]). Neither asks anything.
+//!
 //! Before the question shows, the window's input lets go as a close's does: every key and button
 //! held goes up, the keys going to the guest first. A cancelled close leaves it so: nothing held
 //! in the guest, as after a loss of the keyboard. A window holding the keyboard's grab (on Linux
@@ -46,9 +60,9 @@
 //! that draws it is not done, a program for the GPU still being built, say), its window's title says
 //! that alone ([`window_note`]): it most often ends by itself, so nothing is asked.
 //!
-//! **While the VM or its picture stands** ([`still`]: the GPU lost, no room on the host's disk, a
-//! save; and a window whose next frame waits), the windows hold neither the keyboard nor a game's
-//! pointer, whatever the person answers.
+//! **While the VM or its picture stands**, for whatever the title then says of the VM ([`still`]) or
+//! of the window itself, the windows hold neither the keyboard nor a game's pointer, whatever
+//! the person answers.
 //! A guest that answers nothing would keep the host's Alt+Tab and Super from the person, and in full
 //! screen, with no title and nothing else to click, the whole computer would seem to hang. Both are
 //! held again once the VM runs on.
@@ -60,6 +74,11 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use reims_vgpu_vulkan::core::platform::os::MonoTime;
+
+use crate::native::now;
 
 /// The question, the dialog's title (an alert's message on macOS).
 pub(crate) const QUESTION: &str = "Turn off the VM?";
@@ -104,6 +123,37 @@ pub(crate) const DISK_FULL_DETAIL: &str = "The VM waits, and nothing in it is lo
 /// The answer that has the host run the VM again, the default.
 pub(crate) const RESUME: &str = "Resume";
 
+/// What a VM the hypervisor gave up on says, the dialog's title.
+pub(crate) const FAILED: &str = "The VM has stopped";
+
+/// What the person can do then.
+pub(crate) const FAILED_DETAIL: &str = "This computer's hypervisor could not go on with it.\n\
+     Turn it off, then start it again. Unsaved work in it is lost.";
+
+/// The answer that leaves the window as it is then, the default.
+pub(crate) const NOT_NOW: &str = "Not Now";
+
+/// What a close says where Turn Off has not ended the VM, the dialog's title.
+pub(crate) const TURNING_OFF: &str = "The VM is still turning off";
+
+/// What happens then with no word from the person, and what ends the VM at once.
+pub(crate) const TURNING_OFF_DETAIL: &str =
+    "This computer has not finished what the VM waits for.\n\
+     reims-ctl stop --force with the VM's name ends it at once.";
+
+/// How long after Turn Off the VM ends as a rule: a close later than that says that it has not
+/// ([`Topic::TurningOff`]).
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// What the title says after the window's own while the VM is being saved.
+const SAVING_NOTE: &str = " - being saved";
+
+/// What the title says after the window's own once the hypervisor gave up on the VM.
+const FAILED_NOTE: &str = " - the VM has stopped";
+
+/// What the title says after the window's own while the guest's restart waits for the GPU.
+const RESETTING_NOTE: &str = " - restarting, waiting for the GPU";
+
 /// What the title says after the window's own while the VM waits for room on the host's disk.
 const DISK_FULL_NOTE: &str = " - the disk is full, the VM waits";
 
@@ -126,6 +176,10 @@ pub(crate) enum Topic {
     GpuLost,
     /// That the VM waits for room on the host's disk: Resume, the default, or Turn Off.
     DiskFull,
+    /// That the hypervisor gave up on the VM: Not Now, the default, or Turn Off.
+    Failed,
+    /// That the VM has not ended yet after Turn Off: OK alone, which changes nothing.
+    TurningOff,
 }
 
 impl Topic {
@@ -136,6 +190,8 @@ impl Topic {
             Topic::Saving => SAVING,
             Topic::GpuLost => GPU_LOST,
             Topic::DiskFull => DISK_FULL,
+            Topic::Failed => FAILED,
+            Topic::TurningOff => TURNING_OFF,
         }
     }
 
@@ -146,6 +202,8 @@ impl Topic {
             Topic::Saving => SAVING_DETAIL,
             Topic::GpuLost => GPU_LOST_DETAIL,
             Topic::DiskFull => DISK_FULL_DETAIL,
+            Topic::Failed => FAILED_DETAIL,
+            Topic::TurningOff => TURNING_OFF_DETAIL,
         }
     }
 
@@ -153,15 +211,16 @@ impl Topic {
     pub(crate) fn keep(self) -> &'static str {
         match self {
             Topic::TurnOff => CANCEL,
-            Topic::Saving => OK,
+            Topic::Saving | Topic::TurningOff => OK,
             Topic::GpuLost => KEEP_RUNNING,
             Topic::DiskFull => RESUME,
+            Topic::Failed => NOT_NOW,
         }
     }
 
     /// Whether it has the Turn Off button.
     pub(crate) fn turns_off(self) -> bool {
-        self != Topic::Saving
+        !matches!(self, Topic::Saving | Topic::TurningOff)
     }
 }
 
@@ -184,7 +243,8 @@ pub fn vm_saving(saving: bool) {
 /// before [`topic`] is read: a save that begins later is seen there, or by the next run.
 fn forget_turn_off(asks: &mut Asks) {
     if SAVE_BEGAN.swap(false, Ordering::AcqRel) {
-        asks.ending = false;
+        asks.told = None;
+        LATE.store(false, Ordering::Release);
     }
 }
 
@@ -210,17 +270,46 @@ pub(crate) fn gpu_lost(host_hears: bool) -> Step {
 /// Whether the VM waits for room on the host's disk ([`vm_disk_full`]).
 static NO_ROOM: AtomicBool = AtomicBool::new(false);
 
+/// Whether the hypervisor gave up on the VM ([`vm_failed`]).
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the guest's restart waits for the GPU ([`vm_resetting`]).
+static RESETTING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the VM has not ended [`ENDS_WITHIN`] after Turn Off, as the last close found.
+static LATE: AtomicBool = AtomicBool::new(false);
+
+/// The hypervisor could not go on with the VM and stopped it (`failed`), or the VM runs again, as
+/// after a reset the host asked for: from any thread. The windows are told after it, each by
+/// [`crate::Window::standing_changed`].
+pub fn vm_failed(failed: bool) {
+    GAVE_UP.store(failed, Ordering::Release);
+}
+
+/// The guest's restart waits for the GPU to end the work from before it (`resetting`), or has waited
+/// it out: from any thread. The windows are told after it, each by
+/// [`crate::Window::standing_changed`].
+pub fn vm_resetting(resetting: bool) {
+    RESETTING.store(resetting, Ordering::Release);
+}
+
 /// The host stopped the VM as its disk is full (`full`), or the VM runs again: from any thread. The
 /// windows are told after it, each by [`crate::Window::standing_changed`].
 pub fn vm_disk_full(full: bool) {
     NO_ROOM.store(full, Ordering::Release);
 }
 
+/// Whether the VM is stopped for something the person is told with no close asked for: want of room
+/// on the host's disk, or a hypervisor that gave up on it.
+pub(crate) fn stands() -> bool {
+    matches!(topic(), Topic::DiskFull | Topic::Failed)
+}
+
 /// Why the VM stands may have changed, on the windows' thread: what a window does, as for a close
-/// ([`gpu_lost`]): the person is told while the VM waits for room ([`Step::Ask`], of
-/// [`Topic::DiskFull`]).
+/// ([`gpu_lost`]): the person is told while the VM is stopped ([`stands`]; [`Step::Ask`], of
+/// [`Topic::DiskFull`] or [`Topic::Failed`]).
 pub(crate) fn standing_changed(host_hears: bool) -> Step {
-    if topic() != Topic::DiskFull {
+    if !stands() {
         return Step::Nothing;
     }
     match request(host_hears) {
@@ -229,21 +318,26 @@ pub(crate) fn standing_changed(host_hears: bool) -> Step {
     }
 }
 
-/// Whether the VM stands, or its picture does, for all the host has told: the windows then hold
-/// neither the keyboard nor a game's pointer (the module doc).
+/// Whether the VM stands, or its picture does, for all the host has told, which the title then says
+/// ([`title_note`]): the windows then hold neither the keyboard nor a game's pointer (the module
+/// doc).
 pub(crate) fn still() -> bool {
-    [&VM_SAVING, &LOST, &NO_ROOM]
-        .iter()
-        .any(|why| why.load(Ordering::Acquire))
+    !title_note().is_empty()
 }
 
-/// What the title says after the window's own: nothing but once the GPU's device is lost, and
-/// while the VM waits for room on the host's disk.
-pub(crate) fn title_note() -> &'static str {
-    if LOST.load(Ordering::Acquire) {
+/// What the title says after the window's own while the VM stands, or its picture does: nothing
+/// else.
+pub fn title_note() -> &'static str {
+    if VM_SAVING.load(Ordering::Acquire) {
+        SAVING_NOTE
+    } else if GAVE_UP.load(Ordering::Acquire) {
+        FAILED_NOTE
+    } else if LOST.load(Ordering::Acquire) {
         LOST_NOTE
     } else if NO_ROOM.load(Ordering::Acquire) {
         DISK_FULL_NOTE
+    } else if RESETTING.load(Ordering::Acquire) {
+        RESETTING_NOTE
     } else {
         ""
     }
@@ -262,6 +356,10 @@ pub(crate) fn window_note(frame_waits: bool) -> &'static str {
 pub(crate) fn topic() -> Topic {
     if VM_SAVING.load(Ordering::Acquire) {
         Topic::Saving
+    } else if LATE.load(Ordering::Acquire) {
+        Topic::TurningOff
+    } else if GAVE_UP.load(Ordering::Acquire) {
+        Topic::Failed
     } else if LOST.load(Ordering::Acquire) {
         Topic::GpuLost
     } else if NO_ROOM.load(Ordering::Acquire) {
@@ -302,8 +400,8 @@ pub(crate) enum Answer {
 pub(crate) struct Asks {
     /// A question is open.
     open: bool,
-    /// The person chose Turn Off: the VM is ending.
-    ending: bool,
+    /// When the person chose Turn Off: the VM is ending.
+    told: Option<MonoTime>,
 }
 
 impl Asks {
@@ -312,7 +410,7 @@ impl Asks {
     pub(crate) fn request(&mut self, host_hears: bool, topic: Topic) -> Step {
         if !host_hears {
             Step::Nothing
-        } else if self.ending && topic.turns_off() {
+        } else if self.told.is_some() && topic.turns_off() {
             Step::Tell
         } else if self.open {
             Step::Nothing
@@ -334,8 +432,15 @@ impl Asks {
         if answer != Answer::TurnOff {
             return Step::Nothing;
         }
-        self.ending |= topic.turns_off();
+        if topic.turns_off() && self.told.is_none() {
+            self.told = Some(now());
+        }
         self.request(true, topic)
+    }
+
+    /// Whether the VM has not ended [`ENDS_WITHIN`] after Turn Off, at `now`.
+    fn late(&self, now: MonoTime) -> bool {
+        (self.told).is_some_and(|told| now.saturating_duration_since(told) >= ENDS_WITHIN)
     }
 }
 
@@ -348,6 +453,7 @@ thread_local! {
 pub(crate) fn request(host_hears: bool) -> Step {
     ASKS.with_borrow_mut(|asks| {
         forget_turn_off(asks);
+        LATE.store(asks.late(now()), Ordering::Release);
         asks.request(host_hears, topic())
     })
 }
@@ -486,6 +592,71 @@ mod tests {
         assert_eq!(request(true), Step::Ask, "the next close");
         assert_eq!(answered(Answer::TurnOff), Step::Tell);
         assert_eq!(gpu_lost(true), Step::Nothing, "turned off already");
+    }
+
+    /// A VM the hypervisor gave up on is told so as it stops, with no close: Turn Off tells the host,
+    /// the default nothing, and the next close says it again. It is told before a lost GPU, whose
+    /// words say that the VM runs on, and no more once the VM runs again
+    #[test]
+    fn a_vm_the_hypervisor_gave_up_on_is_told_with_turn_off() {
+        assert!(!stands());
+        vm_failed(true);
+        assert!(stands() && still());
+        LOST.store(true, Ordering::Release);
+        assert!(title_note().is_ascii() && title_note().contains("has stopped"));
+        assert_eq!((topic(), topic().keep()), (Topic::Failed, NOT_NOW));
+        assert_eq!(standing_changed(true), Step::Ask);
+        assert_eq!(standing_changed(true), Step::Nothing, "a second window");
+        assert_eq!(answered(Answer::Cancel), Step::Nothing);
+        assert_eq!(request(true), Step::Ask, "a close");
+        assert_eq!(answered(Answer::TurnOff), Step::Tell);
+        LOST.store(false, Ordering::Release);
+        vm_failed(false);
+        assert_eq!((topic(), title_note()), (Topic::TurnOff, ""));
+    }
+
+    /// A close soon after Turn Off tells the host again; one 10 s after it, the VM still there, says
+    /// that it is turning off and what ends it at once, and tells the host nothing more. A save
+    /// that began since forgets the Turn Off
+    #[test]
+    fn a_turn_off_that_does_not_end_the_vm_is_told() {
+        assert_eq!(request(true), Step::Ask);
+        assert_eq!(answered(Answer::TurnOff), Step::Tell);
+        assert_eq!(request(true), Step::Tell);
+        ASKS.with_borrow_mut(|asks| {
+            let told = asks.told.expect("when it was chosen");
+            assert!(!asks.late(told.saturating_add(Duration::from_secs(9))));
+            assert!(asks.late(told.saturating_add(ENDS_WITHIN)));
+            asks.told = Some(MonoTime::from_nanos(0));
+        });
+        assert_eq!(request(true), Step::Ask);
+        assert_eq!((topic(), topic().keep()), (Topic::TurningOff, OK));
+        assert!(!topic().turns_off() && topic().detail().contains("reims-ctl stop --force"));
+        assert_eq!(request(true), Step::Nothing, "one question at a time");
+        assert_eq!(answered(Answer::Cancel), Step::Nothing);
+        vm_saving(true);
+        vm_saving(false);
+        assert_eq!(request(true), Step::Ask);
+        assert_eq!(topic(), Topic::TurnOff);
+    }
+
+    /// The title says that the VM is being saved, before all else, and that the guest's restart
+    /// waits for the GPU, after all else; neither asks the person anything
+    #[test]
+    fn a_save_and_a_restart_that_waits_are_told_in_the_title() {
+        vm_resetting(true);
+        assert!(title_note().is_ascii() && title_note().contains("restarting"));
+        assert_eq!((topic(), stands()), (Topic::TurnOff, false));
+        assert!(still(), "the picture stands");
+        vm_disk_full(true);
+        vm_saving(true);
+        assert!(title_note().is_ascii() && title_note().contains("being saved"));
+        assert_eq!(standing_changed(true), Step::Nothing);
+        vm_saving(false);
+        assert_eq!(title_note(), DISK_FULL_NOTE);
+        vm_disk_full(false);
+        vm_resetting(false);
+        assert_eq!(title_note(), "");
     }
 
     /// A VM that waits for room on the host's disk is told so as it stops, with no close: Resume,

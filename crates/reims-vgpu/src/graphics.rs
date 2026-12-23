@@ -1624,6 +1624,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.tell_windows();
     }
 
+    /// The hypervisor could not go on with the VM and the host stopped it (`failed`), or the VM runs
+    /// again: the device's windows say so ([`reims_vgpu_window::vm_failed`]), and the log. Waits for
+    /// nothing.
+    pub fn vm_failed(&self, failed: bool) {
+        let said = if failed {
+            "the VM is stopped: the computer's hypervisor could not go on with it"
+        } else {
+            "the VM the hypervisor could not go on with runs again"
+        };
+        log::info!(target: "reims_vgpu::graphics", "{said}");
+        reims_vgpu_window::vm_failed(failed);
+        self.tell_windows();
+    }
+
     /// Has the windows show why the VM stands ([`reims_vgpu_window::Window::standing_changed`]).
     fn tell_windows(&self) {
         for window in self.windows.lock().iter().flatten() {
@@ -2104,8 +2118,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`COMPILES_WITHIN`]), the platform refused a surface's flush, the GPU's work has not ended
     /// after 5 s, or the guest still waits for an answer or a completion a second after that
     /// ([`Self::answers_given`]), leaving the device's quiesce as it found it.
-    /// From here to [`Self::unquiesce`] the windows end no VM: a close says that it is being saved
-    /// ([`reims_vgpu_window::vm_saving`]), and they hold neither the keyboard nor the pointer.
+    /// From here to [`Self::unquiesce`] the windows end no VM: their titles say that it is being
+    /// saved, and so does a close ([`reims_vgpu_window::vm_saving`]), and they hold neither the
+    /// keyboard nor the pointer.
     pub fn quiesce(&self) -> Result<(), Refused> {
         entry::run(|| {
             let was_quiesced = self.device.is_quiesced();
@@ -4252,6 +4267,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 release()?;
                 let mut waiting = |left: usize| {
                     told = true;
+                    self.restart_waits(true);
                     self.say_reset(format!(
                         "{RESET_WAITING}for the GPU work committed before it, {left} command \
                          buffers, {} s on\n",
@@ -4271,6 +4287,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             match settled {
                 Ok((walks, settled)) => {
                     if told {
+                        self.restart_waits(false);
                         self.say_reset(format!(
                             "{RESET_WAITED}{:.1} s for the GPU work committed before it\n",
                             ms / 1e3
@@ -4326,6 +4343,19 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     "after {RESET_SETTLE_BOUND:?}, {ending} VideoToolbox sessions had not ended \
                      their messages in hand"
                 ));
+            }
+        }
+    }
+
+    /// Has the windows' titles say that the guest's restart waits for the GPU, or has waited it out
+    /// ([`reims_vgpu_window::vm_resetting`]): the picture stands still meanwhile, and the host with
+    /// it, but the windows' thread runs on.
+    fn restart_waits(&self, waits: bool) {
+        reims_vgpu_window::vm_resetting(waits);
+        for presented in &self.presented {
+            let window = presented.window.lock().clone();
+            if let Some(window) = window {
+                window.standing_changed();
             }
         }
     }
