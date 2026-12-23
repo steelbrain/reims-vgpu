@@ -301,6 +301,9 @@ IOReturn ReimsGraphics::post(UInt32 type, const void *message, UInt32 size, UInt
 		if (tryPost(type, message, size, seqno, waiterSeqno))
 			return kIOReturnSuccess;
 		if (!waitForRoom(mark, deadline)) {
+			// Room may have come by the deadline, as where the clock jumped while the VM stood.
+			if (tryPost(type, message, size, seqno, waiterSeqno))
+				return kIOReturnSuccess;
 			// Once per command type a boot: every post meets a ring that stays full.
 			static char site;
 			if (rgfxFirstCalls(&site, type, 1))
@@ -3861,6 +3864,9 @@ IOReturn ReimsGraphics::postRun(UInt32 type, const void *messages, UInt32 size, 
 		if (look())
 			break;
 		if (!waitForRoom(mark, deadline)) {
+			// Room may have come by the deadline, as in post.
+			if (ready && look())
+				break;
 			UInt32 t = 0, m = 0;
 			at(next, &t, &m);
 			static char site;

@@ -645,7 +645,10 @@ IOReturn RgfxDisplayPipeUserClient::post(const UInt8 *t, UInt32 id, UInt32 plane
 		const bool more = framebuffer->waitForRoom(mark, ringDeadline);
 		IOLockLock(lock);
 		if (!more) {
-			r = kIOReturnTimeout;
+			// Room may have come by the deadline, as in ReimsGraphics::post.
+			r = framebuffer->postPresent(present, id, flags, &seqno);
+			if (r == kIOReturnNoSpace)
+				r = kIOReturnTimeout;
 			break;
 		}
 	}

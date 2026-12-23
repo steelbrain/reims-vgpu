@@ -324,7 +324,8 @@ public:
 	// before the post's look, is the work loop's passes so far; waitForRoom sleeps until a pass
 	// after `mark` (each device interrupt counts as one: the host has moved on), its backstop or
 	// `deadline` (mach_absolute_time), and answers false once `deadline` has passed or the
-	// device is not ready. Thread context only, never on the work loop.
+	// device is not ready; past the deadline room may have come all the same, so its caller looks
+	// a last time before it gives up. Thread context only, never on the work loop.
 	UInt64 roomMark() const;
 	bool waitForRoom(UInt64 mark, uint64_t deadline);
 	// Tells the host that a post waits for room on the control ring (producer_waiting 1, then a
