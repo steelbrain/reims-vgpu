@@ -164,8 +164,6 @@ private:
 	void openDoorbellPage();
 	void closeDoorbellPage();
 	IOReturn deviceInfoMethod(IOExternalMethodArguments *arguments);
-	// Every CPU's PAT (kRgfxAccelMethodCpuPats), on x86-64.
-	IOReturn cpuPatsMethod(IOExternalMethodArguments *arguments);
 	// The Shared pool's blocks (kRgfxAccelMethodPoolTake, kRgfxAccelMethodPoolGive,
 	// RgfxPoolBlocks.hpp): a take maps a block into the process and lists it, a give takes it off
 	// the list and out of the process and gives it back; closePoolBlocks takes every one out of

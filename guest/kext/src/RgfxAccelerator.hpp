@@ -57,7 +57,6 @@
 #include "RgfxDeviceName.hpp"
 #include "RgfxDoorbellPages.hpp"
 #include "RgfxMemorySize.hpp"
-#include "RgfxPat.hpp"
 #include "RgfxPoolBlocks.hpp"
 #include "RgfxRegionMapping.hpp"
 #include "RgfxUserClientABI.hpp"
@@ -93,10 +92,9 @@ enum {
 // write-combined part, where the region's write-combined mappings are ordinary memory
 // (RgfxRegionMapping.hpp), SurfaceSeeds, which Features leaves out where IOSurface exports no
 // unlock seed (rgfxSurfaceUnlockSeedExported), SubmitBatch's publish of a queue's ring,
-// OpenContext's doorbell page, on x86-64 CpuPats (RgfxPat.hpp), ZeroedBlocks (RgfxBlockZero.hpp),
-// Pool and PoolAddresses, which Features leaves out where the device has no pool (poolMemory),
-// PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime, QueueCount and
-// SharedEventTokens. Each bit is set by the change that lands its call.
+// OpenContext's doorbell page, ZeroedBlocks (RgfxBlockZero.hpp), Pool and PoolAddresses, which
+// Features leaves out where the device has no pool (poolMemory), PrivateBlocks, ImportAddresses,
+// UnchangingPages, SoleHolderPages, GpuTime, QueueCount and SharedEventTokens. Each bit is set by the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
                                           kRgfxKextFeatureSubmitBatch |
@@ -108,7 +106,6 @@ constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeatureSharedEvents |
                                           kRgfxKextFeatureSurfaceSeeds |
                                           kRgfxKextFeatureRegionWriteCombined |
-                                          kRgfxKextFeatureCpuPatsRead |
                                           kRgfxKextFeatureZeroedBlocks |
                                           kRgfxKextFeaturePool |
                                           kRgfxKextFeaturePoolAddresses |

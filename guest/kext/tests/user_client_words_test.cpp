@@ -134,7 +134,6 @@ static const Selector kSelectors[] = {
 	{"kRgfxAccelMethodSubmitBatch", kRgfxAccelMethodSubmitBatch, false},
 	{"kRgfxAccelMethodPagesChunked", kRgfxAccelMethodPagesChunked, false},
 	{"kRgfxAccelMethodSurfaceSeeds", kRgfxAccelMethodSurfaceSeeds, false},
-	{"kRgfxAccelMethodCpuPats", kRgfxAccelMethodCpuPats, false},
 	{"kRgfxAccelMethodPoolTake", kRgfxAccelMethodPoolTake, false},
 	{"kRgfxAccelMethodPoolGive", kRgfxAccelMethodPoolGive, false},
 	{"kRgfxAccelMethodPrivateTake", kRgfxAccelMethodPrivateTake, false},
@@ -161,8 +160,9 @@ static const Selector kSelectors[] = {
 	{"kRgfxSharedEventMethodImport", kRgfxSharedEventMethodImport, true},
 };
 static const unsigned kSelectorCount = sizeof(kSelectors) / sizeof(kSelectors[0]);
-// The numbers kept for calls not yet carried out: Consumed and WakeCompletions.
-static const unsigned kKept[] = {1, 6};
+// The numbers kept: Consumed's and WakeCompletions', not yet carried out, and 15, of a call that is
+// gone.
+static const unsigned kKept[] = {1, 6, 15};
 
 // The external-method numbers every WebKit web-content sandbox lets its process call on an
 // IOAccelerator connection, on every release from macOS 11 to 26. WebKit's web-content profile
@@ -318,7 +318,7 @@ static void features()
 		kRgfxKextFeatureSurfaceSeeds,
 		kRgfxKextFeatureQueuePublish,
 		kRgfxKextFeatureDoorbellPage,
-		kRgfxKextFeatureCpuPats,
+		uint64_t(1) << 13, // of a call that is gone
 		kRgfxKextFeatureZeroedBlocks,
 		kRgfxKextFeaturePool,
 		kRgfxKextFeaturePoolAddresses,
@@ -359,8 +359,6 @@ static void features()
 	CHECK(kRgfxPagesChunk == 0x10000 && kRgfxPagesChunkedMaxBytes % kRgfxPagesChunk == 0);
 	// A surface's seeds at the last of the low numbers.
 	CHECK(kRgfxAccelMethodSurfaceSeeds == 13);
-	// Every CPU's PAT at the next number the sandbox allows: 14 is not one.
-	CHECK(kRgfxAccelMethodCpuPats == 15);
 	CHECK(!sandboxAllows(14));
 	// The Shared pool's take and give at the next two the sandbox allows.
 	CHECK(kRgfxAccelMethodPoolTake == 16);
