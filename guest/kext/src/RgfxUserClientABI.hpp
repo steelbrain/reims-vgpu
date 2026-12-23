@@ -558,10 +558,13 @@ enum {
 // writes at each read-write CPU lock (the bundle's RgfxSurfaceHeader::cpuGen), and its clients,
 // a 32-bit count of the processes that hold the surface (IOSurface's client retain count), which
 // the kext writes as it caches the block, as a process holds the block again and as each client
-// goes; 0 where no count was written.
+// goes; 0 where no count was written. After the header lie the surface's writers and then its
+// readers (two RgfxSurfaceWriters), whose slots the kext empties of a process whose context
+// closed.
 enum {
 	kRgfxSurfaceClientsOffset = 12,
 	kRgfxSurfaceCpuGenOffset = 16,
+	kRgfxSurfaceWritersOffset = 32,
 };
 
 // Whether the kext's context methods take a call of `selector` with `ins` scalars in and `outs`

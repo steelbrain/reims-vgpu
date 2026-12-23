@@ -171,6 +171,10 @@ bool rgfxSurfaceCacheAwaitWriteBack(RgfxAccelerator *accel, OSObject *surface);
 // surface's clients written into the block's header anew (rgfxCacheNoteClients). Takes the
 // locks' lock alone.
 void rgfxSurfaceCacheNoteClients(UInt64 offset);
+// Context `context` closed, having held the block of device cache `cache`: its queues' slots among
+// the surface's writers and readers are emptied (rgfxCacheEmptySlots). Takes the locks' lock
+// alone.
+void rgfxSurfaceCacheEmptySlots(void *cache, UInt32 context);
 // The cached surface of device cache `cache` has its block dormant (RgfxSurfaceBlocks.hpp), or
 // held again: false where it is not cached, made empty (it does not sleep), or, held again,
 // where it is to be let go. `*purgeable` where the surface is volatile.

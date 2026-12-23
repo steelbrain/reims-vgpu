@@ -6430,7 +6430,10 @@ committed in. The bundle names the order instead, as it posts each buffer:
   as the decode is done, ahead of its copy into the caches (docs/video/devices.md),
   leaves its slot then, and the host itself has every later buffer of another
   queue that uses the surface, every download and every present wait for its
-  end, as they would for a slot that named it. Four
+  end, as they would for a slot that named it. A process that ends with work
+  in flight empties none, so once the host has answered its context's close
+  the kext empties its queues' slots in each cached block it held (one that is
+  a copy keeps them, as the kext maps no header of it). Four
   slots of each record are shared by every process's queues. A queue that finds
   none free takes one of its process's that names a buffer of another of its
   queues which its own buffer runs after, its post having named that buffer:

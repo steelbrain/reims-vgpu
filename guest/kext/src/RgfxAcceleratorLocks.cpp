@@ -1111,6 +1111,8 @@ RgfxDeferAnswer rgfxSurfaceLocksDefer(RgfxAccelerator *accel, OSObject *surface,
 		                                                     kRgfxSurfaceClientsOffset);
 		c->refillAt = reinterpret_cast<volatile uint64_t *>(header->getVirtualAddress() +
 		                                                    kRgfxSurfaceRefillOffset);
+		c->writersAt = reinterpret_cast<RgfxSurfaceWriters *>(header->getVirtualAddress() +
+		                                                      kRgfxSurfaceWritersOffset);
 		c->object = surface;
 		noteFirstRefill(*c);
 		c->deferral = kRgfxCacheGating;
@@ -1410,6 +1412,8 @@ bool rgfxSurfaceCacheAdd(RgfxAccelerator *accel, void *cache, void *surface, UIn
 		                                                     kRgfxSurfaceClientsOffset);
 		c->refillAt = reinterpret_cast<volatile uint64_t *>(header->getVirtualAddress() +
 		                                                    kRgfxSurfaceRefillOffset);
+		c->writersAt = reinterpret_cast<RgfxSurfaceWriters *>(header->getVirtualAddress() +
+		                                                      kRgfxSurfaceWritersOffset);
 		c->object = surface;
 		noteFirstRefill(*c);
 		// IOSurface's getter, as in op 5, under state.lock, kept there on purpose: it loads a field
@@ -1481,6 +1485,15 @@ void rgfxSurfaceCacheNoteClients(UInt64 offset)
 	if (c != nullptr && c->object != nullptr)
 		rgfxCacheNoteClients(state.caches, c->key,
 		                     rgfxIOSurfaceClientCount(static_cast<const OSObject *>(c->object)));
+	IOLockUnlock(state.lock);
+}
+
+void rgfxSurfaceCacheEmptySlots(void *cache, UInt32 context)
+{
+	if (!cache || !__atomic_load_n(&state.lock, __ATOMIC_ACQUIRE))
+		return;
+	IOLockLock(state.lock);
+	rgfxCacheEmptySlots(state.caches, reinterpret_cast<uintptr_t>(cache), context);
 	IOLockUnlock(state.lock);
 }
 

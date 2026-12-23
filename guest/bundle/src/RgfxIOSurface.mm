@@ -657,6 +657,8 @@ static_assert(offsetof(RgfxSurfaceHeader, unlockSeed) == kRgfxSurfaceRefillOffse
               "where the kext writes a cached block's refill record, one aligned word");
 static_assert(sizeof(RgfxSurfaceHeader) % alignof(RgfxSurfaceWriters) == 0,
               "the writers follow the header, aligned");
+static_assert(sizeof(RgfxSurfaceHeader) == kRgfxSurfaceWritersOffset,
+              "where the kext empties a closed context's slots");
 
 /// The GPU's view of one surface, every plane of it: the surface's own pages, used in place,
 /// where the host can (`inPlace`, RgfxRegion::acquireSurfacePages), else a copy in a block of the

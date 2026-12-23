@@ -213,6 +213,7 @@ static void protocol()
 		CHECK(!rgfxAccelContextSelector(n));
 	CHECK(kRgfxSurfaceCpuGenOffset == 16);
 	CHECK(kRgfxSurfaceClientsOffset == 12);
+	CHECK(kRgfxSurfaceWritersOffset == 32);
 }
 
 // Every IOKit call the bundle's sources make names a selector of the table above, so that each

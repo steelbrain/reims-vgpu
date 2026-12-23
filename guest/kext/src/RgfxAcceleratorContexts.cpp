@@ -3842,6 +3842,11 @@ void RgfxAccelerator::dropSurfaceBlocks(const void *client, bool closed)
 		    table.entries[i].used
 		        ? rgfxSurfaceLetGo(table.entries[i], client, true, &pages, &context)
 		        : kRgfxSurfaceLetGoNotHeld;
+		// The slots its buffers in flight left among the surface's writers and readers: only the
+		// process empties them, and it is gone. A block that is a copy, or in place with no device
+		// cache, keeps them: the kext maps no header of either.
+		if (closed && gone != kRgfxSurfaceLetGoNotHeld && table.entries[i].cached)
+			rgfxSurfaceCacheEmptySlots(table.entries[i].cache, context);
 		// The device ended the context's holds at its close; the last holder's block goes as
 		// its blocks go, or sleeps where cached, or is kept where the close was not answered.
 		const UInt64 offset = table.entries[i].offset, serial = table.entries[i].serial;

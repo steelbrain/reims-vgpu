@@ -154,6 +154,9 @@ struct RgfxCachedSurface {
 	// kRgfxSurfaceRefillOffset, RgfxSurfaceRefill.hpp), as it caches the block and at each
 	// read-write lock.
 	volatile uint64_t *refillAt;
+	// The surface's writers and, right after them, its readers (kRgfxSurfaceWritersOffset), whose
+	// slots of a closed context the kext empties (rgfxCacheEmptySlots).
+	RgfxSurfaceWriters *writersAt;
 	const void *object;
 	// Its pages (RgfxCacheDeferral): `wire` holds the surface's memory retained but not prepared
 	// while the block is deferred (rgfxCacheWired), and an attach prepares it. The block's
@@ -374,6 +377,33 @@ inline bool rgfxCacheNoteClients(RgfxCacheTable &t, uint64_t key, int64_t client
 	                                            : static_cast<uint32_t>(clients);
 	__atomic_store_n(c->clientsAt, n, __ATOMIC_RELEASE);
 	return true;
+}
+
+// Context `context` closed, having held a block of surface `key`: every slot its queues left
+// among the surface's writers and readers is emptied, and how many is returned. A process empties
+// its own slots as its buffers finish, so one that ended with work in flight left them taken, and
+// each record has only RGFX_SURFACE_WRITER_SLOTS for every process's queues: without this, the
+// surface's later writers would find none and go unnamed. The seqno goes first, then the id, which
+// frees the slot (RgfxSurfaceWriters): a queue that takes it then keeps the seqno it writes. The
+// process no longer runs, so nothing else writes a slot of its queues. 0 where the surface is not
+// cached.
+inline uint32_t rgfxCacheEmptySlots(RgfxCacheTable &t, uint64_t key, uint32_t context)
+{
+	RgfxCachedSurface *c = rgfxCacheFind(t, key);
+	if (c == nullptr || c->writersAt == nullptr || context == 0)
+		return 0;
+	uint32_t emptied = 0;
+	for (uint32_t record = 0; record < 2; record++) {
+		for (RgfxSurfaceWriter &slot : c->writersAt[record].writers) {
+			const uint64_t queue = __atomic_load_n(&slot.queue_obj_id, __ATOMIC_ACQUIRE);
+			if (queue >> RGFX_CONTEXT_OBJ_ID_SHIFT != context)
+				continue;
+			__atomic_store_n(&slot.seqno, 0, __ATOMIC_RELEASE);
+			__atomic_store_n(&slot.queue_obj_id, 0, __ATOMIC_RELEASE);
+			emptied++;
+		}
+	}
+	return emptied;
 }
 
 // Surface `key`'s device cache was purged (op 5), `clients` of the surface left: a dormant block

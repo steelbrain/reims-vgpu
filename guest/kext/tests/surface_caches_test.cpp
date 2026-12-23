@@ -7,7 +7,8 @@
 // A dormant block keeps its generation and its downloads, and is let go once its device cache
 // goes, never named by that key again, or once its surface turns purgeable.
 // A cached surface's clients are written where its header holds them, clamped to 32 bits, and
-// nothing is written for a surface not cached or one with no header.
+// nothing is written for a surface not cached or one with no header. A closed context's slots
+// among a surface's writers and readers are emptied, and no other context's.
 // A deferred block's locks go on while its ask reads the surface and wait for the host's answer;
 // then a read-write lock, or a read-only one after a GPU write, names its pages once, the others
 // waiting, and a read-only lock of a block the GPU never wrote names none. A dormant deferred
@@ -316,6 +317,50 @@ void clients()
 	      "past 32 bits, their most");
 	check(!rgfxCacheNoteClients(t, kNotCached, 3) && header == 0xffffffffu,
 	      "a surface not cached writes nothing");
+}
+
+// A context that closed with buffers in flight leaves its queues' slots among a surface's writers
+// and readers: they are emptied, and every other context's stay.
+void closedSlots()
+{
+	RgfxCachedSurface entries[2] = {};
+	RgfxCacheTable t = {entries, 0, 2};
+	constexpr uint32_t kClosed = 7, kLiving = 8;
+	const auto queue = [](uint32_t context, uint64_t n) {
+		return (uint64_t{context} << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+	};
+	RgfxSurfaceWriters records[2] = {};
+	RgfxSurfaceWriter *writers = records[0].writers, *readers = records[1].writers;
+	RgfxCachedSurface *c = rgfxCacheAdd(t, kSurface, kBlock, kId);
+	check(c != nullptr && c->writersAt == nullptr && rgfxCacheEmptySlots(t, kSurface, kClosed) == 0,
+	      "a cached surface with no header has no slots");
+	c->writersAt = records;
+
+	// Four processes that ended with a buffer in flight each took a writer's slot.
+	for (uint32_t i = 0; i < RGFX_SURFACE_WRITER_SLOTS; i++) {
+		writers[i] = {queue(kClosed + 10 + i, 1), 5};
+		check(rgfxCacheEmptySlots(t, kSurface, kClosed + 10 + i) == 1, "one slot emptied");
+	}
+	for (uint32_t i = 0; i < RGFX_SURFACE_WRITER_SLOTS; i++)
+		check(writers[i].queue_obj_id == 0 && writers[i].seqno == 0,
+		      "every writer's slot is free after four such ends");
+
+	// Two queues of the closed context among a living one's, in both records.
+	writers[0] = {queue(kLiving, 1), 11};
+	writers[1] = {queue(kClosed, 1), 12};
+	writers[3] = {queue(kClosed, (uint64_t{1} << RGFX_CONTEXT_OBJ_ID_SHIFT) - 1), 13};
+	readers[0] = {queue(kClosed, 1), 14};
+	readers[2] = {queue(kLiving, kClosed), 15};
+	check(rgfxCacheEmptySlots(t, kNotCached, kClosed) == 0 && writers[1].seqno == 12,
+	      "a surface not cached empties nothing");
+	check(rgfxCacheEmptySlots(t, kSurface, kClosed) == 3, "the closed context's three slots");
+	check(writers[1].queue_obj_id == 0 && writers[1].seqno == 0 && writers[3].queue_obj_id == 0 &&
+	          writers[3].seqno == 0 && readers[0].queue_obj_id == 0 && readers[0].seqno == 0,
+	      "are free");
+	check(writers[0].queue_obj_id == queue(kLiving, 1) && writers[0].seqno == 11 &&
+	          readers[2].queue_obj_id == queue(kLiving, kClosed) && readers[2].seqno == 15,
+	      "the living context's stay");
+	check(rgfxCacheEmptySlots(t, kSurface, kClosed) == 0, "and none is left to empty");
 }
 
 // The table the kext sizes (kRgfxCachedMaxSurfaces) has a state for every block the surface table
@@ -1308,6 +1353,7 @@ int main()
 	lateDownload();
 	dormancy();
 	clients();
+	closedSlots();
 	room();
 	deferral();
 	heldBytes();
