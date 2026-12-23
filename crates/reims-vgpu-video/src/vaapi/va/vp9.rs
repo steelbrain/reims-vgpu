@@ -123,12 +123,6 @@ impl Vp9Decoder {
             .collect())
     }
 
-    /// Forgets every slot, as for a seek: the next frame decodes only if it
-    /// is a key frame.
-    pub fn reset(&mut self) {
-        self.inner.reset();
-    }
-
     /// The VA profile the decoder runs, once it has decoded a frame.
     pub fn profile(&self) -> Option<Profile> {
         self.inner.accelerator().session.as_ref().map(|s| s.profile)

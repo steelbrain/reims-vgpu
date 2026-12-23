@@ -79,11 +79,6 @@ impl Av1Decoder {
             .collect())
     }
 
-    /// Forgets every reference, as for a seek.
-    pub fn reset(&mut self) {
-        self.inner.reset();
-    }
-
     /// The frames decoded so far, shown or not.
     pub fn frames_decoded(&self) -> u64 {
         self.inner.frames_decoded()

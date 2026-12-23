@@ -1878,7 +1878,6 @@ let mut decoder = H264Decoder::new(&display, avcc)?;      // avcC record; Send
 decoder.set_output_order(OutputOrder::Display);           // crate root or h264::; default Decode
 let frames: Vec<Frame> = decoder.decode(sample, id)?;     // one access unit, any id
 let rest: Vec<Frame> = decoder.flush()?;                  // emits what waits; references kept
-decoder.reset();                                          // forgets references, as for a seek
 decoder.profile();                                        // the VA profile in use
 
 frame.id(); frame.poc(); frame.width(); frame.height();   // cropped size

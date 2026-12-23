@@ -152,11 +152,6 @@ impl HevcDecoder {
             .collect())
     }
 
-    /// Forgets every reference, as for a seek.
-    pub fn reset(&mut self) {
-        self.inner.reset();
-    }
-
     /// The VA profile the decoder runs, once it has started a picture.
     pub fn profile(&self) -> Option<Profile> {
         self.inner.accelerator().session.as_ref().map(|s| s.profile)
