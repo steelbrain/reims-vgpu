@@ -38,8 +38,8 @@ use reims_vgpu_vulkan::core::platform::types::{
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 
 use super::op_body::{
-    Listed, Tail, Tailed, bind_each, body, body_and_tail, each, head, resolve_resources, run,
-    tailed,
+    Listed, Tail, Tailed, bind_each, body, body_and_tail, bound, bound_run, each, head,
+    resolve_resources, run, tailed,
 };
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
@@ -261,11 +261,6 @@ pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
 tailed! {
     RgfxOpSetScissorRects: [RgfxScissorRectElem; count],
     RgfxOpSetVertexAmplificationCount: [RgfxViewMapping; count],
-    RgfxOpSetVertexBuffers: [RgfxBufferBinding; range_length],
-    RgfxOpSetVertexBuffersAttributeStrides: [RgfxBufferStrideBinding; range_length],
-    RgfxOpSetVertexSamplerStates: [RgfxSamplerBinding; range_length],
-    RgfxOpSetVertexSamplerStatesLodClamps: [RgfxSamplerLodBinding; range_length],
-    RgfxOpSetVertexTextures: [RgfxTextureBinding; range_length],
     RgfxOpSetViewports: [RgfxViewportElem; count],
     RgfxOpUseHeaps: [RgfxHeapBinding; count],
     RgfxOpUseHeapsStages: [RgfxHeapBinding; count],
@@ -415,30 +410,30 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         | RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS
         | RGFX_OP_RENDER_SET_TILE_BUFFERS
         | RGFX_OP_RENDER_SET_OBJECT_BUFFERS
-        | RGFX_OP_RENDER_SET_MESH_BUFFERS => run::<RgfxOpSetVertexBuffers>(payload)
+        | RGFX_OP_RENDER_SET_MESH_BUFFERS => bound::<RgfxBufferBinding>(payload)
             .map(|r| each(found, r.iter().map(|e| e.buffer_obj_id))),
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES => {
-            run::<RgfxOpSetVertexBuffersAttributeStrides>(payload)
+            bound::<RgfxBufferStrideBinding>(payload)
                 .map(|r| each(found, r.iter().map(|e| e.buffer_obj_id)))
         }
         RGFX_OP_RENDER_SET_VERTEX_TEXTURES
         | RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES
         | RGFX_OP_RENDER_SET_TILE_TEXTURES
         | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
-        | RGFX_OP_RENDER_SET_MESH_TEXTURES => run::<RgfxOpSetVertexTextures>(payload)
+        | RGFX_OP_RENDER_SET_MESH_TEXTURES => bound::<RgfxTextureBinding>(payload)
             .map(|r| each(found, r.iter().map(|e| e.texture_obj_id))),
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
-        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => run::<RgfxOpSetVertexSamplerStates>(payload)
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => bound::<RgfxSamplerBinding>(payload)
             .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id))),
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
-            run::<RgfxOpSetVertexSamplerStatesLodClamps>(payload)
+            bound::<RgfxSamplerLodBinding>(payload)
                 .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id)))
         }
         RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT => {
@@ -1010,8 +1005,8 @@ pub(crate) fn decode_op<P: Platform>(
         | RGFX_OP_RENDER_SET_OBJECT_BUFFERS
         | RGFX_OP_RENDER_SET_MESH_BUFFERS => {
             let stage = stage_of(tag);
-            let (m, es) = body_and_tail::<RgfxOpSetVertexBuffers>(tag, payload)?;
-            let at = (&pass.refused, stage.into(), m.range_location);
+            let (range, es) = bound_run::<RgfxBufferBinding>(tag, payload)?;
+            let at = (&pass.refused, stage.into(), range.location);
             let mut buffers = Listed::new(es.len());
             bind_buffers(objs, &es, at, &mut buffers)?;
             let offsets = offsets_of(&es);
@@ -1019,19 +1014,16 @@ pub(crate) fn decode_op<P: Platform>(
                 stage,
                 buffers: buffers.as_slice(),
                 offsets: offsets.as_slice(),
-                range: NsRange {
-                    location: m.range_location,
-                    length: m.range_length,
-                },
+                range,
             });
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES => {
-            let (m, es) = body_and_tail::<RgfxOpSetVertexBuffersAttributeStrides>(tag, payload)?;
+            let (range, es) = bound_run::<RgfxBufferStrideBinding>(tag, payload)?;
             let at = (
                 &pass.refused,
                 Stage::Vertex,
                 Bound::Buffer,
-                m.range_location,
+                range.location,
             );
             let mut buffers = Listed::new(es.len());
             bind_each(&es, at, &mut buffers, |_, e| {
@@ -1043,10 +1035,7 @@ pub(crate) fn decode_op<P: Platform>(
                 buffers: buffers.as_slice(),
                 offsets: offsets.as_slice(),
                 strides: strides.as_slice(),
-                range: NsRange {
-                    location: m.range_location,
-                    length: m.range_length,
-                },
+                range,
             });
         }
 
@@ -1057,17 +1046,14 @@ pub(crate) fn decode_op<P: Platform>(
         | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
         | RGFX_OP_RENDER_SET_MESH_TEXTURES => {
             let stage = stage_of(tag);
-            let (m, es) = body_and_tail::<RgfxOpSetVertexTextures>(tag, payload)?;
-            let at = (&pass.refused, stage.into(), m.range_location);
+            let (range, es) = bound_run::<RgfxTextureBinding>(tag, payload)?;
+            let at = (&pass.refused, stage.into(), range.location);
             let mut textures = Listed::new(es.len());
             bind_textures(objs, &es, at, &mut textures)?;
             send!(RenderCmd::SetTextures {
                 stage,
                 textures: textures.as_slice(),
-                range: NsRange {
-                    location: m.range_location,
-                    length: m.range_length,
-                },
+                range,
             });
         }
 
@@ -1078,17 +1064,14 @@ pub(crate) fn decode_op<P: Platform>(
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => {
             let stage = stage_of(tag);
-            let (m, es) = body_and_tail::<RgfxOpSetVertexSamplerStates>(tag, payload)?;
-            let at = (&pass.refused, stage.into(), m.range_location);
+            let (range, es) = bound_run::<RgfxSamplerBinding>(tag, payload)?;
+            let at = (&pass.refused, stage.into(), range.location);
             let mut samplers = Listed::new(es.len());
             bind_samplers(objs, &es, at, &mut samplers)?;
             send!(RenderCmd::SetSamplerStates {
                 stage,
                 samplers: samplers.as_slice(),
-                range: NsRange {
-                    location: m.range_location,
-                    length: m.range_length,
-                },
+                range,
             });
         }
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
@@ -1097,8 +1080,8 @@ pub(crate) fn decode_op<P: Platform>(
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
             let stage = stage_of(tag);
-            let (m, es) = body_and_tail::<RgfxOpSetVertexSamplerStatesLodClamps>(tag, payload)?;
-            let at = (&pass.refused, stage.into(), m.range_location);
+            let (range, es) = bound_run::<RgfxSamplerLodBinding>(tag, payload)?;
+            let at = (&pass.refused, stage.into(), range.location);
             let mut samplers = Listed::new(es.len());
             bind_samplers_lod(objs, &es, at, &mut samplers)?;
             let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
@@ -1107,10 +1090,7 @@ pub(crate) fn decode_op<P: Platform>(
                 samplers: samplers.as_slice(),
                 lod_min_clamps: mins.as_slice(),
                 lod_max_clamps: maxs.as_slice(),
-                range: NsRange {
-                    location: m.range_location,
-                    length: m.range_length,
-                },
+                range,
             });
         }
 
@@ -1419,9 +1399,9 @@ mod tests {
         let (p, dec) = setup();
         let (_cb, enc) = encoder(&p);
 
-        let range = RgfxOpSetVertexBuffers {
-            range_location: 0,
-            range_length: 1,
+        let range = RgfxOpBindRange {
+            location: 0,
+            length: 1,
         };
         // Each entry is (tag, body, the selector the op must send).
         let entries: Vec<(u16, Vec<u8>, &str)> = vec![
@@ -2309,9 +2289,9 @@ mod tests {
         let (_cb, enc) = encoder(&p);
 
         let body = tailed(
-            RgfxOpSetVertexBuffers {
-                range_location: 3,
-                range_length: 2,
+            RgfxOpBindRange {
+                location: 3,
+                length: 2,
             }
             .as_bytes(),
             &[
@@ -2499,9 +2479,9 @@ mod tests {
         );
         // An array op whose head claims more elements than the body carries.
         let claims_two = tailed(
-            RgfxOpSetVertexBuffers {
-                range_location: 0,
-                range_length: 2,
+            RgfxOpBindRange {
+                location: 0,
+                length: 2,
             }
             .as_bytes(),
             &[RgfxBufferBinding {
@@ -2686,9 +2666,9 @@ mod tests {
         };
         let (b11, b0, b12) = (binding(11), binding(0), binding(12));
         let binds = tailed(
-            RgfxOpSetFragmentBuffers {
-                range_location: 0,
-                range_length: 3,
+            RgfxOpBindRange {
+                location: 0,
+                length: 3,
             }
             .as_bytes(),
             &[b11.as_bytes(), b0.as_bytes(), b12.as_bytes()],

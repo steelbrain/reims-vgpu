@@ -15,6 +15,8 @@
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
+pub use super::RgfxOpBindRange;
+
 /// Op `SET_RENDER_PIPELINE_STATE` ([`RgfxOpSetRenderPipelineState`]):
 /// `setRenderPipelineState:`.
 pub const RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE: u16 = 0x1000;
@@ -154,42 +156,44 @@ pub const RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE: u16 = 0x1036;
 /// Op `SET_TESSELLATION_FACTOR_BUFFER` ([`RgfxOpSetTessellationFactorBuffer`]):
 /// `setTessellationFactorBuffer:offset:instanceStride:`.
 pub const RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER: u16 = 0x103a;
-/// Op `SET_VERTEX_BUFFERS` ([`RgfxOpSetVertexBuffers`]):
+/// Op `SET_VERTEX_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
 /// `setVertexBuffers:offsets:withRange:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_BUFFERS: u16 = 0x103b;
-/// Op `SET_FRAGMENT_BUFFERS` ([`RgfxOpSetFragmentBuffers`]):
+/// Op `SET_FRAGMENT_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
 /// `setFragmentBuffers:offsets:withRange:`.
 pub const RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS: u16 = 0x103c;
-/// Op `SET_TILE_BUFFERS` ([`RgfxOpSetTileBuffers`]): `setTileBuffers:offsets:withRange:`.
+/// Op `SET_TILE_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
+/// `setTileBuffers:offsets:withRange:`.
 pub const RGFX_OP_RENDER_SET_TILE_BUFFERS: u16 = 0x103d;
-/// Op `SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpSetVertexBuffersAttributeStrides`]):
-/// `setVertexBuffers:offsets:attributeStrides:withRange:`.
+/// Op `SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxBufferStrideBinding`]
+/// records): `setVertexBuffers:offsets:attributeStrides:withRange:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES: u16 = 0x103e;
-/// Op `SET_VERTEX_TEXTURES` ([`RgfxOpSetVertexTextures`]): `setVertexTextures:withRange:`.
+/// Op `SET_VERTEX_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+/// `setVertexTextures:withRange:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_TEXTURES: u16 = 0x103f;
-/// Op `SET_FRAGMENT_TEXTURES` ([`RgfxOpSetFragmentTextures`]):
+/// Op `SET_FRAGMENT_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
 /// `setFragmentTextures:withRange:`.
 pub const RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES: u16 = 0x1040;
-/// Op `SET_TILE_TEXTURES` ([`RgfxOpSetTileTextures`]): `setTileTextures:withRange:`.
+/// Op `SET_TILE_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+/// `setTileTextures:withRange:`.
 pub const RGFX_OP_RENDER_SET_TILE_TEXTURES: u16 = 0x1041;
-/// Op `SET_VERTEX_SAMPLER_STATES` ([`RgfxOpSetVertexSamplerStates`]):
+/// Op `SET_VERTEX_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 /// `setVertexSamplerStates:withRange:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES: u16 = 0x1042;
-/// Op `SET_FRAGMENT_SAMPLER_STATES` ([`RgfxOpSetFragmentSamplerStates`]):
+/// Op `SET_FRAGMENT_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 /// `setFragmentSamplerStates:withRange:`.
 pub const RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES: u16 = 0x1043;
-/// Op `SET_TILE_SAMPLER_STATES` ([`RgfxOpSetTileSamplerStates`]):
+/// Op `SET_TILE_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 /// `setTileSamplerStates:withRange:`.
 pub const RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES: u16 = 0x1044;
-/// Op `SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetVertexSamplerStatesLodClamps`]):
-/// `setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+/// Op `SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+/// records): `setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x1045;
-/// Op `SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS`
-/// ([`RgfxOpSetFragmentSamplerStatesLodClamps`]):
-/// `setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+/// Op `SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+/// records): `setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x1046;
-/// Op `SET_TILE_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetTileSamplerStatesLodClamps`]):
-/// `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+/// Op `SET_TILE_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+/// records): `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x1047;
 /// Op `SET_SCISSOR_RECTS` ([`RgfxOpSetScissorRects`]): `setScissorRects:count:`.
 pub const RGFX_OP_RENDER_SET_SCISSOR_RECTS: u16 = 0x1048;
@@ -215,32 +219,34 @@ pub const RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS: u16 = 0x104f;
 // [`RGFX_FEATURE_MESH_PIPELINES`](crate::wire::RGFX_FEATURE_MESH_PIPELINES): a host without the
 // feature faults the buffer at each, as at any tag it does not know.
 
-/// Op `SET_OBJECT_BUFFERS` ([`RgfxOpSetObjectBuffers`]): `setObjectBuffers:offsets:withRange:`,
-/// and `setObjectBuffer:offset:atIndex:` as a range of one.
+/// Op `SET_OBJECT_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
+/// `setObjectBuffers:offsets:withRange:`, and `setObjectBuffer:offset:atIndex:` as a range of one.
 pub const RGFX_OP_RENDER_SET_OBJECT_BUFFERS: u16 = 0x1051;
-/// Op `SET_MESH_BUFFERS` ([`RgfxOpSetMeshBuffers`]): `setMeshBuffers:offsets:withRange:`, and
-/// `setMeshBuffer:offset:atIndex:` as a range of one.
+/// Op `SET_MESH_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
+/// `setMeshBuffers:offsets:withRange:`, and `setMeshBuffer:offset:atIndex:` as a range of one.
 pub const RGFX_OP_RENDER_SET_MESH_BUFFERS: u16 = 0x1052;
 /// Op `SET_OBJECT_BUFFER_OFFSET` ([`RgfxOpSetObjectBufferOffset`]):
 /// `setObjectBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET: u16 = 0x1053;
 /// Op `SET_MESH_BUFFER_OFFSET` ([`RgfxOpSetMeshBufferOffset`]): `setMeshBufferOffset:atIndex:`.
 pub const RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET: u16 = 0x1054;
-/// Op `SET_OBJECT_TEXTURES` ([`RgfxOpSetObjectTextures`]): `setObjectTextures:withRange:`.
+/// Op `SET_OBJECT_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+/// `setObjectTextures:withRange:`.
 pub const RGFX_OP_RENDER_SET_OBJECT_TEXTURES: u16 = 0x1055;
-/// Op `SET_MESH_TEXTURES` ([`RgfxOpSetMeshTextures`]): `setMeshTextures:withRange:`.
+/// Op `SET_MESH_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+/// `setMeshTextures:withRange:`.
 pub const RGFX_OP_RENDER_SET_MESH_TEXTURES: u16 = 0x1056;
-/// Op `SET_OBJECT_SAMPLER_STATES` ([`RgfxOpSetObjectSamplerStates`]):
+/// Op `SET_OBJECT_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 /// `setObjectSamplerStates:withRange:`.
 pub const RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES: u16 = 0x1057;
-/// Op `SET_MESH_SAMPLER_STATES` ([`RgfxOpSetMeshSamplerStates`]):
+/// Op `SET_MESH_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 /// `setMeshSamplerStates:withRange:`.
 pub const RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES: u16 = 0x1058;
-/// Op `SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetObjectSamplerStatesLodClamps`]):
-/// `setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+/// Op `SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+/// records): `setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x1059;
-/// Op `SET_MESH_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetMeshSamplerStatesLodClamps`]):
-/// `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+/// Op `SET_MESH_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+/// records): `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x105a;
 /// Op `SET_OBJECT_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetObjectThreadgroupMemoryLength`]):
 /// `setObjectThreadgroupMemoryLength:atIndex:`.
@@ -980,8 +986,8 @@ pub struct RgfxOpSetTessellationFactorBuffer {
 
 // ---- The array-tailed ops: a fixed head then a trailing element array. ----
 
-/// One element of a buffer-binding array ([`RgfxOpSetVertexBuffers`] and the like):
-/// a buffer (0 = nil) and its offset.
+/// One element of a buffer-binding array ([`RGFX_OP_RENDER_SET_VERTEX_BUFFERS`] and the
+/// like): a buffer (0 = nil) and its offset.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -994,8 +1000,8 @@ pub struct RgfxBufferBinding {
 }
 
 /// One element of an attribute-stride buffer-binding array
-/// ([`RgfxOpSetVertexBuffersAttributeStrides`]): a buffer (0 = nil), its offset and
-/// its attribute stride.
+/// ([`RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES`]): a buffer (0 = nil), its
+/// offset and its attribute stride.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -1009,8 +1015,8 @@ pub struct RgfxBufferStrideBinding {
     pub stride: u64,
 }
 
-/// One element of a texture-binding array ([`RgfxOpSetVertexTextures`] and the like):
-/// a texture (0 = nil).
+/// One element of a texture-binding array ([`RGFX_OP_RENDER_SET_VERTEX_TEXTURES`] and
+/// the like): a texture (0 = nil).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -1020,8 +1026,8 @@ pub struct RgfxTextureBinding {
     pub texture_obj_id: u64,
 }
 
-/// One element of a sampler-binding array ([`RgfxOpSetVertexSamplerStates`] and the
-/// like): a sampler (0 = nil).
+/// One element of a sampler-binding array
+/// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES`] and the like): a sampler (0 = nil).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -1032,8 +1038,8 @@ pub struct RgfxSamplerBinding {
 }
 
 /// One element of a sampler-with-LOD-clamps array
-/// ([`RgfxOpSetVertexSamplerStatesLodClamps`] and the like): a sampler (0 = nil) and
-/// its LOD clamps, which travel as their `f32` bits.
+/// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS`] and the like): a sampler
+/// (0 = nil) and its LOD clamps, which travel as their `f32` bits.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -1125,175 +1131,6 @@ pub struct RgfxResourceBinding {
     pub reserved_0c: u32,
 }
 
-/// `setVertexBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`]
-/// records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetVertexBuffers {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxBufferBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setFragmentBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`]
-/// records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetFragmentBuffers {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxBufferBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setTileBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`] records
-/// follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetTileBuffers {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxBufferBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setVertexBuffers:offsets:attributeStrides:withRange:`. `range.length`
-/// [`RgfxBufferStrideBinding`] records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetVertexBuffersAttributeStrides {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxBufferStrideBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setVertexTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records
-/// follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetVertexTextures {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxTextureBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setFragmentTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records
-/// follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetFragmentTextures {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxTextureBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setTileTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records follow
-/// at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetTileTextures {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxTextureBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setVertexSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records
-/// follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetVertexSamplerStates {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setFragmentSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`]
-/// records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetFragmentSamplerStates {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setTileSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records
-/// follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetTileSamplerStates {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-/// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetVertexSamplerStatesLodClamps {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-/// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetFragmentSamplerStatesLodClamps {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-/// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetTileSamplerStatesLodClamps {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-    pub range_length: u64,
-}
-
 /// `setScissorRects:count:`. `count` [`RgfxScissorRectElem`] records follow at
 /// `size_of::<Self>()`.
 #[repr(C)]
@@ -1381,32 +1218,6 @@ pub struct RgfxOpUseResourcesStages {
 
 // ---- The object and mesh stages and the mesh draws. ----
 
-/// `setObjectBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`] records follow at
-/// `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetObjectBuffers {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxBufferBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setMeshBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`] records follow at
-/// `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetMeshBuffers {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxBufferBinding`] records that follow.
-    pub range_length: u64,
-}
-
 /// `setObjectBufferOffset:atIndex:`.
 #[repr(C)]
 #[derive(
@@ -1429,84 +1240,6 @@ pub struct RgfxOpSetMeshBufferOffset {
     pub offset: u64,
     /// The buffer binding index.
     pub index: u64,
-}
-
-/// `setObjectTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records follow at
-/// `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetObjectTextures {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxTextureBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setMeshTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records follow at
-/// `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetMeshTextures {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxTextureBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setObjectSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records follow at
-/// `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetObjectSamplerStates {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setMeshSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records follow at
-/// `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetMeshSamplerStates {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-/// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetObjectSamplerStatesLodClamps {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-    pub range_length: u64,
-}
-
-/// `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-/// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetMeshSamplerStatesLodClamps {
-    /// `range.location`: the first binding index.
-    pub range_location: u64,
-    /// `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-    pub range_length: u64,
 }
 
 /// `setObjectThreadgroupMemoryLength:atIndex:`.

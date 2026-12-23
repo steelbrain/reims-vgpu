@@ -4338,8 +4338,7 @@ fn sampler_answered(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest, ob
 /// A command buffer whose compute pass binds the sampler `sampler` at index 0.
 fn sampler_command_buffer(queue_obj_id: u64, cb_obj_id: u64, sampler: u64) -> Vec<u8> {
     use reims_vgpu_graphics::ops::compute::{
-        RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RgfxComputeOpSetSamplerStates,
-        RgfxComputeSamplerBinding,
+        RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RgfxComputeSamplerBinding, RgfxOpBindRange,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc, RgfxOpHeader,
@@ -4359,7 +4358,7 @@ fn sampler_command_buffer(queue_obj_id: u64, cb_obj_id: u64, sampler: u64) -> Ve
         RGFX_OP_ENCODER_BEGIN_COMPUTE,
         RgfxComputePassDesc::default().as_bytes(),
     );
-    let mut bind = RgfxComputeOpSetSamplerStates {
+    let mut bind = RgfxOpBindRange {
         location: 0,
         length: 1,
     }

@@ -8,10 +8,12 @@ use std::marker::PhantomData;
 
 use reims_vgpu_graphics::ops::{
     RGFX_OP_GROUP_BLIT, RGFX_OP_GROUP_COMPUTE, RGFX_OP_GROUP_RENDER, RGFX_RESOURCE_KIND_BUFFER,
-    RGFX_RESOURCE_KIND_ICB, RGFX_RESOURCE_KIND_NONE, RGFX_RESOURCE_KIND_TEXTURE, op_group,
+    RGFX_RESOURCE_KIND_ICB, RGFX_RESOURCE_KIND_NONE, RGFX_RESOURCE_KIND_TEXTURE, RgfxOpBindRange,
+    op_group,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::ResourceRef;
+use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use zerocopy::{FromBytes, Immutable};
 
@@ -72,9 +74,23 @@ pub(super) fn body_and_tail<H: Tailed>(
     payload: &[u8],
 ) -> RaiseResult<(H, Tail<'_, H::Entry>)> {
     let head: H = body(tag, payload)?;
-    match records(payload, &head) {
+    match records(payload, size_of::<H>(), head.count()) {
         Some(tail) => Ok((head, tail)),
         None => Err(short_tail(tag, head.count())),
+    }
+}
+
+/// The range of op `tag`, a bind of a run of slots ([`RgfxOpBindRange`]), and the records of `E`
+/// that follow it, one a slot, or an exec fault when the body is too short for them.
+#[inline]
+pub(super) fn bound_run<E: FromBytes + Immutable>(
+    tag: u16,
+    payload: &[u8],
+) -> RaiseResult<(NsRange, Tail<'_, E>)> {
+    let m: RgfxOpBindRange = body(tag, payload)?;
+    match records(payload, size_of::<RgfxOpBindRange>(), m.length) {
+        Some(tail) => Ok((NsRange::new(m.location, m.length), tail)),
+        None => Err(short_tail(tag, m.length)),
     }
 }
 
@@ -99,12 +115,16 @@ fn encoder_of(tag: u16) -> &'static str {
     }
 }
 
-/// The records that follow `head` in `payload`, `None` where the body is too short for them.
+/// The `count` records of `E` that follow a head of `head_len` bytes in `payload`, `None` where the
+/// body is too short for them.
 #[inline]
-fn records<'p, H: Tailed>(payload: &'p [u8], head: &H) -> Option<Tail<'p, H::Entry>> {
-    let head_len = size_of::<H>();
-    let count = usize::try_from(head.count()).ok()?;
-    let span = count.checked_mul(size_of::<H::Entry>())?;
+fn records<E: FromBytes + Immutable>(
+    payload: &[u8],
+    head_len: usize,
+    count: u64,
+) -> Option<Tail<'_, E>> {
+    let count = usize::try_from(count).ok()?;
+    let span = count.checked_mul(size_of::<E>())?;
     let end = head_len.checked_add(span)?;
     let bytes = payload.get(head_len..end)?;
     Some(Tail {
@@ -122,7 +142,14 @@ pub(super) fn head<T: FromBytes>(payload: &[u8]) -> Option<T> {
 
 /// The records after head `H`, for such a walk: `None` where the body is too short for either.
 pub(super) fn run<H: Tailed>(payload: &[u8]) -> Option<Tail<'_, H::Entry>> {
-    records(payload, &head::<H>(payload)?)
+    records(payload, size_of::<H>(), head::<H>(payload)?.count())
+}
+
+/// The records of `E` after the range of a bind of a run of slots ([`bound_run`]), for such a walk:
+/// `None` where the body is too short for them.
+pub(super) fn bound<E: FromBytes + Immutable>(payload: &[u8]) -> Option<Tail<'_, E>> {
+    let range = head::<RgfxOpBindRange>(payload)?;
+    records(payload, size_of::<RgfxOpBindRange>(), range.length)
 }
 
 /// Each of `ids` but nil to `found`, the walk's: whether it wants more.

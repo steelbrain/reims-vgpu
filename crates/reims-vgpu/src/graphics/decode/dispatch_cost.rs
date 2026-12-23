@@ -41,8 +41,8 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RGFX_OP_COMPUTE_SET_BUFFERS,
     RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_SET_SAMPLER_STATES,
     RGFX_OP_COMPUTE_SET_TEXTURE, RgfxComputeBufferBinding, RgfxComputeOpDispatchThreadgroups,
-    RgfxComputeOpSetBuffers, RgfxComputeOpSetComputePipelineState, RgfxComputeOpSetSamplerStates,
-    RgfxComputeOpSetTexture, RgfxComputeSamplerBinding,
+    RgfxComputeOpSetComputePipelineState, RgfxComputeOpSetTexture, RgfxComputeSamplerBinding,
+    RgfxOpBindRange,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END,
@@ -245,7 +245,7 @@ fn step_op(step: Step, groups: u64) -> Vec<u8> {
             .as_bytes(),
         ),
         Step::Sampler => {
-            let mut body = RgfxComputeOpSetSamplerStates {
+            let mut body = RgfxOpBindRange {
                 location: 0,
                 length: 1,
             }
@@ -260,7 +260,7 @@ fn step_op(step: Step, groups: u64) -> Vec<u8> {
             op(RGFX_OP_COMPUTE_SET_SAMPLER_STATES, &body)
         }
         Step::Buffer(id, offset, index) => {
-            let mut body = RgfxComputeOpSetBuffers {
+            let mut body = RgfxOpBindRange {
                 location: index,
                 length: 1,
             }

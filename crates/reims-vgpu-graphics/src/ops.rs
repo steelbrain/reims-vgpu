@@ -274,6 +274,20 @@ pub struct RgfxOpEvent {
     pub value: u64,
 }
 
+/// The head of an op that binds a run of slots (`setBuffers:offsets:withRange:`,
+/// `setTextures:withRange:` and the like, of any encoder and stage): the selector's `range`.
+/// `length` records of what each slot takes follow at `size_of::<Self>()`; the op's tag says which.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxOpBindRange {
+    /// `range.location`: the first binding index.
+    pub location: u64,
+    /// `range.length`: the records that follow.
+    pub length: u64,
+}
+
 /// Every op's header: its tag, its flags and its total byte count.
 #[repr(C)]
 #[derive(

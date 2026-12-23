@@ -1161,9 +1161,9 @@ __attribute__((always_inline)) inline void RgfxEncoder::appendBindings(uint16_t 
                                                                        const Binding *bindings,
                                                                        uint32_t count)
 {
-	RgfxOpSetVertexBuffers h = {};
-	h.range_location = location;
-	h.range_length = count;
+	RgfxOpBindRange h = {};
+	h.location = location;
+	h.length = count;
 	appendArrayOp(op, &h, sizeof(h), bindings, count, sizeof(Binding));
 }
 

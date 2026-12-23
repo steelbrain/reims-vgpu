@@ -2426,12 +2426,9 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         | RGFX_OP_RENDER_SET_TILE_BUFFERS
         | RGFX_OP_RENDER_SET_OBJECT_BUFFERS
         | RGFX_OP_RENDER_SET_MESH_BUFFERS => {
-            let (range_location, range_length) = slots(rng);
-            let head = RgfxOpSetVertexBuffers {
-                range_location,
-                range_length,
-            };
-            records(head.as_bytes(), range_length, || {
+            let (location, length) = slots(rng);
+            let head = RgfxOpBindRange { location, length };
+            records(head.as_bytes(), length, || {
                 RgfxBufferBinding {
                     buffer_obj_id: bound(rng),
                     offset: offset(rng, 4),
@@ -2441,12 +2438,9 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             })
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES => {
-            let (range_location, range_length) = slots(rng);
-            let head = RgfxOpSetVertexBuffersAttributeStrides {
-                range_location,
-                range_length,
-            };
-            records(head.as_bytes(), range_length, || {
+            let (location, length) = slots(rng);
+            let head = RgfxOpBindRange { location, length };
+            records(head.as_bytes(), length, || {
                 RgfxBufferStrideBinding {
                     buffer_obj_id: bound(rng),
                     offset: offset(rng, 4),
@@ -2461,12 +2455,9 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         | RGFX_OP_RENDER_SET_TILE_TEXTURES
         | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
         | RGFX_OP_RENDER_SET_MESH_TEXTURES => {
-            let (range_location, range_length) = slots(rng);
-            let head = RgfxOpSetVertexTextures {
-                range_location,
-                range_length,
-            };
-            records(head.as_bytes(), range_length, || {
+            let (location, length) = slots(rng);
+            let head = RgfxOpBindRange { location, length };
+            records(head.as_bytes(), length, || {
                 texture(rng).to_le_bytes().to_vec()
             })
         }
@@ -2475,12 +2466,9 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => {
-            let (range_location, range_length) = slots(rng);
-            let head = RgfxOpSetVertexSamplerStates {
-                range_location,
-                range_length,
-            };
-            records(head.as_bytes(), range_length, || {
+            let (location, length) = slots(rng);
+            let head = RgfxOpBindRange { location, length };
+            records(head.as_bytes(), length, || {
                 SAMPLER.to_le_bytes().to_vec()
             })
         }
@@ -2489,12 +2477,9 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
-            let (range_location, range_length) = slots(rng);
-            let head = RgfxOpSetVertexSamplerStatesLodClamps {
-                range_location,
-                range_length,
-            };
-            records(head.as_bytes(), range_length, || {
+            let (location, length) = slots(rng);
+            let head = RgfxOpBindRange { location, length };
+            records(head.as_bytes(), length, || {
                 let min = rng.below(4) as f32;
                 RgfxSamplerLodBinding {
                     sampler_obj_id: SAMPLER,
@@ -2743,7 +2728,7 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         RGFX_OP_COMPUTE_SET_BUFFERS => {
             let (location, length) = slots(rng);
-            let head = RgfxComputeOpSetBuffers { location, length };
+            let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || {
                 RgfxComputeBufferBinding {
                     buffer_obj_id: if rng.one_in(8) { 0 } else { buffer(rng) },
@@ -2755,7 +2740,7 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES => {
             let (location, length) = slots(rng);
-            let head = RgfxComputeOpSetBuffersAttributeStrides { location, length };
+            let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || {
                 RgfxComputeBufferStrideBinding {
                     buffer_obj_id: if rng.one_in(8) { 0 } else { buffer(rng) },
@@ -2774,19 +2759,19 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
         .to_vec(),
         RGFX_OP_COMPUTE_SET_TEXTURES => {
             let (location, length) = slots(rng);
-            let head = RgfxComputeOpSetTextures { location, length };
+            let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || {
                 texture(rng).to_le_bytes().to_vec()
             })
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES => {
             let (location, length) = slots(rng);
-            let head = RgfxComputeOpSetSamplerStates { location, length };
+            let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || SAMPLER.to_le_bytes().to_vec())
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS => {
             let (location, length) = slots(rng);
-            let head = RgfxComputeOpSetSamplerStatesLodClamps { location, length };
+            let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || {
                 let min = rng.below(4) as f32;
                 RgfxComputeSamplerLodBinding {
@@ -2922,7 +2907,7 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
         .to_vec(),
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES => {
             let (location, length) = slots(rng);
-            let head = RgfxComputeOpSetVisibleFunctionTables { location, length };
+            let head = RgfxOpBindRange { location, length };
             records(head.as_bytes(), length, || TABLE.to_le_bytes().to_vec())
         }
         _ => unreachable!("{tag:#06x} is no compute op"),

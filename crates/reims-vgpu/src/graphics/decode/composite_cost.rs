@@ -38,10 +38,9 @@ use std::time::{Duration, Instant};
 use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE,
     RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-    RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-    RgfxOpDrawPrimitives, RgfxOpMemoryBarrierWithScope, RgfxOpSetFragmentSamplerStates,
-    RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState, RgfxOpSetVertexBuffer,
-    RgfxSamplerBinding,
+    RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpBindRange,
+    RgfxOpDrawPrimitives, RgfxOpMemoryBarrierWithScope, RgfxOpSetFragmentTexture,
+    RgfxOpSetRenderPipelineState, RgfxOpSetVertexBuffer, RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -226,9 +225,9 @@ fn frame(shape: Shape, cb_obj_id: u64) -> Vec<u8> {
             }
             .as_bytes(),
         ));
-        let mut samplers = RgfxOpSetFragmentSamplerStates {
-            range_location: 0,
-            range_length: 1,
+        let mut samplers = RgfxOpBindRange {
+            location: 0,
+            length: 1,
         }
         .as_bytes()
         .to_vec();

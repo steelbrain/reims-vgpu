@@ -13043,10 +13043,10 @@ void test_command_graph()
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.buffer_obj_id == 10 && b.offset == 16 && b.index == 0);
 		} else if (tag == RGFX_OP_RENDER_SET_VERTEX_BUFFERS) {
-			CHECK(len == 8 + sizeof(RgfxOpSetVertexBuffers) + 2 * sizeof(RgfxBufferBinding));
-			RgfxOpSetVertexBuffers head;
+			CHECK(len == 8 + sizeof(RgfxOpBindRange) + 2 * sizeof(RgfxBufferBinding));
+			RgfxOpBindRange head;
 			std::memcpy(&head, body, sizeof(head));
-			CHECK(head.range_location == 0 && head.range_length == 2);
+			CHECK(head.location == 0 && head.length == 2);
 			RgfxBufferBinding e0, e1;
 			std::memcpy(&e0, body + sizeof(head), sizeof(e0));
 			std::memcpy(&e1, body + sizeof(head) + sizeof(e0), sizeof(e1));
@@ -13073,7 +13073,7 @@ void test_command_graph()
 			std::memcpy(&b, body, sizeof(b));
 			CHECK(b.index_count == 6 && b.index_buffer_obj_id == 12 && b.instance_count == 2);
 		} else if (tag == RGFX_OP_COMPUTE_SET_BUFFERS) {
-			RgfxComputeOpSetBuffers head;
+			RgfxOpBindRange head;
 			std::memcpy(&head, body, sizeof(head));
 			CHECK(head.location == 0 && head.length == 1);
 			RgfxComputeBufferBinding e;

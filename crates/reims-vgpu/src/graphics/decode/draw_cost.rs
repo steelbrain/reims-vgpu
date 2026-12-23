@@ -46,10 +46,10 @@ use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
     RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_FRAGMENT_BUFFER,
     RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-    RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+    RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpBindRange,
     RgfxOpDrawIndexedPrimitives, RgfxOpDrawIndexedPrimitivesInstances, RgfxOpDrawPrimitives,
-    RgfxOpSetFragmentBuffer, RgfxOpSetFragmentSamplerStates, RgfxOpSetFragmentTexture,
-    RgfxOpSetRenderPipelineState, RgfxOpSetVertexBuffer, RgfxSamplerBinding,
+    RgfxOpSetFragmentBuffer, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
+    RgfxOpSetVertexBuffer, RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -655,9 +655,9 @@ fn step_op(step: Step) -> Vec<u8> {
             .as_bytes(),
         ),
         Step::FragmentSampler(id) => {
-            let mut body = RgfxOpSetFragmentSamplerStates {
-                range_location: 0,
-                range_length: 1,
+            let mut body = RgfxOpBindRange {
+                location: 0,
+                length: 1,
             }
             .as_bytes()
             .to_vec();

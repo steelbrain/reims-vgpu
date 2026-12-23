@@ -2037,10 +2037,10 @@ void test_mesh_ops()
 	};
 	for (const Ranged &want : ranged) {
 		CHECK(walk.next(&tag, &flags, &len, &body, &body_len) && tag == want.tag);
-		RgfxOpSetObjectBuffers head = {};
+		RgfxOpBindRange head = {};
 		CHECK(body_len == sizeof(head) + want.entry);
 		std::memcpy(&head, body, sizeof(head));
-		CHECK(head.range_location == want.location && head.range_length == 1);
+		CHECK(head.location == want.location && head.length == 1);
 		CHECK(std::memcmp(body + sizeof(head), want.first, want.entry) == 0);
 	}
 	const uint16_t offsets[] = {RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET,
@@ -3463,10 +3463,10 @@ void test_command_buffer_encoder()
 			CHECK(b.buffer_obj_id == 2 && b.offset == 0 && b.index == 0);
 		} else if (tag == RGFX_OP_RENDER_SET_VERTEX_BUFFERS) {
 			// Array-tailed: head's range then two RgfxBufferBinding records.
-			CHECK(len == 8 + sizeof(RgfxOpSetVertexBuffers) + 2 * sizeof(RgfxBufferBinding));
-			RgfxOpSetVertexBuffers head;
+			CHECK(len == 8 + sizeof(RgfxOpBindRange) + 2 * sizeof(RgfxBufferBinding));
+			RgfxOpBindRange head;
 			std::memcpy(&head, body, sizeof(head));
-			CHECK(head.range_location == 0 && head.range_length == 2);
+			CHECK(head.location == 0 && head.length == 2);
 			RgfxBufferBinding e0, e1;
 			std::memcpy(&e0, body + sizeof(head), sizeof(e0));
 			std::memcpy(&e1, body + sizeof(head) + sizeof(e0), sizeof(e1));
@@ -3484,9 +3484,9 @@ void test_command_buffer_encoder()
 			CHECK(b.threadgroups_width == 16 && b.threadgroups_height == 8);
 			CHECK(b.threads_width == 32 && b.threads_height == 1 && b.threads_depth == 1);
 		} else if (tag == RGFX_OP_COMPUTE_SET_BUFFERS) {
-			CHECK(len == 8 + sizeof(RgfxComputeOpSetBuffers) +
+			CHECK(len == 8 + sizeof(RgfxOpBindRange) +
 			                 2 * sizeof(RgfxComputeBufferBinding));
-			RgfxComputeOpSetBuffers head;
+			RgfxOpBindRange head;
 			std::memcpy(&head, body, sizeof(head));
 			CHECK(head.location == 0 && head.length == 2);
 			RgfxComputeBufferBinding e1;

@@ -30,24 +30,22 @@ pub const RGFX_OP_COMPUTE_SET_BUFFER_OFFSET: u16 = 0x2001;
 /// Op `SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE` ([`RgfxComputeOpSetBufferOffsetAttributeStride`]):
 /// `setBufferOffset:attributeStride:atIndex:`.
 pub const RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE: u16 = 0x2002;
-/// Op `SET_BUFFERS` ([`RgfxComputeOpSetBuffers`] then [`RgfxComputeBufferBinding`] records):
+/// Op `SET_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxComputeBufferBinding`] records):
 /// `setBuffers:offsets:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_BUFFERS: u16 = 0x2003;
-/// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxComputeOpSetBuffersAttributeStrides`] then
-/// [`RgfxComputeBufferStrideBinding`] records):
-/// `setBuffers:offsets:attributeStrides:withRange:`.
+/// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxComputeBufferStrideBinding`]
+/// records): `setBuffers:offsets:attributeStrides:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES: u16 = 0x2004;
 /// Op `SET_TEXTURE` ([`RgfxComputeOpSetTexture`]): `setTexture:atIndex:`.
 pub const RGFX_OP_COMPUTE_SET_TEXTURE: u16 = 0x2005;
-/// Op `SET_TEXTURES` ([`RgfxComputeOpSetTextures`] then [`RgfxComputeTextureBinding`] records):
+/// Op `SET_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxComputeTextureBinding`] records):
 /// `setTextures:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_TEXTURES: u16 = 0x2006;
-/// Op `SET_SAMPLER_STATES` ([`RgfxComputeOpSetSamplerStates`] then
-/// [`RgfxComputeSamplerBinding`] records): `setSamplerStates:withRange:`.
+/// Op `SET_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerBinding`] records):
+/// `setSamplerStates:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_SAMPLER_STATES: u16 = 0x2007;
-/// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxComputeOpSetSamplerStatesLodClamps`] then
-/// [`RgfxComputeSamplerLodBinding`] records):
-/// `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+/// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerLodBinding`]
+/// records): `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 pub const RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS: u16 = 0x2008;
 /// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxComputeOpSetThreadgroupMemoryLength`]):
 /// `setThreadgroupMemoryLength:atIndex:`.
@@ -93,9 +91,9 @@ pub const RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER: u16 = 0x2018;
 /// `setVisibleFunctionTable:atBufferIndex:`, where the guest took
 /// [`RGFX_FEATURE_FUNCTION_POINTERS`](crate::wire::RGFX_FEATURE_FUNCTION_POINTERS).
 pub const RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE: u16 = 0x201e;
-/// Op `SET_VISIBLE_FUNCTION_TABLES` ([`RgfxComputeOpSetVisibleFunctionTables`] then
-/// [`RgfxComputeVisibleFunctionTableBinding`] records): `setVisibleFunctionTables:withBufferRange:`,
-/// where the guest took
+/// Op `SET_VISIBLE_FUNCTION_TABLES` ([`RgfxOpBindRange`] then
+/// [`RgfxComputeVisibleFunctionTableBinding`] records):
+/// `setVisibleFunctionTables:withBufferRange:`, where the guest took
 /// [`RGFX_FEATURE_FUNCTION_POINTERS`](crate::wire::RGFX_FEATURE_FUNCTION_POINTERS).
 pub const RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES: u16 = 0x201f;
 
@@ -108,7 +106,7 @@ pub const RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES: u16 = 0x201f;
 // module) so the guest-facing ABI has a single numbering.
 pub use super::{
     RGFX_RESOURCE_KIND_BUFFER, RGFX_RESOURCE_KIND_ICB, RGFX_RESOURCE_KIND_NONE,
-    RGFX_RESOURCE_KIND_TEXTURE,
+    RGFX_RESOURCE_KIND_TEXTURE, RgfxOpBindRange,
 };
 
 /// `setComputePipelineState:`. The pipeline may be nil (`0`).
@@ -147,19 +145,6 @@ pub struct RgfxComputeOpSetBufferOffsetAttributeStride {
     pub index: u64,
 }
 
-/// `setBuffers:offsets:withRange:` head. `length` [`RgfxComputeBufferBinding`]
-/// records follow at [`size_of`]`::<RgfxComputeOpSetBuffers>()`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetBuffers {
-    /// The first binding index (the range's `location`).
-    pub location: u64,
-    /// How many bindings follow (the range's `length`).
-    pub length: u64,
-}
-
 /// One `setBuffers:offsets:withRange:` binding.
 #[repr(C)]
 #[derive(
@@ -170,19 +155,6 @@ pub struct RgfxComputeBufferBinding {
     pub buffer_obj_id: u64,
     /// The offset into the buffer.
     pub offset: u64,
-}
-
-/// `setBuffers:offsets:attributeStrides:withRange:` head. `length`
-/// [`RgfxComputeBufferStrideBinding`] records follow.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetBuffersAttributeStrides {
-    /// The first binding index (the range's `location`).
-    pub location: u64,
-    /// How many bindings follow (the range's `length`).
-    pub length: u64,
 }
 
 /// One `setBuffers:offsets:attributeStrides:withRange:` binding.
@@ -211,19 +183,6 @@ pub struct RgfxComputeOpSetTexture {
     pub index: u64,
 }
 
-/// `setTextures:withRange:` head. `length` [`RgfxComputeTextureBinding`] records
-/// follow.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetTextures {
-    /// The first binding index (the range's `location`).
-    pub location: u64,
-    /// How many bindings follow (the range's `length`).
-    pub length: u64,
-}
-
 /// One `setTextures:withRange:` binding.
 #[repr(C)]
 #[derive(
@@ -234,19 +193,6 @@ pub struct RgfxComputeTextureBinding {
     pub texture_obj_id: u64,
 }
 
-/// `setSamplerStates:withRange:` head. `length` [`RgfxComputeSamplerBinding`]
-/// records follow.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetSamplerStates {
-    /// The first binding index (the range's `location`).
-    pub location: u64,
-    /// How many bindings follow (the range's `length`).
-    pub length: u64,
-}
-
 /// One `setSamplerStates:withRange:` binding.
 #[repr(C)]
 #[derive(
@@ -255,19 +201,6 @@ pub struct RgfxComputeOpSetSamplerStates {
 pub struct RgfxComputeSamplerBinding {
     /// The sampler, or 0 for nil.
     pub sampler_obj_id: u64,
-}
-
-/// `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:` head. `length`
-/// [`RgfxComputeSamplerLodBinding`] records follow.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetSamplerStatesLodClamps {
-    /// The first binding index (the range's `location`).
-    pub location: u64,
-    /// How many bindings follow (the range's `length`).
-    pub length: u64,
 }
 
 /// One `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:` binding. The LOD
@@ -533,19 +466,6 @@ pub struct RgfxComputeOpSetVisibleFunctionTable {
     pub table_obj_id: u64,
     /// The buffer binding index.
     pub index: u64,
-}
-
-/// `setVisibleFunctionTables:withBufferRange:` head. `length`
-/// [`RgfxComputeVisibleFunctionTableBinding`] records follow.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxComputeOpSetVisibleFunctionTables {
-    /// The first buffer binding index (the range's `location`).
-    pub location: u64,
-    /// How many bindings follow (the range's `length`).
-    pub length: u64,
 }
 
 /// One `setVisibleFunctionTables:withBufferRange:` binding.

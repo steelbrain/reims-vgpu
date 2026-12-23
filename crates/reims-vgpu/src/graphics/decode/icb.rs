@@ -4295,10 +4295,9 @@ mod tests {
             RGFX_OP_COMPUTE_DISPATCH_THREADS, RGFX_OP_COMPUTE_SET_BUFFERS,
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_SET_SAMPLER_STATES,
             RGFX_OP_COMPUTE_SET_TEXTURES, RGFX_OP_COMPUTE_USE_RESOURCES, RgfxComputeBufferBinding,
-            RgfxComputeOpDispatchThreads, RgfxComputeOpSetBuffers,
-            RgfxComputeOpSetComputePipelineState, RgfxComputeOpSetSamplerStates,
-            RgfxComputeOpSetTextures, RgfxComputeOpUseResources, RgfxComputeResourceRef,
-            RgfxComputeSamplerBinding, RgfxComputeTextureBinding,
+            RgfxComputeOpDispatchThreads, RgfxComputeOpSetComputePipelineState,
+            RgfxComputeOpUseResources, RgfxComputeResourceRef, RgfxComputeSamplerBinding,
+            RgfxComputeTextureBinding, RgfxOpBindRange,
         };
         use reims_vgpu_graphics::ops::render::{
             RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
@@ -4384,7 +4383,7 @@ mod tests {
 
         /// `setBuffers:offsets:withRange:` from index 0: its head, then `bindings`.
         fn buffers(bindings: &[RgfxComputeBufferBinding]) -> Vec<u8> {
-            let head = RgfxComputeOpSetBuffers {
+            let head = RgfxOpBindRange {
                 location: 0,
                 length: bindings.len() as u64,
             };
@@ -4636,7 +4635,7 @@ mod tests {
             indirect_buffer_offset: 0,
         };
         let textures = {
-            let head = RgfxComputeOpSetTextures {
+            let head = RgfxOpBindRange {
                 location: 0,
                 length: 1,
             };
@@ -4646,7 +4645,7 @@ mod tests {
             [head.as_bytes(), record.as_bytes()].concat()
         };
         let samplers = {
-            let head = RgfxComputeOpSetSamplerStates {
+            let head = RgfxOpBindRange {
                 location: 0,
                 length: 1,
             };

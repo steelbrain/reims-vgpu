@@ -419,29 +419,27 @@
 // `setBufferOffset:attributeStride:atIndex:`.
 #define RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE 8194
 
-// Op `SET_BUFFERS` ([`RgfxComputeOpSetBuffers`] then [`RgfxComputeBufferBinding`] records):
+// Op `SET_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxComputeBufferBinding`] records):
 // `setBuffers:offsets:withRange:`.
 #define RGFX_OP_COMPUTE_SET_BUFFERS 8195
 
-// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxComputeOpSetBuffersAttributeStrides`] then
-// [`RgfxComputeBufferStrideBinding`] records):
-// `setBuffers:offsets:attributeStrides:withRange:`.
+// Op `SET_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxComputeBufferStrideBinding`]
+// records): `setBuffers:offsets:attributeStrides:withRange:`.
 #define RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES 8196
 
 // Op `SET_TEXTURE` ([`RgfxComputeOpSetTexture`]): `setTexture:atIndex:`.
 #define RGFX_OP_COMPUTE_SET_TEXTURE 8197
 
-// Op `SET_TEXTURES` ([`RgfxComputeOpSetTextures`] then [`RgfxComputeTextureBinding`] records):
+// Op `SET_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxComputeTextureBinding`] records):
 // `setTextures:withRange:`.
 #define RGFX_OP_COMPUTE_SET_TEXTURES 8198
 
-// Op `SET_SAMPLER_STATES` ([`RgfxComputeOpSetSamplerStates`] then
-// [`RgfxComputeSamplerBinding`] records): `setSamplerStates:withRange:`.
+// Op `SET_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerBinding`] records):
+// `setSamplerStates:withRange:`.
 #define RGFX_OP_COMPUTE_SET_SAMPLER_STATES 8199
 
-// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxComputeOpSetSamplerStatesLodClamps`] then
-// [`RgfxComputeSamplerLodBinding`] records):
-// `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+// Op `SET_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxComputeSamplerLodBinding`]
+// records): `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS 8200
 
 // Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxComputeOpSetThreadgroupMemoryLength`]):
@@ -504,9 +502,9 @@
 // [`RGFX_FEATURE_FUNCTION_POINTERS`](crate::wire::RGFX_FEATURE_FUNCTION_POINTERS).
 #define RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE 8222
 
-// Op `SET_VISIBLE_FUNCTION_TABLES` ([`RgfxComputeOpSetVisibleFunctionTables`] then
-// [`RgfxComputeVisibleFunctionTableBinding`] records): `setVisibleFunctionTables:withBufferRange:`,
-// where the guest took
+// Op `SET_VISIBLE_FUNCTION_TABLES` ([`RgfxOpBindRange`] then
+// [`RgfxComputeVisibleFunctionTableBinding`] records):
+// `setVisibleFunctionTables:withBufferRange:`, where the guest took
 // [`RGFX_FEATURE_FUNCTION_POINTERS`](crate::wire::RGFX_FEATURE_FUNCTION_POINTERS).
 #define RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES 8223
 
@@ -693,54 +691,56 @@
 // `setTessellationFactorBuffer:offset:instanceStride:`.
 #define RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER 4154
 
-// Op `SET_VERTEX_BUFFERS` ([`RgfxOpSetVertexBuffers`]):
+// Op `SET_VERTEX_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
 // `setVertexBuffers:offsets:withRange:`.
 #define RGFX_OP_RENDER_SET_VERTEX_BUFFERS 4155
 
-// Op `SET_FRAGMENT_BUFFERS` ([`RgfxOpSetFragmentBuffers`]):
+// Op `SET_FRAGMENT_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
 // `setFragmentBuffers:offsets:withRange:`.
 #define RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS 4156
 
-// Op `SET_TILE_BUFFERS` ([`RgfxOpSetTileBuffers`]): `setTileBuffers:offsets:withRange:`.
+// Op `SET_TILE_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
+// `setTileBuffers:offsets:withRange:`.
 #define RGFX_OP_RENDER_SET_TILE_BUFFERS 4157
 
-// Op `SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpSetVertexBuffersAttributeStrides`]):
-// `setVertexBuffers:offsets:attributeStrides:withRange:`.
+// Op `SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES` ([`RgfxOpBindRange`] then [`RgfxBufferStrideBinding`]
+// records): `setVertexBuffers:offsets:attributeStrides:withRange:`.
 #define RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES 4158
 
-// Op `SET_VERTEX_TEXTURES` ([`RgfxOpSetVertexTextures`]): `setVertexTextures:withRange:`.
+// Op `SET_VERTEX_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+// `setVertexTextures:withRange:`.
 #define RGFX_OP_RENDER_SET_VERTEX_TEXTURES 4159
 
-// Op `SET_FRAGMENT_TEXTURES` ([`RgfxOpSetFragmentTextures`]):
+// Op `SET_FRAGMENT_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
 // `setFragmentTextures:withRange:`.
 #define RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES 4160
 
-// Op `SET_TILE_TEXTURES` ([`RgfxOpSetTileTextures`]): `setTileTextures:withRange:`.
+// Op `SET_TILE_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+// `setTileTextures:withRange:`.
 #define RGFX_OP_RENDER_SET_TILE_TEXTURES 4161
 
-// Op `SET_VERTEX_SAMPLER_STATES` ([`RgfxOpSetVertexSamplerStates`]):
+// Op `SET_VERTEX_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 // `setVertexSamplerStates:withRange:`.
 #define RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES 4162
 
-// Op `SET_FRAGMENT_SAMPLER_STATES` ([`RgfxOpSetFragmentSamplerStates`]):
+// Op `SET_FRAGMENT_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 // `setFragmentSamplerStates:withRange:`.
 #define RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES 4163
 
-// Op `SET_TILE_SAMPLER_STATES` ([`RgfxOpSetTileSamplerStates`]):
+// Op `SET_TILE_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 // `setTileSamplerStates:withRange:`.
 #define RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES 4164
 
-// Op `SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetVertexSamplerStatesLodClamps`]):
-// `setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+// Op `SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+// records): `setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS 4165
 
-// Op `SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS`
-// ([`RgfxOpSetFragmentSamplerStatesLodClamps`]):
-// `setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+// Op `SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+// records): `setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS 4166
 
-// Op `SET_TILE_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetTileSamplerStatesLodClamps`]):
-// `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+// Op `SET_TILE_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+// records): `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS 4167
 
 // Op `SET_SCISSOR_RECTS` ([`RgfxOpSetScissorRects`]): `setScissorRects:count:`.
@@ -770,12 +770,12 @@
 // `setDepthStoreActionOptions:`.
 #define RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS 4175
 
-// Op `SET_OBJECT_BUFFERS` ([`RgfxOpSetObjectBuffers`]): `setObjectBuffers:offsets:withRange:`,
-// and `setObjectBuffer:offset:atIndex:` as a range of one.
+// Op `SET_OBJECT_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
+// `setObjectBuffers:offsets:withRange:`, and `setObjectBuffer:offset:atIndex:` as a range of one.
 #define RGFX_OP_RENDER_SET_OBJECT_BUFFERS 4177
 
-// Op `SET_MESH_BUFFERS` ([`RgfxOpSetMeshBuffers`]): `setMeshBuffers:offsets:withRange:`, and
-// `setMeshBuffer:offset:atIndex:` as a range of one.
+// Op `SET_MESH_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
+// `setMeshBuffers:offsets:withRange:`, and `setMeshBuffer:offset:atIndex:` as a range of one.
 #define RGFX_OP_RENDER_SET_MESH_BUFFERS 4178
 
 // Op `SET_OBJECT_BUFFER_OFFSET` ([`RgfxOpSetObjectBufferOffset`]):
@@ -785,26 +785,28 @@
 // Op `SET_MESH_BUFFER_OFFSET` ([`RgfxOpSetMeshBufferOffset`]): `setMeshBufferOffset:atIndex:`.
 #define RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET 4180
 
-// Op `SET_OBJECT_TEXTURES` ([`RgfxOpSetObjectTextures`]): `setObjectTextures:withRange:`.
+// Op `SET_OBJECT_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+// `setObjectTextures:withRange:`.
 #define RGFX_OP_RENDER_SET_OBJECT_TEXTURES 4181
 
-// Op `SET_MESH_TEXTURES` ([`RgfxOpSetMeshTextures`]): `setMeshTextures:withRange:`.
+// Op `SET_MESH_TEXTURES` ([`RgfxOpBindRange`] then [`RgfxTextureBinding`] records):
+// `setMeshTextures:withRange:`.
 #define RGFX_OP_RENDER_SET_MESH_TEXTURES 4182
 
-// Op `SET_OBJECT_SAMPLER_STATES` ([`RgfxOpSetObjectSamplerStates`]):
+// Op `SET_OBJECT_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 // `setObjectSamplerStates:withRange:`.
 #define RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES 4183
 
-// Op `SET_MESH_SAMPLER_STATES` ([`RgfxOpSetMeshSamplerStates`]):
+// Op `SET_MESH_SAMPLER_STATES` ([`RgfxOpBindRange`] then [`RgfxSamplerBinding`] records):
 // `setMeshSamplerStates:withRange:`.
 #define RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES 4184
 
-// Op `SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetObjectSamplerStatesLodClamps`]):
-// `setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+// Op `SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+// records): `setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS 4185
 
-// Op `SET_MESH_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpSetMeshSamplerStatesLodClamps`]):
-// `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
+// Op `SET_MESH_SAMPLER_STATES_LOD_CLAMPS` ([`RgfxOpBindRange`] then [`RgfxSamplerLodBinding`]
+// records): `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`.
 #define RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS 4186
 
 // Op `SET_OBJECT_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetObjectThreadgroupMemoryLength`]):
@@ -4359,8 +4361,8 @@ typedef struct {
   uint32_t reserved_34;
 } RgfxBufferAtOffset;
 
-// One element of a buffer-binding array ([`RgfxOpSetVertexBuffers`] and the like):
-// a buffer (0 = nil) and its offset.
+// One element of a buffer-binding array ([`RGFX_OP_RENDER_SET_VERTEX_BUFFERS`] and the
+// like): a buffer (0 = nil) and its offset.
 typedef struct {
   // The buffer, or 0 for nil.
   uint64_t buffer_obj_id;
@@ -4480,8 +4482,8 @@ typedef struct {
 } RgfxBufferOverSurfacePages;
 
 // One element of an attribute-stride buffer-binding array
-// ([`RgfxOpSetVertexBuffersAttributeStrides`]): a buffer (0 = nil), its offset and
-// its attribute stride.
+// ([`RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES`]): a buffer (0 = nil), its
+// offset and its attribute stride.
 typedef struct {
   // The buffer, or 0 for nil.
   uint64_t buffer_obj_id;
@@ -4749,24 +4751,6 @@ typedef struct {
   uint64_t index;
 } RgfxComputeOpSetBufferOffsetAttributeStride;
 
-// `setBuffers:offsets:withRange:` head. `length` [`RgfxComputeBufferBinding`]
-// records follow at [`size_of`]`::<RgfxComputeOpSetBuffers>()`.
-typedef struct {
-  // The first binding index (the range's `location`).
-  uint64_t location;
-  // How many bindings follow (the range's `length`).
-  uint64_t length;
-} RgfxComputeOpSetBuffers;
-
-// `setBuffers:offsets:attributeStrides:withRange:` head. `length`
-// [`RgfxComputeBufferStrideBinding`] records follow.
-typedef struct {
-  // The first binding index (the range's `location`).
-  uint64_t location;
-  // How many bindings follow (the range's `length`).
-  uint64_t length;
-} RgfxComputeOpSetBuffersAttributeStrides;
-
 // `setComputePipelineState:`. The pipeline may be nil (`0`).
 typedef struct {
   // The compute pipeline state, or 0 for nil.
@@ -4780,24 +4764,6 @@ typedef struct {
   // The imageblock height in pixels.
   uint64_t height;
 } RgfxComputeOpSetImageblockWidth;
-
-// `setSamplerStates:withRange:` head. `length` [`RgfxComputeSamplerBinding`]
-// records follow.
-typedef struct {
-  // The first binding index (the range's `location`).
-  uint64_t location;
-  // How many bindings follow (the range's `length`).
-  uint64_t length;
-} RgfxComputeOpSetSamplerStates;
-
-// `setSamplerStates:lodMinClamps:lodMaxClamps:withRange:` head. `length`
-// [`RgfxComputeSamplerLodBinding`] records follow.
-typedef struct {
-  // The first binding index (the range's `location`).
-  uint64_t location;
-  // How many bindings follow (the range's `length`).
-  uint64_t length;
-} RgfxComputeOpSetSamplerStatesLodClamps;
 
 // `setStageInRegion:`. The `MTLRegion`'s six fields are `NSUInteger`.
 typedef struct {
@@ -4832,15 +4798,6 @@ typedef struct {
   uint64_t index;
 } RgfxComputeOpSetTexture;
 
-// `setTextures:withRange:` head. `length` [`RgfxComputeTextureBinding`] records
-// follow.
-typedef struct {
-  // The first binding index (the range's `location`).
-  uint64_t location;
-  // How many bindings follow (the range's `length`).
-  uint64_t length;
-} RgfxComputeOpSetTextures;
-
 // `setThreadgroupMemoryLength:atIndex:`.
 typedef struct {
   // The threadgroup memory length in bytes.
@@ -4856,15 +4813,6 @@ typedef struct {
   // The buffer binding index.
   uint64_t index;
 } RgfxComputeOpSetVisibleFunctionTable;
-
-// `setVisibleFunctionTables:withBufferRange:` head. `length`
-// [`RgfxComputeVisibleFunctionTableBinding`] records follow.
-typedef struct {
-  // The first buffer binding index (the range's `location`).
-  uint64_t location;
-  // How many bindings follow (the range's `length`).
-  uint64_t length;
-} RgfxComputeOpSetVisibleFunctionTables;
 
 // `updateFence:`. The fence must name an object (nil faults the stream).
 typedef struct {
@@ -6229,6 +6177,16 @@ typedef struct {
   uint64_t obj_id;
 } RgfxObjectDestroy;
 
+// The head of an op that binds a run of slots (`setBuffers:offsets:withRange:`,
+// `setTextures:withRange:` and the like, of any encoder and stage): the selector's `range`.
+// `length` records of what each slot takes follow at `size_of::<Self>()`; the op's tag says which.
+typedef struct {
+  // `range.location`: the first binding index.
+  uint64_t location;
+  // `range.length`: the records that follow.
+  uint64_t length;
+} RgfxOpBindRange;
+
 // `dispatchThreadsPerTile:`. The `MTLSize` fields are `NSUInteger`.
 typedef struct {
   // `threadsPerTile.width`.
@@ -6630,33 +6588,6 @@ typedef struct {
   uint64_t index;
 } RgfxOpSetFragmentBufferOffset;
 
-// `setFragmentBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`]
-// records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxBufferBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetFragmentBuffers;
-
-// `setFragmentSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`]
-// records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetFragmentSamplerStates;
-
-// `setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetFragmentSamplerStatesLodClamps;
-
 // `setFragmentTexture:atIndex:`. The texture may be nil (`0`).
 typedef struct {
   // The texture, or 0 for nil.
@@ -6664,15 +6595,6 @@ typedef struct {
   // The texture binding index.
   uint64_t index;
 } RgfxOpSetFragmentTexture;
-
-// `setFragmentTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records
-// follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxTextureBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetFragmentTextures;
 
 // `setFrontFacingWinding:`.
 typedef struct {
@@ -6696,42 +6618,6 @@ typedef struct {
   uint64_t index;
 } RgfxOpSetMeshBufferOffset;
 
-// `setMeshBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`] records follow at
-// `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxBufferBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetMeshBuffers;
-
-// `setMeshSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records follow at
-// `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetMeshSamplerStates;
-
-// `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetMeshSamplerStatesLodClamps;
-
-// `setMeshTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records follow at
-// `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxTextureBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetMeshTextures;
-
 // `setObjectBufferOffset:atIndex:`.
 typedef struct {
   // The new offset.
@@ -6739,42 +6625,6 @@ typedef struct {
   // The buffer binding index.
   uint64_t index;
 } RgfxOpSetObjectBufferOffset;
-
-// `setObjectBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`] records follow at
-// `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxBufferBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetObjectBuffers;
-
-// `setObjectSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records follow at
-// `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetObjectSamplerStates;
-
-// `setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetObjectSamplerStatesLodClamps;
-
-// `setObjectTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records follow at
-// `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxTextureBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetObjectTextures;
 
 // `setObjectThreadgroupMemoryLength:atIndex:`.
 typedef struct {
@@ -6881,42 +6731,6 @@ typedef struct {
   uint64_t index;
 } RgfxOpSetTileBufferOffset;
 
-// `setTileBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`] records
-// follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxBufferBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetTileBuffers;
-
-// `setTileSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records
-// follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetTileSamplerStates;
-
-// `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetTileSamplerStatesLodClamps;
-
-// `setTileTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records follow
-// at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxTextureBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetTileTextures;
-
 // `setTriangleFillMode:`.
 typedef struct {
   // `MTLTriangleFillMode`.
@@ -6957,51 +6771,6 @@ typedef struct {
   // The buffer binding index.
   uint64_t index;
 } RgfxOpSetVertexBufferOffsetAttributeStride;
-
-// `setVertexBuffers:offsets:withRange:`. `range.length` [`RgfxBufferBinding`]
-// records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxBufferBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetVertexBuffers;
-
-// `setVertexBuffers:offsets:attributeStrides:withRange:`. `range.length`
-// [`RgfxBufferStrideBinding`] records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxBufferStrideBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetVertexBuffersAttributeStrides;
-
-// `setVertexSamplerStates:withRange:`. `range.length` [`RgfxSamplerBinding`] records
-// follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetVertexSamplerStates;
-
-// `setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:`. `range.length`
-// [`RgfxSamplerLodBinding`] records follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxSamplerLodBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetVertexSamplerStatesLodClamps;
-
-// `setVertexTextures:withRange:`. `range.length` [`RgfxTextureBinding`] records
-// follow at `size_of::<Self>()`.
-typedef struct {
-  // `range.location`: the first binding index.
-  uint64_t range_location;
-  // `range.length`: the [`RgfxTextureBinding`] records that follow.
-  uint64_t range_length;
-} RgfxOpSetVertexTextures;
 
 // `setViewport:`. The six `MTLViewport` fields travel as the bits of their `f64`.
 typedef struct {
@@ -7878,8 +7647,8 @@ typedef struct {
   uint8_t reserved_c8[56];
 } RgfxRingHeader;
 
-// One element of a sampler-binding array ([`RgfxOpSetVertexSamplerStates`] and the
-// like): a sampler (0 = nil).
+// One element of a sampler-binding array
+// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES`] and the like): a sampler (0 = nil).
 typedef struct {
   // The sampler, or 0 for nil.
   uint64_t sampler_obj_id;
@@ -7931,8 +7700,8 @@ typedef struct {
 } RgfxSamplerCreateExt;
 
 // One element of a sampler-with-LOD-clamps array
-// ([`RgfxOpSetVertexSamplerStatesLodClamps`] and the like): a sampler (0 = nil) and
-// its LOD clamps, which travel as their `f32` bits.
+// ([`RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS`] and the like): a sampler
+// (0 = nil) and its LOD clamps, which travel as their `f32` bits.
 typedef struct {
   // The sampler, or 0 for nil.
   uint64_t sampler_obj_id;
@@ -8442,8 +8211,8 @@ typedef struct {
   RgfxSurfaceWriter writers[RGFX_SURFACE_WRITER_SLOTS];
 } RgfxSurfaceWriters;
 
-// One element of a texture-binding array ([`RgfxOpSetVertexTextures`] and the like):
-// a texture (0 = nil).
+// One element of a texture-binding array ([`RGFX_OP_RENDER_SET_VERTEX_TEXTURES`] and
+// the like): a texture (0 = nil).
 typedef struct {
   // The texture, or 0 for nil.
   uint64_t texture_obj_id;

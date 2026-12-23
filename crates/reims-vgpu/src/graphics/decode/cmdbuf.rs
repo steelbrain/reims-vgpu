@@ -138,11 +138,11 @@ use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_SCISSOR_RECT,
     RGFX_OP_RENDER_SET_VERTEX_BUFFER, RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
     RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_USE_RESOURCES,
-    RGFX_OP_RENDER_USE_RESOURCES_STAGES, RGFX_OP_RENDER_WAIT_FOR_FENCE,
+    RGFX_OP_RENDER_USE_RESOURCES_STAGES, RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpBindRange,
     RgfxOpDrawIndexedPrimitives, RgfxOpDrawPrimitives, RgfxOpSetFragmentBuffer,
-    RgfxOpSetFragmentBufferOffset, RgfxOpSetFragmentSamplerStates, RgfxOpSetFragmentTexture,
-    RgfxOpSetRenderPipelineState, RgfxOpSetScissorRect, RgfxOpSetVertexBuffer,
-    RgfxOpSetVertexBufferOffset, RgfxOpSetViewport, RgfxSamplerBinding,
+    RgfxOpSetFragmentBufferOffset, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
+    RgfxOpSetScissorRect, RgfxOpSetVertexBuffer, RgfxOpSetVertexBufferOffset, RgfxOpSetViewport,
+    RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_COMPUTE_PASS_FLAG_DISPATCH_TYPE, RGFX_OP_BODY_OFFSET,
@@ -4560,15 +4560,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             }
             RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES => {
-                let m = read::<RgfxOpSetFragmentSamplerStates>(body)?;
-                if m.range_length != 1 {
+                let m = read::<RgfxOpBindRange>(body)?;
+                if m.length != 1 {
                     return None;
                 }
-                let bound = body.get(size_of::<RgfxOpSetFragmentSamplerStates>()..)?;
+                let bound = body.get(size_of::<RgfxOpBindRange>()..)?;
                 let bound = read::<RgfxSamplerBinding>(bound)?;
                 RunCmd::FragmentSampler {
                     sampler: self.get_sampler(bound.sampler_obj_id).ok()?,
-                    index: m.range_location,
+                    index: m.location,
                 }
             }
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => {
@@ -5955,9 +5955,9 @@ mod tests {
         const PIPELINE: u64 = 80;
         const SAMPLER: u64 = 81;
         let sampler_ops = |location, ids: &[u64]| {
-            let range = RgfxOpSetFragmentSamplerStates {
-                range_location: location,
-                range_length: ids.len() as u64,
+            let range = RgfxOpBindRange {
+                location,
+                length: ids.len() as u64,
             };
             let mut body = range.as_bytes().to_vec();
             for &sampler_obj_id in ids {
@@ -6155,9 +6155,9 @@ mod tests {
                 "a sampler past its op",
                 cut(op(
                     RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES,
-                    RgfxOpSetFragmentSamplerStates {
-                        range_location: 0,
-                        range_length: 1,
+                    RgfxOpBindRange {
+                        location: 0,
+                        length: 1,
                     }
                     .as_bytes(),
                 )),
@@ -11951,8 +11951,7 @@ mod tests {
 
         use reims_vgpu_graphics::ops::compute::{
             RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RGFX_OP_COMPUTE_SET_TEXTURES,
-            RgfxComputeOpSetSamplerStates, RgfxComputeOpSetTextures, RgfxComputeSamplerBinding,
-            RgfxComputeTextureBinding,
+            RgfxComputeSamplerBinding, RgfxComputeTextureBinding, RgfxOpBindRange,
         };
         use reims_vgpu_graphics::wire::{
             RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CONTEXT_OBJ_ID_SHIFT,
@@ -12049,7 +12048,7 @@ mod tests {
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
             RgfxComputePassDesc::default().as_bytes(),
         ));
-        let mut textures = RgfxComputeOpSetTextures {
+        let mut textures = RgfxOpBindRange {
             location: 0,
             length: 1,
         }
@@ -12060,7 +12059,7 @@ mod tests {
         };
         textures.extend_from_slice(binding.as_bytes());
         ops.extend(op(RGFX_OP_COMPUTE_SET_TEXTURES, &textures));
-        let mut samplers = RgfxComputeOpSetSamplerStates {
+        let mut samplers = RgfxOpBindRange {
             location: 0,
             length: 1,
         }
@@ -14731,9 +14730,9 @@ mod tests {
     /// A `SET_BUFFERS` body binding `ids` from slot 0, each at offset 256.
     fn set_buffers(ids: &[u64]) -> Vec<u8> {
         use reims_vgpu_graphics::ops::compute::{
-            RgfxComputeBufferBinding, RgfxComputeOpSetBuffers,
+            RgfxComputeBufferBinding, RgfxOpBindRange,
         };
-        let mut body = RgfxComputeOpSetBuffers {
+        let mut body = RgfxOpBindRange {
             location: 0,
             length: ids.len() as u64,
         }
@@ -14759,7 +14758,7 @@ mod tests {
     fn a_walk_s_compute_names_found_at_its_start_are_its_begin_s() {
         use reims_vgpu_graphics::ops::compute::{
             RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_TEXTURE, RgfxComputeBufferBinding,
-            RgfxComputeOpSetBuffers, RgfxComputeOpSetTexture,
+            RgfxComputeOpSetTexture, RgfxOpBindRange,
         };
         let (p, dec) = setup();
         let device = p.device();
@@ -14779,7 +14778,7 @@ mod tests {
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
             RgfxComputePassDesc::default().as_bytes(),
         );
-        let mut binds = RgfxComputeOpSetBuffers {
+        let mut binds = RgfxOpBindRange {
             location: 0,
             length: 2,
         }
@@ -14846,7 +14845,7 @@ mod tests {
             RGFX_OP_ENCODER_BEGIN_COMPUTE,
             RgfxComputePassDesc::default().as_bytes(),
         );
-        let mut bind = RgfxComputeOpSetBuffers {
+        let mut bind = RgfxOpBindRange {
             location: 0,
             length: 1,
         }
