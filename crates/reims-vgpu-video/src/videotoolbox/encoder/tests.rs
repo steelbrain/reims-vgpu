@@ -643,10 +643,12 @@ fn a_round_trip_decodes_back_to_the_frames_encoded() {
     );
 }
 
-/// A hardware session takes a pixel aspect ratio, and H.264's SPS then carries it.
+/// A hardware session takes a pixel aspect ratio, and H.264's SPS says no other. An M3 Max's SPS
+/// has no VUI and so says none (macOS 27.0, potluck job 114224); the samples' format description
+/// carries the ratio on every host, as `paravirt::encoder`'s tests hold.
 #[test]
 #[ignore = "needs VideoToolbox's hardware encoder: run on a Mac host"]
-fn a_pixel_aspect_ratio_reaches_the_stream() {
+fn a_hardware_session_takes_a_pixel_aspect_ratio() {
     for profile in [Profile::H264High, Profile::HevcMain] {
         let mut config = config(profile, 1280, 720);
         config.settings.sample_aspect_ratio = Some((4, 3));
@@ -657,8 +659,10 @@ fn a_pixel_aspect_ratio_reaches_the_stream() {
             .expect("a configuration record");
         let (sets, _) = record_sets(profile, &record);
         if profile.codec() == EncodeCodec::H264 {
-            let vui = Sps::parse(&sets[0]).expect("an SPS").vui.expect("a VUI");
-            assert_eq!(vui.sample_aspect_ratio, Some((4, 3)));
+            let vui = Sps::parse(&sets[0]).expect("an SPS").vui;
+            let ratio = vui.and_then(|vui| vui.sample_aspect_ratio);
+            eprintln!("{profile:?}: the SPS says {ratio:?}");
+            assert!(ratio.is_none_or(|ratio| ratio == (4, 3)), "{ratio:?}");
         }
     }
 }

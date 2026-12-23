@@ -21,8 +21,10 @@
 //!   `MaxFrameDelayCount` (-1 for no limit).
 //! - `ExpectedFrameRate`, `Quality` (the backend also maps it onto its driver's quality levels),
 //!   `H264EntropyMode` for H.264, and `ColorPrimaries`, `TransferFunction` and `YCbCrMatrix`,
-//!   which the VUI carries, as it does `PixelAspectRatio`, a dictionary of `HorizontalSpacing` and
-//!   `VerticalSpacing`, two whole numbers above 0.
+//!   which the VUI carries.
+//! - `PixelAspectRatio`, a dictionary of `HorizontalSpacing` and `VerticalSpacing`, two whole
+//!   numbers above 0. The samples' format description carries it, and so does the VUI that VA-API's
+//!   and NVENC's streams have; a Mac's hardware encoder takes it and writes none.
 //! - `RealTime`, `MaximizePowerEfficiency` and `PrioritizeEncodingSpeedOverQuality` are kept
 //!   and answered, and change nothing.
 //! - `UsingHardwareAcceleratedVideoEncoder` reads true and is read-only; `Paravirtualized` reads
