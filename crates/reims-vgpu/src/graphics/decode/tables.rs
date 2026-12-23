@@ -64,7 +64,7 @@ use reims_vgpu_vulkan::core::platform::command::EscapedCopies;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::lane::Lane;
-use super::managed::ManagedCopy;
+use super::managed::{ManagedCopy, ManagedPart};
 use super::surface_cache::Repitched;
 use super::surface_cache::Unshaped;
 use super::surface_cache::shapes::ShapeUse;
@@ -158,6 +158,9 @@ pub(crate) struct GuestBytes {
 pub(crate) struct Entry<P: Platform> {
     /// The CPU copy of a `Managed` buffer or texture ([`super::managed`]).
     pub(crate) managed: Option<ManagedCopy<P>>,
+    /// A view of a `Managed` texture of two copies: the levels and slices of the texture it shows
+    /// ([`ManagedPart`]); `None` for any other object.
+    pub(crate) managed_part: Option<Box<ManagedPart>>,
     /// The object.
     pub(crate) handle: ObjHandle<P>,
     /// The block of the host's an indirect command buffer or a visible function table lies in
@@ -260,6 +263,7 @@ impl<P: Platform> Entry<P> {
     pub(crate) fn of(handle: ObjHandle<P>) -> Self {
         Entry {
             managed: None,
+            managed_part: None,
             handle,
             own_block: None,
             span: None,

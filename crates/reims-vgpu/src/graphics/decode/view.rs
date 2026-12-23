@@ -49,6 +49,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         if !super::described::<P>(device, m.pixel_format.into()) {
             return Ok(Err(DecodeError::Refused));
         }
+        let levels = NsRange::new(m.level_start.into(), m.level_count.into());
+        let slices = NsRange::new(m.slice_start.into(), m.slice_count.into());
         let (made, own_format) = {
             let Some(ObjHandle::Texture(parent)) = self.named(m.parent_obj_id) else {
                 return Ok(Err(DecodeError::BadReference));
@@ -56,8 +58,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             let format = u64::from(m.pixel_format);
             let own_format = parent.pixel_format() == format;
             let texture_type = u64::from(m.texture_type);
-            let levels = NsRange::new(m.level_start.into(), m.level_count.into());
-            let slices = NsRange::new(m.slice_start.into(), m.slice_count.into());
             let made = match (subrange, swizzled) {
                 (false, _) => parent.new_texture_view_at_index(format, m.resource_id)?,
                 (true, false) => parent.new_texture_subview_at_index(
@@ -79,6 +79,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             (made, own_format)
         };
         let span = self.span_of(m.parent_obj_id);
+        // A view of a `Managed` texture of two copies has no CPU copy of its own: a synchronize of
+        // it is of the levels and slices of the texture it shows.
+        let shows = subrange.then_some((levels, slices));
+        let managed_part = self.managed_part_of_view(m.parent_obj_id, shows);
         // A view of a texture over a plane of a laid-out device cache, or over its wide home,
         // lies where its parent does, and its uses are noted as the parent's are.
         let laid_use = self.entry(m.parent_obj_id).and_then(|e| e.laid_use);
@@ -99,6 +103,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     );
                 }
                 let mut entry = Entry::of(ObjHandle::Texture(view)).over(span);
+                entry.managed_part = managed_part.map(Box::new);
                 entry.laid_use = laid_use;
                 entry.shape = shape;
                 entry.over_cache = over_cache;

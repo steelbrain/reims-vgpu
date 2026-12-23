@@ -41,9 +41,9 @@
 //!   `Managed` texture, and its CPU copy is the guest's bytes, through the `Shared` buffer over
 //!   them. A `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, carried
 //!   out as a range message (below), and `synchronizeTexture:slice:level:` and
-//!   `synchronizeResource:` copy the GPU's copy to the bytes where the blit encoder runs them
-//!   ([`GraphicsDecoder::synchronize_managed`]), so the CPU sees it once the command buffer
-//!   completes.
+//!   `synchronizeResource:`, of the texture or of a view of it, copy the GPU's copy to the bytes
+//!   where the blit encoder runs them ([`GraphicsDecoder::synchronize_managed`]), so the CPU sees
+//!   it once the command buffer completes.
 //!
 //! A range message, of a buffer or of a texture, is checked on ring 0 where it comes, and carried
 //! out once the process's command buffers answered `CB_SUBMITTED` before it are committed, with no
@@ -121,7 +121,7 @@ use reims_vgpu_vulkan::core::platform::resource::{Buffer, Texture};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
 use zerocopy::IntoBytes as _;
 
 use super::super::copy_counts;
@@ -406,6 +406,26 @@ fn log_two_copies_on_unified_memory(create: &RgfxManagedTextureCreate) {
     );
 }
 
+/// The levels and slices of a `Managed` texture of two copies that a view of it shows, a view of
+/// a view's among them ([`GraphicsDecoder::synchronize_managed`]). The guest's view retains the
+/// texture it views, so the texture's object is there while the view's is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ManagedPart {
+    /// The texture, whose CPU copy it is.
+    texture: u64,
+    /// The levels shown, of the texture's.
+    levels: NsRange,
+    /// The slices shown, of the texture's.
+    slices: NsRange,
+}
+
+/// The fault of a synchronize of a slice or level past the texture it names.
+fn past_the_texture(slice: u64, level: u64) -> Raise {
+    op_fault(format_args!(
+        "synchronizeTexture: slice {slice} level {level} past the texture"
+    ))
+}
+
 impl<P: Platform> GraphicsDecoder<P> {
     /// Whether a `Managed` texture is one copy, over its CPU copy, where it can be: the
     /// platform's answer of whether the device's GPU shares the CPU's memory
@@ -427,6 +447,42 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// may name it.
     pub(super) fn managed_copy(&self, obj_id: u64) -> Option<&ManagedCopy<P>> {
         self.entry(obj_id).and_then(|e| e.managed.as_ref())
+    }
+
+    /// The levels and slices of a `Managed` texture of two copies that the texture `obj_id`
+    /// shows: all of its own, or a view's part of the texture it views. `None` for any other
+    /// object.
+    fn managed_part(&self, obj_id: u64) -> Option<ManagedPart> {
+        let entry = self.entry(obj_id)?;
+        if let Some(part) = &entry.managed_part {
+            return Some(**part);
+        }
+        let copy = entry.managed.as_ref().filter(|copy| copy.cpu.is_some())?;
+        let layout = copy.layout.as_ref()?;
+        Some(ManagedPart {
+            texture: obj_id,
+            levels: NsRange::new(0, layout.levels().len() as u64),
+            slices: NsRange::new(0, layout.slices()),
+        })
+    }
+
+    /// The part of a `Managed` texture of two copies that a view of the texture `parent` shows,
+    /// where `parent` is one or a view of one: `shows`, the levels and slices of `parent` the
+    /// view names, or all of `parent`'s where it names none.
+    pub(super) fn managed_part_of_view(
+        &self,
+        parent: u64,
+        shows: Option<(NsRange, NsRange)>,
+    ) -> Option<ManagedPart> {
+        let part = self.managed_part(parent)?;
+        let Some((levels, slices)) = shows else {
+            return Some(part);
+        };
+        Some(ManagedPart {
+            texture: part.texture,
+            levels: NsRange::new(part.levels.location + levels.location, levels.length),
+            slices: NsRange::new(part.slices.location + slices.location, slices.length),
+        })
     }
 
     /// A no-copy buffer of `options` over the `length` bytes at region offset `at`, which the
@@ -1183,10 +1239,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// `synchronizeResource:` (`which` `None`) or `synchronizeTexture:slice:level:` of the
-    /// `Managed` texture `obj_id`, where it is a copy of its own: the GPU's copy copied to its CPU
-    /// copy in `enc`, there. False, encoding nothing, for any other object, a `Managed` buffer
-    /// among them, which the platform's own synchronize takes. A slice or level past the texture
-    /// faults the exec.
+    /// `Managed` texture `obj_id`, where it is a copy of its own, or of a view of one: the GPU's
+    /// copy copied to the texture's CPU copy in `enc`, there. A view's slices and levels are those
+    /// it shows, counted from its first, as Metal counts them. False, encoding nothing, for any
+    /// other object, a `Managed` buffer among them, which the platform's own synchronize takes. A
+    /// slice or level past the texture, or past the view, faults the exec.
     pub(super) fn synchronize_managed(
         &self,
         obj_id: u64,
@@ -1194,28 +1251,33 @@ impl<P: Platform> GraphicsDecoder<P> {
         enc: &P::BlitEncoder,
         on: OnFault,
     ) -> RaiseResult<bool> {
-        let Some(copy) = self.managed_copy(obj_id) else {
+        let Some(part) = self.managed_part(obj_id) else {
             return Ok(false);
         };
-        let Some(cpu) = &copy.cpu else {
+        let Some(copy) = self.managed_copy(part.texture) else {
             return Ok(false);
         };
-        let (Some(ObjHandle::Texture(texture)), Some(layout)) = (self.named(obj_id), &copy.layout)
+        let (Some(ObjHandle::Texture(texture)), Some(cpu), Some(layout)) =
+            (self.named(part.texture), &copy.cpu, &copy.layout)
         else {
             return Ok(false);
         };
         let three_d = texture.texture_type() == TEXTURE_TYPE_3D;
-        let all = (0..layout.levels().len() as u64)
-            .flat_map(|level| (0..layout.slices()).map(move |slice| (slice, level)));
-        let picked: Vec<(u64, u64)> = match which {
-            Some(one) => vec![one],
-            None => all.collect(),
+        // The slices and levels asked for, counted from the first the object shows.
+        let (slices, levels) = match which {
+            Some((slice, level)) => {
+                if slice >= part.slices.length || level >= part.levels.length {
+                    return Err(past_the_texture(slice, level));
+                }
+                (slice..slice + 1, level..level + 1)
+            }
+            None => (0..part.slices.length, 0..part.levels.length),
         };
+        let picked = levels.flat_map(|level| slices.clone().map(move |slice| (slice, level)));
         for (slice, level) in picked {
+            let (slice, level) = (part.slices.location + slice, part.levels.location + level);
             let Some(l) = layout.level(level).filter(|_| slice < layout.slices()) else {
-                return Err(op_fault(format_args!(
-                    "synchronizeTexture: slice {slice} level {level} past the texture"
-                )));
+                return Err(past_the_texture(slice, level));
             };
             enc.encode(
                 on,
@@ -1269,9 +1331,10 @@ mod tests {
         RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
         RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_MANAGED_BUFFER_CREATE,
         RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_OBJECT_DESTROY,
-        RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
-        RGFX_STATUS_OK, RGFX_SURFACE_PAGES_PRIVATE, RgfxBufferAtOffset, RgfxBufferOverPages,
-        RgfxHeapOverHostMemory, RgfxMsgHeader, RgfxObjectDestroy, RgfxTextureDescriptor,
+        RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
+        RGFX_CURSOR_SPAN, RGFX_STATUS_OK, RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE,
+        RgfxBufferAtOffset, RgfxBufferOverPages, RgfxHeapOverHostMemory, RgfxMsgHeader,
+        RgfxObjectDestroy, RgfxTextureDescriptor, RgfxTextureView,
     };
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue};
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, GuestRam, Step};
@@ -2104,6 +2167,97 @@ mod tests {
             r.synchronize_texture(21, 0, 3).is_err(),
             "a level past the texture"
         );
+    }
+
+    /// A synchronize of a view of a two-copy `Managed` texture is of the texture's own copies: the
+    /// slices and levels the view shows, counted from its first, go from the texture to its CPU
+    /// copy, the bytes the guest's `getBytes:` of the view reads. The first of a view of a view
+    /// adds to its parent's, and a view in a format alone shows what its parent does. A slice or
+    /// level past the view faults the exec, though the texture has it
+    #[test]
+    fn a_synchronize_of_a_view_is_of_its_managed_texture_s_copies() {
+        let mut r = rig(false);
+        // 48x16 RGBA8, three levels of four slices, rows of 256 bytes: the levels start at 0,
+        // 16384 and 24576, their slices 4096, 2048 and 1024 bytes apart.
+        let array = RgfxTextureDescriptor {
+            texture_type: 3, // 2DArray
+            array_length: 4,
+            usage: 0x11, // ShaderRead | PixelFormatView
+            ..rgba(48, 16, 3)
+        };
+        assert_eq!(r.buffer(20, BLOCKS + 0x1_0000, 28672, 0), Ok(()));
+        assert_eq!(r.texture(21, 20, array), Ok(()));
+        let view =
+            |obj_id, parent_obj_id, (level_start, level_count), (slice_start, slice_count)| {
+                RgfxTextureView {
+                    header: header(RGFX_CMD_TEXTURE_VIEW),
+                    obj_id,
+                    parent_obj_id,
+                    resource_id: obj_id,
+                    pixel_format: RGBA8,
+                    texture_type: 3,
+                    level_start,
+                    level_count,
+                    slice_start,
+                    slice_count,
+                    flags: RGFX_TEXTURE_VIEW_SUBRANGE,
+                    ..RgfxTextureView::default()
+                }
+            };
+        assert_eq!(r.send(&view(31, 21, (1, 2), (1, 3))), Ok(()));
+        assert_eq!(r.send(&view(32, 31, (1, 1), (1, 2))), Ok(()));
+        let format_alone = RgfxTextureView {
+            flags: 0,
+            ..view(33, 32, (0, 0), (0, 0))
+        };
+        assert_eq!(r.send(&format_alone), Ok(()));
+        assert_eq!(r.send(&view(34, 21, (0, 1), (0, 1))), Ok(()));
+
+        // Each copy's slice, level and offset in the CPU copy, from the texture itself.
+        let copied = |r: &Rig, mark| -> Vec<[Arg; 3]> {
+            (r.p.call_log().since(mark).into_iter())
+                .map(|c| {
+                    assert!(c.sel.starts_with("copyFromTexture:"), "{}", c.sel);
+                    assert_eq!((&c.args[0], &c.args[5]), (&r.obj(21), &r.cpu_of(21)));
+                    [c.args[1].clone(), c.args[2].clone(), c.args[6].clone()]
+                })
+                .collect()
+        };
+        let at = |slice, level, offset| [Arg::U64(slice), Arg::U64(level), Arg::U64(offset)];
+        let deep = [at(2, 2, 26624), at(3, 2, 27648)];
+        let whole: [(u64, &[[Arg; 3]]); 3] = [
+            (
+                31,
+                &[
+                    at(1, 1, 18432),
+                    at(2, 1, 20480),
+                    at(3, 1, 22528),
+                    at(1, 2, 25600),
+                    at(2, 2, 26624),
+                    at(3, 2, 27648),
+                ],
+            ),
+            (32, &deep),
+            (33, &deep),
+        ];
+        for (view, copies) in whole {
+            let mark = r.p.call_log().mark();
+            assert!(r.synchronize(view, RGFX_BLIT_RESOURCE_TEXTURE).unwrap());
+            assert_eq!(copied(&r, mark), copies, "view {view}");
+        }
+        let mark = r.p.call_log().mark();
+        assert!(r.synchronize_texture(31, 2, 0).unwrap());
+        assert!(r.synchronize_texture(32, 1, 0).unwrap());
+        assert_eq!(copied(&r, mark), [at(3, 1, 22528), at(3, 2, 27648)]);
+
+        let mark = r.p.call_log().mark();
+        for (slice, level) in [(1, 0), (0, 1)] {
+            assert!(
+                r.synchronize_texture(34, slice, level).is_err(),
+                "slice {slice} level {level}, which the texture has and the view does not show"
+            );
+        }
+        assert!(r.p.call_log().since(mark).is_empty());
     }
 
     /// After a recovery of the device, the first command buffer of the process fills each
