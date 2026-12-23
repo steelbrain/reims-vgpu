@@ -767,12 +767,6 @@ private:
 		putHeader(at, tag, RGFX_OP_BODY_OFFSET + n);
 		std::memcpy(at + RGFX_OP_BODY_OFFSET, body, n);
 	}
-	// Appends an op whose body is `body`, a wire struct.
-	template <typename T> __attribute__((always_inline)) void appendBody(uint16_t tag, const T &body)
-	{
-		static_assert(sizeof(T) % 8 == 0, "an op body is a multiple of 8 bytes");
-		appendOp(tag, &body, sizeof(T));
-	}
 	// Appends an array-tailed op: `head` (`head_n` bytes) then `count` elements of
 	// `stride` bytes at `elems`; len = 8 + head_n + count*stride. Inline, so a caller's
 	// constant sizes make its copies plain stores: a bind of one element (setBuffer:,

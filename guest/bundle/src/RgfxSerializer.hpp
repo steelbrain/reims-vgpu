@@ -1152,6 +1152,12 @@ private:
 	// The timer's turn: `context` is a std::shared_ptr<WaitingWrites> it owns.
 	static void retryWaitingWrites(void *context);
 
+	// Posts `out`'s create, `msg` of `type`: whether it went, and its seqno, in `out`.
+	template <typename Message> void post(uint32_t type, const Message &msg, RgfxCreated &out)
+	{
+		out.posted = m_control.tryPost(type, &msg, sizeof(msg), &out.seqno);
+	}
+
 	// Posts a message no one waits for that names no block (a create of one, a Managed buffer's
 	// modified range): where the route batches (RgfxRingWriter::postLater), held to go with the
 	// messages around it, before anything posted after it and before any command buffer

@@ -186,7 +186,7 @@ RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complet
 		out.queueFlags = out.posted ? granted : 0;
 		return out;
 	}
-	out.posted = m_control.tryPost(RGFX_CMD_QUEUE_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_QUEUE_CREATE, msg, out);
 	return out;
 }
 
@@ -379,7 +379,7 @@ RgfxCreated RgfxSerializer::createHeap(uint64_t size_bytes, uint32_t options, in
 	msg.size_bytes = size_bytes;
 	msg.options = RgfxHostResourceOptions(options);
 	msg.heap_type = heap_type;
-	out.posted = m_control.tryPost(RGFX_CMD_HEAP_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_HEAP_CREATE, msg, out);
 	return out;
 }
 
@@ -401,8 +401,7 @@ RgfxCreated RgfxSerializer::createHeapOverHostMemory(uint64_t size_bytes, uint32
 	msg.size_bytes = size_bytes;
 	msg.options = RgfxHostResourceOptions(options);
 	msg.heap_type = heap_type;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_HEAP_OVER_HOST_MEMORY, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_HEAP_OVER_HOST_MEMORY, msg, out);
 	return out;
 }
 
@@ -434,7 +433,7 @@ RgfxCreated RgfxSerializer::createHeapOverPoolAt(uint64_t size_bytes, uint32_t o
 	msg.size_bytes = size_bytes;
 	msg.options = RgfxHostResourceOptions(options);
 	msg.heap_type = heap_type;
-	out.posted = m_control.tryPost(RGFX_CMD_HEAP_OVER_POOL, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_HEAP_OVER_POOL, msg, out);
 	return out;
 }
 
@@ -475,8 +474,7 @@ RgfxCreated RgfxSerializer::createBufferOverHostMemory(uint64_t length, uint32_t
 	msg.region_offset = region_offset;
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, msg, out);
 	return out;
 }
 
@@ -493,8 +491,7 @@ RgfxCreated RgfxSerializer::createBufferOverHostMemoryAtHostAddress(uint64_t len
 	msg.region_offset = region_offset;
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, msg, out);
 	return out;
 }
 
@@ -511,8 +508,7 @@ RgfxCreated RgfxSerializer::createBufferOverSurfacePages(uint64_t length, uint32
 	msg.block_size = block_size;
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, msg, out);
 	return out;
 }
 
@@ -643,7 +639,7 @@ void RgfxSerializer::postBufferOverPages(RgfxCreated &out, uint64_t length, uint
 	msg.offset = offset;
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
-	out.posted = m_control.tryPost(RGFX_CMD_BUFFER_OVER_PAGES, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_BUFFER_OVER_PAGES, msg, out);
 }
 
 RgfxCreated RgfxSerializer::createBufferAtOffset(RgfxObjId heap, uint64_t offset, uint64_t length,
@@ -999,8 +995,7 @@ RgfxCreated RgfxSerializer::createSharedTexture(const RgfxTextureDescriptor &des
 	msg.obj_id = out.obj_id;
 	msg.resource_id = out.resource_id;
 	msg.desc = desc;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_SHARED_TEXTURE_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_SHARED_TEXTURE_CREATE, msg, out);
 	return out;
 }
 
@@ -1081,8 +1076,7 @@ RgfxCreated RgfxSerializer::createTextureFromIOSurface(RgfxObjId buffer, uint64_
 	msg.texture.desc = desc;
 	msg.texture.writers_offset = writers_offset;
 	msg.facts = facts;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_TEXTURE_FROM_IOSURFACE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_TEXTURE_FROM_IOSURFACE, msg, out);
 	return out;
 }
 
@@ -1108,7 +1102,7 @@ RgfxCreated RgfxSerializer::createSampler(const RgfxSamplerParams &params)
 	msg.ext.reduction_mode = params.reduction_mode;
 	msg.ext.lod_bias_bits = floatBits(params.lod_bias);
 	if (m_ask == nullptr) {
-		out.posted = m_control.tryPost(RGFX_CMD_SAMPLER_CREATE, &msg, sizeof(msg), &out.seqno);
+		post(RGFX_CMD_SAMPLER_CREATE, msg, out);
 		return out;
 	}
 	msg.create.header.type = RGFX_CMD_SAMPLER_CREATE;
@@ -1236,7 +1230,7 @@ RgfxCreated RgfxSerializer::createIcb(const RgfxIcbCreate &desc)
 	RgfxIcbCreate msg = desc;
 	msg.obj_id = out.obj_id;
 	if (m_ask == nullptr) {
-		out.posted = m_control.tryPost(RGFX_CMD_ICB_CREATE, &msg, sizeof(msg), &out.seqno);
+		post(RGFX_CMD_ICB_CREATE, msg, out);
 		return out;
 	}
 	msg.header.type = RGFX_CMD_ICB_CREATE;
@@ -1449,8 +1443,7 @@ RgfxCreated RgfxSerializer::createDepthStencil(uint32_t depth_compare, bool dept
 	msg.depth_write_enabled = depth_write_enabled ? 1u : 0u;
 	msg.front = front;
 	msg.back = back;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_DEPTH_STENCIL_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_DEPTH_STENCIL_CREATE, msg, out);
 	return out;
 }
 
@@ -1941,7 +1934,7 @@ RgfxCreated RgfxSerializer::createEvent()
 
 	RgfxObjectCreate msg = {};
 	msg.obj_id = out.obj_id;
-	out.posted = m_control.tryPost(RGFX_CMD_EVENT_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_EVENT_CREATE, msg, out);
 	return out;
 }
 
@@ -1952,7 +1945,7 @@ RgfxCreated RgfxSerializer::createFence()
 
 	RgfxObjectCreate msg = {};
 	msg.obj_id = out.obj_id;
-	out.posted = m_control.tryPost(RGFX_CMD_FENCE_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_FENCE_CREATE, msg, out);
 	return out;
 }
 
@@ -1964,8 +1957,7 @@ RgfxCreated RgfxSerializer::createSharedEvent(uint64_t initial_value)
 	RgfxSharedEventCreate msg = {};
 	msg.obj_id = out.obj_id;
 	msg.initial_value = initial_value;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_SHARED_EVENT_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_SHARED_EVENT_CREATE, msg, out);
 	return out;
 }
 
@@ -1986,8 +1978,7 @@ RgfxCreated RgfxSerializer::createVideoSession(uint32_t codec, uint32_t directio
 	msg.obj_id = out.obj_id;
 	msg.codec = codec;
 	msg.direction = direction;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_VIDEO_SESSION_CREATE, &msg, sizeof(msg), &out.seqno);
+	post(RGFX_CMD_VIDEO_SESSION_CREATE, msg, out);
 	return out;
 }
 
