@@ -908,7 +908,8 @@ mod tests {
     /// On Windows the installer's prune removes no build while a QEMU runs from the QEMU
     /// directory, as reims-ctl starts it, through `qemu/current`, a junction there: Windows names
     /// a running program by the path it started from, which a newer build then took. With none
-    /// running it keeps the newest three.
+    /// running it keeps the newest three. The directory's name holds letters outside ASCII, as a
+    /// user's folder can, one of them in few code pages.
     #[cfg(windows)]
     #[test]
     fn the_installers_prune_keeps_every_build_while_a_qemu_runs_on_windows() {
@@ -920,7 +921,7 @@ mod tests {
             .iter()
             .map(|f| script_function(&text, f))
             .collect();
-        let root = std::env::temp_dir().join(format!("reims-ctl-prune-win-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("reims-ctl-prune-José-Łukasz-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let qemu = root.join("qemu");
         let builds = [

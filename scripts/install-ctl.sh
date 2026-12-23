@@ -813,8 +813,10 @@ fi
 # qemu/current, through which reims-ctl runs QEMU, and which a new build moves.
 qemu_executables() {
   if [[ ${WINDOWS:-0} == 1 ]]; then
-    # Windows' own list, as MSYS2 paths: there is no /proc/PID/exe for a Windows program.
-    powershell -NoProfile -Command '(Get-CimInstance Win32_Process).ExecutablePath' 2>/dev/null |
+    # Windows' own list, as MSYS2 paths: there is no /proc/PID/exe for a Windows program. In
+    # UTF-8, as cygpath reads it: PowerShell writes the console's code page, which makes other
+    # letters of any outside ASCII in a user's folder.
+    powershell -NoProfile -Command '[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; (Get-CimInstance Win32_Process).ExecutablePath' 2>/dev/null |
       tr -d '\r' | grep . | cygpath -u -f - 2>/dev/null || true
     return 0
   fi
