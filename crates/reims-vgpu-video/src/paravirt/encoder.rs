@@ -36,7 +36,7 @@
 //!   `kVTInvalidSessionErr`.
 //! - **Emission**: each sample the encoder gives goes to the guest in `Eemt` (waited for
 //!   [`EMIT_REPLY_WAIT`]) with the frame's UUID, as a sample buffer of one sample: its data, the
-//!   frame's own times and the decode time, the sync attachments, and the stream's format
+//!   frame's own times and the decode time, its attachments, and the stream's format
 //!   description on the first sample after it changes. A new configuration record first asks
 //!   the guest to make the description (`Efds`, waited for [`FORMAT_REPLY_WAIT`]), which the
 //!   samples carry as the guest made it. A sample buffer past the guest's
@@ -843,7 +843,10 @@ impl Worker {
     }
 
     /// `sample` as a sample buffer of one sample, in the guest's times, with the stream's format
-    /// description where it is new; the status where the stream has none.
+    /// description where it is new; the status where the stream has none. Its attachments are
+    /// those a Mac's hardware encoder writes, for H.264 and HEVC, reordering frames or not:
+    /// `NotSync` where it is, `DependsOnOthers` always, `IsDependedOnByOthers` only as false, and
+    /// no `EarlierDisplayTimesAllowed` (**measured**, an M3 Max, 2026-12-23, m3-max-112839).
     fn sample_buffer(&mut self, sample: &EncodedSample) -> Result<SampleBuffer, OsStatus> {
         if let Some(record) = &sample.configuration
             && self
@@ -877,7 +880,9 @@ impl Worker {
             attachments.push(("NotSync".to_owned(), flag(true)));
         }
         attachments.push(("DependsOnOthers".to_owned(), flag(sample.depends_on_others)));
-        attachments.push(("EarlierDisplayTimesAllowed".to_owned(), flag(false)));
+        if !sample.is_depended_on {
+            attachments.push(("IsDependedOnByOthers".to_owned(), flag(false)));
+        }
         Ok(SampleBuffer {
             sample_count: 1,
             timings: vec![SampleTiming {

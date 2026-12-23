@@ -67,6 +67,8 @@ enum Mode {
 enum Step {
     /// A sample of the frame.
     Sample,
+    /// A sample of the frame that no other predicts from.
+    Disposable,
     /// The frame dropped: a sample of no bytes.
     Dropped,
     /// The frame failed with the status.
@@ -206,6 +208,13 @@ impl BackendEncoder for FakeEncoder {
         let step = self.script.lock().pop_front();
         match step {
             Some(Step::Sample) => return Ok(vec![self.sample(frame, 0)]),
+            Some(Step::Disposable) => {
+                let mut disposable = self.sample(frame, 0);
+                if let Ok(sample) = &mut disposable {
+                    sample.is_depended_on = false;
+                }
+                return Ok(vec![disposable]);
+            }
             Some(Step::Dropped) => {
                 let mut dropped = self.sample(frame, 0);
                 if let Ok(sample) = &mut dropped {
@@ -807,7 +816,6 @@ fn a_frame_is_encoded_from_its_surface_and_emitted_with_the_streams_description(
         sample.sample_attachments,
         Some(vec![SerializedValue::Dictionary(vec![
             ("DependsOnOthers".to_owned(), yes_no(false)),
-            ("EarlierDisplayTimesAllowed".to_owned(), yes_no(false)),
         ])])
     );
     let (_, reply) = guest.next_of(b"efrm");
@@ -850,11 +858,32 @@ fn later_samples_carry_no_description_and_are_marked_not_sync() {
         Some(vec![SerializedValue::Dictionary(vec![
             ("NotSync".to_owned(), yes_no(true)),
             ("DependsOnOthers".to_owned(), yes_no(true)),
-            ("EarlierDisplayTimesAllowed".to_owned(), yes_no(false)),
         ])])
     );
     guest.next_of(b"efrm");
     assert_eq!(guest.next_release(), vec![8]);
+}
+
+/// A picture no other predicts from is said so, as a Mac's encoder says it, so that a player or
+/// an editor may drop it; one that others may predict from says nothing.
+#[test]
+fn a_sample_no_other_depends_on_is_marked_so() {
+    let guest = Guest::new(Mode::AtOnce(0), Ok(()));
+    guest.started(64, 48);
+    guest.frame(0, 7, None);
+    guest.describe();
+    guest.emitted();
+    guest.script.lock().extend([Step::Disposable]);
+    guest.frame(1, 8, None);
+    let (_, sample) = guest.emitted();
+    assert_eq!(
+        sample.unwrap().sample_attachments,
+        Some(vec![SerializedValue::Dictionary(vec![
+            ("NotSync".to_owned(), yes_no(true)),
+            ("DependsOnOthers".to_owned(), yes_no(true)),
+            ("IsDependedOnByOthers".to_owned(), yes_no(false)),
+        ])])
+    );
 }
 
 #[test]
