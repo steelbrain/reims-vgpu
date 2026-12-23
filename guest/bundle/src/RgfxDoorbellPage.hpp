@@ -6,8 +6,8 @@
 // output, kRgfxKextFeatureDoorbellPage). A 32-bit store of a queue's ring id at the page's first
 // byte then wakes the host's consumer of the ring, as the kext's doorbell call's write of
 // RGFX_REG_DOORBELL does, with no call into the kext: the store exits to the hypervisor, which
-// hands it to the host. A context with no page (a kext or host without the pages, or every page
-// held) rings through the kext's call, as before them.
+// hands it to the host. A context with no page (a host without the pages, or every page held)
+// rings through the kext's call.
 //
 // Header-only and free of IOKit, so the shell tests drive it as the device does.
 //
@@ -19,21 +19,10 @@
 
 #include "../../kext/src/RgfxUserClientABI.hpp"
 
-// How many outputs the bundle asks OpenContext for, given the kext's own word: the span where the
-// kext answers it, and with it the doorbell page where the kext answers that.
-inline uint32_t rgfxOpenContextOutputs(uint64_t kextFeatures)
+// The doorbell page OpenContext's seven outputs name: null where the seventh is 0 (the kext mapped
+// none).
+inline volatile uint32_t *rgfxDoorbellPageOf(const uint64_t *outputs)
 {
-	if ((kextFeatures & kRgfxKextFeatureContextSpan) == 0)
-		return 5;
-	return (kextFeatures & kRgfxKextFeatureDoorbellPage) != 0 ? 7 : 6;
-}
-
-// The doorbell page OpenContext's `count` outputs name: null where they are fewer than seven or the
-// seventh is 0 (the kext mapped none).
-inline volatile uint32_t *rgfxDoorbellPageOf(const uint64_t *outputs, uint32_t count)
-{
-	if (count < 7 || outputs[6] == 0)
-		return nullptr;
 	return reinterpret_cast<volatile uint32_t *>(static_cast<uintptr_t>(outputs[6]));
 }
 

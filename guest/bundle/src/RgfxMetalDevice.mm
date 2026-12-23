@@ -86,9 +86,6 @@ struct RgfxKextLink {
 	// The serializer, whose writes waiting go nowhere once the device stopped
 	// (rgfxKextWaitCompletions); null until it is made.
 	RgfxSerializer *serializer = nullptr;
-	// Whether the kext takes the process's GPU time with the completion thread's wait
-	// (kRgfxKextFeatureGpuTime).
-	bool gpuTime = false;
 };
 
 // The connection of the link at `context`, for a call into the kext, once the destroys the
@@ -276,13 +273,6 @@ void rgfxKextTakeAwaited(void *context)
 	RgfxKextLink *link = static_cast<RgfxKextLink *>(context);
 	std::lock_guard<std::mutex> take(link->takeLock);
 	rgfxKextTakeAll(link, 0);
-}
-
-// Whether the kext keeps a deferred pipeline create's answer for later: its feature word
-// (kRgfxAccelMethodFeatures) has kRgfxKextFeatureDeferredAnswers.
-bool rgfxKextDefersAnswers(const RgfxCaps &caps)
-{
-	return (caps.kextFeatures() & kRgfxKextFeatureDeferredAnswers) != 0;
 }
 
 // The serializer's lifecycle route: the kext posts the message on the control ring, stamping
@@ -497,12 +487,11 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
 {
 	io_connect_t conn = rgfxKextConn(context);
 	uint32_t outCount = 1;
-	// The GPU time completed since the last wait goes with it where the kext takes it. The kext
-	// charges it before it sleeps, so a wait a signal breaks has charged it too.
-	const bool gpuTime = static_cast<RgfxKextLink *>(context)->gpuTime;
-	const uint64_t in[2] = {last, gpuTime ? gRgfxGpuNsPending.exchange(0) : 0};
-	kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodWaitCompletions, in,
-	                                             gpuTime ? 2 : 1, now, &outCount);
+	// The GPU time completed since the last wait goes with it. The kext charges it before it
+	// sleeps, so a wait a signal breaks has charged it too.
+	const uint64_t in[2] = {last, gRgfxGpuNsPending.exchange(0)};
+	kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodWaitCompletions, in, 2, now,
+	                                             &outCount);
 	if (kr == KERN_SUCCESS)
 		return RgfxCompletionThread::kWoke;
 	if (kr == kIOReturnAborted)
@@ -1103,7 +1092,7 @@ id rgfxTargetDeviceArchitecture()
 	RgfxReplyReader *_replyReader; // the lifecycle's replies, from the kext; null until the handshake
 	std::unique_ptr<RgfxCompletionThread> _completions; // the queues' completions; null until then
 	RgfxKextLink _link;          // the lifecycle's route to the kext
-	std::shared_ptr<RgfxKnownPipelines> _knownPipelines; // null where the kext defers no answers
+	std::shared_ptr<RgfxKnownPipelines> _knownPipelines; // null until the control ring is made
 	std::unique_ptr<RgfxPipelineAwaits> _pipelineAwaits; // null where the kext takes no await
 	// The order of its command buffers across its queues (RgfxCommitOrder.hpp), made with it.
 	std::shared_ptr<RgfxCommitOrder> _commitOrder;
@@ -1252,11 +1241,9 @@ RGFX_LOG_UNRECOGNIZED
 	// The process's context: its id and address ranges, its window, its blocks and its chunks
 	// of texture resource ids, from the kext, so no two processes' rings, blocks or numbers
 	// meet, and this one maps nothing of the region but its own. The span of its GPU addresses
-	// comes sixth where the kext answers it; a kext that does not gives RGFX_CONTEXT_VA_SPAN. Its
-	// doorbell page comes seventh where the kext answers that (RgfxDoorbellPage.hpp).
-	const uint32_t ctxWanted = rgfxOpenContextOutputs(_caps.kextFeatures());
-	uint64_t ctx[7] = {0, 0, 0, 0, 0, RGFX_CONTEXT_VA_SPAN, 0};
-	uint32_t ctxCount = ctxWanted;
+	// comes sixth, and its doorbell page seventh (RgfxDoorbellPage.hpp).
+	uint64_t ctx[7] = {};
+	uint32_t ctxCount = 7;
 	kr = IOConnectCallScalarMethod(_conn, kRgfxAccelMethodOpenContext, nullptr, 0, ctx, &ctxCount);
 	if (kr == kIOReturnNoResources) {
 		// The kext has no range of GPU addresses left for another process: no device here, the
@@ -1269,7 +1256,7 @@ RGFX_LOG_UNRECOGNIZED
 		_conn = IO_OBJECT_NULL;
 		return nil;
 	}
-	if (kr != KERN_SUCCESS || ctxCount != ctxWanted || ctx[3] == 0 ||
+	if (kr != KERN_SUCCESS || ctxCount != 7 || ctx[3] == 0 ||
 	    ctx[4] < RGFX_ALLOCATIONS_OFFSET || ctx[5] == 0) {
 		os_log_error(rgfxLog(),
 		             "RGFX: OPEN_CONTEXT failed kr=0x%x (window 0x%llx, %llu bytes); no Metal "
@@ -1283,7 +1270,7 @@ RGFX_LOG_UNRECOGNIZED
 	const mach_vm_size_t mapSize = ctx[4];
 	_mapBase = addr;
 	_mapSize = mapSize;
-	_doorbellPage = rgfxDoorbellPageOf(ctx, ctxCount);
+	_doorbellPage = rgfxDoorbellPageOf(ctx);
 	volatile uint8_t *base = reinterpret_cast<volatile uint8_t *>(addr);
 	_ids.setBases(ctx[1], ctx[2], ctx[5]);
 	// The kext's calls go through the link (rgfxKextConn), after the destroys the control ring
@@ -1321,28 +1308,24 @@ RGFX_LOG_UNRECOGNIZED
 	// A refusal of a block in place is counted by its reason, which the kext's answer and this
 	// tell apart (RgfxSurfaceCopyReason).
 	rgfxIOSurfaceSetPagesTaken((_caps.features() & RGFX_FEATURE_SURFACE_PAGES) != 0);
-	// No-copy buffers over the process's own pages, where the kext makes pages blocks and the
-	// host took the feature that maps them.
-	if ((_caps.kextFeatures() & kRgfxKextFeaturePagesBlock) != 0 &&
-	    (_caps.features() & RGFX_FEATURE_PAGES_BUFFERS) != 0) {
+	// No-copy buffers over the process's own pages, where the host took the feature that maps
+	// them.
+	if ((_caps.features() & RGFX_FEATURE_PAGES_BUFFERS) != 0) {
 #if defined(__arm64__)
 		// Whole 16 KiB pages where the kext took PAGES_16K, as it rounds the blocks' ranges then.
 		_region->setPagesPage((_caps.features() & RGFX_FEATURE_PAGES_16K) != 0 ? 0x4000 : 0x1000);
 #endif
 		_region->setPagesBlockSource(&rgfxKextPagesBlock, connContext);
-		// Read-only memory that cannot change, which the host reads once, where both took the
-		// feature (RgfxFilePages.hpp); the host offers it with READ_ONLY_PAGES.
+		// Read-only memory that cannot change, which the host reads once, where it took the
+		// feature (RgfxFilePages.hpp); it offers it with READ_ONLY_PAGES.
 		_region->setUnchangingPages(
-		    (_caps.kextFeatures() & kRgfxKextFeatureUnchangingPages) != 0 &&
 		    (_caps.features() & (RGFX_FEATURE_UNCHANGING_PAGES | RGFX_FEATURE_READ_ONLY_PAGES)) ==
 		        (RGFX_FEATURE_UNCHANGING_PAGES | RGFX_FEATURE_READ_ONLY_PAGES));
-		// Anonymous memory the app's mapping alone holds among it, where the kext checks no
-		// writable block of its own covers it.
-		_region->setSoleHolderPages(_region->unchangingPages() &&
-		                            (_caps.kextFeatures() & kRgfxKextFeatureSoleHolderPages) != 0);
-		// Slabs of the kext's chunks first, where it makes them.
-		if ((_caps.kextFeatures() & kRgfxKextFeaturePagesChunked) != 0)
-			_region->setChunkedPagesSource(&rgfxKextPagesChunked, connContext);
+		// Anonymous memory the app's mapping alone holds among it: the kext checks no writable
+		// block of its own covers it.
+		_region->setSoleHolderPages(_region->unchangingPages());
+		// Slabs of the kext's chunks first.
+		_region->setChunkedPagesSource(&rgfxKextPagesChunked, connContext);
 	}
 
 	// The object lifecycle goes to the kext, which posts it on the control ring and hands back
@@ -1351,31 +1334,25 @@ RGFX_LOG_UNRECOGNIZED
 	_link.reader = _replyReader;
 	_controlRing = std::make_unique<RgfxRingWriter>(&rgfxKextSubmit, &_link, kLifecycleMessageMax);
 	// The process's destroys, and its creates and writes no one waits for that name no block, go
-	// together, where the kext takes them in one call (RgfxRingWriter::postLater).
-	if ((_caps.kextFeatures() & kRgfxKextFeatureSubmitBatch) != 0) {
-		_controlRing->setBatch(&rgfxKextSubmitBatch, kRgfxSubmitBatchBytes);
-		_link.control = _controlRing.get();
-		// A commit behind held messages hands its buffer's publish to them, where the kext makes
-		// it after them (RgfxQueuePublish.hpp): one call, not the held and then the doorbell.
-		if ((_caps.kextFeatures() & kRgfxKextFeatureQueuePublish) != 0)
-			_controlRing->setBatchPublish(&rgfxKextSubmitBatchPublish);
-	}
-	// A pipeline create equal to one the device accepted is posted without waiting, where the
-	// kext keeps its answer for later (RgfxKnownPipelines.hpp).
-	if (rgfxKextDefersAnswers(_caps)) {
-		_controlRing->setDeferred(&rgfxKextSubmitDeferred, &rgfxKextAwaitAnswer, &_link);
-		_knownPipelines = std::make_shared<RgfxKnownPipelines>();
-		// An equal create of another process is posted without waiting too, where the kext keeps
-		// the answers by pipeline key and the host gives them (RgfxSharedPipelines.hpp).
-		if ((_caps.kextFeatures() & kRgfxKextFeatureSharedPipelines) != 0)
-			_controlRing->setShared(&rgfxKextSubmitShared);
-		// An asynchronous create's handler is called once the device has compiled its pipeline,
-		// where the kext takes the ask and the host answers it (RgfxPipelineAwaits.hpp).
-		if ((_caps.kextFeatures() & kRgfxKextFeaturePipelineAwait) != 0) {
-			_pipelineAwaits = std::make_unique<RgfxPipelineAwaits>(RgfxAwaitRoute{
-			    &rgfxKextPostAwait, &rgfxKextWaitAnyAnswer, &rgfxKextTakeAwaited, &_link});
-			_link.awaits = _pipelineAwaits.get();
-		}
+	// together in one call (RgfxRingWriter::postLater).
+	_controlRing->setBatch(&rgfxKextSubmitBatch, kRgfxSubmitBatchBytes);
+	_link.control = _controlRing.get();
+	// A commit behind held messages hands its buffer's publish to them, which the kext makes after
+	// them (RgfxQueuePublish.hpp): one call, not the held and then the doorbell.
+	_controlRing->setBatchPublish(&rgfxKextSubmitBatchPublish);
+	// A pipeline create equal to one the device accepted is posted without waiting: the kext keeps
+	// its answer for later (RgfxKnownPipelines.hpp).
+	_controlRing->setDeferred(&rgfxKextSubmitDeferred, &rgfxKextAwaitAnswer, &_link);
+	_knownPipelines = std::make_shared<RgfxKnownPipelines>();
+	// An equal create of another process is posted without waiting too, by its pipeline key, where
+	// the host gives the answers (RgfxSharedPipelines.hpp).
+	_controlRing->setShared(&rgfxKextSubmitShared);
+	// An asynchronous create's handler is called once the device has compiled its pipeline, where
+	// the kext takes the ask and the host answers it (RgfxPipelineAwaits.hpp).
+	if ((_caps.kextFeatures() & kRgfxKextFeaturePipelineAwait) != 0) {
+		_pipelineAwaits = std::make_unique<RgfxPipelineAwaits>(RgfxAwaitRoute{
+		    &rgfxKextPostAwait, &rgfxKextWaitAnyAnswer, &rgfxKextTakeAwaited, &_link});
+		_link.awaits = _pipelineAwaits.get();
 	}
 	// A texture over a pages buffer waits for the device's make, where the kext took the device's
 	// hold (kRgfxKextFeatureAnsweredCreates): a make over pages may copy their bytes out and
@@ -1440,9 +1417,7 @@ RGFX_LOG_UNRECOGNIZED
 		             "RGFX: no slab thread; creates zero and frees let slabs go themselves");
 	// A block the kext has no room for is asked again once the slabs the process keeps went.
 	_region->setReclaim(&rgfxRegionReclaim, _slabs.get());
-	// The queues' completions, taken as the kext wakes the thread for them; the GPU time goes with
-	// each wait where the kext takes it (kRgfxKextFeatureGpuTime).
-	_link.gpuTime = (_caps.kextFeatures() & kRgfxKextFeatureGpuTime) != 0;
+	// The queues' completions, taken as the kext wakes the thread for them.
 	_completions = std::make_unique<RgfxCompletionThread>(&rgfxKextWaitCompletions, connContext,
 	                                                      &rgfxKextWaitCompletionsAsWaiter);
 	if (!_completions->start()) {

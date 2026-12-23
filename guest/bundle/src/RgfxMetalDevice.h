@@ -87,8 +87,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable RgfxSerializer *)serializer;
 
 /// The pipeline creates the device accepted for this process (RgfxKnownPipelines), against which
-/// an equal create is posted without waiting: null where the kext keeps no answers for later
-/// (its feature word lacks kRgfxKextFeatureDeferredAnswers), so every create waits.
+/// an equal create is posted without waiting: null until the wire handshake.
 - (std::shared_ptr<RgfxKnownPipelines>)knownPipelines;
 
 /// The process's asks of when the device has compiled a pipeline (RgfxPipelineAwaits.hpp), by
