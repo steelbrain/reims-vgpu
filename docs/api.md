@@ -456,9 +456,8 @@ budget moves with what other processes hold, and RAM is bounded at each block's 
 heaps hold more than the addresses given, the range stops at their end and the device logs a warning
 once; where the GPU answers no heap, the guest has no pool. The device logs the range it took, the
 addresses it was given, the heaps' total and the guest's RAM once, at its creation; a device with
-no pool, whether
-it was given no addresses, its GPU answers no heap or a Windows host has an arm64 guest, logs one
-warning there instead, which says why (`pool: the guest has no Shared pool: ...`).
+no pool, whether it was given no addresses or its GPU answers no heap, logs one warning there
+instead, which says why (`pool: the guest has no Shared pool: ...`).
 `rvg_graphics_device_pool_range` answers the range it took, 0 and 0 for none, and the host reserves
 that before the guest's firmware runs. `pool_host_memory` is a fact of the host's, which the host
 finds by asking its hypervisor and sets from nothing else (no option or setting of the VM's): 1
