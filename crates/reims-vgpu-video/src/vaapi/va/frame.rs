@@ -289,35 +289,11 @@ impl ReadBack<'_> {
         )
     }
 
-    /// [`ReadBack::copy_nv12_to`] or [`ReadBack::copy_p010_to`], by the
-    /// frame's depth, into planes of `y_rows` and `uv_rows` rows that may
-    /// be smaller than the frame: they take its top left, as much as fits.
-    /// A guest's format description may be smaller than its stream, and
-    /// the guest's buffers are the description's size.
-    pub fn copy_fitting_to(
-        &self,
-        (y, y_stride, y_rows): (&mut [u8], usize, usize),
-        (uv, uv_stride, uv_rows): (&mut [u8], usize, usize),
-    ) -> Result<(), Error> {
-        self.copy_into(
-            PlaneRows {
-                bytes: y,
-                bytes_per_row: y_stride,
-                rows: y_rows,
-                row_bytes: y_stride,
-            },
-            PlaneRows {
-                bytes: uv,
-                bytes_per_row: uv_stride,
-                rows: uv_rows,
-                row_bytes: uv_stride,
-            },
-        )
-    }
-
-    /// [`ReadBack::copy_fitting_to`] into planes whose rows hold `row_bytes` of the picture each,
-    /// which may be fewer than their `bytes_per_row`: what lies past them in a row (another
-    /// texture's bytes, inside a larger plane) is left as it was.
+    /// Copies the frame, cropped, into planes of its depth, as much of its top left as fits: a
+    /// guest's format description may be smaller than its stream, and the guest's buffers are the
+    /// description's size. The planes' rows hold `row_bytes` of the picture each, which may be
+    /// fewer than their `bytes_per_row`: what lies past them in a row (another texture's bytes,
+    /// inside a larger plane) is left as it was.
     pub fn copy_into(&self, y: PlaneRows<'_>, uv: PlaneRows<'_>) -> Result<(), Error> {
         self.copy_rows_into(y, uv, self.frame.rect.height)
             .map(|_| ())

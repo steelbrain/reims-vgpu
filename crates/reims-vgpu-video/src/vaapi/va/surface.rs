@@ -1485,6 +1485,6 @@ struct MappedImage {
     planes: [(usize, usize); 2],
 }
 
-fn to_usize(value: u32) -> usize {
+pub(super) fn to_usize(value: u32) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }

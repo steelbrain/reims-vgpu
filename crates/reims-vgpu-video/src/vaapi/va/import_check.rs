@@ -70,7 +70,7 @@ use super::ffi;
 #[cfg(unix)]
 use super::host_memory::HostMemory;
 use super::image::Image;
-use super::surface::{SurfaceFormat, SurfacePool};
+use super::surface::{SurfaceFormat, SurfacePool, to_usize};
 #[cfg(unix)]
 use super::zero_copy::ImportPlanes;
 use super::zero_copy::PackedTarget;
@@ -674,10 +674,6 @@ impl DeviceMemory for TrialMemory {
             offsets: ranges.iter().map(|&(at, _)| (at - start) as u64).collect(),
         })
     }
-}
-
-fn to_usize(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]

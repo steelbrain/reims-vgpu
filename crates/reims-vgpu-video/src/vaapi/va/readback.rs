@@ -32,7 +32,7 @@ use super::dma_buf::Import;
 use super::ffi;
 #[cfg(unix)]
 use super::host_memory::HostMemory;
-use super::surface::{Rect, SurfaceFormat};
+use super::surface::{Rect, SurfaceFormat, to_usize};
 use super::vpp_ffi as vpp;
 use super::wait::{self, Work};
 use super::zero_copy::{PAGE, gcd};
@@ -841,10 +841,6 @@ pub(crate) fn end_read(fd: RawFd) {
 fn sync(fd: RawFd, flags: u64) {
     // SAFETY: a dma-buf's descriptor and a `struct dma_buf_sync`.
     unsafe { ioctl(fd, DMA_BUF_IOCTL_SYNC, &raw const flags) };
-}
-
-fn to_usize(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 /// The staged way back on Windows: none, as Windows makes no dma-buf to import host memory of
