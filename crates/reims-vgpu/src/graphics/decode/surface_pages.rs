@@ -6237,6 +6237,7 @@ pub(super) mod tests {
         const CYCLE: u64 = 81;
         const { assert!(CYCLE * 0x7e_9000 <= CACHED_BYTES, "the guest's cycle fits") };
         let mut r = rig(3 * CYCLE + 8);
+        r.p.fake_vm().set_mappings_alone(true);
         let runs = |i: u64| [(3 * i + 2, 1), (3 * i + 1, 1), (3 * i, 1)];
         for round in 0..3 {
             let before = r.dec.views_of_surfaces().counts();
@@ -6269,6 +6270,7 @@ pub(super) mod tests {
         let page = FakePlatform::new().vm().page_size();
         let quarter = (10 << 20) / page;
         let mut r = rig(4 * quarter + 8);
+        r.p.fake_vm().set_mappings_alone(true);
         let runs = [
             (3 * quarter, quarter),
             (2 * quarter, quarter),
