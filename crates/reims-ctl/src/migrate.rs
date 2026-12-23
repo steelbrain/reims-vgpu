@@ -1,11 +1,11 @@
 //! What an update of reims-ctl changes in the VMs an older one made: each migration runs once, at
 //! the first run of the new reims-ctl (the restart after `update`, or any later command), on every
-//! VM it is for that is stopped then; a VM running then gets it at its next start
-//! ([`at_start`]). Each change is told in one line a VM, and a VM it can't change stays as it was,
+//! VM it is for that is stopped then; a VM running then, or whose settings can't be read, as one
+//! on a drive that is not plugged in, gets it at its next start ([`at_start`]). Each change is told in one line a VM, and a VM it can't change stays as it was,
 //! told why and how to change it by hand.
 //!
 //! The record is `migrations.toml` in the config directory: `done`, the last migration run, and
-//! `deferred`, the directories of the VMs that were running then. A lock beside it,
+//! `deferred`, the directories of the VMs that wait for their next start. A lock beside it,
 //! `migrations.lock`, keeps two reims-ctl starting at once from migrating a VM twice.
 //!
 //! Migrations 1 to 4 each make a VM's OpenCore image again, presenting the same Mac
@@ -75,7 +75,8 @@ struct State {
     /// The last migration run.
     #[serde(default)]
     done: u32,
-    /// The VMs that were running then, by their directories.
+    /// The VMs that wait for their next start, by their directories: those that were running then,
+    /// or whose settings could not be read.
     #[serde(default)]
     deferred: Vec<PathBuf>,
 }
@@ -372,8 +373,14 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         let mut vm = match Vm::load(&e.dir) {
             Ok(vm) => vm,
             Err(err) => {
-                say(&format!("{}: left as it was: {err:#}", e.name));
+                say(&format!(
+                    "{}: left as it was, and updated at its next start: {err:#}",
+                    e.name
+                ));
                 told = true;
+                if !state.deferred.iter().any(|d| same_dir(d, &e.dir)) {
+                    state.deferred.push(e.dir.clone());
+                }
                 continue;
             }
         };
@@ -470,8 +477,10 @@ pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Whether `a` and `b` are one directory: by their paths alone where either is not there, as two
+/// on a drive that is not plugged in.
 fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok()
+    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// Carries out migration `n`'s `plan` on `vm`: the line telling what happened, or None where
@@ -1691,6 +1700,46 @@ mod tests {
         let mut said = Vec::new();
         at_start(&mut v, &mut |s| said.push(s.to_string()));
         assert!(said.is_empty(), "{said:?}");
+    }
+
+    /// VMs whose directories are not there as the migrations run, as those on a drive that is not
+    /// plugged in, are said to be left as they were, each of them waits, and each is updated at its
+    /// next start, once the drive is back.
+    #[test]
+    fn vms_on_a_drive_that_is_not_there_are_updated_at_their_next_starts() {
+        let env = crate::testenv::Env::new("migrate-unplugged");
+        let made = env.root.join("made.img");
+        std::fs::write(&made, qcow2(&oc_image(plist("").as_bytes()))).unwrap();
+        util(&env, &made, &env.root.join("args"), false);
+        let (drive, unplugged) = (env.root.join("drive"), env.root.join("unplugged"));
+        let names = ["one", "two"];
+        let mut reg = Registry::default();
+        for name in names {
+            let dir = drive.join(name);
+            vm(&dir, "q35-x86_64", Some("vmware-svga"), &entry("Lilu.kext"));
+            reg.add(name, &dir).unwrap();
+        }
+        reg.save().unwrap();
+        std::fs::rename(&drive, &unplugged).unwrap();
+        let mut said = Vec::new();
+        run(&mut |s| said.push(s.to_string()));
+        for name in names {
+            let left = format!("{name}: left as it was, and updated at its next start: ");
+            assert!(said.iter().any(|s| s.starts_with(&left)), "{said:?}");
+        }
+        let state = load().unwrap();
+        assert_eq!(state.done, CURRENT);
+        assert_eq!(state.deferred, names.map(|n| drive.join(n)));
+
+        std::fs::rename(&unplugged, &drive).unwrap();
+        for name in names {
+            let mut v = Vm::load(&drive.join(name)).unwrap();
+            let mut said = Vec::new();
+            at_start(&mut v, &mut |s| said.push(s.to_string()));
+            assert_eq!(said.len(), 1, "{name}: {said:?}");
+            assert_eq!(plan_of(4, &v, false), Plan::Skip, "{name}");
+        }
+        assert!(load().unwrap().deferred.is_empty());
     }
 
     /// A VM whose settings name a QEMU, accelerator, CPU and option ROM of its own and keep its
