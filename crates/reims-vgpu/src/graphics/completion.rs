@@ -233,14 +233,21 @@ pub fn cb_refused_named(
 /// carries the code as its error's, and a failed buffer whose error is
 /// `MTLCommandBufferErrorNone` (0) is one Metal never gives.
 pub fn cb_failed(cb_obj_id: u64, seqno: u64) -> RgfxCbComplete {
-    posted(RgfxCbComplete {
+    posted(cb_untold(cb_obj_id, seqno))
+}
+
+/// [`cb_failed`]'s record for a command buffer whose context closed before it failed: its queue
+/// ended at the close, so the record reaches no guest, and is neither logged nor counted as one
+/// that does.
+pub fn cb_untold(cb_obj_id: u64, seqno: u64) -> RgfxCbComplete {
+    RgfxCbComplete {
         header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, size_of::<RgfxCbComplete>(), seqno),
         cb_obj_id,
         gpu_start_ns: 0,
         gpu_end_ns: 0,
         status: RGFX_CB_INTERNAL,
         error_code: MTL_CB_ERROR_INTERNAL as u32,
-    })
+    }
 }
 
 /// [`cb_failed`]'s record where the platform had no memory to carry the command buffer out, as at a

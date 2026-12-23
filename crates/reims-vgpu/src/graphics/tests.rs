@@ -4083,6 +4083,76 @@ fn a_command_buffer_naming_a_pending_pipeline_waits_for_it() {
     next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
 }
 
+/// A command buffer waiting for a pipeline's compile as its process ends finds no pipeline once
+/// the close has cancelled the compile. Its queue ended at the close, so nobody is told: nothing
+/// is logged at warn and nothing counted, as for one that comes after the close
+#[test]
+fn a_buffer_its_context_s_close_leaves_no_pipeline_fails_quietly() {
+    use reims_vgpu_graphics::ops::compute::{
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+    };
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SUBMITTED, RgfxComputePassDesc,
+    };
+
+    const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    let counted = || {
+        ["decode-faulted", "command-buffers-failed-internal"].map(|kind| {
+            (reims_vgpu_vulkan::answer::counts().into_iter())
+                .find(|(code, _)| code == kind)
+                .map_or(0, |(_, n)| n)
+        })
+    };
+    let (device, platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let at = (SUBMIT_OFF, COMPLETE_OFF);
+    let made = create_queue(&device, &mut guest, 3, 1, at, RING_DATA, 0);
+    assert_eq!(made, RGFX_STATUS_OK);
+    make_library(&device, &mut guest, obj(3, 10));
+    device.control.pool.hold();
+    guest.send(&device, compute_pipeline_create(obj(3, 11), obj(3, 10)));
+    let mut ring = QueueRing::new(&device, SUBMIT_OFF, COMPLETE_OFF, u64::from(RING_DATA));
+    let pass = RgfxComputePassDesc::default();
+    let set = RgfxComputeOpSetComputePipelineState {
+        pipeline_obj_id: obj(3, 11),
+    };
+    let ops: [(u16, &[u8]); 4] = [
+        (RGFX_OP_ENCODER_BEGIN_COMPUTE, pass.as_bytes()),
+        (RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, set.as_bytes()),
+        (RGFX_OP_ENCODER_END, &[]),
+        (RGFX_OP_SUBMITTED, &[]),
+    ];
+    ring.send(&device, command_buffer_of(obj(3, 1), 100, &ops));
+    submitted_then_scheduled(&mut ring, 100);
+
+    let before = counted();
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Debug);
+    guest.send(&device, context_close(3));
+    let close = guest.seqno;
+    // Answered once the buffer has finished, its stand-in on the GPU done.
+    completing(
+        &platform,
+        |_| false,
+        || loop {
+            let bytes = guest.event_unstored().expect("the close was answered");
+            let (header, _) = RgfxMsgHeader::read_from_prefix(&bytes).unwrap();
+            if header.seqno == close {
+                break;
+            }
+        },
+    );
+    let lines = lines.end();
+    device.control.pool.release();
+    let holding = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(holding("faulted as its context closed"), 1, "{lines:?}");
+    assert_eq!(holding(") faulted: "), 0, "{lines:?}");
+    assert_eq!(holding("tells the guest it failed"), 0, "{lines:?}");
+    assert_eq!(counted(), before);
+}
+
 /// A command buffer that uses an IOSurface and waits for a pipeline's compile, its own or that of
 /// a buffer before it on its queue, gets its `CB_SUBMITTED` and `CB_SCHEDULED` once the compile
 /// has ended, so its process hands the surface over no sooner; one that uses no surface, one of

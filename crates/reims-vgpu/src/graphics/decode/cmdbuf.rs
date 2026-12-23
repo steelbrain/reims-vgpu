@@ -191,7 +191,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::super::completion::{
-    cb_complete, cb_failed, cb_out_of_memory, cb_refused_named, cb_unlanded,
+    cb_complete, cb_failed, cb_out_of_memory, cb_refused_named, cb_unlanded, cb_untold,
 };
 use super::super::{present, rt_now};
 use super::commit_order::Until;
@@ -3098,7 +3098,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `submitted` and its `scheduled`; then it posts the values the buffer signalled its shared
     /// events to that no notification posted ([`Signals::finish`]), then its completion, which
     /// for a `stand_in` ([`Self::stand_in_for_failed`]) is its failure whatever the stand-in's
-    /// outcome ([`cb_out_of_memory`] where `told` is memory's), and for a buffer one of whose
+    /// outcome ([`cb_out_of_memory`] where `told` is memory's; not counted where its context
+    /// closed meanwhile, [`cb_untold`]), and for a buffer one of whose
     /// decodes' pictures did not land is its failure too ([`cb_unlanded`]); for one that `told` it
     /// named an object whose create the host refused, and that the platform completed with no
     /// error, it is the error of the object's cause ([`cb_refused_named`],
@@ -3119,6 +3120,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> CompletedHandler {
         let sink = self.sinks.completion.clone();
         let context = self.context;
+        let closed = stand_in.then(|| Arc::clone(&self.shared.closed));
         let signals = events.signals;
         let landings = events.landings;
         let synced = SyncLanding::join(events.synced);
@@ -3228,7 +3230,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             let unlanded = (landings.iter()).fold(false, |any, landed| {
                 landed.post().unwrap_or_else(|| landed.failed()) | any
             });
-            let record = if stand_in {
+            let untold = (closed.zip(context)).is_some_and(|(closed, c)| closed.closed(c));
+            let record = if untold {
+                cb_untold(cb_obj_id, seqno)
+            } else if stand_in {
                 match told {
                     Some(super::refused::Cause::Memory) => cb_out_of_memory(cb_obj_id, seqno),
                     _ => cb_failed(cb_obj_id, seqno),

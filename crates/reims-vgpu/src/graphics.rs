@@ -4124,6 +4124,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         marks.pages();
         entry::run(|| {
             let decoder = self.decoder();
+            // Before its compiles end, so a command buffer that waited for one, and now finds no
+            // pipeline, is known as a closed context's ([`Self::report`]).
+            decoder.mark_closed(context);
             // Its compiles first, so none stores a pipeline in the table its close empties.
             self.pending.cancel_context(context);
             let (dropped, closed) = decoder.close_tables(&self.device, context);
@@ -5523,6 +5526,16 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 if !stood_in {
                     self.fail_queue_command_buffer(poster, message, false);
                 }
+            }
+            // Its context closed as it was carried out, and what it named went with the close, a
+            // pipeline whose compile it waited for among it. As above, nobody is left to tell.
+            Err(raise) if self.sender(poster, message).closed_since() => {
+                let (ty, seqno, obj_id) = message_identity(message);
+                log::debug!(
+                    target: "reims_vgpu::graphics",
+                    "a message (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted as its \
+                     context closed: {raise}"
+                );
             }
             Err(raise) => {
                 let (ty, seqno, obj_id) = message_identity(message);

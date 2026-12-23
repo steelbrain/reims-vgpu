@@ -1231,7 +1231,7 @@ pub(crate) struct Shared<P: Platform> {
     /// (diagnostics only: [`waits`]).
     waits: waits::WaitWatch<P>,
     /// The contexts closed since the device's reset, and the resets ([`ClosedContexts`]).
-    closed: ClosedContexts,
+    closed: Arc<ClosedContexts>,
     /// Whether the device's GPU shares the CPU's memory, where a `Managed` texture is one copy
     /// over its CPU copy ([`GraphicsDecoder::set_unified_memory`]).
     unified_memory: AtomicBool,
@@ -2085,7 +2085,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             id_chunks: Mutex::new(
                 vec![None; RGFX_RESOURCE_ID_SMALL_CHUNKS as usize].into_boxed_slice(),
             ),
-            closed: ClosedContexts::default(),
+            closed: Arc::default(),
             unified_memory: AtomicBool::new(false),
             max_buffer_length: AtomicU64::new(0),
             pins_in_blocks: AtomicBool::new(false),
@@ -3930,6 +3930,18 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.context.is_some_and(|context| {
             self.context_state(context).is_none() && self.shared.closed.closed(context)
         })
+    }
+
+    /// Whether the current context closed since the device's reset, this message's work begun or
+    /// not.
+    pub(crate) fn closed_since(&self) -> bool {
+        (self.context).is_some_and(|context| self.shared.closed.closed(context))
+    }
+
+    /// `context`'s close begins, its state still held: what of its work fails from here on is a
+    /// closed context's ([`Self::closed_since`]).
+    pub(crate) fn mark_closed(&self, context: u32) {
+        self.shared.closed.close(context);
     }
 
     /// How many contexts the decoder holds a state of.
