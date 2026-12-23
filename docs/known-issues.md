@@ -518,12 +518,6 @@ the fingers as it does on a real trackpad. Use the browser's buttons, or Command
 start. The VM's boot loader, OpenCore, sets both values again each time: boot arguments of its
 own, and System Integrity Protection on. No `reims-ctl` setting changes them.
 
-OpenCore reads them from `EFI/OC/config.plist` on its own small disk, which macOS in the VM can
-mount and write: `boot-args`, where yours go after the ones there, and `csr-active-config`, under
-`NVRAM` > `Add`. From the code, an edit there lasts until `reims-ctl` makes that disk again, as it
-does when an update brings new macOS drivers. We haven't tried it. A mistake in that file can keep
-the VM from starting, so take a snapshot first (`reims-ctl snapshot take`).
-
 ## Text your host composes doesn't reach the guest
 
 The VM's window works like a keyboard plugged into the guest. Each key you press reaches the guest
