@@ -261,7 +261,7 @@ use crate::core::platform::os::Clock as _;
 use crate::core::platform::os::clock::MonoTime;
 use crate::core::platform::values::PagesAccess;
 use crate::core::sync::Mutex;
-use crate::first_time;
+use crate::{counted, first_time};
 
 use super::RtPlatform;
 use super::buffer::RtBuffer;
@@ -1067,15 +1067,12 @@ pub(super) fn store_outs(sel: &'static str, mut blocks: impl Iterator<Item = rt:
     if !any() || !blocks.any(drops) {
         return;
     }
-    crate::answer::count_kind(STORE_OUTS_CODE);
-    if first_time!() {
-        log::warn!(
-            target: super::TARGET,
-            "{sel}: a render pass stores into a texture over pages whose GPU writes are dropped; \
-             the store is dropped with them, as the 5300M and the UHD 630 drop it, where the M3 \
-             Max's GPU faults it ({STORE_OUTS_CODE}), counted from here"
-        );
-    }
+    counted!(
+        warn, STORE_OUTS_CODE, target: super::TARGET,
+        "{sel}: a render pass stores into a texture over pages whose GPU writes are dropped; \
+         the store is dropped with them, as the 5300M and the UHD 630 drop it, where the M3 \
+         Max's GPU faults it ({STORE_OUTS_CODE}), counted from here"
+    );
 }
 
 /// Writes into each of `copies`, those a command buffer uses, the bytes the CPU changed in its

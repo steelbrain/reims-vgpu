@@ -125,7 +125,7 @@ use crate::core::platform::types::{MtlRegion, NsRange, Swizzle};
 use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
-use crate::first_time;
+use crate::{counted, first_time};
 use crate::recorder::recorded;
 
 use super::buffer::RtBuffer;
@@ -1247,16 +1247,13 @@ impl RtObj<RtDevice> {
                     rt::Error::Unsupported(rt::Gap::HeapTexture { .. }) => UNPLACED_OWN_CODE,
                     _ => UNPLACED_REFUSED_CODE,
                 };
-                crate::answer::count_kind(code);
-                if first_time!() {
-                    log::info!(
-                        kind:% = code;
-                        "a shape's image of format {} and {}x{}: rt places none in a block of its \
-                         own ({error:?}); it takes rt's image as before ({code}; the rest are \
-                         counted)",
-                        desc.pixel_format, desc.width, desc.height
-                    );
-                }
+                counted!(
+                    info, code,
+                    "a shape's image of format {} and {}x{}: rt places none in a block of its \
+                     own ({error:?}); it takes rt's image as before ({code}; the rest are \
+                     counted)",
+                    desc.pixel_format, desc.width, desc.height
+                );
                 return None;
             }
         };

@@ -59,7 +59,7 @@ use reims_vgpu_vulkan::core::platform::types::{NsRange, PixelFormatInfo};
 use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
-use reims_vgpu_vulkan::first_time;
+use reims_vgpu_vulkan::counted;
 use reims_vgpu_vulkan::gpu::no_texture::{views_with_usage, views_without_usage};
 
 use super::surface_cache::shapes::{
@@ -213,15 +213,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         drop(old);
         self.surface_caches
             .count_shapes(|c| c.uncached_refused += 1);
-        reims_vgpu_vulkan::answer::count_kind(UNCACHED_COPIED);
-        if first_time!() {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = UNCACHED_COPIED;
-                "the IOSurface block at {block:#x}: named with no device cache, which every \
-                 surface takes in the per-shape form; refused, the surface takes a copy block \
-                 ({UNCACHED_COPIED}; the rest are counted)"
-            );
-        }
+        counted!(
+            warn, UNCACHED_COPIED, target: "reims_vgpu::graphics",
+            "the IOSurface block at {block:#x}: named with no device cache, which every \
+             surface takes in the per-shape form; refused, the surface takes a copy block \
+             ({UNCACHED_COPIED}; the rest are counted)"
+        );
         RGFX_STATUS_REFUSED
     }
 
@@ -405,16 +402,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             return true;
         }
         caches.count_shapes(|c| c.format_storage += 1);
-        reims_vgpu_vulkan::answer::count_kind(FORMAT_STORAGE);
-        if first_time!() {
-            log::info!(
-                target: "reims_vgpu::graphics", kind:% = FORMAT_STORAGE;
-                "the texture {:#x} over plane {} of the IOSurface {}: in format {pixel_format}, \
-                 neither its plain shape's format {shape_format} nor its sRGB sibling, it takes \
-                 the storage shape of its extent ({FORMAT_STORAGE}; the rest are counted)",
-                m.obj_id, m.plane, m.iosurface_id
-            );
-        }
+        counted!(
+            info, FORMAT_STORAGE, target: "reims_vgpu::graphics",
+            "the texture {:#x} over plane {} of the IOSurface {}: in format {pixel_format}, \
+             neither its plain shape's format {shape_format} nor its sRGB sibling, it takes \
+             the storage shape of its extent ({FORMAT_STORAGE}; the rest are counted)",
+            m.obj_id, m.plane, m.iosurface_id
+        );
         false
     }
 

@@ -297,7 +297,7 @@ use crate::core::platform::values::{
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
-use crate::first_time;
+use crate::{counted, first_time};
 use crate::gpu::device::descriptor_options;
 use crate::recorder::recorded;
 
@@ -1923,15 +1923,12 @@ fn not_again(
     {
         return;
     }
-    crate::answer::count_kind(IMPORTS_NOT_AGAIN);
-    if first_time!() {
-        log::info!(
-            target: TARGET,
-            "{sel}: the pages of a no-copy buffer or heap were imported so that no later process \
-             takes the import at its GPU address again, and the VM is not suspended while it \
-             lives; each such import is counted from here ({IMPORTS_NOT_AGAIN})"
-        );
-    }
+    counted!(
+        info, IMPORTS_NOT_AGAIN, target: TARGET,
+        "{sel}: the pages of a no-copy buffer or heap were imported so that no later process \
+         takes the import at its GPU address again, and the VM is not suspended while it \
+         lives; each such import is counted from here ({IMPORTS_NOT_AGAIN})"
+    );
 }
 
 /// [`import_pages`]'s import of the `len` bytes of whole pages at `at`, for `sel`, for a make of
@@ -2611,15 +2608,12 @@ fn both_refused(sel: &'static str, dma_buf: &rt::Error, pointer: &rt::Error) {
     if matches!(dma_buf, rt::Error::Quiesced) || matches!(pointer, rt::Error::Quiesced) {
         return;
     }
-    crate::answer::count_kind(IMPORTS_DMA_BUF_AND_POINTER_REFUSED);
-    if first_time!() {
-        log::info!(
-            target: TARGET,
-            "{sel}: metal2vulkan-runtime refused both a dma-buf of the pages of a no-copy buffer \
-             or heap ({dma_buf}) and their pointer ({pointer}); each such import is counted from \
-             here ({IMPORTS_DMA_BUF_AND_POINTER_REFUSED})"
-        );
-    }
+    counted!(
+        info, IMPORTS_DMA_BUF_AND_POINTER_REFUSED, target: TARGET,
+        "{sel}: metal2vulkan-runtime refused both a dma-buf of the pages of a no-copy buffer \
+         or heap ({dma_buf}) and their pointer ({pointer}); each such import is counted from \
+         here ({IMPORTS_DMA_BUF_AND_POINTER_REFUSED})"
+    );
 }
 
 /// The import of `pages`, the `len` bytes of whole pages at their address, for `sel`, for a make
@@ -2711,15 +2705,12 @@ fn copied(
             let first = at.as_ptr().addr().to_u64();
             (homes.0.lock()).insert(block.id, Mapped { first, again: None });
             super::diag::copy_made(block.id);
-            crate::answer::count_kind(IMPORTS_COPIED);
-            if first_time!() {
-                log::info!(
-                    target: TARGET,
-                    "{sel}: the pages of a no-copy buffer or heap were imported as a copy ({why}), \
-                     synced at each commit and completion; each such import is counted from here \
-                     ({IMPORTS_COPIED})"
-                );
-            }
+            counted!(
+                info, IMPORTS_COPIED, target: TARGET,
+                "{sel}: the pages of a no-copy buffer or heap were imported as a copy ({why}), \
+                 synced at each commit and completion; each such import is counted from here \
+                 ({IMPORTS_COPIED})"
+            );
             Some((block, 0))
         }
         Err(uncopied) => {
@@ -2848,30 +2839,24 @@ fn imports_rise() {
 /// Counts a buffer or heap pinned at `pin` and made at rt's address ([`UNPINNED_CODE`]); the
 /// process's first writes its line.
 pub(super) fn unpinned(sel: &'static str, pin: u64) {
-    crate::answer::count_kind(UNPINNED_CODE);
-    if first_time!() {
-        log::warn!(
-            target: TARGET,
-            "{sel}: the guest pinned it at {pin:#x}, in no block the device knows that it names, \
-             so it lies at metal2vulkan-runtime's address, which the guest's pointers to it do not \
-             hold ({UNPINNED_CODE}), counted from here"
-        );
-    }
+    counted!(
+        warn, UNPINNED_CODE, target: TARGET,
+        "{sel}: the guest pinned it at {pin:#x}, in no block the device knows that it names, \
+         so it lies at metal2vulkan-runtime's address, which the guest's pointers to it do not \
+         hold ({UNPINNED_CODE}), counted from here"
+    );
 }
 
 /// Counts a no-copy buffer or a heap of option bit 24 ([`READ_ONLY_CODE`]); the process's first
 /// writes its line.
 pub(super) fn read_only(sel: &'static str) {
-    crate::answer::count_kind(READ_ONLY_CODE);
-    if first_time!() {
-        log::warn!(
-            target: TARGET,
-            "{sel}: option bit 24 (read-only) is taken and answered without, and the GPU's \
-             writes reach a no-copy buffer's bytes in a known block, as the x86 Macs' GPUs write \
-             them, where the M3 Max drops a kernel's and a blit's writes and faults a render \
-             pass's store ({READ_ONLY_CODE}), counted from here"
-        );
-    }
+    counted!(
+        warn, READ_ONLY_CODE, target: TARGET,
+        "{sel}: option bit 24 (read-only) is taken and answered without, and the GPU's \
+         writes reach a no-copy buffer's bytes in a known block, as the x86 Macs' GPUs write \
+         them, where the M3 Max drops a kernel's and a blit's writes and faults a render \
+         pass's store ({READ_ONLY_CODE}), counted from here"
+    );
 }
 
 impl RtBuffer {
@@ -3315,20 +3300,17 @@ fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Er
     if d.mipmap_level_count <= 1 {
         return false;
     }
-    crate::answer::count_kind(TILED_LEVELS_GAP_CODE);
-    if first_time!() {
-        log::warn!(
-            target: "reims_vgpu_vulkan::rt_platform",
-            "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: level 0 alone, by \
-             the platform's own take, as the runtime makes no such levels (Gap::{gap}), where \
-             the x86 Macs make them ({TILED_LEVELS_GAP_CODE}), counted from here",
-            d.mipmap_level_count,
-            d.pixel_format,
-            tiled_levels_gap_kind(d.pixel_format),
-            d.width,
-            d.height,
-        );
-    }
+    counted!(
+        warn, TILED_LEVELS_GAP_CODE, target: "reims_vgpu_vulkan::rt_platform",
+        "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: level 0 alone, by \
+         the platform's own take, as the runtime makes no such levels (Gap::{gap}), where \
+         the x86 Macs make them ({TILED_LEVELS_GAP_CODE}), counted from here",
+        d.mipmap_level_count,
+        d.pixel_format,
+        tiled_levels_gap_kind(d.pixel_format),
+        d.width,
+        d.height,
+    );
     true
 }
 

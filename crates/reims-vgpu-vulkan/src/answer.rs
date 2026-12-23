@@ -307,6 +307,19 @@ macro_rules! first_time {
     }};
 }
 
+/// Counts one more of the degradation of a code ([`count_kind`](crate::answer::count_kind)), and
+/// logs the line that follows, at the level named, the first time the process reaches the place:
+/// `counted!(warn, CODE, target: TARGET, "…")`.
+#[macro_export]
+macro_rules! counted {
+    ($level:ident, $code:expr, $($line:tt)+) => {{
+        $crate::answer::count_kind($code);
+        if $crate::first_time!() {
+            log::$level!($($line)+);
+        }
+    }};
+}
+
 /// Counts one more of the degradation of code `code`: a fallback, refusal, failure or unsupported
 /// case, on the degradations' line ([`write_counts`]). Its own line is the caller's to log, once
 /// per kind (docs/conventions.md).

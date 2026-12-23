@@ -180,7 +180,8 @@ where core may use `unsafe` and which lints it denies.
     of the work done: how many of something a healthy boot makes too, and
     each amount in bytes or nanoseconds. Which of the two a code is, its
     caller says where it counts it (`answer::count_kind`,
-    `answer::count_measure`): a new measure is no degradation to look at,
+    `answer::count_measure`; `counted!` counts a degradation and logs the
+    process's first): a new measure is no degradation to look at,
     and a fallback, refusal or failure is never counted as a measure
     alone. What a code counts is said in the doc comment where it is
     declared, which `git grep '"<code>"' crates` finds. A code whose last

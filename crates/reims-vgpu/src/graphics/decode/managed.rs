@@ -118,7 +118,7 @@ use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, Ns
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
-use reims_vgpu_vulkan::first_time;
+use reims_vgpu_vulkan::counted;
 use zerocopy::IntoBytes as _;
 
 use super::super::copy_counts;
@@ -569,16 +569,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         // The at-copy create the platform made elsewhere: kept there, as the create without the
         // bit makes it, since Metal makes the buffer (the module doc, "At the copy's address").
         if (self.shared.managed_at_copy).load(Ordering::Acquire) && pin != Some(made) {
-            reims_vgpu_vulkan::answer::count_kind(MANAGED_AT_COPY_UNKEPT);
-            if first_time!() {
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = MANAGED_AT_COPY_UNKEPT;
-                    "the Managed buffer {:#x} at its CPU copy {:#x}'s address {:#x}: the \
-                     platform made it at {made:#x}, where it is kept, as without \
-                     MANAGED_AT_COPY ({MANAGED_AT_COPY_UNKEPT}; the rest are counted)",
-                    m.obj_id, m.cpu_buffer_obj_id, m.gpu_address
-                );
-            }
+            counted!(
+                warn, MANAGED_AT_COPY_UNKEPT, target: "reims_vgpu::graphics",
+                "the Managed buffer {:#x} at its CPU copy {:#x}'s address {:#x}: the \
+                 platform made it at {made:#x}, where it is kept, as without \
+                 MANAGED_AT_COPY ({MANAGED_AT_COPY_UNKEPT}; the rest are counted)",
+                m.obj_id, m.cpu_buffer_obj_id, m.gpu_address
+            );
         }
         let live = self.made_as(kind, pin, made);
         let bytes = GuestBytes {

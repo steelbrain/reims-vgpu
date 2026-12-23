@@ -632,7 +632,7 @@ use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::{
     Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard,
 };
-use reims_vgpu_vulkan::first_time;
+use reims_vgpu_vulkan::counted;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
 use super::age_timer::{AgeStop, AgeTimer};
@@ -6022,18 +6022,15 @@ impl<P: Platform> SurfaceCaches<P> {
             done.push(key);
             if keys[..at].iter().any(|(_, k)| k.same_plane(&key)) {
                 self.counts.shapes.unordered += 1;
-                reims_vgpu_vulkan::answer::count_kind(shapes::UNORDERED_WRITES);
-                if first_time!() {
-                    log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = shapes::UNORDERED_WRITES;
-                        "the IOSurface block at {block:#x}: an encoder may have written two \
-                         textures of different shapes over its plane {}, whose writes the \
-                         per-shape form cannot order; the one bound last is taken as the \
-                         plane's write ({}; the rest are counted)",
-                        key.plane,
-                        shapes::UNORDERED_WRITES
-                    );
-                }
+                counted!(
+                    warn, shapes::UNORDERED_WRITES, target: "reims_vgpu::graphics",
+                    "the IOSurface block at {block:#x}: an encoder may have written two \
+                     textures of different shapes over its plane {}, whose writes the \
+                     per-shape form cannot order; the one bound last is taken as the \
+                     plane's write ({}; the rest are counted)",
+                    key.plane,
+                    shapes::UNORDERED_WRITES
+                );
             }
             let others: Vec<(u64, bool)> = (cache.shapes.iter())
                 .filter(|s| s.id() != source && s.key.same_plane(&key))
@@ -6243,18 +6240,15 @@ impl<P: Platform> SurfaceCaches<P> {
         self.counts.shapes.aged_again += u64::from(again == shapes::Again::Aged);
         if order_case {
             self.counts.shapes.order_case += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::ORDER_CASE);
-            if first_time!() {
-                log::info!(
-                    target: "reims_vgpu::graphics", kind:% = shapes::ORDER_CASE;
-                    "the IOSurface block at {block:#x}: a {} shape made over its plane {}, which \
-                     holds a {} one; rule 1 keeps the two current ({}; the rest are counted)",
-                    if key.storage { "storage" } else { "plain" },
-                    key.plane,
-                    if key.storage { "plain" } else { "storage" },
-                    shapes::ORDER_CASE
-                );
-            }
+            counted!(
+                info, shapes::ORDER_CASE, target: "reims_vgpu::graphics",
+                "the IOSurface block at {block:#x}: a {} shape made over its plane {}, which \
+                 holds a {} one; rule 1 keeps the two current ({}; the rest are counted)",
+                if key.storage { "storage" } else { "plain" },
+                key.plane,
+                if key.storage { "plain" } else { "storage" },
+                shapes::ORDER_CASE
+            );
         }
         self.hold_bytes(bytes);
         let gone = self.sweep_shapes(block);
@@ -6396,20 +6390,17 @@ impl<P: Platform> SurfaceCaches<P> {
             );
         if !copied || from.retarget_views(&onto).is_none() {
             self.counts.shapes.promotions_refused += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_REFUSED);
-            if first_time!() {
-                log::info!(
-                    target: "reims_vgpu::graphics", kind:% = shapes::PROMOTIONS_REFUSED;
-                    "the IOSurface block at {block:#x}: the platform refused a plain shape's \
-                     promotion over plane {} ({}, format {} into format {}); rule 1 keeps both \
-                     shapes current ({}; the rest are counted)",
-                    key.plane,
-                    if copied { "the views' retarget" } else { "the copy of its image" },
-                    formats.0,
-                    formats.1,
-                    shapes::PROMOTIONS_REFUSED
-                );
-            }
+            counted!(
+                info, shapes::PROMOTIONS_REFUSED, target: "reims_vgpu::graphics",
+                "the IOSurface block at {block:#x}: the platform refused a plain shape's \
+                 promotion over plane {} ({}, format {} into format {}); rule 1 keeps both \
+                 shapes current ({}; the rest are counted)",
+                key.plane,
+                if copied { "the views' retarget" } else { "the copy of its image" },
+                formats.0,
+                formats.1,
+                shapes::PROMOTIONS_REFUSED
+            );
             return false;
         }
         let Some(cache) = self.by_block.get_mut(&block) else {
@@ -12235,16 +12226,13 @@ impl<P: Platform> Caches<P> {
         reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
         if gave_up {
             counts.hold_begin_gave_up += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS_GAVE_UP);
-            if first_time!() {
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = shapes::HOLD_BEGIN_WAITS_GAVE_UP;
-                    "a begin or naming of pages waited {bound:?} for a make in place over a \
-                     surface's pages, and went on; it may meet the make's copy of the pages ({}; \
-                     the rest are counted)",
-                    shapes::HOLD_BEGIN_WAITS_GAVE_UP
-                );
-            }
+            counted!(
+                warn, shapes::HOLD_BEGIN_WAITS_GAVE_UP, target: "reims_vgpu::graphics",
+                "a begin or naming of pages waited {bound:?} for a make in place over a \
+                 surface's pages, and went on; it may meet the make's copy of the pages ({}; \
+                 the rest are counted)",
+                shapes::HOLD_BEGIN_WAITS_GAVE_UP
+            );
         }
     }
 
@@ -13293,17 +13281,14 @@ impl<P: Platform> Caches<P> {
         if let Some(block) = block
             && self.lock().named_lacking(block, buffer.memory_made())
         {
-            reims_vgpu_vulkan::answer::count_kind(shapes::LACKING_NAMED);
-            if first_time!() {
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = shapes::LACKING_NAMED;
-                    "a command names the buffer of the IOSurface block at {block:#x}'s device \
-                     cache, which lacks the pages' bytes its shapes took: the command is dropped, \
-                     and its command buffer fails with the internal error ({}; the rest are \
-                     counted)",
-                    shapes::LACKING_NAMED
-                );
-            }
+            counted!(
+                warn, shapes::LACKING_NAMED, target: "reims_vgpu::graphics",
+                "a command names the buffer of the IOSurface block at {block:#x}'s device \
+                 cache, which lacks the pages' bytes its shapes took: the command is dropped, \
+                 and its command buffer fails with the internal error ({}; the rest are \
+                 counted)",
+                shapes::LACKING_NAMED
+            );
             return MemoryOf::Lacks;
         }
         match memory_of::<P>(buffer, MemoryFor::Command) {
