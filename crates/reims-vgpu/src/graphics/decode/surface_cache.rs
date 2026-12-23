@@ -6842,7 +6842,6 @@ impl<P: Platform> SurfaceCaches<P> {
     fn count_held_import(&mut self, ns: u64, waited: bool) {
         let counts = &mut self.counts.shapes;
         counts.hold_imports += 1;
-        counts.hold_import_ns += ns;
         let rise = ns.saturating_sub(counts.hold_import_most_ns);
         counts.hold_import_most_ns += rise;
         reims_vgpu_vulkan::answer::count_measure(shapes::HOLD_IMPORTS);
@@ -12493,8 +12492,7 @@ impl<P: Platform> Caches<P> {
             u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX)
         });
         let counts = &mut state.counts.shapes;
-        counts.hold_begin_wait_ns += ns;
-        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
         if gave_up {
             counts.hold_begin_gave_up += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS_GAVE_UP);

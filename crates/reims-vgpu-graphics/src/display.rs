@@ -46,7 +46,7 @@
 //! display's scanout lies in a room of its own: the scanout's room split evenly among them
 //! ([`scanout_room`], [`scanout_room_at`]), so one display keeps the whole room, as before any
 //! display had a room of its own. On a device of more than one display each display offers first
-//! a mode whose scanout fits its room ([`offered_in_room`]); with one, the screen's mode as it is.
+//! a mode whose scanout fits its room ([`offered_in`]); with one, the screen's mode as it is.
 //! Each smaller mode, and each larger one, is offered only where its scanout fits the room.
 //!
 //! **Displays plugged in and out.** On a device whose displays have a connected state, to a guest
@@ -131,19 +131,13 @@ fn laid_out(width: u32, height: u32) -> u64 {
     row.next_multiple_of(u64::from(RGFX_SCANOUT_STRIDE_ALIGN)) * u64::from(height)
 }
 
-/// The mode a display whose screen offers `mode` offers its guest on a device of `count`
-/// displays: `mode` itself on a device of one, or where its scanout fits a display's room
-/// ([`scanout_room`], rows laid out as [`laid_out`] says); otherwise the largest mode of
-/// `mode`'s ratio whose scanout fits, a multiple of 16 pixels wide and an even number high (the
-/// steps of a window's offered modes, `reims-vgpu-window`'s `geometry::offered_mode`), at
-/// `mode`'s rate and scale. Four displays take up to 3840 x 2160 each, two up to 5120 x 2880.
-pub fn offered_in_room(mode: Mode, count: u32) -> Mode {
-    offered_in(mode, ScanoutRoom::split(0, count))
-}
-
-/// [`offered_in_room`] for a display of `room`: `mode` itself where the room is not fitted
-/// ([`ScanoutRoom::fitted`]) or the scanout fits it, else the largest mode of `mode`'s ratio
-/// that fits.
+/// The mode a display of `room` whose screen offers `mode` offers its guest: `mode` itself where
+/// the room is not fitted ([`ScanoutRoom::fitted`]), as on a device of one display, or its scanout
+/// fits it (rows laid out as [`laid_out`] says); otherwise the largest mode of `mode`'s ratio
+/// whose scanout fits, a multiple of 16 pixels wide and an even number high (the steps of a
+/// window's offered modes, `reims-vgpu-window`'s `geometry::offered_mode`), at `mode`'s rate and
+/// scale. Of a scanout room split evenly, four displays take up to 3840 x 2160 each, two up to
+/// 5120 x 2880.
 pub fn offered_in(mode: Mode, room: ScanoutRoom) -> Mode {
     offered_in_shaped(mode, room, None)
 }
@@ -270,7 +264,7 @@ const RATES_APART_MHZ: u32 = 500;
 /// The modes a display whose screen offers `mode`, and lists `rates` too ([`Screen::rates`]),
 /// offers its guest on a device of `count` displays, at most [`MODES_MAX`], where `scale_told`
 /// says whether the guest is told the screen's scale (it took `DISPLAY_SCALE`): first the mode
-/// [`offered_in_room`] gives, which the guest prefers, then each smaller mode of its ratio at
+/// [`offered_in`] gives, which the guest prefers, then each smaller mode of its ratio at
 /// [`SMALLER_MODE_STEPS`] that is at least [`SMALLER_MODE_FLOOR`] and whose scanout fits the
 /// display's room ([`scanout_room`], rows laid out as [`laid_out`] says), largest first, all at
 /// the first mode's rate. A smaller mode is a multiple of 16 pixels wide and an even number high
@@ -857,6 +851,11 @@ mod tests {
             offered_modes_in(small, &[], ScanoutRoom::connected(3), true),
             offered_modes(small, &[], 1, true)
         );
+    }
+
+    /// [`offered_in`] for a display of a device of `count`.
+    fn offered_in_room(mode: Mode, count: u32) -> Mode {
+        offered_in(mode, ScanoutRoom::split(0, count))
     }
 
     /// One display offers its screen's mode, however large; several offer each the largest of

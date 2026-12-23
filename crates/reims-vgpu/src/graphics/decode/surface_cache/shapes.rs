@@ -1093,15 +1093,13 @@ pub(crate) struct ShapeCounts {
     pub(crate) hold_fence_ns: u64,
     pub(crate) hold_fence_most_ns: u64,
     pub(crate) hold_waited: u64,
-    /// The imports of pages made under the hold, their spans' nanoseconds in all and the longest
+    /// The imports of pages made under the hold, and the longest's nanoseconds
     /// ([`HOLD_IMPORTS`]).
     pub(crate) hold_imports: u64,
-    pub(crate) hold_import_ns: u64,
     pub(crate) hold_import_most_ns: u64,
     pub(crate) hold_unsettled: u64,
     pub(crate) hold_busy: u64,
     pub(crate) hold_begin_waits: u64,
-    pub(crate) hold_begin_wait_ns: u64,
     pub(crate) hold_begin_gave_up: u64,
     /// Cached blocks named, where the guest's driver took the hold, with a hold word, and with no
     /// room for one ([`HOLD_NO_WORD`]).

@@ -44,7 +44,7 @@
 //! "Multiple displays"): each display has what display 0 has, its own window (display `i`'s on the
 //! window crate's port `i`, titled and placed as that port's), or none where display 0 has none,
 //! its own presented surface, colour, host's reads and host cursor, and its mode sized to its
-//! scanout room (`reims-vgpu-graphics`' `display::offered_in_room`). The presents of all of them
+//! scanout room (`reims-vgpu-graphics`' `display::offered_in`). The presents of all of them
 //! share one queue, each display's in its own order ([`PresentQueue`]). A device of one display
 //! is what a device was before the count.
 //!
