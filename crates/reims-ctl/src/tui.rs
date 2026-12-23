@@ -950,7 +950,7 @@ impl App {
                     return;
                 }
             }
-            key => choice = moved(key, choice, last),
+            _ => {}
         }
         self.overlay = Some(Overlay::Snapshots { vm, items, choice });
     }
@@ -2043,7 +2043,7 @@ impl App {
                     return;
                 }
             }
-            key => choice = moved(key, choice, last),
+            _ => {}
         }
         self.overlay = Some(Overlay::Downloads { items, choice });
     }
@@ -2074,7 +2074,7 @@ impl App {
                     self.toggle_usb(&vm, &devices, row);
                 }
             }
-            key => choice = moved(key, choice, last),
+            _ => {}
         }
         self.overlay = Some(Overlay::Usb {
             vm,
@@ -2149,7 +2149,7 @@ impl App {
                     self.toggle_disk(&vm, row, &own);
                 }
             }
-            key => choice = moved(key, choice, last),
+            _ => {}
         }
         self.overlay = Some(Overlay::Disks {
             vm,
@@ -3445,18 +3445,6 @@ const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.9
      titled window opens on, and the rates of the screen a borderless window fills. A rate above \
      the screen's is lowered to the screen's, which the VM's logs/qemu.log says. On a headless \
      start (reims-ctl start NAME --headless) it is 60 Hz.";
-
-/// The row of a list whose last is `last` that `key` moves to from `choice`, which stays for a key
-/// that moves nowhere.
-fn moved(key: KeyCode, choice: usize, last: usize) -> usize {
-    match key {
-        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => (choice + 1).min(last),
-        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => choice.saturating_sub(1),
-        KeyCode::Home => 0,
-        KeyCode::End => last,
-        _ => choice,
-    }
-}
 
 /// The question before `row`'s drive, the row `choice` of the running VM `vm`'s USB devices, is
 /// taken back: `ask` says why ([`usb::eject_first`]). Either answer shows the devices again.
