@@ -4843,6 +4843,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// An image that an installed reims-util of that age makes, with one of the kexts of those days
+    /// in it, enabled or not, replaces none: a start's renewal fails, naming what is wrong, and the
+    /// VM's image and settings stay as they were.
+    #[test]
+    fn an_image_an_old_reims_util_makes_replaces_none() {
+        let env = crate::testenv::Env::new("start-old-util");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let listed: String = OLDER_IMAGES[2].1.iter().map(|k| enabled(k)).collect();
+        let image = image_of(&[("EFI/OC/config.plist", plist(&listed).as_bytes())]);
+        let (mut v, _) = older_set_vm(&env, &dir, &image);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        for kext in ["Lilu.kext"].into_iter().chain(OWN_LEGACY_KEXTS) {
+            let disabled = enabled(kext).replace("<true/>", "<false/>");
+            let made = qcow2(&image_loading(&disabled, carried_a(), &[]));
+            std::fs::write(env.root.join("made.img"), made).unwrap();
+            let e = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
+            let said = format!("{e:#}");
+            assert!(
+                said.contains("still includes obsolete guest kexts"),
+                "{kext}: {said}"
+            );
+            let kept = |file: &str| std::fs::read(dir.join(file)).unwrap();
+            assert_eq!(kept("opencore.img"), image, "{kext}");
+            assert_eq!(kept(crate::vm::CONFIG_FILE), settings, "{kext}");
+            for left in ["opencore.old.img", "opencore.new.qcow2", "opencore.qcow2"] {
+                assert!(!dir.join(left).exists(), "{kext}: {left}");
+            }
+        }
+    }
+
     /// A start of a VM on reims-vgpu whose image lacks some of the guest's kexts but lists
     /// others of reims-vgpu's own, of this set or of the one before Graft, as an image an older
     /// reims-util made with an older set does (one made before 11-08 lists ReimsGraphicsLoader,
