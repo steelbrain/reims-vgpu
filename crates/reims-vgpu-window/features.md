@@ -432,7 +432,12 @@ Unset or unparsable values give the defaults below.
   never moved, can keep the rate of the screen it opens for: the rate follows
   only what the window system says, and it may say nothing of a screen it
   chose itself (on Wayland, where the compositor places windows).
+  On Linux, while the host has no screen at all, as while its only monitor
+  sleeps and drops its link, the window keeps the screen and the size it was
+  told last, so the guest is told nothing and keeps a rate chosen in its
+  Displays settings; once a screen is back the window follows it again.
   `test: screens::a_screen_runs_at_its_current_mode_s_rate`,
+  `test: native::sdl_thread::ui::a_window_keeps_its_screen_and_layout_while_the_host_has_none`,
   `test: handle::a_window_is_on_the_screen_its_os_last_told`,
   `test: native::sdl_thread::ui::a_titled_window_opens_on_the_screen_its_display_is_told`,
   `test: reims-vgpu::graphics::tests::displays::a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills`,

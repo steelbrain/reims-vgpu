@@ -657,6 +657,19 @@ fn snapshot_screens() {
     SCREENS_TAKEN.notify_all();
 }
 
+/// Whether SDL lists no screen now, as where the last one dropped its link as it slept: asked of
+/// SDL itself, as a window's event SDL sends before the screens' own finds the snapshot old.
+pub(crate) fn no_screens() -> bool {
+    #[cfg(test)]
+    if tests::SCREENLESS.load(Ordering::Relaxed) {
+        return true;
+    }
+    let mut count = 0;
+    // SAFETY: SDL's video runs on this thread; the list is SDL's to free, null among them.
+    unsafe { SDL_free(SDL_GetDisplays(&mut count).cast()) };
+    count == 0
+}
+
 /// The host's screens as SDL lists them, the main one first (the module doc).
 fn list_screens() -> Vec<HostScreen> {
     let mut count = 0;
@@ -1648,6 +1661,64 @@ mod tests {
         }
         let stderr = offscreen_child(TEST, CHILD);
         assert!(stderr.contains("on its screen"), "{stderr}");
+    }
+
+    /// Whether the test's SDL is taken to list no screen ([`no_screens`]).
+    pub(super) static SCREENLESS: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// While the host has no screen, as while its last one sleeps with its link dropped, a window
+    /// keeps the screen it was told, its rates among it, and its layout, whatever the window system
+    /// says of it meanwhile, so its guest is told no other modes; once a screen is back it is told
+    /// that one and laid out again. In a child, on SDL's offscreen driver, as SDL's video is the
+    /// process's
+    #[test]
+    fn a_window_keeps_its_screen_and_layout_while_the_host_has_none() {
+        use crate::handle::{Window, title};
+        use crate::sdl::shell;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_window_keeps_its_screen_and_layout_while_the_host_has_none";
+        const CHILD: &str = "RVG_UI_SCREENLESS_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let window = Window::new(crate::WindowConfig::default(), 0, title(0));
+            let opening = Arc::clone(&window);
+            on_ui(move || {
+                // Made with no Vulkan surface: nothing is drawn.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                // Kept as a window that fills its screen.
+                shell::keep(&opening, true, opened);
+                let id = opening.id();
+                let layout = || shell::with_shell(id, |s| s.layout).unwrap();
+                // A screen of two rates, which SDL's own does not list.
+                let mut told = opening.screen().expect("the screen it opens on");
+                told.refresh_hz = 144.0;
+                told.rates_hz = vec![144.0, 60.0];
+                opening.fills(Some(told.clone()));
+                let laid = layout();
+                assert_ne!(laid, crate::geometry::Layout::default());
+
+                SCREENLESS.store(true, Ordering::Relaxed);
+                // SAFETY: the window is SDL's, on this thread.
+                shell::with_shell(id, |s| unsafe { SDL_SetWindowSize(s.sdl, 640, 400) }).unwrap();
+                shell::screens_changed();
+                assert_eq!(opening.screen().as_ref(), Some(&told));
+                assert_eq!(opening.filled_screen().as_ref(), Some(&told));
+                assert_eq!(layout(), laid);
+
+                SCREENLESS.store(false, Ordering::Relaxed);
+                shell::screens_changed();
+                assert_ne!(opening.filled_screen().expect("SDL's screen"), told);
+                assert_ne!(layout(), laid);
+                say("kept, then told");
+            });
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        assert!(stderr.contains("kept, then told"), "{stderr}");
     }
 
     /// The full-screen chord takes a titled window into SDL's full screen, where it fills its

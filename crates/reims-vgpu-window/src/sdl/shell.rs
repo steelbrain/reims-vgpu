@@ -630,9 +630,12 @@ impl Shell {
     /// [`crate::screens::screen_for_port`]), whose rate its display offers until SDL first says
     /// the window moved: SDL's own answer can be another screen until the compositor shows it.
     /// On Wayland, SDL's answer is the output the compositor last said the window's surface
-    /// entered (SDL 3.4.22's `Wayland_GetDisplayForWindow`, read from its code).
+    /// entered (SDL 3.4.22's `Wayland_GetDisplayForWindow`, read from its code). While the host
+    /// has no screen ([`os::no_screens`]), as while its last one sleeps with its link dropped, the
+    /// window keeps the one it was told: the display would tell its guest a shorter list of modes,
+    /// and the old one again as the screen wakes, and the guest would lose a rate the person set.
     fn tell_screen(&self) {
-        if self.closed {
+        if self.closed || os::no_screens() {
             return;
         }
         if self.fills {
@@ -643,8 +646,13 @@ impl Shell {
     }
 
     /// Lays the image out again over the window's size and scale (the module doc), and tells the
-    /// render thread.
+    /// render thread. A window laid out keeps its layout while the host has no screen
+    /// ([`Shell::tell_screen`]), as a size the window system gives it then is no screen's: the
+    /// next change of the screens lays it out again.
     pub(crate) fn relayout(&mut self) {
+        if self.layout != Layout::default() && os::no_screens() {
+            return;
+        }
         let Some((bounds, density)) = os::metrics(self) else {
             return;
         };
