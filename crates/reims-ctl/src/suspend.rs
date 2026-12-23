@@ -963,6 +963,8 @@ fn save_stopped(
     record.files = (files_of(vm, &record.args).iter())
         .map(|f| Stamp::of(f))
         .collect::<Result<_>>()?;
+    // The sync takes seconds on a slow disk, and looks at no cancel.
+    progress("saving: writing it to the disk");
     // Windows writes a file out only through a handle that may write it, and renames no
     // directory while a file in it is open: each is closed again here.
     record.state_bytes = std::fs::OpenOptions::new()

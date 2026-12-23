@@ -181,14 +181,18 @@ fn suspended_with(env: &Env, tag: &str, status: Value, more: &[String]) -> (Vm, 
         "query-migrate" => Some(Ok(status.clone())),
         _ => None,
     });
+    let mut told = Vec::new();
     let saved = save(
         &mut fake.connect(),
         &vm,
         record,
-        &mut |_| {},
+        &mut |line| told.push(line.to_owned()),
         &AtomicBool::new(false),
         &|| false,
     );
+    if saved.is_ok() {
+        assert_eq!(told, ["saving: writing it to the disk"]);
+    }
     (vm, fake, saved)
 }
 
