@@ -8,7 +8,7 @@ use super::event::EventRef;
 use super::types::{CommandBufferStatus, NsErrorText};
 use super::values::{ComputePassDesc, RenderPassDesc};
 use super::{Handle, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::{OnFault, Raise, RaiseResult};
 use crate::core::sync::Mutex;
 
 /// No Metal counterpart: a copy of host pages the platform keeps for a buffer over them, as
@@ -325,6 +325,15 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// sel: commit
     /// Reached both under a handler and with none: `on` says which this call is.
     fn commit(&self, on: OnFault) -> RaiseResult<()>;
+    /// The platform's own, no Metal call: [`Self::commit`] for a command buffer whose handlers
+    /// or signals the caller's work waits for, with nothing to stand in for it. Metal ends one it
+    /// has no memory for in error; so does this, where the platform refuses the commit: none of
+    /// the work runs, and once the queue's earlier command buffers have ended, its signals are
+    /// made and its completion-seen and completed handlers run with the error, on the platform's
+    /// threads. Its waits hold nothing back then, and its submission and scheduled handlers never
+    /// run. The raise it was refused with, `None` where it was committed. Reached both under a
+    /// handler and with none.
+    fn commit_or_end(&self) -> Option<Raise>;
     /// sel: computeCommandEncoder
     /// Reached both under a handler and with none: `on` says which this call is.
     fn compute_encoder(&self, on: OnFault) -> RaiseResult<Option<P::ComputeEncoder>>;

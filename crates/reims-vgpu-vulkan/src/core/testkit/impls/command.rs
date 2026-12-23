@@ -20,7 +20,7 @@ use crate::core::platform::command::*;
 use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
 use crate::core::platform::values::RenderPassDesc;
 use crate::core::platform::{EventRef, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
 use crate::core::testkit::script::Policy;
 
 /// Whether the Vulkan platform refuses what `cb` records next (an encoder, a signal, a wait): one
@@ -189,6 +189,37 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         self.act(Policy::On(on), "commit", vec![])?;
         super::super::objects::commit_obj(self.obj());
         Ok(())
+    }
+
+    /// Logged and scripted as `commit`. One refused is listed for completion all the same, which
+    /// ends it in error ([`CommandBufferModel::failed`]).
+    fn commit_or_end(&self) -> Option<Raise> {
+        let raise = self
+            .act(Policy::On(OnFault::Return), "commit", vec![])
+            .err();
+        if let Some(raise) = &raise {
+            let unrun = match &mut self.state().model {
+                Model::CommandBuffer(m) => {
+                    let code = match raise.id() {
+                        RaiseId::Memory => 8,
+                        _ => 1,
+                    };
+                    m.failed.get_or_insert_with(|| NsErrorText {
+                        domain: "MTLCommandBufferErrorDomain".to_owned(),
+                        code,
+                        description: "its commit was refused".to_owned(),
+                    });
+                    Some((
+                        std::mem::take(&mut m.submission),
+                        std::mem::take(&mut m.scheduled),
+                    ))
+                }
+                _ => None,
+            };
+            drop(unrun);
+        }
+        super::super::objects::commit_obj(self.obj());
+        raise
     }
 
     /// Nil where the Vulkan platform refuses it ([`recording_refused`]).

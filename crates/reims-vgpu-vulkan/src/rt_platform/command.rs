@@ -44,6 +44,10 @@
 //!   ([`signal_unrun`]), before core's handlers tell the guest of the signals and of the error, as
 //!   a stand-in signals for a command buffer whose commit is refused. The work that waited goes
 //!   on, over what the command buffer did not write. Counted ([`SIGNALS_UNRUN`]).
+//! - **Ended at its commit.** A command buffer whose commit rt refuses runs none of its handlers and
+//!   makes none of its signals, and its caller stands in for it. One nothing stands in for is
+//!   committed with `commit_or_end`: refused, it ends in error behind its queue's earlier work,
+//!   as one ended out of memory does (`end_refused`).
 //! - **A lost device's line.** rt writes nothing at a loss, and nothing makes the device again:
 //!   the first of its command buffers that fails with the device lost writes one line on stderr
 //!   for the device, naming its GPU (name, PCI vendor and device IDs), the Vulkan call the device
@@ -194,7 +198,7 @@ use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
 use crate::core::platform::values::{ComputePassDesc, NilCause, RenderPassDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::raise::refusals;
-use crate::core::raise::{OnFault, RaiseId, RaiseResult};
+use crate::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
 use crate::core::rt::{SerialQueue, enter_ours};
 use crate::core::sync::{Condvar, Mutex};
 use crate::core::trace;
@@ -249,7 +253,8 @@ const DEVICE_LOST_IN_FLIGHT: &str = "rt-device-lost-in-flight";
 const IN_FLIGHT_NAMED: usize = 8;
 
 /// The degradation code of an event signal the platform makes for a command buffer rt never ran,
-/// its submission out of memory (the module's docs, "The signals of one ended out of memory").
+/// its submission out of memory or its commit refused (the module's docs, "The signals of one
+/// ended out of memory" and "Ended at its commit").
 const SIGNALS_UNRUN: &str = "rt-signals-of-unrun";
 
 /// `MTLCommandBufferErrorOutOfMemory`.
@@ -466,6 +471,19 @@ struct Handed {
     pending: Mutex<bool>,
     /// Woken once they ran.
     ran: Condvar,
+    /// What a commit leaves here until rt completes the command buffer, as rt drops what it holds
+    /// of one it refuses.
+    left: Mutex<Left>,
+}
+
+/// What the completion of a command buffer committed is still to do ([`Handed::left`]).
+#[derive(Default)]
+struct Left {
+    /// Its event signals, for where rt never runs it ([`signal_unrun`]).
+    signals: Vec<(rt::Event, u64)>,
+    /// Core's completion-seen handlers, then its completed ones, of one that ends where rt
+    /// refuses it (`commit_or_end`); any other's are rt's alone.
+    handlers: Vec<Handler>,
 }
 
 impl Handed {
@@ -577,13 +595,11 @@ fn hand_on(
 }
 
 /// Raises each of `signals`, the events a command buffer was to signal and their values, where rt
-/// ended it with `error` as its submission ran out of memory, which withdrew them (the module's
-/// docs, "The signals of one ended out of memory"). Nothing for any other end: the signals of one
-/// that ran were made, and a lost or quiesced device ends whatever waits for one.
-fn signal_unrun(error: Option<rt::CommandBufferError>, signals: Vec<(rt::Event, u64)>) {
-    if error != Some(rt::CommandBufferError::OutOfMemory) {
-        return;
-    }
+/// ended it as its submission ran out of memory, which withdrew them, or refused its commit
+/// (the module's docs, "The signals of one ended out of memory" and "Ended at its commit"): `why`
+/// says which. Not called for any other end: the signals of one that ran were made, and a lost or
+/// quiesced device ends whatever waits for one.
+fn signal_unrun(why: &str, signals: Vec<(rt::Event, u64)>) {
     let count = signals.len();
     for (event, value) in signals {
         // A value the event has passed, one an earlier part signalled among them, changes nothing.
@@ -593,8 +609,8 @@ fn signal_unrun(error: Option<rt::CommandBufferError>, signals: Vec<(rt::Event, 
     // Once per boot; later ones at debug, counted (`core::logging`).
     log::warn!(
         target: "reims_vgpu_vulkan::rt_platform", kind:% = SIGNALS_UNRUN;
-        "a command buffer's submission ran out of memory twice and never ran: its {count} event \
-         signals are made here, so what waits for them goes on ({SIGNALS_UNRUN})"
+        "{why}: its {count} event signals are made here, so what waits for them goes on \
+         ({SIGNALS_UNRUN})"
     );
 }
 
@@ -1116,15 +1132,29 @@ type KeptObjects = HashMap<ObjId, Box<dyn Send>, KeyBuild>;
 #[derive(Clone, Default)]
 struct Failed(Arc<AtomicI64>);
 
+/// The bit [`Failed`] holds beside the code of a command buffer whose commit rt refused and that
+/// ended all the same.
+const NEVER_RAN: i64 = 1 << 32;
+
 impl Failed {
     /// The code the command buffer was failed with; `None` where it was not.
     fn code(&self) -> Option<i64> {
-        Some(self.0.load(Ordering::Acquire)).filter(|&code| code != 0)
+        Some(self.0.load(Ordering::Acquire) & !NEVER_RAN).filter(|&code| code != 0)
     }
 
     /// Whether the command buffer was failed.
     fn holds(&self) -> bool {
         self.code().is_some()
+    }
+
+    /// Ends the command buffer, whose commit rt refused, with `code`, whatever rt says of it.
+    fn unrun(&self, code: i64) {
+        self.0.store(code | NEVER_RAN, Ordering::Release);
+    }
+
+    /// Whether rt refused its commit and it ended all the same ([`Self::unrun`]).
+    fn never_ran(&self) -> bool {
+        self.0.load(Ordering::Acquire) & NEVER_RAN != 0
     }
 
     /// Fails the command buffer with `code`, unless it was failed already.
@@ -1279,11 +1309,27 @@ fn completed(block: CompletedHandler, failure: Arc<Failure>, failed: Failed) -> 
 /// What a completed handler learns of `made`, its error `failure`'s, failed as `failed` says (the
 /// module's docs).
 fn completed_info(made: &rt::CommandBuffer, failure: &Failure, failed: &Failed) -> CompletedInfo {
+    if failed.never_ran() {
+        return CompletedInfo {
+            status: CommandBufferStatus::ERROR,
+            error: failed.code().map(refused_error),
+            gpu_times_ns: None,
+        };
+    }
     let (start, end) = (made.gpu_start_time(), made.gpu_end_time());
     CompletedInfo {
         status: status_of(made, failed),
         error: error_of(made, failure, failed),
         gpu_times_ns: (start != 0 && end >= start).then_some((start, end)),
+    }
+}
+
+/// The error of a command buffer whose commit rt refused, with Metal's `code`.
+fn refused_error(code: i64) -> NsErrorText {
+    NsErrorText {
+        domain: ERROR_DOMAIN.to_owned(),
+        code,
+        description: "its commit was refused, and none of its work ran".to_owned(),
     }
 }
 
@@ -1386,82 +1432,21 @@ fn rt_event<'a>(
     }
 }
 
-impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
-    /// Held until the commit, behind the completion-seen handlers (the module's docs).
-    fn add_completed_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
-        let _ = on;
-        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
-        self.hold("addCompletedHandler:", |h| &mut h.completed, handler);
-        Ok(())
-    }
-
-    /// Held until the commit, behind the submission handlers (the module's docs).
-    fn add_scheduled_handler(&self, on: OnFault, block: ScheduledHandler) -> RaiseResult<()> {
-        let _ = on;
-        let handler = scheduled(block);
-        self.hold("addScheduledHandler:", |h| &mut h.scheduled, handler);
-        Ok(())
-    }
-
-    /// Run first of the scheduled handlers, on rt's submit thread as the command buffer is
-    /// scheduled: rt fixes its place in its queue's order at the commit.
-    fn add_submission_handler(&self, on: OnFault, block: ScheduledHandler) -> RaiseResult<()> {
-        let _ = on;
-        let handler = scheduled(block);
-        self.hold("addSubmissionHandler", |h| &mut h.submission, handler);
-        Ok(())
-    }
-
-    /// Run first of the completed handlers, on rt's completion thread.
-    fn add_completion_seen_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
-        let _ = on;
-        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
-        self.hold("addCompletionSeenHandler", |h| &mut h.seen, handler);
-        Ok(())
-    }
-
-    /// rt's blit encoder; nil where rt refuses it (another encoder open, the command buffer
-    /// committed), counted, and told the command buffer ([`Kept::refused`]).
-    fn blit_encoder(
-        &self,
-        on: OnFault,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
-        recorded!(
-            ("blitCommandEncoder", self),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
-                let _ = on;
-                Ok(match self.rt.blit_command_encoder() {
-                    Ok(encoder) => {
-                        let (mark, kept) = (self.opened(), self.kept.clone());
-                        let operands = self.names_operands();
-                        Some(RtObj::new(RtBlitEncoder::new(
-                            encoder, mark, kept, operands,
-                        )))
-                    }
-                    Err(error) => {
-                        self.kept.refused(&error);
-                        rt_refused("blitCommandEncoder", &error);
-                        None
-                    }
-                })
-            }
-        )
-    }
-
+impl RtObj<RtCommandBuffer> {
     /// Hands rt the held handlers (the module's docs), then commits, declaring its process's
     /// escaped copies to rt first when its commands may reach unbound memory, refining writes
     /// against `rt.wrote_block`, copying in the copies of host pages it used and any synced
     /// escaped ones, and merging back those a use of which can write them first of the completed
     /// handlers (`super::copied`), which are then handed on ([`hand_on`]), then the bytes of the
     /// tiled textures it used taken (`super::tiled`). A second commit is Metal's refusal, counted;
-    /// a commit rt refuses is counted and raised, and its handlers never run, as is one whose
-    /// escaped copies' declaration rt refuses: its work is not carried out, which its status, its
-    /// waits and its error then say (the module's docs). In a process that records, the recorder
-    /// writes the memory it reaches that changed before rt has it
-    /// ([`crate::recorder::before_commit`]), and takes what its GPU work wrote after the merge of
-    /// the host pages it copied, before core's handlers can tell the guest
-    /// ([`crate::recorder::completion_seen`]).
-    fn commit(&self, on: OnFault) -> RaiseResult<()> {
+    /// a commit rt refuses is counted and raised, as is one whose escaped copies' declaration rt
+    /// refuses: its work is not carried out, which its status, its waits and its error then say,
+    /// and its handlers never run, but where it `ends`, which runs them ([`Self::end_refused`]; the
+    /// module's docs). In a process that records, the recorder writes the memory it reaches that
+    /// changed before rt has it ([`crate::recorder::before_commit`]), and takes what its GPU work
+    /// wrote after the merge of the host pages it copied, before core's handlers can tell the
+    /// guest ([`crate::recorder::completion_seen`]).
+    fn commit_as(&self, ends: bool) -> RaiseResult<()> {
         let recorded_call = crate::recorder::rec_call!("commit", self);
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
             let sel = "commit";
@@ -1490,7 +1475,15 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 )
             };
             submission.extend(scheduled);
-            seen.extend(completed);
+            // Core's own stay with `handed` where a refusal is to run them.
+            let mut handlers = Vec::new();
+            if ends {
+                handlers.append(&mut seen);
+                handlers.extend(completed);
+            } else {
+                seen.extend(completed);
+            }
+            *self.handed.left.lock() = Left { signals, handlers };
             // The recorder's hook goes after the merge, the error and the trace's cbdone, before
             // core's handlers.
             if let Some(hook) = recorder {
@@ -1504,6 +1497,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             // device's hang is the first it ends in flight (the module's docs). Its GPU times join
             // the pacing line's GPU time (`crate::pacing`).
             let failure = Arc::clone(&self.failure);
+            let left = Arc::clone(&self.handed);
             #[cfg(test)]
             let unrun = self.unrun.load(Ordering::SeqCst);
             seen.insert(
@@ -1514,7 +1508,13 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     #[cfg(test)]
                     let error = error.or(unrun.then_some(rt::CommandBufferError::OutOfMemory));
                     failure.completed(error);
-                    signal_unrun(error, signals);
+                    let signals = std::mem::take(&mut left.left.lock().signals);
+                    if error == Some(rt::CommandBufferError::OutOfMemory) {
+                        signal_unrun(
+                            "a command buffer's submission ran out of memory twice and never ran",
+                            signals,
+                        );
+                    }
                 }),
             );
             let (reads_unbound, writes_unbound) =
@@ -1534,6 +1534,14 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             let flights = Arc::clone(&self.failure.loss.flights);
             if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
                 seen.insert(0, Box::new(merge));
+            }
+            if ends {
+                // Core's handlers, after the platform's own.
+                let left = Arc::clone(&self.handed);
+                seen.push(Box::new(move |made: &rt::CommandBuffer| {
+                    let left = std::mem::take(&mut *left.left.lock());
+                    left.handlers.into_iter().for_each(|handler| handler(made));
+                }));
             }
             self.kept.uses().submitted();
             let kept = self.kept.take();
@@ -1627,17 +1635,125 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     // rt's ranges are named still, for its next commit that names each buffer.
                     taken.give_back();
                     let raise = rt_raise(sel, &error);
-                    let _ = self.refused.set(match raise.id() {
+                    let code = match raise.id() {
                         RaiseId::Memory => ERROR_OUT_OF_MEMORY,
                         _ => ERROR_INTERNAL,
-                    });
-                    return on.throw(raise);
+                    };
+                    let _ = self.refused.set(code);
+                    let left = std::mem::take(&mut *self.handed.left.lock());
+                    if ends {
+                        self.end_refused(code, left);
+                    }
+                    return Err(raise);
                 }
             }
             Ok(())
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
+    }
+
+    /// Ends the command buffer, whose commit rt refused, with Metal's error `code` (the module's
+    /// docs, "Ended at its commit"): an empty command buffer of its queue makes its signals and
+    /// runs core's handlers, `left`, as it completes. Where rt refuses that one too, as each of a
+    /// quiesced device, whose work has ended, they are handed on at once ([`hand_on`]).
+    fn end_refused(&self, code: i64, left: Left) {
+        self.kept.3.unrun(code);
+        let left = Arc::new(Mutex::new(Some(left)));
+        let ends = |merges| {
+            let left = Arc::clone(&left);
+            let run = move |made: &rt::CommandBuffer| {
+                let Some(left) = left.lock().take() else {
+                    return;
+                };
+                signal_unrun("a command buffer's commit was refused", left.signals);
+                left.handlers.into_iter().for_each(|handler| handler(made));
+            };
+            let settle = SettleMark::new(&self.failure.loss.flights);
+            hand_on(run, merges, Arc::default(), None, settle)
+        };
+        let stood_in = || -> Result<(), rt::Error> {
+            let cb = self.queue.command_buffer()?;
+            cb.add_completed_handler(ends(false))?;
+            cb.commit()
+        };
+        if let Err(error) = stood_in() {
+            rt_refused("commit", &error);
+            ends(true)(&self.rt);
+        }
+    }
+}
+
+impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+    /// Held until the commit, behind the completion-seen handlers (the module's docs).
+    fn add_completed_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
+        let _ = on;
+        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
+        self.hold("addCompletedHandler:", |h| &mut h.completed, handler);
+        Ok(())
+    }
+
+    /// Held until the commit, behind the submission handlers (the module's docs).
+    fn add_scheduled_handler(&self, on: OnFault, block: ScheduledHandler) -> RaiseResult<()> {
+        let _ = on;
+        let handler = scheduled(block);
+        self.hold("addScheduledHandler:", |h| &mut h.scheduled, handler);
+        Ok(())
+    }
+
+    /// Run first of the scheduled handlers, on rt's submit thread as the command buffer is
+    /// scheduled: rt fixes its place in its queue's order at the commit.
+    fn add_submission_handler(&self, on: OnFault, block: ScheduledHandler) -> RaiseResult<()> {
+        let _ = on;
+        let handler = scheduled(block);
+        self.hold("addSubmissionHandler", |h| &mut h.submission, handler);
+        Ok(())
+    }
+
+    /// Run first of the completed handlers, on rt's completion thread.
+    fn add_completion_seen_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
+        let _ = on;
+        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
+        self.hold("addCompletionSeenHandler", |h| &mut h.seen, handler);
+        Ok(())
+    }
+
+    /// rt's blit encoder; nil where rt refuses it (another encoder open, the command buffer
+    /// committed), counted, and told the command buffer ([`Kept::refused`]).
+    fn blit_encoder(
+        &self,
+        on: OnFault,
+    ) -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
+        recorded!(
+            ("blitCommandEncoder", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
+                let _ = on;
+                Ok(match self.rt.blit_command_encoder() {
+                    Ok(encoder) => {
+                        let (mark, kept) = (self.opened(), self.kept.clone());
+                        let operands = self.names_operands();
+                        Some(RtObj::new(RtBlitEncoder::new(
+                            encoder, mark, kept, operands,
+                        )))
+                    }
+                    Err(error) => {
+                        self.kept.refused(&error);
+                        rt_refused("blitCommandEncoder", &error);
+                        None
+                    }
+                })
+            }
+        )
+    }
+
+    /// Its commit (`commit_as`), raised where rt refuses it.
+    fn commit(&self, on: OnFault) -> RaiseResult<()> {
+        self.commit_as(false).or_else(|raise| on.throw(raise))
+    }
+
+    /// Its commit, which ends it where rt refuses it (`end_refused`).
+    fn commit_or_end(&self) -> Option<Raise> {
+        self.commit_as(true).err()
     }
 
     /// A serial compute encoder: nil where rt refuses it, counted.
@@ -1713,11 +1829,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// (the module's docs); the refusal's where rt refused its commit.
     fn error(&self) -> Option<NsErrorText> {
         if let Some(&code) = self.refused.get() {
-            return Some(NsErrorText {
-                domain: ERROR_DOMAIN.to_owned(),
-                code,
-                description: "its commit was refused, and none of its work ran".to_owned(),
-            });
+            return Some(refused_error(code));
         }
         error_of(&self.rt, &self.failure, &self.kept.3)
     }
@@ -2774,10 +2886,9 @@ mod tests {
     /// blit encoder is open) or as it takes it (its device is quiesced), is the platform's raise,
     /// so what waits for the command buffer is told: its status is an error with Metal's
     /// `MTLCommandBufferErrorInternal` (1), a wait for it returns, it is not in flight, and none of
-    /// its handlers runs. rt's command buffer took them before its commit was refused and holds
-    /// them to its end, as Metal's takes a handler while an encoder is open: each is let go of with
-    /// the last handle on it, core's, or its open encoder where that outlives core's. The queue's
-    /// next command buffer runs.
+    /// its handlers runs: each is let go of by the time the last handle on the command buffer
+    /// goes, core's, or its open encoder's where that outlives core's. The queue's next command
+    /// buffer runs.
     #[test]
     fn a_commit_rt_refuses_is_raised_and_its_waits_return_on_vulkan() {
         let platform = RtPlatform::new();
@@ -2830,6 +2941,85 @@ mod tests {
         let _ = device.rt().quiesce(std::time::Duration::from_secs(10));
         refused(made);
         let_go("with the command buffer");
+    }
+
+    /// On the GPU the test holds: a command buffer committed with `commit_or_end` whose commit rt
+    /// refuses ends in error all the same: once its queue's command buffer before it has ended, not
+    /// before, its signal is made, so the command buffer of another queue that waits for it runs,
+    /// and its completion-seen and completed handlers run in that order with Metal's
+    /// `MTLCommandBufferErrorInternal` (1) and no GPU times, its scheduled handler never. On a
+    /// quiesced device, which takes no command buffer in its place either, its handlers run too
+    #[test]
+    fn a_refused_commit_that_ends_runs_its_handlers_on_vulkan() {
+        const WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let other = device.new_command_queue().expect("another command queue");
+        let made = |queue: &RtObj<RtQueue>| {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        let gate = device.new_shared_event().expect("a shared event");
+        let event = device.new_shared_event().expect("a shared event");
+        let before = made(&queue);
+        assert_eq!(before.encode_wait(Some(EventRef::Shared(&gate)), 1), Ok(()));
+        assert_eq!(before.commit(on), Ok(()));
+        let waits = made(&other);
+        assert_eq!(waits.encode_wait(Some(EventRef::Shared(&event)), 5), Ok(()));
+        assert_eq!(waits.commit(on), Ok(()));
+
+        let (tell, told) = std::sync::mpsc::channel();
+        let ending = || {
+            let made = made(&queue);
+            let see = |which: &'static str| -> CompletedHandler {
+                let tell = tell.clone();
+                Box::new(move |info: CompletedInfo| {
+                    let code = info.error.map(|e| (e.domain, e.code));
+                    let told = (which, info.status, code, info.gpu_times_ns);
+                    tell.send(told).expect("the test waits");
+                })
+            };
+            assert_eq!(made.add_completed_handler(on, see("completed")), Ok(()));
+            assert_eq!(made.add_completion_seen_handler(on, see("seen")), Ok(()));
+            let scheduled = Box::new(|| panic!("a refused commit is never scheduled"));
+            assert_eq!(made.add_scheduled_handler(on, scheduled), Ok(()));
+            made
+        };
+        let ended = || {
+            for which in ["seen", "completed"] {
+                let error = Some((ERROR_DOMAIN.to_owned(), ERROR_INTERNAL));
+                let status = CommandBufferStatus::ERROR;
+                assert_eq!(told.recv_timeout(WITHIN), Ok((which, status, error, None)));
+            }
+        };
+        let refused = ending();
+        assert_eq!(
+            refused.encode_signal(Some(EventRef::Shared(&event)), 5),
+            Ok(())
+        );
+        // An encoder open, which rt refuses the commit for.
+        let open = refused.blit_encoder(on).expect("never a raise");
+        let raise = refused.commit_or_end().expect("rt refuses the commit");
+        assert_eq!(raise.id(), RaiseId::Platform);
+        assert_eq!(refused.status(), CommandBufferStatus::ERROR);
+        let early = told.recv_timeout(std::time::Duration::from_millis(100));
+        let signalled = event.signaled_value();
+        assert_eq!(gate.set_signaled_value(1), Ok(()));
+        assert!(early.is_err(), "before the queue's earlier work: {early:?}");
+        assert_eq!(signalled, 0);
+        ended();
+        assert_eq!(event.signaled_value(), 5);
+        assert_eq!(waits.wait_until_completed(on), Ok(()));
+        assert_eq!(waits.status(), CommandBufferStatus::COMPLETED);
+        drop(open);
+
+        let last = ending();
+        // Whatever it answers, rt takes no commit after it.
+        let _ = device.rt().quiesce(std::time::Duration::from_secs(10));
+        assert!(last.commit_or_end().is_some());
+        ended();
     }
 
     /// On the GPU the test holds: rt ends a command buffer whose submission ran out of memory
