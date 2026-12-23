@@ -4089,7 +4089,7 @@ pub(crate) mod tests {
                 "a GPT whose EFI system partition lies past any image",
                 Change::Put(1024 + 32, le(u64::MAX / 2, 8)),
                 new_a,
-                Some("past any image"),
+                Some("ends before it starts"),
             ),
             (
                 "a chain naming cluster 0",
