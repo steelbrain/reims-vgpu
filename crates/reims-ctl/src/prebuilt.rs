@@ -343,13 +343,11 @@ fn config_bundle(
         })
         .collect();
     kernel.insert("Add".into(), plist::Value::Array(add));
-    match kernel
-        .entry("Patch".into())
-        .or_insert_with(|| plist::Value::Array(Vec::new()))
-    {
-        plist::Value::Array(ours) => ours.extend(patches),
-        _ => bail!("firmware/ambrosia/config.plist's Kernel > Patch is not an array"),
-    }
+    let Some(plist::Value::Array(mut all)) = kernel.remove("Patch") else {
+        bail!("firmware/ambrosia/config.plist's Kernel > Patch is not an array");
+    };
+    all.extend(patches);
+    kernel.insert("Patch".into(), plist::Value::Array(all));
     config.insert("Kernel".into(), plist::Value::Dictionary(kernel));
     if let Some(args) = boot_args {
         config.insert("BootArgs".into(), args.into());
