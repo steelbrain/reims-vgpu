@@ -191,7 +191,8 @@ fn suspended_with(env: &Env, tag: &str, status: Value, more: &[String]) -> (Vm, 
         &|| false,
     );
     if saved.is_ok() {
-        assert_eq!(told, ["saving: writing it to the disk"]);
+        let first = "saving: leave the computer on until it says suspended";
+        assert_eq!(told, [first, "saving: writing it to the disk"]);
     }
     (vm, fake, saved)
 }
