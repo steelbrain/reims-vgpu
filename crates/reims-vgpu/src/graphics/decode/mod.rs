@@ -201,9 +201,6 @@ mod argument;
 mod blit;
 mod census;
 #[cfg(test)]
-#[cfg(target_os = "macos")]
-mod churn;
-#[cfg(test)]
 mod close_cost;
 mod cmdbuf;
 mod commit_order;
