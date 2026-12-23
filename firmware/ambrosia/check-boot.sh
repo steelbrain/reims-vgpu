@@ -137,8 +137,12 @@
 #              within 60 s of its shutdown (QMP status: running)"), the events before it, as a
 #              reboot's RESET, and the shutdown command's exit. check-boot-test.py tests it.
 #   screen     the display at the end, as QMP's screendump has it (screen.png, else screen.ppm), is
-#              not one colour or nearly so: its commonest colour covers at most 90% of it, and it
-#              has at least 1024 distinct colours. A desktop composited empty is one colour while
+#              not one colour or nearly so: its commonest colour covers at most 50% of it, and it
+#              has at least 1024 distinct colours. The check waits up to 180 s for such a picture
+#              to stand, the same one 5 s apart, and prints how long that took: where the host has
+#              every pipeline to compile, the Dock and the wallpaper come after the menu bar and
+#              the widgets, which stand on one grey until then (94.6% of the screen, 87% with the
+#              Dock; measured on 26.6.2). A desktop composited empty is one colour while
 #              WindowServer still presents, which metal-app, measuring presentation and not pixels,
 #              passes. Measured on 2026-11-11 over the screendumps of 69 passing boots under HVF
 #              (14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1, white-widget and clean desktops among
@@ -568,6 +572,8 @@ findings=()
 # The guest's kern.bootsessionuuid at the login and after the Metal work, the panic reports
 # written in this run, and the kext's count lines this boot (page-count).
 boot0= boot1= panics= kc=
+# When metal-app's probe ended.
+app_t1=
 # A check's verdict, PASS or FAIL, and what it found; in plain variables, for macOS's bash 3.2.
 verdict() { printf -v "st_${1//-/_}" '%s' "$2"; printf -v "dt_${1//-/_}" '%s' "$3"; }
 state() { local v="st_${1//-/_}"; echo "${!v:-}"; }
@@ -737,6 +743,7 @@ if [[ -n $ssh_s ]]; then
     p0=$(host_pressure) q0=$(wc -l < "$out/qemu.log") probe_t0=$SECONDS
     probe=$(G 90 "echo '$GUEST_PASS' | sudo -S -p '' launchctl asuser \$(id -u) sudo -u \$(id -un) perl -e 'alarm shift @ARGV; exec @ARGV' $((80 * slow)) \$HOME/ambrosia-check/present_probe -t 10 -v 60" |
       grep '^present_probe:' | head -1)
+    app_t1=$(now)
     flips=$(tail -n +"$((q0 + 1))" "$out/qemu.log" | grep -c -E 'the display shows IOSurface [1-9]') secs=$((SECONDS - probe_t0))
     ws_say="WindowServer: $flips display flips in the probe's ${secs} s call ($(perl -e 'printf "%.1f", $ARGV[0] / ($ARGV[1] || 1)' "$flips" "$secs")/s)"
     [[ -n $p0 ]] && ws_say="$ws_say; host over it: $(host_pressure_say "$p0" "$(host_pressure)" "$secs")"
@@ -890,22 +897,6 @@ else
     verdict "$n" FAIL "not run: no SSH login"
   done
 fi
-# What the display shows at the end: the desktop, or the console's log and the kernel's progress.
-qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.png\", \"format\": \"png\"}}" > /dev/null 2>&1 ||
-  qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.ppm\"}}" > /dev/null 2>&1
-# The guest's own power-off, last (the header's poweroff), over the shared SSH connection; QEMU is
-# stopped only after it, by its exit where the guest powered off.
-if [[ -n $ssh_s ]]; then
-  echo "\$ sudo shutdown -h now (the power-off, within $poweroff_wait s)" >> "$out/guest.log"
-  if off=$(poweroff_guest "$poweroff_wait" "${GUEST_ENV[@]}" sshpass -p "$GUEST_PASS" ssh -n -p "$port" "${SOPTS[@]}" \
-    "$GUEST_USER@127.0.0.1" "echo '$GUEST_PASS' | sudo -S -p '' shutdown -h now" 2>> "$out/guest.log"); then
-    verdict poweroff PASS "$off"
-  else
-    verdict poweroff FAIL "$off"
-  fi
-fi
-stop_qemu
-
 # The screendump's colours: "DISTINCT SHARE", how many distinct colours it has and the share of
 # its pixels the commonest covers, read by the standard library alone (zlib for an 8-bit PNG, as
 # QEMU writes it, or a binary PPM); else "unread: WHY".
@@ -964,21 +955,72 @@ except Exception as e:
     print(f'unread: {e}')
 PY
 }
-shot=$out/screen.png
-[[ -s $shot ]] || shot=$out/screen.ppm
+# One screendump of the display, in screen.png, else screen.ppm.
+take_shot() {
+  rm -f "$out/screen.png" "$out/screen.ppm"
+  qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.png\", \"format\": \"png\"}}" > /dev/null 2>&1 ||
+    qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$out/screen.ppm\"}}" > /dev/null 2>&1
+  shot=$out/screen.png
+  [[ -s $shot ]] || shot=$out/screen.ppm
+}
+# Whether screen_colours' answer is a desktop's (the header's screen).
+desktop_colours() {
+  local n top
+  read -r n top <<< "$1"
+  [[ $n =~ ^[0-9]+$ && $top =~ ^[0-9.]+$ ]] && awk -v t="$top" -v n="$n" 'BEGIN { exit !(t <= 0.5 && n >= 1024) }'
+}
+# What the display shows at the end: the desktop, or the console's log and the kernel's progress.
+# After a login the picture is taken until a desktop's stands, two of them 5 s apart the same, for
+# still_wait s: a guest whose host has every pipeline to compile draws its desktop late.
+still_wait=$((180 * slow)) still_say=
+take_shot
+sc=$(screen_colours "$shot")
+if [[ -n $ssh_s ]]; then
+  still_t0=$(now)
+  while :; do
+    mv -f "$shot" "$out/screen.last" 2> /dev/null
+    sleep 5
+    take_shot
+    if cmp -s "$out/screen.last" "$shot"; then
+      desktop_colours "$sc" && break
+    else
+      sc=$(screen_colours "$shot")
+    fi
+    if perl -e "exit !($(since "$still_t0") > $still_wait)"; then
+      desktop_colours "$sc" && still_say="; it still changed after $still_wait s" ||
+        still_say="; no desktop came in $still_wait s"
+      break
+    fi
+    kill -0 "$qpid" 2> /dev/null || { still_say="; QEMU ended meanwhile" && break; }
+  done
+  rm -f "$out/screen.last"
+  [[ -n $still_say ]] || still_say="; it stood $(since "$still_t0") s after the last check${app_t1:+, $(since "$app_t1") s after the app}"
+fi
+# The guest's own power-off, last (the header's poweroff), over the shared SSH connection; QEMU is
+# stopped only after it, by its exit where the guest powered off.
+if [[ -n $ssh_s ]]; then
+  echo "\$ sudo shutdown -h now (the power-off, within $poweroff_wait s)" >> "$out/guest.log"
+  if off=$(poweroff_guest "$poweroff_wait" "${GUEST_ENV[@]}" sshpass -p "$GUEST_PASS" ssh -n -p "$port" "${SOPTS[@]}" \
+    "$GUEST_USER@127.0.0.1" "echo '$GUEST_PASS' | sudo -S -p '' shutdown -h now" 2>> "$out/guest.log"); then
+    verdict poweroff PASS "$off"
+  else
+    verdict poweroff FAIL "$off"
+  fi
+fi
+stop_qemu
+
 if [[ ! -s $shot ]]; then
   verdict screen FAIL "no screendump: QMP's screendump wrote no screen.png or screen.ppm"
 else
-  sc=$(screen_colours "$shot")
   read -r sc_n sc_top <<< "$sc"
   if ! [[ $sc_n =~ ^[0-9]+$ && $sc_top =~ ^[0-9.]+$ ]]; then
     verdict screen FAIL "$(basename "$shot") ${sc:-unread}"
   else
-    sc_say="$(basename "$shot"): $sc_n distinct colours, the commonest on $(awk -v t="$sc_top" 'BEGIN { printf "%.1f", t * 100 }')% of it"
-    if awk -v t="$sc_top" -v n="$sc_n" 'BEGIN { exit !(t <= 0.9 && n >= 1024) }'; then
+    sc_say="$(basename "$shot"): $sc_n distinct colours, the commonest on $(awk -v t="$sc_top" 'BEGIN { printf "%.1f", t * 100 }')% of it$still_say"
+    if desktop_colours "$sc"; then
       verdict screen PASS "$sc_say"
     else
-      verdict screen FAIL "$sc_say: one colour or nearly so (a pass has the commonest on at most 90% and 1024 colours or more)"
+      verdict screen FAIL "$sc_say: one colour or nearly so (a pass has the commonest on at most 50% and 1024 colours or more)"
     fi
   fi
 fi
