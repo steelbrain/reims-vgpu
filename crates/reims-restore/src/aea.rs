@@ -250,7 +250,7 @@ pub fn archive_key(src: &dyn ReadAt, service: &dyn KeyService) -> Result<[u8; 32
 /// of segments is kept here, built as reads reach further into the archive, with the clusters
 /// counted from the plaintext's size. (`aea-tools`' own stream counts them from the archive's
 /// compressed size, so it never indexes a compressed archive's tail.) While reads move forward,
-/// the segments after theirs are decrypted on other threads ([`crate::ahead`]), each of which
+/// the segments after theirs are decrypted on other threads (`ahead.rs`), each of which
 /// reads the archive on its own.
 pub struct Aea<S: ReadAt + 'static> {
     state: Mutex<State<S>>,
