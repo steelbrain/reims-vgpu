@@ -1245,7 +1245,9 @@
 // places at the view's address plus the buffer's `offset`, where it would lie had the answer
 // carried the address, and asks a buffer's address with [`RGFX_CMD_PAGES_BUFFER_ADDRESS`] where
 // it needs it. A host offers it where a view's address is that of an import of the block's pages
-// (metal2vulkan-runtime's device), and else not, so a guest there sees `IMPORT_ADDRESSES` alone.
+// (metal2vulkan-runtime's device) and such an import writes none of the pages' bytes, which one on
+// a Windows host does: the guest may write its pages as soon as it has the answer. Any other host
+// does not offer it, so a guest there sees `IMPORT_ADDRESSES` alone.
 #define RGFX_FEATURE_IMPORT_ADDRESSES_LATER (1 << 9)
 
 // `FEATURES_LO` bit 11, `SURFACE_ORDER`, which the guest takes through

@@ -107,8 +107,8 @@ impl ApiPlatform for RtPlatform {
     }
 
     /// On Windows, whose kernel probes the pages a driver imports by their pointer: the first byte
-    /// of each is read and written back (**inferred**, from the bytes a guest's writes under a
-    /// lock lost beside such an import; `graphics::decode::surface_cache::shapes`, "The hold").
+    /// of each is read and written back, at every import of them (**measured**;
+    /// `graphics::decode::surface_cache::shapes`, "The hold").
     fn imports_write_pages(&self) -> bool {
         cfg!(windows)
     }

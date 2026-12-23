@@ -287,10 +287,11 @@
 //! span's writers out. The caches run it around the import of the pages as well
 //! (`super::Caches::import_under_hold`), where they know before it that the make copies so: on
 //! Windows an import by the pages' pointer writes the first byte of a page back as it found it
-//! (**inferred**: a guest's writes under a lock lost that byte of several pages in a row, and no
-//! other, where nothing but the import ran beside them). The pages' view is mapped before that
-//! span, as the mapping touches no byte of them, and the import's span and the make's are two, a
-//! lock that waited going on between them. The writers it keeps out:
+//! (**measured** on an Intel GPU there: a store made to that byte during the import call is lost,
+//! at the call alone and at no later step of the import's life, and an import of pages imported
+//! already does it again, so each import runs under the hold). The pages' view is mapped before
+//! that span, as the mapping touches no byte of them, and the import's span and the make's are
+//! two, a lock that waited going on between them. The writers it keeps out:
 //! - the guest's CPU, through the block's hold word (in the cached block's own part, which no
 //!   process maps, `RGFX_SURFACE_HOLD_ROOM` bytes before its runs: `Caches::note_hold_word`),
 //!   where its driver took `RGFX_FEATURE_EXT_SURFACE_HOLD`: the fence raises the word, then, after

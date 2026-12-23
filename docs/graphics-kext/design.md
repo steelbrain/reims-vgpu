@@ -2641,8 +2641,8 @@ only where no negotiation can carry it.
     by a use's `RGFX_SURFACE_USE_REFILL`. The host reads the record as it
     decides on such a make too, before it imports the pages for it. It holds the
     word the same way while it makes that import, a span of its own, as an
-    import by pointer may write bytes of the pages back as it found them (a
-    Windows host's, inferred from the bytes a guest lost). Once the
+    import by pointer may write bytes of the pages back as it found them (on a
+    Windows host the first byte of each page, measured). Once the
     bytes are back it stores 0, and where a lock waited, posts
     `SURFACE_HOLD_LOWERED` (0x413, the block's offset) on ring 0's completion
     ring, whose vector wakes the lock. A read-write CPU lock (the device cache's
@@ -7157,7 +7157,7 @@ device took the feature.
   its platform imports the views as blocks it knows (`ViewImports`), so the
   Vulkan platform's guests see `IMPORT_ADDRESSES` alone, as before. A Windows
   host does not offer it either: an import by the pages' pointer may write
-  bytes of the pages back there as it found them (inferred, as for "The
+  bytes of the pages back there as it found them (measured, as for "The
   surface hold"), and the process may write its memory as soon as its no-copy
   call returns, so the answer, and the call, wait for the import. The host
   counts those waits, their time and the longest (`rt-pages-import-waits`,
