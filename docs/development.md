@@ -328,8 +328,7 @@ up:
 - sudo (`/etc/sudoers.d/90-reimsos-no-password`) and polkit
   (`/etc/polkit-1/rules.d/49-reimsos-no-password.rules`), which ask the wheel group for none;
 - the SSH server, installed and not started, which takes keys alone
-  (`/etc/ssh/sshd_config.d/10-reimsos-no-password.conf`): Arch Linux's PAM has pam_unix's
-  `nullok`, with which an account whose password is empty may be let in with any.
+  (`/etc/ssh/sshd_config.d/10-reimsos-no-password.conf`).
 
 A disk the installer encrypts still asks for its passphrase at each start. No update runs the
 script, so a system installed before it keeps its passwords until its owner runs
