@@ -145,10 +145,10 @@ void macos_leaves_by_itself_at_a_login_and_a_wake()
 	check(d.leaves == 1 && d.link.told, "a further step of the login starts it afresh");
 	d.link.consoleIs(2 * 257 + 1, d.now += RwlnLink::kSettleMs - 1);
 	leaves();
-	check(d.leaves == 1 && d.link.told, "until its time is over");
-	d.now++;
+	check(d.leaves == 1 && d.link.told, "and so does a leave");
+	d.now += RwlnLink::kSettleMs;
 	leaves();
-	check(d.leaves == 2 && !d.link.told, "one after it is a person's");
+	check(d.leaves == 2 && !d.link.told, "one after that time is a person's, who waited");
 	comes(false);
 	d.link.consoleIs(2 * 258 + 1, d.now);
 	leaves();
@@ -187,6 +187,35 @@ void macos_leaves_by_itself_at_a_login_and_a_wake()
 	check(d.link.spared == kMany + 6, "each one spared is counted");
 }
 
+void a_slow_machine_gets_the_time_it_needs()
+{
+	Driver d;
+	d.takes = true;
+	auto leaves_after = [&d](uint64_t ms) {
+		d.now += ms;
+		d.leave();
+		d.pass();
+		d.link.taken();
+	};
+	d.comes(false);
+	d.link.taken();
+	// The leaves of a slow machine's login, as a guest had them, and twice as slow.
+	for (uint32_t slower = 1; slower <= 2; slower++) {
+		d.link.consoleIs(2 * (256 + slower) + 1, d.now += 3600000);
+		for (const uint64_t ms : {9025ull, 12576ull, 1993ull})
+			leaves_after(slower * ms);
+		check(d.leaves == 0 && d.link.told, "each leave of macOS's own gives the next one its time");
+	}
+
+	d.link.consoleIs(2 * 259 + 1, d.now += 3600000);
+	for (uint64_t at = 20000; at < RwlnLink::kSettledMs; at += 20000) {
+		leaves_after(20000);
+		check(d.leaves == 0 && d.link.told, "a macOS that leaves time and again is offered the link");
+	}
+	leaves_after(20000);
+	check(d.leaves == 1 && !d.link.told, "but not for good");
+}
+
 } // namespace
 
 int main()
@@ -195,6 +224,7 @@ int main()
 	the_familys_own_leave_ends_in_the_driver();
 	a_persons_leave_goes_to_the_device();
 	macos_leaves_by_itself_at_a_login_and_a_wake();
+	a_slow_machine_gets_the_time_it_needs();
 	std::printf("link_test: OK (%d checks)\n", checks);
 	return 0;
 }

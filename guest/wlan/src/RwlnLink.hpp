@@ -21,10 +21,14 @@
 struct RwlnLink {
 	// How often macOS is made to ask for one link.
 	static constexpr uint32_t kAsks = 8;
-	// How long after a login or a wake macOS may leave by itself, in ms. At a login airportd looks at
-	// the link anew as the user's Wi-Fi agent starts and at events of the sharing service: two and
-	// three leaves were seen, the last 6.4 s after the login, and nothing bounds how many there are.
+	// How long after a login, a wake or a leave of its own macOS may leave by itself, in ms, and how
+	// long after the login or the wake at the most. At a login airportd looks at the link anew as the
+	// user's Wi-Fi agent starts and at events of the sharing service. Two and three leaves were seen,
+	// the last 6 s after the login on a fast machine and 24 s after it on a slow one, each at
+	// most 13 s after the one before. Nothing bounds how many there are; the limit is so that a macOS that will
+	// not have the link is not offered it for good.
 	static constexpr uint64_t kSettleMs = 30000;
+	static constexpr uint64_t kSettledMs = 120000;
 
 	bool up;       // the host has a link that macOS has, or is to be told of
 	bool told;     // macOS was told of it, and not of its end
@@ -35,6 +39,7 @@ struct RwlnLink {
 	uint32_t asked;   // how often macOS was made to ask for this link
 	uint32_t session; // the login session at the console, 0 for none
 	uint64_t settles; // until when a leave is taken for macOS's own
+	uint64_t settled; // and what no leave puts that past
 	bool asleep;      // the machine sleeps or runs in the dark, where nobody clicks
 	uint32_t spared;  // how many were
 
@@ -66,7 +71,9 @@ struct RwlnLink {
 		if (id == session)
 			return false;
 		session = id;
-		settles = id != 0 ? now + kSettleMs : 0;
+		settle(now);
+		if (id == 0)
+			settles = 0;
 		return true;
 	}
 	// The machine is on its way to sleep. macOS may leave before the word of the wake is here.
@@ -75,7 +82,12 @@ struct RwlnLink {
 	void woke(uint64_t at)
 	{
 		asleep = false;
+		settle(at);
+	}
+	void settle(uint64_t at)
+	{
 		settles = at + kSettleMs;
+		settled = at + kSettledMs;
 	}
 
 	// macOS leaves, with or without a join under way. Whether that is anybody's wish, which the
@@ -87,6 +99,7 @@ struct RwlnLink {
 		wished = joining || (told && (shown || !fromHost));
 		if (wished && !joining && fromHost && (asleep || now < settles)) {
 			asked = 0; // a link that came up again, to macOS
+			settles = now + kSettleMs < settled ? now + kSettleMs : settled;
 			spared++;
 			wished = false;
 		}
