@@ -1804,7 +1804,7 @@ const ANSWERED: [u32; 19] = [
 ];
 
 /// The type `GraphicsControl::handle_stage3` routes to no decoder: a `PIPELINE_ANSWERS`, which
-/// the device's kept pipeline answers reply to.
+/// the control thread answers itself.
 const NO_DECODER_S: [u32; 1] = [RGFX_CMD_PIPELINE_ANSWERS];
 
 /// The types the fuzz's messages take: every one `decode` carries out ([`DECODE_SOURCE`]) and

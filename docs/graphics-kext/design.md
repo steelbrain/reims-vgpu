@@ -2860,16 +2860,34 @@ only where no negotiation can carry it.
   take, every doorbell is on `DOORBELL` as before the bit: the device ignores
   `DOORBELL_PAGE_BIND` and drops every write to BAR4
   (`without_doorbell_pages_the_doorbells_are_the_register_s`).
-- Bit 47, `PIPELINE_ANSWERS`: the kext seeds the answers it keeps for every
-  process with the device's at its start ("Known pipeline creates").
-- Bit 48, `MULTI_DISPLAY`: "Multiple displays", below.
-- Bit 49, `POINTER_OVER`: "The pointer across displays", below. Both kexts take
-  it, the arm64e kext with `MULTI_DISPLAY` alone (where the firmware placed a
-  node for display 1 too); the firmware drivers do not.
-- Bit 50, `DISPLAY_BOUNDS`: "A drag across displays", below. Taken as bit 49
-  is.
-- Bit 51, `POINTER_MOTION`: "A pointer for games", below. It is offered on a
-  device of one display as of several. Both kexts take it; the firmware drivers
+- Bit 47, `FEATURES_HI`'s bit 15, is `PIPELINE_ANSWERS`, which means nothing
+  without `PIPELINE_KEYS`: ring 0 carries the kext's `PIPELINE_ANSWERS`
+  (0x2f9, `RgfxPipelineAnswersQuery`: `first` and `most`), which asks for the
+  keyed answers the device kept from earlier runs of the host. The device keeps
+  none, and answers a `COMPLETE` of the query's `seqno` whose `status`, how
+  many went, is 0. It makes nothing and holds up no command buffer. Every host
+  offers the bit, so a guest suspended with it taken resumes; a host without it
+  refuses the message as one it does not know.
+- Bit 48, `FEATURES_HI`'s bit 16, is `MULTI_DISPLAY`: the device has two
+  displays or more, and a guest that takes it drives each ("Multiple
+  displays", below). A host offers it only on a device of two displays or
+  more, and the x86-64 kext takes it.
+- Bit 49, `FEATURES_HI`'s bit 17, is `POINTER_OVER`, meaningful only with
+  `MULTI_DISPLAY`: the guest moves its cursor onto the display the host's
+  pointer is over when the event `POINTER_OVER` says so ("The pointer across
+  displays", below). The device offers it beside `MULTI_DISPLAY`, only on a
+  device of two displays or more, and sends the event only to a guest that
+  took both. Both kexts take it, the arm64e kext with `MULTI_DISPLAY` alone
+  (where the firmware placed a node for display 1 too); the firmware drivers
+  do not.
+- Bit 50, `FEATURES_HI`'s bit 18, is `DISPLAY_BOUNDS`, meaningful only with
+  `MULTI_DISPLAY` and `POINTER_OVER`: the guest tells the host each display's
+  rectangle in its desktop with the command `DISPLAY_BOUNDS`, by which the
+  host carries a drag past one display's edge onto the display
+  the guest placed there ("A drag across displays", below). The device offers
+  it beside the two, only on a device of two displays or more, and carries
+  the pointer past an edge only for a guest that took all three. Both kexts
+  take it, the arm64e kext with `MULTI_DISPLAY` alone; the firmware drivers
   do not.
 - Bit 52, `VT_MESSAGES`: item 17 of "Decided". The device refuses a
   `VT_MESSAGE` of a guest that did not take it as one it could not read
@@ -6115,8 +6133,7 @@ ids. The kext keeps the device's answer to every create it waited for that
 carries a key (`RgfxSharedPipelines.hpp`): the reflection with its header,
 object id, `gpuResourceID`, unique identifier and resource index zeroed, in a
 table of 2,048 answers (256 sets of 8, a full set replacing the answer found
-or learnt longest ago), seeded at each start of the kext with the device's
-answers of earlier runs (below). The bundle computes
+or learnt longest ago). The bundle computes
 the key of each create whose libraries all have content keys, and posts it
 with Submit's `kRgfxSubmitShared` flag and the key: where the kext keeps an
 answer of that key and has a slot left, it posts the create as a deferred one
@@ -6130,8 +6147,8 @@ device refuses a create a kept answer answered, the kext forgets that answer
 (the deferred slot holds the key), so the next equal create of any process
 waits for its own answer and takes the refusal at the create. And the kext
 keeps the device's own answer to every create posted so that made a keyed
-pipeline, so a kept answer the device answers otherwise, which only a seed of
-an earlier run can be (below), answers no later create. The create it
+pipeline, so a kept answer the device answers otherwise answers no later
+create. The create it
 answered keeps the kept values: a state takes its reflection once, and only
 its `gpuResourceID` from its own answer. The kext
 learns only answers the device gave, whose key the host computed, so no
@@ -6140,44 +6157,9 @@ not its create's only takes a wrong reflection for its own pipeline. The
 bundle posts so only where the kext's feature word has
 `kRgfxKextFeatureSharedPipelines` and the device's has `PIPELINE_KEYS`.
 
-Across runs, the device keeps its answers to keyed creates
-(`PIPELINE_ANSWERS`, above), as a Mac's Metal keeps its compiled pipelines on
-disk. The host keeps each made pipeline's keyed answer, with the fields it
-gives each create alone zeroed, in a file of its own, under the identity of
-what decides its answers: the platform's translation profile (its
-fingerprint), its runtime's semantic, artifact and runtime versions, the
-driver's version, the build of the library that runs (the host's executable,
-which links it, by path, size and modification time: how the library decodes a
-create and replies is its build's), and the file's format
-(`crates/reims-vgpu/src/graphics/answers.rs`). A file of another identity is
-never read, so an upgrade of the library or of its host starts from none. The file is a header (its magic,
-format, record size and identity, with their checksum) and 128-byte records,
-each one key's answer or the drop of a key's answer, with its checksum over
-the identity and its bytes; a damaged or foreign file, or one holding an
-answer no create could be given, reads as none and is started again. A
-record is appended when an answer is learnt or dropped, and the kept record
-again at a run's first create of a key an earlier run kept, so an answer is
-as new as the last run that used it. The file holds at most 8,192 records
-(1 MiB): one past half of that is written again at the next open, and one at
-all of them before the run's next record, with its newest 2,048 answers, the
-kext table's size. A drop that cannot be written removes the file, so no
-dropped answer reaches a later run. The QEMUs of one build on a host share
-the file: each appends, writes it again or removes it only under the file's
-lock, and then to the file its path names, and a rewrite takes every QEMU's
-records from the file, so none is lost and no dropped answer comes back. The
-host keeps the 8 newest files. A
-refusal is never kept, and a create of a kept key that the device refuses or
-answers with other values drops the kept answer, the second a degradation
-logged once per boot. At its start, once the
-display is listed and before any process can make a pipeline, the kext asks
-for the kept answers, 64 a query, newest first, until the device has no more
-or it has asked 2,048, and seeds its table with them: a seed takes only a free
-entry of a key the table does not hold, so a full set keeps the newer seeds,
-and ranks below every answer the run learns or finds, the newer seed above
-the older. A create of a key the device accepted in an earlier run then takes
-its answer at once, as an equal create of another process does; its
-`gpuResourceID` still waits for its own answer. The kext seeds only where the
-host took `PIPELINE_KEYS` and `PIPELINE_ANSWERS`.
+No answer outlives the kext: after a guest's boot, the first process with a
+create waits for the device's answer to it, which rt's pipeline cache on the
+host's disk makes fast.
 
 Every reason the host refuses a pipeline create is either impossible for an
 equal create or known to the process when it posts:

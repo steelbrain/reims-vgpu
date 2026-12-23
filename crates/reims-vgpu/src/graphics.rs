@@ -162,7 +162,6 @@ use crate::cursor::{
 use crate::entry;
 use crate::entry::no_catch;
 use crate::error::Error;
-use crate::graphics::answers::PipelineAnswers;
 use crate::graphics::color::{ColorChange, ColorStaging, DisplayColor};
 use crate::graphics::compile::{CompileKind, CompileOf, CompilePool, Pending, Ticket};
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -177,9 +176,9 @@ use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
 use crate::graphics::decode::{
     AheadSinks, Begun, CompiledPipeline, CompletionSink, DecodeError, Decoders, DrainAnswer,
     FinishedSink, GraphicsDecoder, IMPORT_WAIT, LetGoAfter, LibraryJob, LibraryStart, MadeLibrary,
-    PipelineJob, PipelineKey, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks,
-    SubmittedSink, SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library,
-    refused_reply, refusing,
+    PipelineJob, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks, SubmittedSink,
+    SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library, refused_reply,
+    refusing,
 };
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
@@ -200,7 +199,6 @@ use crate::snapshot_bytes::{Reader, SnapshotRead, SnapshotWrite, Writer, damaged
 use crate::trail;
 use crate::window::WindowLink;
 
-mod answers;
 mod av1;
 mod cb_times;
 mod color;
@@ -1073,8 +1071,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // device's. Every host takes the guest's stamps of its command buffers
             // (`GUEST_TIMES`), a diagnostic of the time before it takes each. A host that maps
             // BAR 4 has each process ring its queues on a doorbell page of its own
-            // (`DOORBELL_PAGES`). Every host hands the kext the answers it kept of keyed
-            // pipeline creates from earlier runs (`PIPELINE_ANSWERS`, `answers`), and takes the
+            // (`DOORBELL_PAGES`). Every host offers `PIPELINE_ANSWERS` and answers the kext's ask
+            // that it kept none, so a guest suspended with the bit taken resumes, and takes the
             // bytes a command buffer wrote in its `Managed` chunks of `set*Bytes:` data from the
             // buffer's own stream (`UPLOADS_WRITTEN`, `decode::managed`). Every host shows the
             // guest's cursor converted through the colour chain the guest gives it
@@ -1407,7 +1405,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     presents.filled();
                 }
             }));
-            let answers = PipelineAnswers::open(gpu_device.pipeline_answers_identity().as_deref());
             // The contexts' Private blocks, whose blocks the decoder names to the platform as the
             // ones a sender's pins lie in (`decode::GraphicsDecoder::pin_block`).
             let private_blocks = {
@@ -1429,7 +1426,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 colors: (0..count).map(|_| Mutex::default()).collect(),
                 pool,
                 pending: Pending::default(),
-                answers,
                 #[cfg(test)]
                 region: Arc::clone(&region),
                 icb_worker: Worker::new("reims-vgpu.icb-create"),
@@ -2953,10 +2949,6 @@ struct GraphicsControl<P: ApiPlatform> {
     /// The pipelines being compiled, from their create's hand-over to the pool to their store,
     /// which a command buffer naming one waits for.
     pending: Pending,
-    /// The answers it gave keyed pipeline creates, kept from one run of the host to the next
-    /// (`answers`): learnt as each make finishes ([`Self::store_made`]), handed to the kext on
-    /// `PIPELINE_ANSWERS` ([`Self::pipeline_answers`]).
-    answers: PipelineAnswers,
     /// The device's region (for the tests).
     #[cfg(test)]
     region: Arc<Region>,
@@ -3102,8 +3094,6 @@ struct Creating {
     obj_id: u64,
     /// The create's seqno.
     seqno: u64,
-    /// The create's key, under which its answer is kept for the next runs.
-    key: Option<PipelineKey>,
     /// The clock of its table as the create was prepared ([`PipelineJob::seen_from`]).
     seen_from: u64,
     /// Its ticket, taken as its compile began ([`Pending::begin`]).
@@ -3116,7 +3106,6 @@ impl Creating {
         Creating {
             obj_id: job.obj_id,
             seqno: job.seqno,
-            key: job.key(),
             seen_from: job.seen_from,
             ticket,
         }
@@ -5329,7 +5318,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 return;
             }
             RGFX_CMD_PIPELINE_ANSWERS => {
-                self.pipeline_answers(poster, message);
+                pipeline_answers(poster, message);
                 return;
             }
             RGFX_CMD_PAGES_BUFFER_ADDRESS => {
@@ -6244,26 +6233,21 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// The store step of a create's settling ([`Self::settle`]), after its reply: finishes the
     /// make of `compiled`, the create `creating`'s compile, on this thread
     /// ([`CompiledPipeline::finish`]), where no destroy, close or reset cancelled it since its
-    /// compile began and no later create of its id took the id's entry ([`Pending::live`]); keeps
-    /// a keyed create's answer for the next runs where it was made and its make finished, or drops
-    /// the kept one where it was refused, answered otherwise, or its finish failed (the late
-    /// failure, [`decode::FINISH_FAILED`]); and stores the pipeline where it is still live, as made
-    /// where its finish failed, its draws and dispatches making what the finish left again at their
-    /// encode. A create no longer live has its finish skipped, its pipeline never stored, and a
-    /// keyed one's answer kept as its make answered it.
+    /// compile began and no later create of its id took the id's entry ([`Pending::live`]); and
+    /// stores the pipeline where it is still live, as made where its finish failed (the late
+    /// failure, [`decode::FINISH_FAILED`]), its draws and dispatches making what the finish left
+    /// again at their encode. A create no longer live has its finish skipped and its pipeline
+    /// never stored.
     fn store_made(&self, compiled: CompiledPipeline<P>, creating: Creating) {
         let Creating {
             seqno,
-            key,
             seen_from,
             ticket,
             ..
         } = creating;
         let live = || self.pending.live(ticket);
-        let failed = live() && !compiled.finish(seqno);
-        if let Some(key) = key {
-            let made = (!compiled.is_refused() && !failed).then_some(&compiled.reflection);
-            self.answers.observe(&key, made);
+        if live() {
+            compiled.finish(seqno);
         }
         // Stored where no destroy, close or reset cancelled it and its ticket is its id's newest,
         // under the lock of its table, which its destroy removes from after cancelling it; a reset
@@ -6768,31 +6752,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if let Some(seqno) = seqno {
             poster.post(complete(seqno, status).as_bytes());
         }
-    }
-
-    /// A `PIPELINE_ANSWERS` from the kext, answered at once on the control ring: each kept answer
-    /// it asks for as a keyed `PIPELINE_REFLECTION` of the query's seqno, newest first, then a
-    /// `COMPLETE` of how many went.
-    fn pipeline_answers(&self, poster: &CompletionPoster, message: &[u8]) {
-        // Ensure any already-replied creates finish and update `answers.observe` before querying.
-        self.pool.wait_idle();
-        let (_, seqno, _) = message_identity(message);
-        let Ok((query, _)) = RgfxPipelineAnswersQuery::read_from_prefix(message) else {
-            poster.post(complete(seqno, RGFX_STATUS_INVALID_ARGUMENT).as_bytes());
-            return;
-        };
-        let replies = self.answers.replies(query.first, query.most, seqno);
-        for reply in &replies {
-            poster.post(reply);
-        }
-        log::debug!(
-            target: "reims_vgpu::graphics::answers",
-            "the kext took {} kept pipeline answers from the {}th",
-            replies.len(),
-            query.first
-        );
-        let count = u32::try_from(replies.len()).unwrap_or(u32::MAX);
-        poster.post(complete(seqno, count).as_bytes());
     }
 
     /// A library create from ring 0 (a `LIBRARY_CREATE`, or a `LIBRARY_FROM_REGION` chunk):
@@ -7790,6 +7749,17 @@ fn post_from_handler(poster: &CompletionPoster, record: &[u8]) {
 /// ([`rt_now`]). `None` where the record holds no run.
 fn ran_before_now(times: (u64, u64), handled: present::Handled) -> Option<present::Ran> {
     present::Ran::before(rt_now(), times.0, times.1, handled)
+}
+
+/// A `PIPELINE_ANSWERS` from the kext, answered at once on the control ring: a `COMPLETE` of how
+/// many answers of earlier runs went, none, as the device keeps no pipeline create's answer.
+fn pipeline_answers(poster: &CompletionPoster, message: &[u8]) {
+    let (_, seqno, _) = message_identity(message);
+    let status = match RgfxPipelineAnswersQuery::read_from_prefix(message) {
+        Ok(_) => 0,
+        Err(_) => RGFX_STATUS_INVALID_ARGUMENT,
+    };
+    poster.post(complete(seqno, status).as_bytes());
 }
 
 /// rt's host clock now, the clock a completion record's GPU times count (`decode/cmdbuf.rs`),

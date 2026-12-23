@@ -7568,11 +7568,6 @@ pub(crate) struct PipelineJob<P: Platform> {
 }
 
 impl<P: Platform> PipelineJob<P> {
-    /// The create's key, where it asked for one and could be keyed.
-    pub(crate) fn key(&self) -> Option<PipelineKey> {
-        self.key
-    }
-
     /// What its compile is handed with ([`describe`]), which the compile's begin line and its
     /// thread's record of it name (`crate::graphics::compile`, "The compile in flight").
     pub(crate) fn what(&self) -> &str {
@@ -8033,20 +8028,19 @@ impl<P: Platform> CompiledPipeline<P> {
 
     /// The second step of a made pipeline's make ([`ComputePipeline::finish`],
     /// [`RenderPipeline::finish`]), on the thread that made it, in the lane's refusal scope
-    /// ([`refusing`]): whether it succeeded, as a refused create, which has nothing to finish,
-    /// does. Its failure, the driver's or a death in the platform's scope, is the create's late
+    /// ([`refusing`]); a refused create has nothing to finish. Its failure, the driver's or a death in the platform's scope, is the create's late
     /// failure ([`FINISH_FAILED`]): counted, the first of the process logged at warn, it changes
     /// nothing the create answers, and the pipeline is stored as made, its draws and dispatches
     /// making what the finish left again at their encode and, where that make fails too, failing
     /// as an encode the platform refuses.
-    pub(crate) fn finish(&self, seqno: u64) -> bool {
+    pub(crate) fn finish(&self, seqno: u64) {
         let finished = match &self.handle {
             Some(ObjHandle::RenderPipeline(pipeline)) => refusing(|| Ok(pipeline.finish())),
             Some(ObjHandle::ComputePipeline(pipeline)) => refusing(|| Ok(pipeline.finish())),
-            _ => return true,
+            _ => return,
         };
         let Err(error) = finished.unwrap_or_else(|raise| Err(raise.to_string())) else {
-            return true;
+            return;
         };
         reims_vgpu_vulkan::answer::count_kind(FINISH_FAILED);
         log::warn!(
@@ -8056,7 +8050,6 @@ impl<P: Platform> CompiledPipeline<P> {
              encode",
             self.obj_id
         );
-        false
     }
 }
 

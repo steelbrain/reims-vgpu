@@ -15,7 +15,7 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | the rest of `~/.local/share/reims-ctl` | QEMU, and the install's record |
 | `~/.config/reims-ctl` | the list of your VMs, by which `reims-ctl` finds them |
 | `~/.cache/reims-ctl` | files from building, which the next install makes again |
-| `~/.cache/reims-vgpu-rt`, `~/.cache/reims-vgpu-vulkan` and `~/.cache/reims-vgpu-pipeline-answers`, on Windows `%LOCALAPPDATA%\reims-vgpu` | compiled shaders and answers about your GPU, made again as VMs run |
+| `~/.cache/reims-vgpu-rt`, `~/.cache/reims-vgpu-vulkan` and, from older versions, `~/.cache/reims-vgpu-pipeline-answers`, on Windows `%LOCALAPPDATA%\reims-vgpu` | compiled shaders and answers about your GPU, made again as VMs run |
 | `reims-ctl`, `reims-util` and `reims-restore` in `~/.cargo/bin` | the programs |
 | `~/.local/share/applications/reims-vgpu.desktop` | the app entry, on Linux |
 | the folder you cloned | the source, and what was built in it |

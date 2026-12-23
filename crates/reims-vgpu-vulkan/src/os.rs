@@ -159,9 +159,8 @@ pub(crate) fn rt_instance(
 }
 
 /// The user's cache directory, where the library keeps for the host's later processes what they
-/// would otherwise work out again: the shader cache and its device checks ([`cache_directory`])
-/// and the reims-graphics device's kept answers, each in a directory of its own in it. `.cache` under
-/// `HOME` on Linux and macOS (`os/home.rs`), and none where `HOME` is not set; on Windows
+/// would otherwise work out again: the shader cache and its device checks ([`cache_directory`]),
+/// each in a directory of its own in it. `.cache` under `HOME` on Linux and macOS (`os/home.rs`), and none where `HOME` is not set; on Windows
 /// `reims-vgpu` in the user's local application data folder (`os/windows/app_data.rs`), which a
 /// process has whatever its environment, as a QEMU started outside MSYS2's shell has no `HOME`.
 /// In a test build, the directory `TESTS_CACHE_DIRECTORY` names where it is set.

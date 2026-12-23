@@ -7151,79 +7151,23 @@ fn a_keyed_pipeline_create_answers_its_pipeline_key() {
     );
 }
 
-/// The kext's `PIPELINE_ANSWERS` gets the device's kept answers of keyed creates, each a keyed
-/// reply of the query's seqno with what the device gives each create alone 0, newest first, then
-/// a `COMPLETE` of how many went: a refused create, one not keyed and a query past the last get
-/// none.
+/// The kext's `PIPELINE_ANSWERS` is answered that the device kept none, by a `COMPLETE` of 0
 #[test]
-fn the_kext_gets_the_kept_answers_of_keyed_creates() {
+fn the_kext_s_ask_for_kept_pipeline_answers_gets_none() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
-    let (bytes, key) = keyed_metallib();
-    let made = keyed_library_create(obj(1, 10), &bytes, Some(key));
-    assert_eq!(answered(&device, &mut guest, made), RGFX_STATUS_OK);
-    let keyed = |obj_id, library| {
-        let mut message = compute_pipeline_create(obj_id, library);
-        let at = std::mem::offset_of!(RgfxComputePipelineCreate, flags);
-        let flags = u32::from_le_bytes(message[at..at + 4].try_into().unwrap())
-            | RGFX_COMPUTE_PIPELINE_ANSWER_KEY;
-        message[at..at + 4].copy_from_slice(&flags.to_le_bytes());
-        message
-    };
-    guest.send(&device, keyed(obj(1, 12), obj(1, 10)));
-    let reply = next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
-    let (made, _) = RgfxPipelineReflection::read_from_prefix(&reply).unwrap();
-    assert_ne!(made.flags & RGFX_PIPELINE_REFLECT_KEYED, 0);
-    let at = RGFX_PIPELINE_REFLECTION_KEY_OFFSET as usize;
-    let made_key = <[u8; 32]>::try_from(&reply[at..at + 32]).unwrap();
-    // Not keyed: kept by no one.
-    guest.send(&device, compute_pipeline_create(obj(1, 13), obj(1, 10)));
-    next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
-
-    let query = |first: u32, most: u32| {
-        RgfxPipelineAnswersQuery {
-            header: RgfxMsgHeader::of(
-                RGFX_CMD_PIPELINE_ANSWERS,
-                size_of::<RgfxPipelineAnswersQuery>(),
-                0,
-            ),
-            first,
-            most,
-        }
-        .as_bytes()
-        .to_vec()
-    };
-    guest.send(&device, query(0, 8));
-    let seqno = guest.seqno;
-    let kept = next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
-    assert_eq!(kept.len(), at + 32);
-    let (answer, _) = RgfxPipelineReflection::read_from_prefix(&kept).unwrap();
-    assert_eq!(answer.header.seqno, seqno);
-    assert_eq!(answer.header.size as usize, at + 32);
-    assert_eq!(answer.status, RGFX_PIPELINE_OK);
-    assert_ne!(answer.flags & RGFX_PIPELINE_REFLECT_KEYED, 0);
-    assert_eq!(
-        (
-            answer.obj_id,
-            answer.gpu_resource_id,
-            answer.unique_identifier,
-            answer.resource_index
+    let query = RgfxPipelineAnswersQuery {
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_PIPELINE_ANSWERS,
+            size_of::<RgfxPipelineAnswersQuery>(),
+            0,
         ),
-        (0, 0, 0, 0)
-    );
-    assert_eq!(
-        answer.max_total_threads_per_threadgroup,
-        made.max_total_threads_per_threadgroup
-    );
-    assert_eq!(answer.thread_execution_width, made.thread_execution_width);
-    assert_eq!(&kept[at..], &made_key);
-    let done = next_event(&mut guest, RGFX_EVT_COMPLETE);
-    let done = RgfxComplete::read_from_bytes(&done).unwrap();
-    assert_eq!((done.header.seqno, done.status), (seqno, 1));
-    // Past the last: a COMPLETE of none.
-    assert_eq!(answered(&device, &mut guest, query(1, 8)), 0);
+        first: 0,
+        most: 64,
+    };
+    assert_eq!(answered(&device, &mut guest, query.as_bytes().to_vec()), 0);
 }
 
 /// A create whose key is not the one the host computes from its bytes makes the library for its
@@ -12607,8 +12551,8 @@ fn a_release_the_platform_dies_at_is_refused() {
 /// slots in the region (`ICB_SLOTS`), lets the guest read the clock its VBLANKs are stamped on
 /// (`HOST_TIME`), shows the display pipe's colour (`DISPLAY_COLOR`), posts a waited-for buffer's
 /// `CB_SCHEDULED` at a thread's ask (`SCHEDULED_ASK`, `FEATURES_HI` bit 1), takes the guest's
-/// stamps of its command buffers (`GUEST_TIMES`, `FEATURES_HI` bit 12), and hands the kext the
-/// answers it kept of keyed pipeline creates (`PIPELINE_ANSWERS`, `FEATURES_HI` bit 15). The fake's GPU shares the
+/// stamps of its command buffers (`GUEST_TIMES`, `FEATURES_HI` bit 12), and answers the
+/// kext's ask for kept pipeline answers (`PIPELINE_ANSWERS`, `FEATURES_HI` bit 15). The fake's GPU shares the
 /// CPU's memory, and a device with `SURFACE_PAGES` keeps a device cache of each surface the kext
 /// caches all the same (`SURFACE_CACHE`), as a Mac on an Intel GPU keeps its own copy of each
 /// surface, never answering which need one (no `SURFACE_CACHE_REFUSED`); defers fresh ones
