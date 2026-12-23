@@ -2655,9 +2655,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         // A decode alone over device caches posts its completion at its decode where it waits
         // for nothing and is walked whole: it signals its queue's surface timeline, which the
         // buffers of other queues that use its output then wait for, as they would for a buffer
-        // they named ([`super::surface_order`], "A decode completed ahead of its end").
+        // they named ([`super::surface_order`], "A decode completed ahead of its end"). Not one
+        // the host already fails, whose completion says so at its end.
+        let failure = self.failed.get().max(failure);
         let ahead = ahead.filter(|_| {
-            held.is_none()
+            failure == Failure::None
+                && held.is_none()
                 && !behind
                 && told.is_none()
                 && parts.is_none()
@@ -7906,6 +7909,16 @@ mod tests {
     /// writes its block at generation 0 and, where it `decodes`, decodes into its planes on
     /// session 40.
     fn writes_cached_video(cb_obj_id: u64, seqno: u64, decodes: bool) -> Vec<u8> {
+        writes_cached_video_at(cb_obj_id, seqno, decodes, 0)
+    }
+
+    /// [`writes_cached_video`] at generation `cpu_gen`.
+    fn writes_cached_video_at(
+        cb_obj_id: u64,
+        seqno: u64,
+        decodes: bool,
+        cpu_gen: u64,
+    ) -> Vec<u8> {
         use super::super::surface_pages::tests::BLOCK;
         use reims_vgpu_graphics::ops::{
             RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
@@ -7913,7 +7926,7 @@ mod tests {
 
         let surface_use = RgfxOpSurfaceUse {
             block_offset: BLOCK,
-            cpu_gen: 0,
+            cpu_gen,
             flags: RGFX_SURFACE_USE_WRITES,
             reserved_14: 0,
         };
@@ -8334,6 +8347,30 @@ mod tests {
         assert!(drained.load(Ordering::SeqCst));
         assert_eq!(in_flight(&r), 0);
         assert!(!r.dec.shared.completed_ahead.holds(BLOCK));
+    }
+
+    /// A command buffer of a decode alone whose fill the platform refused at its begin, the CPU
+    /// having written the surface since, fails: its completion waits for its platform end, which
+    /// says so, where it was posted as a success at the decode before
+    #[test]
+    fn a_decode_whose_fill_is_refused_completes_at_its_end() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+
+        let (mut r, seen, records, ends) = video_posting();
+        let mark = r.p.call_log().mark();
+        // The guest's own command buffer, then the fill's.
+        r.p.script().after("commandBuffer", 1, Step::Nil);
+        let message = writes_cached_video_at(100, 1, true, 1);
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        let failed = super::super::surface_cache::tests::failed(&r.p.call_log().since(mark));
+        assert_eq!(failed, (1, 0), "its fill refused");
+        let landed = Arc::clone(&seen.landings.lock()[0]);
+        landed.decoded();
+        assert!(posted(&records).is_empty(), "not at its decode");
+        assert_eq!(r.dec.shared.completed_ahead.posts(), 0);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(posted(&records).len(), 1, "at its end");
+        assert!(ends.lock().is_empty(), "no end of one posted ahead");
     }
 
     /// A completion posted at a decode keeps its queue's order: behind a buffer of the queue
